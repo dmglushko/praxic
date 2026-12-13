@@ -1,17 +1,19 @@
-"""Command-line interface for managing the Praxic stage cache and hashing files."""
+"""Command-line interface for planning, running and reviewing experiments."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import sys
+from difflib import get_close_matches
+from importlib import metadata
 from pathlib import Path
 
 from .bundle import bundle_saved_run, format_bytes, saved_run_status
 from .cache import Cache
 from .explain import explain
 from . import (
-    _replay_cli, cache_cli, config_cli, doctor_cli, project_cli, queue_cli, review_cli, slurm_cli, workflow_cli,
+    _replay_cli, cache_cli, config_cli, doctor_cli, launch_cli, project_cli, queue_cli, review_cli, slurm_cli, workflow_cli,
 )
 
 _COMMANDS = {
@@ -27,12 +29,93 @@ def _format_bytes(num: int) -> str:
     return format_bytes(num)
 
 
+_GROUPS = {
+    "Plan and run experiments": {
+        "plan": "Estimate new work for a trusted script",
+        "run": "Launch a script or check and bundle saved results",
+        "exec": "Run one executable with caching",
+        "queue": "Plan and run local experiments",
+        "slurm": "Prepare Slurm pool scripts",
+    },
+    "Build and share workflows": {
+        "module": "Create, check and run researcher modules",
+        "workflow": "Validate, plan or run a graph of modules",
+        "catalog": "Share and pin module packs offline",
+        "project": "Share a workflow and its files offline",
+    },
+    "Inspect and reproduce results": {
+        "inspect": "Trace outputs and dependencies in a saved run",
+        "explain": "Explain cache decisions",
+        "measurements": "Audit timing evidence",
+        "verify": "Check a run against a JSON protocol",
+        "replay": "Package and reproduce a trusted experiment",
+    },
+    "Compare and report findings": {
+        "compare": "Pair branches across runs",
+        "review": "Compare cost and quality under a budget",
+        "uncertainty": "Summarize paired differences across replications",
+        "table": "Export or check a CSV with provenance",
+        "study": "Record research notes and check evidence",
+        "preset": "Inspect and copy review templates",
+    },
+    "Manage files and cache": {
+        "cache": "Inspect or clean the stage cache",
+        "exchange": "Transfer trusted cached results offline",
+        "hash": "Compute BLAKE3 file digests",
+    },
+    "Set up Praxic": {
+        "doctor": "Check installation, hardware and cache access",
+        "config": "Inspect, edit and share settings",
+        "configure": "Open settings in Studio",
+    },
+}
+
+
+def _guide() -> str:
+    lines = []
+    for title, commands in _GROUPS.items():
+        lines.append(title + ":")
+        lines.extend(f"  {name:15} {summary}" for name, summary in commands.items())
+        lines.append("")
+    return "\n".join(lines) + """
+Examples:
+  %(prog)s plan experiment.py
+  %(prog)s run experiment.py --out runs/first
+  %(prog)s run status runs/first
+  %(prog)s inspect runs/first
+
+Use %(prog)s COMMAND --help for details."""
+
+
+class _Parser(launch_cli.ArgumentParser):
+    commands: dict[str, argparse.ArgumentParser]
+
+    def parse_known_args(self, args=None, namespace=None):
+        argv = list(sys.argv[1:] if args is None else args)
+        # Only the first token after run can select a saved-run operation.
+        if len(argv) >= 2 and argv[0] == "run" and argv[1] in {"status", "bundle"}:
+            return _saved_runs(self.prog).parse_known_args(argv[1:], namespace)
+        if argv and not argv[0].startswith("-") and argv[0] not in self.commands:
+            matches = get_close_matches(argv[0], self.commands, n=1, cutoff=0.7)
+            hint = f" Did you mean {matches[0]!r}?" if matches else ""
+            self.error(f"unknown command {argv[0]!r}.{hint} Try '{self.prog} --help'.")
+        return super().parse_known_args(argv, namespace)
+
+
 def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog=prog,
+    parser = _Parser(
+        prog=prog, usage="%(prog)s [-h] [--version] COMMAND ...",
         description="Build, run and review computational experiments.",
+        formatter_class=argparse.RawDescriptionHelpFormatter, epilog=_guide(),
     )
-    sub = parser.add_subparsers(dest="command", required=True)
+    try:
+        version = metadata.version("praxic")
+    except metadata.PackageNotFoundError:
+        version = "unknown"
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version}")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND",
+                                parser_class=launch_cli.ArgumentParser, help=argparse.SUPPRESS)
+    parser.commands = sub.choices
 
     cache_cli.register(sub, cache_type)
     review_cli.register(sub)
@@ -46,10 +129,14 @@ def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> ar
     explain_p.add_argument("--against", type=Path, help="Earlier run to compare requests and outputs with")
     explain_p.add_argument("--json", action="store_true")
 
-    sub.add_parser("plan", help="Plan a trusted experiment script and estimate new work")
-    run_p = sub.add_parser("run", help="Run a trusted script with --out, or inspect a saved run",
-                           description="Use praxic run SCRIPT --out NEW_DIR, or inspect a saved run below.")
-    run_sub = run_p.add_subparsers(dest="run_cmd", required=True)
+    launch_cli.register(sub, saved_runs=True)
+    return parser
+
+
+def _saved_runs(prog: str) -> argparse.ArgumentParser:
+    parser = launch_cli.ArgumentParser(prog=f"{prog} run")
+    parser.set_defaults(command="run")
+    run_sub = parser.add_subparsers(dest="run_cmd", required=True)
 
     bundle_p = run_sub.add_parser(
         "bundle",
@@ -70,12 +157,6 @@ def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> ar
 
 
 def main(argv: list[str] | None = None, *, cache_type: type[Cache] = Cache, prog: str = "praxic") -> int:
-    argv = sys.argv[1:] if argv is None else argv
-    if argv[:1] == ["plan"] or (argv[:1] == ["run"] and len(argv) > 1
-                                 and argv[1] not in {"bundle", "status", "-h", "--help"}):
-        from . import launch_cli
-
-        return launch_cli.main(argv)
     parser = build_parser(cache_type=cache_type, prog=prog)
     args = parser.parse_args(argv)
 
@@ -90,6 +171,8 @@ def main(argv: list[str] | None = None, *, cache_type: type[Cache] = Cache, prog
 
 
 def _dispatch(args: argparse.Namespace, cache_type: type[Cache]) -> int:
+    if args.command == "plan" or (args.command == "run" and hasattr(args, "script")):
+        return launch_cli.dispatch(args)
     if args.command in {"config", "configure"}:
         return config_cli.dispatch(args)
     if args.command == "preset" and args.action == "init" and args.preset is None:
