@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QAbstractTableModel, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QAbstractItemView, QFileDialog, QLineEdit, QPlainTextEdit, QTableView
+from PySide6.QtWidgets import QAbstractItemView, QFileDialog, QLineEdit, QMenu, QPlainTextEdit, QTableView
 
 from ._evidence import load_json, workflow_issue
 from ._studio_task import perform
@@ -198,6 +198,13 @@ class ResultsForm(Form):
         self.cite = button("Cite result…", action=self.save_citation)
         self.cite.setEnabled(False)
         point.addWidget(self.cite)
+        self.note = button("Add to study")
+        self.note.setEnabled(False)
+        menu = QMenu(self.note)
+        menu.addAction("Choose notebook…", self.add_observation)
+        menu.addAction("New notebook…", lambda: self.add_observation(new=True))
+        self.note.setMenu(menu)
+        point.addWidget(self.note)
         self.rerun = button("Rerun point…", action=self.rerun_point)
         self.rerun.setEnabled(False)
         self.rerun.setVisible(bool(self.snapshot_id and workflow is None and any(self.choices.values())))
@@ -231,10 +238,12 @@ class ResultsForm(Form):
     def _details(self, index):
         if not index.isValid():
             self.cite.setEnabled(False)
+            self.note.setEnabled(False)
             self.rerun.setEnabled(False)
             return
         branch, _, values = self.table.model().rows[index.row()]
         self.cite.setEnabled(index.column() >= 2 and self.table.model().names[index.column()] in values)
+        self.note.setEnabled(self.cite.isEnabled())
         self.rerun.setEnabled(bool(self.choices.get(branch)))
         self.detail.setText(f"{self.table.model().names[index.column()]}   ·   {index.data(Qt.ItemDataRole.UserRole)}"[:512])
 
@@ -252,6 +261,48 @@ class ResultsForm(Form):
             form = CitationForm(self, model.rows[index.row()][0], model.names[index.column()])
             if form.exec():
                 self.detail.setText(f"Saved citation   ·   {form.destination.name}")
+        except ERRORS as exc:
+            self.problem.setText(str(exc))
+            self.problem.show()
+
+    def add_observation(self, *, new=False):
+        from ._studio import show_window
+        from ._study_forms import NewStudyForm, NoteForm
+        from ._study_window import StudyWindow
+
+        index = self.table.currentIndex()
+        if not index.isValid() or index.column() < 2:
+            return
+        model = self.table.model()
+        branch, output = model.rows[index.row()][0], model.names[index.column()]
+        self.problem.hide()
+        try:
+            item = perform(self, "Checking the saved result…",
+                           lambda: cite_result(self.directory, branch=branch, output=output))
+            if item["report_sha256"] != self.summary["report_sha256"]:
+                raise ValueError("The report changed. Open the saved run again.")
+            if new:
+                form = NewStudyForm(self, self.root)
+                if not form.exec():
+                    return
+                path = form.destination
+            else:
+                path, _ = QFileDialog.getOpenFileName(self, "Choose a study notebook", str(self.root / "study.json"),
+                                                       "Notebooks (*.json)", options=FD)
+                if not path:
+                    return
+            window = StudyWindow.from_path(path)
+            choices = ", ".join(f"{key}={value}" for key, value in item["choices"].items())
+            result = item["result"]
+            value = (json.dumps(result["value"], ensure_ascii=False) if result["kind"] == "scalar"
+                     else "content ID " + result["content_id"])
+            statement = (f"Branch {branch}" + (f" ({choices})" if choices else "") +
+                         f" returned {output} = {value}. Report coverage: {item['coverage'].replace('_', ' ')}.")
+            note = NoteForm(window, statement=statement, report=self.directory / "report.json",
+                            report_id=item["report_sha256"], parent=self)
+            if window.append(note):
+                self.accept()
+                return show_window(window)
         except ERRORS as exc:
             self.problem.setText(str(exc))
             self.problem.show()

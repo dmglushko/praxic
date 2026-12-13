@@ -11,7 +11,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from praxic_review import (
-    check_table, compare_reproduction, compare_runs, export_table, paired_uncertainty, review_methods,
+    check_citation, check_table, cite_result, compare_reproduction, compare_runs, export_table,
+    paired_uncertainty, review_methods,
 )
 
 SEEDS = range(1, 6)
@@ -50,6 +51,12 @@ def save(run):
 def check(root):
     run, table = root / "run", root / "table"
     raw = save(run)
+    citation = cite_result(run, branch=1, output="calls")
+    assert citation["result"]["value"] == 7 and citation["report_sha256"] == sha256(raw).hexdigest()
+    assert check_citation(run, citation)["status"] == "verified"
+    subprocess.run(["praxic-review", "cite", "create", "run", "--branch", "1",
+                    "--output", "calls", "--out", "point.json"], cwd=root, check=True)
+    subprocess.run(["praxic-review", "cite", "check", "run", "point.json"], cwd=root, check=True)
     columns = {key: key for key in ("case", "seed", "method", "step", "error", "calls")}
     result = export_table(run, table, columns=columns)
     assert result["status"] == "exported", result

@@ -170,9 +170,12 @@ def _json(raw: bytes) -> Any:
         raise ValueError("JSON nested too deeply") from exc
 
 
-def _load(root: int, name: str) -> tuple[_Record, list[str]]:
+def _load(root: int, name: str, expected: str | None = None) -> tuple[_Record, list[str]]:
     with _read(root, name) as stream:
-        data = _json(stream.read())
+        raw = stream.read()
+    if expected is not None and hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError("The study changed on disk. Reload the notebook before checking its evidence.")
+    data = _json(raw)
     return data, _validate(data, name)
 
 
@@ -317,11 +320,12 @@ def _check(root: int, path: str, kind: str) -> tuple[str | None, str | None]:
         return None, "unsafe or unreadable"
 
 
-def study_status(path: str | Path, *, entry_id: str | None = None, kind: str | None = None) -> _Record:
+def study_status(path: str | Path, *, entry_id: str | None = None, kind: str | None = None,
+                 expected_notebook: str | None = None) -> _Record:
     """Check selected entries and transitive prerequisites against recorded bytes."""
     notebook = Path(path)
     with _directory(notebook.parent) as root:
-        data, order = _load(root, notebook.name)
+        data, order = _load(root, notebook.name, expected_notebook)
         selected = _select(data, entry_id, kind)
         entries = {item["id"]: item for item in data["entries"]}
         needed = {item["id"] for item in selected}

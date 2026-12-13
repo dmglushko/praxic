@@ -174,6 +174,9 @@ class StudioWindow(QMainWindow):
         menu.addSeparator()
         for key, title in (("new", "New queue…"), ("open", "Open queue…"), ("monitor", "Monitor queue…")):
             menu.addAction(title, lambda checked=False, k=key: self.open_queue(k))
+        menu.addSeparator()
+        for key, title in (("new", "New study…"), ("open", "Open study…"), ("restore", "Restore study…")):
+            menu.addAction(title, lambda checked=False, k=key: self.open_study(k))
         self.workflows_button.setMenu(menu)
         self.workflows_button.setToolTip("Create a project or open a workflow (Ctrl+O)")
         QShortcut(QKeySequence.StandardKey.Open, self, activated=self.open_workflow)
@@ -555,6 +558,13 @@ class StudioWindow(QMainWindow):
         except _ERRORS as exc:
             self._status(str(exc), "error")
 
+    def open_study(self, kind):
+        from ._study_window import open_study
+        try:
+            return open_study(self, kind, self.paths["project"].parent)
+        except _ERRORS as exc:
+            self._status(str(exc), "error")
+
     def open_module(self, new):
         from ._module_window import open_module
         try:
@@ -876,10 +886,14 @@ def show_window(window):
     return window
 
 
-def run(scope, *, workflow=None, blank=None, queue=None, new_queue=None, monitor=None, module=None, new_module=None):
+def run(scope, *, workflow=None, blank=None, queue=None, new_queue=None, monitor=None,
+        module=None, new_module=None, study=None):
     app = QApplication.instance() or QApplication(["praxic-studio"])
     apply_style(app)
-    if module or new_module:
+    if study:
+        from ._study_window import StudyWindow
+        window = StudyWindow.from_path(study)
+    elif module or new_module:
         from ._module_window import ModuleWindow
         window = ModuleWindow.from_path(module or new_module, new=bool(new_module))
     elif queue or new_queue or monitor:

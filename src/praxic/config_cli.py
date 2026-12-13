@@ -73,6 +73,8 @@ def register(sub, *, desktop=True) -> None:
 def dispatch(args: argparse.Namespace) -> int:
     if args.command == "configure":
         from .studio import open_studio
+        if args.study:
+            return open_studio(study=args.study)
         if args.module or args.new_module:
             return open_studio(module=args.module, new_module=args.new_module)
         if args.queue or args.new_queue or args.monitor:
