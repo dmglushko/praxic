@@ -105,3 +105,16 @@ def test_direct_launch_usage(capsys):
         launch_cli.main(["run", "experiment.py", "--json"])
     assert exc.value.code == 2
     assert "--out" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_new_project_public_api(tmp_path, capsys):
+    from praxic import WorkflowDraft, create_project
+
+    project = tmp_path / "demo"
+    assert cli.main(["new", str(project), "--preset", "optimization", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["preset"] == "optimization"
+    assert WorkflowDraft.open(project).validate().branches == 4
+    assert cli.main(["new", str(project), "--json"]) == 2
+    assert json.loads(capsys.readouterr().out)["status"] == "error"
+    assert create_project(tmp_path / "from-python")["status"] == "created"

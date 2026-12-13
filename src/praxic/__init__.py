@@ -31,6 +31,8 @@ _EXPORTS = {
     ),
     "comparison": ("compare_runs",),
     "catalog": ("add_module", "list_modules", "lock_modules", "restore_modules", "verify_modules"),
+    "authoring": ("WorkflowDraft",),
+    "starters": ("create_project",),
     "workflow": ("Workflow", "WorkflowError", "load_workflow", "validate_workflow", "plan_workflow", "run_workflow"),
     "config": ("Settings", "config_path", "load_config", "new_config", "read_config",
                "resolve_config", "save_config", "validate_config"),

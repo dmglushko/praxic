@@ -29,6 +29,22 @@ The [installation guide](docs/installation.md) has direct GitHub installs
 for each package, optional dependencies and a worked example with GNU sort.
 The small packages share on-disk caches and reports with the full runner.
 
+## Create a working project
+
+With the full installation, start with a small numerical experiment.
+
+```sh
+praxic new decay --preset numerical-simulation
+cd decay
+praxic workflow run . --out run
+praxic review run --protocol review.json --html review.html
+```
+
+The [six starters](docs/starters.md) include source code, inputs, a
+workflow and comparison rules. Try changing one method and rerunning
+into a new output directory. You can [edit the workflow in Python](docs/authoring.md)
+or [schedule it alongside a script](docs/queue.md).
+
 ## Start with a preset
 
 On Linux or WSL, use Python 3.11 or newer in a virtual environment.

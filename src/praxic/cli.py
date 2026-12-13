@@ -13,11 +13,12 @@ from .bundle import bundle_saved_run, format_bytes, saved_run_status
 from .cache import Cache
 from .explain import explain
 from . import (
-    _replay_cli, cache_cli, config_cli, doctor_cli, launch_cli, project_cli, queue_cli, review_cli, slurm_cli, workflow_cli,
+    _replay_cli, cache_cli, config_cli, doctor_cli, launch_cli, project_cli, queue_cli, review_cli, slurm_cli, starter_cli, workflow_cli,
 )
 
 _COMMANDS = {
     "doctor": doctor_cli,
+    "new": starter_cli,
     "project": project_cli,
     "queue": queue_cli,
     "slurm": slurm_cli,
@@ -38,6 +39,7 @@ _GROUPS = {
         "slurm": "Prepare Slurm pool scripts",
     },
     "Build and share workflows": {
+        "new": "Create a runnable scientific project",
         "module": "Create, check and run researcher modules",
         "workflow": "Validate, plan or run a graph of modules",
         "catalog": "Share and pin module packs offline",
@@ -79,6 +81,7 @@ def _guide() -> str:
         lines.append("")
     return "\n".join(lines) + """
 Examples:
+  %(prog)s new demo --preset optimization
   %(prog)s plan experiment.py
   %(prog)s run experiment.py --out runs/first
   %(prog)s run status runs/first
