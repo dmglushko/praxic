@@ -224,3 +224,33 @@ def test_preview_does_not_replace_unsaved_edits_on_cancel(window, tmp_path, monk
     click(window.import_button)
     assert window.dirty and window.draft["profile"] == "research"
     assert not window.paths["project"].exists()
+
+
+def test_closing_settings_during_probe_drops_late_result(app, tmp_path, monkeypatch):
+    from threading import Event
+    from PySide6.QtCore import QThreadPool
+    from praxic import _studio
+
+    started, release = Event(), Event()
+
+    def delayed(cache_dir):
+        started.set()
+        release.wait(5)
+        return "late diagnostic"
+
+    monkeypatch.setattr(_studio, "diagnose", delayed)
+    paths = {"project": tmp_path / "praxic.json", "machine": tmp_path / "config.json"}
+    window = StudioWindow(paths=paths, env={})
+    window.show()
+    probe = window.probe
+    seen = []
+    probe.signals.ready.connect(seen.append)
+    try:
+        assert started.wait(3)
+        window.close()
+        assert probe.cancelled.is_set()
+    finally:
+        release.set()
+        assert QThreadPool.globalInstance().waitForDone(5000)
+    app.processEvents()
+    assert seen == []

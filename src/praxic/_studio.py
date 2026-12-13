@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from threading import Event
 
 from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
@@ -51,13 +52,20 @@ class _Probe(QRunnable):
         super().__init__()
         self.path = path
         self.signals = _Signals()
+        self.cancelled = Event()
 
     def run(self):
         try:
             result = diagnose(cache_dir=self.path)
         except _ERRORS as exc:
             result = str(exc)
-        self.signals.ready.emit(result)
+        if not self.cancelled.is_set():
+            try:
+                self.signals.ready.emit(result)
+            except RuntimeError:
+                # Qt can destroy the signal source during application shutdown.
+                if not self.cancelled.is_set() and not QApplication.closingDown():
+                    raise
 
 
 def _as_size(n):
@@ -276,6 +284,9 @@ class StudioWindow(QMainWindow):
 
     def closeEvent(self, event):
         if self._guard():
+            if self.probe is not None:
+                self.probe.cancelled.set()
+                self.probe = None
             event.accept()
         else:
             event.ignore()
