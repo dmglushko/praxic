@@ -232,3 +232,20 @@ def test_cli_conflict_and_stale_preview(projects, capsys):
     assert cli.main([*args, "--out", str(out), "--expect-preview", token, "--json"]) == 2
     assert "Stale" in json.loads(capsys.readouterr().out)["error"]
     assert not out.exists()
+
+
+def test_web_routes_are_not_local_home_paths(projects):
+    left, right, out = projects
+    study.add_study_entry(left, "url", "observation", "See https://lab.example.org/users/protocols/smoothing.")
+    assert study_exchange.study_inventory(left)["notebook"]["entries"][-1]["id"] == "url"
+    assert merge_studies(left, right, out)["status"] == "merged"
+
+
+@pytest.mark.parametrize("home", ["~/trials", "/home/example/data", r"C:\Users\example\trial"])
+def test_local_notes_can_merge_but_home_paths_do_not_travel(projects, home):
+    left, right, out = projects
+    study.add_study_entry(left, "local", "observation", "Read https://lab.example.org/users/test then " + home)
+    result = merge_studies(left, right, out)
+    assert result["status"] == "merged" and result["evidence_status"] == "stale"
+    with pytest.raises(ValueError, match="Home path in study text"):
+        study_exchange.study_inventory(out)

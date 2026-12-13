@@ -107,7 +107,7 @@ class _ShareForm(Form):
         self.scroll.verticalScrollBar().setValue(0)
 
     def browse(self):
-        path = self.output.text()
+        path = str(self.source.parent / Path(self.output.text()).expanduser())
         if self.directory:
             folder = QFileDialog.getExistingDirectory(self, "Choose parent folder", str(Path(path).parent),
                                                       options=FD)
@@ -159,11 +159,12 @@ class _ShareForm(Form):
     def apply(self):
         if not self.preview or not self.submit.isEnabled():
             return
-        path = Path(self.output.text())
-        if not path.name or path.name == "..":
+        name = self.output.text()
+        if not name.strip() or Path(name).name in ("", ".."):
             self.error("Enter a new destination name.")
             return
         try:
+            path = self.source.parent / Path(name).expanduser()
             self.result_data = self.write(path, self.preview)
         except ERRORS as exc:
             self.error(exc)

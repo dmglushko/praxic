@@ -7,7 +7,7 @@ import unicodedata
 from pathlib import Path
 
 from .study import _directory, _json, _validate, _write
-from .study_exchange import _METADATA, _bounded, _digest, _encode, _paths, study_inventory
+from .study_exchange import _METADATA, _bounded, _digest, _encode, _paths, _prepare
 
 __all__ = ["preview_study_merge", "merge_studies"]
 
@@ -18,7 +18,7 @@ def _source(path: Path, side: str) -> tuple[dict, str]:
     try:
         book = _json(raw)
         _validate(book, path.name)
-        _paths(book)
+        _paths(book, for_sharing=False)
     except ValueError as exc:
         raise ValueError(f"Invalid {side} study: {exc}") from exc
     return book, _digest(raw)
@@ -51,7 +51,7 @@ def _plan(left: Path, right: Path) -> tuple[dict, dict]:
         book = _json(_encode(book))
         _validate(book, "study.json")
         try:
-            _paths(book)
+            _paths(book, for_sharing=False)
         except ValueError as exc:
             conflicts.append(str(exc))
         if len(json.dumps(book, indent=2, ensure_ascii=False).encode()) + 1 > _METADATA:
@@ -74,7 +74,7 @@ def preview_study_merge(left: str | Path, right: str | Path) -> dict:
 
 def _evidence(path: Path) -> dict:
     try:
-        inventory = study_inventory(path)
+        inventory, _ = _prepare(path, None, (), for_sharing=False)
     except (ValueError, OSError):
         # Publication has succeeded even if the receiving evidence cannot be checked.
         return {"evidence_status": "unavailable", "changes": []}
@@ -97,7 +97,7 @@ def merge_studies(left: str | Path, right: str | Path, destination: str | Path, 
         if summary["conflicts"]:
             raise ValueError("; ".join(summary["conflicts"]))
         name = unicodedata.normalize("NFC", path.name.casefold())
-        for relative in _paths(book):
+        for relative in _paths(book, for_sharing=False):
             if unicodedata.normalize("NFC", relative.split("/")[0].casefold()) == name:
                 raise ValueError(f"Destination conflicts with evidence path {relative!r}")
         _write(root, path.name, book, overwrite=False)

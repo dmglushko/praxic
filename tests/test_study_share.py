@@ -166,3 +166,23 @@ def test_restore_uses_verified_copy(owner, tmp_path, monkeypatch):
     assert (form.destination.parent / "data").read_bytes() == b"7"
     invalid = StudyRestoreForm(owner, archive)
     assert invalid.preview is None and not invalid.submit.isEnabled()
+
+
+def test_relative_destinations_next_to_source(owner, tmp_path, monkeypatch):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    pack = StudyPackForm(owner)
+    pack.output.setText("shared.pack")
+    pack.apply()
+    assert pack.destination == tmp_path / "shared.pack" and pack.destination.is_file()
+    restore = StudyRestoreForm(owner, pack.destination)
+    restore.output.setText("restored")
+    restore.apply()
+    assert restore.destination == tmp_path / "restored/study.json"
+    merge = StudyMergeForm(owner, restore.destination)
+    merge.output.setText("merged.json")
+    merge.apply()
+    assert merge.destination == tmp_path / "merged.json"
+    assert merge.result_data["evidence_status"] == "current"
+    assert not list(elsewhere.iterdir())

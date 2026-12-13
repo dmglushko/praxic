@@ -259,3 +259,55 @@ def test_studio_routes_and_menu(book, monkeypatch):
     window = view.open_study("open")
     assert window.isVisible() and window.current == "q"
     window.close()
+
+
+def test_reload_during_append_keeps_links_and_reviewed_digests(view, book, workspace):
+    view.select("h")
+    draft = NoteForm(view, link="supports")
+    draft.key.setText("mine")
+    draft.message.setPlainText("Same result in trial four.")
+    draft.attach(workspace / "one.csv", "dataset")
+    original_files = dict(draft.files)
+    add_study_entry(book, "other", "claim", "Different trial", contradicts=["h"])
+    with pytest.raises(ValueError, match="Reload"):
+        draft.commit()
+    draft.reload_button.click()
+    assert draft.message.toPlainText() == "Same result in trial four."
+    assert draft.files == original_files and draft.target.findData("other") >= 0
+    assert draft.links["supports"] == ["h"] and not draft.invalid_links
+    draft.commit()
+    assert [item["id"] for item in inspect_study(book)["entries"]][-2:] == ["other", "mine"]
+    assert draft.entry["supports"] == ["h"]
+
+
+@pytest.mark.parametrize("removed", [True, False])
+def test_reload_never_retargets_edited_links_silently(view, book, removed):
+    view.select("claim")
+    draft = NoteForm(view, link="depends_on")
+    draft.message.setPlainText("Repeat the comparison.")
+    data = json.loads(book.read_bytes())
+    if removed:
+        data["entries"].pop()
+    else:
+        data["entries"][-1]["text"] = "Very different claim"
+    book.write_text(json.dumps(data))
+    draft.refresh()
+    draft.refresh()
+    assert draft.invalid_links == {("depends_on", "claim")}
+    with pytest.raises(ValueError, match="flagged links"):
+        draft.commit()
+    draft.drop()
+    if not removed:
+        draft.link()
+    draft.commit()
+    assert draft.entry["depends_on"] == ([] if removed else ["claim"])
+
+
+def test_reload_does_not_refresh_attached_files(view, book, workspace):
+    draft = NoteForm(view)
+    draft.message.setPlainText("Observed")
+    draft.attach(workspace / "one.csv", "dataset")
+    (workspace / "one.csv").write_bytes(b"edited")
+    draft.refresh()
+    with pytest.raises(ValueError, match="attached file changed"):
+        draft.commit()

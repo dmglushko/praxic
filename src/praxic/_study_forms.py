@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (
 from ._studio_task import perform
 from ._studio_widgets import button, layout, text
 from ._workflow_forms import ERRORS, FD, Form, choice
-from .study import FILE_KINDS, KINDS, _study_file, add_study_entry, create_study
+from .study import FILE_KINDS, KINDS, _open_revision, _study_file, add_study_entry, create_study
+from .study_exchange import _home_path
 
 RELATIONS = {"supports": "Supports", "contradicts": "Contradicts", "depends_on": "Depends on"}
 INCOMING = {"supports": "Supported by", "contradicts": "Contradicted by", "depends_on": "Used by"}
@@ -26,6 +27,10 @@ class NewStudyForm(Form):
         self.title = QLineEdit()
         self.title.setPlaceholderText("What are you investigating?")
         self.field("Title", self.title)
+        warning = text("A home directory in the title will prevent archive sharing.", "warning", wrap=True)
+        self.body.addWidget(warning)
+        warning.hide()
+        self.title.textChanged.connect(lambda value: warning.setVisible(_home_path(value)))
         self.body.addWidget(text("New notebook", "label"))
         row = layout(horizontal=True, gap=8)
         self.path = QLineEdit(str(self.root / "study.json"))
@@ -56,6 +61,8 @@ class NoteForm(Form):
         self.path, self.revision = owner.path, owner.revision
         self.entry = None
         self.links = {key: [] for key in RELATIONS}
+        self.targets = owner.entries
+        self.invalid_links = set()
         self.files = {}
         self.initial = statement
         screen = self.screen().availableGeometry()
@@ -82,6 +89,10 @@ class NoteForm(Form):
         self.message.setAccessibleName("Note text")
         self.message.setMinimumHeight(78)
         self.body.addWidget(self.message, 1)
+        warning = text("Home directory detected. A pack cannot include this note.", "warning", wrap=True)
+        self.body.addWidget(warning)
+        warning.setVisible(_home_path(statement))
+        self.message.textChanged.connect(lambda: warning.setVisible(_home_path(self.message.toPlainText())))
         self.body.addWidget(text("Links to earlier notes", "label"))
         line = layout(horizontal=True, gap=8)
         self.relation = choice([(label, name) for name, label in RELATIONS.items()])
@@ -123,8 +134,11 @@ class NoteForm(Form):
             self.link()
         if report is not None:
             self.attach(report, "run", expected=report_id)
+        self.initial_items = self._items()
+        self.reload_button = button("Reload and keep draft", role="link", action=self.refresh)
+        self.actions.insertWidget(0, self.reload_button)
         self.submit.setDefault(False)
-        for ctrl in (self.link_button, self.attach_button, self.remove, self.submit):
+        for ctrl in (self.link_button, self.attach_button, self.remove, self.submit, self.reload_button):
             ctrl.setAutoDefault(False)
         self.message.setFocus()
 
@@ -132,6 +146,43 @@ class NoteForm(Form):
         item = QListWidgetItem(label, self.items)
         item.setData(Qt.ItemDataRole.UserRole, (what, key))
         self.items.setCurrentItem(item)
+
+    def _items(self):
+        return [self.items.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.items.count())]
+
+    def refresh(self):
+        """Retain the typed note and each reviewed file digest, even across a conflicting append."""
+        try:
+            data, revision = _open_revision(self.path)
+        except ERRORS as exc:
+            self.problem.setText(str(exc))
+            self.problem.show()
+            return
+        entries = {item["id"]: item for item in data["entries"]}
+        for i, (relation, key) in enumerate(self._items()):
+            if relation == "file":
+                continue
+            old = self.targets.get(key)
+            # An incoming link from a newly appended note leaves its target intact.
+            if not old or key not in entries or any(old[k] != entries[key][k]
+                    for k in ("kind", "text", "files", *RELATIONS)):
+                self.invalid_links.add((relation, key))
+                self.items.item(i).setText(f"Review   ·   {RELATIONS[relation]}   ·   {key}")
+        self.targets, self.revision = entries, revision
+        target = self.target.currentData()
+        self.target.clear()
+        for key, entry in entries.items():
+            self.target.addItem(key + "   " + " ".join(entry["text"].split())[:52], key)
+        self.target.setCurrentIndex(max(0, self.target.findData(target)))
+        for control in (self.target, self.relation, self.link_button):
+            control.setEnabled(bool(entries))
+        messages = [f"Reloaded {data['title'][:80]}. Review your draft before appending."]
+        if self.invalid_links:
+            messages.append("Remove flagged links to changed or missing notes before linking again.")
+        if self.key.text().strip() in entries:
+            messages.append("Choose a new note ID. Another note now uses this one.")
+        self.problem.setText(" ".join(messages))
+        self.problem.show()
 
     def link(self):
         relation, key = self.relation.currentData(), self.target.currentData()
@@ -181,11 +232,12 @@ class NoteForm(Form):
                 del self.files[key]
             else:
                 self.links[what].remove(key)
+                self.invalid_links.discard((what, key))
             self.problem.hide()
 
     def reject(self):
-        if self.message.toPlainText() != self.initial or self.key.isModified():
-            answer = QMessageBox.question(self, "Discard note?", "Discard the text you entered?",
+        if self.message.toPlainText() != self.initial or self.key.isModified() or self._items() != self.initial_items:
+            answer = QMessageBox.question(self, "Discard note?", "Discard the draft and its attachments?",
                                           QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
                                           QMessageBox.StandardButton.Cancel)
             if answer != QMessageBox.StandardButton.Discard:
@@ -193,6 +245,8 @@ class NoteForm(Form):
         super().reject()
 
     def commit(self):
+        if self.invalid_links:
+            raise ValueError("Remove flagged links to changed or missing notes before linking again.")
         entry_id, kind = self.key.text().strip(), self.kind.currentData()
         note = self.message.toPlainText().strip()
         files = [(value[0], name) for name, value in self.files.items()]

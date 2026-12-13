@@ -64,10 +64,19 @@ def _subset(book, ids):
     return {**book, "entries": [e for k, e in entries.items() if k in selected]}
 
 
-def _paths(book):
-    for text in [book["title"], *(e["text"] for e in book["entries"])]:
-        if re.search(r"(?i)(?:[/\\](?:home|users|root)[/\\]|~[/\\])", text):
-            raise ValueError("Home path in study text")
+def _home_path(text):
+    # A web link to a researcher's profile can contain /users/ in its route.
+    local = re.sub(r"(?i)\bhttps?://[a-z0-9][a-z0-9.:-]*/[\w.%+~/-]*", "", text)
+    return bool(re.search(r"(?i)(?:[/\\](?:home|users|root)[/\\]|~[/\\])", local))
+
+
+def _paths(book, *, for_sharing=True):
+    if for_sharing:
+        if _home_path(book["title"]):
+            raise ValueError("Home path in study title")
+        for entry in book["entries"]:
+            if _home_path(entry["text"]):
+                raise ValueError(f"Home path in study text for {entry['id']}. Exclude this note before sharing.")
     paths = {}
     for entry in book["entries"]:
         for item in entry["files"]:
@@ -137,7 +146,7 @@ def _bounded(root, name, limit):
         return raw
 
 
-def _prepare(notebook, entry_ids, include):
+def _prepare(notebook, entry_ids, include, *, for_sharing=True):
     path = Path(notebook)
     included = _unique(include)
     payload = {}
@@ -150,7 +159,7 @@ def _prepare(notebook, entry_ids, include):
             raise ValueError("Empty entry selection")
         book = _subset(book, ids)
         order = _validate(book, _BOOK)
-        paths = _paths(book)
+        paths = _paths(book, for_sharing=for_sharing)
         if set(included) - paths.keys():
             raise ValueError("Only referenced files in this selection can be included")
         files = []
