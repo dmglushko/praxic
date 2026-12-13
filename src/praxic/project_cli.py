@@ -15,6 +15,7 @@ def register(subparsers) -> None:
     pack.add_argument("-o", "--output", required=True, type=Path, help="New archive")
     pack.add_argument("--include-inputs", action="store_true", help="Embed raw data (default hashes only)")
     pack.add_argument("--protocol", type=Path, help="Review protocol JSON")
+    pack.add_argument("--settings", type=Path, metavar="PATH", help="Include project settings as praxic.json")
     pack.add_argument("--preset", help="Built-in preset name or local preset JSON")
     inspect = actions.add_parser("inspect", help="Check integrity and list declared files")
     restore = actions.add_parser("restore", help="Verify and restore to a new directory")
@@ -31,7 +32,7 @@ def dispatch(args) -> int:
     try:
         if args.project_cmd == "pack":
             index = pack_project(args.workflow, args.output, include_inputs=args.include_inputs,
-                                 protocol=args.protocol, preset=args.preset)
+                                 protocol=args.protocol, preset=args.preset, settings=args.settings)
         elif args.project_cmd == "restore":
             inputs = {}
             for item in args.input:

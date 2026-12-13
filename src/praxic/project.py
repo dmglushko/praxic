@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 
 from ._evidence import load_json
 from ._review_protocol import parse
+from .config import read_config
 from .modules import MANIFEST, _path_problem
 from .presets import load_preset, preset_catalog
 from .workflow import load_workflow
@@ -82,16 +83,26 @@ def _document(path):
 
 
 @_validate_shapes
-def _declarations(workflow, protocol, preset):
+def _declarations(workflow, protocol, preset, settings):
     """Check local paths before the workflow loader resolves any of them."""
     root = workflow.parent
     files = {}
+    sources = set()
 
     def add(name, role, source=None, **extra):
         name = _relative(name)
         if name in files:
             raise ValueError(f"duplicate project path: {name}")
-        files[name] = (_file(source if source is not None else root / name), dict(role=role, **extra))
+        # Praxic automatically loads this file when running from the restored directory.
+        if name.casefold() == "praxic.json" and role != "settings":
+            raise ValueError("praxic.json is reserved for project settings")
+        path = _file(source if source is not None else root / name)
+        info = path.stat()
+        identity = (info.st_dev, info.st_ino)
+        if identity in sources:
+            raise ValueError(f"duplicate project source for {name}")
+        sources.add(identity)
+        files[name] = (path, dict(role=role, **extra))
 
     add("workflow.json", "workflow", workflow)
     doc = _document(workflow)
@@ -115,6 +126,8 @@ def _declarations(workflow, protocol, preset):
     if preset is not None:
         add("preset.json", "preset", preset)
         load_preset(_document(preset))
+    if settings is not None:
+        add("praxic.json", "settings", settings)
     names = {name.casefold() for name in files}
     if len(names) != len(files) or any(str(parent) in names for name in names for parent in Path(name).parents):
         raise ValueError("duplicate or conflicting project paths ignoring case")
@@ -151,7 +164,8 @@ def _header(index):
 
 
 def pack_project(workflow: str | Path, archive: str | Path, *, include_inputs: bool = False,
-                 protocol: str | Path | None = None, preset: str | Path | None = None) -> dict:
+                 protocol: str | Path | None = None, preset: str | Path | None = None,
+                 settings: str | Path | None = None) -> dict:
     """Create a new deterministic handoff, omitting raw inputs by default."""
     if type(include_inputs) is not bool:
         raise ValueError("include_inputs must be a boolean")
@@ -162,12 +176,17 @@ def pack_project(workflow: str | Path, archive: str | Path, *, include_inputs: b
             definition = load_preset(preset)
             preset = Path(tmp) / "preset.json"
             preset.write_text(json.dumps(definition, sort_keys=True) + "\n", encoding="utf-8")
-        files = _declarations(workflow / "workflow.json" if workflow.is_dir() else workflow, protocol, preset)
+        files = _declarations(workflow / "workflow.json" if workflow.is_dir() else workflow,
+                              protocol, preset, settings)
         records = []
         for name, (path, fields) in sorted(files.items()):
             record = dict(path=name, size=path.stat().st_size, included=fields["role"] != "input" or include_inputs,
                           **fields)
-            record["sha256"] = _copy(path, record)
+            if fields["role"] == "settings":
+                # Bind the archive to the exact bytes that passed validation.
+                _, record["sha256"] = read_config(path, scope="project")
+            else:
+                record["sha256"] = _copy(path, record)
             records.append(record)
         index = {"praxic_project": 1, "files": records}
         out = archive.open("xb")
@@ -217,9 +236,14 @@ def _unpack(archive, root):
         if stream.read(1):
             raise ValueError("trailing bytes in project archive")
 
-    files = _declarations(root / "workflow.json",
-                          root / "review.json" if records.get("review.json", {}).get("role") == "protocol" else None,
-                          root / "preset.json" if records.get("preset.json", {}).get("role") == "preset" else None)
+    def optional(name, role):
+        return root / name if records.get(name, {}).get("role") == role else None
+
+    settings = optional("praxic.json", "settings")
+    if settings is not None:
+        read_config(settings, scope="project")
+    files = _declarations(root / "workflow.json", optional("review.json", "protocol"),
+                          optional("preset.json", "preset"), settings)
     if list(records) != sorted(files):
         raise ValueError("inventory differs from declared files")
     for name, (_, fields) in files.items():

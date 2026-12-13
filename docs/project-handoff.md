@@ -1,8 +1,42 @@
 # Hand off a workflow
 
-Run these commands from the repository root with Praxic installed. Packing,
-inspection and restoration are offline. They validate declarations and Python
-syntax without importing or running project code.
+Packing, inspection and restoration are offline. They validate declarations
+and Python syntax without importing or running project code.
+
+## Share a runnable starter
+
+With Praxic installed, create a starter or use an existing one. The pack
+command includes the starter's sample data, review protocol and project
+settings. Check that the data is safe to share before using `--include-inputs`.
+
+```sh
+praxic new simulation --preset numerical-simulation
+praxic project pack simulation -o simulation.praxic --include-inputs \
+  --protocol simulation/review.json --settings simulation/praxic.json
+```
+
+On the receiving machine, inspect and restore the archive. Verify its
+source and read the code before running it. Change into the restored
+directory so Praxic finds `praxic.json` in the current directory.
+
+```sh
+praxic project inspect simulation.praxic
+praxic project restore simulation.praxic simulation-copy
+cd simulation-copy
+praxic workflow run . -o run
+praxic review run --protocol review.json
+```
+
+`--settings PATH` copies exactly one project configuration to `praxic.json`,
+preserving its bytes and SHA-256. Packing, inspection and restoration reject
+machine scope, machine-only settings and unknown fields. Packing never merges
+environment overrides or machine defaults. Normal local overrides and limits
+still apply when running the restored workflow. Without `--settings`, packing
+skips project settings even when a starter has them.
+
+## Share a workflow without its input data
+
+Run this example from the repository root.
 
 ```sh
 praxic project pack examples/modules/workflow.json -o smoothing.praxic \
@@ -41,18 +75,20 @@ results after execution.
 ## What travels
 
 Only `workflow.json`, referenced module manifests, their entry and declared
-code files, requested review documents and explicitly included inputs are
-copied. No directory scan, environment, cache, settings file or credential
-store is needed. Source and mapping locations are never added to the index.
+code files, requested review documents, explicit project settings and
+explicitly included inputs are copied. Packing skips unrelated files such as
+the starter README, saved runs and caches. Source and mapping locations are
+never added to the index.
 Review declared content for embedded secrets and machine dependencies before
 sharing. Praxic rejects common sensitive filenames and absolute paths in JSON
 metadata but cannot detect secrets in arbitrary code or data.
 
 Use portable relative names following the module filename rules. Hidden
-paths, links, special files and conflicting names are rejected. Keep the
-local files and parent directories stable during the operation. Allow enough
-temporary disk space for the included files during inspection and the full
-project during restore.
+paths, links, special files and conflicting names are rejected. Reserve
+`praxic.json` at the project root for settings. A single source file cannot
+serve multiple roles. Keep local files and parent directories stable during
+the operation. Allow enough temporary disk space for the included files
+during inspection and the full project during restore.
 
 ## Format and Python API
 
@@ -64,7 +100,7 @@ the recorded sizes. There are no timestamps, link records or host permissions.
 Only executable runtime entry points receive execute permission.
 
 `praxic.project` exposes `pack_project(workflow, archive, *, include_inputs=False,
-protocol=None, preset=None)`, `inspect_project(archive)` and
+protocol=None, preset=None, settings=None)`, `inspect_project(archive)` and
 `restore_project(archive, directory, *, inputs=None)`. Each returns the archive
 inventory. Pass a dictionary of workflow input names to local paths as
 `inputs`. The inventory's `included` flags always describe the archive.
