@@ -7,16 +7,16 @@ from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from typing import Any
 
-from .resident import Handle, ResidentBudgetError, ResidentError, ResidentSession
+from .resident import Handle, ResidentBudgetError, ResidentError, ResidentSession, _device_label
 
 __all__ = ["ResidentStream"]
 
 
 def _check_size(session: ResidentSession, handle: Handle, expected: int) -> None:
-    # Session declarations can overestimate storage. Here even a short tail is an error.
+    # Session declarations can overestimate storage. A stream needs exact window sizes.
     size = getattr(session.get(handle), "nbytes", expected)
-    if handle.nbytes != expected or type(size) is not int or size != expected:
-        raise ResidentError(f"expected a fresh value of exactly {expected} bytes")
+    if type(size) is not int or size != expected:
+        raise ResidentError(f"expected a value of exactly {expected} bytes")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -40,6 +40,7 @@ class ResidentStream:
     def __post_init__(self) -> None:
         if not isinstance(self.device, str) or not self.device.strip():
             raise ValueError("device must be an explicit label")
+        object.__setattr__(self, "device", _device_label(self.device))
         for name in ("items", "block_items", "item_bytes", "accumulator_bytes"):
             value = getattr(self, name)
             minimum = 0 if name == "items" else 1
@@ -53,9 +54,10 @@ class ResidentStream:
         """Check the device limit without generating data or reserving space."""
         budget = session.budget(self.device)
         full, tail = divmod(self.items, self.block_items)
-        peak = self.accumulator_bytes + min(self.items, self.block_items) * self.item_bytes
+        live = session._live_bytes((self.device,))[self.device]
+        peak = live + self.accumulator_bytes + min(self.items, self.block_items) * self.item_bytes
         if budget is not None and peak > budget:
-            raise ResidentBudgetError(f"stream needs {peak} bytes on {self.device}, budget is {budget}")
+            raise ResidentBudgetError(f"stream needs {peak} live bytes on {self.device}, budget is {budget}")
         return {
             "device": self.device,
             "input_bytes": self.items * self.item_bytes,
@@ -64,6 +66,20 @@ class ResidentStream:
             "peak_bytes": peak,
         }
 
+    def _allocate(
+        self, session: ResidentSession, nbytes: int, fn: Callable[..., Any], *args: int
+    ) -> Handle:
+        def fresh():
+            value = fn(*args)
+            # Reject aliases before call() treats the return as an in-place mutation,
+            # which could resize or invalidate another caller's entry.
+            if id(value) in session._by_object:
+                del value
+                raise ResidentError("stream callbacks must allocate fresh values")
+            return value
+
+        return session.call(fresh, device=self.device, nbytes=nbytes)
+
     def __call__(
         self, session: ResidentSession, *, cancelled: Callable[[], bool] | None = None
     ) -> tuple[Handle, dict[str, int | str]]:
@@ -71,7 +87,7 @@ class ResidentStream:
         self.plan(session)
         if cancelled is not None and cancelled():
             raise CancelledError()
-        acc = session.call(self.initialize, device=self.device, nbytes=self.accumulator_bytes)
+        acc = self._allocate(session, self.accumulator_bytes, self.initialize)
         try:
             _check_size(session, acc, self.accumulator_bytes)
             blocks = processed = 0
@@ -79,7 +95,7 @@ class ResidentStream:
             for start in range(0, self.items, self.block_items):
                 stop = min(start + self.block_items, self.items)
                 size = (stop - start) * self.item_bytes
-                with session.call(self.generate, start, stop, device=self.device, nbytes=size) as block:
+                with self._allocate(session, size, self.generate, start, stop) as block:
                     _check_size(session, block, size)
                     peak = max(peak, acc.nbytes + block.nbytes)
                     if self.update(session.get(acc), session.get(block)) is not None:

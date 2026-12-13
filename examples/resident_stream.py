@@ -2,8 +2,7 @@
 
 from array import array
 
-from praxic.resident import ResidentSession
-from praxic.resident_stream import ResidentStream
+from praxic import ResidentSession, ResidentStream
 
 
 def generate(start, stop):

@@ -26,7 +26,7 @@ import itertools
 import re
 import weakref
 from collections import OrderedDict, deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Self
 
 from .memory import parse_memory_size
@@ -501,6 +501,16 @@ class ResidentSession:
     def _collect(self) -> None:
         while self._dropped:
             self._unhold(self._dropped.popleft())
+
+    def _live_bytes(self, devices: Iterable[str]) -> dict[str, int]:
+        """Snapshot held and pinned charges on normalized devices without evicting cache entries."""
+        self._open()
+        live = dict.fromkeys(devices, 0)
+        # _by_object contains each root once, even when only aliases hold it.
+        for root in self._by_object.values():
+            if root.device in live and not root.evictable():
+                live[root.device] += root.nbytes
+        return live
 
     def _label(self, device: str | None) -> str:
         return self.default_device if device is None else _device_label(device)

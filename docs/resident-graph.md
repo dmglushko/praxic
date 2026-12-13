@@ -49,6 +49,8 @@ processing example. It removes the DC offset, checks RMS amplitude against
   handles it acquired, including earlier outputs, and propagates the
   exception. Use `with` or call `run.close()` to release successful outputs.
   Session caches and callable side effects can survive a failed run.
+  To skip an independent branch, declare it in a separate graph. Both
+  graphs can borrow the same handles from one session.
 
 ## Move data explicitly
 
@@ -76,14 +78,18 @@ release. Transfer records include both devices and both endpoint sizes.
 They describe the declared operation, not measured bus traffic. A run
 adds cache hits, handle charges and session usage after releases.
 
-The plan counts each bound input root once throughout the run and charges
-each declared result before releasing its inputs. It assumes distinct
-results and a cold cache. The order is deterministic for a given declaration
-order and does not minimize memory. A plan can overestimate alias or cache
-hits. Unrelated handles, pinned values and retained caches can increase
-actual usage. The session enforces its own budget at each call. Sizes are
-integer bytes for payload accounting and exclude allocator overhead,
-temporary workspace and references held outside the session.
+On each device in the graph, the plan starts with the bytes held by all
+live handles and pinned cache entries in the session. This includes borrowed
+inputs and unrelated values. Aliases count once. Released, evictable cache
+entries are excluded and can raise actual usage until the session needs room.
+
+The plan charges each declared result before releasing its inputs. It assumes
+distinct results and a cold cache, so it can overestimate the space needed
+when a stage would return an alias or hit a cache entry. The order is
+deterministic for a given declaration order and does not minimize memory.
+The session enforces its own budget at each call. Sizes are integer bytes
+for payload accounting and exclude allocator overhead, temporary workspace
+and references held outside the session.
 
 Reuse is opt-in per stage. Supply a stable `key` for a pure callable and
 reuse the same session, callable and unchanged input entries. Include any

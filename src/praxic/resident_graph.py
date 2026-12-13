@@ -159,9 +159,8 @@ class ResidentGraph:
         for source, consumer in last_use.items():
             releases[consumer].append(source)
 
-        live = dict.fromkeys(budgets, 0)
-        for root in set(roots.values()):
-            live[root.device] += root.nbytes
+        # Borrowed inputs are already held in the session, along with unrelated live values.
+        live = session._live_bytes(budgets)
         peak = live.copy()
         steps = []
         for name in names:

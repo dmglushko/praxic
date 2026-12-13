@@ -96,6 +96,57 @@ def test_explicit_transfers_and_reuse():
         assert session.usage("cuda:0") == 0
 
 
+def test_pinned_transfer_target_refused_before_any_stage():
+    with ResidentSession({"cpu": 4, "cuda:0": 7}) as session:
+        with session.call(Opaque, "cuda:0", device="cuda:0", key="reserved", pin=True):
+            pass
+        graph = ResidentGraph(session)
+        graph.stage("start", pytest.fail, device="cpu", nbytes=4)
+        graph.transfer("upload", pytest.fail, "start", device="cuda:0", nbytes=4)
+        before = session.summary()
+        for action in (graph.plan, graph.run):
+            with pytest.raises(ResidentBudgetError, match="8 live bytes on cuda:0"):
+                action("upload")
+            assert session.summary() == before
+
+
+def test_plan_counts_held_roots_once_and_leaves_eviction_to_execution():
+    with ResidentSession({"cpu": 10}) as session:
+        graph = ResidentGraph(session)
+        with session.put(Opaque()) as raw:
+            graph.input("a", session.put(session.get(raw)))
+            graph.input("b", session.put(session.get(raw)))
+        other = session.put(Opaque(nbytes=2))
+        with session.call(Opaque, key="released"):
+            pass
+        graph.stage("out", lambda a, b: Opaque(), "a", "b", device="cpu", nbytes=4)
+        plan = graph.plan("out")
+        assert plan["peak_bytes"] == {"cpu": 10}
+        assert session.evictions == 0 and session.usage() == 10
+        with graph.run("out") as run:
+            step, = run.report["stages"]
+            assert step["live_after"] == step["session_used_after"] == {"cpu": 10}
+            assert session.evictions == 1
+        assert other.alive and session.usage() == 6
+
+
+def test_output_selection_keeps_disconnected_stages_and_releases_their_results():
+    calls = []
+
+    def observe():
+        calls.append("observed")
+        return Opaque()
+
+    with ResidentSession({"cpu": 8}) as session:
+        graph = ResidentGraph(session)
+        graph.stage("wanted", Opaque, device="cpu", nbytes=4)
+        graph.stage("observe", observe, device="cpu", nbytes=4)
+        with graph.run("wanted") as run:
+            assert calls == ["observed"] and list(run.outputs) == ["wanted"]
+            assert session.usage() == 4 and session.peak() == 8
+        assert session.usage() == 0
+
+
 @pytest.mark.parametrize(
     "problem, error",
     [

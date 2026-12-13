@@ -8,6 +8,8 @@ steps inside one stage: a `ResidentSession` runs ordinary Python callables,
 keeps what they return as live objects in CPU or GPU memory and passes them
 to the next step as they are. For a graph of connected operations with
 planned transfers and last-use cleanup, see [ResidentGraph](resident-graph.md).
+For a generated input larger than the device budget, use
+[ResidentStream](resident-stream.md) to reduce one window at a time.
 
 A session never serializes, hashes, copies, converts or moves a value. It
 does not write to disk, does not open the network, and needs nothing beyond

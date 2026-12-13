@@ -1,7 +1,8 @@
 # Stream a generated input through Resident
 
-Use `from praxic.resident_stream import ResidentStream` to fold a logical input
-into one fixed-size result in the current process. The input can exceed the
+Use `from praxic import ResidentSession, ResidentStream` to fold a logical
+input into one fixed-size result in the current process. For the standalone
+package, import both names from `praxic_resident`. The input can exceed the
 device budget because the generator only needs to build the current window.
 
 Run [the integer sum example](../examples/resident_stream.py) from the checkout
@@ -27,13 +28,15 @@ except that `items` can be zero.
 
 `stream.plan(session)` returns a JSON-safe dictionary with the device,
 input bytes, block count, partial tail bytes (zero for complete blocks), and
-peak bytes. It uses constant space and calls no callbacks. For block length
-$B$, item width $w$ and accumulator size $A$, the declared peak is
-$A + w\min(N,B)$. An empty run returns the initialized accumulator.
+peak bytes. It calls no callbacks and uses constant space in the input length.
+For block length $B$, item width $w$ and accumulator size $A$, the stream
+needs $A + w\min(N,B)$ bytes. An empty run returns the initialized accumulator.
 
-The plan checks the device's total budget. It reserves nothing. At execution
-the session checks available space before each allocation. Other live or pinned
-values can still cause refusal. Released cache entries may be evicted.
+The plan's `peak_bytes` adds the bytes already held by live handles and pinned
+cache entries on that device, counting aliases once. Evictable cache entries
+can stay resident until the session needs room. Planning reserves nothing.
+Calling the stream repeats the check before initialization, and the session
+checks space again before each allocation.
 
 ```python
 result, metrics = stream(session, cancelled=stop_event.is_set)
@@ -50,12 +53,17 @@ the stream with a tight budget. Metrics contain only `device`, `processed_bytes`
 
 ## Accounting and placement
 
-The peak counts the stream's charged payload bytes. Allow extra room for
-interpreter overhead, allocator pools, asynchronous work and callback scratch
-space such as a GPU reduction temporary. The runner schedules no transfers or
-synchronization. Select the backend device and execution stream in caller code.
+The run's `metrics["peak_bytes"]` counts only the accumulator and largest
+block. With 8 bytes already pinned, the integer sum example needs
+a budget of 32,784 bytes and still reports 32,776 bytes in its run metrics.
+Allow extra room for interpreter overhead, allocator pools, asynchronous work
+and callback scratch space such as a GPU reduction temporary. The runner
+schedules no transfers or synchronization. Select the backend device and
+execution stream in caller code.
 Use the session's `device_of` hook to verify placement. Arrays reporting
 integer `.nbytes` are checked against declarations. For opaque values without
-that attribute, sizes are trusted. Use independent storage and avoid reentering
-the session from callbacks. A retained exception traceback can keep callback
-arguments alive even after their handles have been released.
+that attribute, sizes are trusted. Returning an object already held by the
+session raises `ResidentError`. Distinct views can still share storage, so
+allocate independent buffers and avoid reentering the session from callbacks.
+A retained exception traceback can keep callback arguments alive even after
+their handles have been released.

@@ -5,8 +5,7 @@ from concurrent.futures import CancelledError
 
 import pytest
 
-from praxic.resident import ResidentBudgetError, ResidentError, ResidentSession, WrongDeviceError
-from praxic.resident_stream import ResidentStream
+from praxic import ResidentBudgetError, ResidentError, ResidentSession, ResidentStream, WrongDeviceError
 
 
 class Opaque:
@@ -128,6 +127,17 @@ def test_callback_failure(stage):
         assert session.usage("cuda:0") == 0
 
 
+@pytest.mark.parametrize("stage", ["initialize", "generate"])
+def test_alias_rejected_before_it_can_invalidate_an_existing_entry(stage):
+    with ResidentSession(default_device="cuda:0") as session:
+        with session.call(Opaque, 8, key="other", pin=True) as other:
+            value = session.get(other)
+            with pytest.raises(ResidentError, match="fresh"):
+                stream(**{stage: lambda *args: value})(session)
+            assert session.get(other) is value and session.usage() == 8
+        assert session.usage() == 8 and session.invalidate("other") == 1
+
+
 def test_cancellation_between_blocks_preserves_other_handles():
     with ResidentSession() as session:
         with session.put(Opaque(9), device="cuda:0") as other:
@@ -147,7 +157,7 @@ def test_wrong_device_and_accumulator_resize():
         assert session.usage("cuda:0") == 0
 
 
-def test_cupy_sum():
+def test_cupy_sum(monkeypatch):
     cp = pytest.importorskip("cupy")
     try:
         if not cp.cuda.runtime.getDeviceCount():
@@ -155,34 +165,85 @@ def test_cupy_sum():
     except cp.cuda.runtime.CUDARuntimeError as exc:
         pytest.skip(str(exc))
 
+    def refuse(*args, **kwargs):
+        pytest.fail("intermediate copied to host")
+
+    class DeviceOnly(cp.ndarray):
+        get = item = tolist = __array__ = __iter__ = __int__ = refuse
+
     def update(acc, block):
+        assert isinstance(block, DeviceOnly)
+        assert acc.device == block.device == cp.cuda.Device(0)
         acc += block.sum()
 
     items = 100_003
     run = stream(
         items=items, block_items=1024, item_bytes=8, accumulator_bytes=8,
         initialize=lambda: cp.zeros((), dtype=cp.int64),
-        generate=lambda a, b: cp.arange(a, b, dtype=cp.int64), update=update,
+        generate=lambda a, b: cp.arange(a, b, dtype=cp.int64).view(DeviceOnly), update=update,
     )
-    with cp.cuda.Device(0), ResidentSession(
+    pool = cp.cuda.MemoryPool()
+    with cp.cuda.Device(0), cp.cuda.using_allocator(pool.malloc), ResidentSession(
         {"cuda:0": 8200}, default_device="cuda:0", device_of=lambda x: f"cuda:{x.device.id}"
     ) as session:
+        monkeypatch.setattr(cp, "asnumpy", refuse)
+        with session.call(cp.zeros, 1, key="pinned", pin=True):
+            pass
+        with pytest.raises(ResidentBudgetError):
+            run(session)
+        assert session.uncached == 0
+        session.invalidate("pinned")
+        polls = iter([False, False, True])
+        with pytest.raises(CancelledError):
+            run(session, cancelled=lambda: next(polls))
+        assert session.usage() == pool.used_bytes() == 0
         result, metrics = run(session)
         with result:
+            assert session.usage() == 8 and metrics["blocks"] == 98
             assert session.get(result).item() == items * (items - 1) // 2
             assert metrics["peak_bytes"] == session.peak() == 8200
-        assert session.usage() == 0
+        assert session.usage() == pool.used_bytes() == 0
 
 
-def test_live_handle_prevents_block_allocation():
+@pytest.mark.parametrize("pinned", [False, True])
+def test_live_storage_refused_before_initialization(pinned):
     def forbidden(*args):
-        pytest.fail("generator ran without room for its block")
+        pytest.fail("callback ran without room for the stream")
 
     with ResidentSession({"cuda:0": 11}, default_device="cuda:0") as session:
-        with session.put(Opaque(1)) as other:
-            with pytest.raises(ResidentBudgetError):
-                stream(generate=forbidden)(session)
-            assert session.usage() == 1 and other.alive
+        other = session.call(Opaque, 1, key="other", pin=pinned)
+        if pinned:
+            session.release(other)
+        run = stream(device=" CUDA:0 ", initialize=forbidden, generate=forbidden)
+        before = session.summary()
+        for action in (run.plan, run):
+            with pytest.raises(ResidentBudgetError, match="12 live bytes on cuda:0"):
+                action(session)
+            assert session.summary() == before
+
+
+def test_stream_plan_reclaims_cache_and_counts_aliases_once():
+    with ResidentSession({"cpu": 9, "cuda:0": 13}) as session:
+        with session.put(Opaque(9, "cpu")), session.put(Opaque(2), device="cuda:0") as original:
+            alias = session.put(session.get(original), device="cuda:0")
+            with session.call(Opaque, 11, device="cuda:0", key="released"):
+                pass
+            run = stream()
+            assert run.plan(session)["peak_bytes"] == 13 and session.evictions == 0
+            result, metrics = run(session)
+            with result:
+                assert session.evictions == 1 and metrics["peak_bytes"] == 11
+                assert alias.alive and session.usage("cuda:0") == 5
+            session.release(alias)
+
+
+def test_stream_plan_collects_dropped_handles_and_refuses_closed_sessions():
+    with ResidentSession({"cuda:0": 11}, default_device="cuda:0") as session:
+        dropped = session.put(Opaque(1))
+        del dropped
+        assert stream().plan(session)["peak_bytes"] == 11
+    with pytest.raises(ResidentError, match="closed"):
+        stream().plan(session)
 
 
 def test_logical_terabytes_with_opaque_blocks():

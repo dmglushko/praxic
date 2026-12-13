@@ -24,10 +24,11 @@ assert not dist.requires and not dist.entry_points
 for name in ("blake3", "praxic", "praxic_cache", "praxic_review", "PySide6"):
     assert find_spec(name) is None, name
 
-from praxic_resident import Handle, ResidentSession, ResidentGraph
+from praxic_resident import Handle, ResidentGraph, ResidentSession, ResidentStream
 
 assert {str(path) for path in dist.files if path.suffix == ".py"} == {
     "praxic_resident/resident_graph.py",
+    "praxic_resident/resident_stream.py",
     "praxic_resident/__init__.py", "praxic_resident/resident.py", "praxic_resident/memory.py",
 }
 with ResidentSession({"cpu": "1K", "cuda:0": "1K"}) as session:
@@ -41,6 +42,17 @@ with ResidentSession({"cpu": "1K", "cuda:0": "1K"}) as session:
     graph.stage("upper", bytearray.upper, "sample", device="cpu", nbytes=3)
     with graph.run("upper") as computed:
         assert session.get(computed.outputs["upper"]) == b"ABC"
+
+    def add(total, block):
+        total[0] += sum(block)
+
+    stream = ResidentStream(
+        device="cpu", items=5, block_items=2, item_bytes=1, accumulator_bytes=1,
+        initialize=lambda: bytearray(1), generate=lambda a, b: bytes(range(a, b)), update=add,
+    )
+    total, metrics = stream(session)
+    with total:
+        assert session.get(total)[0] == 10 and metrics["blocks"] == 3
     opaque = object()
     gpu = session.put(opaque, device="cuda:0", nbytes=32)
     assert session.get(gpu) is opaque and session.usage("cuda:0") == 32

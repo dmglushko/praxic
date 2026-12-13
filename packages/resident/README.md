@@ -40,3 +40,26 @@ with ResidentSession({"cpu": 1024}) as session:
     with graph.run("upper") as result:
         assert session.get(result.outputs["upper"]) == b"ABC"
 ```
+
+For generated data larger than the device budget, keep one block and a
+fixed-size accumulator. Both the graph and stream planners count live and
+pinned values on the devices they use. Released cache entries can be evicted.
+
+```python
+from array import array
+from praxic_resident import ResidentSession, ResidentStream
+
+def add(total, block):
+    total[0] += sum(block)
+
+stream = ResidentStream(
+    device="cpu", items=100_003, block_items=256, item_bytes=8, accumulator_bytes=8,
+    initialize=lambda: memoryview(array("q", [0])),
+    generate=lambda start, stop: memoryview(array("q", range(start, stop))),
+    update=add,
+)
+with ResidentSession({"cpu": 257 * 8}) as session:
+    result, metrics = stream(session)
+    with result:
+        assert session.get(result)[0] == 100_003 * 100_002 // 2
+```

@@ -58,6 +58,7 @@ _EXPORTS = {
     "queue_draft": ("QueueDraft",),
     "queue": ("plan_queue", "queue_status", "request_queue_control", "run_queue"),
     "resident_graph": ("ResidentGraph", "ResidentRun"),
+    "resident_stream": ("ResidentStream",),
     "resident": (
         "Handle", "ResidentBudgetError", "ResidentError", "ResidentSession", "StaleHandleError", "WrongDeviceError",
     ),
