@@ -19,12 +19,17 @@ def register(sub: Any) -> None:
     ):
         child = commands.add_parser(command, help=help_text, description=help_text)
         child.add_argument("suite", type=Path, metavar="SUITE")
+        if command == "run":
+            child.add_argument("--expect-validation", metavar="SHA256",
+                               help="Run only if the validation digest still matches")
         child.add_argument("--json", action="store_true", help="Print a machine-readable report")
 
 
 def dispatch(args: argparse.Namespace) -> int:
-    check = run_suite if args.conformance_cmd == "run" else validate_suite
-    report = check(args.suite)
+    if args.conformance_cmd == "run":
+        report = run_suite(args.suite, expected_validation=args.expect_validation)
+    else:
+        report = validate_suite(args.suite)
     if args.json:
         print(json.dumps(report, indent=2, allow_nan=False))
     else:

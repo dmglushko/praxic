@@ -12,15 +12,40 @@ praxic conformance run examples/contributions/decay/checks/suite.json --json
 
 `validate` reads the suite, manifest, declared files and fixtures. It checks
 all cases without importing the module, running it or checking its installed
-dependencies. Review the paths and the code before running a suite. Relative
+dependencies. Validation writes no files and opens no cache.
+Review the paths and the code before running a suite. Relative
 paths can reach parent directories.
 
 **Only run trusted modules.** `run` executes local code with your permissions.
 It installs nothing. If any case is invalid, no program starts. Otherwise each
 case runs in order with a new private temporary cache, even when two cases have
-identical inputs and settings. Praxic discards the cache after each case.
+identical inputs and settings. As with `module run`, the active
+`machine.max_cores` limit applies. Praxic discards the cache after each case.
 The program can still modify other files. An execution error is recorded and
 Praxic continues with the remaining cases.
+
+## Run the files you reviewed
+
+Save the `validation_sha256` from `validate --json` with the report you reviewed.
+Pass that value to the runner when you are ready to execute the cases.
+
+```sh
+praxic conformance run checks/suite.json --expect-validation "$reviewed_sha256" --json
+```
+
+In Python, use `run_suite(path, expected_validation=reviewed["validation_sha256"])`
+with the dictionary returned by `validate_suite(path)`. The digest covers the
+exact suite bytes, manifest, entry point, declared code files, every fixture
+(even those without a pinned digest), resolved settings and expectations.
+Even a whitespace edit changes the digest. The report's `module.path` preserves
+the relative folder or `module.json` reference as written in the suite.
+
+A mismatch returns `invalid` before any case starts. If the current suite is
+valid, the report shows its newly measured digest and cases without measurements.
+If validation itself fails, the report explains why and omits the digest.
+Review changes before accepting a new digest. Omitting the option runs the
+current valid suite. Execution results retain the digest from before execution.
+The checks cannot prevent concurrent edits or sandbox a program.
 
 ## Write a suite
 
@@ -55,7 +80,12 @@ Derive targets independently and choose tolerances appropriate to the method.
   suite file. Use forward slashes. Each input takes a fixture object with
   `path` and optional `sha256`, or a nonempty array for a multiple input.
   Copy the fixture digest from `validate --json` after reviewing the data.
-  Bare files cannot satisfy ports requiring provenance contracts.
+  For a typed fixture, add `type` and optionally `contract`, as in
+  `{"path": "../rates.json", "type": "parameters/json/decay", "contract": {"unit": "1/s"}}`.
+  Each fixture must declare the properties required by its input port.
+  Praxic checks type compatibility and the declared `unit`, `dtype`, `shape`
+  and `frame` using the same rules as [workflows](workflows.md). It does
+  not infer these properties from file contents.
 - Supply settings as typed JSON values. Omitted settings use manifest defaults.
   Omit `inputs` or `settings` if none are needed.
 - Include at least one declared output or metric per case. For byte-exact

@@ -11,8 +11,13 @@ from fractions import Fraction
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from .cache import Cache
-from .modules import Module, _no_constant, _no_duplicate_keys, _read_regular, _sha256_file, load_module, run_module
+from .cache import Artifact, Cache
+from .config import load_config
+from .hashing import blake3_file
+from .modules import (
+    Module, Port, _TYPE_RE, _declared_artifact, _no_constant, _no_duplicate_keys,
+    _read_regular, _sha256_file, _validate_contract, load_module, run_module,
+)
 
 
 def _object(value: Any, where: str, *fields: str) -> dict[str, Any]:
@@ -39,8 +44,7 @@ def _number(value: Any) -> bool:
     return type(value) is int or (type(value) is float and math.isfinite(value))
 
 
-def _fixture(root: Path, value: Any) -> tuple[Path, dict[str, str]]:
-    spec = _object(value, "fixture", "path", "sha256")
+def _measure(root: Path, spec: dict) -> tuple[Path, str]:
     path = _relative(root, spec.get("path"))
     if not path.is_file() or path.is_symlink():
         raise ValueError(f"expected a regular fixture file at {path}")
@@ -49,7 +53,23 @@ def _fixture(root: Path, value: Any) -> tuple[Path, dict[str, str]]:
         _digest(spec["sha256"], "sha256")
         if digest != spec["sha256"]:
             raise ValueError(f"{path}: expected SHA-256 {spec['sha256']}, measured {digest}")
-    return path, {"path": spec["path"], "sha256": digest}
+    return path, digest
+
+
+def _fixture(root: Path, key: str, value: Any) -> tuple[Path | Artifact, dict]:
+    spec = _object(value, "fixture", "path", "sha256", "type", "contract")
+    path, digest = _measure(root, spec)
+    record = {**spec, "sha256": digest}
+    if "type" not in spec and "contract" not in spec:
+        return path, record
+    kind = spec.get("type")
+    if not isinstance(kind, str) or not _TYPE_RE.fullmatch(kind):
+        raise ValueError(f"inputs.{key}: invalid fixture type {kind!r}")
+    if "contract" in spec:
+        _validate_contract(spec["contract"], f"inputs.{key}")
+    # As in a workflow, attach provenance to a raw file without opening a cache.
+    raw = Artifact(path.resolve(), blake3_file(path), name=key, cached=True, size_bytes=path.stat().st_size)
+    return _declared_artifact(raw, Port(key, kind, contract=spec.get("contract"))), record
 
 
 def _prepare(module: Module, root: Path, case: dict[str, Any]) -> tuple[dict, dict]:
@@ -58,11 +78,11 @@ def _prepare(module: Module, root: Path, case: dict[str, Any]) -> tuple[dict, di
         if isinstance(spec, list):
             if not spec:
                 raise ValueError(f"empty fixture list for {key}")
-            items = [_fixture(root, item) for item in spec]
-            inputs[key] = [path for path, _ in items]
+            items = [_fixture(root, key, item) for item in spec]
+            inputs[key] = [item for item, _ in items]
             fixtures[key] = [record for _, record in items]
         else:
-            inputs[key], fixtures[key] = _fixture(root, spec)
+            inputs[key], fixtures[key] = _fixture(root, key, spec)
     module.check_inputs(inputs)
     settings = module.resolve_settings(_object(case.get("settings", {}), "settings"))
     outputs = _object(case.get("outputs", {}), "outputs")
@@ -89,9 +109,10 @@ def _prepare(module: Module, root: Path, case: dict[str, Any]) -> tuple[dict, di
     }
 
 
-def _run_case(module: Module, inputs: dict, result: dict) -> None:
+def _run_case(module: Module, inputs: dict, result: dict, cpu_limit: int | None) -> None:
     with tempfile.TemporaryDirectory(prefix="praxic-conformance-") as directory:
-        artifacts = run_module(module, inputs, result["settings"], cache=Cache(directory), mode="refresh")
+        artifacts = run_module(module, inputs, result["settings"],
+                               cache=Cache(directory), mode="refresh", cpu_limit=cpu_limit)
         if any(artifact.cached for artifact in artifacts.values()):
             raise RuntimeError("expected fresh outputs")
         outputs = {key: artifact.content_id for key, artifact in artifacts.items()}
@@ -115,7 +136,7 @@ def _run_case(module: Module, inputs: dict, result: dict) -> None:
         result.update(status="failed" if failures else "passed", failures=failures)
 
 
-def _suite(path: str | Path, *, execute: bool) -> dict[str, Any]:
+def _suite(path: str | Path, *, execute: bool, expected_validation: str | None = None) -> dict[str, Any]:
     report: dict[str, Any] = {"status": "invalid", "cases": []}
     try:
         source = Path(path).absolute()
@@ -129,6 +150,7 @@ def _suite(path: str | Path, *, execute: bool) -> dict[str, Any]:
         module = load_module(_relative(source.parent, data.get("module")))
         description = module.to_dict()
         report["module"] = {k: description[k] for k in ("name", "version", "manifest_sha256", "files")}
+        report["module"]["path"] = data["module"]
         if not isinstance(data.get("cases"), list) or not data["cases"]:
             raise ValueError("cases must be a nonempty array")
     except (OSError, ValueError, TypeError, OverflowError, RecursionError) as exc:
@@ -151,8 +173,20 @@ def _suite(path: str | Path, *, execute: bool) -> dict[str, Any]:
     if len(prepared) != len(data["cases"]):
         report["error"] = "invalid cases, no cases executed"
         return report
+    # Freeze the portable validation report before adding any execution results.
+    report["status"] = "valid"
+    snapshot = json.dumps(report, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    digest = hashlib.sha256(snapshot.encode("utf-8")).hexdigest()
+    report["validation_sha256"] = digest
     if not execute:
-        return {**report, "status": "valid"}
+        return report
+    if expected_validation is not None and expected_validation != digest:
+        return {**report, "status": "invalid",
+                "error": f"validation SHA-256 mismatch: expected {expected_validation}, measured {digest}, no cases executed"}
+    try:
+        cpu_limit = load_config().get("machine.max_cores")
+    except (OSError, ValueError) as exc:
+        return {**report, "status": "error", "error": str(exc)}
 
     def recheck(case):
         if _sha256_file(source) != report["suite_sha256"]:
@@ -161,13 +195,13 @@ def _suite(path: str | Path, *, execute: bool) -> dict[str, Any]:
             raise RuntimeError("module files changed after validation")
         for fixtures in case["inputs"].values():
             for fixture in fixtures if isinstance(fixtures, list) else [fixtures]:
-                _fixture(source.parent, fixture)
+                _measure(source.parent, fixture)
 
     for inputs, result in prepared:
         try:
             # Check both sides of execution, including the final test case.
             recheck(result)
-            _run_case(module, inputs, result)
+            _run_case(module, inputs, result, cpu_limit)
             recheck(result)
         except Exception as exc:
             # One failed program must not suppress the remaining results.
@@ -182,6 +216,6 @@ def validate_suite(path: str | Path) -> dict[str, Any]:
     return _suite(path, execute=False)
 
 
-def run_suite(path: str | Path) -> dict[str, Any]:
-    """Validate first, then execute trusted module code locally once per case."""
-    return _suite(path, execute=True)
+def run_suite(path: str | Path, *, expected_validation: str | None = None) -> dict[str, Any]:
+    """Run trusted cases only if valid and, when supplied, matching the reviewed validation digest."""
+    return _suite(path, execute=True, expected_validation=expected_validation)

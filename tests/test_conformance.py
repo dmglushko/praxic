@@ -27,9 +27,13 @@ def test_decay(suite, capsys, monkeypatch, tmp_path):
     validated = json.loads(capsys.readouterr().out)
     assert validated["status"] == "valid"
     assert all("measured" not in case for case in validated["cases"])
-    assert cli("run", str(suite), "--json") == 0
+    digest = validated["validation_sha256"]
+    assert len(bytes.fromhex(digest)) == 32
+    assert validated["module"]["path"] == "../modules/decay"
+    assert cli("run", str(suite), "--expect-validation", digest, "--json") == 0
     report = json.loads(capsys.readouterr().out)
     assert report["status"] == "passed"
+    assert report["validation_sha256"] == digest
     assert report["module"] == validated["module"]
     assert report["module"]["name"] == "decay"
     assert len(report["module"]["files"][1]["sha256"]) == 64
@@ -160,3 +164,101 @@ def test_drift_during_last_case_cannot_pass(suite, file):
     result = run_suite(suite)
     assert result["status"] == "error"
     assert "changed" in result["cases"][0]["error"]
+
+
+@pytest.mark.parametrize("file", [
+    "checks/suite.json", "modules/decay/module.json", "modules/decay/solve.py",
+    "modules/decay/helper.py", "rates.json",
+])
+def test_reviewed_files_changed(suite, file, capsys):
+    marker = instrument(suite)
+    root = suite.parents[1]
+    helper = marker.with_name("helper.py")
+    helper.write_text("# dependency\n")
+    manifest = marker.with_name("module.json")
+    manifest.write_text(json.dumps({**json.loads(manifest.read_text()), "code": [helper.name]}))
+    data = json.loads(suite.read_text())
+    data["module"] += "/module.json"
+    # Only the last case reads the unpinned fixture.
+    (root / "slow.json").write_bytes((root / "rates.json").read_bytes())
+    data["cases"][0]["inputs"]["rates"]["path"] = "../slow.json"
+    suite.write_text(json.dumps(data))
+    reviewed = validate_suite(suite)
+    assert reviewed["module"]["path"] == data["module"]
+    digest = reviewed["validation_sha256"]
+    with (root / file).open("a") as out:
+        out.write(" ")
+    current = validate_suite(suite)
+    assert current["validation_sha256"] != digest
+    report = run_suite(suite, expected_validation=digest)
+    assert report["status"] == "invalid"
+    assert report["validation_sha256"] == current["validation_sha256"]
+    assert report["cases"] == current["cases"]
+    assert report["module"] == current["module"]
+    assert "no cases executed" in report["error"]
+    assert cli("run", str(suite), "--expect-validation", digest, "--json") == 1
+    assert json.loads(capsys.readouterr().out) == report
+    assert not marker.exists()
+
+
+def test_contracted_fixture(suite, monkeypatch):
+    from praxic import conformance
+
+    marker = instrument(suite)
+    manifest = marker.with_name("module.json")
+    module = json.loads(manifest.read_text())
+    module["inputs"]["rates"]["contract"] = {"unit": "1/s", "shape": [None]}
+    manifest.write_text(json.dumps(module))
+    assert validate_suite(suite)["status"] == "invalid"
+    data = json.loads(suite.read_text())
+    for case in data["cases"]:
+        case["inputs"]["rates"].update(type="parameters/json/decay/map",
+                                       contract={"unit": "1/s", "shape": [2]})
+    suite.write_text(json.dumps(data))
+    with monkeypatch.context() as patch:
+        patch.setattr(conformance, "Cache", lambda *args: pytest.fail("validation opened a cache"))
+        reviewed = validate_suite(suite)
+    assert reviewed["status"] == "valid"
+    assert not marker.exists()
+    assert reviewed["cases"][0]["inputs"] == data["cases"][0]["inputs"]
+    report = run_suite(suite, expected_validation=reviewed["validation_sha256"])
+    assert report["status"] == "passed"
+    assert marker.read_text() == "xx"
+
+
+@pytest.mark.parametrize("fields", [
+    {"type": "table/csv"}, {"type": "INVALID"}, {"contract": {"unit": "1/s"}},
+    {"type": "parameters/json/decay", "contract": {"shape": [False]}},
+    {"type": "parameters/json/decay", "contract": {"unit": "Hz"}},
+])
+def test_bad_fixture_declaration(suite, fields):
+    marker = instrument(suite)
+    manifest = marker.with_name("module.json")
+    module = json.loads(manifest.read_text())
+    module["inputs"]["rates"]["contract"] = {"unit": "1/s"}
+    manifest.write_text(json.dumps(module))
+    data = json.loads(suite.read_text())
+    data["cases"] = data["cases"][:1]
+    data["cases"][0]["inputs"]["rates"].update(fields)
+    suite.write_text(json.dumps(data))
+    report = run_suite(suite)
+    assert report["status"] == "invalid"
+    assert "validation_sha256" not in report
+    assert not marker.exists()
+
+
+def test_machine_cpu_limit(suite, monkeypatch, tmp_path):
+    from praxic import new_config
+
+    marker = instrument(suite)
+    manifest = marker.with_name("module.json")
+    manifest.write_text(json.dumps({**json.loads(manifest.read_text()), "resources": {"cpus": 2}}))
+    machine = tmp_path / "machine.json"
+    machine.write_text(json.dumps({**new_config("machine"), "machine": {"max_cores": 1}}))
+    monkeypatch.delenv("PRAXIC_NO_CONFIG", raising=False)
+    monkeypatch.setenv("PRAXIC_MACHINE_CONFIG", str(machine))
+    digest = validate_suite(suite)["validation_sha256"]
+    report = run_suite(suite, expected_validation=digest)
+    assert report["status"] == "error"
+    assert all("limit of 1" in case["error"] for case in report["cases"])
+    assert not marker.exists()
