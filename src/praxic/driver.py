@@ -8,6 +8,7 @@ import contextvars
 import dataclasses
 import functools
 import inspect
+import itertools
 import os
 import signal
 import threading
@@ -1315,6 +1316,53 @@ def _normalize_select(select: Mapping[str, str | Sequence[str]] | None) -> dict[
     return out
 
 
+def _validate_path_selection(
+    seen: Mapping[str, Sequence[str]], selection: Mapping[str, Sequence[str]], *, truncated: bool
+) -> None:
+    for name, labels in selection.items():
+        if name not in seen:
+            if truncated:
+                continue  # may sit behind a stage-output read: checked when the run reaches it
+            known = ", ".join(repr(n) for n in seen) or "none"
+            raise ValueError(f"select: this experiment has no compare() named {name!r} (choices: {known})")
+        unknown = [label for label in labels if label not in seen[name]]
+        if unknown and not truncated:
+            raise ValueError(
+                f"select: compare({name!r}) has no option labelled {', '.join(map(repr, unknown))} "
+                f"(labels: {', '.join(map(repr, seen[name]))})"
+            )
+
+
+def _workflow_paths(
+    sweeps: Mapping[str, Sequence[Any]], selection: Mapping[str, Sequence[str]], limit: int | None
+) -> list[tuple[int, _DiscoveredBranch]]:
+    """Plan a static Workflow in DFS order without visiting excluded combinations."""
+    specs = {name: Compare(values, name=name) for name, values in sweeps.items()}
+    _validate_path_selection({name: spec.labels for name, spec in specs.items()}, selection, truncated=False)
+    axes = []
+    for name, spec in specs.items():
+        # Replay checks the complete original axis, including its unselected options.
+        allowed = set(selection[name]) if name in selection else None
+        labels_d = labels_digest(spec.labels)
+        digests = [value_digest(value) for value in spec.values]
+        options_d = options_digest(digests)
+        axes.append([
+            _ChoiceStep(name, i, label, len(spec.values), labels_d, options_d, digests[i])
+            for i, label in enumerate(spec.labels) if allowed is None or label in allowed
+        ])
+
+    selected = []
+    for path in itertools.product(*axes):
+        # The last sweep varies fastest. Each digit uses the unfiltered axis size.
+        index = 0
+        for step in path:
+            index = index * step.num_options + step.index
+        selected.append((index, _DiscoveredBranch(path)))
+        if limit is not None and len(selected) >= limit:
+            break
+    return selected
+
+
 def _select_paths(
     indexed: list[tuple[int, _DiscoveredBranch]],
     selection: Mapping[str, Sequence[str]],
@@ -1328,24 +1376,13 @@ def _select_paths(
     if not selection:
         return indexed
     seen: dict[str, list[str]] = {}
-    truncated_branches = [(idx, b.truncated) for idx, b in indexed if b.truncated is not None]
+    truncated = any(b.truncated is not None for _, b in indexed)
     for _, branch in indexed:
         for step in branch.path:
             labels = seen.setdefault(step.name, [])
             if step.label not in labels:
                 labels.append(step.label)
-    for name, labels in selection.items():
-        if name not in seen:
-            if truncated_branches:
-                continue  # may sit behind a stage-output read: checked when the run reaches it
-            known = ", ".join(repr(n) for n in seen) or "none"
-            raise ValueError(f"select: this experiment has no compare() named {name!r} (choices: {known})")
-        unknown = [label for label in labels if label not in seen[name]]
-        if unknown and not truncated_branches:
-            raise ValueError(
-                f"select: compare({name!r}) has no option labelled {', '.join(map(repr, unknown))} "
-                f"(labels: {', '.join(map(repr, seen[name]))})"
-            )
+    _validate_path_selection(seen, selection, truncated=truncated)
     kept = []
     for index, branch in indexed:
         labels = {step.name: step.label for step in branch.path}
@@ -1863,7 +1900,13 @@ def run_experiment(
         all_paths: list[_DiscoveredBranch] | None = None
         if max_branches is not None and max_branches <= 0:
             selected = []  # nothing to run: skip the discovery too
-        elif selection or parallel:
+        elif (selection or max_branches is not None) and context_type is RunContext:
+            from .workflow import Workflow
+
+            # Subclasses and custom contexts can change the choice sites or their order.
+            if type(pipeline_fn) is Workflow:
+                selected = _workflow_paths(pipeline_fn.sweeps, selection, max_branches)
+        if selected is None and (selection or parallel):
             all_paths = _discover_branch_paths(pipeline_fn, takes_ctx=takes_ctx, config=config)
             selected = _select_paths(list(enumerate(all_paths)), selection)
             if max_branches is not None:
