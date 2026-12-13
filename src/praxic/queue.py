@@ -307,14 +307,18 @@ def _launch(job, directory):
     job["output"] = str(directory / "run")
     job["stdout"] = str(directory / "stdout.log")
     job["stderr"] = str(directory / "stderr.log")
-    command = (["-m", "praxic", "workflow", "run", job["workflow"]]
+    command = (["-P", "-m", "praxic", "workflow", "run", job["workflow"]]
                if "workflow" in job else [job["script"]])
     argv = ["taskset", "--cpu-list", ",".join(map(str, job["cpu_ids"])),
             sys.executable, *command, "--cores", str(job["cores"]), "--out", job["output"], "--json"]
     env = dict(os.environ, CUDA_VISIBLE_DEVICES=",".join(job["gpu_ids"]))
+    if "workflow" in job:
+        roots = [str(Path(__file__).resolve().parents[1])]
+        roots.extend(p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p)
+        env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(roots))
     bootstrap = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
                  "from praxic.queue import _supervise; sys.exit(_supervise())")
-    argv = [sys.executable, "-c", bootstrap, str(Path(__file__).resolve().parents[1]), *argv]
+    argv = [sys.executable, "-P", "-c", bootstrap, str(Path(__file__).resolve().parents[1]), *argv]
     with open(job["stdout"], "wb") as stdout, open(job["stderr"], "wb") as stderr:
         proc = subprocess.Popen(argv, stdout=stdout, stderr=stderr, stdin=subprocess.DEVNULL,
                                 env=env, start_new_session=True)

@@ -13,30 +13,8 @@ from tempfile import NamedTemporaryFile
 from typing import Any
 
 from ._evidence import load_json
-from .config import config_path, load_config, read_config, resolve_config
+from .config import load_config
 from .queue import _fields, _integer, _plan_queue
-
-
-def _project_settings(directory: Path):
-    """Mirror automatic config discovery in a child started in directory."""
-    directory = directory.resolve()
-    env = os.environ.copy()
-    for key in ("PRAXIC_CONFIG", "PRAXIC_MACHINE_CONFIG", "PRAXIC_CACHE_DIR", "XDG_CONFIG_HOME"):
-        if env.get(key):
-            env[key] = str(directory / Path(env[key]).expanduser())
-    documents = {}
-    if env.get("PRAXIC_NO_CONFIG") != "1":
-        for scope, key in (("project", "PRAXIC_CONFIG"), ("machine", "PRAXIC_MACHINE_CONFIG")):
-            if scope == "project" and not env.get(key):
-                source = directory / "praxic.json"
-            else:
-                source = config_path(scope, env=env)
-            try:
-                documents[scope], _ = read_config(source, scope=scope)
-            except FileNotFoundError:
-                if env.get(key):
-                    raise
-    return resolve_config(**documents, env=env)
 
 
 def _read(path: Path) -> bytes:
@@ -123,7 +101,7 @@ class QueueDraft:
         return self._plan(json.dumps(self.data, allow_nan=False))
 
     def _plan(self, raw):
-        settings = _project_settings(self.path.parent) if self._project_directory else load_config()
+        settings = load_config(directory=self.path.parent if self._project_directory else None)
         return _plan_queue(self.path, load_json(raw), settings)
 
     def save(self) -> Path:

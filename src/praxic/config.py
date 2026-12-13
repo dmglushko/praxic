@@ -440,19 +440,39 @@ def resolve_config(*, project: dict | None = None, machine: dict | None = None,
     return Settings(values, sources, limits, machine, project)
 
 
+def _directory_env(directory: str | Path, env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Resolve relative overrides for a command started in this directory."""
+    values = dict(os.environ if env is None else env)
+    root = Path(directory).absolute()
+    for key in ("PRAXIC_CONFIG", "PRAXIC_MACHINE_CONFIG", "PRAXIC_CACHE_DIR", "XDG_CONFIG_HOME"):
+        if values.get(key):
+            values[key] = str(root / Path(values[key]).expanduser())
+    return values
+
+
 def load_config(*, project: str | Path | None = None, machine: str | Path | None = None,
-                env: Mapping[str, str] | None = None) -> Settings:
+                env: Mapping[str, str] | None = None, directory: str | Path | None = None) -> Settings:
     """Load optional defaults from this directory and the user's configuration directory.
 
     Explicit paths must exist. PRAXIC_NO_CONFIG=1 disables automatic file reads.
+    Supply a directory to preview another project's defaults without changing cwd.
     """
     env = os.environ if env is None else env
+    if directory is not None:
+        env = _directory_env(directory, env)
+        if project is not None:
+            project = Path(directory) / project
+        if machine is not None:
+            machine = Path(directory) / machine
     documents = {}
     for scope, supplied, variable in (("project", project, "PRAXIC_CONFIG"),
                                       ("machine", machine, "PRAXIC_MACHINE_CONFIG")):
         if supplied is None and env.get("PRAXIC_NO_CONFIG") == "1":
             continue
-        source = config_path(scope, env=env) if supplied is None else Path(supplied)
+        if directory is not None and scope == "project" and supplied is None and not env.get(variable):
+            source = Path(directory) / "praxic.json"
+        else:
+            source = config_path(scope, env=env) if supplied is None else Path(supplied)
         try:
             documents[scope], _ = read_config(source, scope=scope)
         except FileNotFoundError:

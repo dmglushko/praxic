@@ -14,30 +14,12 @@ from PySide6.QtWidgets import QFileDialog, QLineEdit, QPlainTextEdit
 
 from ._studio_widgets import button, layout, text
 from ._workflow_forms import FD, Form, count_text
-from .config import config_path, load_config
+from .config import _directory_env as project_env, load_config
 from .workflow import plan_workflow
 
 
-def project_env(root):
-    """Match a terminal opened in the workflow folder with the same overrides."""
-    env = os.environ.copy()
-    for key in ("PRAXIC_CONFIG", "PRAXIC_MACHINE_CONFIG", "XDG_CONFIG_HOME", "PRAXIC_CACHE_DIR"):
-        if env.get(key) and not Path(env[key]).expanduser().is_absolute():
-            env[key] = str(root / env[key])
-    return env
-
-
 def settings_for(root):
-    env = project_env(root)
-    file = root / "praxic.json"
-    if env.get("PRAXIC_NO_CONFIG") != "1" and not env.get("PRAXIC_CONFIG") and file.exists():
-        env["PRAXIC_CONFIG"] = str(file)
-    # Disable the default search in the Studio process's unrelated working directory.
-    if env.get("PRAXIC_CONFIG") or env.get("PRAXIC_NO_CONFIG") == "1":
-        return load_config(env=env)
-    machine = config_path("machine", env=env)
-    return load_config(machine=machine if machine.exists() or env.get("PRAXIC_MACHINE_CONFIG") else None,
-                       env={**env, "PRAXIC_NO_CONFIG": "1"})
+    return load_config(directory=root)
 
 
 def next_dir(root):
@@ -152,6 +134,23 @@ class RunForm(Form):
         self.owner.start_run(out, cores, limit, self.settings.get("launch.timeout_s"), settings_id=digest)
 
 
+def prepare_command(process, root):
+    """Use the Studio installation in the target directory, with no shell or stdin."""
+    process.setWorkingDirectory(str(root))
+    process.setUnixProcessParameters(QProcess.UnixProcessFlag.CreateNewSession)
+    env = QProcessEnvironment()
+    variables = project_env(root)
+    # Keep the same installation. A local file named praxic.py in the
+    # project directory must not shadow the command that enforces the limit.
+    roots = [str(Path(__file__).resolve().parents[1])]
+    roots.extend(str(Path(p).absolute()) for p in variables.get("PYTHONPATH", "").split(os.pathsep) if p)
+    variables["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(roots))
+    for name, value in variables.items():
+        env.insert(name, value)
+    process.setProcessEnvironment(env)
+    process.setStandardInputFile(QProcess.nullDevice())
+
+
 class Runner(QProcess):
     """Asynchronous, bounded output capture. Cancellation targets the local run."""
 
@@ -176,19 +175,7 @@ class Runner(QProcess):
         self.reported = False
 
     def launch(self, path, out, cores, limit, timeout, settings_id):
-        self.setWorkingDirectory(str(path.parent))
-        self.setUnixProcessParameters(QProcess.UnixProcessFlag.CreateNewSession)
-        env = QProcessEnvironment()
-        variables = project_env(path.parent)
-        # Keep the same installation. A local file named praxic.py in the
-        # project directory must not shadow the command that enforces the limit.
-        roots = [str(Path(__file__).resolve().parents[1])]
-        roots.extend(str(Path(p).absolute()) for p in variables.get("PYTHONPATH", "").split(os.pathsep) if p)
-        variables["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(roots))
-        for name, value in variables.items():
-            env.insert(name, value)
-        self.setProcessEnvironment(env)
-        self.setStandardInputFile(QProcess.nullDevice())
+        prepare_command(self, path.parent)
         self.start(sys.executable, ["-P", "-m", "praxic", *run_args(path, out, cores, limit, settings_id)])
         if timeout:
             self.timer.start(min(2_147_483_647, timeout * 1000))

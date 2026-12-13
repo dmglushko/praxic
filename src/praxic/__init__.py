@@ -46,6 +46,7 @@ _EXPORTS = {
         "install_module", "load_module", "pack_module", "run_module", "validate_module",
     ),
     "presets": ("load_preset", "preset_catalog", "preset_protocol"),
+    "queue_draft": ("QueueDraft",),
     "queue": ("plan_queue", "queue_status", "run_queue"),
     "resident_graph": ("ResidentGraph", "ResidentRun"),
     "resident": (
