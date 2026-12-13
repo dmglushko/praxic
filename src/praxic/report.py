@@ -28,8 +28,47 @@ from .cache import Artifact
 from .records import encode
 
 from ._format import REPORT_FORMAT_VERSION as REPORT_FORMAT_VERSION
+from ._format import _validate_hex64
 
 Scalar = bool | int | float | str
+
+# Keys of one saved `compare()` decision, in wire order (see `BranchResult.decisions`).
+DECISION_KEYS = ("name", "index", "label", "options", "labels_digest", "value_digest")
+
+
+def decisions_from_json(data: Any, choice_labels: Mapping[str, str], *, where: str) -> list[dict[str, Any]] | None:
+    """Validate a saved branch's optional `decisions` list; None when it was not recorded.
+
+    Every decision must be well formed and agree with the branch's `choices` (same names, in
+    any order, with the same labels), so the evidence cannot silently disagree with the rows."""
+    if data is None:
+        return None
+
+    def bad(why: str) -> ValueError:
+        return ValueError(f"{where}: malformed decisions ({why})")
+
+    if not isinstance(data, list):
+        raise bad("not a list")
+    out: list[dict[str, Any]] = []
+    for i, d in enumerate(data):
+        if not isinstance(d, dict) or set(d) != set(DECISION_KEYS):
+            raise bad(f"entry {i} must have exactly the keys {', '.join(DECISION_KEYS)}")
+        name, index, label, options = d["name"], d["index"], d["label"], d["options"]
+        if not isinstance(name, str) or not isinstance(label, str):
+            raise bad(f"entry {i} name and label must be strings")
+        if type(index) is not int or type(options) is not int or not 0 <= index < options:
+            raise bad(f"entry {i} needs integers 0 <= index < options")
+        if not _validate_hex64(d["labels_digest"]):
+            raise bad(f"entry {i} labels_digest must be 64 lowercase hex digits")
+        if d["value_digest"] is not None and not _validate_hex64(d["value_digest"]):
+            raise bad(f"entry {i} value_digest must be 64 lowercase hex digits or null")
+        out.append({k: d[k] for k in DECISION_KEYS})
+    names = [d["name"] for d in out]
+    if len(set(names)) != len(names):
+        raise bad("a choice name occurs twice")
+    if {d["name"]: d["label"] for d in out} != dict(choice_labels):
+        raise bad("they do not match the branch's choices")
+    return out
 
 
 def _branch_succeeded(error: str | None) -> bool:
@@ -96,6 +135,11 @@ class BranchResult:
     (`{"mesh": mesh_artifact, "dofs": 5200, "case": case}`) is the contract for evaluation:
     `outputs` is that dict, `scalars` its scalar entries (CSV columns `res.<key>`), and
     `branch["mesh"]` looks one output up.
+
+    `decisions` lists the branch's `compare()` decisions in the order they were made, each
+    `{"name", "index", "label", "options", "labels_digest", "value_digest"}` (`value_digest` is
+    None for a value without a stable typed digest). It is None when not recorded (reports saved
+    before praxic recorded it).
     """
 
     index: int
@@ -106,6 +150,7 @@ class BranchResult:
     error: str | None = None
     wall_time_s: float = 0.0
     dry_run_stopped: str | None = None
+    decisions: list[dict[str, Any]] | None = None
 
     @property
     def ok(self) -> bool:
@@ -442,6 +487,10 @@ class ExperimentReport:
             }
             if b.dry_run_stopped is not None:
                 bd["dry_run_stopped"] = b.dry_run_stopped
+            if b.decisions is not None:
+                bd["decisions"] = [
+                    {k: d.get(k) for k in DECISION_KEYS} for d in b.decisions
+                ]
             branches_out.append(bd)
         payload["branches"] = branches_out
         return payload

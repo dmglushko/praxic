@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Generic, TypeVar
 
+from ._choices import duplicate_labels, labels_digest, options_digest, value_digest
 from .cache import (
     Artifact,
     Cache,
@@ -70,6 +71,11 @@ class _ChoiceStep:
     index: int
     label: str
     num_options: int
+    # Evidence checked on replay (None: not recorded, e.g. older pool logs): the ordered labels'
+    # digest, the digest of every option's value digest, and this option's value digest.
+    labels_digest: str | None = field(default=None, compare=False)
+    options_digest: str | None = field(default=None, compare=False)
+    value_digest: str | None = field(default=None, compare=False)
 
 
 class Compare(Generic[T]):
@@ -92,6 +98,14 @@ class Compare(Generic[T]):
             self.labels = [str(v) for v in self.values]
         if not self.values:
             raise ValueError("Compare requires at least one option")
+        dups = duplicate_labels(self.labels)
+        if dups:
+            where = f"compare({name!r})" if name is not None else "compare()"
+            raise ValueError(
+                f"{where} has options whose labels are ambiguous: {', '.join(map(repr, dups))} "
+                f"occurs more than once among {self.labels!r}. Labels are the options' str() "
+                "(or the mapping's keys as strings); pass a mapping with distinct string keys"
+            )
 
 
 class _Cancelled(BaseException):
@@ -452,6 +466,7 @@ class RunContext:
         self._state = state if state is not None else _ExperimentState()
         self.choices: dict[str, Any] = {}
         self.choice_labels: dict[str, str] = {}
+        self._decisions: list[dict[str, Any]] = []
         self.trace: list[StageTrace] = []
         self._stage_calls = 0
         self._replay_hint = ""  # appended to replay errors of runs that plan their branches first
@@ -526,35 +541,61 @@ class RunContext:
                 f"Duplicate compare() name '{choice_name}' in the same branch; use distinct names for each choice site"
             )
 
+        n = len(spec.values)
+        labels_d = labels_digest(spec.labels)
+        per_option = [value_digest(v) for v in spec.values]
+        options_d = options_digest(per_option)
+        # A dry run (discovery included) sees placeholder outputs, so values computed after a
+        # stage call may legitimately differ when the branch really runs: record no value
+        # evidence for them (their labels are still checked).
+        record_values = not (self.dry_run and self._stage_calls > 0)
+
+        def step(i: int) -> _ChoiceStep:
+            return _ChoiceStep(
+                choice_name, i, spec.labels[i], n, labels_d,
+                options_d if record_values else None, per_option[i] if record_values else None,
+            )
+
         if self._step < len(self._path):
             expected = self._path[self._step]
             if (
                 choice_name != expected.name
-                or len(spec.values) != expected.num_options
-                or expected.index >= len(spec.values)
+                or n != expected.num_options
+                or expected.index >= n
                 or spec.labels[expected.index] != expected.label
             ):
                 raise RuntimeError(
                     f"Non-deterministic compare() replay at step {self._step}: "
                     f"expected ({expected.name!r}, idx={expected.index}, label={expected.label!r}, n={expected.num_options}), "
-                    f"got ({choice_name!r}, n={len(spec.values)}, labels={spec.labels!r}){self._replay_hint}"
+                    f"got ({choice_name!r}, n={n}, labels={spec.labels!r}){self._replay_hint}"
                 )
             idx = expected.index
+            drift = None
+            if expected.labels_digest is not None and expected.labels_digest != labels_d:
+                drift = f"its ordered option labels changed (now {spec.labels!r})"
+            elif expected.options_digest is not None and expected.options_digest != options_d:
+                if expected.value_digest != per_option[idx]:
+                    drift = f"the value behind its selected label {expected.label!r} changed"
+                else:
+                    drift = f"the value behind one of its other labels changed (labels {spec.labels!r})"
+            if drift is not None:
+                raise RuntimeError(
+                    f"Non-deterministic compare() replay at step {self._step}: compare({choice_name!r}) "
+                    f"has the same name and option count but {drift} since this branch was "
+                    f"scheduled{self._replay_hint}"
+                )
             chosen_step = expected
         elif self._planned and self._branch_sink is not None:
             # A compare() the dry-run discovery didn't see (it follows a stage-output read): take
             # the first (selected) option here and queue the siblings as new branches.
-            allowed = list(range(len(spec.values)))
+            allowed = list(range(n))
             if choice_name in self._selection:
                 allowed = [i for i, label in enumerate(spec.labels) if label in self._selection[choice_name]]
                 if not allowed:
                     raise _Deselected()
             idx = allowed[0]
-            chosen_step = _ChoiceStep(choice_name, idx, spec.labels[idx], len(spec.values))
-            siblings = [
-                tuple(self._prefix) + (_ChoiceStep(choice_name, i, spec.labels[i], len(spec.values)),)
-                for i in allowed[1:]
-            ]
+            chosen_step = step(idx)
+            siblings = [tuple(self._prefix) + (step(i),) for i in allowed[1:]]
             if siblings:
                 self._branch_sink(siblings)
         elif self._planned:
@@ -564,12 +605,19 @@ class RunContext:
             )
         else:
             idx = 0
-            chosen_step = _ChoiceStep(choice_name, 0, spec.labels[0], len(spec.values))
+            chosen_step = step(0)
             # Push remaining options in reverse order so DFS pops them in natural user order.
-            for other_idx in range(len(spec.values) - 1, 0, -1):
-                other_step = _ChoiceStep(choice_name, other_idx, spec.labels[other_idx], len(spec.values))
-                self._todo_stack.append(tuple(self._prefix) + (other_step,))
+            for other_idx in range(n - 1, 0, -1):
+                self._todo_stack.append(tuple(self._prefix) + (step(other_idx),))
 
+        self._decisions.append({
+            "name": choice_name,
+            "index": idx,
+            "label": spec.labels[idx],
+            "options": n,
+            "labels_digest": labels_d,
+            "value_digest": per_option[idx],
+        })
         self._prefix.append(chosen_step)
         self._step += 1
         value = spec.values[idx]
@@ -1449,6 +1497,7 @@ def _run_branch(
         choices=dict(ctx.choices),
         choice_labels=dict(ctx.choice_labels),
         stages=stages,
+        decisions=list(ctx._decisions),
         result=result,
         error=error,
         wall_time_s=time.perf_counter() - start,

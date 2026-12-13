@@ -25,7 +25,7 @@ from .bundle import list_bundled_names
 from .cache import Cache
 from .driver import RunContext, run_experiment
 from .records import decode
-from .report import REPORT_FORMAT_VERSION, BranchResult, ExperimentReport, StageTrace
+from .report import REPORT_FORMAT_VERSION, BranchResult, ExperimentReport, StageTrace, decisions_from_json
 
 __all__ = ["SOURCE_BRANCH", "SavedRun", "evaluate", "load_run"]
 
@@ -189,6 +189,9 @@ def load_run(directory: str | os.PathLike[str], *, cache: Cache | None = None) -
                 result=decode(bd.get("outputs") or {}, **decode_kw),
                 error=bd.get("error"),
                 wall_time_s=float(bd.get("wall_time_s") or 0.0),
+                decisions=decisions_from_json(
+                    bd.get("decisions"), labels, where=f"{report_json} branch {bd.get('index')}"
+                ),
             )
         )
     report = ExperimentReport(
@@ -271,5 +274,11 @@ def evaluate(
             key = rename[k]
             labels[key] = v
             values[key] = eb.choices.get(k)
-        merged.append(dataclasses.replace(eb, choice_labels=labels, choices=values))
+        decisions = None
+        if src is not None and src.decisions is not None and eb.decisions is not None:
+            decisions = [dict(d) for d in src.decisions] + [
+                {**d, "name": d["name"] if d["name"] == SOURCE_BRANCH else rename[d["name"]]}
+                for d in eb.decisions
+            ]
+        merged.append(dataclasses.replace(eb, choice_labels=labels, choices=values, decisions=decisions))
     return dataclasses.replace(report, branches=merged)

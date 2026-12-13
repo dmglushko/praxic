@@ -175,14 +175,26 @@ def new_run_id() -> str:
 
 
 def _path_json(path: Sequence[Any]) -> list[list[Any]]:
-    return [[s.name, s.index, s.label, s.num_options] for s in path]
+    """`[name, index, label, num_options, labels_digest, options_digest, value_digest]` per step
+    (the digests may be null). Logs written before the digests existed hold only the first four."""
+    return [
+        [s.name, s.index, s.label, s.num_options, s.labels_digest, s.options_digest, s.value_digest]
+        for s in path
+    ]
 
 
 def _path_from_json(data: Sequence[Sequence[Any]]) -> tuple[Any, ...]:
-    """Decode `_path_json`."""
+    """Decode `_path_json`, old four-field steps included (their digests stay None: unchecked)."""
     from .driver import _ChoiceStep
 
-    return tuple(_ChoiceStep(str(s[0]), int(s[1]), str(s[2]), int(s[3])) for s in data)
+    def digest(s: Sequence[Any], i: int) -> str | None:
+        v = s[i] if len(s) > i else None
+        return v if isinstance(v, str) else None
+
+    return tuple(
+        _ChoiceStep(str(s[0]), int(s[1]), str(s[2]), int(s[3]), digest(s, 4), digest(s, 5), digest(s, 6))
+        for s in data
+    )
 
 
 def branch_id(path: Sequence[Any]) -> str:
