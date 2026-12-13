@@ -16,7 +16,7 @@ from ._studio_style import ACCENT, AMBER, BLUE, ERROR, INK, MUTED
 from ._studio_task import perform
 from ._studio_widgets import button, divider, layout, symbol, text
 from ._study_forms import INCOMING, RELATIONS, CheckCitationForm, NewStudyForm, NoteForm
-from ._study_share import StudyMergeForm, StudyPackForm, StudyRestoreForm
+from ._study_share import EXCERPT_NOTICE, StudyMergeForm, StudyPackForm, StudyRestoreForm
 from ._workflow_forms import ERRORS, FD, choice, count_text
 from ._workflow_inspector import field_text, tool
 from .study import KINDS, _open_revision, study_status
@@ -139,6 +139,9 @@ class StudyWindow(QMainWindow):
         self.setCentralWidget(page)
         outer = layout(page)
         outer.addWidget(self._header())
+        self.scope = text(EXCERPT_NOTICE, "warning", wrap=True)
+        self.scope.setContentsMargins(20, 7, 20, 7)
+        outer.addWidget(self.scope)
         split = layout(horizontal=True)
         outer.addLayout(split, 1)
         split.addWidget(self._sidebar())
@@ -283,6 +286,7 @@ class StudyWindow(QMainWindow):
 
     def _display(self, book, revision, select=None):
         self.revision = revision
+        self.scope.setVisible(book.get("scope") == "excerpt")
         self.setWindowTitle(f"{book['title']}  |  Study  |  Praxic Studio")
         self.title.setText(book["title"])
         self.filename.setToolTip(f"{self.path}\nSHA-256 {revision}")

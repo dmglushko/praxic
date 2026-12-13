@@ -187,6 +187,8 @@ class _Trace:
 
     def notebook(self, item, doc, raw):
         order = _validate_study(doc, Path(item["path"]).name)
+        if doc.get("scope") == "excerpt":
+            self.issue(item, "excerpt", "Study excerpt. Incoming observations or contradictions may be missing.")
         entries = {entry["id"]: entry for entry in doc["entries"]}
         linked = {}
         for key in order:

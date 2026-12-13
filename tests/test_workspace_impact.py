@@ -202,3 +202,17 @@ def test_cli_summary_and_json_keep_relative_paths(lab, capsys):
     assert json.loads(capsys.readouterr().out)["workspace"] == check(lab)
     assert dispatch(parser.parse_args([*args[:-1], str(lab / "missing"), "--json"])) == 2
     assert json.loads(capsys.readouterr().out)["status"] == "error"
+
+
+def test_trace_warns_about_partial_notebooks_only(lab):
+    change(lab)
+    book = lab / "study.json"
+    data = read(book)
+    data.update(format_version=2, scope="excerpt")
+    write(book, data)
+    result = check(lab)
+    assert any(r.get("entry_id") == "score-claim" for r in result["review"])
+    assert any(d["code"] == "excerpt" for d in result["diagnostics"])
+    for version, scope in ((1, "excerpt"), (2.0, "excerpt"), (2, "complete")):
+        write(book, {**data, "format_version": version, "scope": scope})
+        assert not any(i["kind"] == "study" for i in scan_workspace(lab)["items"])

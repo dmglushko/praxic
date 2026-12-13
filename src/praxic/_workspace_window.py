@@ -394,6 +394,9 @@ class WorkspaceWindow(QMainWindow):
             path.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             card.addWidget(path)
+            if doc.get("scope") == "excerpt":
+                card.addWidget(text("Study excerpt. Some observations or contradictions may be missing.",
+                                    "warning", wrap=True))
             card.addSpacing(7)
             for key, n in doc["summary"].items():
                 card.addWidget(divider())

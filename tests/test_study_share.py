@@ -186,3 +186,36 @@ def test_relative_destinations_next_to_source(owner, tmp_path, monkeypatch):
     assert merge.destination == tmp_path / "merged.json"
     assert merge.result_data["evidence_status"] == "current"
     assert not list(elsewhere.iterdir())
+
+
+def test_share_selected_note_with_or_without_incoming_observations(owner, tmp_path):
+    from praxic._study_window import StudyWindow
+    from praxic.workspace import scan_workspace
+
+    add_study_entry(owner.path, "failed", "observation", "One failure", contradicts=["target"])
+    window = StudyWindow.from_path(owner.path)
+    window.select("target")
+    form = StudyPackForm(window)
+    form.files.item(0).setCheckState(Qt.CheckState.Checked)
+    form.selector.setCurrentIndex(1)
+    assert form.preview["selected"] == ["target"]
+    assert form.files.count() == 0 and not form.scope.isHidden()
+    assert "One failure" not in form.review.toPlainText()
+    form.selector.setCurrentIndex(2)
+    assert form.preview["selected"] == ["failed", "target", "trial"]
+    assert not any(file["included"] for file in form.preview["files"])
+    assert "One failure" in form.review.toPlainText() and form.scope.isHidden()
+    form.selector.setCurrentIndex(1)
+    form.submit.click()
+    restore = StudyRestoreForm(window, form.destination)
+    assert not restore.scope.isHidden()
+    restore.submit.click()
+    received = StudyWindow.from_path(restore.destination)
+    received.check()
+    assert not received.scope.isHidden()
+    assert received.current == "target"
+    assert not StudyMergeForm(window, restore.destination).scope.isHidden()
+    item, = scan_workspace(restore.destination.parent)["items"]
+    assert item["kind"] == "study" and item["scope"] == "excerpt"
+    window.close()
+    received.close()

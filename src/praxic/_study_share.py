@@ -14,15 +14,18 @@ from PySide6.QtWidgets import (
 from . import study_exchange as exchange
 from ._studio_task import perform
 from ._studio_widgets import button, layout, text
-from ._workflow_forms import ERRORS, FD, Form, count_text
+from ._workflow_forms import ERRORS, FD, Form, choice, count_text
 from ._files import directory as _directory
 from .study_merge import merge_studies, preview_study_merge
+
+
+EXCERPT_NOTICE = "Study excerpt. Incoming notes, including contradictory observations, may be missing."
 
 
 def _restore_checked(archive, directory, expected):
     # restore_study reopens its input. Verify and restore the same private copy
     # so replacing the original after inspection cannot change the output.
-    limit = len(exchange._MAGIC) + 32 + exchange._METADATA + exchange._EVIDENCE
+    limit = max(map(len, exchange._MAGIC.values())) + 32 + exchange._METADATA + exchange._EVIDENCE
     with TemporaryDirectory() as folder:
         copy = Path(folder) / "review.pack"
         with _directory(archive.parent) as root:
@@ -35,6 +38,8 @@ def _restore_checked(archive, directory, expected):
 def _inventory_details(index):
     book = index["notebook"]
     lines = [json.dumps(book["title"], ensure_ascii=False), "", "Evidence at the source"]
+    if book.get("scope") == "excerpt":
+        lines.insert(1, EXCERPT_NOTICE)
     for file in index["files"]:
         state = "Included" if file["included"] else "Omitted"
         size = file["size"]
@@ -74,6 +79,7 @@ class _ShareForm(Form):
         self.destination = self.result_data = self.preview = None
         self.scroll_body()
         self.body.addWidget(text(advice, "warning", wrap=True))
+        self.scope = text(EXCERPT_NOTICE, "warning", wrap=True)
         self.summary = text("", "emphasis", wrap=True)
         self.review = QPlainTextEdit()
         self.review.setReadOnly(True)
@@ -85,6 +91,7 @@ class _ShareForm(Form):
         self.actions.insertWidget(0, self.refresh)
 
     def finish(self, suggested, label):
+        self.body.addWidget(self.scope)
         self.body.addWidget(self.summary)
         self.body.addWidget(self.review, 1)
         self.output = QLineEdit()
@@ -123,6 +130,7 @@ class _ShareForm(Form):
         self.preview = None
         self.submit.setEnabled(False)
         self.problem.hide()
+        self.scope.hide()
         self.summary.setText("Preview again to review your selection.")
         self.review.clear()
 
@@ -144,6 +152,7 @@ class _ShareForm(Form):
         self.submit.setEnabled(not data.get("conflicts"))
 
     def display(self, data):
+        self.scope.setVisible(data["notebook"].get("scope") == "excerpt")
         stale = sum(s["status"] == "stale" for s in data["source_status"].values())
         files = [f for f in data["files"] if f["included"]]
         self.summary.setText("   ·   ".join((
@@ -178,9 +187,21 @@ class StudyPackForm(_ShareForm):
 
     def __init__(self, owner):
         super().__init__(owner, "Pack study", "Save archive",
-                         "All notes, links, paths, sizes and hashes are shared even when files are omitted. "
-                         "Check notes and selected files for private information.")
+                         "Shared notes include their links, file paths, sizes and hashes. "
+                         "Check the preview for private information.")
         self.source = owner.path
+        options = [("All notes", None)]
+        key = getattr(owner, "current", None)
+        if key and key in owner.entries:
+            incoming = {item for group in owner.entries[key]["incoming"].values() for item in group}
+            options.append((f"{key} and its references", [key]))
+            if incoming:
+                options.append((f"{key}, notes linking to it and their references", sorted({key, *incoming})))
+        self.selector = choice(options)
+        self.selector.setAccessibleName("Notes to share")
+        self.selector.setVisible(len(options) > 1)
+        self.body.addWidget(self.selector)
+        self.selector.currentIndexChanged.connect(self.change_notes)
         self.evidence_label = text("Include evidence   ·   Space toggles a file", "label")
         self.body.addWidget(self.evidence_label)
         self.files = QListWidget()
@@ -193,11 +214,17 @@ class StudyPackForm(_ShareForm):
         self.body.addWidget(self.files)
         self.finish(self.source.with_suffix(".pack"), "New archive")
 
+    def change_notes(self):
+        # Consent to include evidence applies to just the reviewed selection.
+        self.files.clear()
+        self.refresh_preview()
+
     def inspect(self):
+        selected = self.selector.currentData()
         include = [self.files.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.files.count())
                    if self.files.item(i).checkState() == Qt.CheckState.Checked]
-        data = perform(self, "Checking all notes and evidence…",
-                       lambda: exchange.study_inventory(self.source, include=include))
+        data = perform(self, "Checking notes and evidence…",
+                       lambda: exchange.study_inventory(self.source, entry_ids=selected, include=include))
         self.check_revision(data["source_sha256"])
         with QSignalBlocker(self.files):
             self.files.clear()
@@ -217,7 +244,8 @@ class StudyPackForm(_ShareForm):
         self.check_revision(preview["source_sha256"])
         include = [f["path"] for f in preview["files"] if f["included"]]
         return perform(self, "Saving the reviewed archive…",
-                       lambda: exchange.pack_study(self.source, path, include=include, expected=preview))
+                       lambda: exchange.pack_study(self.source, path, entry_ids=preview["selected"],
+                                                   include=include, expected=preview))
 
 
 class StudyRestoreForm(_ShareForm):
@@ -253,6 +281,7 @@ class StudyMergeForm(_ShareForm):
         return data
 
     def display(self, data):
+        self.scope.setVisible(data.get("scope") == "excerpt")
         conflicts = data["conflicts"]
         self.summary.setText(count_text(data["entry_count"], "distinct ID") + "   ·   " +
                              (count_text(len(conflicts), "conflict") if conflicts else "Ready to merge"))

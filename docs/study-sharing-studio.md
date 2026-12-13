@@ -8,10 +8,21 @@ or beside the selected archive when restoring.
 
 ## Pack a study
 
-Review **all notes** in the open notebook. Even with every checkbox clear,
+By default **All notes** are selected. To share part of a study, select a
+note in the notebook before choosing **Pack study**. You can include just
+the note and its references, or add notes linking to it and their references.
+For a hypothesis, the latter includes observations that contradict it.
+Changing the note selection resets all file checkboxes.
+
+If any notes are left out, Studio marks the archive as a **study excerpt**.
+That warning survives restore, merge and further sharing. A current file
+check cannot establish that all observations are present. Older notebooks
+may lack scope information. See [study exchange](study-exchange.md) for
+version compatibility and other selections.
+
+Even with every checkbox clear,
 the archive includes the title, notes, links, evidence paths, sizes, recorded
 and observed hashes, and source status. Check these for sensitive information.
-For a subset of notes, use the [study pack command](study-exchange.md).
 
 Select an evidence path and press Space to include its current bytes.
 Missing files cannot be included. Review the contents of selected files

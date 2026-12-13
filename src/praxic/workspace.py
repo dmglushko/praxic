@@ -108,7 +108,10 @@ def _kind(doc):
         version = doc.get("format_version")
         _require(type(version) is int and version in (1, 2))
         return "run"
-    if doc.keys() == {"format_version", "title", "entries"} and _version(doc["format_version"]):
+    study_fields = {"format_version", "title", "entries"}
+    if ((doc.keys() == study_fields and _version(doc["format_version"]))
+            or (doc.keys() == study_fields | {"scope"} and type(doc["format_version"]) is int
+                and doc["format_version"] == 2 and doc["scope"] == "excerpt")):
         entries = doc["entries"]
         fields = {"id", "kind", "text", "files", "supports", "contradicts", "depends_on"}
         if (_string(doc["title"]) and isinstance(entries, list)
@@ -193,6 +196,8 @@ def _item(path, doc, raw):
             "summary": _summary(kind, doc), "sha256": hashlib.sha256(raw).hexdigest()}
     # A recorded digest is only a hint for finding related documents locally.
     # Never use paths supplied by the file itself for discovery.
+    if kind == "study" and "scope" in doc:
+        item["scope"] = doc["scope"]
     if kind == "queue-status" and _validate_hex64(doc.get("fingerprint")):
         item["queue_fingerprint"] = doc["fingerprint"]
     if kind == "impact-snapshot" and _validate_hex64(doc.get("id")):
