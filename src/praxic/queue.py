@@ -22,10 +22,12 @@ from tempfile import NamedTemporaryFile
 from typing import Any, BinaryIO
 
 from ._evidence import complete_report, load_json
+from .cache import Cache
 from .config import load_config
 from .driver import _sigterm_as_exit
 from .engine import detect_gpus
 from .memory import MemoryProbe
+from .queue_resources import available, open_pool, reserve
 from .workflow import load_workflow
 
 _JOB_DEFAULTS = dict(cores=1, memory_mb=0, gpus=0, retries=0, priority=0)
@@ -262,7 +264,7 @@ def _track_launch():
             signal.raise_signal(pending[0])
 
 
-def _supervise(expires, notice):
+def _supervise(expires, notice, lease=-1):
     """Run one attempt as a Linux child subreaper, isolated from other jobs."""
     import ctypes
 
@@ -289,7 +291,9 @@ def _supervise(expires, notice):
     if time.monotonic() >= expires:
         os.write(notice, b"T")
         return 124
-    proc = subprocess.Popen(sys.argv[1:])
+    # Keep the lease through descendant cleanup and give the direct job
+    # its own copy so it remains covered if this supervisor is killed.
+    proc = subprocess.Popen(sys.argv[1:], pass_fds=() if lease < 0 else (lease,))
     while proc.poll() is None:
         # Admission can block on hashing large inputs in the scheduler. This
         # session leader owns the same monotonic deadline independently.
@@ -325,7 +329,7 @@ def _supervise(expires, notice):
     return code
 
 
-def _launch(job, directory):
+def _launch(job, directory, lease=None):
     directory.mkdir(parents=True)
     job["output"] = str(directory / "run")
     job["stdout"] = str(directory / "stdout.log")
@@ -341,7 +345,7 @@ def _launch(job, directory):
         env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(roots))
     bootstrap = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
                  "from praxic.queue import _supervise; "
-                 "sys.exit(_supervise(float(sys.argv.pop(1)), int(sys.argv.pop(1))))")
+                 "sys.exit(_supervise(float(sys.argv.pop(1)), int(sys.argv.pop(1)), int(sys.argv.pop(1))))")
     with open(job["stdout"], "wb") as stdout, open(job["stderr"], "wb") as stderr:
         # A separate byte distinguishes a supervisor timeout from a script
         # exiting with the same code. The actual job never inherits the pipe.
@@ -349,9 +353,11 @@ def _launch(job, directory):
         try:
             expires = time.monotonic() + job.get("timeout_s", math.inf)
             argv = [sys.executable, "-P", "-c", bootstrap, str(Path(__file__).resolve().parents[1]),
-                    str(expires), str(writer), *argv]
+                    str(expires), str(writer), str(-1 if lease is None else lease), *argv]
+            # Linux flock follows the open file description across exec.
             proc = subprocess.Popen(argv, stdout=stdout, stderr=stderr, stdin=subprocess.DEVNULL,
-                                    env=env, start_new_session=True, pass_fds=(writer,))
+                                    env=env, start_new_session=True,
+                                    pass_fds=(writer,) if lease is None else (writer, lease))
         except BaseException:
             os.close(reader)
             raise
@@ -421,7 +427,8 @@ def request_queue_control(directory: str | Path, action: str) -> dict[str, Any]:
 
 def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
               memory_mb: int | None = None, gpu_ids: Sequence[str | int] | None = None,
-              resume_from: str | Path | None = None, expected_plan: str | None = None) -> dict[str, Any]:
+              resume_from: str | Path | None = None, expected_plan: str | None = None,
+              resource_pool: str | Path | None = None) -> dict[str, Any]:
     """Run a trusted plan in a new directory, optionally reusing previous successes."""
     status = plan_queue(plan, cores=cores, memory_mb=memory_mb, gpu_ids=gpu_ids)
     if expected_plan is not None and expected_plan != status["confirmation_sha256"]:
@@ -452,6 +459,17 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
                     and all(jobs[d]["state"] == "succeeded" for d in graph[name])):
                 jobs[name].update(state="succeeded", reason="reused previous success", output=old["output"],
                                   report_sha256=old.get("report_sha256"))
+    capacity = dict(cpu_ids=cpus, gpu_ids=limits["gpu_ids"], memory_mb=limits["memory_mb"])
+    pool = None
+    if resource_pool is not None:
+        if os.path.lexists(root):
+            raise FileExistsError(f"queue output already exists: {root}")
+        cache = Cache._resolve_root(load_config().cache_path())
+        exclude = [root, cache]
+        if resume_from is not None:
+            exclude.append(Path(resume_from))
+        pool = open_pool(resource_pool, capacity, exclude=exclude)
+        status["resource_pool"] = str(pool.path)
     root.mkdir(parents=True, exist_ok=False)
 
     def save():
@@ -541,15 +559,7 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
                 change(job, "succeeded", "exit 0")
 
     def admit():
-        free_cpus, free_gpus = cpus.copy(), limits["gpu_ids"].copy()
-        free_mb = limits["memory_mb"]
-        for name in active:
-            running = jobs[name]
-            free_mb -= running["memory_mb"]
-            for cpu in running["cpu_ids"]:
-                free_cpus.remove(cpu)
-            for gpu in running["gpu_ids"]:
-                free_gpus.remove(gpu)
+        free = capacity if pool else available(capacity, (jobs[name] for name in active))
         for job in order:
             if job["state"] != "pending":
                 continue
@@ -568,32 +578,33 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
             retry_at.pop(name, None)
             job.pop("retry_at", None)
             n, g, mb = job["cores"], job["gpus"], job["memory_mb"]
-            short = [key for key, available in (("cores", len(free_cpus)), ("gpus", len(free_gpus)),
-                                                ("memory_mb", free_mb)) if job[key] > available]
-            if short:
-                reason = "waiting for " + ", ".join(short)
-                if job["reason"] != reason:
-                    change(job, "pending", reason)
-                continue
-            reason = changed(job)
-            # Serialize each admission with requests, including during a batch
-            # of parallel launches. File hashing happens outside this lock.
-            with _control_lock(root):
-                if _requested(root) != "continue":
-                    return
-                if reason:
-                    change(job, "failed", reason)
+            with reserve(pool, capacity, root, job, free) as (free, short, lease):
+                cpus_left, gpus_left = free["cpu_ids"], free["gpu_ids"]
+                if short:
+                    reason = ("waiting for resource pool: " if pool else "waiting for ") + ", ".join(short)
+                    if job["reason"] != reason:
+                        change(job, "pending", reason)
                     continue
-                job.update(cpu_ids=free_cpus[:n], gpu_ids=free_gpus[:g], attempts=job["attempts"] + 1)
-                job.pop("returncode", None)
-                with _track_launch():
-                    try:
-                        active[name] = _launch(job, root / "jobs" / name / str(job["attempts"]))
-                    except OSError as exc:
-                        failure(job, f"launch error: {exc}")
+                reason = changed(job)
+                # Serialize each admission with requests, including during a batch
+                # of parallel launches. File hashing happens outside this lock.
+                with _control_lock(root):
+                    if _requested(root) != "continue":
+                        return
+                    if reason:
+                        change(job, "failed", reason)
                         continue
-            del free_cpus[:n], free_gpus[:g]
-            free_mb -= mb
+                    job.update(cpu_ids=cpus_left[:n], gpu_ids=gpus_left[:g], attempts=job["attempts"] + 1)
+                    job.pop("returncode", None)
+                    directory = root / "jobs" / name / str(job["attempts"])
+                    with _track_launch():
+                        try:
+                            active[name] = _launch(job, directory, lease) if pool else _launch(job, directory)
+                        except OSError as exc:
+                            failure(job, f"launch error: {exc}")
+                            continue
+                del cpus_left[:n], gpus_left[:g]
+                free["memory_mb"] -= mb
             change(job, "running", f"started pid {active[name].process.pid}")
 
     with _sigterm_as_exit(), (root / ".runner.lock").open("xb") as owner:
@@ -624,7 +635,7 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
                 collect()
                 if action == "continue":
                     admit()
-                if active or retry_at or action == "pause":
+                if active or retry_at or action == "pause" or pool:
                     time.sleep(0.02)
         except BaseException:
             for run in active.values():
