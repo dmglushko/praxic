@@ -321,12 +321,19 @@ class Stage:
                 cmd.extend([info_flag, str(call.info_path)])
             return cmd
 
+        # Canonical JSON sorts dictionary keys. Positional paths and repeated
+        # flags need their original order, while named flags keep existing keys.
+        def flag_spec(flags: dict[str, str]) -> dict[str, str] | list[tuple[str, str]]:
+            if "" in flags.values() or len(set(flags.values())) < len(flags):
+                return list(flags.items())
+            return flags
+
         spec_hash = blake3_json(
             {
-                "in": in_map,
-                "set": set_map,
+                "in": flag_spec(in_map),
+                "set": flag_spec(set_map),
                 "cfg": config_flag,
-                "out": out_flags,
+                "out": flag_spec(out_flags),
                 "info": info_flag,
                 "extra": static_args,
             }

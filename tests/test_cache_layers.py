@@ -307,3 +307,20 @@ def test_request_record_is_valid_json_with_provenance(kit: StageKit) -> None:
     assert record["settings"] == {"tag": "down"}
     assert isinstance(record["code_hash"], str) and len(record["code_hash"]) == 64
     assert json.loads(json.dumps(record)) == record
+
+
+def test_cli_argument_order_matters_for_positional_and_repeated_flags():
+    from praxic import Stage
+
+    def stage_version(entries, **kwargs):
+        return Stage.from_cli("combine", binary="sort", input_flags=dict(entries), **kwargs).version
+
+    for flag in ("", "--input"):
+        entries = [("a", flag), ("b", flag)]
+        assert stage_version(entries) != stage_version(reversed(entries))
+    names = [("a", "--a"), ("b", "--b")]
+    assert stage_version(names) == stage_version(reversed(names))
+    outputs = {"first": "", "second": ""}
+    assert stage_version([], output_flags=outputs) != stage_version(
+        [], output_flags=dict(reversed(list(outputs.items())))
+    )
