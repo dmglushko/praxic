@@ -110,9 +110,11 @@ and continue after cancellation. With `--json`, these errors return
 
 ## Failures and recovery
 
-A zero script exit means success. A workflow also needs a complete saved
-report. A partial run, for example from a configured branch limit, fails the
-job and cannot release dependents. A positive `timeout_s` applies per attempt
+Jobs must exit zero. Workflows require a complete saved report. Scripts
+that write a Praxic saved run must also produce a complete report. Scripts
+without a Praxic report still use the exit code alone. A partial run, for
+example from a configured branch limit, fails the job and cannot release
+dependents or be reused on resume. A positive `timeout_s` applies per attempt
 and defaults to unlimited. On timeout or cancellation the runner sends
 SIGTERM to the attempt's process group and allows up to one second before
 forcing termination. Ctrl+C or SIGTERM also triggers cleanup. Each attempt

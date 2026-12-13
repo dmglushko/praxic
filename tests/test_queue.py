@@ -217,3 +217,40 @@ def test_resume_requires_same_settings_and_saved_report(tmp_path, plan, monkeypa
     with pytest.raises(ValueError, match="configuration"):
         run_queue(path, tmp_path / "four", resume_from=tmp_path / "three")
     assert not (tmp_path / "four").exists()
+
+
+def test_partial_script_fails_and_cannot_be_reused(plan, tmp_path, monkeypatch):
+    import hashlib
+
+    from praxic import new_config, save_config
+
+    config = tmp_path / "settings.json"
+    save_config(config, {**new_config(), "execution": {"max_branches": 1}})
+    monkeypatch.delenv("PRAXIC_NO_CONFIG", raising=False)
+    monkeypatch.setenv("PRAXIC_CONFIG", str(config))
+    monkeypatch.setenv("PRAXIC_CACHE_DIR", str(tmp_path / "cache"))
+    (tmp_path / "experiment.py").write_text("""
+from praxic import experiment_main
+
+def experiment(run):
+    return {"x": run.compare("x", [1, 2])}
+
+if __name__ == "__main__":
+    raise SystemExit(experiment_main(experiment))
+""")
+    path = plan(dict(id="a", script="experiment.py"), dict(id="b", depends_on=["a"]))
+    first = tmp_path / "first"
+    result = run_queue(path, first)
+    job, dependent = result["jobs"]
+    assert job["returncode"] == 0
+    assert json.loads(Path(job["stdout"]).read_bytes())["status"] == "partial"
+    assert job["state"] == "failed" and "partial run" in job["reason"]
+    assert dependent["state"] == "blocked" and dependent["attempts"] == 0
+
+    # An older queue could record success and a matching digest for this partial run.
+    report = Path(job["output"]) / "report.json"
+    job.update(state="succeeded", report_sha256=hashlib.sha256(report.read_bytes()).hexdigest())
+    (first / "status.json").write_text(json.dumps(result))
+    retry, dependent = run_queue(path, tmp_path / "second", resume_from=first)["jobs"]
+    assert retry["attempts"] == 1 and retry["state"] == "failed"
+    assert dependent["state"] == "blocked" and not (tmp_path / "b.started").exists()

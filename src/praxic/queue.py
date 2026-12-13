@@ -92,11 +92,23 @@ def _report_digest(output: str, *, require_complete: bool = False) -> str | None
         if require_complete:
             raise ValueError("missing workflow report")
         return None
+    raw = report.read_bytes()
+    # Custom scripts need not produce a Praxic report. experiment_main does,
+    # and a branch-limited run can exit zero even when its report is partial.
+    if not require_complete:
+        with suppress(ValueError):
+            payload = json.loads(raw)
+            require_complete = isinstance(payload, dict) and payload.get("saved_run") is True
     if require_complete:
-        raw = report.read_bytes()
         complete_report(raw)
-        return hashlib.sha256(raw).hexdigest()
-    return _file_digest(report)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _reusable_report(old, job):
+    try:
+        return old.get("report_sha256") == _report_digest(old["output"], require_complete="workflow" in job)
+    except (OSError, ValueError):
+        return False
 
 
 def _file_digest(path: Path) -> str:
@@ -436,8 +448,7 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
             if (old["state"] == "succeeded" and Path(old["output"]).is_dir()
                     and old.get("script_sha256") == jobs[name].get("script_sha256")
                     and old.get("files_sha256") == jobs[name].get("files_sha256")
-                    and ("workflow" not in jobs[name] or old.get("report_sha256"))
-                    and old.get("report_sha256") == _report_digest(old["output"])
+                    and _reusable_report(old, jobs[name])
                     and all(jobs[d]["state"] == "succeeded" for d in graph[name])):
                 jobs[name].update(state="succeeded", reason="reused previous success", output=old["output"],
                                   report_sha256=old.get("report_sha256"))
