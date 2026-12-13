@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
@@ -254,10 +255,28 @@ def validate_workflow(path: str | Path) -> list[str]:
     return []
 
 
+def _validate_selection(workflow: Workflow, select: Mapping[str, str] | None) -> dict[str, str]:
+    if select is None:
+        return {}
+    if not isinstance(select, Mapping):
+        raise WorkflowError("select must map sweep names to choice labels")
+    selection = {}
+    for axis, label in select.items():
+        if not isinstance(axis, str) or axis not in workflow.sweeps:
+            raise WorkflowError(f"select: unknown sweep {axis!r}")
+        labels = Compare(workflow.sweeps[axis], name=axis).labels
+        if not isinstance(label, str) or label not in labels:
+            raise WorkflowError(f"select: invalid label {label!r} for {axis!r}, expected one of {labels!r}")
+        selection[axis] = label
+    return selection
+
+
 def plan_workflow(path: str | Path | Workflow, *, probe_cache: bool = False,
-                  cache: Cache | None = None, settings: Settings | None = None) -> dict[str, Any]:
+                  cache: Cache | None = None, settings: Settings | None = None,
+                  select: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Describe the graph without expanding sweeps. Optionally probe Python stages."""
     w = path if isinstance(path, Workflow) else load_workflow(path)
+    selection = _validate_selection(w, select)
     plan = {
         "praxic_workflow": 1, "order": list(w.order), "edges": w.edges, "inputs": w.inputs,
         "branches": w.branches, "sweeps": w.sweeps, "labels": w.labels,
@@ -265,6 +284,9 @@ def plan_workflow(path: str | Path | Workflow, *, probe_cache: bool = False,
         "nodes": {n: {**w.nodes[n], "version": w.modules[n].version,
                       "resources": w.modules[n].resources} for n in w.order},
     }
+    if selection:
+        plan.update(selection=selection, total_branches=w.branches,
+                    branches=math.prod(len(values) for axis, values in w.sweeps.items() if axis not in selection))
     if probe_cache:
         if any(m.runtime != "python" for m in w.modules.values()):
             raise WorkflowError("cache probing is limited to Python modules to avoid executable dependency scans")
@@ -273,16 +295,18 @@ def plan_workflow(path: str | Path | Workflow, *, probe_cache: bool = False,
         options = settings.experiment_options() if settings else {}
         options.pop("lazy", None)
         with observe_stage_calls() as calls:
-            report = run_experiment(w, cache=cache, dry_run=True, probe_cache=True, **options)
+            report = run_experiment(w, cache=cache, select=selection, dry_run=True, probe_cache=True, **options)
         plan["cache"] = build_plan(report, cache=cache, calls=calls)
     return plan
 
 
 def run_workflow(path: str | Path | Workflow, *, out: str | Path | None = None,
                  cache: Cache | None = None, cores: int | None = None, require_cached: bool = False,
-                 settings: Settings | None = None, record_impact: bool = False) -> ExperimentReport:
-    """Execute trusted modules, optionally saving a complete run with bundled final artifacts."""
+                 settings: Settings | None = None, record_impact: bool = False,
+                 select: Mapping[str, str] | None = None) -> ExperimentReport:
+    """Execute trusted modules, saving selected branches as partial runs when requested."""
     w = path if isinstance(path, Workflow) else load_workflow(path)
+    selection = _validate_selection(w, select)
     options = settings.experiment_options() if settings else {}
     if record_impact:
         from .impact import snapshot_workflow
@@ -294,7 +318,7 @@ def run_workflow(path: str | Path | Workflow, *, out: str | Path | None = None,
         options["_enforce_cores"] = True
     if require_cached:
         options["cache_mode"] = "use"
-    report = run_experiment(w, cache=cache, cores=budget, require_cached=require_cached, **options)
+    report = run_experiment(w, cache=cache, cores=budget, select=selection, require_cached=require_cached, **options)
     bundle = settings.get("cache.bundle", "outputs") if settings else "outputs"
     if settings and cache is not None:
         report.configuration = settings.experiment_record(
@@ -314,7 +338,7 @@ def run_workflow(path: str | Path | Workflow, *, out: str | Path | None = None,
                 replace(b, error=WORKFLOW_DRIFT + (f" {b.error}" if b.error else "")) for b in report.branches
             ]
     if out is not None:
-        report.save(out, bundle="link" if bundle == "link" else "link_or_copy",
+        report.save(out, allow_partial=bool(selection), bundle="link" if bundle == "link" else "link_or_copy",
                     include="stages" if bundle == "stages" else "outputs")
         if record_impact and stable:
             with (Path(out) / "workflow-snapshot.json").open("x", encoding="utf-8") as file:

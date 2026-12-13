@@ -12,7 +12,7 @@ from ._launch_control import workflow_budget
 from .cache import Cache
 from .config import load_config
 from ._evidence import WORKFLOW_DRIFT
-from .workflow import load_workflow, plan_workflow, run_workflow
+from .workflow import _validate_selection, load_workflow, plan_workflow, run_workflow
 
 
 def register(subparsers: Any) -> None:
@@ -28,6 +28,8 @@ def register(subparsers: Any) -> None:
         command.add_argument("--json", action="store_true", help="Print machine-readable JSON")
         if name != "validate":
             command.add_argument("--cache-dir", type=Path, help="Cache for execution or probing")
+            command.add_argument("--select", action="append", metavar="AXIS=LABEL",
+                                 help="Inspect a partial run, repeat once per sweep axis")
         if name == "plan":
             command.add_argument("--probe-cache", action="store_true", help="Probe Python stages in a dry run")
         if name == "run":
@@ -43,20 +45,38 @@ def register(subparsers: Any) -> None:
             command.add_argument("--summary-only", action="store_true", help="Omit scalar rows from JSON")
 
 
+def _parse_selection(pairs: list[str] | None) -> dict[str, str]:
+    selection = {}
+    for pair in pairs or ():
+        axis, separator, label = pair.partition("=")
+        if not axis or not separator:
+            raise ValueError("--select requires AXIS=LABEL")
+        if axis in selection:
+            raise ValueError(f"--select: duplicate sweep {axis!r}")
+        selection[axis] = label
+    return selection
+
+
 def dispatch(args: argparse.Namespace) -> int:
     try:
         workflow = load_workflow(args.path)
         summary = f"{len(workflow.nodes)} nodes, {workflow.branches} branches"
+        if args.workflow_cmd != "validate":
+            # Validate before opening a cache, which can create directories.
+            selection = _validate_selection(workflow, _parse_selection(args.select))
         if args.workflow_cmd == "validate":
             data = {"status": "ok", "nodes": len(workflow.nodes), "branches": workflow.branches}
             lines = [f"Valid workflow ({summary})"]
         elif args.workflow_cmd == "plan":
             settings = load_config()
-            data = plan_workflow(workflow, probe_cache=args.probe_cache, settings=settings,
+            data = plan_workflow(workflow, select=selection, probe_cache=args.probe_cache, settings=settings,
                                  cache=settings.open_cache(args.cache_dir) if args.probe_cache else None)
             data["cores"] = settings.cores()
             data["settings_sha256"] = settings.fingerprint()
             data["max_branches"] = settings.get("execution.max_branches")
+            if selection:
+                summary = (f"{len(workflow.nodes)} nodes, {data['branches']} of {workflow.branches} branches "
+                           f"selected {json.dumps(selection)}")
             lines = [summary, "Order: " + " -> ".join(workflow.order)]
             for name, spec in workflow.inputs.items():
                 lines.append(f"  inputs.{name} = {spec['path']} ({spec['type']})")
@@ -89,7 +109,7 @@ def dispatch(args: argparse.Namespace) -> int:
                 try:
                     report = run_workflow(workflow, cache=settings.open_cache(args.cache_dir), out=args.out,
                                           cores=cores, require_cached=args.require_cached, settings=settings,
-                                          record_impact=args.record_impact)
+                                          record_impact=args.record_impact, select=selection)
                 except RuntimeError:
                     # A parallel consumer may surface a wrapped failure from the producer.
                     if control is None or control.refusal is None:
@@ -102,7 +122,7 @@ def dispatch(args: argparse.Namespace) -> int:
                         print(f"error: {control.refusal}", file=sys.stderr)
                     return 1
             status = "failed" if any(not b.ok for b in report.branches) else (
-                "partial" if report.branch_limit is not None else "ok")
+                "partial" if report.selection or report.branch_limit is not None else "ok")
             data = {"status": status, "out": str(args.out), "branches": len(report.branches),
                     "cache_hits": report.cache_hits, "cache_misses": report.cache_misses,
                     "reused": report.reused, "max_new_stage_executions": limit,
@@ -112,6 +132,10 @@ def dispatch(args: argparse.Namespace) -> int:
                 lines = ["  ".join(f"{k}={v}" for k, v in b.scalars.items()) for b in report.branches]
             elif not args.summary_only:
                 data["rows"] = [b.scalars for b in report.branches]
+            if selection:
+                data.update(selection=selection, total_branches=workflow.branches)
+                lines.append(f"Partial run ({len(report.branches)} of {workflow.branches} branches) "
+                             f"selected {json.dumps(selection)}")
             if report.workflow_evidence:
                 if report.workflow_evidence["status"] == "stable":
                     data["snapshot_id"] = report.workflow_evidence["snapshot_id"]
