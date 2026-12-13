@@ -25,6 +25,7 @@ applies when running the workflow.
 | machine-learning | Two logistic training rates, validation accuracy | Training seconds |
 | stochastic-simulation | Plain and control variate estimates of the integral of $x^2$ on $[0,1]$, estimated standard error | Sampling and estimation seconds |
 | signal-processing | Box and triangular filters, signal-to-noise ratio in dB | Filtering seconds |
+| [time-series](time-series.md) | Trailing and weekday means, rolling-origin mean absolute error | Historical observations summed |
 
 Each project runs four branches, two methods at two checkpoints on a
 single shared case. Each checkpoint starts from the original input.

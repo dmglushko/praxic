@@ -46,6 +46,11 @@ def test_starter(tmp_path, monkeypatch, capsys, slug):
     review = invoke(summary["review"])
     assert review["status"] == "comparable"
     assert len(review["pairs"]) == 1
+    if slug == "time-series":
+        pair = review["pairs"][0]
+        assert pair["baseline"]["quality"] == pytest.approx(17.5 / 9)
+        assert pair["candidate"]["quality"] == 1.5
+        assert pair["baseline"]["cost"] == 42 and pair["candidate"]["cost"] == 18
     warm = invoke("praxic workflow run . --out warm --require-cached")
     assert warm["cache_hits"] == 4 and warm["cache_misses"] == 0
     assert warm["rows"] == cold["rows"]

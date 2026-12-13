@@ -36,7 +36,7 @@ VERSION = 1
 SCOPES = ("project", "machine")
 _METADATA = ("format", "version", "scope")
 _PRESETS = ("generic", "numerical-simulation", "optimization", "machine-learning",
-            "stochastic-simulation", "signal-processing")
+            "stochastic-simulation", "signal-processing", "time-series")
 
 
 @dataclass(frozen=True)

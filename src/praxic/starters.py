@@ -93,7 +93,7 @@ def create_project(destination: str | Path, *, preset: str | None = None, profil
     }
     cost = ("Times are local perf_counter seconds. Cached results reuse the original timing. "
             "These tiny timings are noisy." if units["cost"] == "s" else
-            "Cost counts evaluations. It does not measure elapsed time.")
+            f"{metrics['cost']['description']} Cost does not measure elapsed time.")
     readme = f"""# {doc['title']}
 
 From this directory with Praxic installed, run the workflow and review it.

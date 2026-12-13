@@ -32,6 +32,7 @@ carry no scientific recommendation.
 | `machine-learning` | split, seed | epoch | accuracy, higher | training_time |
 | `stochastic-simulation` | scenario, seed | draws | standard_error, lower | elapsed |
 | `signal-processing` | recording, noise | pass | snr, higher | elapsed |
+| [`time-series`](time-series.md) | series, split, horizons | lookback | mae, lower | terms |
 | `generic` | case | step | score, higher | elapsed |
 
 Check each definition against your study. For example, a small standard

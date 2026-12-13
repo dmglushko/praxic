@@ -71,6 +71,16 @@ def preset_catalog() -> dict[str, dict]:
             ("snr", "dB", "Signal to reconstruction error power ratio in decibels.", "higher", "logarithmic"),
             ("elapsed", "s", "Cumulative processing time."),
             {"sampling_rate": "Record samples per second.", "alignment": "Specify time alignment and window."}),
+        "time-series": _template(
+            "Time series forecasting", {"series": "Daily series and version.",
+                                        "split": "Rolling forecast cutoffs.",
+                                        "horizons": "Fixed forecast leads in days."},
+            "Forecasting rule applied to observations strictly before each cutoff.",
+            ("lookback", "weeks", "Whole weeks of history available at each cutoff."),
+            ("mae", "items", "Mean absolute error across all cutoff and horizon pairs.", "lower"),
+            ("terms", "observations", "Historical values summed across forecasts, counting repeats."),
+            {"availability": "Use only data available before each cutoff, including for preprocessing.",
+             "validation": "Keep cutoffs and leads fixed across methods and lookbacks."}),
     }
 
 

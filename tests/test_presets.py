@@ -22,7 +22,7 @@ def bind(doc, **changes):
 
 
 @pytest.mark.parametrize("slug", ["generic", "numerical-simulation", "optimization", "machine-learning",
-                                  "stochastic-simulation", "signal-processing"])
+                                  "stochastic-simulation", "signal-processing", "time-series"])
 def test_builtin(slug, tmp_path, capsys):
     doc = load_preset(slug)
     assert json.loads(json.dumps(doc)) == preset_catalog()[slug]

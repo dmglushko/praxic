@@ -153,4 +153,38 @@ def measure(data, method, passes):
     error = sum((x - z) ** 2 for x, z in zip(clean, y))
     return dict(snr=10 * log10(sum(x * x for x in clean) / error), elapsed=seconds)
 '''),
+    "time-series": Experiment(
+        ("trailing-mean", "weekday-mean"), (1, 2), 42,
+        {"series": "daily-demand-v1", "split": "days-14-21-28", "horizons": "days-1-2-3",
+         "items": [base + offset for offset in (0, 4, 1, 5, 2) for base in (10, 12, 14, 16, 18, 8, 6)]},
+        "Forecast daily demand in items. At zero-based cutoffs 14, 21 and 28, use the "
+        "preceding one or two weeks to predict the next three days together. The trailing "
+        "mean averages all days once per cutoff. The weekday mean averages only matching "
+        "weekdays for each lead. MAE weights all nine held-out predictions equally. "
+        "These are validation scores used to choose lookback, not independent test scores.",
+        '''def forecast(history, method):
+    if method == "trailing-mean":
+        return [sum(history) / len(history)] * 3, len(history)
+    if method == "weekday-mean":
+        groups = [history[day::7] for day in range(3)]
+        return [sum(group) / len(group) for group in groups], sum(map(len, groups))
+    raise ValueError("unknown forecasting method")
+
+
+def measure(data, method, lookback):
+    items = data["items"]
+    if lookback not in (1, 2) or len(items) < 31:
+        raise ValueError("need one or two weeks of history and data through day 30")
+    terms = 0
+    forecasts = []
+    errors = []
+    for cutoff in (14, 21, 28):
+        history = items[cutoff - 7 * lookback:cutoff]
+        predictions, count = forecast(history, method)
+        terms += count
+        forecasts.append(dict(cutoff=cutoff, predictions=predictions))
+        for day, prediction in enumerate(predictions, start=cutoff):
+            errors.append(abs(items[day] - prediction))
+    return dict(mae=sum(errors) / len(errors), terms=terms, forecasts=forecasts)
+'''),
 }
