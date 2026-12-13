@@ -1,0 +1,31 @@
+# Praxic examples
+
+With Praxic installed, run these from the repository root. Both scripts use
+only Praxic and the Python standard library.
+
+```sh
+python examples/optimize.py --count
+python examples/optimize.py --out runs/tours
+python examples/simulate.py --count
+python examples/simulate.py --out runs/birthdays
+```
+
+Open each run's `report.csv` for the results or `report.json` for the stage
+settings and cache keys. Repeat either `--count` command to see how much work
+remains. Use a fresh output directory to save another run with the same cache.
+
+## Island tours
+
+Four tours share one table of fastest travel times between 100 stops.
+The experiment reads the table to pick the most central and most remote
+starts by total travel time. From each start, it compares a greedy tour
+with 2-opt, which reverses stretches of the route to shorten the trip.
+With the supplied seed, both 2-opt tours should save over 10% (`savings_pct`)
+relative to their greedy tours.
+
+## Shared birthdays
+
+Each of eight seeds generates 5,000 rooms of 23 people with independent,
+uniform birthdays over 365 days. The report gives the estimated probability
+of a match, the standard error across replications, and the absolute error
+against the exact probability (about 0.5073). Check that `absolute_error < 0.01`.
