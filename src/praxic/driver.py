@@ -224,6 +224,16 @@ class _Scheduler:
         ) from err
 
 
+@dataclass(frozen=True)
+class _LocalBudget:
+    """Admission rules for a machine-limited run, including sequential execution."""
+
+    cores: int
+    resources: Mapping[str, Any]
+    stage_resources: Mapping[str, Mapping[str, Any]]
+    exclusive_stages: frozenset[str]
+
+
 @dataclass
 class _ExperimentState:
     """State shared by every branch of one `run_experiment` call (or one pool worker).
@@ -249,6 +259,7 @@ class _ExperimentState:
     stages: dict[Hashable, Stage] = field(default_factory=dict)
     in_flight: dict[tuple[str, bool], _InFlight] = field(default_factory=dict)  # (request_key, writes)
     scheduler: _Scheduler | None = None
+    budget: _LocalBudget | None = None
     coordinator: Any = None
     lazy: bool = False
     plan_calls: list[dict[str, Any]] | None = None  # stage calls seen by a pool's planning discovery
@@ -988,12 +999,13 @@ class RunContext:
                 f"Stage '{stage.name}' asks for {env_threads} threads but resources cpus={cpus}; "
                 "give it at least as many cpus as threads"
             )
-        # A parallel local run checks the stage's cores and threads before any cache hit, so a bad
+        # A budgeted local run checks the stage's cores and threads before any cache hit, so a bad
         # declaration fails the same way on a cold and a warm cache.
         sched = self._state.scheduler
+        admission = self._state.budget or sched
         local = (
-            self._local_cost(sched, stage, resources, env_threads, threads is not None, exclusive)
-            if sched is not None
+            self._local_cost(admission, stage, resources, env_threads, threads is not None, exclusive)
+            if admission is not None
             else None
         )
         # The group is read here, in the caller's context, and never enters the request key.
@@ -1057,8 +1069,17 @@ class RunContext:
         if self._require_cached:
             raise CacheMissError(stage.name, request_key)
 
+        exec_env = env_dict
+        cpu_limit = None
+        if local is not None:
+            # Runtime-only thread counts stay out of the request key.
+            exec_env = dict(env_dict or {})
+            for key in THREAD_ENV_KEYS:
+                exec_env.setdefault(key, str(local[1]))
+            if self._state.budget is not None:
+                cpu_limit = local[1]
+
         def execute(
-            exec_env: dict[str, str] | None = env_dict,
             cancel_token: threading.Event | None = None,
             slot: TaskSlot | None = None,
         ) -> dict[str, Artifact]:
@@ -1077,15 +1098,12 @@ class RunContext:
                 pre_signatures=pre_signatures,
                 cancel_token=cancel_token,
                 slot=slot,
+                cpu_limit=cpu_limit,
             )
 
         if sched is not None:
             assert local is not None
             cost, n_threads = local
-            # Runtime-only thread counts: kept out of the request key.
-            exec_env = dict(env_dict or {})
-            for key in THREAD_ENV_KEYS:
-                exec_env.setdefault(key, str(n_threads))
             slot = self._task_slot(sched, stage, resources, cost, n_threads, exclusive, isolate, resolved, request_key)
             coordinator = self._state.coordinator
 
@@ -1095,9 +1113,9 @@ class RunContext:
                         self, stage=stage, mode=mode, request_key=request_key, slot=slot, resolved=resolved,
                         settings=settings_dict, env=exec_env, resources=resources, code_hash=code_hash,
                         repeats=n_repeats, warmup=n_warmup, pre_signatures=pre_signatures,
-                        local=lambda s=slot: execute(exec_env, sched.cancel_token, s),
+                        local=lambda s=slot: execute(sched.cancel_token, s),
                     )
-                return execute(exec_env, sched.cancel_token, slot)
+                return execute(sched.cancel_token, slot)
 
             artifacts, reused = self._execute_once(sched, stage, request_key, mode.writes, run_with_engine)
             if reused:
@@ -1113,25 +1131,27 @@ class RunContext:
 
     @staticmethod
     def _local_cost(
-        sched: _Scheduler,
+        sched: _Scheduler | _LocalBudget,
         stage: Stage,
         resources: Mapping[str, Any] | None,
         env_threads: int | None,
         threads_floor: bool,
         exclusive: bool,
     ) -> tuple[int, int]:
-        """`(cores held, threads)` of a stage in a parallel local run. Its cpus resolve as
+        """`(cores held, threads)` of a budgeted stage. Its cpus resolve as
         1 < `resources` < `stage_resources[stage]` < the call's `resources=`); `threads=`
         raises them unless the call's own `resources=` sets cpus. It gets `min(cpus, cores)`
         threads and holds as many cores, or all of them when exclusive. An explicit thread count
         (`threads=` or an env `*_NUM_THREADS`) above `cores` is refused: it is part of the request
-        key, so it can't be lowered to fit."""
+        key, so it can't be lowered to fit. A machine ceiling also rejects excess cpus."""
         from .resources import normalize_resources
 
+        limited = isinstance(sched, _LocalBudget)
+        run_kind = "machine-limited" if limited else "parallel"
         if env_threads is not None and env_threads > sched.cores:
             raise ValueError(
                 f"Stage '{stage.name}' asks for {env_threads} threads (threads= or *_NUM_THREADS in its env) "
-                f"but this parallel run has cores={sched.cores}; raise cores or lower the thread count"
+                f"but this {run_kind} run has cores={sched.cores}; raise cores or lower the thread count"
             )
 
         explicit = normalize_resources(resources, where=f"Stage '{stage.name}' resources") if resources else {}
@@ -1148,6 +1168,10 @@ class RunContext:
                         f"Stage '{stage.name}' asks for {env_threads} threads but resources cpus={cpus}; "
                         "give it at least as many cpus as threads"
                     )
+        if limited and cpus > sched.cores:
+            raise ValueError(
+                f"Stage '{stage.name}' asks for cpus={cpus} but this machine-limited run has cores={sched.cores}"
+            )
         n_threads = min(cpus, sched.cores)
         if exclusive or stage.name in sched.exclusive_stages:
             return sched.cores, n_threads
@@ -1760,6 +1784,7 @@ def run_experiment(
     stage_resources: Mapping[str, Mapping[str, Any]] | None = None,
     exclusive_stages: Collection[str] | None = None,
     lazy: bool = False,
+    _enforce_cores: bool = False,
 ) -> ExperimentReport:
     """Execute `pipeline_fn` across every combination of `compare(...)` choices without loops.
 
@@ -1828,6 +1853,8 @@ def run_experiment(
             raise ValueError("--max-new-stage-executions requires the standard local executor")
     takes_ctx = len(inspect.signature(pipeline_fn).parameters) > 0
     state = _ExperimentState(lazy=lazy)
+    if _enforce_cores and not dry_run:
+        state.budget = _LocalBudget(cores, resources, stage_resources, exclusive)
     branches: list[BranchResult] = []
     overall_start = time.perf_counter()
 

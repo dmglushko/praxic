@@ -443,6 +443,10 @@ def _local_command(
         print(f"branches: {len(report.branches)}")  # machine-readable; a submission script reads this line
         return EXIT_OK
 
+    if (args.settings is not None and args.settings.get("machine.max_cores") is not None
+            and (not args.collect or args.allow_recompute)):
+        run_kwargs.update(_enforce_cores=True, resources=defaults.resources,
+                          stage_resources=defaults.stage_resources)
     if args.collect:
         return _collect(pipeline_fn, args, cache, run_kwargs, selection, label="collect")
     if args.warmup:

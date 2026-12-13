@@ -264,6 +264,8 @@ def run_workflow(path: str | Path | Workflow, *, out: str | Path | None = None,
     budget = settings.cores(cores) if settings else (1 if cores is None else cores)
     if settings and cache is None:
         cache = settings.open_cache()
+    if settings and settings.get("machine.max_cores") is not None:
+        options["_enforce_cores"] = True
     if require_cached:
         options["cache_mode"] = "use"
     report = run_experiment(w, cache=cache, cores=budget, require_cached=require_cached, **options)

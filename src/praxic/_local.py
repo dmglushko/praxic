@@ -240,6 +240,7 @@ def execute_stage(
     pre_signatures: Mapping[Path, tuple[str, int, int, int, int]],
     cancel_token: threading.Event | None = None,
     slot: Any = None,
+    cpu_limit: int | None = None,
 ) -> dict[str, Artifact]:
     """Run warmup + measured repeats, then publish to the cache (or keep as ephemeral outputs).
 
@@ -266,6 +267,7 @@ def execute_stage(
             resources=dict(resources) if resources is not None else {},
             cancel_token=cancel_token,
             slot=slot,
+            cpu_limit=cpu_limit,
         )
         m = measure(
             executor,

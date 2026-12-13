@@ -26,6 +26,27 @@ of supported values. Ambiguous duplicate labels are refused. Compare runs by
 explicit case outputs. `--collect --out DIR` replays the
 whole experiment and refuses to compute missing results by default.
 
+## Local CPU limits
+
+With an explicit `machine.max_cores`, local experiments and workflows check
+each stage against the effective run budget, even for one core and before
+cache reuse. A stage asking for more CPUs or threads fails. For example,
+with `execution.cores` set to 8 and `machine.max_cores` set to 1, a call
+with `threads=4` fails. A plan still shows the requested resources so you
+can see what needs changing.
+
+A call's `resources.cpus` overrides the per-stage and script defaults.
+Module resources count as call resources. Praxic sets missing
+`OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS` and `MKL_NUM_THREADS` to the
+stage allocation in the child. On systems with CPU affinity, the local
+launcher restricts the child to that many CPUs within its inherited mask.
+The driver keeps its own affinity. Without a machine ceiling, sequential
+runs retain their existing thread and affinity defaults.
+
+These controls apply to tracked stage launches. They provide no OS sandbox.
+Trusted scripts can start other processes or change their own affinity.
+Use OS or cluster controls when you need enforced isolation.
+
 ## Limit a local run and read its summary
 
 ```sh

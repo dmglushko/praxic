@@ -128,6 +128,7 @@ class ExecutionRequest:
     # right after it started.
     on_start: Callable[[int], None] | None = field(default=None, compare=False)
     before_start: Callable[[], None] | None = field(default=None, compare=False)
+    cpu_limit: int | None = None
 
 
 @dataclass(frozen=True)
@@ -267,6 +268,13 @@ class LocalExecutor(Executor):
         voluntary_ctx_switches: int | None = None
         involuntary_ctx_switches: int | None = None
 
+        command = request.command
+        if request.slot is None and request.cpu_limit is not None and hasattr(os, "sched_setaffinity"):
+            # Parallel launches already have a placement from the engine. A sequential
+            # child must stay in the caller's process group for signal propagation.
+            from .engine import launcher_command
+
+            command = launcher_command(command, oom_score_adj=None, cpus=None, cpu_limit=request.cpu_limit)
         lock, active = self._state()
         token = request.cancel_token
         tracked = token is not None
@@ -280,7 +288,7 @@ class LocalExecutor(Executor):
                     request.before_start()
                 start = time.perf_counter()
                 proc = subprocess.Popen(
-                    request.command,
+                    command,
                     cwd=str(request.cwd) if request.cwd is not None else None,
                     env=env,
                     stdout=out_fp,
@@ -340,6 +348,9 @@ class LocalExecutor(Executor):
             stdout = out_fp.read().decode("utf-8", errors="replace")
             stderr = err_fp.read().decode("utf-8", errors="replace")
 
+        environment = collect_host_environment(request.env)
+        if request.cpu_limit is not None and hasattr(os, "sched_setaffinity") and environment["cpu_count"]:
+            environment["cpu_count"] = min(environment["cpu_count"], request.cpu_limit)
         return ExecutionResult(
             exit_code=exit_code,
             wall_time_s=wall_time_s,
@@ -354,5 +365,5 @@ class LocalExecutor(Executor):
             major_page_faults=major_page_faults,
             voluntary_ctx_switches=voluntary_ctx_switches,
             involuntary_ctx_switches=involuntary_ctx_switches,
-            environment=collect_host_environment(request.env),
+            environment=environment,
         )
