@@ -55,6 +55,8 @@ def _node(workflow: Workflow, name: str) -> dict:
 
     # Exclude prose, display metadata and scheduling hints from the calculation.
     contract = {k: spec[k] for k in ("name", "version", "runtime", "requires") if k in spec}
+    if module.python_lock:
+        contract["python_lock"] = dict(module.python_lock)
     for section in ("inputs", "outputs", "settings"):
         contract[section] = {
             k: {field: v for field, v in value.items() if field != "description"}

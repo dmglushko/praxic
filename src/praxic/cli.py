@@ -13,11 +13,12 @@ from .bundle import bundle_saved_run, format_bytes, saved_run_status
 from .cache import Cache
 from .explain import explain
 from . import (
-    _replay_cli, cache_cli, config_cli, doctor_cli, launch_cli, project_cli, queue_cli, review_cli, slurm_cli, starter_cli, workflow_cli,
+    _replay_cli, cache_cli, config_cli, doctor_cli, impact_cli, launch_cli, project_cli, queue_cli, review_cli, slurm_cli, starter_cli, workflow_cli,
 )
 
 _COMMANDS = {
     "doctor": doctor_cli,
+    "impact": impact_cli,
     "new": starter_cli,
     "project": project_cli,
     "queue": queue_cli,
@@ -44,6 +45,7 @@ _GROUPS = {
         "workflow": "Validate, plan or run a graph of modules",
         "catalog": "Share and pin module packs offline",
         "project": "Share a workflow and its files offline",
+        "impact": "Check the effects of workflow, input or code changes",
     },
     "Inspect and reproduce results": {
         "inspect": "Trace outputs and dependencies in a saved run",
@@ -68,7 +70,7 @@ _GROUPS = {
     "Set up Praxic": {
         "doctor": "Check installation, hardware and cache access",
         "config": "Inspect, edit and share settings",
-        "configure": "Open settings in Studio",
+        "configure": "Edit settings or a workflow in Studio",
     },
 }
 

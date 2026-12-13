@@ -39,9 +39,10 @@ _EXPORTS = {
     "project": ("pack_project", "inspect_project", "restore_project"),
     "doctor": ("diagnose",),
     "exchange": ("export_exchange", "import_exchange", "verify_exchange"),
+    "impact": ("snapshot_workflow", "compare_workflow"),
     "launch": ("plan_script", "run_script"),
     "modules": (
-        "Module", "ModuleError", "check_connection", "compatible", "init_module", "inspect_module",
+        "Module", "ModuleError", "check_connection", "check_module_env", "compatible", "init_module", "inspect_module",
         "install_module", "load_module", "pack_module", "run_module", "validate_module",
     ),
     "presets": ("load_preset", "preset_catalog", "preset_protocol"),

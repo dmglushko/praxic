@@ -5,7 +5,7 @@ from .config import load_config, resolve_config
 from .catalog import add_module, list_modules, lock_modules, restore_modules, verify_modules
 from .exchange import export_exchange, import_exchange, verify_exchange
 from .modules import (
-    Module, ModuleError, check_connection, compatible, init_module, inspect_module,
+    Module, ModuleError, check_connection, check_module_env, compatible, init_module, inspect_module,
     install_module, load_module, pack_module, run_module, validate_module,
 )
 from .hashing import blake3_bytes, blake3_file, blake3_json, blake3_version
@@ -16,7 +16,7 @@ __all__ = [
     "load_config", "resolve_config",
     "add_module", "list_modules", "lock_modules", "restore_modules", "verify_modules",
     "export_exchange", "import_exchange", "verify_exchange",
-    "Module", "ModuleError", "check_connection", "compatible", "init_module", "inspect_module",
+    "Module", "ModuleError", "check_connection", "check_module_env", "compatible", "init_module", "inspect_module",
     "install_module", "load_module", "pack_module", "run_module", "validate_module",
     "Artifact", "Cache", "CacheLease", "CacheMissError", "CacheMode", "CacheStats",
     "InvalidCacheError", "LockMode", "Stage", "StageCall", "blake3_bytes",

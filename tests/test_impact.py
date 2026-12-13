@@ -241,3 +241,14 @@ def test_split_shared_sweep(project):
     result = compare_workflow(project, before)
     assert result["current"]["branches"] == 18
     assert result["direct"] == {"other": ["sweep.window"]}
+
+
+def test_pinned_dependency_change_is_a_direct_cause(project):
+    from praxic import compare_workflow, snapshot_workflow
+
+    manifest = project / "smooth/module.json"
+    old = snapshot_workflow(project)
+    write(manifest, {**read(manifest), "python_lock": {"another-package": "9.0.0"}})
+    new = compare_workflow(project, old)
+    assert new["direct"] == {"smooth": ["contract"]}
+    assert new["downstream"] == ["score"]

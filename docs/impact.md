@@ -51,7 +51,7 @@ The top-level object contains exactly these fields.
 Node records contain the manifest byte digest (`manifest`), calculation declaration
 digest (`contract`), entry digest (`entry`) and ordered helper digest list (`code`).
 Each code identity hashes the JSON pair of module-relative name and file digest.
-The contract covers module name, version, runtime and requirements when declared,
+The contract covers module name, version, runtime, requirements and explicit Python pins when declared,
 port and setting declarations without descriptions, and whether metrics require an
 info file. Formatting, prose, metric labels and scheduling edits can change the
 manifest without marking calculations.
