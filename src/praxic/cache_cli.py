@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import catalog_cli, exchange_cli, module_cli
+from . import catalog_cli, conformance_cli, exchange_cli, module_cli
 from ._format import format_bytes as _format_bytes
 from .cache import Artifact, Cache
 from .config import load_config
@@ -17,6 +17,7 @@ from .stages import Stage
 
 def register(sub, cache_type: type[Cache] = Cache) -> None:
     catalog_cli.register(sub)
+    conformance_cli.register(sub)
     exchange_cli.register(sub)
     module_cli.register(sub)
     cache_p = sub.add_parser("cache", help="Inspect or clean the stage cache")
@@ -113,6 +114,8 @@ def _exec(args: argparse.Namespace, cache_type: type[Cache]) -> int:
 
 
 def dispatch(args: argparse.Namespace, cache_type: type[Cache] = Cache) -> int:
+    if args.command == "conformance":
+        return conformance_cli.dispatch(args)
     if args.command == "catalog":
         return catalog_cli.dispatch(args)
     if args.command == "exchange":

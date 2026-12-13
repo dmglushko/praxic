@@ -13,10 +13,11 @@ from .bundle import bundle_saved_run, format_bytes, saved_run_status
 from .cache import Cache
 from .explain import explain
 from . import (
-    _replay_cli, cache_cli, config_cli, doctor_cli, impact_cli, launch_cli, project_cli, queue_cli, review_cli, slurm_cli, starter_cli, workflow_cli,
+    _replay_cli, approvals_cli, cache_cli, config_cli, doctor_cli, impact_cli, launch_cli, project_cli, queue_cli, review_cli, slurm_cli, starter_cli, workflow_cli,
 )
 
 _COMMANDS = {
+    "approval": approvals_cli,
     "doctor": doctor_cli,
     "impact": impact_cli,
     "new": starter_cli,
@@ -43,6 +44,8 @@ _GROUPS = {
         "new": "Create a runnable scientific project",
         "starter": "Share working starters in a local library",
         "module": "Create, check and run researcher modules",
+        "conformance": "Test a module against reference cases",
+        "approval": "Prepare and check bounded workflow jobs for an agent",
         "workflow": "Validate, plan or run a graph of modules",
         "catalog": "Share and pin module packs offline",
         "project": "Share a workflow and its files offline",
@@ -252,7 +255,7 @@ def _dispatch(args: argparse.Namespace, cache_type: type[Cache]) -> int:
                 print(f"Corrupted objects: {', '.join(st.corrupted[:10])}", file=sys.stderr)
             return 1 if (st.missing or st.corrupted) else 0
 
-    if args.command in ("hash", "cache", "exec", "exchange", "module", "catalog"):
+    if args.command in ("hash", "cache", "exec", "exchange", "module", "catalog", "conformance"):
         return cache_cli.dispatch(args, cache_type)
     return review_cli.dispatch(args)
 

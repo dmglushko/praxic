@@ -2,9 +2,10 @@
 
 import json
 from pathlib import Path
-import shutil
+from tempfile import TemporaryDirectory
 
 from . import _jobs, _workflow_job
+from .catalog import _publish
 from .project import _copy, _declarations, _file, _local, _validate_shapes
 
 _TRUST = ("Workflow copies may contain raw data. Review all files and limits before serving. "
@@ -48,12 +49,13 @@ def prepare_approval(workflow: str | Path, *, out: str | Path, name: str,
     if inputs and not include_inputs:
         raise ValueError("Copying raw inputs requires --include-inputs (include_inputs=True)")
 
-    destination.mkdir(mode=0o700)
-    try:
+    with TemporaryDirectory(dir=destination.parent) as tmp:
+        staged = Path(tmp) / "pending"
+        staged.mkdir(mode=0o700)
         pins = {}
         for key, (path, fields) in sorted(files.items()):
             relative = f"graph/{key}"
-            target = destination / relative
+            target = staged / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open("xb") as stream:
                 pins[relative] = _copy(path, {"path": key, "size": path.stat().st_size}, stream)
@@ -63,11 +65,10 @@ def prepare_approval(workflow: str | Path, *, out: str | Path, name: str,
         spec = {"workflow": entry, "sha256": pins.pop(entry), "files": pins,
                 "cores": cores, "timeout": timeout, "max_new_stage_executions": max_new_stage_executions,
                 "max_plans": max_plans, "max_runs": max_runs}
-        manifest = destination / "jobs.json"
+        manifest = staged / "jobs.json"
         with manifest.open("x", encoding="utf-8") as stream:
             json.dump({"version": 1, "jobs": {name: spec}}, stream, indent=2, allow_nan=False)
             stream.write("\n")
-        return {**check_approval(manifest), "inputs": inputs}
-    except BaseException:
-        shutil.rmtree(destination)
-        raise
+        result = check_approval(manifest)
+        _publish(staged, destination)
+        return {**result, "manifest": str(destination / "jobs.json"), "inputs": inputs}

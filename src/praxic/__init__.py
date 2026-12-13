@@ -31,6 +31,8 @@ _EXPORTS = {
     ),
     "comparison": ("compare_runs",),
     "catalog": ("add_module", "list_modules", "lock_modules", "restore_modules", "verify_modules"),
+    "approvals": ("prepare_approval", "check_approval"),
+    "conformance": ("run_suite", "validate_suite"),
     "authoring": ("WorkflowDraft",),
     "starters": ("create_project",),
     "starter_library": ("add_starter", "list_starters", "show_starter", "verify_starter"),

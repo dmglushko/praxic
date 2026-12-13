@@ -77,6 +77,7 @@ for name in ("praxic", "praxic_cache.driver", "praxic_cache.pool", "praxic_cache
 PY
 praxic-cache config set machine.max_cores 1 --scope machine
 praxic-cache module validate "$root/examples/modules/smooth"
+praxic-cache conformance run "$root/examples/contributions/decay/checks/suite.json" --json
 praxic-cache catalog add library "$root/examples/modules/smooth"
 praxic-cache catalog lock library smooth@1.0.0 -o pinned.json
 praxic-cache catalog restore library pinned.json modules

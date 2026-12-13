@@ -1,14 +1,12 @@
 """Publishing and running module conformance cases."""
 
-import argparse
 import json
 import shutil
 from pathlib import Path
 
 import pytest
 
-from praxic import conformance_cli
-from praxic.conformance import run_suite, validate_suite
+from praxic import cli as app, run_suite, validate_suite
 
 DECAY = Path(__file__).resolve().parents[1] / "examples/contributions/decay"
 
@@ -20,9 +18,7 @@ def suite(tmp_path):
 
 
 def cli(*args):
-    parser = argparse.ArgumentParser()
-    conformance_cli.register(parser.add_subparsers())
-    return conformance_cli.dispatch(parser.parse_args(["conformance", *args]))
+    return app.main(["conformance", *args])
 
 
 def test_decay(suite, capsys, monkeypatch, tmp_path):
@@ -152,3 +148,15 @@ def test_tolerance_uses_target(suite, tolerance, status):
     data["cases"] = [case]
     suite.write_text(json.dumps(data))
     assert run_suite(suite)["status"] == status
+
+
+@pytest.mark.parametrize("file", ["modules/decay/solve.py", "checks/suite.json"])
+def test_drift_during_last_case_cannot_pass(suite, file):
+    script = suite.parents[1] / "modules/decay/solve.py"
+    data = json.loads(suite.read_text())
+    data["cases"] = data["cases"][:1]
+    suite.write_text(json.dumps(data))
+    script.write_text(script.read_text() + f"\nwith Path({str(suite.parents[1] / file)!r}).open('a') as f: f.write(' ')\n")
+    result = run_suite(suite)
+    assert result["status"] == "error"
+    assert "changed" in result["cases"][0]["error"]

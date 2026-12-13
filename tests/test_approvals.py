@@ -1,13 +1,12 @@
 """Passive operator setup and compatibility with the actual jobs service."""
 
-import argparse
 import hashlib
 import json
 from pathlib import Path
 
 import pytest
 
-from praxic import approvals_cli, job_server
+from praxic import cli, job_server
 from praxic.approvals import check_approval, prepare_approval
 from praxic.starters import create_project
 
@@ -55,18 +54,16 @@ def test_starter_is_passive_and_exact(starter, tmp_path):
 
 
 def test_cli_real_helpers_and_bounds(tmp_path, capsys):
-    parser = argparse.ArgumentParser()
-    approvals_cli.register(parser.add_subparsers(dest="command"))
     workflow = Path(__file__).resolve().parents[1] / "examples/modules/workflow.json"
     out = tmp_path / "demo"
-    args = parser.parse_args(["approval", "prepare", str(workflow), "--out", str(out), "--name", "signal",
+    code = cli.main(["approval", "prepare", str(workflow), "--out", str(out), "--name", "signal",
                               "--include-inputs", "--cores", "2", "--timeout", "4.5", "--max-plans", "3",
                               "--max-runs", "1", "--max-new-stage-executions", "9"])
-    assert approvals_cli.dispatch(args) == 0
+    assert code == 0
     assert "raw input" in capsys.readouterr().out
     assert (out / "graph/smooth/series.py").is_file()
-    args = parser.parse_args(["approval", "check", str(out / "jobs.json"), "--json"])
-    assert approvals_cli.dispatch(args) == 0
+    code = cli.main(["approval", "check", str(out / "jobs.json"), "--json"])
+    assert code == 0
     result = json.loads(capsys.readouterr().out)
     assert "sandbox" in result["trust"]
     assert result["jobs"] == [dict(job="signal", kind="workflow", file_count=8, cores=2, timeout=4.5,
@@ -190,3 +187,21 @@ def test_executable_entry_keeps_execute_permission(starter):
     out = Path(prepare(starter)["manifest"]).parent
     assert (out / "graph/experiment/tool").stat().st_mode & 0o100
     assert not (out / "graph/experiment/experiment.py").exists()
+
+
+def test_other_writer_keeps_its_directory(starter, tmp_path, monkeypatch):
+    from praxic import approvals
+
+    destination = tmp_path / "approval"
+    publish = approvals._publish
+
+    def occupied(staged, output):
+        output.mkdir()
+        (output / "notes").write_text("other work")
+        publish(staged, output)
+
+    monkeypatch.setattr(approvals, "_publish", occupied)
+    with pytest.raises(FileExistsError):
+        prepare_approval(starter, out=destination, name="demo", include_inputs=True)
+    assert (destination / "notes").read_text() == "other work"
+    assert not (destination / "jobs.json").exists()

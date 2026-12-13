@@ -154,15 +154,21 @@ def _suite(path: str | Path, *, execute: bool) -> dict[str, Any]:
     if not execute:
         return {**report, "status": "valid"}
 
+    def recheck(case):
+        if _sha256_file(source) != report["suite_sha256"]:
+            raise RuntimeError("test suite changed after validation")
+        if module.to_dict()["files"] != report["module"]["files"]:
+            raise RuntimeError("module files changed after validation")
+        for fixtures in case["inputs"].values():
+            for fixture in fixtures if isinstance(fixtures, list) else [fixtures]:
+                _fixture(source.parent, fixture)
+
     for inputs, result in prepared:
         try:
-            # A preceding program may have edited shared fixtures or its own code.
-            if module.to_dict()["files"] != report["module"]["files"]:
-                raise RuntimeError("module files changed after validation")
-            for fixtures in result["inputs"].values():
-                for fixture in fixtures if isinstance(fixtures, list) else [fixtures]:
-                    _fixture(source.parent, fixture)
+            # Check both sides of execution, including the final test case.
+            recheck(result)
             _run_case(module, inputs, result)
+            recheck(result)
         except Exception as exc:
             # One failed program must not suppress the remaining results.
             result.update(status="error", error=str(exc))
