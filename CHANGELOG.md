@@ -5,6 +5,14 @@
 - [Browse a workspace](docs/workspace.md) in Studio or list local documents
   with `praxic workspace list`. In Studio, draft a queue from a workflow,
   monitor jobs and trace checked figures, tables and citations to saved branches.
+- [Trace workflow edits](docs/impact.md#find-the-results-and-claims-to-review)
+  to saved runs, evaluations, exports and dependent notes with
+  `impact check --workspace`. Open a specific claim from Studio.
+- [Select a note](docs/study-sharing-studio.md) with its references and
+  optionally include incoming observations. Partial notebooks and archives
+  retain an excerpt warning across restore, merge and further sharing.
+- Choose project settings with `workflow plan --config FILE` and
+  `workflow run --config FILE`. Both warn when adjacent settings are ignored.
 - [Share CPU, GPU and memory reservations](docs/queue-resources.md) across
   local Linux queues. Inspect allocations in Studio or with `praxic queue resources`.
 - [Prepare a Slurm array](docs/slurm-workflow.md) with `praxic cluster`.
@@ -27,6 +35,9 @@
 
 ### Upgrading from 0.8
 
+- Readers must support version 2 to open a [study excerpt](docs/study-exchange.md).
+  Earlier archives and notebooks remain readable. Their original selection
+  cannot be inferred. Whole notebooks without an excerpt marker still use version 1.
 - [Saved runs](docs/commands.md#check-and-preserve-a-run) now resolve
   unbundled outputs against the caller's cache. Use `--cache-dir` or
   `load_run(..., cache=...)` for a non-default directory. Bundling verifies

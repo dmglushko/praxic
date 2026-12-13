@@ -26,6 +26,10 @@ It checks dependencies, resources and tracked files without writing the queue
 or importing or executing job code. Expanded defaults and absolute target
 paths stay in the preview. Direct edits to `data` also affect `dirty`.
 
+To [share local resources](queue-resources.md), pass the same
+`resource_pool=directory` to `draft.validate` and `run_queue`. The choice
+belongs to the local launch and is omitted from the portable queue file.
+
 Use `QueueDraft.open(path)` to edit an existing file. Saving validates again,
 then publishes the document atomically. New drafts cannot overwrite existing
 files. Editors using this API serialize saves in the same directory and check

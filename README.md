@@ -22,6 +22,7 @@ agent tools and executable publications.
 - **Working in RAM or on a GPU?** Install [Praxic Resident](packages/resident).
   Keep intermediate objects in one process. A [resident graph](docs/resident-graph.md)
   plans peak memory and releases intermediates after their last use.
+  [Stream inputs](docs/resident-stream.md) larger than device memory in blocks.
 - **Building an experiment?** Use the full runner for Python stages,
   [typed modules](docs/modules.md), adaptive branching and parallel work.
   Use [Studio](docs/workflow-studio.md) to edit, run and share a workflow visually.
@@ -47,8 +48,9 @@ praxic workflow run . --out run
 praxic review run --protocol review.json --html review.html
 ```
 
-The [six starters](docs/starters.md) include source code, inputs, a
-workflow and comparison rules. Try changing one method and rerunning
+Each of the [seven starters](docs/starters.md) includes source code, inputs, a
+workflow and comparison rules. The [time series example](docs/time-series.md)
+compares forecasts at successive cutoffs. Try changing one method and rerunning
 into a new output directory. You can [edit the workflow in Python](docs/authoring.md)
 or [schedule it alongside a script](docs/queue.md). To give a colleague
 your own starting point, share a [versioned lab starter](docs/starter-library.md).
@@ -68,7 +70,8 @@ Select a profile and preset, then choose **New project**. Work in a
 sweeps and a review of the proposed work before it runs. The
 [settings window](docs/settings.md) keeps shared defaults in **Project**
 and local CPU, GPU and cache limits in **Machine**. Use **Workflows** to
-open a starter library or [manage a local queue](docs/queue-studio.md).
+[browse a workspace](docs/workspace.md), open a starter library or
+[manage a local queue](docs/queue-studio.md).
 
 ![Praxic Studio editing a signal-processing workflow](docs/images/workflow.png)
 
@@ -241,6 +244,17 @@ In [Studio](docs/workflow-studio.md), select a [figure marker](docs/figures.md)
 to find its original branch. Rerun just that point, or record the
 observation in a [shared notebook](docs/study-sharing-studio.md).
 
+After a reference dataset changes, [check which results need review](docs/impact.md#find-the-results-and-claims-to-review).
+The workspace follows a run to its exported table, figure, observations
+and dependent claim. Select the claim to open that note in Studio.
+
+```sh
+praxic impact check signal signal/runs/first/workflow-snapshot.json --workspace signal
+praxic-studio --workspace signal
+```
+
+![Studio tracing a reference edit to a claim](docs/images/workspace-impact.png)
+
 ## Write an experiment
 
 Save this as `squares.py` and run `python squares.py --out runs/squares`.
@@ -333,7 +347,9 @@ praxic run status runs/first --stages --verify
 - [Command guide](docs/commands.md) covers planning, launching, and checking runs.
 - [Local queues](docs/queue.md) reserve resources across experiments.
   [Pause, resume and inspect them in Studio](docs/queue-studio.md).
-  [Slurm](docs/slurm.md) generates scripts for review before submission.
+  Multiple queues can [share a local resource pool](docs/queue-resources.md).
+  Prepare [Slurm scripts](docs/slurm.md) or a [workflow array](docs/slurm-workflow.md)
+  for review before submission.
 - [Study notebooks](docs/studies.md) show which claims depend on changed evidence.
 - [Approved jobs over MCP](docs/agent-jobs.md) give an agent a separate,
   bounded interface to trusted experiments. [Prepare a job](docs/approvals.md)

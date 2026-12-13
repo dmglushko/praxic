@@ -32,10 +32,16 @@ From a directory without a `demand` subdirectory, create the
 ```sh
 praxic new demand --preset time-series
 praxic workspace list demand --kind workflow --json
-praxic workflow plan demand
-praxic workflow run demand --out demand/run
+praxic workflow plan demand --config demand/praxic.json
+praxic workflow run demand --config demand/praxic.json --out demand/run --record-impact
+praxic impact check demand demand/run/workflow-snapshot.json --workspace demand
 praxic review demand/run --protocol demand/review.json
 ```
+
+Project settings default to the current directory. Here `--config` explicitly
+selects the starter's file. Inspect `--json` on plan and run for the profile,
+preset, hash checking and settings digest. After edits, repeat the
+[impact check](impact.md) to trace potential effects to saved evidence.
 
 Workspace discovery reads a bounded set of JSON files. Check `truncated`
 and `diagnostics` if a file you expect is missing. Use

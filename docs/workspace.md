@@ -25,6 +25,22 @@ while an editor loads them or follows references.
   the first indexed report with the recorded SHA-256. A figure can also
   locate its source table. These links survive a move or rename.
 
+## Follow a change to the affected notes
+
+Select a workflow, a saved snapshot or a run recorded with
+`--record-impact`, then choose **Check changes**. The workflow and
+snapshot must both be in this scan. Verify the pair, particularly if
+the folder holds multiple projects. **Compare** reads the current
+workflow's declared files and checks them against the snapshot.
+It starts no jobs. See the [worked example](impact.md#find-the-results-and-claims-to-review).
+
+Select a review row and choose **Open selected** to check an export,
+inspect a run or jump to the exact note. A suggestion to review a claim
+does not determine its validity. Read **View warnings** for unmatched
+sources, possible matches by path and incomplete notebooks. After hitting
+the JSON file limit, use **Scan details** to expand the scan for this
+folder. Refresh keeps the larger limit until you change folders.
+
 ## Check a result
 
 With the matching sources in the scan, choose **Check figure**, **Check
@@ -80,7 +96,9 @@ The Python dictionary and CLI JSON have the same fields. The CLI applies
   characters, a `sha256` digest of the bytes read and a `summary` mapping
   fixed names to integer counts. Citations, figure and table manifests can
   include `report_sha256`. Figures can also include `table_provenance_sha256`.
-  These claims come from the document and are unchecked. Titles
+  Stable runs and workflow snapshots can include `snapshot_id`.
+  A partial study has `scope` set to `excerpt`. Older studies may have no
+  scope information. These claims come from the document and are unchecked. Titles
   come from selected name or title fields, the file stem or the directory
   containing a conventional filename. Treat all paths and titles as untrusted
   text and escape them when rendering HTML.

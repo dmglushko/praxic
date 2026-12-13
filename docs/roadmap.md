@@ -38,7 +38,8 @@ replicated simulation.
 **Available.** Install [Resident](../packages/resident) for live objects,
 Review for [presets](presets.md), or Cache for [cache exchange](cache-exchange.md)
 and module commands. The [installer](offline-install.md) prepares offline
-kits. The [desktop application](settings.md) is optional. Moving to the
+kits and refreshes them with a pinned replacement wheel. Component tests
+check imports and install the wheels in isolated environments. The [desktop application](settings.md) is optional. Moving to the
 full runner preserves cache, report and protocol files.
 
 **Planned.** Maintain one set of versioned contracts for artifacts, stage
@@ -61,6 +62,8 @@ Test upgrades, mixed versions and unsupported formats explicitly.
 and local machine defaults. Inspect the source of each effective value,
 change individual fields and run [hardware diagnostics](doctor.md).
 Profiles cover quick starts, development, research, HPC and publication.
+Workflow plans and runs can select a reviewed project file explicitly and
+report the effective settings digest.
 
 The table describes the full scope. See the [version 1 fields](settings.md#version-1-fields)
 for the current controls.
@@ -134,7 +137,8 @@ port and mismatch before an expensive job starts.
 **Available.** [Presets](presets.md) describe cases, controlled variables, methods,
 progress, quality, cost, direction, units, scales and constraints. A lab
 can customize a text file or generate a [runnable project](starters.md)
-for each of the six presets, with editable code, data and a protocol.
+for each of the seven presets, with editable code, data and a protocol.
+The [time series starter](time-series.md) compares forecasts at rolling cutoffs.
 The [contribution guide](../CONTRIBUTING.md) and its
 [decay example](../examples/contributions/decay) show how to propose a
 new method and validate it on a second installation. [Starter libraries](starter-library.md)
@@ -205,15 +209,17 @@ parallel under a core budget and supports a pool of workers.
 timeouts, retries with backoff and resumable output for scripts and typed
 workflows. Jobs reserve CPUs, memory and visible GPUs. [Studio](queue-studio.md)
 and the CLI can pause admissions, continue a batch or cancel it. A saved
-plan and file digests bind the launch to the confirmed work. [Slurm scripts](slurm.md) handle planning, workers and
-collection. These have local integration tests with scheduler substitutes.
+plan and file digests bind the launch to the confirmed work.
+[Shared resource pools](queue-resources.md) coordinate participating queues
+on a Linux host. [Slurm scripts](slurm.md) and [workflow arrays](slurm-workflow.md)
+support planning, workers and collection. These have local integration tests with scheduler substitutes.
 A real cluster trial is still needed.
 
 **Planned.**
 
 - Support a durable scheduler that survives logout. Cover recurring and
   event-triggered studies, deadlines, fair sharing, dependencies between
-  studies and resource reservations across queues.
+  studies and resource reservations across hosts.
 - Use measured peaks and hardware topology to advise on thread counts,
   NUMA placement, oversubscription, memory pressure and GPU concurrency.
   Support hard limits through operating system or scheduler controls where
@@ -242,7 +248,8 @@ temporary library workspaces remain outside session accounting.
 [Resident graphs](resident-graph.md) plan per-device peak storage for
 declared objects and release intermediates after their last consumer.
 Transfers require explicit code. A full device can refuse a stage without
-writing its payload to disk.
+writing its payload to disk. A [Resident stream](resident-stream.md)
+processes a larger logical input with one block and a fixed accumulator.
 
 **Planned.** Extend placement to file workflows and remote workers. Policies include
 ephemeral host memory, device-only, shared memory, local scratch, durable
@@ -267,7 +274,8 @@ appears in a temporary directory, saved run, log or transfer.
 **Available.** Request keys and output identities are separate. A changed
 executable can give byte-identical results and preserve downstream reuse.
 Praxic tracks declared code and inputs, selected shared libraries and
-[adaptive decisions](choices.md). Plans stop honestly at an unknown read.
+[adaptive decisions](choices.md). Python stages also track static local
+imports. Dynamic imports need explicit declarations. Plans stop at an unknown read.
 
 **Planned.**
 
@@ -300,7 +308,8 @@ run. Report unnecessary computation separately from incorrect reuse.
 **Available.** [Protocols](review-protocol.md) specify expected cases,
 bounds, units, constraints and reference identities. [Verification](verification.md)
 checks explicit claims. [Measurement audits](measurements.md) separate
-fresh observations from reused answers. [Paired uncertainty](uncertainty.md)
+fresh observations from reused answers and flag inconsistent metrics.
+Evaluations retain their source coverage. [Paired uncertainty](uncertainty.md)
 uses declared replications. [Table exports](tables.md) preserve cell
 provenance. [Reproduction checks](reproduction.md) compare recorded outputs.
 
@@ -343,7 +352,11 @@ Select a [figure marker](figures.md) to find its result and rerun one
 [workflow point](workflow-selection.md) against the original snapshot.
 Studio can add a result to a [research notebook](study-studio.md).
 
-**Planned.** Add a project browser and an experiment builder for comparisons and adaptive decisions. Preview
+The [workspace browser](workspace.md) finds projects and evidence, drafts
+queues and checks figures, tables and citations. A [workflow comparison](impact.md)
+can trace changed inputs to specific observations and claims.
+
+**Planned.** Add an experiment builder for comparisons and adaptive decisions. Preview
 the equivalent Python invocation. Preserve source
 extensions that cannot round-trip through a graphical editor.
 
@@ -367,7 +380,8 @@ traces likely downstream file dependencies. The [launcher](launch.md)
 supports stage request budgets and timeouts. A separate [MCP job
 server](agent-jobs.md) accepts named scripts and workflows with operator-approved
 file pins and persistent request limits. Operators can [prepare a pinned job](approvals.md)
-from Studio or the CLI. Trusted code still has the operating
+from Studio or the CLI. Script and workflow cancellation holds the launch
+reservation through process cleanup. Trusted code still has the operating
 system permissions of the account running it.
 
 **Planned.** Use the same operations in Python, the CLI, MCP and Studio.
@@ -408,6 +422,8 @@ after moving those files to a different machine.
 observations, contradictory findings and evidence snapshots. Trace which
 entries need review when inputs change. A stale dependency says something
 needs rechecking. A researcher decides whether the conclusion still holds.
+[Study excerpts](study-sharing-studio.md) flag potentially omitted observations,
+including contradictory results, even after a merge.
 
 **Planned.** Connect code revisions, datasets, environments, runs,
 protocols, figures, discussions and citations. Support signed reviews,

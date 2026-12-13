@@ -27,8 +27,8 @@ print(report["direct"], report["downstream"], report["affected"])
 
 This is potential impact only. The check cannot predict cache hits, misses or
 numerical differences. It validates v1 declarations, checks Python syntax and
-reads declared files without importing researcher code, opening the cache,
-walking directories or contacting services. Undeclared dependencies, installed
+reads declared files without importing researcher code, opening the cache or
+contacting services. Only the optional workspace scan walks directories. Undeclared dependencies, installed
 packages and runtime conditions are outside its scope. Keep files stable while
 taking a snapshot. Moving the project or copying identical inputs preserves identity.
 
@@ -109,3 +109,62 @@ Checks do not lock the project, authenticate the producer or detect a file
 changed and reverted between reads. They do not cover undeclared inputs.
 Keep files stable throughout an experiment. A clean check alone cannot
 establish reproducibility.
+
+## Find the results and claims to review
+
+Record the snapshot **during** the run with `--record-impact`. A separate
+snapshot alone cannot link old reports to the workflow. From a checkout,
+try this on a new copy of the public smoothing study.
+
+```sh
+python examples/smoothing_study.py lab/signal
+cd lab/signal
+sed -i 's/^0.1,0.0998/0.1,0.1001/' data/clean.csv
+praxic impact check . runs/first/workflow-snapshot.json --workspace ..
+praxic-studio --workspace ..
+```
+
+The reference value changes the scoring input. The smoothed series
+depends only on the noisy signal and the filter settings. The review list
+includes two saved runs, a citation, a table, a figure, two observations
+and the claim that relies on them. Open the claim and choose **Check
+evidence**. The saved plot can still match its original report while a
+reference dataset has changed.
+
+![Studio tracing a changed reference to the filter claim](images/workspace-impact.png)
+
+In Python, pass `workspace=directory` to `compare_workflow`. With a workspace,
+the comparison includes a bounded [document scan](workspace.md). It reads
+the selected workflow's declared files and indexed JSON documents. It never
+opens a study attachment, a run's objects or an export payload to trace a link.
+Keep input files and the workspace stable during comparison.
+
+### How to read the review list
+
+- The first links are saved runs with a stable matching snapshot ID.
+  Evaluations follow their recorded source digests. A user evaluator may
+  use any value from the source, so its outputs are treated conservatively.
+  A partial run stays partial. Inclusion does not establish coverage.
+- Citations, verification records, table columns and plotted coordinates
+  refer to recorded outputs. Changing an unrelated table column can leave
+  a figure off the list. A changed sweep can change row membership or
+  order, so all recorded columns may then be affected.
+- Notes can match old input bytes, reports, exports and citations by SHA-256.
+  Identical bytes can occur in more than one place. A note that names a
+  run's own `report.csv`, `report_long.csv` or affected bundled output is
+  flagged **path only** when its bytes cannot be matched by digest. Verify
+  those files separately. The check never follows the path from the note.
+- Dependencies propagate through `depends_on`. Support and contradiction
+  links require interpretation by a researcher. An excerpt can omit either.
+  A missing report, an old run without a snapshot or a scan limit can
+  leave work off the list. Check the warnings before acting on an empty list.
+
+In JSON the additional `workspace.review` array is in dependency order.
+Each row has a `kind`, a relative document `path` and `via`, a list of
+zero-based indexes of earlier rows. CLI and Studio numbers start at one.
+Study rows also identify `entry_id` and any changed `inputs`. Optional
+`path_only` indexes are a subset of `via`. The workspace object includes
+`scanned`, `skipped_count`, `truncated`, `diagnostics` and
+`diagnostics_omitted`. The review list stops at 10,000 rows. Use
+`--max-files 5000` or `max_files=5000` to raise the JSON limit from 1,000,
+up to 20,000. The other workspace limits still apply.

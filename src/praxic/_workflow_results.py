@@ -409,7 +409,18 @@ class ResultsForm(Form):
 def _impact_rows(data):
     rows = [("Module", node, ", ".join(why)) for node, why in data["direct"].items()]
     for key, values in data["changes"].items():
-        if values:
+        if key == "inputs":
+            for name in values:
+                before = data["original"]["inputs"].get(name)
+                after = data["current"]["inputs"].get(name)
+                if before is None or after is None:
+                    reason = "Added" if before is None else "Removed"
+                elif before["sha256"] != after["sha256"]:
+                    reason = "File contents changed"
+                else:
+                    reason = "Input declaration changed"
+                rows.append(("Input", name, reason))
+        elif values:
             rows.append((key.replace("_", " ").title(), ", ".join(values), "Declaration changed"))
     if data["downstream"]:
         rows.append(("Downstream", ", ".join(data["downstream"]), "Consumes affected results"))
