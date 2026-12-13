@@ -98,7 +98,8 @@ def snapshot_workflow(path: str | Path | Workflow) -> dict[str, Any]:
         data = {
             "praxic_impact_snapshot": 1,
             "branches": workflow.branches,
-            "inputs": {k: {"type": v["type"], "sha256": _file(root / v["path"])}
+            "inputs": {k: {"type": v["type"], "sha256": _file(root / v["path"]),
+                           **({"contract": _digest(v["contract"])} if "contract" in v else {})}
                        for k, v in workflow.inputs.items()},
             "nodes": {name: _node(workflow, name) for name in sorted(workflow.nodes)},
             "edges": sorted(workflow.edges, key=lambda edge: edge["to"]),
@@ -148,7 +149,11 @@ def _validate(data):
     _require(type(data["praxic_impact_snapshot"]) is int and data["praxic_impact_snapshot"] == 1)
     _require(data["id"] == _digest({k: v for k, v in data.items() if k != "id"}))
     for _, item in _names(data["inputs"]):
-        _fields(item, "type sha256")
+        if isinstance(item, dict) and "contract" in item:
+            _fields(item, "type sha256 contract")
+            _match(item["contract"], _HASH)
+        else:
+            _fields(item, "type sha256")
         _match(item["type"], _TYPE)
         _match(item["sha256"], _HASH)
     for _, item in _names(data["sweeps"]):

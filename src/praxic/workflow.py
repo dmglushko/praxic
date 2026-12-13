@@ -14,7 +14,7 @@ from ._evidence import WORKFLOW_DRIFT, is_number, load_json
 from .cache import Cache
 from .config import Settings
 from .driver import Compare, RunContext, run_experiment
-from .modules import Module, compatible, load_module
+from .modules import Module, Port, _declared_artifact, _validate_contract, load_module, port_mismatch
 from .plan_preview import build_plan, observe_stage_calls
 from .report import ExperimentReport
 
@@ -58,6 +58,23 @@ def _source(ref: Any, modules: dict[str, Module], *, metric: bool = False) -> tu
     return node, key
 
 
+def _connection(ref, dest, port, modules, inputs):
+    if isinstance(ref, str) and ref.startswith("inputs."):
+        source = ref.removeprefix("inputs.")
+        if source not in inputs:
+            raise WorkflowError(f"{dest}: unknown external input {ref!r}")
+        origin = inputs[source]
+        kind = origin["type"]
+    else:
+        node, output = _source(ref, modules)
+        origin = modules[node].outputs[output]
+        kind = origin.type
+    reason = port_mismatch(origin, port)
+    if reason:
+        raise WorkflowError(f"{ref} ({kind}) cannot feed {dest} ({port.type}): {reason}")
+    return {"from": ref, "to": dest, "type": kind, "accepts": port.type}
+
+
 def _connections(name, module, bindings, modules, inputs):
     for key in bindings.keys() - module.inputs.keys():
         raise WorkflowError(f"{name}: unknown input {key!r}")
@@ -74,17 +91,7 @@ def _connections(name, module, bindings, modules, inputs):
         else:
             refs = [refs]
         for ref in refs:
-            if isinstance(ref, str) and ref.startswith("inputs."):
-                source = ref.removeprefix("inputs.")
-                if source not in inputs:
-                    raise WorkflowError(f"{dest}: unknown external input {ref!r}")
-                kind = inputs[source]["type"]
-            else:
-                node, output = _source(ref, modules)
-                kind = modules[node].outputs[output].type
-            if not compatible(kind, port.type):
-                raise WorkflowError(f"{ref} ({kind}) cannot feed {dest} ({port.type})")
-            yield {"from": ref, "to": dest, "type": kind, "accepts": port.type}
+            yield _connection(ref, dest, port, modules, inputs)
 
 
 @dataclass(frozen=True)
@@ -92,7 +99,7 @@ class Workflow:
     """A checked graph, callable as a run_experiment pipeline."""
 
     path: Path
-    inputs: dict[str, dict[str, str]]
+    inputs: dict[str, dict[str, Any]]
     modules: dict[str, Module]
     nodes: dict[str, dict[str, Any]]
     order: tuple[str, ...]
@@ -108,8 +115,11 @@ class Workflow:
 
     def __call__(self, run: RunContext) -> dict[str, Any]:
         choices = {k: run.compare(k, values) for k, values in self.sweeps.items()}
-        files = {f"inputs.{k}": run.raw_file(self.path.parent / spec["path"], name=k)
-                 for k, spec in self.inputs.items()}
+        files = {}
+        for key, spec in self.inputs.items():
+            raw = run.raw_file(self.path.parent / spec["path"], name=key)
+            port = Port(key, spec["type"], contract=spec.get("contract"))
+            files[f"inputs.{key}"] = _declared_artifact(raw, port)
         info = {}
         for name in self.order:
             node = self.nodes[name]
@@ -135,7 +145,9 @@ class Workflow:
 def _external_inputs(root: Path, data: dict) -> dict:
     inputs = _object(data.get("inputs", {}), "inputs")
     for name, spec in inputs.items():
-        _object(spec, f"inputs.{name}", "path", "type")
+        _object(spec, f"inputs.{name}", "path", "type", "contract")
+        if "contract" in spec:
+            _validate_contract(spec["contract"], f"inputs.{name}")
         kind = spec.get("type")
         if not isinstance(kind, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_.+-]*(/[a-z0-9][a-z0-9_.+-]*)*", kind):
             raise WorkflowError(f"inputs.{name}: invalid type {kind!r}")

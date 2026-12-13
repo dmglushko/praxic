@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import fcntl
 import json
 import math
@@ -13,8 +14,10 @@ from tempfile import NamedTemporaryFile
 from typing import Any
 
 from ._evidence import load_json
-from .modules import Module, compatible, load_module
-from .workflow import Workflow, WorkflowError, _check_sweep, _external_inputs, _object, _parse, _relative, _source
+from .modules import Module, load_module, port_mismatch
+from .workflow import (
+    Workflow, WorkflowError, _check_sweep, _connection, _external_inputs, _object, _parse, _relative, _source,
+)
 
 
 def _refs(binding):
@@ -64,11 +67,14 @@ class WorkflowDraft:
             file = file.relative_to(self.root)
         return _relative(self.root, file.as_posix(), str(path))
 
-    def add_input(self, name: str, path: str | Path, kind: str) -> None:
+    def add_input(self, name: str, path: str | Path, kind: str, *,
+                  contract: dict[str, Any] | None = None) -> None:
         if name in self.data.get("inputs", {}):
             raise WorkflowError(f"input {name!r} already exists")
         with _diagnose(name):
-            spec = {"path": self._local(path).relative_to(self.root).as_posix(), "type": kind}
+            spec: dict[str, Any] = {"path": self._local(path).relative_to(self.root).as_posix(), "type": kind}
+            if contract is not None:
+                spec["contract"] = copy.deepcopy(contract)
             _external_inputs(self.root, {"inputs": {name: spec}})
         self.data.setdefault("inputs", {})[name] = spec
 
@@ -133,9 +139,9 @@ class WorkflowDraft:
                     blocked.add(child)
                     pending.append(child)
         refs = [f"inputs.{key}" for key, spec in self.data.get("inputs", {}).items()
-                if compatible(spec["type"], target.type)]
+                if port_mismatch(spec, target) is None]
         return refs + [f"{name}.{key}" for name, module in self.modules.items() if name not in blocked
-                       for key, output in module.outputs.items() if compatible(output.type, target.type)]
+                       for key, output in module.outputs.items() if port_mismatch(output, target) is None]
 
     def bind(self, node: str, port: str, binding: str | list[str]) -> None:
         """Replace an entire binding after checking every source."""
@@ -145,7 +151,8 @@ class WorkflowDraft:
         allowed = self.sources(node, port)
         for ref in _refs(binding):
             if ref not in allowed:
-                raise WorkflowError(f"{ref!r} cannot feed {node}.{port} (unknown, incompatible or cyclic)")
+                _connection(ref, f"{node}.{port}", target, self.modules, self.data.get("inputs", {}))
+                raise WorkflowError(f"{ref!r} cannot feed {node}.{port} (cyclic)")
         self.data["nodes"][node].setdefault("inputs", {})[port] = binding[:]
 
     def connect(self, node: str, port: str, source: str) -> None:

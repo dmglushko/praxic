@@ -14,6 +14,7 @@ executed or installed as a side effect.
 from __future__ import annotations
 
 import ast
+import copy
 import difflib
 import hashlib
 import json
@@ -56,6 +57,7 @@ __all__ = [
     "install_module",
     "load_module",
     "pack_module",
+    "port_mismatch",
     "run_module",
     "validate_module",
 ]
@@ -85,8 +87,8 @@ _TOP_KEYS = frozenset({
     "praxic_module", "name", "version", "category", "description", "runtime", "entry", "code",
     "requires", "python_lock", "inputs", "outputs", "settings", "metrics", "resources",
 })
-_INPUT_KEYS = frozenset({"type", "description", "optional", "multiple"})
-_OUTPUT_KEYS = frozenset({"type", "ext", "description"})
+_INPUT_KEYS = frozenset({"type", "description", "optional", "multiple", "contract"})
+_OUTPUT_KEYS = frozenset({"type", "ext", "description", "contract"})
 _SETTING_KEYS = frozenset({"type", "default", "choices", "min", "max", "description"})
 _METRIC_KEYS = frozenset({"label", "unit", "direction", "description"})
 _ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
@@ -119,9 +121,12 @@ class Port:
     optional: bool = False
     multiple: bool = False
     ext: str | None = None
+    contract: dict[str, Any] | None = field(default=None, hash=False)
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {"name": self.name, "type": self.type, "description": self.description}
+        if self.contract is not None:
+            data["contract"] = copy.deepcopy(self.contract)
         if self.ext is None:
             data.update(optional=self.optional, multiple=self.multiple)
         else:
@@ -229,6 +234,53 @@ def compatible(output_type: str, input_type: str) -> bool:
     Types match exactly, an input typed `file` accepts anything, and a subtype satisfies its
     parent (`table/csv` feeds an input typed `table`). Categories play no part."""
     return output_type == input_type or input_type == ANY_FILE or output_type.startswith(input_type + "/")
+
+
+def _validate_contract(value: Any, where: str) -> None:
+    if not isinstance(value, dict) or not value:
+        raise ModuleError(f"{where}.contract must be a nonempty object")
+    for key, item in value.items():
+        field_name = f"{where}.contract.{key}"
+        if key == "shape":
+            if not isinstance(item, list):
+                raise ModuleError(f"{field_name} must be an array of dimensions")
+            for axis, size in enumerate(item):
+                if size is not None and (type(size) is not int or size < 1):
+                    raise ModuleError(f"{field_name}[{axis}] must be a positive integer or null")
+        elif key in ("unit", "dtype", "frame"):
+            if not isinstance(item, str) or not item or not item.isprintable() or item.strip() != item:
+                raise ModuleError(f"{field_name} must be nonempty printable text without surrounding whitespace")
+        else:
+            raise ModuleError(_unknown(f"{where}.contract field", key, ("unit", "dtype", "shape", "frame")))
+
+
+def port_mismatch(source: Port | Mapping[str, Any], target: Port) -> str | None:
+    """First incompatibility between a declared output or external input and a target port."""
+    kind = source.type if isinstance(source, Port) else source["type"]
+    if not compatible(kind, target.type):
+        return f"expected type {target.type}, got {kind}"
+    offered = source.contract if isinstance(source, Port) else source.get("contract")
+    for key, expected in (target.contract or {}).items():
+        if not offered or key not in offered:
+            return f"expected contract.{key} {expected!r}, source does not declare it"
+        actual = offered[key]
+        if key == "shape":
+            if len(expected) != len(actual):
+                return f"expected contract.shape {expected}, got {actual}"
+            for axis, (size, given) in enumerate(zip(expected, actual)):
+                if size is not None and size != given:
+                    return f"expected contract.shape[{axis}] {size}, got {given if given is not None else 'unknown'}"
+        elif expected != actual:
+            return f"expected contract.{key} {expected!r}, got {actual!r}"
+    return None
+
+
+def _declared_artifact(artifact: Artifact, port: Port) -> Artifact:
+    # Preserve pending handles without resolving them. Keep declarations local to this
+    # call, even when the runner shares a cached result across different manifests.
+    result = copy.copy(artifact)
+    object.__setattr__(result, "_praxic_port", copy.deepcopy(port) if port.contract else port)
+    return result
 
 
 # Output types of every module stage built in this process, keyed by (stage name, output name),
@@ -370,7 +422,7 @@ class Module:
         return resolved
 
     def check_inputs(self, inputs: Mapping[str, Any]) -> None:
-        """Check input names, arity, file presence and, for outputs of other modules, port types."""
+        """Check names, arity, file presence and declared artifact types and contracts."""
         problems = [_unknown("input", key, self.inputs) for key in inputs if key not in self.inputs]
         for name, port in self.inputs.items():
             value = inputs.get(name)
@@ -478,7 +530,11 @@ class Module:
         if self.resources:
             options["resources"] = merge_resources(self.resources, options.get("resources") or {})
         result = run.run_stage(stage, inputs=dict(inputs), settings=resolved, **options)
-        return result if isinstance(result, dict) else {"out": result}
+        return self._outputs(result)
+
+    def _outputs(self, result: Artifact | dict[str, Artifact]) -> dict[str, Artifact]:
+        outputs = result if isinstance(result, dict) else {"out": result}
+        return {key: _declared_artifact(item, self.outputs[key]) for key, item in outputs.items()}
 
     def metrics_of(self, outputs: Mapping[str, Artifact] | Artifact) -> dict[str, dict[str, Any]]:
         """Declared metrics with the values the program wrote to `--info`, for display."""
@@ -509,11 +565,15 @@ def check_connection(source: Module, output: str, target: Module, input: str) ->
     if input not in target.inputs:
         raise ModuleError(_unknown("input", input, target.inputs), where=target.label)
     out_type, in_type = source.outputs[output].type, target.inputs[input].type
+    reason = port_mismatch(source.outputs[output], target.inputs[input])
+    if reason is None:
+        return
     if not compatible(out_type, in_type):
         raise ModuleError(
             f"output '{output}' of {source.name} has type {out_type}, but input '{input}' of "
             f"{target.name} expects {in_type}"
         )
+    raise ModuleError(f"{source.name}.{output} cannot feed {target.name}.{input}: {reason}")
 
 
 def run_module(
@@ -535,7 +595,7 @@ def run_module(
         raise ModuleError(f"{mod.name} asks for more CPUs than the limit of {cpu_limit}")
     result = cache.run(mod.stage(), inputs=dict(inputs), settings=resolved, mode=mode,
                        require_cached=require_cached, cpu_limit=cpu_limit)
-    return result if isinstance(result, dict) else {"out": result}
+    return mod._outputs(result)
 
 
 # ---------------------------------------------------------------------------- loading
@@ -733,6 +793,12 @@ def _port(key: str, spec: Any, problems: list[str], *, output: bool) -> Port | N
     if not isinstance(port_type, str) or not _TYPE_RE.match(port_type):
         problems.append(f"{kind} '{key}' needs a \"type\" such as \"table/csv\" or \"file\", got {port_type!r}")
         return None
+    if "contract" in spec:
+        try:
+            _validate_contract(spec["contract"], f"{kind} '{key}'")
+        except ModuleError as exc:
+            problems.extend(exc.problems)
+            return None
     description = spec.get("description", "")
     if not isinstance(description, str):
         problems.append(f"{kind} '{key}' description must be text")
@@ -744,7 +810,7 @@ def _port(key: str, spec: Any, problems: list[str], *, output: bool) -> Port | N
         except ValueError:
             problems.append(f"output '{key}' needs an \"ext\" file extension such as \".csv\", got {ext!r}")
             return None
-        return Port(key, port_type, description, ext=ext)
+        return Port(key, port_type, description, ext=ext, contract=spec.get("contract"))
     flags = {}
     for flag in ("optional", "multiple"):
         value = spec.get(flag, False)
@@ -752,7 +818,7 @@ def _port(key: str, spec: Any, problems: list[str], *, output: bool) -> Port | N
             problems.append(f"input '{key}' {flag} must be true or false")
             value = False
         flags[flag] = value
-    return Port(key, port_type, description, **flags)
+    return Port(key, port_type, description, contract=spec.get("contract"), **flags)
 
 
 def _setting(key: str, spec: Any, problems: list[str]) -> Setting | None:
@@ -949,13 +1015,21 @@ def _check_input_item(name: str, port: Port, item: Any) -> list[str]:
     if isinstance(item, Artifact):
         stage_name = object.__getattribute__(item, "stage")  # safe on a PendingArtifact
         out_name = object.__getattribute__(item, "name")
-        out_type = _OUTPUT_TYPES.get((stage_name, out_name))
+        source = getattr(item, "_praxic_port", None)
+        out_type = source.type if source else _OUTPUT_TYPES.get((stage_name, out_name))
         if out_type is not None and not compatible(out_type, port.type):
             return [f"input '{name}' expects {port.type}, got output '{out_name}' of {stage_name} ({out_type})"]
+        if source:
+            reason = port_mismatch(source, port)
+            return [f"input '{name}' from {stage_name}.{out_name}: {reason}"] if reason else []
+        if port.contract:
+            return [f"input '{name}' requires a declared contract, got an artifact without provenance"]
         return []
     if isinstance(item, (str, os.PathLike)):
         if not Path(item).is_file():
             return [f"input '{name}': file {os.fspath(item)!r} does not exist"]
+        if port.contract:
+            return [f"input '{name}' requires a declared contract, got a bare path"]
         return []
     return [f"input '{name}' must be a file path or an Artifact, got {type(item).__name__}"]
 
