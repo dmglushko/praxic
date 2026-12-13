@@ -1,0 +1,234 @@
+"""Plan without running modules. Launch confirmed work in a separate process."""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import signal
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QProcess, QProcessEnvironment, QTimer, Signal
+from PySide6.QtWidgets import QFileDialog, QLineEdit, QPlainTextEdit
+
+from ._studio_widgets import button, layout, text
+from ._workflow_forms import FD, Form, count_text
+from .config import config_path, load_config
+from .workflow import plan_workflow
+
+
+def project_env(root):
+    """Match a terminal opened in the workflow folder with the same overrides."""
+    env = os.environ.copy()
+    for key in ("PRAXIC_CONFIG", "PRAXIC_MACHINE_CONFIG", "XDG_CONFIG_HOME"):
+        if env.get(key) and not Path(env[key]).expanduser().is_absolute():
+            env[key] = str(root / env[key])
+    return env
+
+
+def settings_for(root):
+    env = project_env(root)
+    file = root / "praxic.json"
+    if env.get("PRAXIC_NO_CONFIG") != "1" and not env.get("PRAXIC_CONFIG") and file.exists():
+        env["PRAXIC_CONFIG"] = str(file)
+    # Disable the default search in the Studio process's unrelated working directory.
+    if env.get("PRAXIC_CONFIG") or env.get("PRAXIC_NO_CONFIG") == "1":
+        return load_config(env=env)
+    machine = config_path("machine", env=env)
+    return load_config(machine=machine if machine.exists() or env.get("PRAXIC_MACHINE_CONFIG") else None,
+                       env={**env, "PRAXIC_NO_CONFIG": "1"})
+
+
+def next_dir(root):
+    base = root / "runs"
+    index = 1
+    while os.path.lexists(base / f"run-{index:03d}"):
+        index += 1
+    return base / f"run-{index:03d}"
+
+
+def run_args(path, out, cores, limit):
+    return ["workflow", "run", str(path), "--out", str(out), "--cores", str(cores),
+            "--max-new-stage-executions", str(limit), "--record-impact", "--summary-only", "--json"]
+
+
+class PlanForm(Form):
+    def __init__(self, owner, workflow):
+        super().__init__(owner, "Workflow plan", "Close")
+        self.cancel.hide()
+        self.resize(645, 570)
+        data = plan_workflow(workflow)
+        self.body.addWidget(text(f"{count_text(workflow.branches, 'branch', 'es')}  ·  {count_text(len(workflow.nodes), 'module')}", "label"))
+        self.body.addWidget(text("Order    " + "   →   ".join(workflow.order), "mono", wrap=True))
+        self.body.addWidget(text("This preview uses the current draft. It runs no code and does not check the cache.",
+                                 "muted", wrap=True))
+        self.preview = QPlainTextEdit(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False))
+        self.preview.setAccessibleName("Validated plan")
+        self.preview.setObjectName("code")
+        self.preview.setReadOnly(True)
+        self.body.addWidget(self.preview, 1)
+        self.body.addWidget(text("From the project directory after saving", "caption"))
+        command = QLineEdit(shlex.join(["praxic", "workflow", "plan", "./" + workflow.path.name, "--json"]))
+        command.setReadOnly(True)
+        command.setAccessibleName("Equivalent command")
+        self.body.addWidget(command)
+
+    def commit(self):
+        pass
+
+
+class RunForm(Form):
+    def __init__(self, owner, workflow):
+        super().__init__(owner, "Run trusted modules", "Run locally")
+        self.workflow = workflow
+        self.settings = settings = settings_for(owner.draft.root)
+        self.resize(540, 0)
+        branches = workflow.branches
+        cap = settings.get("execution.max_branches")
+        scheduled = min(cap, branches) if cap else branches
+        count = scheduled * len(workflow.nodes)
+        self.body.addWidget(text(
+            f"{scheduled:,} of {count_text(branches, 'branch', 'es')}  ·  {count_text(len(workflow.nodes), 'module')}  ·  "
+            f"{count_text(settings.get('execution.repeats', 1), 'repeat')}  ·  "
+            f"{count_text(settings.get('execution.warmup', 0), 'warmup')}",
+            "muted", wrap=True))
+        modules = ", ".join(f"{name} ({spec.runtime})" for name, spec in workflow.modules.items())
+        self.body.addWidget(text("Runs with your account permissions. Review the code first.", "warning", wrap=True))
+        self.body.addWidget(text(modules, "mono", wrap=True))
+        if scheduled < branches:
+            self.body.addWidget(text("Your branch limit will produce a partial report.", "warning", wrap=True))
+        row = layout(horizontal=True, gap=8)
+        self.out = QLineEdit(str(next_dir(owner.draft.root)))
+        self.out.setAccessibleName("New run directory")
+        self.body.addWidget(text("New run directory", "label"))
+        row.addWidget(self.out, 1)
+        pick = button("Browse…", action=self.browse)
+        pick.setAutoDefault(False)
+        row.addWidget(pick)
+        self.body.addLayout(row)
+        self.cores = QLineEdit(str(settings.cores()))
+        self.field("CPU cores", self.cores)
+        self.limit = QLineEdit(str(settings.get("launch.max_new_stage_executions", count)))
+        self.field("Maximum new stage requests", self.limit,
+                   "Zero permits cached work only. Warmups and repeats count as one request together.")
+        self.command = QLineEdit()
+        self.command.setReadOnly(True)
+        self.field("Equivalent command", self.command)
+        for ctrl in (self.out, self.cores, self.limit):
+            ctrl.textChanged.connect(self.refresh)
+        self.refresh()
+        self.submit.setAutoDefault(False)
+        self.submit.setDefault(False)
+        self.cancel.setDefault(True)
+        self.cancel.setFocus()
+
+    def browse(self):
+        path, _ = QFileDialog.getSaveFileName(self, "New run directory", self.out.text(), "Folder name (*)",
+                                               options=FD | QFileDialog.Option.DontConfirmOverwrite)
+        if path:
+            self.out.setText(path)
+
+    def refresh(self):
+        args = run_args(self.workflow.path, self.out.text(), self.cores.text(), self.limit.text())
+        self.command.setText(shlex.join(["praxic", *args]))
+        self.command.setCursorPosition(0)
+
+    def commit(self):
+        if not self.out.text().strip():
+            raise ValueError("Choose a new directory for the results.")
+        out = self.owner.draft.root / Path(self.out.text()).expanduser()
+        if os.path.lexists(out):
+            raise ValueError("Select a new directory. That path already exists.")
+        if not self.limit.text().isdecimal() or not self.cores.text().isdecimal():
+            raise ValueError("Use whole numbers for the CPU and request limits.")
+        cores = self.settings.cores(int(self.cores.text()))
+        limit = int(self.limit.text())
+        self.owner.start_run(out, cores, limit, self.settings.get("launch.timeout_s"))
+
+
+class Runner(QProcess):
+    """Asynchronous, bounded output capture. Cancellation targets the local run."""
+
+    complete = Signal(dict)
+    _LIMIT = 1024 * 1024
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.stop_reason = None
+        self.stdout = bytearray()
+        self.stderr = bytearray()
+        self.readyReadStandardOutput.connect(self._read)
+        self.readyReadStandardError.connect(self._read)
+        self.finished.connect(self._finish)
+        self.errorOccurred.connect(self._error)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(lambda: self.stop("Time limit reached"))
+        self.hard_stop = QTimer(self)
+        self.hard_stop.setSingleShot(True)
+        self.hard_stop.timeout.connect(self._kill)
+        self.reported = False
+
+    def launch(self, path, out, cores, limit, timeout):
+        self.setWorkingDirectory(str(path.parent))
+        self.setUnixProcessParameters(QProcess.UnixProcessFlag.CreateNewSession)
+        env = QProcessEnvironment()
+        variables = project_env(path.parent)
+        # Keep the same installation. A local file named praxic.py in the
+        # project directory must not shadow the command that enforces the limit.
+        roots = [str(Path(__file__).resolve().parents[1])]
+        roots.extend(str(Path(p).absolute()) for p in variables.get("PYTHONPATH", "").split(os.pathsep) if p)
+        variables["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(roots))
+        for name, value in variables.items():
+            env.insert(name, value)
+        self.setProcessEnvironment(env)
+        self.setStandardInputFile(QProcess.nullDevice())
+        self.start(sys.executable, ["-P", "-m", "praxic", *run_args(path, out, cores, limit)])
+        if timeout:
+            self.timer.start(min(2_147_483_647, timeout * 1000))
+
+    def stop(self, reason="Cancelled"):
+        if not self.stop_reason and not self.reported:
+            self.stop_reason = reason
+            self.timer.stop()
+            self.terminate()
+            self.hard_stop.start(4000)
+
+    def _kill(self):
+        if self.processId():
+            try:
+                os.killpg(self.processId(), signal.SIGKILL)
+            except ProcessLookupError:
+                self.kill()
+
+    def _read(self):
+        self.stdout.extend(bytes(self.readAllStandardOutput()))
+        self.stderr.extend(bytes(self.readAllStandardError()))
+        del self.stdout[self._LIMIT:]
+        del self.stderr[:-self._LIMIT]
+
+    def _error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self._finish(-1)
+
+    def _finish(self, code, _status=None):
+        if self.reported:
+            return
+        self.reported = True
+        self.timer.stop()
+        self.hard_stop.stop()
+        self._read()
+        if self.stop_reason:
+            data = {"status": "cancelled", "error": self.stop_reason}
+        else:
+            try:
+                data = json.loads(self.stdout)
+                if not isinstance(data, dict) or not isinstance(data.get("status"), str):
+                    raise ValueError
+                if code and data["status"] in ("ok", "partial"):
+                    raise ValueError
+            except ValueError:
+                message = self.stderr.decode("utf-8", "replace").strip()[-1600:]
+                data = {"status": "error", "error": message or f"Workflow command failed ({code}). {self.errorString()}"}
+        self.complete.emit(data)

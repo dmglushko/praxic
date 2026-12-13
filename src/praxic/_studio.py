@@ -9,7 +9,7 @@ from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QFileDialog, QFrame, QHeaderView, QLineEdit, QMainWindow,
-    QMessageBox, QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QWidget,
+    QMenu, QMessageBox, QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QWidget,
 )
 
 from ._format import format_bytes
@@ -159,6 +159,16 @@ class StudioWindow(QMainWindow):
         self.import_button.setToolTip("Preview a portable configuration in the project editor")
         self.export_button = button(" Export settings", image="export", action=self.export_project)
         self.export_button.setToolTip("Save the current portable choices without machine-specific settings")
+        self.workflows_button = button(" Workflows", image="workflow")
+        menu = QMenu(self.workflows_button)
+        menu.addAction("New from preset…", self.new_project)
+        menu.addAction("Open workflow…", self.open_workflow)
+        menu.addAction("Start blank workflow…", self.blank_workflow)
+        self.workflows_button.setMenu(menu)
+        self.workflows_button.setToolTip("Create a project or open a workflow (Ctrl+O)")
+        QShortcut(QKeySequence.StandardKey.Open, self, activated=self.open_workflow)
+        QShortcut(QKeySequence.StandardKey.New, self, activated=self.new_project)
+        bar.addWidget(self.workflows_button)
         bar.addWidget(self.import_button)
         bar.addWidget(self.export_button)
         return header
@@ -484,8 +494,15 @@ class StudioWindow(QMainWindow):
             self.cases.setText("Match by  " + "  ·  ".join(doc["match"]))
 
     def _template(self):
-        self.example_button = button(" Create example…", image="plus", role="link", action=self.create_example)
-        self._section("Study template", self.example_button)
+        actions = QWidget()
+        buttons = layout(actions, horizontal=True, gap=6)
+        self.example_button = button("Sample CSV…", role="quiet", action=self.create_example)
+        self.example_button.setToolTip("Try the review protocol with synthetic rows")
+        buttons.addWidget(self.example_button)
+        self.new_button = button(" New project…", image="plus", role="link", action=self.new_project)
+        self.new_button.setToolTip("Create a runnable project with this preset and profile (Ctrl+N)")
+        buttons.addWidget(self.new_button)
+        self._section("Study template", actions)
         card, column = panel(margins=(19, 4, 19, 4))
         self.metric_labels = {}
         for role, color in (("", MUTED), ("progress", MUTED), ("quality", ACCENT), ("cost", BLUE)):
@@ -510,6 +527,42 @@ class StudioWindow(QMainWindow):
         self.cases.setContentsMargins(0, 10, 0, 10)
         column.addWidget(self.cases)
         self.body.addWidget(card)
+
+    def _open_editor(self, path, *, blank=False):
+        from ._workflow_window import WorkflowWindow
+        try:
+            return show_window(WorkflowWindow.from_path(path, blank=blank))
+        except _ERRORS as exc:
+            self._status(str(exc), "error")
+
+    def open_workflow(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Open a workflow", str(self.paths["project"].parent),
+                                               "Workflows (*.json)", options=_FD)
+        if path:
+            self._open_editor(path)
+
+    def blank_workflow(self):
+        directory = QFileDialog.getExistingDirectory(self, "Choose a workspace for a blank workflow",
+                                                      str(self.paths["project"].parent), options=_FD)
+        if directory:
+            self._open_editor(directory, blank=True)
+
+    def new_project(self):
+        from .starters import create_project
+        settings = self._settings(editing=True)
+        preset = settings.get("preset")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "New project from the selected preset", preset + "-study", "Folder name (*)",
+            options=_FD | QFileDialog.Option.DontConfirmOverwrite)
+        if not path:
+            return
+        try:
+            create_project(path, preset=preset, profile=settings.get("profile"))
+        except _ERRORS as exc:
+            self._status(str(exc), "error")
+            return
+        self._status(f"Created {Path(path).name} with the selected preset and profile.", "ok")
+        self._open_editor(path)
 
     def create_example(self):
         slug = self._settings(editing=True).get("preset")
@@ -753,9 +806,25 @@ class StudioWindow(QMainWindow):
             self._status(str(exc), "error")
 
 
-def run(scope):
+_windows = set()
+
+
+def show_window(window):
+    """Keep independent windows alive until closed, even if their opener exits."""
+    window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    _windows.add(window)
+    window.destroyed.connect(lambda: _windows.discard(window))
+    window.show()
+    return window
+
+
+def run(scope, *, workflow=None, blank=None):
     app = QApplication.instance() or QApplication(["praxic-studio"])
     apply_style(app)
-    window = StudioWindow(scope)
-    window.show()
+    if workflow or blank:
+        from ._workflow_window import WorkflowWindow
+        window = WorkflowWindow.from_path(workflow or blank, blank=bool(blank))
+    else:
+        window = StudioWindow(scope)
+    show_window(window)
     return app.exec()

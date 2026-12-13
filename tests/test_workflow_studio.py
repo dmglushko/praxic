@@ -1,0 +1,330 @@
+"""Offscreen interaction tests with real drafts, local execution and review."""
+
+import json
+import os
+import shutil
+import time
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+pytest.importorskip("PySide6.QtWidgets")
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+
+from praxic import WorkflowDraft, WorkflowError, compare_reproduction, create_project
+from praxic._studio import StudioWindow, apply_style
+from praxic._workflow_forms import AddFile, ChooseResult, LabelForm, SettingForm
+from praxic._workflow_results import ImpactForm, ResultsForm
+from praxic._workflow_run import PlanForm, RunForm, settings_for
+from praxic._workflow_window import WorkflowWindow
+from praxic.config import new_config, save_config
+from praxic.doctor import diagnose
+
+EXAMPLE = Path(__file__).resolve().parents[1] / "examples/modules"
+
+
+@pytest.fixture(scope="module")
+def app():
+    app = QApplication.instance() or QApplication(["praxic-studio"])
+    apply_style(app)
+    return app
+
+
+@pytest.fixture(autouse=True)
+def workspace(tmp_path, app, monkeypatch):
+    for key in list(os.environ):
+        if key.startswith("PRAXIC_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.chdir(tmp_path)
+    root = shutil.copytree(EXAMPLE, tmp_path / "signal-study")
+    yield root
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Discard)
+    for window in app.topLevelWidgets():
+        if isinstance(window, (StudioWindow, WorkflowWindow)) and window.isVisible():
+            if getattr(window, "runner", None):
+                window.stop()
+                wait_for(lambda: window.runner is None)
+            window.close()
+    app.processEvents()
+
+
+def wait_for(predicate, seconds=15):
+    until = time.monotonic() + seconds
+    while not predicate() and time.monotonic() < until:
+        QTest.qWait(20)
+    assert predicate()
+
+
+@pytest.fixture
+def editor(workspace):
+    window = WorkflowWindow.from_path(workspace)
+    window.show()
+    QApplication.processEvents()
+    return window
+
+
+def click(btn):
+    QTest.mouseClick(btn, Qt.MouseButton.LeftButton)
+    QApplication.processEvents()
+
+
+def modal(control, kind, edit):
+    failures = []
+
+    def drive():
+        form = QApplication.activeModalWidget()
+        try:
+            assert isinstance(form, kind)
+            edit(form)
+        except Exception as exc:
+            failures.append(exc)
+        finally:
+            if form and form.isVisible():
+                form.reject()
+
+    QTimer.singleShot(0, drive)
+    click(control)
+    if failures:
+        raise failures[0]
+
+
+def choose(combo, key):
+    index = combo.findData(key)
+    assert index >= 0
+    combo.setCurrentIndex(index)
+    combo.activated.emit(index)
+    QApplication.processEvents()
+
+
+def test_studio_preset_creates_a_runnable_project_without_execution(tmp_path, monkeypatch):
+    w = StudioWindow(diagnostics=diagnose(cache_dir=tmp_path))
+    w.show()
+    for setting, key in (("profile", "research"), ("preset", "optimization")):
+        combo = w.rows[setting].control
+        combo.setCurrentIndex(combo.findData(key))
+    root = tmp_path / "optim"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(root), ""))
+    click(w.new_button)
+    editor = next(t for t in QApplication.topLevelWidgets()
+                  if isinstance(t, WorkflowWindow) and t.isVisible() and t.draft.root == root)
+    assert editor.draft.validate().branches == 4
+    doc = json.loads((root / "praxic.json").read_text())
+    assert doc["preset"] == "optimization" and doc["profile"] == "research"
+    assert not (root / ".praxic_cache").exists()
+    assert not (tmp_path / "praxic.json").exists()
+    click(w.new_button)
+    assert w.notice.property("severity") == "error"
+    w.revert()
+    w.close()
+    assert editor.isVisible()
+
+
+def test_passive_open_select_plan_and_resize(editor, workspace):
+    marker = workspace / "side-effect"
+    (workspace / "smooth/smooth.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+    editor.reload()
+    editor.resize(840, 550)
+    QApplication.processEvents()
+    assert editor.grab().toImage().pixelColor(1, 1).lightness() < 45
+    for name in ("inputs.clean", "smooth", "score", ""):
+        choose(editor.inspector.picker, name)
+        assert editor.selected == name
+        assert editor.inspector.scroll.horizontalScrollBar().maximum() == 0
+    modal(editor.plan_button, PlanForm, lambda dialog: dialog.submit.click())
+    assert not marker.exists() and not (workspace / ".praxic_cache").exists()
+    assert not editor.dirty
+
+
+def test_edit_parameter_reject_bad_edit_and_undo_across_save(editor, workspace):
+    def edit(dialog):
+        assert dialog.mode.currentData() == "sweep"
+        dialog.values.setPlainText("0\n5")
+        dialog.submit.click()
+        assert dialog.problem.isVisible() and not editor.dirty
+        dialog.values.setPlainText("1\n5")
+        dialog.submit.click()
+
+    modal(editor.inspector.controls["setting", "window"], SettingForm, edit)
+    assert editor.dirty and editor.draft.validate().branches == 4
+    click(editor.run_button)
+    assert "Save" in editor.notice.text() and editor.runner is None
+    click(editor.save_button)
+    assert not editor.dirty and WorkflowDraft.open(workspace).validate().branches == 4
+    click(editor.undo_button)
+    assert editor.dirty and editor.draft.validate().branches == 6
+    click(editor.redo_button)
+    assert not editor.dirty
+    editor.undo()
+    assert editor.save()
+    assert WorkflowDraft.open(workspace).validate().branches == 6
+
+
+def test_disconnect_reconnect_and_fixed_value(editor, workspace):
+    choose(editor.inspector.controls["port", "signal"], "")
+    assert editor.dirty and not editor.save()
+    assert "signal" in editor.notice.text()
+    assert WorkflowDraft.open(workspace).validate().branches == 6
+    choose(editor.inspector.controls["port", "signal"], "inputs.clean")
+
+    def fixed(form):
+        choose(form.mode, "value")
+        choose(form.single, "mean")
+        form.submit.click()
+
+    modal(editor.inspector.controls["setting", "method"], SettingForm, fixed)
+    assert editor.draft.validate().branches == 3
+    assert editor.save()
+    assert WorkflowDraft.open(workspace).data["nodes"]["smooth"]["inputs"]["signal"] == "inputs.clean"
+    editor.select("inputs.clean")
+    click(editor.inspector.controls["remove"])
+    assert "feeds" in editor.notice.text()
+    assert (workspace / "data/clean.csv").is_file()
+
+
+def test_blank_workflow_real_forms_and_aliases(workspace):
+    with pytest.raises(WorkflowError):
+        WorkflowWindow.from_path(workspace, blank=True)
+    (workspace / "workflow.json").unlink()
+    window = WorkflowWindow.from_path(workspace, blank=True)
+    window.show()
+    assert not window.save()
+
+    def module(f):
+        f.path.setText("smooth/module.json")
+        f.name.setText("method")
+        f.submit.click()
+
+    def file(f):
+        f.path.setText("data/signal.csv")
+        f.name.setText("observations")
+        f.kind.setEditText("table/csv/series")
+        f.submit.click()
+
+    modal(window.module_button, AddFile, module)
+    modal(window.input_button, AddFile, file)
+    window.select("method")
+    choose(window.inspector.controls["port", "signal"], "inputs.observations")
+    modal(window.inspector.controls["record", "method.smoothed"], ChooseResult, lambda f: f.submit.click())
+    window.select("")
+
+    def label(f):
+        f.name.setText("seed")
+        choose(f.kind, "int")
+        f.value.setText("13")
+        f.submit.click()
+
+    modal(window.inspector.controls["label"], LabelForm, label)
+    assert window.save()
+    doc = WorkflowDraft.open(workspace).data
+    assert doc["artifacts"] == {"smoothed": "method.smoothed"}
+    assert doc["labels"] == {"seed": 13}
+    window.select("method")
+    click(window.inspector.controls["drop", "smoothed"])
+    assert not window.save()
+    click(window.inspector.controls["remove"])
+    assert not window.draft.modules and (workspace / "smooth/module.json").is_file()
+
+
+def test_reload_conflict_and_close_guard(editor, workspace, monkeypatch):
+    editor.modify("set_setting", "smooth", "window", 3)
+    path = workspace / "workflow.json"
+    changed = path.read_bytes() + b"\n"
+    path.write_bytes(changed)
+    assert not editor.save() and path.read_bytes() == changed
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Cancel)
+    assert not editor.close() and editor.dirty
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Discard)
+    editor.reload()
+    assert not editor.dirty and not editor.history and editor.draft.validate().branches == 6
+
+
+def test_settings_are_relative_to_workflow(workspace, tmp_path, monkeypatch):
+    save_config(tmp_path / "praxic.json", new_config(profile="publication"))
+    assert settings_for(workspace).get("profile") == "quick"
+    save_config(workspace / "praxic.json", new_config(profile="research"))
+    assert settings_for(workspace).get("profile") == "research"
+    monkeypatch.setenv("PRAXIC_NO_CONFIG", "1")
+    assert settings_for(workspace).get("profile") == "quick"
+    monkeypatch.delenv("PRAXIC_NO_CONFIG")
+    monkeypatch.setenv("PRAXIC_CONFIG", "../praxic.json")
+    assert settings_for(workspace).get("profile") == "publication"
+
+
+def submit_run(editor, budget, cores=1):
+    def run(f):
+        f.limit.setText(str(budget))
+        f.cores.setText(str(cores))
+        f.submit.click()
+        assert not f.isVisible(), f.problem.text()
+
+    modal(editor.run_button, RunForm, run)
+    assert editor.runner and not editor.module_button.isEnabled() and not editor.run_button.isEnabled()
+    wait_for(lambda: editor.runner is None)
+    return editor.result
+
+
+def test_local_run_reuse_changes_and_html(editor, workspace, monkeypatch):
+    cold = submit_run(editor, 12, 2)
+    assert cold["status"] == "ok" and cold["cache_misses"] == 11 and cold["reused"] == 1
+    run = editor.last_run
+    snapshot = run / "workflow-snapshot.json"
+    assert cold["snapshot_id"] == json.loads(snapshot.read_bytes())["id"]
+    assert editor.impact_button.isVisible() and editor.results_button.isVisible()
+    result = submit_run(editor, 0)
+    assert result["cache_hits"] == 12 and result["cache_misses"] == 0
+    assert compare_reproduction(run, editor.last_run)["status"] == "match"
+    dest = run / "review.html"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(dest), ""))
+
+    def export(f):
+        assert f.table.model().rowCount() == 6
+        f.table.setCurrentIndex(f.table.model().index(0, 5))
+        assert "rmse" in f.detail.text()
+        f.export.click()
+        assert f.review["status"] == "comparable"
+        assert b"color-scheme:only dark" in dest.read_bytes()
+        f.export.click()
+        assert f.problem.isVisible() and not f.open_file.isVisible()
+
+    modal(editor.results_button, ResultsForm, export)
+    helper = workspace / "smooth/series.py"
+    helper.write_text(helper.read_text() + "\n# local edit\n")
+    impact = ImpactForm(editor, snapshot)
+    assert impact.report["direct"] == {"smooth": ["code"]} and impact.report["downstream"] == ["score"]
+    after = submit_run(editor, 6)
+    assert after["cache_misses"] == 6 and after["cache_hits"] == 6
+    assert compare_reproduction(run, editor.last_run)["status"] == "match"
+
+
+def test_reject_stale_declaration_and_cold_zero(editor, workspace):
+    declined = submit_run(editor, 0)
+    assert declined["status"] == "budget_exceeded" and not editor.last_run
+    assert not editor.run_directory.exists()
+    module = workspace / "smooth/module.json"
+    module.write_text(module.read_text() + "\n")
+    click(editor.run_button)
+    assert not editor.runner and "manifest changed" in editor.notice.text()
+
+
+def test_cancellation_keeps_window_alive_and_terminates_stage(tmp_path):
+    root = tmp_path / "cancel"
+    create_project(root, preset="numerical-simulation")
+    stage = root / "experiment/experiment.py"
+    marker = root / "was-started"
+    stage.write_text("import os, time\nfrom pathlib import Path\n"
+                     f"Path({str(marker)!r}).write_text(str(os.getpid()))\ntime.sleep(25)\n")
+    window = WorkflowWindow.from_path(root)
+    window.show()
+    window.start_run(root / "output", 1, 4, 20)
+    wait_for(lambda: marker.is_file() and bool(marker.read_text()))
+    pid = int(marker.read_text())
+    assert not window.close()
+    click(window.stop_button)
+    wait_for(lambda: not window.runner)
+    assert window.result["status"] == "cancelled"
+    wait_for(lambda: not Path(f"/proc/{pid}").exists())
+    assert window.close()

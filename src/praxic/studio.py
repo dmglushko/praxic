@@ -9,7 +9,14 @@ import sys
 from .config import SCOPES
 
 
-def open_studio(*, scope: str = "project") -> int:
+def studio_arguments(parser) -> None:
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--scope", choices=SCOPES, default="project")
+    options.add_argument("--workflow", metavar="PATH", help="Edit a workflow JSON file or project directory")
+    options.add_argument("--blank", metavar="DIR", help="Start a blank workflow in an existing folder")
+
+
+def open_studio(*, scope: str = "project", workflow=None, blank=None) -> int:
     try:
         from ._studio import run
     except ImportError as exc:
@@ -19,12 +26,12 @@ def open_studio(*, scope: str = "project") -> int:
         ) from exc
     if not any(os.environ.get(key) for key in ("DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM")):
         raise RuntimeError("No desktop display found. Use 'praxic config' for headless setup.")
-    return run(scope)
+    return run(scope, workflow=workflow, blank=blank)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Configure Praxic for this machine or the current project")
-    parser.add_argument("--scope", choices=SCOPES, default="project")
+    parser = argparse.ArgumentParser(description="Edit Praxic settings or a research workflow")
+    studio_arguments(parser)
     try:
         return open_studio(**vars(parser.parse_args(argv)))
     except (OSError, ValueError, RuntimeError) as exc:
