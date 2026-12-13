@@ -251,6 +251,40 @@ def compute(inputs):
         run_experiment(pipe, cache=cache, require_cached=True)
 
 
+def test_wildcard_import_tracks_submodules_exported_by_all(kit: StageKit, pkg: Package) -> None:
+    name = f"tools_{pkg.name}"
+    tools = pkg.dir.parent / name
+    tools.mkdir()
+    (tools / "__init__.py").write_text('__all__ = ["scale"]\n')
+    scale = tools / "scale.py"
+    scale.write_text("factor = 2\n")
+    (pkg.dir / "wildcard.py").write_text(f"""
+from praxic import python_stage
+from {name} import *
+
+@python_stage
+def compute(inputs):
+    return scale.factor * 3
+""")
+    try:
+        compute = importlib.import_module(f"{pkg.name}.wildcard").compute
+        cache = Cache(kit.root / "cache")
+
+        def pipe(run):
+            return {"result": compute(run)}
+
+        assert load_value(run_experiment(pipe, cache=cache).branches[0]["result"]) == 6
+        assert statuses(run_experiment(pipe, cache=cache, require_cached=True)) == [["HIT"]]
+        scale.write_text("factor = 100\n")
+        assert statuses(run_experiment(pipe, cache=cache, dry_run=True)) == [["WOULD_RUN"]]
+        current = run_experiment(pipe, cache=cache)
+        assert statuses(current) == [["MISS"]]
+        assert load_value(current.branches[0]["result"]) == 300
+    finally:
+        sys.modules.pop(f"{name}.scale", None)
+        sys.modules.pop(name, None)
+
+
 def test_symlink_import_needs_explicit_tracking(kit: StageKit, pkg: Package) -> None:
     helpers = kit.root / "external"
     helpers.mkdir()

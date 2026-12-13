@@ -131,12 +131,14 @@ floats to integers recursively for both execution and reuse. Module settings
 still use their declared types.
 
 On upgrade, requests containing integers, integral floats or containers
-get new keys. Earlier cache entries could represent a different argument
+get new keys. String and float subclasses, including string-backed enums,
+also get distinct keys. Earlier cache entries could represent a different argument
 spelling, including inside a list or dictionary. Other requests keep their
 keys. The on-disk record format stays at version 2. A record with a wrong
 version or mismatched request key counts as a miss, even if its output
 hashes are valid. Start a fresh pool with the same version on every worker.
-If an older run may have used a stale external handle, refresh the affected
+If an older run may have used a stale external handle or a subclass that
+rendered differently from its plain JSON value, refresh the affected
 stages or use a fresh cache. The old records cannot reveal that mistake.
 
 ## Which Python helpers affect reuse?
@@ -146,7 +148,9 @@ the Python sources in its top-level package. It also reads ordinary `import`
 and `from` statements and follows them through local `.py` files, including
 package initializers. For example, if `stages_mod.py` imports `scale` with
 `from helper import scale`, editing the neighboring `helper.py` changes the
-request. The stage child's normal Python source loader bypasses cached
+request. A wildcard import from a local package tracks its Python sources
+because the package can export submodules through `__all__`. The stage
+child's normal Python source loader bypasses cached
 bytecode for tracked files, even when size and timestamp still match.
 Python stage requests from before this change need to be computed once
 with the new cache keys.

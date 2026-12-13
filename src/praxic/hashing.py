@@ -74,12 +74,14 @@ def setting_text(settings: dict[str, Any]) -> dict[str, str]:
 
     An old integer key could have been filled by an integral float or either signed
     zero. Containers can expose those distinctions at any depth, plus tuple syntax
-    and dict insertion order when a command stringifies them.
+    and dict insertion order when a command stringifies them. String and float
+    subclasses can override __str__ independently of their JSON value.
     """
     return {
         k: str(v) for k, v in settings.items()
         if (isinstance(v, int) and not isinstance(v, bool))
-        or (isinstance(v, float) and v.is_integer())
+        or (isinstance(v, float) and (type(v) is not float or v.is_integer()))
+        or (isinstance(v, str) and type(v) is not str)
         or isinstance(v, (list, tuple, dict))
     }
 

@@ -287,7 +287,7 @@ def _imports(source: Path, root: Path) -> Iterator[tuple[str, ...]]:
                 base += tuple(node.module.split("."))
             # A name may be an attribute or a submodule. Check the latter too.
             for alias in node.names:
-                yield base if alias.name == "*" else (*base, alias.name)
+                yield (*base, alias.name)
 
 
 def _source_mode(path: Path) -> int:
@@ -304,11 +304,26 @@ def _source_mode(path: Path) -> int:
     return mode
 
 
+def _wildcard_sources(directory: Path) -> Iterator[Path]:
+    """A package's __all__ can name submodules without explicit imports.
+    Track possible exports without executing or interpreting the initializer."""
+    for child in directory.iterdir():
+        if child.name == "__pycache__" or child.name.startswith("."):
+            continue
+        if child.suffix == ".py" and stat.S_ISREG(_source_mode(child)):
+            yield child
+        elif child.name.isidentifier() and stat.S_ISDIR(_source_mode(child)):
+            yield from _wildcard_sources(child)
+
+
 def _module_sources(root: Path, parts: tuple[str, ...]) -> Iterator[Path]:
     """Look only under the directory prepended to the child's sys.path. Using
     importlib.util.find_spec here could execute package initializers during planning."""
     directory = root
     for part in parts:
+        if part == "*":
+            yield from _wildcard_sources(directory)
+            return
         child = directory / part
         init = child / "__init__.py"
         module = directory / f"{part}.py"

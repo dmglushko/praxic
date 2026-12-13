@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from enum import Enum
 
 import pytest
 
@@ -154,6 +155,25 @@ def test_argument_spelling_survives_hits_and_experiment_reuse(tmp_path):
     assert [branch[str(i)].path.read_text() for i in range(len(values))] == list(map(str, values))
     assert len({s.request_key for s in branch.stages}) == len(values)
     assert len({s.request_identity["settings_hash"] for s in branch.stages}) == len(values)
+
+
+def test_cli_settings_distinguish_an_enum_from_its_json_value(tmp_path):
+    class Method(str, Enum):
+        FAST = "fast"
+
+    cache = Cache(tmp_path / "cache")
+    stage = echo_stage()
+    values = (Method.FAST, "fast")
+    for value in values:
+        result = cache.run(stage, settings={"n": value})
+        assert not result.cached and result.path.read_text() == str(value)
+
+    def pipeline(run):
+        return {str(i): run.run_stage(stage, settings={"n": n}) for i, n in enumerate(values)}
+
+    branch = run_experiment(pipeline, cache=cache, require_cached=True).branches[0]
+    assert [branch[str(i)].path.read_text() for i in range(2)] == ["Method.FAST", "fast"]
+    assert len({s.request_identity["settings_hash"] for s in branch.stages}) == 2
 
 
 def test_normalization_is_opt_in_and_changes_execution_too(tmp_path):
