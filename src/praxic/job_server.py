@@ -1,11 +1,13 @@
-"""Serve explicitly approved local Python jobs over stdio. Even planning runs trusted code."""
+"""Serve explicitly approved scripts and typed workflows over stdio."""
 
 import argparse
 import asyncio
 from pathlib import Path
 import sqlite3
+import threading
 
-from ._jobs import IDENTIFIER, open_jobs
+from ._jobs import IDENTIFIER
+from ._workflow_job import open_jobs
 
 
 async def _serve(jobs):
@@ -19,8 +21,9 @@ async def _serve(jobs):
                   "request_id": {"type": "string", "pattern": f"^{IDENTIFIER}$"}}
     descriptions = {
         "list_jobs": "List approved jobs, limits and remaining attempts.",
-        "plan_job": "Run trusted Python to estimate work. Consumes a plan. Retry with the same request_id.",
-        "execute_job": "Run trusted Python locally. Consumes a run. Retry with the same request_id.",
+        "plan_job": ("Inspect a workflow or run trusted script code to estimate work. "
+                     "Consumes a plan. Retry with the same request_id."),
+        "execute_job": "Run trusted code locally. Consumes a run. Retry with the same request_id.",
     }
 
     @server.list_tools()
@@ -44,7 +47,12 @@ async def _serve(jobs):
             try:
                 if name == "list_jobs":
                     return await asyncio.to_thread(jobs.discover)
-                return await asyncio.to_thread(jobs.request, name, **arguments)
+                cancelled = threading.Event()
+                try:
+                    return await asyncio.to_thread(jobs.request, name, cancelled=cancelled, **arguments)
+                except asyncio.CancelledError:
+                    cancelled.set()
+                    raise
             except Exception:
                 # Do not forward SDK exception details, paths or experiment diagnostics.
                 return {"status": "service_error"}
