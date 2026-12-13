@@ -30,6 +30,7 @@ _EXPORTS = {
         "normalize_lock_mode",
     ),
     "comparison": ("compare_runs",),
+    "citations": ("cite_result", "check_citation"),
     "catalog": ("add_module", "list_modules", "lock_modules", "restore_modules", "verify_modules"),
     "catalog_exchange": ("pack_catalog", "inspect_catalog_pack", "unpack_catalog"),
     "approvals": ("preview_approval", "prepare_approval", "check_approval"),
@@ -61,6 +62,7 @@ _EXPORTS = {
     ),
     "slurm": ("render_slurm",),
     "study_exchange": ("inspect_study_pack", "pack_study", "restore_study", "study_inventory"),
+    "study_merge": ("merge_studies", "preview_study_merge"),
     "study": ("add_study_entry", "create_study", "inspect_study", "study_status"),
     "visual_review": ("write_review_html",),
     "driver": (

@@ -204,3 +204,31 @@ def test_source_key_order_does_not_change_output(projects):
     assert merge_studies(left, right, out)["identical"] == ["a", "h"]
     merge_studies(right, left, other)
     assert out.read_bytes() == other.read_bytes()
+
+
+def test_review_cli_merged_but_stale(projects, capsys):
+    from praxic import review_cli
+
+    left, right, out = projects
+    args = ["study", "merge", str(left), str(right), "--json"]
+    assert review_cli.main([*args, "--dry-run"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert not out.exists() and preview == preview_study_merge(left, right)
+    assert review_cli.main([*args, "--out", str(out), "--expect-preview", preview["token"]]) == 3
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["status"] == "merged" and summary["evidence_status"] == "stale"
+    assert out.exists()
+
+
+def test_cli_conflict_and_stale_preview(projects, capsys):
+    from praxic import cli
+
+    left, right, out = projects
+    args = ["study", "merge", str(left), str(right)]
+    token = preview_study_merge(left, right)["token"]
+    study.add_study_entry(right, "a", "claim", "Other observation")
+    assert cli.main([*args, "--dry-run"]) == 1
+    assert "Conflicting entry ID a" in capsys.readouterr().out
+    assert cli.main([*args, "--out", str(out), "--expect-preview", token, "--json"]) == 2
+    assert "Stale" in json.loads(capsys.readouterr().out)["error"]
+    assert not out.exists()

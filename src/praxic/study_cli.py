@@ -20,6 +20,7 @@ from .study_exchange import (
     restore_study,
     study_inventory,
 )
+from .study_merge import merge_studies, preview_study_merge
 
 
 def register(subparsers) -> None:
@@ -29,6 +30,14 @@ def register(subparsers) -> None:
     add = actions.add_parser("add", help="Append an entry and snapshot its evidence")
     inspect = actions.add_parser("inspect", help="Read recorded entries and links")
     status = actions.add_parser("status", help="Check evidence for changes")
+    merge = actions.add_parser("merge", help="Preview or combine two notebooks without copying evidence")
+    merge.add_argument("left", type=Path)
+    merge.add_argument("right", type=Path)
+    mode = merge.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dry-run", action="store_true", help="Compare the notebooks without writing")
+    mode.add_argument("--out", type=Path, help="Name of a new merged notebook")
+    merge.add_argument("--expect-preview", metavar="TOKEN", help="Require the exact notebooks previously reviewed")
+    merge.add_argument("--json", action="store_true")
     pack = actions.add_parser("pack", help="Preview or create a study archive")
     pack.add_argument("notebook", type=Path)
     pack.add_argument("archive", type=Path, nargs="?")
@@ -95,8 +104,37 @@ def _exchange(args):
     return 0
 
 
+def _merge(args):
+    if args.dry_run:
+        if args.expect_preview is not None:
+            raise ValueError("--expect-preview requires --out")
+        result = preview_study_merge(args.left, args.right)
+    else:
+        result = merge_studies(args.left, args.right, args.out, expected=args.expect_preview)
+    if args.json:
+        print(json.dumps(result, indent=2, allow_nan=False))
+    else:
+        print(result["status"].upper(), repr(result["title"]), result["entry_count"], "entries")
+        for group in ("left_only", "right_only", "identical"):
+            print("  ", group.replace("_", " "), *result[group])
+        for problem in result["conflicts"]:
+            print("  ", problem)
+        if args.dry_run:
+            if result["status"] == "ready":
+                print("Preview token", result["token"])
+        else:
+            print("Created", args.out, "  Evidence", result["evidence_status"])
+            for change in result["changes"]:
+                print("  ", change["entry_id"], change["path"], change["reason"])
+    if result["status"] == "conflict":
+        return 1
+    return 3 if result.get("evidence_status") in ("stale", "unavailable") else 0
+
+
 def dispatch(args: argparse.Namespace) -> int:
     action = args.study_action
+    if action == "merge":
+        return _merge(args)
     if action in ("pack", "inspect-pack", "restore"):
         return _exchange(args)
     if action == "create":

@@ -112,11 +112,18 @@ python "$root/examples/quadrature.py" --json --out study
 praxic-review review study --protocol "$root/examples/quadrature-review.json"
 python -m pip uninstall -y praxic
 praxic-review inspect study
+praxic-review cite create study --branch 0 --output absolute_error --out point.json
+praxic-review cite check study point.json
 praxic-review study create notebook.json --title "Quadrature"
 praxic-review study add notebook.json observed observation "Observed errors" --file run study/report.json
 praxic-review study pack notebook.json trial.pack --include study/report.json
 praxic-review study inspect-pack trial.pack
 praxic-review study restore trial.pack companion
 praxic-review study status companion/study.json
+praxic-review study add companion/study.json note claim "Review the point" --depends-on observed
+praxic-review study merge notebook.json companion/study.json --dry-run --json > preview.json
+token=$(python -c 'import json; print(json.load(open("preview.json"))["token"])')
+praxic-review study merge notebook.json companion/study.json --out merged.json --expect-preview "$token"
+praxic-review study status merged.json
 praxic-cache "${args[@]}" --require-cached
 python -m pip check

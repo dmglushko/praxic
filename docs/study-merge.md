@@ -11,8 +11,20 @@ notebook as the second input.
 Run this from the receiving project, with the restored project beside it.
 Choose a new filename in an existing directory.
 
+```sh
+praxic study merge study.json ../received/study.json --dry-run
+praxic study merge study.json ../received/study.json --out merged.json --expect-preview TOKEN
+```
+
+Replace `TOKEN` with the preview token. Both commands accept `--json`.
+A conflict at preview exits 1. A bad argument or refused write exits 2.
+Exit 3 means the merged notebook **was created** but local evidence is
+stale or unavailable. Inspect `evidence_status` and `changes` before using it.
+A clean preview or a merge with current local evidence exits 0.
+The same commands are available under `praxic-review`.
+
 ```python
-from praxic.study_merge import merge_studies, preview_study_merge
+from praxic import merge_studies, preview_study_merge
 
 left = "study.json"
 right = "../received/study.json"

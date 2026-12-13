@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import preset_cli, study_cli
+from . import citation_cli, preset_cli, study_cli
 from ._evidence import load_json
 from .comparison import compare_runs
 from .reproduction import compare_reproduction
@@ -29,6 +29,7 @@ def _numeric_bound(value: str) -> int | float:
 def register(sub) -> None:
     preset_cli.register(sub)
     study_cli.register(sub)
+    citation_cli.register(sub)
     inspect_p = sub.add_parser("inspect", help="Summarize a report and trace possible downstream file dependencies")
     inspect_p.add_argument("run", type=Path)
     inspect_p.add_argument("--stage", help="Stage to trace by exact name")
@@ -95,6 +96,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return preset_cli.dispatch(args)
     if args.command == "study":
         return study_cli.dispatch(args)
+    if args.command == "cite":
+        return citation_cli.dispatch(args)
     if args.command == "table":
         columns = None
         if args.columns is not None:
