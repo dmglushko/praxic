@@ -75,9 +75,28 @@ whose inputs have yet to be computed count as provisional misses.
 
 Run only trusted code. Use `--cache-dir DIR` for a specific cache on run or
 probe, `--require-cached` to fail on a miss, or `--cores N` to run branches
-locally in parallel. Each module supplies its stage resources. Use a fresh
-`--out` directory for each run. The saved report includes JSON, CSV and
-bundled final artifacts. The CLI's JSON run summary lists scalar rows.
+locally in parallel. Each module supplies its stage resources. Give each run
+a new `--out` path. The CLI rejects existing files, directories (even empty
+ones) and symlinks before running any stages. Keep the cache outside that
+destination. The saved report includes JSON, CSV and bundled final artifacts.
+
+```sh
+praxic workflow run examples/modules --out runs/bounded --max-new-stage-executions 12 --json --summary-only
+```
+
+`--max-new-stage-executions N` overrides `launch.max_new_stage_executions`
+in the configuration. If neither is set, the run is unlimited. The budget
+is shared across all branches and cores. Each new stage request costs one
+unit when it starts, including all its warmups and repeats. Cache hits and
+work reused within the run are free. Use zero to permit only cached work.
+
+The JSON summary reports `new_stage_executions` and
+`max_new_stage_executions` (`null` when unlimited). By default it includes
+scalar `rows`. Add `--summary-only` to omit them from stdout while keeping
+the full saved report. When a new request would exceed the limit, the
+command exits with code 1 and reports `status: "budget_exceeded"`, a
+`message` naming the refused stage and both counts. No report is saved.
+Completed stages may still be available in the cache for a later run.
 
 ```python
 from praxic.workflow import load_workflow, plan_workflow, run_workflow, validate_workflow

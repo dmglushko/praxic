@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from ._launch_control import workflow_budget
+from .cache import Cache
 from .config import load_config
 from .workflow import load_workflow, plan_workflow, run_workflow
 
@@ -31,6 +33,9 @@ def register(subparsers: Any) -> None:
             command.add_argument("-o", "--out", type=Path, required=True, help="New saved run directory")
             command.add_argument("--cores", type=int, help="Local core budget")
             command.add_argument("--require-cached", action="store_true", help="Fail on a cache miss")
+            command.add_argument("--max-new-stage-executions", type=int,
+                                 help="Limit new stage requests (zero permits cache hits only)")
+            command.add_argument("--summary-only", action="store_true", help="Omit scalar rows from JSON")
 
 
 def dispatch(args: argparse.Namespace) -> int:
@@ -63,14 +68,41 @@ def dispatch(args: argparse.Namespace) -> int:
         else:
             settings = load_config()
             cores = settings.cores(args.cores)
-            report = run_workflow(workflow, cache=settings.open_cache(args.cache_dir), out=args.out,
-                                  cores=cores, require_cached=args.require_cached, settings=settings)
+            limit = args.max_new_stage_executions
+            if limit is None:
+                limit = settings.get("launch.max_new_stage_executions")
+            if limit is not None and limit < 0:
+                raise ValueError("--max-new-stage-executions must be nonnegative")
+            if args.out.exists() or args.out.is_symlink():
+                raise ValueError(f"--out must be a new directory: {args.out} already exists")
+            if Cache._resolve_root(settings.cache_path(args.cache_dir)).is_relative_to(args.out.resolve()):
+                raise ValueError("Cache must be outside --out")
+            with workflow_budget(limit) as control:
+                try:
+                    report = run_workflow(workflow, cache=settings.open_cache(args.cache_dir), out=args.out,
+                                          cores=cores, require_cached=args.require_cached, settings=settings)
+                except RuntimeError:
+                    # A parallel consumer may surface a wrapped failure from the producer.
+                    if control is None or control.refusal is None:
+                        raise
+                    if args.json:
+                        print(json.dumps({"status": "budget_exceeded", "error": control.refusal,
+                                          "message": control.refusal, "out": str(args.out),
+                                          "new_stage_executions": control.used, "max_new_stage_executions": limit}))
+                    else:
+                        print(f"error: {control.refusal}", file=sys.stderr)
+                    return 1
             status = "failed" if any(not b.ok for b in report.branches) else (
                 "partial" if report.branch_limit is not None else "ok")
             data = {"status": status, "out": str(args.out), "branches": len(report.branches),
                     "cache_hits": report.cache_hits, "cache_misses": report.cache_misses,
-                    "reused": report.reused, "rows": [b.scalars for b in report.branches]}
-            lines = ["  ".join(f"{k}={v}" for k, v in row.items()) for row in data["rows"]]
+                    "reused": report.reused, "max_new_stage_executions": limit,
+                    "new_stage_executions": control.used if control else report.cache_misses}
+            lines = []
+            if not args.json:
+                lines = ["  ".join(f"{k}={v}" for k, v in b.scalars.items()) for b in report.branches]
+            elif not args.summary_only:
+                data["rows"] = [b.scalars for b in report.branches]
             lines.append(f"Saved {args.out} ({report.cache_hits} cache hits, {report.cache_misses} stages run)")
         print(json.dumps(data, indent=2, allow_nan=False) if args.json else "\n".join(lines))
         return 1 if data.get("status") == "failed" else 0
