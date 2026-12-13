@@ -1,5 +1,6 @@
 """Keep live CPU and GPU intermediates between Python calls."""
 
+from .resident_graph import ResidentGraph, ResidentRun
 from .resident import (
     Handle,
     ResidentBudgetError,
@@ -14,6 +15,8 @@ __all__ = [
     "ResidentBudgetError",
     "ResidentError",
     "ResidentSession",
+    "ResidentGraph",
+    "ResidentRun",
     "StaleHandleError",
     "WrongDeviceError",
 ]

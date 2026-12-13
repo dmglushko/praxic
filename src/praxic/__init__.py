@@ -47,6 +47,7 @@ _EXPORTS = {
     ),
     "presets": ("load_preset", "preset_catalog", "preset_protocol"),
     "queue": ("plan_queue", "queue_status", "run_queue"),
+    "resident_graph": ("ResidentGraph", "ResidentRun"),
     "resident": (
         "Handle", "ResidentBudgetError", "ResidentError", "ResidentSession", "StaleHandleError", "WrongDeviceError",
     ),
