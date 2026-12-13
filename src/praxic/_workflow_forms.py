@@ -102,7 +102,48 @@ def contract_text(spec):
     )
 
 
-class AddFile(Form):
+class ContractFields:
+    def _contract_fields(self):
+        self.body.addWidget(text("Declared file properties", "label"))
+        self.body.addWidget(text("Optional. These describe the file. Praxic checks the declaration only.",
+                                 "caption", wrap=True))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(7)
+        self.properties = {}
+        for i, (key, name, hint) in enumerate((
+            ("unit", "Unit", "m/s"), ("dtype", "Data type", "float64"),
+            ("shape", "Shape", "60, 3"), ("frame", "Coordinate frame", "lab"),
+        )):
+            field = QLineEdit()
+            field.setMaxLength(2**31 - 1)
+            field.setAccessibleName(name)
+            field.setPlaceholderText(hint)
+            row, col = divmod(i, 2)
+            label = text(name, "caption")
+            label.setBuddy(field)
+            grid.addWidget(label, 2 * row, col)
+            grid.addWidget(field, 2 * row + 1, col)
+            self.properties[key] = field
+        self.body.addLayout(grid)
+        self.body.addWidget(text("For shape, separate sizes with commas. Use ? for an unknown size or [] for a scalar.",
+                                 "caption", wrap=True))
+
+    def _contract(self):
+        values = {k: v.text().strip() for k, v in self.properties.items() if v.text().strip()}
+        if "shape" in values:
+            raw = values["shape"]
+            if raw == "[]":
+                values["shape"] = []
+            else:
+                try:
+                    values["shape"] = [None if value.strip() == "?" else int(value) for value in raw.split(",")]
+                except ValueError:
+                    raise ValueError("Shape needs positive sizes, ? or [].") from None
+        return values or None
+
+
+class AddFile(ContractFields, Form):
     def __init__(self, owner, *, module, existing=None):
         title = "Add module" if module else "Edit input file" if existing else "Add input file"
         super().__init__(owner, title, "Apply" if existing else "Add")
@@ -138,44 +179,6 @@ class AddFile(Form):
                 for key, value in spec.get("contract", {}).items():
                     self.properties[key].setText(shape_text(value) if key == "shape" else value)
         self.path.setFocus()
-
-    def _contract_fields(self):
-        self.body.addWidget(text("Declared file properties", "label"))
-        self.body.addWidget(text("Optional. These describe the file. Praxic checks the declaration only.",
-                                 "caption", wrap=True))
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(7)
-        self.properties = {}
-        for i, (key, name, hint) in enumerate((
-            ("unit", "Unit", "m/s"), ("dtype", "Data type", "float64"),
-            ("shape", "Shape", "60, 3"), ("frame", "Coordinate frame", "lab"),
-        )):
-            field = QLineEdit()
-            field.setAccessibleName(name)
-            field.setPlaceholderText(hint)
-            row, col = divmod(i, 2)
-            label = text(name, "caption")
-            label.setBuddy(field)
-            grid.addWidget(label, 2 * row, col)
-            grid.addWidget(field, 2 * row + 1, col)
-            self.properties[key] = field
-        self.body.addLayout(grid)
-        self.body.addWidget(text("For shape, separate sizes with commas. Use ? for an unknown size or [] for a scalar.",
-                                 "caption", wrap=True))
-
-    def _contract(self):
-        values = {k: v.text().strip() for k, v in self.properties.items() if v.text().strip()}
-        if "shape" in values:
-            raw = values["shape"]
-            if raw == "[]":
-                values["shape"] = []
-            else:
-                try:
-                    values["shape"] = [None if value.strip() == "?" else int(value) for value in raw.split(",")]
-                except ValueError:
-                    raise ValueError("Shape needs positive sizes, ? or [].") from None
-        return values or None
 
     def choose_file(self):
         root = self.owner.draft.root
