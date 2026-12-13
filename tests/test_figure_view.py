@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication
 
 from praxic._figure_view import FigureView
 from praxic.figures import FIGURE_FILE, PROVENANCE_FILE, export_figure
-from test_figures import CONVERGENCE, quadrature, synthetic
+from test_figures import CONVERGENCE, quadrature as quadrature, synthetic
 
 
 @pytest.fixture
