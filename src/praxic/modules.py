@@ -605,6 +605,11 @@ def load_module(path: str | os.PathLike[str]) -> Module:
     """Read and validate a module folder (or its `module.json`). Raises `ModuleError`."""
     root, manifest_path = _locate(Path(path))
     raw = _read_regular(manifest_path, what="manifest")
+    return _validate_manifest(root, manifest_path, raw)[1]
+
+
+def _validate_manifest(root: Path, manifest_path: Path, raw: bytes) -> tuple[dict[str, Any], Module]:
+    """Check one byte snapshot against the module directory without running it."""
     try:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys, parse_constant=_no_constant)
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
@@ -618,7 +623,7 @@ def load_module(path: str | os.PathLike[str]) -> Module:
     if problems or module is None:
         name = data.get("name") if isinstance(data.get("name"), str) else root.name
         raise ModuleError(problems, where=f"module {name} ({manifest_path})")
-    return replace(module, manifest_sha256=hashlib.sha256(raw).hexdigest())
+    return data, replace(module, manifest_sha256=hashlib.sha256(raw).hexdigest())
 
 
 def validate_module(path: str | os.PathLike[str]) -> list[str]:
