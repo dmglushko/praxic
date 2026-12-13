@@ -391,6 +391,38 @@ def test_refresh_same_filename_from_pre_gui_kit_without_installed_pip(kit, tmp_p
     assert install.digest(wheel) != data["wheels"][wheel.name]
 
 
+def test_refresh_can_pin_the_replacement_wheel_across_preview(kit, tmp_path):
+    wheel = make_wheel(tmp_path)
+    output = tmp_path / "new"
+    args = [*refresh_args(kit, wheel, output), "--expect-wheel", install.digest(wheel)]
+    install.main([*args, "--dry-run"])
+    assert not output.exists()
+    with zipfile.ZipFile(wheel, "a") as archive:
+        archive.writestr("added.txt", b"changed")
+    with pytest.raises(SystemExit, match="2"):
+        install.main(args)
+    assert not output.exists()
+    install.main([*args[:-1], install.digest(wheel)])
+    assert install.verify(output)["wheels"][wheel.name] == install.digest(wheel)
+
+
+def test_refresh_does_not_publish_a_partial_kit_on_rename_error(kit, tmp_path, monkeypatch):
+    import os
+
+    wheel = make_wheel(tmp_path)
+    output = tmp_path / "new"
+
+    def fail(source, destination):
+        assert destination == output
+        assert install.verify(source)["wheels"][wheel.name] == install.digest(wheel)
+        raise OSError("interrupted publication")
+
+    monkeypatch.setattr(Path, "rename" if os.name == "nt" else "replace", fail)
+    with pytest.raises(OSError, match="interrupted publication"):
+        install.refresh(kit, wheel, output, expected=install.digest(kit / "manifest.json"))
+    assert not output.exists()
+
+
 def test_refresh_rechecks_staged_wheel_before_publishing(kit, tmp_path, monkeypatch):
     wheel = make_wheel(tmp_path)
     output = tmp_path / "new"

@@ -129,24 +129,28 @@ selection or supply new dependencies, build a fresh kit online.
 
 Authenticate both the old kit and the local replacement wheel independently.
 Run `verify` and compare the printed manifest SHA-256 with your trusted record.
-Use that same digest for the preview and the actual refresh. For example, for
-a Review wheel rebuilt at the same version, set `PIN` to the reviewed digest.
+Use that same digest for the preview and the actual refresh. You can also
+bind both commands to the replacement wheel with `--expect-wheel`. Obtain
+its SHA-256 from the producer or another trusted record.
 
 ```sh
 python -I tools/install.py verify --kit review-verify-kit
 PIN='replace-with-reviewed-manifest-sha256'
+WHEEL='dist/praxic_review-0.9.0.dev1-py3-none-any.whl'
+WHEEL_PIN='replace-with-reviewed-wheel-sha256'
 python -I tools/install.py refresh --kit review-verify-kit --expect-manifest "$PIN" \
-  --wheel dist/praxic_review-0.8.0-py3-none-any.whl --output refreshed-kit --dry-run
+  --wheel "$WHEEL" --expect-wheel "$WHEEL_PIN" --output refreshed-kit --dry-run
 python -I tools/install.py refresh --kit review-verify-kit --expect-manifest "$PIN" \
-  --wheel dist/praxic_review-0.8.0-py3-none-any.whl --output refreshed-kit
+  --wheel "$WHEEL" --expect-wheel "$WHEEL_PIN" --output refreshed-kit
 python -I tools/install.py verify --kit refreshed-kit
 ```
 
 Choose a **new** directory outside the old kit, with an existing parent.
 Even an empty output directory is refused. Both runs print the replacement
 wheel's SHA-256 and recheck all copied wheels in private temporary storage.
-The pin covers the old manifest only. Keep the replacement wheel in a trusted
-location between runs. The preview removes the temporary copies on exit.
+The manifest pin covers the old kit. The optional wheel pin covers the
+replacement. The preview removes temporary copies on exit. The actual
+refresh publishes the verified directory in one rename.
 
 Refresh reads wheel metadata without installing or importing the payloads.
 It uses the packaging library bundled with Python's `ensurepip` wheel, so no

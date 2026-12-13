@@ -253,7 +253,7 @@ def check_wheels(replacement, component, *extras):
             pending.extend((dependency, canonicalize_name(e)) for e in req.extras)
 
 
-def refresh(kit, wheel, output, *, expected, dry_run=False):
+def refresh(kit, wheel, output, *, expected, expected_wheel=None, dry_run=False):
     if not expected:
         raise ValueError("A reviewed manifest SHA-256 is required")
     data = verify(kit, expected=expected)
@@ -274,6 +274,8 @@ def refresh(kit, wheel, output, *, expected, dry_run=False):
     if wheel.name in hashes:
         raise ValueError("Replacement conflicts with a dependency")
     hashes[wheel.name] = digest(wheel)
+    if expected_wheel is not None and hashes[wheel.name] != expected_wheel:
+        raise ValueError("Replacement wheel changed. Review the new wheel before refreshing.")
     print(f"Verified {selection(component, extras)} manifest SHA-256 {expected}")
     print(f"Replace {old} with {wheel.name} SHA-256 {hashes[wheel.name]} in {output}")
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
@@ -299,9 +301,17 @@ def refresh(kit, wheel, output, *, expected, dry_run=False):
         verify(stage)
         if dry_run:
             return
-        output.mkdir(mode=0o700)
-        for name in ("wheelhouse", SCRIPT.name, GUI.name, "manifest.json"):
-            (stage / name).rename(output / name)
+        # Publish one verified tree. On Windows rename already refuses an existing
+        # directory. POSIX needs an exclusive reservation for an empty name.
+        if os.name == "nt":
+            stage.rename(output)
+        else:
+            output.mkdir(mode=0o700)
+            try:
+                stage.replace(output)
+            except OSError:
+                output.rmdir()
+                raise
         print(f"New manifest SHA-256 {digest(output / 'manifest.json')}")
 
 
@@ -364,6 +374,7 @@ def main(argv=None):
             cmd.add_argument("--venv", type=Path, required=True)
         if action == "refresh":
             cmd.add_argument("--wheel", type=Path, required=True)
+            cmd.add_argument("--expect-wheel", metavar="SHA256", help="Require the reviewed replacement wheel digest")
         if action in ("build-kit", "refresh"):
             cmd.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -371,7 +382,8 @@ def main(argv=None):
         if args.action == "gui":
             return open_setup(args.kit)
         if args.action == "refresh":
-            return refresh(args.kit, args.wheel, args.output, expected=args.expect_manifest, dry_run=args.dry_run)
+            return refresh(args.kit, args.wheel, args.output, expected=args.expect_manifest,
+                           expected_wheel=args.expect_wheel, dry_run=args.dry_run)
         if hasattr(args, "venv"):
             args.venv = args.venv.absolute()
             check_destination(args.venv)
