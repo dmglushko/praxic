@@ -12,7 +12,7 @@ def register(subparsers) -> None:
     parser = subparsers.add_parser("queue", help="Plan and run trusted local experiments")
     commands = parser.add_subparsers(dest="queue_cmd", required=True)
     plan = commands.add_parser("plan", help="Validate without importing experiments")
-    run = commands.add_parser("run", help="Execute trusted scripts locally in the foreground")
+    run = commands.add_parser("run", help="Execute trusted scripts and workflows locally in the foreground")
     status = commands.add_parser("status", help="Read a queue output directory")
     for action in (plan, run, status):
         action.add_argument("--json", action="store_true", help="Print machine-readable output")
@@ -38,9 +38,11 @@ def dispatch(args: argparse.Namespace) -> int:
             print(f"Queue {data.get('state', 'plan')}  {limits['cores']} cores  "
                   f"{limits['memory_mb']} MiB  GPUs {limits['gpu_ids']}")
             for job in data["jobs"]:
+                kind = "workflow" if "workflow" in job else "script"
+                reason = f"  {job['reason']}" if "reason" in job else ""
                 print(f"{job['id']}  {job.get('state', 'planned')}  "
                       f"{job['cores']} cores  {job['memory_mb']} MiB  {job['gpus']} GPUs  "
-                      f"{job.get('reason', job['script'])}")
+                      f"{kind} {job[kind]}{reason}")
         return int(args.queue_cmd == "run" and data["state"] != "succeeded")
     except (ValueError, OSError, KeyError, TypeError) as exc:
         if args.json:

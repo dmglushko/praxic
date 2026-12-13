@@ -1,0 +1,126 @@
+"""Mixed local queues exercise the installed workflow command and saved runs."""
+
+import argparse
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from praxic import load_run, queue_cli
+from praxic.queue import plan_queue, queue_status, run_queue
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+@pytest.fixture
+def plan(tmp_path, monkeypatch):
+    monkeypatch.setenv("PRAXIC_NO_CONFIG", "1")
+    monkeypatch.setenv("PRAXIC_CACHE_DIR", str(tmp_path / "cache"))
+    shutil.copytree(EXAMPLES / "modules", tmp_path / "modules")
+    (tmp_path / "data.txt").write_text("one")
+    (tmp_path / "test.py").write_text(
+        "import sys, pathlib\npathlib.Path(sys.argv[sys.argv.index('--out') + 1]).mkdir()\n"
+    )
+
+    def write(*jobs):
+        path = tmp_path / "queue.json"
+        path.write_text(json.dumps(dict(version=1, jobs=jobs)))
+        return path
+
+    return write
+
+
+def cli(*args):
+    parser = argparse.ArgumentParser()
+    queue_cli.register(parser.add_subparsers(required=True))
+    return queue_cli.dispatch(parser.parse_args(["queue", *map(str, args)]))
+
+
+@pytest.mark.parametrize("target", [
+    {}, {"workflow": "modules", "script": "test.py"}, {"workflow": None},
+    {"workflow": "/modules"}, {"workflow": "test.py"}, {"workflow": "modules", "inputs": []},
+    {"script": "test.py", "inputs": "data.txt"}, {"script": "test.py", "inputs": ["/data"]},
+    {"script": "test.py", "inputs": ["modules"]}, {"script": "test.py", "inputs": ["missing"]},
+])
+def test_invalid_target(plan, tmp_path, target):
+    with pytest.raises(ValueError):
+        run_queue(plan(dict(id="a", **target)), tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+def test_plan_is_passive_and_validates_graph(plan, tmp_path):
+    path = plan(dict(id="a", workflow="modules/workflow.json"))
+    marker = tmp_path / "ran"
+    (tmp_path / "modules/smooth/smooth.py").write_text(f"open({str(marker)!r}, 'w').close()")
+    assert plan_queue(path)["jobs"][0]["files_sha256"]
+    assert not marker.exists()
+    graph = tmp_path / "modules/workflow.json"
+    graph.write_text(graph.read_text().replace("smooth.smoothed", "smooth.unknown"))
+    with pytest.raises(ValueError, match="unknown"):
+        plan_queue(path)
+
+
+def test_mixed_queue_and_resume(plan, tmp_path, capsys):
+    path = plan(dict(id="graph", workflow="modules"),
+                dict(id="after", script="test.py", inputs=["data.txt"], depends_on=["graph"]))
+    out = tmp_path / "out"
+    assert cli("plan", path) == 0
+    assert cli("run", path, "--out", out) == 0
+    assert cli("status", out) == 0
+    text = capsys.readouterr().out
+    assert text.count("workflow ") == text.count("script ") == 3
+    graph, after = queue_status(out)["jobs"]
+    assert len(load_run(graph["output"]).branches) == 6
+    assert graph["report_sha256"] and after["state"] == "succeeded"
+    resumed = run_queue(path, tmp_path / "again", resume_from=out)
+    assert [job["attempts"] for job in resumed["jobs"]] == [0, 0]
+    for name in ("modules/workflow.json", "modules/smooth/module.json", "modules/smooth/smooth.py",
+                 "modules/smooth/series.py", "modules/data/signal.csv", "data.txt"):
+        file = tmp_path / name
+        original = file.read_bytes()
+        file.write_bytes(original + b" ")
+        with pytest.raises(ValueError, match="same queue"):
+            run_queue(path, tmp_path / "reject", resume_from=out)
+        file.write_bytes(original)
+    (Path(graph["output"]) / "report.json").unlink()
+    rerun = run_queue(path, tmp_path / "rerun", resume_from=out)
+    assert [job["attempts"] for job in rerun["jobs"]] == [1, 1]
+
+
+@pytest.mark.parametrize("file", ["modules/smooth/series.py", "data.txt"])
+def test_drift_while_waiting(plan, tmp_path, file):
+    (tmp_path / "edit.py").write_text(f"open({str(tmp_path / file)!r}, 'a').write(' ')")
+    target = dict(workflow="modules") if file.startswith("modules") else dict(script="test.py", inputs=[file])
+    path = plan(dict(id="edit", script="edit.py"), dict(id="later", depends_on=["edit"], **target))
+    job = run_queue(path, tmp_path / "out")["jobs"][1]
+    assert job["state"] == "failed" and "changed" in job["reason"]
+    assert "output" not in job
+
+
+def test_workflow_timeout_retries_and_blocks(plan, tmp_path):
+    path = plan(dict(id="graph", workflow="modules/workflow.json", retries=1, timeout_s=0.001),
+                dict(id="after", script="test.py", depends_on=["graph"]))
+    graph, after = run_queue(path, tmp_path / "out")["jobs"]
+    assert graph["attempts"] == 2 and graph["reason"] == "timeout"
+    assert after["state"] == "blocked"
+
+
+def test_partial_workflow_is_not_reusable(plan, tmp_path, monkeypatch):
+    from praxic import new_config, save_config
+
+    config = tmp_path / "settings.json"
+    save_config(config, {**new_config(), "execution": {"max_branches": 1}})
+    monkeypatch.delenv("PRAXIC_NO_CONFIG")
+    monkeypatch.setenv("PRAXIC_CONFIG", str(config))
+    path = plan(dict(id="graph", workflow="modules/workflow.json"))
+    job = run_queue(path, tmp_path / "out")["jobs"][0]
+    assert job["returncode"] == 0
+    assert job["state"] == "failed" and "partial run" in job["reason"]
+
+
+@pytest.mark.parametrize("request_field", ["cores", "memory_mb", "gpus"])
+def test_workflow_obeys_queue_limits(plan, request_field):
+    path = plan(dict(id="graph", workflow="modules", **{request_field: 2}))
+    with pytest.raises(ValueError, match="exceeds limit"):
+        plan_queue(path, cores=1, memory_mb=1, gpu_ids=[])

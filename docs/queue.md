@@ -1,22 +1,26 @@
 # Run several local experiments
 
-Use a queue when independent Python experiments share a Linux machine. Each
-script should call `raise SystemExit(experiment_main(experiment))` under a
+Use a queue to share a Linux machine between [declarative workflows](workflows.md)
+and Python experiments. Each script should call `raise SystemExit(experiment_main(experiment))` under a
 `__main__` guard. The usual Praxic engine still schedules stages inside each run.
 
 From the repository root, with Praxic installed and Linux `taskset` on PATH, try
 
 ```sh
-praxic queue plan examples/queue.json --json
-praxic queue run examples/queue.json --out results/first
+praxic queue plan examples/queue-workflows.json --json
+praxic queue run examples/queue-workflows.json --out results/first
 praxic queue status results/first --json
 ```
 
-Planning reads and hashes the scripts without importing or executing them.
-Only run trusted plans and scripts. The foreground runner starts Python directly
-through `taskset`, without a shell, and passes `--cores N --out DIR --json`.
-Scripts inherit the caller's working directory and cache settings. There is no
-daemon or cluster submission. Every run requires a new output directory.
+The example runs a synthetic signal workflow, then a Python quadrature experiment.
+Planning validates the workflow graph and hashes files without importing or
+executing job code. Only run trusted plans, modules and scripts.
+
+The foreground runner uses Linux `taskset` and the current Python interpreter.
+It runs scripts directly and workflows via `python -m praxic workflow run PATH`.
+Both receive `--cores N --out DIR --json` and inherit the caller's working
+directory and cache settings. Nothing runs automatically. Every invocation of
+`queue run` requires a new output directory.
 
 ## Version 1 plans
 
@@ -25,14 +29,24 @@ daemon or cluster submission. Every run requires a new output directory.
   "version": 1,
   "limits": {"cores": 4, "memory_mb": 2048, "gpu_ids": ["0", "1"]},
   "jobs": [
-    {"id": "prepare", "script": "prepare.py", "priority": 2, "cores": 2},
-    {"id": "fit", "script": "fit.py", "depends_on": ["prepare"],
+    {"id": "prepare", "workflow": "modules/workflow.json", "priority": 2,
+     "cores": 2, "memory_mb": 1024},
+    {"id": "fit", "script": "fit.py", "inputs": ["data/train.csv"], "depends_on": ["prepare"],
      "cores": 2, "memory_mb": 1024, "gpus": 1, "timeout_s": 600, "retries": 1}
   ]
 }
 ```
 
-Each job needs a unique `id` and a `.py` script relative to the plan file.
+Each job needs a unique `id` and exactly one of the following targets.
+
+* `workflow` names a JSON file or a directory containing `workflow.json`.
+  Declare input files in the workflow itself, relative to its directory.
+* `script` names a `.py` file. Its optional `inputs` list names existing files
+  to track for resume. The script still opens those files itself. The queue
+  passes no additional arguments and does not change stage cache keys.
+
+Job targets and script input paths are relative to the queue plan.
+
 IDs use letters, digits, underscores, hyphens and non-leading dots.
 Dependencies are job IDs. They control order only. The queue checks all IDs,
 cycles and resource requests before creating the output directory.
@@ -41,6 +55,8 @@ The scheduler considers ready jobs by descending integer priority (default 0),
 breaking ties in plan order. If a job cannot fit, a smaller one can start.
 Jobs reserve one core, zero MiB and zero GPUs by default. Supply integer
 requests for all resources you want counted. Shared `limits` are optional.
+Size each job for its concurrent stages. Module resource declarations do
+not automatically increase the queue reservation.
 
 * CPUs come from the current affinity mask, capped by `SLURM_CPUS_PER_TASK`
   when set. Each concurrent job gets a disjoint mask.
@@ -56,7 +72,9 @@ requests for all resources you want counted. Shared `limits` are optional.
 
 ## Failures and recovery
 
-A zero script exit means success. A positive `timeout_s` applies per attempt
+A zero script exit means success. A workflow also needs a complete saved
+report. A partial run, for example from a configured branch limit, fails the
+job and cannot release dependents. A positive `timeout_s` applies per attempt
 and defaults to unlimited. On timeout the runner sends SIGTERM to the process
 group and allows up to one second before SIGKILL. Ctrl+C or SIGTERM also
 triggers cleanup. Scripts that detach children into separate sessions must
@@ -72,18 +90,25 @@ job states, reasons, assignments and timestamped events. Each attempt keeps
 Once the previous scheduler has stopped, resume into another new directory.
 
 ```sh
-praxic queue run examples/queue.json --resume-from results/first --out results/second
+praxic queue run examples/queue-workflows.json --resume-from results/first --out results/second
 ```
 
-The plan, effective configuration, resolved script paths and script
-contents must match. The queue rechecks settings and script bytes before
-launch and after successful exit. It compares a recorded report digest
-before reusing a job that wrote `report.json`. Successful
-jobs with existing output directories and reusable prerequisites keep their
-original output paths. Keep those directories intact. Other jobs start fresh
-with their full retry allowance. Imported modules, input data and environment
-changes are outside the fingerprint. Start without `--resume-from` if they
-could invalidate previous results.
+Resume requires the same plan, effective Praxic settings and tracked files.
+The queue hashes file contents with SHA-256, including each script and its
+declared inputs, each workflow JSON, all external workflow inputs and each
+referenced module's manifest, entry point and declared code files. Changing
+one tracked file invalidates resume for the entire plan. The runner rechecks
+job files and settings before each launch and after a zero exit.
+
+Successful jobs retain their original output paths when their output directory
+exists, their report digest still matches and all prerequisites can be reused.
+Keep those directories intact. Other jobs start fresh with their full retry
+allowance. The queue does not verify each bundled artifact.
+
+These checks do not lock files. Keep them stable throughout the run. Changes
+between checks can go unnoticed. Undeclared imports or data, installed packages,
+the interpreter and environment outside Praxic settings are also outside the
+fingerprint. Start without `--resume-from` if these could affect results.
 
 ## Python
 
@@ -91,8 +116,8 @@ could invalidate previous results.
 from praxic.queue import plan_queue, run_queue, queue_status
 
 limits = dict(cores=2, memory_mb=512, gpu_ids=[])
-preview = plan_queue("examples/queue.json", **limits)
-result = run_queue("examples/queue.json", "results/python", **limits)
+preview = plan_queue("examples/queue-workflows.json", **limits)
+result = run_queue("examples/queue-workflows.json", "results/python", **limits)
 snapshot = queue_status("results/python")
 ```
 

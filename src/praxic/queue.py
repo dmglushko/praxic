@@ -1,4 +1,4 @@
-"""Foreground scheduling of trusted local experiment scripts."""
+"""Foreground scheduling of trusted local scripts and workflows."""
 
 from __future__ import annotations
 
@@ -18,11 +18,12 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any
 
-from ._evidence import load_json
+from ._evidence import complete_report, load_json
 from .config import load_config
 from .driver import _sigterm_as_exit
 from .engine import detect_gpus
 from .memory import MemoryProbe
+from .workflow import load_workflow
 
 _JOB_DEFAULTS = dict(cores=1, memory_mb=0, gpus=0, retries=0, priority=0)
 _GPU_ENV = ("CUDA_VISIBLE_DEVICES", "SLURM_STEP_GPUS", "SLURM_JOB_GPUS", "SLURM_GPUS_ON_NODE", "SLURM_JOB_ID")
@@ -88,17 +89,76 @@ def _configuration_digest(settings) -> str:
     return hashlib.sha256(data.encode()).hexdigest()
 
 
-def _report_digest(output: str) -> str | None:
+def _report_digest(output: str, *, require_complete: bool = False) -> str | None:
     report = Path(output) / "report.json"
     if not report.is_file() or report.is_symlink():
+        if require_complete:
+            raise ValueError("missing workflow report")
         return None
-    with report.open("rb") as stream:
+    if require_complete:
+        raw = report.read_bytes()
+        complete_report(raw)
+        return hashlib.sha256(raw).hexdigest()
+    return _file_digest(report)
+
+
+def _file_digest(path: Path) -> str:
+    if not path.is_file():
+        raise ValueError(f"missing file {path}")
+    with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _declared_files(job, base):
+    """Rediscover workflow members on every check, including redirected module roots."""
+    if "workflow" in job:
+        workflow = load_workflow(job["workflow"])
+        files = {workflow.path}
+        for module in workflow.modules.values():
+            files.update(module.root / name for name in module.files)
+        files.update(workflow.path.parent / spec["path"] for spec in workflow.inputs.values())
+    else:
+        files = {base / name for name in job.get("inputs", [])}
+    return {str(path): _file_digest(path) for path in sorted(files)}
+
+
+def _plan_target(job, base, digest):
+    name = job["id"]
+    if ("script" in job) == ("workflow" in job):
+        raise ValueError(f"{name}: expected exactly one of script or workflow")
+    if "script" in job:
+        script = job["script"]
+        if not isinstance(script, str) or Path(script).is_absolute() or not script.endswith(".py"):
+            raise ValueError(f"{name}: expected relative .py script")
+        inputs = job.get("inputs", [])
+        if not isinstance(inputs, list) or any(
+            not isinstance(item, str) or not item or Path(item).is_absolute() for item in inputs
+        ):
+            raise ValueError(f"{name}: inputs must be a list of relative file paths")
+        target = (base / script).resolve()
+        job["script"] = str(target)
+        job["script_sha256"] = _file_digest(target)
+        # Keep the fingerprint of legacy script-only plans unchanged.
+        digest.update(str(target).encode())
+        digest.update(bytes.fromhex(job["script_sha256"]))
+    else:
+        if "inputs" in job:
+            raise ValueError(f"{name}: declare workflow inputs in the workflow itself")
+        workflow = job["workflow"]
+        if not isinstance(workflow, str) or not workflow or Path(workflow).is_absolute():
+            raise ValueError(f"{name}: expected relative workflow JSON or directory")
+        target = base / workflow
+        if not target.is_dir() and (target.suffix.lower() != ".json" or not target.is_file()):
+            raise ValueError(f"{name}: expected workflow JSON file or directory at {target}")
+        job["workflow"] = str(target)
+    if files := _declared_files(job, base):
+        job["files_sha256"] = files
+        digest.update(json.dumps(files, sort_keys=True).encode())
 
 
 def plan_queue(plan: str | Path, *, cores: int | None = None, memory_mb: int | None = None,
                gpu_ids: Sequence[str | int] | None = None) -> dict[str, Any]:
-    """Validate a version 1 plan without importing or executing its scripts."""
+    """Validate a version 1 plan without importing or executing job code."""
     path = Path(plan).absolute()
     raw = load_json(path.read_bytes())
     _fields(raw, ("version", "limits", "jobs"), "plan")
@@ -114,20 +174,11 @@ def plan_queue(plan: str | Path, *, cores: int | None = None, memory_mb: int | N
     digest = hashlib.sha256(json.dumps(raw, sort_keys=True).encode())
     digest.update(bytes.fromhex(configuration))
     for job in jobs:
-        _fields(job, (*_JOB_DEFAULTS, "id", "script", "depends_on", "timeout_s"), "job")
-        name, script = job.get("id"), job.get("script")
+        _fields(job, (*_JOB_DEFAULTS, "id", "script", "workflow", "inputs", "depends_on", "timeout_s"), "job")
+        name = job.get("id")
         if not isinstance(name, str) or not re.fullmatch(r"[\w-][\w.-]*", name) or name in graph:
             raise ValueError(f"invalid or duplicate job id {name!r}")
-        if not isinstance(script, str) or Path(script).is_absolute() or not script.endswith(".py"):
-            raise ValueError(f"{name}: expected relative .py script")
-        target = (path.parent / script).resolve()
-        if not target.is_file():
-            raise ValueError(f"{name}: missing script {target}")
-        job["script"] = str(target)
-        digest.update(str(target).encode())
-        script_digest = hashlib.sha256(target.read_bytes())
-        job["script_sha256"] = script_digest.hexdigest()
-        digest.update(script_digest.digest())
+        _plan_target(job, path.parent, digest)
         deps = job.setdefault("depends_on", [])
         if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
             raise ValueError(f"{name}: expected a depends_on list of ids")
@@ -169,8 +220,10 @@ def _launch(job, directory):
     job["output"] = str(directory / "run")
     job["stdout"] = str(directory / "stdout.log")
     job["stderr"] = str(directory / "stderr.log")
+    command = (["-m", "praxic", "workflow", "run", job["workflow"]]
+               if "workflow" in job else [job["script"]])
     argv = ["taskset", "--cpu-list", ",".join(map(str, job["cpu_ids"])),
-            sys.executable, job["script"], "--cores", str(job["cores"]), "--out", job["output"], "--json"]
+            sys.executable, *command, "--cores", str(job["cores"]), "--out", job["output"], "--json"]
     env = dict(os.environ, CUDA_VISIBLE_DEVICES=",".join(job["gpu_ids"]))
     with open(job["stdout"], "wb") as stdout, open(job["stderr"], "wb") as stderr:
         proc = subprocess.Popen(argv, stdout=stdout, stderr=stderr, stdin=subprocess.DEVNULL,
@@ -203,14 +256,16 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
     if resume_from is not None:
         previous = queue_status(resume_from)
         if previous.get("fingerprint") != status["fingerprint"]:
-            raise ValueError("resume requires the same queue plan, scripts and configuration")
+            raise ValueError("resume requires the same queue plan, scripts, workflows, inputs and configuration")
         status["resume_from"] = str(Path(resume_from).absolute())
         prior = {j["id"]: j for j in previous["jobs"]}
         graph = {name: job["depends_on"] for name, job in jobs.items()}
         for name in TopologicalSorter(graph).static_order():
             old = prior[name]
             if (old["state"] == "succeeded" and Path(old["output"]).is_dir()
-                    and old.get("script_sha256") == jobs[name]["script_sha256"]
+                    and old.get("script_sha256") == jobs[name].get("script_sha256")
+                    and old.get("files_sha256") == jobs[name].get("files_sha256")
+                    and ("workflow" not in jobs[name] or old.get("report_sha256"))
                     and old.get("report_sha256") == _report_digest(old["output"])
                     and all(jobs[d]["state"] == "succeeded" for d in graph[name])):
                 jobs[name].update(state="succeeded", reason="reused previous success", output=old["output"],
@@ -236,12 +291,14 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
 
     def changed(job):
         try:
-            if hashlib.sha256(Path(job["script"]).read_bytes()).hexdigest() != job["script_sha256"]:
+            if "script" in job and _file_digest(Path(job["script"])) != job["script_sha256"]:
                 return "script changed after planning"
+            if _declared_files(job, Path(status["plan"]).parent) != job.get("files_sha256", {}):
+                return "workflow or declared inputs changed after planning"
             if _configuration_digest(load_config()) != status["configuration_sha256"]:
                 return "configuration changed after planning"
         except (OSError, ValueError) as exc:
-            return f"unable to recheck script or configuration: {exc}"
+            return f"unable to recheck job files or configuration: {exc}"
         return None
 
     def collect():
@@ -271,7 +328,12 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
             elif reason := changed(job):
                 change(job, "failed", reason)
             else:
-                job["report_sha256"] = _report_digest(job["output"])
+                try:
+                    report = _report_digest(job["output"], require_complete="workflow" in job)
+                except (ValueError, OSError) as exc:
+                    failure(job, f"invalid saved run: {exc}")
+                    continue
+                job["report_sha256"] = report
                 change(job, "succeeded", "exit 0")
 
     def admit():
