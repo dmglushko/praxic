@@ -9,8 +9,6 @@ import dataclasses
 import functools
 import inspect
 import os
-import re
-import shutil
 import signal
 import threading
 import time
@@ -18,9 +16,8 @@ from collections import deque
 from collections.abc import Collection, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Generic, Optional, TypeVar, Union
+from typing import Any, Callable, Generic, TypeVar
 
-from .benchmark import measure
 from .cache import (
     Artifact,
     Cache,
@@ -33,11 +30,15 @@ from .cache import (
     normalize_cache_mode,
 )
 from .engine import EngineExecutor, TaskHandedOff, TaskReleased, TaskSlot, detect_gpus
-from .executor import ExecutionRequest, Executor, LocalExecutor, StageCancelled
-from .hashing import blake3_file, blake3_json, canonical_json, normalize_integral_floats
+from .executor import Executor, LocalExecutor, StageCancelled
+from .hashing import blake3_json, normalize_integral_floats
 from .memory import parse_memory_size
 from .report import BranchResult, ExperimentReport, StageTrace
-from .stages import Stage, StageCall
+from .stages import Stage
+from ._local import (
+    CacheMissError, InputValue, THREAD_ENV_KEYS, _ResolvedInputs, _is_dry_run_placeholder,
+    _single_or_dict, _validate_repeats, execute_stage, prepare_stage,
+)
 
 __all__ = [
     "BranchResult",
@@ -53,19 +54,6 @@ __all__ = [
 ]
 
 
-class CacheMissError(RuntimeError):
-    """Raised when `require_cached=True` and a stage output is not found in the cache."""
-
-    def __init__(self, stage_name: str, request_key: str) -> None:
-        self.stage_name = stage_name
-        self.request_key = request_key
-        super().__init__(
-            f"Stage '{stage_name}' (request {request_key[:12]}) is not in the cache and execution is disabled"
-        )
-
-
-_SAFE_OUT_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
-
 T = TypeVar("T")
 
 _ACTIVE_RUN: contextvars.ContextVar[RunContext | None] = contextvars.ContextVar("praxic_active_run", default=None)
@@ -73,10 +61,6 @@ _ACTIVE_RUN: contextvars.ContextVar[RunContext | None] = contextvars.ContextVar(
 # The label `run.stage_group(...)` attaches to the stage traces recorded inside its block. A
 # ContextVar (not a RunContext attribute) so branch threads and lazy calls each see their own.
 _STAGE_GROUP: contextvars.ContextVar[str | None] = contextvars.ContextVar("praxic_stage_group", default=None)
-
-_PathLike = Union[Artifact, str, "os.PathLike[str]"]
-InputValue = Optional[Union[_PathLike, Sequence[_PathLike]]]
-
 
 @dataclass(frozen=True)
 class _ChoiceStep:
@@ -113,36 +97,6 @@ class Compare(Generic[T]):
 class _Cancelled(BaseException):
     """Stops a branch of a parallel run once another branch failed or the run was interrupted
     (a `BaseException`, so a pipeline's `except Exception:` can't swallow it)."""
-
-
-def _stage_files(
-    stage: Stage,
-    stage_dir: Path,
-    out_root: Path,
-    settings: Mapping[str, Any],
-    inputs: Mapping[str, Any],
-) -> tuple[list[str], dict[str, tuple[Path, str]], Path]:
-    """Lay out one stage execution in `stage_dir`: output paths (in `out_root`), `info.json`,
-    the optional `config.json`, and the command (`Stage.build_command` may write more files
-    there, e.g. a Python stage's call file). Returns `(command, temp_outputs, info_path)`."""
-    temp_outputs: dict[str, tuple[Path, str]] = {}
-    for idx, (name, ext) in enumerate(stage.output_specs.items()):
-        safe_name = _SAFE_OUT_NAME_RE.sub("_", name).strip("._") or "out"
-        temp_outputs[name] = (out_root / f"{idx}_{safe_name}{ext}", ext)
-    info_tmp = stage_dir / "info.json"
-    config_tmp: Path | None = None
-    if stage.uses_config_file:
-        config_tmp = stage_dir / "config.json"
-        config_tmp.write_text(canonical_json(settings) + "\n", encoding="utf-8")
-    call = StageCall(
-        executable=stage.executable,
-        inputs=inputs,
-        outputs={name: p for name, (p, _) in temp_outputs.items()},
-        info_path=info_tmp,
-        settings=dict(settings),
-        config_path=config_tmp,
-    )
-    return list(stage.build_command(call)), temp_outputs, info_tmp
 
 
 class _Deselected(BaseException):
@@ -427,77 +381,6 @@ class _DiscoveredBranch:
     truncated: str | None = None
 
 
-@dataclass(frozen=True)
-class _ResolvedInputs:
-    artifacts: dict[str, Artifact | list[Artifact]]
-    spec: dict[str, Any]
-    watched_paths: list[Path]
-    has_placeholder: bool
-
-
-def _validate_repeats(repeats: int, warmup: int, where: str = "") -> None:
-    if repeats < 1:
-        raise ValueError(f"repeats{where} must be >= 1, got {repeats}")
-    if warmup < 0:
-        raise ValueError(f"warmup{where} must be >= 0, got {warmup}")
-
-
-def _single_or_dict(artifacts: dict[str, Artifact]) -> Artifact | dict[str, Artifact]:
-    return artifacts["out"] if len(artifacts) == 1 and "out" in artifacts else artifacts
-
-
-def _is_dry_run_placeholder(art: Artifact) -> bool:
-    return art.content_id.startswith("dryrun:")
-
-
-THREAD_ENV_KEYS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
-"""The thread-count variables `run_stage(..., threads=N)` sets."""
-
-
-def _thread_count(key: str, value: str) -> int:
-    """A `*_NUM_THREADS` value as a thread count; `OMP_NUM_THREADS` may list nested levels (`4,2`),
-    of which the first is the count started at once."""
-    parts = [p.strip() for p in value.split(",")] if key == "OMP_NUM_THREADS" else [value.strip()]
-    if not all(p.isdigit() and int(p) > 0 for p in parts):
-        raise ValueError(f"Stage env {key} must be a positive integer, got {value!r}")
-    return int(parts[0])
-
-
-def _apply_threads(env: dict[str, str] | None, threads: int | None) -> tuple[dict[str, str] | None, int | None]:
-    """Add `threads=` to a stage's env and return it with the most threads any of its
-    `THREAD_ENV_KEYS` asks for (`None` when it sets none: the stage inherits the job's)."""
-    if threads is not None:
-        if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
-            raise ValueError(f"threads must be a positive integer, got {threads!r}")
-        env = dict(env or {})
-        for key in THREAD_ENV_KEYS:
-            if key in env and env[key].strip() != str(threads):
-                raise ValueError(f"threads={threads} contradicts env {key}={env[key]!r}; set the thread count once")
-            env[key] = str(threads)
-    counts = [_thread_count(k, env[k]) for k in THREAD_ENV_KEYS if env and k in env]
-    return env, (max(counts) if counts else None)
-
-
-def _oversubscription(execution: Mapping[str, Any]) -> tuple[int, int] | None:
-    """`(threads, cpus)` when the measured run started more threads than it had CPUs, from the
-    executor's own host metadata (the stage's effective env, inherited or set)."""
-    host = execution.get("environment")
-    if not isinstance(host, Mapping):
-        return None
-    cpus = host.get("cpu_count")
-    threading_env = host.get("threading")
-    if not isinstance(cpus, int) or isinstance(cpus, bool) or cpus < 1 or not isinstance(threading_env, Mapping):
-        return None
-    counts = []
-    for key in THREAD_ENV_KEYS:
-        try:
-            counts.append(_thread_count(key, str(threading_env[key])))
-        except (KeyError, ValueError):
-            continue
-    threads = max(counts, default=0)
-    return (threads, cpus) if threads > cpus else None
-
-
 def _explicit_cpus(resources: Mapping[str, Any] | None) -> int | None:
     """The `cpus` a call's own `resources=` asks for, if it is a valid count (`resources.py` validates)."""
     value = (resources or {}).get("cpus")
@@ -740,42 +623,6 @@ class RunContext:
         n_warmup = warmup if warmup is not None else self._stage_warmup.get(stage.name, self._default_warmup)
         _validate_repeats(n_repeats, n_warmup, f" for stage '{stage.name}'")
         return n_repeats, n_warmup
-
-    def _resolve_inputs(self, inputs: Mapping[str, InputValue]) -> _ResolvedInputs:
-        artifacts: dict[str, Artifact | list[Artifact]] = {}
-        spec: dict[str, Any] = {}
-        watched: list[Path] = []
-        has_placeholder = False
-
-        def resolve_one(key: str, value: Any) -> Artifact:
-            nonlocal has_placeholder
-            if isinstance(value, Artifact):
-                if _is_dry_run_placeholder(value):
-                    has_placeholder = True
-                else:
-                    self._pin_if_cached_object(value)
-                    watched.append(value.path)
-                return value
-            if isinstance(value, (str, os.PathLike)):
-                art = self.raw_file(value, name=key)
-                watched.append(art.path)
-                return art
-            raise TypeError(f"Unsupported input type for '{key}': {type(value).__name__}")
-
-        for key, raw_val in dict(inputs).items():
-            if raw_val is None:
-                continue
-            if isinstance(raw_val, (Artifact, str, os.PathLike)):
-                art = resolve_one(key, raw_val)
-                artifacts[key] = art
-                spec[key] = art.content_id
-            elif isinstance(raw_val, Sequence) and not isinstance(raw_val, (bytes, bytearray)):
-                arts = [resolve_one(key, item) for item in raw_val]
-                artifacts[key] = arts
-                spec[key] = [a.content_id for a in arts]
-            else:
-                raise TypeError(f"Unsupported input type for '{key}': {type(raw_val).__name__}")
-        return _ResolvedInputs(artifacts, spec, watched, has_placeholder)
 
     def _record(
         self,
@@ -1080,33 +927,18 @@ class RunContext:
         mode = self._resolve_cache_mode(stage, cache, use_cache)
         dry_run = self.dry_run
         n_repeats, n_warmup = self._resolve_repeats(stage, repeats, warmup)
-        resolved = self._resolve_inputs(inputs)
-        watched = resolved.watched_paths + stage.tracked_code_files()
-        watched.extend(path for _, path in stage.tracked_shared_libs())
-        pre_signatures = {p: file_signature(p) for p in watched}
+        request = prepare_stage(self.cache, self._lease, stage, inputs, settings, env, threads)
+        resolved, pre_signatures = request.resolved, request.signatures
         if raw_signatures:
             pre_signatures.update({p: sig for p, sig in raw_signatures.items() if p in pre_signatures})
-
-        settings_dict = dict(settings) if settings is not None else {}
-        env_dict, env_threads = _apply_threads(self._normalize_env(env), threads)
+        settings_dict, env_dict, env_threads = request.settings, request.env, request.threads
+        code, code_hash, request_key = request.code, request.code_hash, request.key
         cpus = _explicit_cpus(resources)
         if env_threads is not None and cpus is not None and cpus < env_threads:
             raise ValueError(
                 f"Stage '{stage.name}' asks for {env_threads} threads but resources cpus={cpus}; "
                 "give it at least as many cpus as threads"
             )
-        code = stage.code_identity(self.cache)
-        code_hash = blake3_json(code)
-        request_key = Cache.compute_request_key(
-            stage.name,
-            code_hash,
-            resolved.spec,
-            settings_dict,
-            output_specs=stage.output_specs,
-            env=env_dict,
-            normalize_settings=stage.normalize_settings,
-        )
-
         # A parallel local run checks the stage's cores and threads before any cache hit, so a bad
         # declaration fails the same way on a cold and a warm cache.
         sched = self._state.scheduler
@@ -1181,8 +1013,9 @@ class RunContext:
             cancel_token: threading.Event | None = None,
             slot: TaskSlot | None = None,
         ) -> dict[str, Artifact]:
-            return self._execute(
-                stage,
+            executor = sched.engine if slot is not None and sched is not None else self.executor
+            return execute_stage(
+                self.cache, self._lease, executor, stage,
                 mode=mode,
                 resolved=resolved,
                 settings=settings_dict,
@@ -1365,17 +1198,6 @@ class RunContext:
             return artifacts, False
 
     @staticmethod
-    def _normalize_env(env: Mapping[str, str] | None) -> dict[str, str] | None:
-        if env is None:
-            return None
-        out: dict[str, str] = {}
-        for k, v in env.items():
-            if not isinstance(k, str):
-                raise TypeError(f"Stage env keys must be str, got {type(k).__name__}")
-            out[k] = str(v)
-        return out
-
-    @staticmethod
     def _placeholders(stage: Stage, request_key: str) -> dict[str, Artifact]:
         """Synthetic outputs for a dry run: deterministic ids so downstream request keys are stable."""
         return {
@@ -1393,136 +1215,6 @@ class RunContext:
             )
             for out_name, ext in stage.output_specs.items()
         }
-
-    def _execute(
-        self,
-        stage: Stage,
-        *,
-        mode: CacheMode,
-        resolved: _ResolvedInputs,
-        settings: dict[str, Any],
-        env: dict[str, str] | None,
-        resources: Mapping[str, Any] | None,
-        code_hash: str,
-        request_key: str,
-        repeats: int,
-        warmup: int,
-        pre_signatures: Mapping[Path, tuple[str, int, int, int, int]],
-        cancel_token: threading.Event | None = None,
-        slot: TaskSlot | None = None,
-    ) -> dict[str, Artifact]:
-        """Run warmup + measured repeats, then publish to the cache (or keep as ephemeral outputs).
-
-        `env` is what the process gets, which in a parallel run may hold more than the request
-        key's env (runtime thread counts). `slot` routes the execution through the engine."""
-        # Runner-owned staging directory ensures sibling temp files created by stage binaries
-        # (for instance, intermediate files) are wiped together if the stage fails or gets SIGTERM.
-        stage_dir = self.cache.make_temp_path()
-        ephemeral_dir: Path | None = None if mode.writes else self.cache.make_ephemeral_path()
-        try:
-            stage_dir.mkdir(parents=True, exist_ok=False)
-            if ephemeral_dir is not None:
-                ephemeral_dir.mkdir(parents=True, exist_ok=False)
-            out_root = stage_dir if mode.writes else ephemeral_dir
-            assert out_root is not None
-            command, temp_outputs, info_tmp = _stage_files(stage, stage_dir, out_root, settings, resolved.artifacts)
-            output_paths = {name: p for name, (p, _) in temp_outputs.items()}
-            request = ExecutionRequest(
-                stage_name=stage.name,
-                command=command,
-                env=env,
-                resources=dict(resources) if resources is not None else {},
-                cancel_token=cancel_token,
-                slot=slot,
-            )
-            sched = self._state.scheduler
-            m = measure(
-                sched.engine if slot is not None and sched is not None else self.executor,
-                request,
-                repeats=repeats,
-                warmup=warmup,
-                outputs=output_paths,
-                info_path=info_tmp,
-                hash_file=blake3_file,
-            )
-            over = _oversubscription(m.execution)
-            if over is not None:
-                m.execution.setdefault("warnings", []).append(
-                    f"Stage '{stage.name}' requested {over[0]} threads on {over[1]} usable CPUs; "
-                    "its timings are oversubscribed (give the job more CPUs, or fewer threads)"
-                )
-
-            if not mode.writes:
-                expected = {p.resolve() for p in output_paths.values()}
-                assert ephemeral_dir is not None
-                for stray in list(ephemeral_dir.iterdir()):
-                    if stray.resolve() not in expected:
-                        if stray.is_dir() and not stray.is_symlink():
-                            shutil.rmtree(stray, ignore_errors=True)
-                        else:
-                            stray.unlink(missing_ok=True)
-                return self._ephemeral_artifacts(stage, output_paths, m.info, m.execution)
-
-            # Refuse to publish under a stale key if an input or the binary changed mid-run.
-            # A cache object is named by its content, but other processes touch it (LRU) or
-            # re-publish identical content, which changes its mtime, ctime or inode; for those
-            # only its presence and size are checked.
-            objects_dir = self.cache.objects_dir.resolve()
-            for p, before in pre_signatures.items():
-                if Path(before[0]).parent == objects_dir:
-                    if not p.is_file() or p.stat().st_size != before[2]:
-                        raise RuntimeError(f"Cache object '{p}' disappeared while stage '{stage.name}' was running")
-                    continue
-                if not p.is_file() or file_signature(p) != before:
-                    raise RuntimeError(
-                        f"File '{p}' changed while stage '{stage.name}' was running; "
-                        "refusing to publish result under stale cache key"
-                    )
-            return self.cache.store(
-                request_key=request_key,
-                stage_name=stage.name,
-                code_hash=code_hash,
-                inputs_spec=resolved.spec,
-                settings=settings,
-                temp_outputs=temp_outputs,
-                info=m.info,
-                execution=m.execution,
-                lease=self._lease,
-                history={"in_bytes": sum(int(a.size_bytes or 0) for v in resolved.artifacts.values()
-                                         for a in (v if isinstance(v, list) else [v]))},
-            )
-        except BaseException:  # also SystemExit from SIGTERM: don't leave staged/ephemeral outputs behind
-            if ephemeral_dir is not None:
-                shutil.rmtree(ephemeral_dir, ignore_errors=True)
-            raise
-        finally:
-            shutil.rmtree(stage_dir, ignore_errors=True)
-
-    def _ephemeral_artifacts(
-        self,
-        stage: Stage,
-        output_paths: Mapping[str, Path],
-        info: dict[str, Any],
-        execution: dict[str, Any],
-    ) -> dict[str, Artifact]:
-        artifacts: dict[str, Artifact] = {}
-        for out_name, out_path in output_paths.items():
-            if not out_path.is_file():
-                raise RuntimeError(f"Stage '{stage.name}' did not produce expected output '{out_name}' at {out_path}")
-            artifacts[out_name] = Artifact(
-                path=out_path,
-                content_id=self.cache.hash_file(out_path),
-                name=out_name,
-                stage=stage.name,
-                request_key=None,
-                cached=False,
-                size_bytes=out_path.stat().st_size,
-                info=info,
-                execution=execution,
-                ext=stage.output_specs.get(out_name),
-            )
-        return artifacts
-
 
 def compare(
     name_or_options: str | Sequence[Any] | Mapping[str, Any] | Compare[Any],

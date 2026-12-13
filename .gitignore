@@ -8,3 +8,6 @@ build/
 dist/
 .praxic_cache/
 runs/
+packages/*/_src/
+packages/*/LICENSE
+packages/*/VERSION

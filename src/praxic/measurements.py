@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import math
+import re
+import statistics
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -77,6 +80,17 @@ def _summary(value: Any, repeats: int | None, every_repeat: bool) -> tuple[dict[
         return out, f"{out['count']} recorded, {len(samples)} samples, {repeats} repeats"
     if not out["min"] <= out["median"] <= out["max"] or min(samples) != out["min"] or max(samples) != out["max"]:
         return out, "min, median and max disagree with the samples"
+    try:
+        values = [float(s) for s in samples]
+        recomputed = {
+            "mean": statistics.fmean(values),
+            "median": statistics.median(values),
+            "std": statistics.stdev(values) if len(values) > 1 else 0.0,
+        }
+        if any(not math.isclose(out[key], value, rel_tol=1e-12) for key, value in recomputed.items()):
+            return out, "mean, median or standard deviation disagrees with samples"
+    except (ValueError, OverflowError):
+        return out, "unrepresentable statistics"
     return out, None
 
 
@@ -85,8 +99,9 @@ def _host(execution: dict[str, Any]) -> dict[str, Any] | None:
     host: dict[str, Any] = {}
     if isinstance(execution.get("hostname"), str):
         host["hostname"] = execution["hostname"]
-    if isinstance(env.get("cpu_model"), str):
-        host["cpu_model"] = env["cpu_model"]
+    for key in ("cpu_model", "runner_python", "kernel", "architecture"):
+        if isinstance(env.get(key), str):
+            host[key] = env[key]
     if _count(env.get("cpu_count")):
         host["cpu_count"] = env["cpu_count"]
     for name, keys in (("threading", _THREAD_KEYS), ("slurm", _SLURM_KEYS)):
@@ -97,12 +112,10 @@ def _host(execution: dict[str, Any]) -> dict[str, Any] | None:
     return host or None
 
 
-def _fingerprint(request_key: Any, execution: dict[str, Any]) -> str | None:
-    """Identify one execution by its request and raw per-repeat samples.
-
-    Cache hits carry the execution record of the run that stored them, so the same
-    samples identify it again. Records without samples cannot be matched.
-    """
+def _fingerprint(request_key: Any, execution: dict[str, Any], measurement_id: str | None) -> str | None:
+    """Match an execution by ID or, for older reports, the recorded samples."""
+    if measurement_id is not None:
+        return measurement_id
     bench = execution.get("benchmark")
     if not isinstance(request_key, str) or not isinstance(bench, dict):
         return None
@@ -204,6 +217,11 @@ def audit_measurements(*runs: str | os.PathLike[str]) -> dict[str, Any]:
                     continue
                 calls.append(_observation(position, digest, b, step, stage, where, issues))
         entry["failed_branches"] = failed
+        count = report.get("branch_count")
+        if type(count) is not int or count < 1 or count != entry["branches"]:
+            issues.append(f"report {position}: missing or inconsistent branch count")
+        if entry["partial"] or failed:
+            issues.append(f"report {position}: partial run or failed branches")
 
     for entry in reports:
         if entry["duplicate_of"] is not None:
@@ -211,6 +229,15 @@ def audit_measurements(*runs: str | os.PathLike[str]) -> dict[str, Any]:
 
     # First fresh record of each execution, in input order, is the counted one.
     origin: dict[str, list[int]] = {}
+    measurements: dict[str, tuple[Any, ...]] = {}
+    for obs, fp in calls:
+        if fp is None or obs["measurement_id"] is None:
+            continue
+        record = (obs["request_key"] or obs["identity_sha256"], obs["stage"], obs["content_ids"])
+        if measurements.setdefault(fp, record) != record:
+            issues.append(f"report {obs['report']} branch {obs['branch']} step {obs['step']}: "
+                          "measurement ID reused for different requests or outputs")
+            obs["kind"] = "unknown"
     for obs, fp in calls:
         if obs["kind"] != "fresh" or fp is None:
             continue
@@ -235,8 +262,13 @@ def audit_measurements(*runs: str | os.PathLike[str]) -> dict[str, Any]:
     counts = {kind: sum(o["kind"] == kind for o, _ in calls)
               for kind in ("fresh", "cached", "reused", "duplicate", "not_run", "unknown")}
     counts["stage_calls"] = len(calls)
-    lacking = sum(o["kind"] == "fresh" and (o["repeats"] is None or o["timing"]["statistics"] is None)
-                  for o, _ in calls)
+    lacking = sum(
+        obs["kind"] == "fresh" and (
+            obs["repeats"] is None or obs["warmup"] is None
+            or not _dict(obs["timing"]["statistics"]).get("wall_time_s")
+        )
+        for obs, _ in calls
+    )
     if lacking:
         issues.append(f"{lacking} fresh observation(s) lack a recorded repeat policy or statistics")
     if counts["unknown"]:
@@ -256,11 +288,19 @@ def audit_measurements(*runs: str | os.PathLike[str]) -> dict[str, Any]:
 def _observation(report: int, digest: str, branch: int, step: int, stage: dict[str, Any],
                  where: str, issues: list[str]) -> tuple[dict[str, Any], str | None]:
     status = stage.get("status")
-    kind = _KIND.get(status, "not_run" if status == "WOULD_RUN" else "unknown")
+    kind = (_KIND.get(status, "not_run" if status == "WOULD_RUN" else "unknown")
+            if isinstance(status, str) else "unknown")
     if kind == "fresh" and (stage.get("cached") is not False or stage.get("reused") is not False
                             or stage.get("dry_run") is not False):
         kind = "unknown"
     execution = _dict(stage.get("execution"))
+    measurement_id = execution.get("measurement_id")
+    if measurement_id is not None and not (
+        isinstance(measurement_id, str) and re.fullmatch("[0-9a-f]{32}", measurement_id)
+    ):
+        issues.append(f"{where}: invalid measurement ID")
+        measurement_id = None
+        kind = "unknown"
     request_key = stage.get("request_key") if isinstance(stage.get("request_key"), str) else None
     identity = None
     if request_key is None and isinstance(stage.get("request_identity"), dict) and stage["request_identity"]:
@@ -290,7 +330,7 @@ def _observation(report: int, digest: str, branch: int, step: int, stage: dict[s
         "stage": stage["stage"], "group": stage.get("group") if isinstance(stage.get("group"), str) else None,
         "request_key": request_key, "identity_sha256": identity, "status": status if isinstance(status, str) else None,
         "cache_mode": stage.get("cache_mode") if isinstance(stage.get("cache_mode"), str) else None,
-        "kind": kind, "same_execution_as": None, "content_ids": content_ids,
+        "kind": kind, "measurement_id": measurement_id, "same_execution_as": None, "content_ids": content_ids,
         "repeats": repeats, "warmup": warmup if repeats is not None else None,
         "determinism": determinism, "differing_outputs": differing,
         "timing": {
@@ -301,7 +341,7 @@ def _observation(report: int, digest: str, branch: int, step: int, stage: dict[s
         },
         "host": _host(execution),
     }
-    return obs, _fingerprint(request_key or identity, execution)
+    return obs, _fingerprint(request_key or identity, execution, measurement_id)
 
 
 def _requests(observations: list[dict[str, Any]], flags: list[dict[str, Any]]) -> list[dict[str, Any]]:

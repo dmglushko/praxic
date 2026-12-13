@@ -20,9 +20,15 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path, PosixPath
-from typing import Any, Iterable, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping
 
+from ._format import _validate_hex64
 from .hashing import blake3_file, blake3_json, normalize_integral_floats
+
+
+if TYPE_CHECKING:
+    from ._local import InputValue
+    from .stages import Stage
 
 
 class LockMode(str, Enum):
@@ -87,7 +93,6 @@ def normalize_cache_mode(value: CacheMode | str | bool) -> CacheMode:
     valid = ", ".join(m.value for m in CacheMode)
     raise ValueError(f"Invalid cache mode {value!r}; expected one of: {valid} (or True/False)")
 
-_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _SAFE_EXT_RE = re.compile(r"^\.[A-Za-z0-9._-]{1,32}$")
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -272,10 +277,6 @@ def _validate_ext(ext: str) -> str:
     if not isinstance(ext, str) or not _SAFE_EXT_RE.match(ext) or ".." in ext:
         raise ValueError(f"Unsafe or invalid output file extension: {ext!r}")
     return ext
-
-
-def _validate_hex64(value: Any) -> bool:
-    return isinstance(value, str) and bool(_HEX64_RE.match(value))
 
 
 def _pid_is_alive(pid: int) -> bool:
@@ -1059,6 +1060,52 @@ class Cache:
             request_key=None,
             cached=True,
             size_bytes=st.st_size,
+        )
+
+    def run(
+        self,
+        executable: Stage | str | os.PathLike[str],
+        *,
+        inputs: Mapping[str, InputValue] | None = None,
+        settings: Mapping[str, Any] | None = None,
+        outputs: Mapping[str, str] | None = None,
+        env: Mapping[str, str] | None = None,
+        threads: int | None = None,
+        mode: CacheMode | str | bool | None = None,
+        repeats: int = 1,
+        warmup: int = 0,
+        require_cached: bool = False,
+    ) -> Artifact | dict[str, Artifact]:
+        """Run one cached stage. Pass a Stage or a program taking named long options.
+
+        With a program, each key becomes a literal `--key` option. Inputs are
+        files, settings are scalar values, and outputs map names to extensions
+        (default `{"out": ".bin"}`). Use Stage.from_cli for positional paths,
+        script dependencies, versioning or other argument conventions.
+        """
+        from ._local import run_cached
+        from .stages import Stage
+
+        if isinstance(executable, Stage):
+            if outputs is not None:
+                raise ValueError("A Stage already declares its outputs")
+            stage = executable
+        else:
+            keys = [*(inputs or {}), *(settings or {}), *({"out": ".bin"} if outputs is None else outputs)]
+            if any(not isinstance(k, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", k) for k in keys):
+                raise ValueError("Use simple long option names or pass an explicit Stage")
+            if len(set(keys)) != len(keys):
+                raise ValueError("Input, setting and output option names must be distinct")
+            stage = Stage.from_cli(
+                Path(executable).name,
+                binary=executable,
+                input_flags={k: f"--{k}" for k in inputs or {}},
+                setting_flags={k: f"--{k}" for k in settings or {}},
+                output_specs=outputs,
+            )
+        return run_cached(
+            self, stage, inputs=inputs or {}, settings=settings, env=env, threads=threads,
+            mode=mode, repeats=repeats, warmup=warmup, require_cached=require_cached,
         )
 
     def make_temp_path(self, suffix: str = "") -> Path:

@@ -1,8 +1,12 @@
 # Read saved evidence over MCP
 
-Install the optional Python SDK with `python -m pip install 'praxic[agents]'`.
-Configure your MCP client to launch a local process over stdio. For example,
-replace the example directory with a directory you want the agent to read.
+From the repository root, install `python -m pip install '.[agents]'` for the
+full package or `python -m pip install './packages/review[agents]'` for review
+alone. The [installation guide](installation.md) also covers direct GitHub installs.
+
+Configure your MCP client to launch a local process over stdio. Replace
+the example directory with one containing only evidence you want to share.
+For a review-only install, use `praxic-review-mcp` as the command.
 
 ```json
 {
@@ -30,9 +34,13 @@ extension. No evidence is copied or modified.
 | [inspect_run](inspection.md) | `{"run":"baseline","stage":"solve"}` |
 | [compare_runs](comparison.md) | `{"baseline":"baseline","candidate":"trial","metric":"error","match":["seed"],"better":"lower"}` |
 | [review_methods](review.md) | `{"source":"table.csv","match":["case"],"method":"method","baseline":"a","candidate":"b","progress":"n","quality":"score","cost":"time","better":"higher","target":3}` |
+| [review_protocol](review-protocol.md) | `{"source":"table.csv","protocol":"review.json"}` |
+| [audit_measurements](measurements.md) | `{"runs":["baseline","trial"]}` |
 | [verify](verification.md) | `{"report_path":"trial","protocol_path":"checks.json"}` |
 
 Review accepts a run or CSV and requires exactly one of `target` and `budget`.
+The measurement tool takes up to 32 runs and omits host details and raw
+timings. Use the Python audit to inspect individual samples.
 Verification returns overall and per-check statuses, counts, reasons and
 content IDs. Use the Python verifier for branch measurements and diagnostics.
 

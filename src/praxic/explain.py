@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from collections import defaultdict
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .report import BranchResult, StageTrace
-from .results import load_run
+if TYPE_CHECKING:
+    from .report import BranchResult, StageTrace
 
 
 def _reason(trace: StageTrace) -> str:
@@ -61,6 +61,8 @@ def explain(run: str | Path, *, against: str | Path | None = None) -> dict[str, 
     Choice labels, stage name, group and occurrence locate a call for diagnostics.
     They never decide whether the two computations can share a cache entry.
     """
+    from .results import load_run
+
     saved = load_run(run)
     reference = load_run(against) if against is not None else None
     previous = defaultdict(list)

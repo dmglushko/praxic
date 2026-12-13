@@ -34,6 +34,7 @@ resolved resources and worker count without running anything.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -91,7 +92,8 @@ def _selection(pairs: Sequence[tuple[str, str]] | None) -> dict[str, list[str]]:
 def _build_parser(prog: str | None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=prog, description="Run this experiment (see praxic.experiment_cli).")
     mode = parser.add_mutually_exclusive_group()
-    parser.add_argument("--json", action="store_true", help="with --count, print a JSON plan")
+    parser.add_argument("--json", action="store_true", help="print a JSON plan (--count) or local execution summary")
+    parser.add_argument("--max-branches", type=int, help="cap a local run or count and mark the evidence partial")
     mode.add_argument("--count", action="store_true", help="dry run: report branch count and stage runs needed")
     mode.add_argument("--warmup", action="store_true", help="run only the first branch, to fill shared early steps")
     mode.add_argument("--collect", action="store_true", help="gather the cached results of every branch and save them")
@@ -290,14 +292,19 @@ def experiment_main(
         if key in run_kwargs:
             raise TypeError(f"experiment_main sets {key!r} from the command line; don't pass it")
     args = _build_parser(prog).parse_args(argv)
-    if args.json and not args.count:
-        print("--json requires --count", file=sys.stderr)
-        return EXIT_USAGE
     lazy_on = defaults.lazy if args.lazy is None else bool(args.lazy)
     pool_modes = [flag for flag, on in (
         ("--pool-plan", args.pool_plan), ("--pool-worker", args.pool_worker), ("--pool-collect", args.pool_collect),
         ("--pool-resume", args.pool_resume), ("--pool-status", args.pool_status),
     ) if on]
+    if args.json and (pool_modes or args.show_settings or args.collect):
+        print("--json is for local plans and runs", file=sys.stderr)
+        return EXIT_USAGE
+    if args.max_branches is not None:
+        if args.max_branches < 1 or pool_modes or args.show_settings or args.collect or args.warmup:
+            print("--max-branches needs a positive limit with a plain run or --count", file=sys.stderr)
+            return EXIT_USAGE
+        run_kwargs["max_branches"] = args.max_branches
     if args.cores is not None:
         cluster = [flag for flag, on in (
             ("--count", args.count), ("--warmup", args.warmup),
@@ -340,6 +347,31 @@ def experiment_main(
         print("--resources goes with --show-settings (the script's resources= apply to a run)", file=sys.stderr)
         return EXIT_USAGE
 
+    try:
+        return _local_command(pipeline_fn, args, defaults, cache, run_kwargs, selection, lazy_on, plan_env)
+    except Exception as exc:
+        if not args.json:
+            raise
+        # A failed command may have no report, for example when execution stops at the first error.
+        print(json.dumps({"status": "error", "error": str(exc)}))
+        return EXIT_BRANCH_FAILED
+
+
+def _local_command(
+    pipeline_fn: Callable[..., Any],
+    args: argparse.Namespace,
+    defaults: _Defaults,
+    cache: Cache,
+    run_kwargs: dict[str, Any],
+    selection: Mapping[str, Any],
+    lazy_on: bool,
+    plan_env: str,
+) -> int:
+    # Keep diagnostic prints from the user's experiment off the JSON stream.
+    def run_local(**options: Any) -> ExperimentReport:
+        with contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext():
+            return run_experiment(pipeline_fn, cache=cache, **options)
+
     if args.count:
         plan_path = os.environ.get(plan_env) or None
         if plan_path is not None:
@@ -349,7 +381,7 @@ def experiment_main(
             except OSError:
                 pass
         with observe_stage_calls() as calls:
-            report = run_experiment(pipeline_fn, cache=cache, dry_run=True, probe_cache=True, **run_kwargs)
+            report = run_local(dry_run=True, probe_cache=True, **run_kwargs)
         if plan_path is not None or args.json:
             plan = build_plan(
                 report, cache=cache, calls=calls, resources=defaults.resources,
@@ -379,7 +411,7 @@ def experiment_main(
     if args.collect:
         return _collect(pipeline_fn, args, cache, run_kwargs, selection, label="collect")
     if args.warmup:
-        report = run_experiment(pipeline_fn, cache=cache, max_branches=1, **run_kwargs)
+        report = run_local(max_branches=1, **run_kwargs)
         label = "warmup"
     else:
         # A plain run: the script's `cores` applies, except inside a Slurm job, whose allocation
@@ -396,7 +428,7 @@ def experiment_main(
             exclusive_stages=defaults.exclusive_stages,
             lazy=lazy_on,
         )
-        report = run_experiment(pipeline_fn, cache=cache, **run_kwargs)
+        report = run_local(**run_kwargs)
         label = "run"
     return _finish(report, label, args, selection)
 
@@ -443,9 +475,12 @@ def _collect(
 
 
 def _finish(report: ExperimentReport, label: str, args: argparse.Namespace, selection: Mapping[str, Any]) -> int:
-    print(report.format_table())
-    _print_summary(report, label)
+    if not args.json:
+        print(report.format_table())
+        _print_summary(report, label)
     bundle_failed = False
+    saved = None
+    summary = None
     if args.out is not None:
         partial = bool(selection)
         bundle_mode = "link_or_copy" if args.bundle is not None else "link"
@@ -459,9 +494,10 @@ def _finish(report: ExperimentReport, label: str, args: argparse.Namespace, sele
                 bundle=bundle_mode,
                 include=bundle_include,
             )
-        print(f"[{label}] saved to {saved}")
         summary = report._last_bundle_summary
-        if summary is not None:
+        if not args.json:
+            print(f"[{label}] saved to {saved}")
+        if summary is not None and not args.json:
             if summary.copied:
                 print(
                     f"[{label}] bundled {summary.copied} copied ({format_bytes(summary.copied_bytes)})"
@@ -480,7 +516,23 @@ def _finish(report: ExperimentReport, label: str, args: argparse.Namespace, sele
                     file=sys.stderr,
                 )
                 bundle_failed = True
-    return EXIT_BRANCH_FAILED if (bundle_failed or any(not b.ok for b in report.branches)) else EXIT_OK
+    failed = [b.index for b in report.branches if not b.ok]
+    if args.json:
+        bundle_failed = bool(args.bundle is not None and summary and summary.missing)
+        limited = bool(selection) or report.branch_limit is not None
+        status = "failed" if failed or bundle_failed else "partial" if limited or not report.branches else "complete"
+        print(json.dumps({
+            "format": "praxic-execution-summary", "version": 1, "status": status, "mode": label,
+            "branches": len(report.branches), "branch_limit": report.branch_limit, "failed": failed,
+            "executed": report.cache_misses, "cached": report.cache_hits, "reused": report.reused,
+            "wall_time_s": report.total_wall_time_s, "warning_count": len(report.warnings),
+            "report": str(saved / "report.json") if saved is not None else None,
+            "bundle": None if summary is None else {
+                "linked": summary.linked, "copied": summary.copied, "cache_only": summary.left_in_cache,
+                "missing": summary.missing,
+            },
+        }, indent=2, allow_nan=False))
+    return EXIT_BRANCH_FAILED if (bundle_failed or failed) else EXIT_OK
 
 
 def _cli_resources(args: argparse.Namespace, defaults: _Defaults) -> dict[str, Any]:

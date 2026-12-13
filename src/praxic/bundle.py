@@ -24,22 +24,13 @@ from typing import Any
 
 from .cache import Cache, _LINK_UNSUPPORTED_ERRNOS, _SAFE_EXT_RE, _validate_hex64
 from .hashing import blake3_file
+from ._format import format_bytes as format_bytes
 
 BUNDLE_MODES = ("link", "link_or_copy", "none")
 BUNDLE_INCLUDES = ("outputs", "stages")
 
 _COPY_CHUNK_BYTES = 1024 * 1024
 _READONLY_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.EROFS})
-
-
-def format_bytes(num: int) -> str:
-    units = ("B", "KiB", "MiB", "GiB", "TiB")
-    value = float(num)
-    for unit in units:
-        if value < 1024.0 or unit == units[-1]:
-            return f"{value:.2f} {unit}" if unit != "B" else f"{num} B"
-        value /= 1024.0
-    return f"{num} B"
 
 
 @dataclass(frozen=True)

@@ -11,10 +11,11 @@ only when every check passes.
 
 ```sh
 python examples/quadrature.py --out runs/integrals
+praxic review runs/integrals --protocol examples/quadrature-review.json --json
 ```
 
 ```python
-from praxic.review import review_protocol
+from praxic import review_protocol
 
 result = review_protocol("runs/integrals", "examples/quadrature-review.json")
 print(result["status"])                 # comparable

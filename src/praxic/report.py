@@ -27,7 +27,7 @@ from .bundle import (
 from .cache import Artifact
 from .records import encode
 
-REPORT_FORMAT_VERSION = 2
+from ._format import REPORT_FORMAT_VERSION as REPORT_FORMAT_VERSION
 
 Scalar = bool | int | float | str
 

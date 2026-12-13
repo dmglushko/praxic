@@ -8,7 +8,7 @@ import stat
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
-from . import comparison, inspection, review, verification
+from . import comparison, inspection, measurements, review, verification
 
 
 @contextmanager
@@ -83,6 +83,22 @@ def _server(root: int):
             )
 
     @server.tool(annotations=hints)
+    def review_protocol(source: str, protocol: str) -> dict[str, Any]:
+        """Check declared cases, units and constraints before comparing observed results."""
+        with _evidence(root, source, csv=True) as data, _evidence(root, protocol, protocol=True) as spec:
+            return review.review_protocol(data, spec)
+
+    @server.tool(annotations=hints)
+    def audit_measurements(runs: list[str]) -> dict[str, Any]:
+        """Count fresh observations and flag contradictions without returning host metadata."""
+        if not runs or len(runs) > 32:
+            raise ValueError("Provide 1 to 32 saved runs.")
+        with ExitStack() as stack:
+            paths = [stack.enter_context(_evidence(root, run)) for run in runs]
+            result = measurements.audit_measurements(*paths)
+        return {key: result[key] for key in ("status", "counts", "issues", "flags", "reports")}
+
+    @server.tool(annotations=hints)
     def verify(report_path: str, protocol_path: str) -> dict[str, Any]:
         """Summarize checks for a relative run and JSON verification protocol."""
         with _evidence(root, report_path) as report, _evidence(root, protocol_path, protocol=True) as protocol:
@@ -101,6 +117,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True, help="directory of shareable evidence")
     args = parser.parse_args()
+    if not hasattr(os, "O_PATH") or not Path("/proc/self/fd").is_dir():
+        parser.error("The evidence server requires Linux with /proc mounted.")
     try:
         root = os.open(args.root, os.O_PATH | os.O_DIRECTORY)
     except OSError:
@@ -111,7 +129,7 @@ def main():
         except ModuleNotFoundError as exc:
             if exc.name not in {"mcp", "mcp.server.fastmcp"}:
                 raise
-            parser.error("Install praxic[agents] to use the MCP server.")
+            parser.error("Install praxic[agents] or praxic-review[agents] to use the MCP server.")
         server.run(transport="stdio")
     finally:
         os.close(root)

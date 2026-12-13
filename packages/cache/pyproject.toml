@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "praxic-cache"
+dynamic = ["version"]
+description = "Run and reuse individual command-line stages with a content-addressed cache"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = ["blake3>=1.0,<2"]
+
+[project.urls]
+Repository = "https://github.com/dmglushko/praxic"
+
+[project.scripts]
+praxic-cache = "praxic_cache.cache_cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "_src"}
+packages = ["praxic_cache"]
+
+[tool.setuptools.dynamic]
+version = {file = "VERSION"}

@@ -77,6 +77,13 @@ def test_stdio(tmp_path):
     (tmp_path / "report.json").write_text(json.dumps(report))
     (tmp_path / "checks.json").write_text(json.dumps(protocol))
     (tmp_path / "table.csv").write_text("case,method,n,score,time\nx,a,1,3,2\nx,b,1,4,1\n")
+    spec = {
+        "format": "praxic-review-protocol", "version": 1, "name": "score",
+        "review": {"match": ["case"], "method": "method", "baseline": "a", "candidate": "b",
+                   "progress": "n", "quality": "score", "cost": "time", "better": "higher", "target": 3},
+        "cases": [{"match": {"case": "x"}}], "units": {"quality": "points", "cost": "s"},
+    }
+    (tmp_path / "review.json").write_text(json.dumps(spec))
     (tmp_path / "escape").mkdir()
     (tmp_path / "escape/report.json").symlink_to(tmp_path.parent / "outside.json")
     params = StdioServerParameters(
@@ -89,7 +96,9 @@ def test_stdio(tmp_path):
         async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
             await session.initialize()
             tools = (await session.list_tools()).tools
-            assert {t.name for t in tools} == {"inspect_run", "compare_runs", "review_methods", "verify"}
+            assert {t.name for t in tools} == {
+                "inspect_run", "compare_runs", "review_methods", "verify", "audit_measurements", "review_protocol"
+            }
             assert all(t.annotations.readOnlyHint for t in tools)
 
             async def call(name, **kwargs):
@@ -106,6 +115,12 @@ def test_stdio(tmp_path):
                                 baseline="a", candidate="b", progress="n", quality="score",
                                 cost="time", better="higher", target=3)
             assert review["pairs"][0]["delta"] == -1
+            checked = await call("review_protocol", source="table.csv", protocol="review.json")
+            assert checked["pairs"] == review["pairs"]
+            audited = await call("audit_measurements", runs=[".", "report.json"])
+            assert audited["counts"]["fresh"] == 0
+            assert audited["flags"][0]["kind"] == "duplicate_report"
+            assert "requests" not in audited
             verification = await call("verify", report_path=".", protocol_path="checks.json")
             assert verification["status"] == "pass"
             assert "branches" not in verification["checks"][0]

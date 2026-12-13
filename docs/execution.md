@@ -24,6 +24,25 @@ discovered during execution can be renumbered when other paths are skipped.
 Compare runs by explicit case outputs. `--collect --out DIR` replays the
 whole experiment and refuses to compute missing results by default.
 
+## Limit a local run and read its summary
+
+```sh
+python examples/optimize.py --count --max-branches 2 --json
+python examples/optimize.py --max-branches 2 --out runs/trial --json
+```
+
+A positive branch limit applies to a local plan or execution. It does not
+limit stage cost, runtime or resource access. Selected or capped runs are
+marked partial even if every requested branch succeeds. The cap is recorded
+in the saved report. Use a full run for verification and method comparison.
+
+`--json` on a local run prints one summary with branch and stage counts,
+failed branch indices, elapsed time, warnings, the report path and bundle
+counts. Diagnostic prints from the experiment go to standard error. Check
+`status` for `complete`, `partial` or `failed`. A command that stops before
+it can produce a summary reports an error and exits nonzero. A successful
+partial run exits zero. Pool commands and collection retain their own output.
+
 ## Make the cache policy explicit
 
 | Stage policy | Read persistent results | Publish new results |

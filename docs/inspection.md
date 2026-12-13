@@ -4,7 +4,7 @@ Use `inspect_run` to see which branches ran and which outputs are named in a
 saved report. Pass a directory or the report file itself.
 
 ```python
-from praxic.inspection import inspect_run
+from praxic import inspect_run
 
 summary = inspect_run("runs/baseline")
 print(summary["status"], summary["counts"], summary["issues"])
@@ -14,6 +14,12 @@ for branch in summary["branches"]:
 result = inspect_run("runs/baseline/report.json", stage="generate")
 for branch in result["trace"]["branches"]:
     print(branch["index"], branch["downstream"], branch["outputs"])
+```
+
+The same summary is available from the command line.
+
+```sh
+praxic inspect runs/baseline --stage generate --json
 ```
 
 The function reads only the report. It never loads experiment code, constructs

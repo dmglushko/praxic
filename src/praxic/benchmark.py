@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import statistics
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -136,6 +137,9 @@ def measure(
         )
 
     execution: dict[str, Any] = {
+        # The request describes reusable work. This ID identifies a particular
+        # measurement of it, even when two hosts report identical samples.
+        "measurement_id": uuid.uuid4().hex,
         "info_time_s": benchmark["info_time_s"]["median"] if info_times else None,
         "wall_time_s": wall_stats["median"],
         "max_rss_kb": int(max(rss)) if rss else None,

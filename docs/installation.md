@@ -1,0 +1,103 @@
+# Install only what you use
+
+Choose one distribution or install several together. All three require Python
+3.11 or newer. Use Linux or WSL for execution and for the optional MCP server.
+A basic review uses only the Python standard library.
+
+| Task | Install from a checkout | Python import | Command |
+| --- | --- | --- | --- |
+| Review CSV files and saved experiments | `python -m pip install ./packages/review` | `praxic_review` | `praxic-review` |
+| Cache a command-line program | `python -m pip install ./packages/cache` | `praxic_cache` | `praxic-cache` |
+| Run experiments and use all the above APIs | `python -m pip install .` | `praxic` | `praxic` |
+
+The runner and cache depend on `blake3`. The full package includes the same
+source modules as the smaller distributions under its own name. You can
+uninstall any one of them independently.
+
+## Install from GitHub
+
+Create an environment with `python3 -m venv .venv` and activate it with
+`. .venv/bin/activate`. Pick the command for your task. These commands use
+Git and follow the default branch.
+
+```sh
+python -m pip install 'git+https://github.com/dmglushko/praxic.git#subdirectory=packages/review'
+python -m pip install 'git+https://github.com/dmglushko/praxic.git#subdirectory=packages/cache'
+python -m pip install 'git+https://github.com/dmglushko/praxic.git'
+```
+
+For reproducible installs, insert `@<full-commit-sha>` immediately after
+`.git` and before any `#subdirectory` fragment. To add an extra, use a named
+requirement. For example, to review reports and run the read-only MCP tools
+without installing the experiment runner, use
+
+```sh
+python -m pip install 'praxic-review[agents] @ git+https://github.com/dmglushko/praxic.git#subdirectory=packages/review'
+```
+
+## Review existing data
+
+Run `praxic-review review` on an ordinary CSV file with the column names and
+target you choose. The [worked example](review.md) includes the data and
+options. Replace `praxic` with `praxic-review` in the review, compare,
+inspect, measurements and verify commands. In Python, import those functions
+from `praxic_review`.
+
+- Install `'./packages/review[verify]'` for BLAKE3 content IDs in verification.
+- Install `'./packages/review[agents]'` for verification and the
+  [six read-only MCP tools](agents.md). The command is `praxic-review-mcp`.
+- With the full package, verification is included. Use `'.[agents]'` for
+  `praxic-mcp`, `'.[dataframe]'` for pandas exports or `'.[all]'` for both.
+
+## Cache one command
+
+Try this in an empty working directory. GNU sort accepts a positional input
+and writes to the path after `--output`.
+
+```sh
+printf 'pear\napple\n' > fruit.txt
+praxic-cache exec sort --positional fruit.txt --output output=.txt --env LC_ALL=C --json
+praxic-cache exec sort --positional fruit.txt --output output=.txt --env LC_ALL=C --require-cached
+```
+
+The first invocation prints a request key and the paths and content IDs of the
+outputs. The second requires a cache hit. Use `--refresh` to rerun the program.
+Copy any output you need to keep out of the cache before cleanup.
+
+For programs that accept named options, each name maps to a long flag.
+For example, `--input source=fruit.txt --setting order=asc --output out=.txt`
+passes `--source PATH --order asc --out TEMPORARY_PATH` to the program. CLI
+settings are strings. Declare any environment values that affect the result
+using `--env NAME=VALUE`. Only run programs you trust.
+
+In Python, provide a program directly for long flags or use a stage to
+describe a custom interface.
+
+```python
+from praxic_cache import Cache, Stage
+
+sort = Stage.from_cli(
+    "sort", binary="sort", input_flags={"source": ""},
+    output_flags={"out": "--output"}, output_specs={"out": ".txt"},
+)
+result = Cache().run(sort, inputs={"source": "fruit.txt"}, env={"LC_ALL": "C"})
+print(result.path.read_text(), result.cached)
+```
+
+`Cache.run("./transform", inputs={"source": "fruit.txt"}, settings={"order": "asc"},
+outputs={"out": ".txt"})` uses the named flags above. A single output named
+`out` returns an artifact. Other declarations return a dictionary of artifacts
+keyed by output name. The default output is `out` with extension `.bin`.
+
+## Grow into an experiment
+
+Switch the import to `from praxic import Cache, Stage` and use the same stage
+with `run.run_stage` in an experiment. Keep the same cache directory (set
+`PRAXIC_CACHE_DIR` when switching working directories). Identical stage
+declarations, inputs, settings and environment share cached results. Changing
+slot names or parameter types can change a request even when two commands
+look alike. Use a single package's classes within a Python program.
+
+The review tools take a saved report or CSV from disk. You can transfer it
+to a separate environment without transferring your executable or cache.
+Check reports for sensitive metadata before sharing.

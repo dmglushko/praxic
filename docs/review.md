@@ -90,7 +90,9 @@ for pair in result["pairs"]:
 - **Limits.** Praxic rejects marked partial runs and failed branches. Plain
   tables have no run metadata. A case missing from both methods, a hidden
   change in units or a cached timing copied into a numeric column cannot be
-  detected from the values alone. Use [verification](verification.md) to
+  detected from the values alone. A [review protocol](review-protocol.md)
+  can require specific cases, reference IDs and unit columns.
+  Use [verification](verification.md) to
   check fresh stage timings. These comparisons describe observed values
   and do not estimate statistical significance.
 

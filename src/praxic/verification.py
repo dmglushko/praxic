@@ -22,8 +22,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .hashing import blake3_bytes
-from .report import REPORT_FORMAT_VERSION
+from ._format import REPORT_FORMAT_VERSION
 
 __all__ = [
     "EVIDENCE_FORMAT",
@@ -57,6 +56,12 @@ def verify(report_path: str | os.PathLike[str], protocol_path: str | os.PathLike
     Raises `ValueError` for a malformed protocol or a file that is not a readable saved report,
     and `OSError` when a file cannot be read.
     """
+    try:
+        from .hashing import blake3_bytes
+    except ModuleNotFoundError as exc:
+        if exc.name != "blake3":
+            raise
+        raise RuntimeError("Verification needs BLAKE3. Install praxic-review[verify] or run python -m pip install blake3") from exc
     report_file = Path(report_path)
     if report_file.is_dir():
         report_file = report_file / "report.json"

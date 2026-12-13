@@ -1,5 +1,16 @@
 # Changes
 
+## 0.2.0
+
+- Install [Cache or Review independently](docs/installation.md). Run one
+  command with `Cache.run` or `praxic exec` and reuse its results in experiments.
+- Check methods against a versioned list of cases, references, units and
+  constraints with `praxic review --protocol`.
+- Inspect possible downstream file dependencies and audit fresh measurements
+  across runs. Each measured execution gets an ID to track reuse.
+- Add JSON summaries and optional branch limits to local experiments.
+- Expose six read-only tools through the optional [MCP server](docs/agents.md).
+
 ## 0.1.1
 
 - Compare two methods at a fixed quality target or cost budget with

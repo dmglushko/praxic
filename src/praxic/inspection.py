@@ -10,6 +10,8 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from ._format import REPORT_FORMAT_VERSION
+
 __all__ = ["inspect_run"]
 
 _COUNTS = {"HIT": "hit", "REUSED": "reused", "MISS": "fresh"}
@@ -131,7 +133,7 @@ def _summarize(report, result):
         issues.append("expected a saved run")
         return
     version = report.get("format_version")
-    if type(version) is not int or version != 2:
+    if type(version) is not int or version != REPORT_FORMAT_VERSION:
         issues.append("unsupported report format_version")
         return
     if report.get("dry_run") is not False:

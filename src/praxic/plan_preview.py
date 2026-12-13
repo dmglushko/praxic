@@ -106,7 +106,11 @@ def build_plan(
 
     stopped = [b for b in report.branches if b.dry_run_stopped is not None]
     failed = [b for b in report.branches if b.error is not None]
-    partial = bool(stopped or failed)
+    partial = bool(stopped or failed or report.branch_limit is not None or report.selection)
+    if report.branch_limit is not None:
+        warnings.append(f"Plan limited to at most {report.branch_limit} branches.")
+    if report.selection:
+        warnings.append("Plan covers selected branches only.")
     if stopped:
         warnings.append(
             f"{len(stopped)} branch(es) stopped at a read of a stage output that isn't computed yet "

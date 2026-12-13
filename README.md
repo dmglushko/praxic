@@ -9,6 +9,19 @@ Suppose you rebuild a data generator. Praxic reruns it because the executable
 changed. If the generated dataset has the same bytes, an expensive analysis
 that reads it can still use its cached result.
 
+## Choose a starting point
+
+- **Already have results?** Install [Praxic Review](packages/review) to
+  compare CSV files or inspect saved runs using just the standard library.
+- **Want to cache one program?** Install [Praxic Cache](packages/cache).
+  Wrap a command with `Cache.run` or try `praxic-cache exec`.
+- **Building an experiment?** The full package includes both APIs, Python
+  stages, adaptive branching and parallel execution.
+
+The [installation guide](docs/installation.md) has direct GitHub installs
+for each package, optional dependencies and a worked example with GNU sort.
+The small packages share on-disk caches and reports with the full runner.
+
 ## Try it on Linux or WSL
 
 Use Python 3.11 or newer. The core package needs only `blake3` at runtime.
@@ -28,10 +41,12 @@ git clone https://github.com/dmglushko/praxic.git
 cd praxic
 python -m pip install .
 python examples/optimize.py --count --json
-python examples/optimize.py --out runs/first
+python examples/optimize.py --out runs/first --json
 python examples/optimize.py --count --json
 python examples/optimize.py --out runs/second
+praxic inspect runs/first --stage travel_times
 praxic explain runs/second --against runs/first
+praxic measurements runs/first runs/second
 praxic verify runs/first examples/tour-checks.json --json
 praxic compare runs/first runs/second --match matrix start method --metric travel_time --better lower
 ```
@@ -72,6 +87,14 @@ Use `--budget 17` in place of `--target 0.001` to ask which method reached
 the lowest error with at most 17 function evaluations.
 [Review](docs/review.md) also works with ordinary CSV files or Python
 records, so you can use it with data from other tools.
+
+For a repeatable comparison, [declare the expected cases, units and
+constraints](docs/review-protocol.md) in advance. This also catches a case
+that both methods skipped.
+
+```sh
+praxic review runs/integrals --protocol examples/quadrature-review.json --json
+```
 
 ## Write an experiment
 
@@ -152,6 +175,11 @@ praxic run status runs/first --stages --verify
   invalid input and 3 for incomplete evidence.
 - [Comparison](docs/comparison.md) requires unique matching pairs. Declare
   which outputs identify equivalent cases and which direction is better.
+- [Inspection](docs/inspection.md) traces possible downstream file dependencies.
+- [Measurement audits](docs/measurements.md) separate fresh measurements
+  from reused results and flag inconsistent outputs.
+- The [optional MCP server](docs/agents.md) gives agents read-only access to
+  evidence under a directory you choose.
 - [Execution](docs/execution.md) covers cache behavior, workers and planning.
 - [Roadmap](docs/roadmap.md) describes the next experiments and open questions.
 

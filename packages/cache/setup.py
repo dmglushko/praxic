@@ -1,0 +1,12 @@
+from pathlib import Path
+import sys
+
+from setuptools import setup
+
+if not Path("PKG-INFO").is_file():  # source checkout
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from _component import prepare
+
+    prepare("praxic_cache", ("cache", "hashing", "stages", "executor", "benchmark", "_local", "_format", "cache_cli"))
+
+setup()

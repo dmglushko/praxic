@@ -210,3 +210,49 @@ def test_duplicate_branch_index_is_skipped(tmp_path):
     result = audit(path)
     assert "duplicate branch index 0" in result["issues"][0]
     assert result["counts"]["stage_calls"] == 1
+
+
+def test_distinct_measurements_can_have_identical_samples(tmp_path):
+    gen = stage("gen", WRITE)
+    cache = Cache(tmp_path / "cache")
+    original = run_experiment(lambda run: run.run_stage(gen), cache=cache).save(tmp_path / "original")
+    data = json.loads((original / "report.json").read_bytes())
+    execution = data["branches"][0]["stages"][0]["execution"]
+    assert len(execution["measurement_id"]) == 32
+    execution["measurement_id"] = "b" * 32
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps(data))
+    result = audit(original, other)
+    assert result["counts"]["fresh"] == 2
+    assert {o["measurement_id"] for o in observations(result)} == {
+        "b" * 32, json.loads((original / "report.json").read_bytes())["branches"][0]["stages"][0]["execution"]["measurement_id"],
+    }
+    assert observations(result)[0]["host"]["runner_python"]
+
+    execution["benchmark"]["wall_time_s"]["mean"] += 1
+    other.write_text(json.dumps(data))
+    assert audit(other)["status"] == "incomplete"
+
+
+def test_invalid_status_and_empty_report_are_incomplete(tmp_path):
+    path = synthetic(tmp_path / "bad", {}) / "report.json"
+    data = json.loads(path.read_text())
+    data["branches"][0]["stages"][0]["status"] = []
+    path.write_text(json.dumps(data))
+    assert audit(path)["status"] == "incomplete"
+    data.update(branches=[], branch_count=0)
+    path.write_text(json.dumps(data))
+    assert audit(path)["status"] == "incomplete"
+
+
+def test_repeated_id_with_changed_identity_is_incomplete(tmp_path):
+    gen = stage("gen", WRITE)
+    original = run_experiment(lambda run: run.run_stage(gen), cache=Cache(tmp_path / "cache")).save(tmp_path / "run")
+    data = json.loads((original / "report.json").read_bytes())
+    data["branches"][0]["stages"][0]["request_key"] = "b" * 64
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps(data))
+    result = audit(original, other)
+    assert result["status"] == "incomplete"
+    assert result["counts"]["unknown"] == 1
+    assert "measurement ID" in result["issues"][0]

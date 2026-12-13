@@ -17,18 +17,22 @@ accuracy requirement, and what did it cost?
 - Plans, cache explanations, paired comparisons and threshold checks have
   JSON output. Saved runs can retain the underlying artifacts. Legacy
   reports may lack branch limits or the inputs needed to explain a change.
+- [Cache and Review](installation.md) install separately. A cached program
+  can become a stage in an experiment, and reviews can run without a runner.
+- [Review protocols](review-protocol.md) check declared cases, references,
+  units and constraints. [Measurement audits](measurements.md) distinguish
+  fresh observations from reused results and flag inconsistent outputs.
+- [Inspection](inspection.md) traces possible file dependencies. The
+  [optional MCP server](agents.md) reads saved evidence within one directory.
 
 ## Next steps
 
-1. **Declare the expected experiments.** Add a versioned list of required
-   cases, a reference digest, metric units and admissibility constraints to
-   the comparison protocol. Detect when both methods omit the same case,
-   or when names stay the same but data or units have changed.
-2. **Separate computation from measurement.** Keep reusable answers and
-   fresh measurements separately. Record the machine, software environment,
-   resource allocation, repeat policy and uncertainty for each observation.
-   Flag contradictory outputs for an identical request. Test the behavior
-   on noise, early stopping and cache hits.
+1. **Quantify uncertainty.** Separate independent replications from repeats
+   within a single call. Test how noise, early stopping and cache hits affect
+   a comparison. Make uncertainty and the limits of each claim explicit.
+2. **Track the source of a table.** Link observations back to their evidence
+   and record which transformations produced them. A plain CSV column can
+   contain a cached timing or a stale reference without identifying either.
 3. **Reproduce a claim independently.** Bundle a declared baseline,
    verification protocol, code and required inputs. Replay in a clean,
    isolated environment with explicit resource limits. Report missing
@@ -38,8 +42,8 @@ accuracy requirement, and what did it cost?
    experiment misses a check, makes an incorrect claim or repeats expensive
    work. Use identical tasks and compare ordinary scripts with the Praxic
    commands. Include misleading cached timings, incompatible inputs and
-   changed baselines. Track compute use and human intervention. Try a small
-   MCP adapter once the command contracts have held up.
+   changed baselines. Track compute use and human intervention. Include
+   the read-only MCP tools in the evaluation.
 5. **Build review tools around demonstrated needs.** Start with tables
    and plots derived from saved evidence, refresh only affected analyses
    and show which inputs changed. Try these with independent researchers

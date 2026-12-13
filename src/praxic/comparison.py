@@ -10,8 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal
 
-from .cache import _validate_hex64
-from .report import REPORT_FORMAT_VERSION
+from ._format import REPORT_FORMAT_VERSION, _validate_hex64
 
 __all__ = ["compare_runs"]
 

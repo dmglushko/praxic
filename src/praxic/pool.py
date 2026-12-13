@@ -910,7 +910,7 @@ def run_task_spec(
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> dict[str, Artifact]:
     """Execute a task another worker submitted, from its spec and template, and publish it."""
-    from .driver import _oversubscription
+    from ._local import _oversubscription
 
     tmpl = str(spec["template"])
     stage_dir = cache.make_temp_path()
@@ -1080,7 +1080,7 @@ class PoolCoordinator:
                       settings: dict[str, Any], env: dict[str, str] | None, resources: Mapping[str, Any] | None,
                       code_hash: str, repeats: int, warmup: int,
                       pre_signatures: Mapping[Path, tuple[str, int, int, int, int]]) -> bool:
-        from .driver import _stage_files
+        from ._local import _stage_files
 
         w = self.w
         spec_path = w.paths.spec(tid)

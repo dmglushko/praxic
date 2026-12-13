@@ -93,6 +93,9 @@ def collect_host_environment(env_override: Mapping[str, str] | None = None) -> d
 
     meta: dict[str, Any] = {
         "cpu_model": detect_cpu_model(),
+        "runner_python": platform.python_version(),
+        "kernel": platform.release(),
+        "architecture": platform.machine(),
         "cpu_count": _usable_cpu_count(),
     }
     threads = {k: merged[k] for k in _THREAD_ENV_KEYS if k in merged and merged[k] != ""}

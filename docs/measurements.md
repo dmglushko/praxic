@@ -7,8 +7,12 @@ reads one or more saved runs and says which timings are fresh, how they were
 repeated, what statistics were recorded and where each one came from. It
 reruns nothing and never opens the cache.
 
+```sh
+praxic measurements runs/first runs/second --json
+```
+
 ```python
-from praxic.measurements import audit_measurements
+from praxic import audit_measurements
 
 audit = audit_measurements("runs/first", "runs/second/report.json")
 print(audit["status"], audit["counts"])
@@ -85,7 +89,8 @@ For fresh calls:
   `median`, `mean`, `max`, `std` and the raw `samples`. A summary that
   contradicts its own samples or the repeat count becomes `None` with an
   issue. Metrics that were never recorded are absent.
-- `host` holds `hostname`, `cpu_model`, `cpu_count` and, when set, the thread
+- `host` holds the recorded hostname, CPU model and count, runner Python
+  version, kernel, architecture and, when set, the thread
   variables (`OMP_NUM_THREADS` and similar) and SLURM allocation fields. It is
   `None` if none were recorded. Command lines, paths, settings and the rest of
   the environment are never copied.
@@ -94,9 +99,12 @@ For fresh calls:
 
 - `duplicate_report`: the same bytes were given twice. The later copy is
   skipped, so nothing in it is counted twice.
-- `duplicate_execution`: a fresh call has the same request and the same raw
-  per-repeat samples as an earlier one, for example in a report that was
-  loaded and saved again. Only the first counts.
+- `duplicate_execution` marks another copy of a measured execution, for
+  example when a report is saved again. Only the first counts. Each fresh
+  stage call gets a `measurement_id` shared by all of its repeats and any
+  later cache hits. A new measurement gets a new ID even if the timings
+  match exactly. Conflicting requests or outputs for one ID make the audit
+  incomplete.
 - `contradictory_outputs`: one request produced different output content IDs.
   Each variant lists its observations.
 - `nondeterministic_repeats`: repeated runs of one fresh call wrote different
@@ -108,9 +116,9 @@ For fresh calls:
 - The audit trusts the saved fields. It does not verify artifact bytes,
   request keys or the cache, and it cannot detect edits that leave a report
   internally consistent.
-- Duplicate executions are matched by request and raw samples. Records
-  without samples cannot be matched, so a re-saved older report may be
-  counted twice.
+- For older reports without measurement IDs, the audit uses a matching
+  request and recorded benchmark samples as a heuristic. Equal samples
+  can hide independent calls. Missing samples can lead to double counting.
 - A cache hit whose original execution is not among the audited reports has
   no link. Its timings are still excluded.
 - Determinism is what the repeat runner recorded. One run, or a cache hit,
@@ -125,4 +133,4 @@ For fresh calls:
   are left out. Host fields describe the machine as recorded, not the
   resources the scheduler granted.
 - Dry runs are rejected. Partial runs and failed branches are audited for
-  the calls they hold and marked in `reports`.
+  the calls they hold and make the result incomplete.
