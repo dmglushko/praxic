@@ -23,6 +23,19 @@ praxic-studio --workflow signal-study
 
 ![Two input files feeding a smoothing module and an error calculation](images/workflow.png)
 
+To start from a colleague's full project, use **Workflows** and
+**Starter library** in the settings window. See the [library guide](starter-library.md)
+for pin verification. To run projects together, [create a local queue](queue-studio.md).
+
+## Declare scientific properties
+
+Select an external file in the graph and edit its declaration. Supply the
+unit, data type, shape and coordinate frame that you know. For example,
+`?, 3` means an unknown number of three-component vectors. Use `[]` for a
+scalar. The inspector filters connections by these [port contracts](port-contracts.md).
+A new declaration must work with existing consumers. Praxic checks the
+declarations only. A workflow author still needs to validate file contents.
+
 ## Make an edit
 
 1. Select **smooth** on the graph or in **Inspect**. Its signal comes from

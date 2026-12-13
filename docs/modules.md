@@ -5,7 +5,8 @@ manifest that describes it: typed file inputs and outputs, typed settings,
 optional metrics, the code files it depends on and the resources it needs.
 Praxic runs a module as a normal cached stage, so results are reused until
 the code, the version, an input or a setting changes. Modules are trusted
-code. Praxic never sandboxes them.
+code. Praxic never sandboxes them. Use [port contracts](port-contracts.md)
+to declare expected units, data types, shapes and coordinate frames.
 
 ## Start a module
 

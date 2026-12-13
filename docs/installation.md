@@ -9,7 +9,7 @@ Review package can also analyze files on Windows and macOS. Isolated
 | Task | Install from a checkout | Python import | Command |
 | --- | --- | --- | --- |
 | Review CSV files and saved experiments | `python -m pip install ./packages/review` | `praxic_review` | `praxic-review` |
-| Keep CPU and GPU objects in memory | `python -m pip install ./packages/resident` | `praxic_resident` | Python only |
+| [Keep CPU and GPU objects in memory](resident-graph.md) | `python -m pip install ./packages/resident` | `praxic_resident` | Python only |
 | Cache a command-line program | `python -m pip install ./packages/cache` | `praxic_cache` | `praxic-cache` |
 | Run experiments and use all the above APIs | `python -m pip install .` | `praxic` | `praxic` |
 | [Edit and run projects on a desktop](workflow-studio.md) | `python -m pip install '.[studio]'` | `praxic` | `praxic configure` |

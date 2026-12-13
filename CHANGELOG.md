@@ -1,5 +1,19 @@
 # Changes
 
+## 0.6.0
+
+- Build and confirm a [batch in Studio](docs/queue-studio.md). Monitor it
+  from another window or the CLI. Pause admissions, continue, cancel,
+  delay retries and resume verified successes. Individual supervisors
+  enforce timeouts even during large input checks.
+- Share [versioned starter projects](docs/starter-library.md) with an
+  offline library. Verify their SHA-256 pins before creating an editable copy.
+- Check [units, data types, shapes and coordinate frames](docs/port-contracts.md)
+  when connecting declared file ports. Edit file properties in Studio.
+- Plan [resident computations](docs/resident-graph.md) in both Praxic and
+  the standalone Resident package. Choose device transfers explicitly
+  and release temporary handles after their last use.
+
 ## 0.5.0
 
 - Create one of six [running projects](docs/starters.md) with `praxic new`.

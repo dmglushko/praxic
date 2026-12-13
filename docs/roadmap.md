@@ -16,7 +16,7 @@ command or compare a CSV file should be able to stop there.
 | 1. Independent tools | Cache one command, branch on results, review an existing dataset and check saved evidence | Available |
 | 2. Research projects | Install a preset, contribute a method, configure two machines, move a project and control its resources | Available locally and offline |
 | 3. Shared studies | Explore results visually, trace claims, collaborate through a catalog and give an agent bounded tasks | Local tools available, shared services planned |
-| 4. Research environment | Edit methods and workflows visually, refresh affected results and manage distributed experiments | Visual workflow editing and impact checks available, distributed management planned |
+| 4. Research environment | Edit methods and workflows visually, refresh affected results and manage distributed experiments | Visual editing, local scheduling and impact checks available, distributed management planned |
 | 5. Executable publications and discovery | Reproduce figures independently, evaluate new algorithms against protected tests and prioritize experiments by expected value | Research |
 
 The stages overlap. The sections below distinguish working features from
@@ -96,12 +96,14 @@ validate and inspect it without execution, then run it explicitly.
 settings across several methods. The [draft editor](authoring.md) and
 [Studio](workflow-studio.md) validate connections without running code.
 Modules can require exact installed versions of Python distributions.
+[Port contracts](port-contracts.md) check declarations of units, shapes,
+data types and coordinate frames on connections before execution.
 
 **Planned.**
 
-- Extend port contracts to cover scientific compatibility.
-  Categories such as optimizer or solver help browsing. They cannot establish
-  that two fields have the same shape, coordinates, units or precision.
+- Check file payloads against declarations with domain readers, add
+  explicit unit conversions and track coordinate transformations.
+  Show data loss and precision changes before accepting an adapter.
 - Make the common path work with ordinary executables and Python functions.
   Add adapters for notebooks, compiled libraries, containers and services.
   Give C, C++, Fortran, Julia, R and other languages the same file and
@@ -130,7 +132,9 @@ can customize a text file or generate a [runnable project](starters.md)
 for each of the six presets, with editable code, data and a protocol.
 The [contribution guide](../CONTRIBUTING.md) and its
 [decay example](../examples/contributions/decay) show how to propose a
-new method and validate it on a second installation.
+new method and validate it on a second installation. [Starter libraries](starter-library.md)
+let a lab package its own example and review protocol, pin an exact version
+and restore an editable copy through Studio or the CLI.
 
 | Domain | Example study a domain package should support |
 | --- | --- |
@@ -193,17 +197,18 @@ restricted data lists exactly what a local data steward must provide.
 parallel under a core budget and supports a pool of workers.
 
 **Available.** A [local queue](queue.md) schedules dependencies, priorities,
-timeouts, retries and resumable output for scripts and typed workflows.
-Jobs reserve CPUs, memory and
-visible GPUs. [Slurm scripts](slurm.md) handle planning, workers and
+timeouts, retries with backoff and resumable output for scripts and typed
+workflows. Jobs reserve CPUs, memory and visible GPUs. [Studio](queue-studio.md)
+and the CLI can pause admissions, continue a batch or cancel it. A saved
+plan and file digests bind the launch to the confirmed work. [Slurm scripts](slurm.md) handle planning, workers and
 collection. These have local integration tests with scheduler substitutes.
 A real cluster trial is still needed.
 
 **Planned.**
 
-- Add a durable queue with pause, cancel, restart, retry and backoff.
-  Cover recurring and event-triggered studies, priorities, deadlines,
-  fair sharing, dependencies between studies and resource reservations.
+- Support a durable scheduler that survives logout. Cover recurring and
+  event-triggered studies, deadlines, fair sharing, dependencies between
+  studies and resource reservations across queues.
 - Use measured peaks and hardware topology to advise on thread counts,
   NUMA placement, oversubscription, memory pressure and GPU concurrency.
   Support hard limits through operating system or scheduler controls where
@@ -229,8 +234,12 @@ process, with explicit lifetimes, accounting and release. The
 [GPU example](resident-gpu.md) passes a device buffer to another operation
 without copying it through host memory or disk. Driver allocations and
 temporary library workspaces remain outside session accounting.
+[Resident graphs](resident-graph.md) plan per-device peak storage for
+declared objects and release intermediates after their last consumer.
+Transfers require explicit code. A full device can refuse a stage without
+writing its payload to disk.
 
-**Planned.** Declare placement per port or intermediate. Policies include
+**Planned.** Extend placement to file workflows and remote workers. Policies include
 ephemeral host memory, device-only, shared memory, local scratch, durable
 cache and remote storage. Specify whether to spill, checkpoint, evict,
 recompute or fail when space runs out. Honor no-disk and no-host-copy
@@ -320,14 +329,16 @@ creates runnable starter projects and shows hardware diagnostics. The
 setting forms, edits parameter sweeps, previews commands, launches local
 jobs with budgets and writes interactive Review pages. Inspect saved
 branches and [trace changes](impact.md) through connected modules.
+The [queue window](queue-studio.md) edits local jobs, shows reservations,
+opens logs and results and controls active batches.
 
 **Planned.** Add a project browser, a module authoring environment and
 an experiment builder for comparisons and adaptive decisions. Preview
 the equivalent Python invocation. Preserve source
 extensions that cannot round-trip through a graphical editor.
 
-Provide build diagnostics, test results, dependency inspection, live logs,
-queue controls and a view of running work. When an implementation changes,
+Provide build diagnostics, test results, dependency inspection and live
+logs across remote workers. When an implementation changes,
 preview what becomes stale, what would be reused and what another run would
 cost. Refresh cheap local analyses automatically by choice. Require an
 explicit budget before launching expensive work. A user selecting an

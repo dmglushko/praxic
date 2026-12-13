@@ -42,7 +42,7 @@ For scripts literally named `status` or `bundle`, use a path such as
 | Task | Commands |
 | --- | --- |
 | Run a cached executable or schedule work | `exec`, `queue`, `slurm` |
-| Build and share workflows | `module`, `workflow`, `catalog`, `project` |
+| Build and share workflows | `new`, `starter`, `module`, `workflow`, `catalog`, `project`, `impact` |
 | Investigate and reproduce results | `explain`, `measurements`, `verify`, `replay` |
 | Compare results and report findings | `compare`, `review`, `uncertainty`, `table`, `study`, `preset` |
 | Manage files and cached results | `hash`, `cache`, `exchange` |

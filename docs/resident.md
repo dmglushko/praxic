@@ -6,7 +6,8 @@ arrays are large, or live on a GPU, that round trip can cost more than the
 step itself. `praxic.resident` is an opt-in, in-process alternative for the
 steps inside one stage: a `ResidentSession` runs ordinary Python callables,
 keeps what they return as live objects in CPU or GPU memory and passes them
-to the next step as they are.
+to the next step as they are. For a graph of connected operations with
+planned transfers and last-use cleanup, see [ResidentGraph](resident-graph.md).
 
 A session never serializes, hashes, copies, converts or moves a value. It
 does not write to disk, does not open the network, and needs nothing beyond

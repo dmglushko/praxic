@@ -56,5 +56,7 @@ estimate the mean difference with a paired bootstrap interval.
 - [Decay](contributions/decay) shows how to contribute an independent solver and preset.
 - [Resident signal processing](resident.py) keeps arrays in one process.
   [GPU variance](resident_gpu.py) uses optional CuPy and transfers only a final scalar.
-- [Local scheduling](../docs/queue.md) shares resources across scripts.
+- [A resident signal graph](resident_graph.py) compares planned and observed memory use.
+- [Local scheduling](../docs/queue.md) shares resources across scripts and workflows.
+  Open [a mixed plan](queue-workflows.json) in [Studio](../docs/queue-studio.md).
   [Slurm rendering](../docs/slurm.md) writes scripts for review.

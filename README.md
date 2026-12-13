@@ -20,7 +20,8 @@ agent tools and executable publications.
 - **Want to cache one program?** Install [Praxic Cache](packages/cache).
   Wrap a command with `Cache.run` or try `praxic-cache exec`.
 - **Working in RAM or on a GPU?** Install [Praxic Resident](packages/resident).
-  Keep intermediate objects in one process with a budget per device.
+  Keep intermediate objects in one process. A [resident graph](docs/resident-graph.md)
+  plans peak memory and releases intermediates after their last use.
 - **Building an experiment?** Use the full runner for Python stages,
   [typed modules](docs/modules.md), adaptive branching and parallel work.
   Use [Studio](docs/workflow-studio.md) to edit, run and share a workflow visually.
@@ -45,7 +46,8 @@ praxic review run --protocol review.json --html review.html
 The [six starters](docs/starters.md) include source code, inputs, a
 workflow and comparison rules. Try changing one method and rerunning
 into a new output directory. You can [edit the workflow in Python](docs/authoring.md)
-or [schedule it alongside a script](docs/queue.md).
+or [schedule it alongside a script](docs/queue.md). To give a colleague
+your own starting point, share a [versioned lab starter](docs/starter-library.md).
 
 ## Start with a preset
 
@@ -61,7 +63,8 @@ Select a profile and preset, then choose **New project**. Work in a
 [visual editor](docs/workflow-studio.md) with typed connections, parameter
 sweeps and a review of the proposed work before it runs. The
 [settings window](docs/settings.md) keeps shared defaults in **Project**
-and local CPU, GPU and cache limits in **Machine**.
+and local CPU, GPU and cache limits in **Machine**. Use **Workflows** to
+open a starter library or [manage a local queue](docs/queue-studio.md).
 
 ![Praxic Studio editing a signal-processing workflow](docs/images/workflow.png)
 
@@ -290,6 +293,7 @@ praxic run status runs/first --stages --verify
 - [Execution](docs/execution.md) covers cache behavior, workers and planning.
 - [Command guide](docs/commands.md) covers planning, launching, and checking runs.
 - [Local queues](docs/queue.md) reserve resources across experiments.
+  [Pause, resume and inspect them in Studio](docs/queue-studio.md).
   [Slurm](docs/slurm.md) generates scripts for review before submission.
 - [Study notebooks](docs/studies.md) show which claims depend on changed evidence.
 - [Approved jobs over MCP](docs/agent-jobs.md) give an agent a separate,

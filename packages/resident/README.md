@@ -24,3 +24,19 @@ For GPU objects, add a budget such as `"cuda:0": "4G"` and pass
 and handles transfers. The session keeps references and accounts for declared
 sizes or each object's `.nbytes`. Budgets do not limit allocator usage.
 Use one thread per session. Closing the session invalidates its handles.
+
+For a chain of operations, declare the devices and sizes before running.
+The graph releases temporary handles at their last use. Cross-device edges
+need an explicit transfer function.
+
+```python
+from praxic_resident import ResidentGraph, ResidentSession
+
+with ResidentSession({"cpu": 1024}) as session:
+    graph = ResidentGraph(session)
+    graph.input("source", session.put(b"abc", nbytes=3))
+    graph.stage("upper", bytes.upper, "source", device="cpu", nbytes=3)
+    print(graph.plan("upper")["peak_bytes"])
+    with graph.run("upper") as result:
+        assert session.get(result.outputs["upper"]) == b"ABC"
+```

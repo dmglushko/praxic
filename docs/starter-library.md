@@ -6,6 +6,22 @@ exact archive bytes. A library is an ordinary directory that you can copy to
 another machine. Praxic never searches a default library, downloads a project,
 installs dependencies or runs a module to inspect or create a starter.
 
+## From Studio
+
+In the workflow window, use **Share** and include the input files, preset
+and review protocol for a project you can redistribute. Check the inventory
+before exporting. A complete starter includes the input data itself.
+
+In `praxic configure`, choose **Workflows** and **Starter library**. Select
+a library directory, or create an empty one first. Choose **Add archive**
+to register your archive under a new ID and version. Select the version
+to see the included files and comparison. Paste the SHA-256 you received
+from the contributor through a trusted channel. Use the local digest only
+for an archive you have checked yourself. Choose a new directory inside
+an existing folder and select **Create and open**.
+
+![A numerical starter with its seven declared files and the expected archive digest](images/library.png)
+
 ## Contribute the decay experiment
 
 Start in a checkout with Praxic installed. This example uses the

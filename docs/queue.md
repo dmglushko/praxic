@@ -1,5 +1,8 @@
 # Run several local experiments
 
+For a desktop walkthrough, see [Queue controls in Studio](queue-studio.md).
+Use [QueueDraft](queue-authoring.md) to create and confirm plans from Python.
+
 Use a queue to share a Linux machine between [declarative workflows](workflows.md)
 and Python experiments. Each script should call `raise SystemExit(experiment_main(experiment))` under a
 `__main__` guard. The usual Praxic engine still schedules stages inside each run.

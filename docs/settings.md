@@ -11,7 +11,8 @@ Praxic without creating any settings files.
 Install the [Studio extra](installation.md) on Linux or WSL with a graphical
 desktop. Open `praxic-studio` or `praxic configure`. No browser or server is
 required to edit settings. Opening the window checks local hardware and
-installation details. Saving is explicit.
+installation details. Saving is explicit. The **Workflows** menu opens
+[starter libraries](starter-library.md) and [local queues](queue-studio.md).
 
 1. Choose **Project** for settings to share. Select a profile and a
    scientific preset. The table shows the corresponding starting metrics.
