@@ -1,0 +1,20 @@
+{
+  "praxic_module": 1,
+  "name": "score",
+  "version": "1.0.0",
+  "category": "evaluation",
+  "description": "Compare an estimated t,value series with a reference series.",
+  "runtime": "python",
+  "entry": "score.py",
+  "inputs": {
+    "estimate": {"type": "table/csv/series", "description": "Series to score."},
+    "reference": {"type": "table/csv/series", "description": "Ground truth on the same t grid."}
+  },
+  "outputs": {
+    "errors": {"type": "report/json", "ext": ".json", "description": "Error summary."}
+  },
+  "metrics": {
+    "rmse": {"label": "Root mean square error", "unit": "", "direction": "minimize"},
+    "max_error": {"label": "Largest absolute error", "unit": "", "direction": "minimize"}
+  }
+}
