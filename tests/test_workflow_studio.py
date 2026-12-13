@@ -373,3 +373,88 @@ def test_input_drift_is_still_incomplete_after_reopening_and_html(editor, worksp
     assert form.review["status"] == "incomplete"
     assert "changed during execution" in " ".join(form.review["issues"])
     assert dest.is_file()
+
+
+def test_handoff_requires_verified_inputs_and_refuses_a_changed_preview(editor, workspace, monkeypatch):
+    from praxic._workflow_handoff import PackForm, RestoreForm
+
+    share = PackForm(editor)
+    share.show()
+    assert not share.options["include_inputs"].currentData() and not share.options["protocol"].currentData()
+    assert not any(f["included"] for f in share.inventory["files"] if f["role"] == "input")
+    choose(share.options["protocol"], True)
+    source = workspace / "data/signal.csv"
+    source.write_text(source.read_text() + "\n")
+    share.submit.click()
+    assert share.isVisible() and "changed after preview" in share.problem.text()
+    assert not share.output().exists()
+    share.refresh()
+    share.submit.click()
+    assert not share.isVisible() and share.output().is_file()
+
+    restore = RestoreForm(editor, share.output())
+    restore.show()
+    assert not restore.submit.isEnabled()
+    raw = workspace / "data" / "signal.csv"
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(raw), ""))
+    restore.pick.click()
+    restore.pick.click()
+    assert restore.submit.isEnabled()
+    restore.submit.click()
+    assert "mismatch" in restore.problem.text()
+    assert not restore.output().exists()
+    raw = workspace / "data/clean.csv"
+    choose(restore.inputs, "clean")
+    restore.pick.click()
+    restore.submit.click()
+    assert restore.restored.is_dir()
+    assert (restore.restored / "review.json").is_file()
+    assert WorkflowDraft.open(restore.restored).validate().branches == 6
+    assert not (restore.restored / ".praxic_cache").exists()
+
+
+def test_restore_complete_project_from_settings(tmp_path, monkeypatch):
+    from praxic._workflow_handoff import PackForm, RestoreForm
+
+    root = tmp_path / "source"
+    create_project(root, preset="signal-processing", profile="publication")
+    window = WorkflowWindow.from_path(root)
+    form = PackForm(window)
+    for combo in form.options.values():
+        choose(combo, True)
+    form.submit.click()
+    assert form.output().is_file()
+    studio = StudioWindow(diagnostics=diagnose(cache_dir=tmp_path))
+    studio.show()
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(form.output()), ""))
+
+    def restore(f):
+        assert not f.required
+        f.submit.click()
+
+    action = next(a for a in studio.workflows_button.menu().actions() if a.text() == "Restore project…")
+    monkeypatch.setattr(RestoreForm, "exec", lambda f: (restore(f), f.result())[1])
+    action.trigger()
+    QApplication.processEvents()
+    out = tmp_path / "source-restored"
+    assert (out / "praxic.json").read_bytes() == (root / "praxic.json").read_bytes()
+    assert settings_for(out).get("profile") == "publication"
+    assert not (out / "runs").exists()
+    assert any(isinstance(t, WorkflowWindow) and t.draft.root == out and t.isVisible()
+               for t in QApplication.topLevelWidgets())
+    window.close()
+
+
+def test_heavy_work_keeps_event_loop_responsive(app):
+    from praxic._studio_task import perform
+
+    pulses = []
+    timer = QTimer()
+    timer.setInterval(20)
+    timer.timeout.connect(lambda: pulses.append(True))
+    timer.start()
+    try:
+        assert perform(None, "Checking input data", lambda: (time.sleep(0.32), 42)[1]) == 42
+        assert pulses
+    finally:
+        timer.stop()

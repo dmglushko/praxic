@@ -75,7 +75,7 @@ def _document(path):
         elif isinstance(value, list):
             for item in value:
                 check(item)
-        elif isinstance(value, str) and re.search(r"(?:^|[\s=])(?:/|~[/\\]|[A-Za-z]:[/\\]|\\\\|file:)", value):
+        elif isinstance(value, str) and re.search(r"(?:^|[\s=,;:([{<`'\"])(?:/(?!/)|~[/\\]|[A-Za-z]:[/\\]|\\\\|file:)", value):
             raise ValueError("machine-local path in project metadata")
 
     check(doc)
@@ -94,7 +94,7 @@ def _declarations(workflow, protocol, preset, settings):
         if name in files:
             raise ValueError(f"duplicate project path: {name}")
         # Praxic automatically loads this file when running from the restored directory.
-        if name.casefold() == "praxic.json" and role != "settings":
+        if name.partition("/")[0].casefold() == "praxic.json" and role != "settings":
             raise ValueError("praxic.json is reserved for project settings")
         path = _file(source if source is not None else root / name)
         info = path.stat()
@@ -163,14 +163,29 @@ def _header(index):
     return _MAGIC + hashlib.sha256(raw).digest() + raw
 
 
+def project_inventory(workflow: str | Path, *, include_inputs: bool = False,
+                      protocol: str | Path | None = None, preset: str | Path | None = None,
+                      settings: str | Path | None = None) -> dict:
+    """Preview precisely the files, digests and disclosures in a proposed handoff."""
+    return _package(workflow, None, include_inputs, protocol, preset, settings, None)
+
+
 def pack_project(workflow: str | Path, archive: str | Path, *, include_inputs: bool = False,
                  protocol: str | Path | None = None, preset: str | Path | None = None,
-                 settings: str | Path | None = None) -> dict:
-    """Create a new deterministic handoff, omitting raw inputs by default."""
+                 settings: str | Path | None = None, expected: dict | None = None) -> dict:
+    """Create a new deterministic handoff, optionally pinning the previewed inventory."""
+    return _package(workflow, _local(archive, new=True), include_inputs, protocol, preset, settings, expected)
+
+
+def _confirm(index, expected):
+    if expected is not None and _header(index) != _header(expected):
+        raise ValueError("The project changed after preview. Check the inventory again.")
+
+
+def _package(workflow, archive, include_inputs, protocol, preset, settings, expected):
     if type(include_inputs) is not bool:
         raise ValueError("include_inputs must be a boolean")
     workflow = _local(workflow)
-    archive = _local(archive, new=True)
     with TemporaryDirectory() as tmp:
         if isinstance(preset, str) and preset in preset_catalog():
             definition = load_preset(preset)
@@ -189,10 +204,14 @@ def pack_project(workflow: str | Path, archive: str | Path, *, include_inputs: b
                 record["sha256"] = _copy(path, record)
             records.append(record)
         index = {"praxic_project": 1, "files": records}
+        header = _header(index)
+        if archive is None:
+            return index
+        _confirm(index, expected)
         out = archive.open("xb")
         try:
             with out:
-                out.write(_header(index))
+                out.write(header)
                 for record in records:
                     if record["included"]:
                         _copy(files[record["path"]][0], record, out)
@@ -260,13 +279,14 @@ def inspect_project(archive: str | Path) -> dict:
 
 
 def restore_project(archive: str | Path, directory: str | Path, *,
-                    inputs: Mapping[str, str | Path] | None = None) -> dict:
+                    inputs: Mapping[str, str | Path] | None = None, expected: dict | None = None) -> dict:
     """Verify the archive and all omitted inputs before publishing a new directory."""
     directory = _local(directory, new=True)
     with TemporaryDirectory(dir=directory.parent) as tmp:
         root = Path(tmp) / "project"
         root.mkdir()
         index = _unpack(archive, root)
+        _confirm(index, expected)
         needed = {r["input"]: r for r in index["files"] if not r["included"]}
         supplied = dict(inputs or {})
         if needed.keys() != supplied.keys():

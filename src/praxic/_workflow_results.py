@@ -10,6 +10,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QAbstractItemView, QFileDialog, QLineEdit, QTableView
 
 from ._evidence import load_json
+from ._studio_task import perform
 from ._studio_widgets import button, layout, text
 from ._workflow_forms import ERRORS, FD, Form, compact, count_text
 from .impact import compare_workflow
@@ -197,7 +198,8 @@ class ResultsForm(Form):
             if hashlib.sha256(current).hexdigest() != self.summary["report_sha256"]:
                 raise ValueError("The report has changed. Open the saved run again.")
             protocol = self.owner.draft.root / self.protocol.text()
-            self.review = write_review_html(self.directory, protocol, target)
+            self.review = perform(self, "Preparing offline review…",
+                                  lambda: write_review_html(self.directory, protocol, target))
             if self.review["source_sha256"] != self.summary["report_sha256"]:
                 raise ValueError("The report changed during export. Check the files before using this HTML.")
             self.destination = target
@@ -222,7 +224,8 @@ class ImpactForm(Form):
         super().__init__(owner, "Changes since the snapshot", "Close")
         self.cancel.hide()
         self.resize(710, 510)
-        self.report = data = compare_workflow(owner.draft.path, snapshot)
+        path = owner.draft.path
+        self.report = data = perform(owner, "Comparing workflow files…", lambda: compare_workflow(path, snapshot))
         old, new = data["original"], data["current"]
         self.body.addWidget(text(
             ("Declared files and workflow unchanged" if not data["changed"] else

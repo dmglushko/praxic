@@ -98,6 +98,9 @@ class WorkflowWindow(QMainWindow):
         row.addWidget(self.project_name, 1)
         self.settings_button = tool("setup", "Project settings", self.settings)
         row.addWidget(self.settings_button)
+        self.pack_button = button(" Share…", image="export", role="quiet", action=self.share)
+        self.pack_button.setToolTip("Preview the project inventory and save an offline archive")
+        row.addWidget(self.pack_button)
         self.save_button = button("Save", action=self.save)
         self.save_button.setToolTip("Save the validated workflow (Ctrl+S)")
         self.plan_button = button("Plan", action=self.plan)
@@ -222,6 +225,7 @@ class WorkflowWindow(QMainWindow):
         self.undo_button.setEnabled(bool(self.history) and not busy)
         self.redo_button.setEnabled(bool(self.future) and not busy)
         self.save_button.setEnabled(self.dirty and not busy)
+        self.pack_button.setEnabled(not busy and not self.dirty)
         self.stop_button.setVisible(busy)
         self.stop_button.setEnabled(busy)
         ready = bool(self.last_run) and not busy
@@ -302,6 +306,14 @@ class WorkflowWindow(QMainWindow):
             paths["project"] = config_path(env=env)
         try:
             show_window(StudioWindow(paths=paths, env=env))
+        except ERRORS as exc:
+            self._message(str(exc), "error")
+
+    def share(self):
+        from ._workflow_handoff import PackForm
+        try:
+            self._saved_workflow()
+            PackForm(self).exec()
         except ERRORS as exc:
             self._message(str(exc), "error")
 

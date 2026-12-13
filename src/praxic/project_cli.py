@@ -4,7 +4,7 @@ import json
 import sys
 from pathlib import Path
 
-from .project import inspect_project, pack_project, restore_project
+from .project import inspect_project, pack_project, project_inventory, restore_project
 
 
 def register(subparsers) -> None:
@@ -12,7 +12,9 @@ def register(subparsers) -> None:
     actions = parser.add_subparsers(dest="project_cmd", required=True)
     pack = actions.add_parser("pack", help="Write a new project archive")
     pack.add_argument("workflow", type=Path, help="Workflow file or directory")
-    pack.add_argument("-o", "--output", required=True, type=Path, help="New archive")
+    target = pack.add_mutually_exclusive_group(required=True)
+    target.add_argument("-o", "--output", type=Path, help="New archive")
+    target.add_argument("--dry-run", action="store_true", help="Preview exactly which files would be included")
     pack.add_argument("--include-inputs", action="store_true", help="Embed raw data (default hashes only)")
     pack.add_argument("--protocol", type=Path, help="Review protocol JSON")
     pack.add_argument("--settings", type=Path, metavar="PATH", help="Include project settings as praxic.json")
@@ -31,8 +33,10 @@ def register(subparsers) -> None:
 def dispatch(args) -> int:
     try:
         if args.project_cmd == "pack":
-            index = pack_project(args.workflow, args.output, include_inputs=args.include_inputs,
-                                 protocol=args.protocol, preset=args.preset, settings=args.settings)
+            options = dict(include_inputs=args.include_inputs, protocol=args.protocol,
+                           preset=args.preset, settings=args.settings)
+            index = (project_inventory(args.workflow, **options) if args.dry_run else
+                     pack_project(args.workflow, args.output, **options))
         elif args.project_cmd == "restore":
             inputs = {}
             for item in args.input:

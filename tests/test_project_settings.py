@@ -142,3 +142,47 @@ def test_tampered_settings(starter, tmp_path, kind):
     with pytest.raises(ValueError):
         restore_project(archive, tmp_path / "copy", inputs={"data": starter / "data.json"})
     assert not (tmp_path / "copy").exists()
+
+
+def test_inventory_dry_run_and_recheck_after_edits(starter, tmp_path, capsys):
+    from praxic import project_inventory
+
+    before = project_inventory(starter)
+    assert main(["project", "pack", str(starter), "--dry-run", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["files"] == before["files"]
+    assert not next(item for item in before["files"] if item["role"] == "input")["included"]
+    source = starter / "data.json"
+    archive = tmp_path / "project.praxic"
+    source.write_text(source.read_text() + "\n")
+    with pytest.raises(ValueError, match="changed after preview"):
+        pack_project(starter, archive, expected=before)
+    assert not archive.exists()
+    after = project_inventory(starter)
+    assert pack_project(starter, archive, expected=after) == after
+    with pytest.raises(ValueError, match="changed after preview"):
+        restore_project(archive, tmp_path / "new", inputs={"data": source}, expected=before)
+    assert not (tmp_path / "new").exists()
+
+
+@pytest.mark.parametrize("name", ["praxic.json", "PRAXIC.JSON"])
+def test_settings_path_cannot_be_a_parent_directory(starter, tmp_path, name):
+    (starter / "praxic.json").unlink()
+    (starter / name).mkdir()
+    (starter / "data.json").rename(starter / name / "data.json")
+    file = starter / "workflow.json"
+    doc = json.loads(file.read_text())
+    doc["inputs"]["data"]["path"] = name + "/data.json"
+    file.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match="reserved"):
+        pack_project(starter, tmp_path / "archive")
+
+
+@pytest.mark.parametrize("label", ["see (/home/example/private.csv)", "source='/var/data.csv'",
+                                    r"see [C:\data\file.txt]", "file:/tmp/data.txt"])
+def test_metadata_checks_punctuation_delimited_paths(starter, tmp_path, label):
+    file = starter / "workflow.json"
+    doc = json.loads(file.read_text())
+    doc["labels"]["origin"] = label
+    file.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match="machine-local"):
+        pack_project(starter, tmp_path / "archive", include_inputs=True)

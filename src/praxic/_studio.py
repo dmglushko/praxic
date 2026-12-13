@@ -163,6 +163,7 @@ class StudioWindow(QMainWindow):
         menu = QMenu(self.workflows_button)
         menu.addAction("New from preset…", self.new_project)
         menu.addAction("Open workflow…", self.open_workflow)
+        menu.addAction("Restore project…", self.restore_project)
         menu.addAction("Start blank workflow…", self.blank_workflow)
         self.workflows_button.setMenu(menu)
         self.workflows_button.setToolTip("Create a project or open a workflow (Ctrl+O)")
@@ -534,6 +535,18 @@ class StudioWindow(QMainWindow):
             return show_window(WorkflowWindow.from_path(path, blank=blank))
         except _ERRORS as exc:
             self._status(str(exc), "error")
+
+    def restore_project(self):
+        from ._workflow_handoff import RestoreForm
+        path, _ = QFileDialog.getOpenFileName(self, "Inspect a project archive", str(self.paths["project"].parent),
+                                               "Praxic project (*.praxic);;All files (*)", options=_FD)
+        if path:
+            try:
+                dialog = RestoreForm(self, path)
+                if dialog.exec():
+                    self._open_editor(dialog.restored)
+            except _ERRORS as exc:
+                self._status(str(exc), "error")
 
     def open_workflow(self):
         path, _ = QFileDialog.getOpenFileName(self, "Open a workflow", str(self.paths["project"].parent),

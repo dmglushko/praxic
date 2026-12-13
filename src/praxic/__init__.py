@@ -36,7 +36,7 @@ _EXPORTS = {
     "workflow": ("Workflow", "WorkflowError", "load_workflow", "validate_workflow", "plan_workflow", "run_workflow"),
     "config": ("Settings", "config_path", "load_config", "new_config", "read_config",
                "resolve_config", "save_config", "validate_config"),
-    "project": ("pack_project", "inspect_project", "restore_project"),
+    "project": ("pack_project", "project_inventory", "inspect_project", "restore_project"),
     "doctor": ("diagnose",),
     "exchange": ("export_exchange", "import_exchange", "verify_exchange"),
     "impact": ("snapshot_workflow", "compare_workflow"),
