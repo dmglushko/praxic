@@ -191,6 +191,47 @@ def test_cached_reused_and_ambiguous_timings_are_refused(timed, tmp_path):
     assert result["issues"] == ["branch 1 step 0 (stage 'gen2') was not measured in this run (status 'REUSED')"]
 
 
+def test_timing_identity_comparisons_scale_linearly(quadrature, tmp_path, monkeypatch):
+    import praxic.tables as tables
+
+    comparisons = 0
+
+    class Fingerprint(str):
+        __hash__ = str.__hash__
+
+        def __eq__(self, other):
+            nonlocal comparisons
+            comparisons += 1
+            return super().__eq__(other)
+
+    observe = tables._observation
+
+    def counted(*args):
+        obs, fp = observe(*args)
+        return obs, Fingerprint(fp) if fp is not None else None
+
+    monkeypatch.setattr(tables, "_observation", counted)
+    result = export(quadrature, tmp_path / "table", {"seconds": {"stage": "integrate"}})
+    assert result["status"] == "exported"
+    assert comparisons <= 2 * result["rows"]
+
+
+def test_duplicate_timing_reports_first_other_claim_even_with_contradictory_flags(timed, tmp_path):
+    run = copy_run(timed[0], tmp_path)
+    report = load(run)
+    first, second = report["branches"]
+    call = first["stages"][0]
+    first["stages"].append({**call, "stage": "other", "cached": True})
+    second["stages"][0] = call
+    write(run, report)
+    result = export(run, tmp_path / "table", {"t": TIMED["gen_wall"]})
+    assert result["issues"] == [
+        "branch 0 step 0 (stage 'gen' group None) shares its measurement with branch 0 step 2",
+        "branch 1 step 0 (stage 'gen' group None) shares its measurement with branch 0 step 0",
+    ]
+    assert not (tmp_path / "table").exists()
+
+
 def test_edited_timing_evidence_is_refused(timed, tmp_path):
     first = timed[0]
     columns = {"t": {"stage": "gen", "group": "ref", "metric": "wall_time_s"}}
@@ -369,6 +410,7 @@ def test_publish_does_not_replace_a_directory_filled_meanwhile(timed, tmp_path, 
     real_rename = os.rename
 
     def racing(src, dst):
+        Path(dst).mkdir(exist_ok=True)
         (Path(dst) / "theirs").write_text("keep")
         real_rename(src, dst)
 

@@ -172,9 +172,14 @@ def _artifact_cell(value: Any, where: str) -> tuple[str, dict[str, Any]]:
     return cid, evidence
 
 
-def _timing_index(branches: list[tuple[int, dict[str, Any]]], digest: str) -> dict[tuple[int, int], tuple]:
+_Calls = dict[tuple[int, int], tuple]
+_Claims = dict[str, list[tuple[int, int]]]
+
+
+def _timing_index(branches: list[tuple[int, dict[str, Any]]], digest: str) -> tuple[_Calls, _Claims]:
     """Every stage call keyed by (branch, step): (observation, fingerprint, issues)."""
     calls = {}
+    claims: _Claims = {}
     for index, branch in branches:
         for step, stage in enumerate(branch["stages"]):
             where = f"branch {index} step {step}"
@@ -184,11 +189,14 @@ def _timing_index(branches: list[tuple[int, dict[str, Any]]], digest: str) -> di
                 continue
             obs, fp = _observation(0, digest, index, step, stage, where, issues)
             calls[(index, step)] = (obs, fp, issues)
-    return calls
+            # Cached and reused copies are expected. Contradictory flags still count as claims.
+            if fp is not None and obs["kind"] not in ("cached", "reused"):
+                claims.setdefault(fp, []).append((index, step))
+    return calls, claims
 
 
 def _timing_cell(source: dict[str, Any], index: int, branch: dict[str, Any],
-                 calls: dict[tuple[int, int], tuple]) -> tuple[str, dict[str, Any]]:
+                 calls: _Calls, claims: _Claims) -> tuple[str, dict[str, Any]]:
     name, metric = source["stage"], source["metric"]
     label = f"stage {name!r}" + (f" group {source['group']!r}" if "group" in source else "")
     steps = [
@@ -211,12 +219,11 @@ def _timing_cell(source: dict[str, Any], index: int, branch: dict[str, Any],
         raise _Incomplete(f"{where} lacks a recorded repeat policy or timing statistics")
     if fp is None:
         raise _Incomplete(f"{where} has no measurement identity to rule out duplicate evidence")
-    # Cached and reused copies carry the same measurement. Any other call claiming to have
-    # measured it (or with contradictory flags) makes the timing duplicate evidence.
-    for (b, s), (other, other_fp, _) in calls.items():
-        if (b, s) != (index, step) and other is not None and other_fp == fp \
-                and other["kind"] not in ("cached", "reused"):
-            raise _Incomplete(f"{where} shares its measurement with branch {b} step {s}")
+    # Report the first other claimant in branch and step order, even for three or more copies.
+    owners = claims[fp]
+    if len(owners) > 1:
+        b, s = owners[1] if owners[0] == (index, step) else owners[0]
+        raise _Incomplete(f"{where} shares its measurement with branch {b} step {s}")
     stage = branch["stages"][step]
     value = stage.get(metric)
     if not _number(value) or value < 0:
@@ -247,7 +254,7 @@ def _derive(raw: bytes, columns: list[dict[str, Any]]) -> tuple[bytes, dict[str,
         choices = branch.get("choices")
         if not isinstance(choices, dict) or not all(isinstance(v, str) for v in choices.values()):
             raise _Incomplete(f"branch {index} has invalid choice labels")
-    calls = _timing_index(branches, digest) if any("stage" in c["source"] for c in columns) else {}
+    calls, claims = _timing_index(branches, digest) if any("stage" in c["source"] for c in columns) else ({}, {})
 
     issues: list[str] = []
     rows: list[dict[str, Any]] = []
@@ -260,7 +267,7 @@ def _derive(raw: bytes, columns: list[dict[str, Any]]) -> tuple[bytes, dict[str,
             where = f"branch {index}: column {column['name']!r}"
             try:
                 if "stage" in source:
-                    text, evidence = _timing_cell(source, index, branch, calls)
+                    text, evidence = _timing_cell(source, index, branch, calls, claims)
                     evidence = {"kind": "timing", **evidence}
                 elif "artifact" in source:
                     value = _lookup(outputs, source["artifact"], index)
@@ -323,7 +330,7 @@ def _report_file(run: str | os.PathLike[str]) -> Path:
 
 def _read_regular(path: Path) -> bytes:
     """Read a regular file through a descriptor, refusing devices, FIFOs and directories."""
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(f"{path} is not a regular file")
@@ -392,30 +399,32 @@ def export_table(
 def _publish(target: Path, files: dict[str, bytes]) -> None:
     """Publish `files` as the new directory `target` in one rename.
 
-    An empty directory is created first to claim the name (mkdir fails if anything exists
-    there). The files are written and synced in a hidden sibling directory, which then
-    replaces the empty claim. Readers never see a directory with only some of the files.
-    On failure only the files and directories created here are removed.
+    Windows rename refuses any existing destination. On POSIX, claim the name first
+    with mkdir so rename can replace only an empty directory. Readers never see a
+    directory with only some of the files.
     """
-    os.mkdir(target)
+    claim = target if os.name != "nt" else None
+    if claim is not None:
+        os.mkdir(claim)
     staging: Path | None = None
     written: list[Path] = []
     try:
         staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.", dir=target.parent))
         for name, data in files.items():
             path = staging / name
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
             written.append(path)
             with os.fdopen(fd, "wb") as fp:
                 fp.write(data)
                 fp.flush()
                 os.fsync(fp.fileno())
-        os.chmod(staging, stat.S_IMODE(os.stat(target).st_mode))  # mkdir applied the umask
-        os.rename(staging, target)  # replaces only our own empty claim; fails if it gained files
+        if claim is not None:
+            os.chmod(staging, stat.S_IMODE(os.stat(claim).st_mode))  # mkdir applied the umask
+        os.rename(staging, target)
     except BaseException:
         for path in written:
             path.unlink(missing_ok=True)
-        for folder in (staging, target):
+        for folder in (staging, claim):
             try:
                 if folder is not None:
                     os.rmdir(folder)  # never recursive: fails unless the directory is empty
