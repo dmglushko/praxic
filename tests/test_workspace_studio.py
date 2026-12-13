@@ -354,3 +354,79 @@ def test_entry_points(browser, app, root, monkeypatch):
     assert isinstance(settings.open_workspace(), WorkspaceWindow)
     menu = settings.workflows_button.menu()
     assert "Browse workspace…" in [item.text() for item in menu.actions()]
+
+
+def _tracked_run(root):
+    from praxic import add_study_entry
+
+    project = root / "demand"
+    run_workflow(project, out=project / "run", record_impact=True, cache=Cache(root.parent / "cache"))
+    add_study_entry(root / "notes.json", "forecast", "observation", "Recorded",
+                    files=[("run", "demand/run/report.json")])
+    add_study_entry(root / "notes.json", "prediction", "claim", "Prediction", depends_on=["forecast"])
+    (project / "experiment/experiment.py").write_text("raise AssertionError('must never execute')")
+    return project / "run/workflow-snapshot.json"
+
+
+@pytest.mark.parametrize("kind", ["workflow", "run", "impact-snapshot"])
+def test_open_affected_claim_without_running_code(root, kind):
+    from praxic._workspace_changes import WorkspaceChangesForm
+
+    _tracked_run(root)
+    browser = WorkspaceWindow(root)
+    browser.show()
+    select(browser, kind)
+    before = {p: p.stat().st_mtime_ns for p in root.rglob("*")}
+
+    def inspect(form):
+        assert isinstance(form, WorkspaceChangesForm) and form.report is None
+        assert form.snapshot.currentData() == "demand/run/workflow-snapshot.json"
+        form.submit.click()
+        rows = form.report["workspace"]["review"]
+        assert [r["kind"] for r in rows] == ["run", "observation", "claim"]
+        form.review.selectRow(2)
+        form.submit.click()
+
+    button = browser.open_button if kind == "impact-snapshot" else browser.changes_button
+    assert button.isVisible()
+    dialog(button.click, inspect)
+    study, = [w for w in QApplication.topLevelWidgets() if isinstance(w, StudyWindow) and w.isVisible()]
+    assert study.current == "prediction"
+    assert browser.current()["path"] == "notes.json"
+    assert before == {p: p.stat().st_mtime_ns for p in root.rglob("*")}
+
+
+def test_ambiguous_snapshot_and_changed_inputs_require_a_fresh_choice(root):
+    from praxic._workspace_changes import WorkspaceChangesForm
+
+    snapshot = _tracked_run(root)
+    (root / "second.json").write_bytes(snapshot.read_bytes())
+    (root / "bad.json").write_text("{")
+    browser = WorkspaceWindow(root)
+    select(browser, "workflow")
+    form = WorkspaceChangesForm(browser, browser.current())
+    assert not form.submit.isEnabled()
+    form.snapshot.setCurrentIndex(1)
+    form.submit.click()
+    assert form.report and not form.warnings.isHidden()
+    dialog(form.warnings.click, lambda modal: modal.findChild(QPlainTextEdit).toPlainText().index("bad.json"))
+    form.snapshot.setCurrentIndex(2)
+    assert form.report is None and form.results is None
+    (root / form.snapshot.currentData()).write_text("{}")
+    form.submit.click()
+    assert "changed after scanning" in form.problem.text()
+    assert form.report is None
+
+
+def test_run_uses_matching_snapshot_and_detects_replaced_report(root):
+    from praxic._workspace_changes import WorkspaceChangesForm
+
+    snapshot = _tracked_run(root)
+    (root / "copy.json").write_bytes(snapshot.read_bytes())
+    browser = WorkspaceWindow(root)
+    select(browser, "run")
+    form = WorkspaceChangesForm(browser, browser.current())
+    assert form.snapshot.currentData() == "demand/run/workflow-snapshot.json"
+    (snapshot.parent / "report.json").write_text("{}")
+    form.submit.click()
+    assert "changed after scanning" in form.problem.text()

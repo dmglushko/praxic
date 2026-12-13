@@ -55,6 +55,9 @@ class _Rows(QAbstractTableModel):
         row = self.rows[index.row()]
         column = index.column()
         value = (row[2].get(self.names[column]) if column >= 2 and isinstance(row[2], dict) else row[column])
+        if role == Qt.ItemDataRole.ToolTipRole:
+            from html import escape
+            return "<qt>" + escape(_display(value)) + "</qt>"
         if role == Qt.ItemDataRole.UserRole:
             return _display(value)
         if role == Qt.ItemDataRole.DisplayRole:
@@ -403,6 +406,21 @@ class ResultsForm(Form):
         pass
 
 
+def _impact_rows(data):
+    rows = [("Module", node, ", ".join(why)) for node, why in data["direct"].items()]
+    for key, values in data["changes"].items():
+        if values:
+            rows.append((key.replace("_", " ").title(), ", ".join(values), "Declaration changed"))
+    if data["downstream"]:
+        rows.append(("Downstream", ", ".join(data["downstream"]), "Consumes affected results"))
+    for key in ("artifacts", "metrics"):
+        for name in ("affected", "unaffected"):
+            if data[name][key]:
+                rows.append((key.title(), ", ".join(data[name][key]),
+                             "Potentially affected" if name == "affected" else "No tracked dependency changed"))
+    return rows
+
+
 class ImpactForm(Form):
     def __init__(self, owner, snapshot):
         super().__init__(owner, "Changes since the snapshot", "Close")
@@ -415,17 +433,7 @@ class ImpactForm(Form):
             ("Declared files and workflow unchanged" if not data["changed"] else
              f"{count_text(len(data['direct']), 'direct change')}  ·  {count_text(len(data['downstream']), 'downstream module')}")
             + f"  ·  {old['branches']} → {new['branches']} branches", "label", wrap=True))
-        rows = [("Module", node, ", ".join(why)) for node, why in data["direct"].items()]
-        for key, values in data["changes"].items():
-            if values:
-                rows.append((key.replace("_", " ").title(), ", ".join(values), "Declaration changed"))
-        if data["downstream"]:
-            rows.append(("Downstream", ", ".join(data["downstream"]), "Consumes affected results"))
-        for key in ("artifacts", "metrics"):
-            for name in ("affected", "unaffected"):
-                if data[name][key]:
-                    rows.append((key.title(), ", ".join(data[name][key]),
-                                 "Potentially affected" if name == "affected" else "No tracked dependency changed"))
+        rows = _impact_rows(data)
         self.table = _table(["Scope", "Name", "Finding"], rows, "Workflow changes", self)
         self.body.addWidget(self.table, 1)
         self.body.addWidget(text("Only declared dependencies are considered. Affected modules may still reuse "

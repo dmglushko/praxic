@@ -38,8 +38,6 @@ def _restore_checked(archive, directory, expected):
 def _inventory_details(index):
     book = index["notebook"]
     lines = [json.dumps(book["title"], ensure_ascii=False), "", "Evidence at the source"]
-    if book.get("scope") == "excerpt":
-        lines.insert(1, EXCERPT_NOTICE)
     for file in index["files"]:
         state = "Included" if file["included"] else "Omitted"
         size = file["size"]
@@ -236,6 +234,7 @@ class StudyPackForm(_ShareForm):
                 item.setCheckState(Qt.CheckState.Checked if file["included"] else Qt.CheckState.Unchecked)
                 if size is None:
                     item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.files.setMaximumHeight(min(145, max(85, self.files.sizeHintForRow(0) * self.files.count() + 6)))
             self.evidence_label.setVisible(bool(data["files"]))
             self.files.setVisible(bool(data["files"]))
         return data

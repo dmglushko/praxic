@@ -39,6 +39,7 @@ _LABELS = {
     "review-protocol": "Review protocol", "verification-protocol": "Verification protocol",
 }
 _OPEN = {
+    "impact-snapshot": "Check changes…",
     "workflow": "Open workflow", "study": "Open study", "module": "Open module",
     "queue-plan": "Open queue", "queue-status": "Monitor queue", "config": "Open settings", "run": "View results",
 }
@@ -246,9 +247,10 @@ class WorkspaceWindow(QMainWindow):
         self.inspector.setStyleSheet("QScrollArea, QWidget#description {background:#13191d;}")
         column.addWidget(self.inspector, 1)
         self.open_button = button("Open", role="primary", action=self.open_selected)
+        self.changes_button = button(" Check changes…", image="diagnostics", action=self.check_changes)
         self.queue_button = button(" New queue from workflow…", image="queue", action=self.queue_workflow)
         self.raw_button = button(" View JSON", image="file", role="quiet", action=self.show_json)
-        for ctrl in (self.open_button, self.queue_button, self.raw_button):
+        for ctrl in (self.open_button, self.changes_button, self.queue_button, self.raw_button):
             column.addWidget(ctrl)
         return inspector
 
@@ -378,6 +380,7 @@ class WorkspaceWindow(QMainWindow):
         self.open_button.setVisible(bool(doc))
         self.raw_button.hide()
         self.queue_button.hide()
+        self.changes_button.hide()
         if not doc:
             card.addWidget(text("Select a document to see its details.", "muted", wrap=True))
         else:
@@ -411,6 +414,12 @@ class WorkspaceWindow(QMainWindow):
             self.open_button.setAccessibleName(self.open_button.text())
             self.raw_button.setVisible(bool(action))
             self.queue_button.setVisible(kind == "workflow")
+            if kind == "workflow" or (kind == "run" and doc.get("snapshot_id")):
+                snapshots = [item for item in self.index["items"] if item["kind"] == "impact-snapshot"
+                             and (kind == "workflow" or item.get("snapshot_id") == doc["snapshot_id"])]
+                self.changes_button.setVisible(bool(snapshots))
+                if kind == "run" and not snapshots:
+                    card.addWidget(text("No matching workflow snapshot in this scan.", "muted", wrap=True))
             if kind == "workflow":
                 card.addWidget(text("Start a queue draft to review resources and dependencies before launch.",
                                     "caption", wrap=True))
@@ -445,10 +454,27 @@ class WorkspaceWindow(QMainWindow):
         self.set_group(0)
         self.listing.setCurrentIndex(self.model.index(self.model.rows.index(item)))
 
-    def open_selected(self, *_):
+    def check_changes(self):
+        from ._workspace_changes import WorkspaceChangesForm
+
+        try:
+            form = WorkspaceChangesForm(self, self.current())
+            try:
+                if form.exec() and form.target:
+                    item, entry = form.target
+                    self.reveal(item)
+                    return self.open_selected(entry_id=entry)
+            finally:
+                form.deleteLater()
+        except ERRORS as exc:
+            self._message(str(exc), "error")
+
+    def open_selected(self, *_, entry_id=None):
         doc = self.current()
         if not doc:
             return
+        if doc["kind"] == "impact-snapshot":
+            return self.check_changes()
         if not self.check_action and not _action(doc):
             return self.show_json()
         try:
@@ -482,6 +508,11 @@ class WorkspaceWindow(QMainWindow):
             elif kind == "study":
                 from ._study_window import StudyWindow
                 window = StudyWindow.from_path(path)
+                if entry_id is not None:
+                    if window.revision != doc["sha256"]:
+                        window.deleteLater()
+                        raise ValueError("This notebook changed. Refresh the workspace.")
+                    window.select(entry_id)
             elif kind in ("queue-plan", "queue-status"):
                 from ._queue_window import QueueWindow
                 window = (QueueWindow.from_path(path) if kind == "queue-plan"
