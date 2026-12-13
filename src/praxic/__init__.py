@@ -34,6 +34,7 @@ _EXPORTS = {
     "workflow": ("Workflow", "WorkflowError", "load_workflow", "validate_workflow", "plan_workflow", "run_workflow"),
     "doctor": ("diagnose",),
     "exchange": ("export_exchange", "import_exchange", "verify_exchange"),
+    "launch": ("plan_script", "run_script"),
     "modules": (
         "Module", "ModuleError", "check_connection", "compatible", "init_module", "inspect_module",
         "install_module", "load_module", "pack_module", "run_module", "validate_module",

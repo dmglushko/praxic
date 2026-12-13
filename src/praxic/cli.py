@@ -42,7 +42,9 @@ def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> ar
     explain_p.add_argument("--against", type=Path, help="Earlier run to compare requests and outputs with")
     explain_p.add_argument("--json", action="store_true")
 
-    run_p = sub.add_parser("run", help="Inspect or bundle artifacts of a saved experiment run")
+    sub.add_parser("plan", help="Plan a trusted experiment script and estimate new work")
+    run_p = sub.add_parser("run", help="Run a trusted script with --out, or inspect a saved run",
+                           description="Use praxic run SCRIPT --out NEW_DIR, or inspect a saved run below.")
     run_sub = run_p.add_subparsers(dest="run_cmd", required=True)
 
     bundle_p = run_sub.add_parser(
@@ -64,6 +66,12 @@ def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> ar
 
 
 def main(argv: list[str] | None = None, *, cache_type: type[Cache] = Cache, prog: str = "praxic") -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["plan"] or (argv[:1] == ["run"] and len(argv) > 1
+                                 and argv[1] not in {"bundle", "status", "-h", "--help"}):
+        from . import launch_cli
+
+        return launch_cli.main(argv)
     parser = build_parser(cache_type=cache_type, prog=prog)
     args = parser.parse_args(argv)
 

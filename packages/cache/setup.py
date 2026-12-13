@@ -8,7 +8,7 @@ if not Path("PKG-INFO").is_file():  # source checkout
     from _component import prepare
 
     prepare("praxic_cache", (
-        "cache", "hashing", "stages", "executor", "benchmark", "_local", "_format", "cache_cli",
+        "cache", "hashing", "stages", "executor", "benchmark", "_local", "_launch_control", "_format", "cache_cli",
         "exchange", "exchange_cli", "modules", "module_cli", "catalog", "catalog_cli", "resources", "memory", "topology",
     ))
 
