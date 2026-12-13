@@ -50,6 +50,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import _launch_control
 from .executor import ExecutionRequest, ExecutionResult, Executor, StageCancelled
 from .memory import MiB, MemoryProbe
 from .topology import CpuAllocator, CpuTopology, format_cpulist
@@ -818,6 +819,8 @@ class EngineExecutor(Executor):
         now = time.monotonic()
         job = _Job(request, slot, submitted=now, seniority=slot.seniority if slot.seniority is not None else now)
         while True:
+            if job.attempt and _launch_control.active is not None:
+                raise RuntimeError(f"Stage {slot.stage!r} was interrupted by memory pressure, retries disabled")
             job.attempt += 1
             job.estimate = None
             job.preempt_pass = 0

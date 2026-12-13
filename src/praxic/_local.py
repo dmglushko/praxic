@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import _launch_control
 from .benchmark import measure
 from .cache import Artifact, Cache, CacheLease, CacheMode, file_signature, normalize_cache_mode
 from .executor import ExecutionRequest, Executor, LocalExecutor
@@ -256,7 +257,9 @@ def execute_stage(
         assert out_root is not None
         command, temp_outputs, info_tmp = _stage_files(stage, stage_dir, out_root, settings, resolved.artifacts)
         output_paths = {name: p for name, (p, _) in temp_outputs.items()}
+        control = _launch_control.active
         request = ExecutionRequest(
+            before_start=control.before_start(stage.name) if control is not None else None,
             stage_name=stage.name,
             command=command,
             env=env,

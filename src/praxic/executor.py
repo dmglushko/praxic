@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import _launch_control
+
 _THREAD_ENV_KEYS = (
     "OMP_NUM_THREADS",
     "OPENBLAS_NUM_THREADS",
@@ -125,6 +127,7 @@ class ExecutionRequest:
     # Called with the child's pid (its session id: tracked children start their own session)
     # right after it started.
     on_start: Callable[[int], None] | None = field(default=None, compare=False)
+    before_start: Callable[[], None] | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -273,6 +276,8 @@ class LocalExecutor(Executor):
             with lock:
                 if token is not None and token.is_set():
                     raise StageCancelled(f"Stage '{request.stage_name}' not started: the run was cancelled")
+                if request.before_start is not None:
+                    request.before_start()
                 start = time.perf_counter()
                 proc = subprocess.Popen(
                     request.command,
@@ -284,7 +289,13 @@ class LocalExecutor(Executor):
                 )
                 if token is not None:
                     active[proc.pid] = (proc, token)
+            group = None
             try:
+                if tracked and _launch_control.active is not None:
+                    # Parallel stages have their own sessions. Let the supervisor find
+                    # them even if the script stops handling signals.
+                    group = _launch_control.active.directory / f"group-{proc.pid}"
+                    group.touch()
                 if request.on_start is not None:
                     request.on_start(proc.pid)
                 exit_code, rusage = self._reap(proc, tracked)
@@ -314,6 +325,8 @@ class LocalExecutor(Executor):
             finally:
                 with lock:
                     self._forget(proc)
+                if group is not None:
+                    group.unlink(missing_ok=True)
             if token is not None and token.is_set() and exit_code != 0:
                 raise StageCancelled(f"Stage '{request.stage_name}' was stopped: the run was cancelled")
 

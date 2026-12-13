@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Generic, TypeVar
 
+from . import _launch_control
 from ._choices import duplicate_labels, labels_digest, options_digest, value_digest
 from .cache import (
     Artifact,
@@ -1485,8 +1486,8 @@ def _run_branch(
         return None
     except Exception as exc:
         cause = exc.cause if isinstance(exc, _SharedStageError) else exc
-        if not continue_on_error or isinstance(cause, (TaskReleased, TaskHandedOff)):
-            raise  # a pool worker draining (or handing a task over) is not a branch failure
+        if not continue_on_error or isinstance(cause, (TaskReleased, TaskHandedOff, _launch_control.BudgetExceeded)):
+            raise  # Budget exhaustion and pool handoffs stop the run regardless of branch policy.
         error = f"{type(exc).__name__}: {exc}"
     if selection and error is None and dry_run_stopped is None and not all(n in ctx.choices for n in selection):
         return None  # never reached a selected compare()
@@ -1817,6 +1818,14 @@ def run_experiment(
     if probe_cache:
         config = dataclasses.replace(config, probe_cache=True)
     cache = config.cache
+    control = _launch_control.active
+    if control is not None:
+        if control.planning and not dry_run:
+            raise ValueError("Planning requires a script that honors --count")
+        if control.cache is not None and cache.root != control.cache:
+            raise ValueError("--cache conflicts with the cache configured by the script")
+        if control.limit is not None and type(config.executor) is not LocalExecutor:
+            raise ValueError("--max-new-stage-executions requires the standard local executor")
     takes_ctx = len(inspect.signature(pipeline_fn).parameters) > 0
     state = _ExperimentState(lazy=lazy)
     branches: list[BranchResult] = []
