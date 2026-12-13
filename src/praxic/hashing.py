@@ -56,16 +56,32 @@ def _canonicalize(value: Any) -> Any:
 def normalize_integral_floats(value: Any) -> Any:
     """Recursively replace integral finite floats (`1.0`) with ints (`1`).
 
-    Used only when computing cache keys, so `{"cycles": 1}` and `{"cycles": 1.0}` share an entry;
-    the settings passed to the stage binary are left untouched.
+    A stage that opts in receives the same normalized values used for its cache key.
     """
     if isinstance(value, float) and math.isfinite(value) and value.is_integer():
         return int(value)
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, tuple):
+        return tuple(normalize_integral_floats(v) for v in value)
+    if isinstance(value, list):
         return [normalize_integral_floats(v) for v in value]
     if isinstance(value, dict):
         return {k: normalize_integral_floats(v) for k, v in value.items()}
     return value
+
+
+def setting_text(settings: dict[str, Any]) -> dict[str, str]:
+    """Keep observable command spellings where the old JSON key could alias them.
+
+    An old integer key could have been filled by an integral float or either signed
+    zero. Containers can expose those distinctions at any depth, plus tuple syntax
+    and dict insertion order when a command stringifies them.
+    """
+    return {
+        k: str(v) for k, v in settings.items()
+        if (isinstance(v, int) and not isinstance(v, bool))
+        or (isinstance(v, float) and v.is_integer())
+        or isinstance(v, (list, tuple, dict))
+    }
 
 
 def canonical_json(value: Any) -> str:

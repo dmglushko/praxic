@@ -6,16 +6,25 @@ import os
 import re
 import shutil
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from . import _launch_control
 from .benchmark import measure
-from .cache import Artifact, Cache, CacheLease, CacheMode, file_signature, normalize_cache_mode
+from .cache import (
+    _OBJECT_NAME_RE,
+    Artifact,
+    Cache,
+    CacheLease,
+    CacheMode,
+    FileSignature,
+    file_signature,
+    normalize_cache_mode,
+)
 from .executor import ExecutionRequest, Executor, LocalExecutor
-from .hashing import blake3_file, blake3_json, canonical_json
+from .hashing import blake3_file, blake3_json, canonical_json, normalize_integral_floats
 from .stages import Stage, StageCall
 
 _PathLike = Artifact | str | os.PathLike[str]
@@ -70,7 +79,7 @@ def _stage_files(
 class _ResolvedInputs:
     artifacts: dict[str, Artifact | list[Artifact]]
     spec: dict[str, Any]
-    watched_paths: list[Path]
+    signatures: dict[Path, FileSignature]
     has_placeholder: bool
 
 
@@ -137,10 +146,14 @@ def _oversubscription(execution: Mapping[str, Any]) -> tuple[int, int] | None:
     return (threads, cpus) if threads > cpus else None
 
 
+def _is_cache_object_path(cache: Cache, path: Path) -> bool:
+    return path.parent == cache.objects_dir and _OBJECT_NAME_RE.fullmatch(path.name) is not None
+
+
 def _resolve_inputs(cache: Cache, lease: CacheLease, inputs: Mapping[str, InputValue]) -> _ResolvedInputs:
     artifacts: dict[str, Artifact | list[Artifact]] = {}
     spec: dict[str, Any] = {}
-    watched: list[Path] = []
+    signatures: dict[Path, FileSignature] = {}
     has_placeholder = False
 
     def resolve_one(key: str, value: Any) -> Artifact:
@@ -148,16 +161,28 @@ def _resolve_inputs(cache: Cache, lease: CacheLease, inputs: Mapping[str, InputV
         if isinstance(value, Artifact):
             if _is_dry_run_placeholder(value):
                 has_placeholder = True
-            else:
-                if value.path.parent == cache.objects_dir:
-                    lease.pin([value.path.name])
-                watched.append(value.path)
-            return value
-        if isinstance(value, (str, os.PathLike)):
-            art = cache.raw_file(value, name=key)
-            watched.append(art.path)
-            return art
-        raise TypeError(f"Unsupported input type for '{key}': {type(value).__name__}")
+                return value
+            p = value.path
+            if value.request_key is not None and _is_cache_object_path(cache, p) and p.name[:64] == value.content_id:
+                # Local content-addressed outputs are immutable and may be touched for LRU.
+                if p not in signatures:
+                    lease.pin([p.name])
+                    signatures[p] = file_signature(p)
+                sig = signatures[p]
+                if sig[0] != str(p) or sig[2] != value.size_bytes:
+                    raise RuntimeError(f"Cache object '{p}' changed before use")
+                return value
+            digest, sig = cache._hash_with_signature(p)
+            if digest != value.content_id:
+                raise ValueError(f"Input '{key}' at '{p}' changed since its Artifact was created")
+            art = value
+        elif isinstance(value, (str, os.PathLike)):
+            art, sig = cache._raw_file(value, key)
+        else:
+            raise TypeError(f"Unsupported input type for '{key}': {type(value).__name__}")
+        if signatures.setdefault(art.path, sig) != sig:
+            raise RuntimeError(f"File '{art.path}' changed while resolving inputs")
+        return art
 
     for key, raw_val in dict(inputs).items():
         if raw_val is None:
@@ -172,7 +197,7 @@ def _resolve_inputs(cache: Cache, lease: CacheLease, inputs: Mapping[str, InputV
             spec[key] = [a.content_id for a in arts]
         else:
             raise TypeError(f"Unsupported input type for '{key}': {type(raw_val).__name__}")
-    return _ResolvedInputs(artifacts, spec, watched, has_placeholder)
+    return _ResolvedInputs(artifacts, spec, signatures, has_placeholder)
 
 
 def _normalize_env(env: Mapping[str, str] | None) -> dict[str, str] | None:
@@ -189,7 +214,7 @@ def _normalize_env(env: Mapping[str, str] | None) -> dict[str, str] | None:
 @dataclass(frozen=True)
 class _Request:
     resolved: _ResolvedInputs
-    signatures: dict[Path, tuple[str, int, int, int, int]]
+    signatures: dict[Path, FileSignature]
     settings: dict[str, Any]
     env: dict[str, str] | None
     threads: int | None
@@ -207,19 +232,50 @@ def prepare_stage(
     env: Mapping[str, str] | None,
     threads: int | None,
 ) -> _Request:
-    resolved = _resolve_inputs(cache, lease, inputs)
-    watched = resolved.watched_paths + stage.tracked_code_files()
+    watched = stage.tracked_code_files()
     watched.extend(path for _, path in stage.tracked_shared_libs())
     signatures = {p: file_signature(p) for p in watched}
     settings_dict = dict(settings) if settings is not None else {}
+    if stage.normalize_settings:
+        settings_dict = normalize_integral_floats(settings_dict)
     env_dict, env_threads = _apply_threads(_normalize_env(env), threads)
     code = stage.code_identity(cache)
     code_hash = blake3_json(code)
+    resolved = _resolve_inputs(cache, lease, inputs)
+    for path, sig in resolved.signatures.items():
+        if signatures.setdefault(path, sig) != sig:
+            raise RuntimeError(f"File '{path}' changed while preparing stage '{stage.name}'")
     key = cache.compute_request_key(
         stage.name, code_hash, resolved.spec, settings_dict, output_specs=stage.output_specs,
-        env=env_dict, normalize_settings=stage.normalize_settings,
+        env=env_dict,
     )
     return _Request(resolved, signatures, settings_dict, env_dict, env_threads, code, code_hash, key)
+
+
+def _check_files(
+    cache: Cache, stage: str, signatures: Mapping[Path, FileSignature], *, launching: bool = False,
+) -> None:
+    for p, before in signatures.items():
+        # Immutable objects can be touched for LRU or republished under a new inode.
+        if _is_cache_object_path(cache, p) and str(p) == before[0]:
+            if not launching and (not p.is_file() or p.stat().st_size != before[2]):
+                raise RuntimeError(f"Cache object '{p}' disappeared while stage '{stage}' was running")
+        elif file_signature(p) != before:
+            when = "waiting to start" if launching else "running"
+            raise RuntimeError(f"File '{p}' changed while stage '{stage}' was {when}; refusing stale cache key")
+
+
+def _before_start(cache: Cache, stage: str, signatures: Mapping[Path, FileSignature]) -> Callable[[], None]:
+    """Check again after engine admission or a pool handoff, before charging the launch."""
+    control = _launch_control.active
+    reserve = control.before_start(stage) if control is not None else None
+
+    def check() -> None:
+        _check_files(cache, stage, signatures, launching=True)
+        if reserve is not None:
+            reserve()
+
+    return check
 
 
 def execute_stage(
@@ -237,7 +293,7 @@ def execute_stage(
     request_key: str,
     repeats: int,
     warmup: int,
-    pre_signatures: Mapping[Path, tuple[str, int, int, int, int]],
+    pre_signatures: Mapping[Path, FileSignature],
     cancel_token: threading.Event | None = None,
     slot: Any = None,
     cpu_limit: int | None = None,
@@ -258,9 +314,8 @@ def execute_stage(
         assert out_root is not None
         command, temp_outputs, info_tmp = _stage_files(stage, stage_dir, out_root, settings, resolved.artifacts)
         output_paths = {name: p for name, (p, _) in temp_outputs.items()}
-        control = _launch_control.active
         request = ExecutionRequest(
-            before_start=control.before_start(stage.name) if control is not None else None,
+            before_start=_before_start(cache, stage.name, pre_signatures),
             stage_name=stage.name,
             command=command,
             env=env,
@@ -285,6 +340,7 @@ def execute_stage(
                 "its timings are oversubscribed (give the job more CPUs, or fewer threads)"
             )
 
+        _check_files(cache, stage.name, pre_signatures)
         if not mode.writes:
             expected = {p.resolve() for p in output_paths.values()}
             assert ephemeral_dir is not None
@@ -296,21 +352,6 @@ def execute_stage(
                         stray.unlink(missing_ok=True)
             return _ephemeral_artifacts(cache, stage, output_paths, m.info, m.execution)
 
-        # Refuse to publish under a stale key if an input or the binary changed mid-run.
-        # A cache object is named by its content, but other processes touch it (LRU) or
-        # re-publish identical content, which changes its mtime, ctime or inode; for those
-        # only its presence and size are checked.
-        objects_dir = cache.objects_dir.resolve()
-        for p, before in pre_signatures.items():
-            if Path(before[0]).parent == objects_dir:
-                if not p.is_file() or p.stat().st_size != before[2]:
-                    raise RuntimeError(f"Cache object '{p}' disappeared while stage '{stage.name}' was running")
-                continue
-            if not p.is_file() or file_signature(p) != before:
-                raise RuntimeError(
-                    f"File '{p}' changed while stage '{stage.name}' was running; "
-                    "refusing to publish result under stale cache key"
-                )
         return cache.store(
             request_key=request_key,
             stage_name=stage.name,

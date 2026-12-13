@@ -238,7 +238,7 @@ class Stage:
     uses_config_file: bool = False
     track_shared_libs: bool = True
     hash_executable: bool = True
-    normalize_settings: bool = True
+    normalize_settings: bool = False
 
     def __post_init__(self) -> None:
         self.default_cache = normalize_cache_mode(self.default_cache)
@@ -268,12 +268,15 @@ class Stage:
         ignore_binary_hash: bool = False,
         default_cache: CacheMode | str | bool = CacheMode.USE,
         track_shared_libs: bool = True,
+        normalize_settings: bool = False,
     ) -> Stage:
         """Declaratively register a CLI stage without writing a custom `build_command` lambda.
 
         - `input_flags`: maps input slot name -> CLI flag (list inputs repeat the flag).
           Use an empty flag for a positional input or output path.
         - `setting_flags`: maps flat scalar setting name -> CLI flag (optional).
+        - `normalize_settings`: convert integral floats to integers before both keying
+          and execution. Only enable this for commands that accept that conversion.
         - `config_flag`: if set (e.g. `"--config"`), writes the entire nested `settings` dict
           to a temporary JSON file and passes `[config_flag, <path>]`, ideal for stages with
           many nested options.
@@ -350,6 +353,7 @@ class Stage:
             default_cache=default_cache,
             uses_config_file=config_flag is not None,
             track_shared_libs=track_shared_libs,
+            normalize_settings=normalize_settings,
             build_command=build_cmd,
         )
 

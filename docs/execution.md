@@ -97,6 +97,30 @@ Native library tracking uses `ldd` and `readelf`. It excludes base system
 libraries and normally follows direct dependencies only. With no
 `readelf`, the fallback may include transitive dependencies.
 
+## What makes a cache hit valid
+
+Pass a path to use its current contents. A `cache.raw_file(path)` or
+`run.raw_file(path)` handle records the content ID at creation. Reusing the
+handle after an edit raises an error, even on a warm cache. Pass the path
+again or create a fresh handle to use the edited file. Keep inputs stable
+throughout a run. Praxic checks file signatures for changes during hashing,
+before launch and after execution. It does not snapshot external files.
+
+Command settings distinguish `1` from `1.0` and `0.0` from `-0.0`. For a
+command that should receive integers in all these cases, use
+`Stage.from_cli(..., normalize_settings=True)`. This converts integral
+floats to integers recursively for both execution and reuse. Module settings
+still use their declared types.
+
+On upgrade, requests containing integers, integral floats or containers
+get new keys. Earlier cache entries could represent a different argument
+spelling, including inside a list or dictionary. Other requests keep their
+keys. The on-disk record format stays at version 2. A record with a wrong
+version or mismatched request key counts as a miss, even if its output
+hashes are valid. Start a fresh pool with the same version on every worker.
+If an older run may have used a stale external handle, refresh the affected
+stages or use a fresh cache. The old records cannot reveal that mistake.
+
 ## Which Python helpers affect reuse?
 
 For a local `@python_stage`, Praxic hashes the defining module or script and
@@ -131,6 +155,7 @@ Use real source paths, or set `hash_package=False` and list **all** helper
 sources in `code_files`. This disables both import discovery and the
 whole-package hash. Directory declarations skip dot directories,
 `__pycache__` and nested directory symlinks. List external targets explicitly.
+
 
 ## Worker pools (experimental)
 

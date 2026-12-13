@@ -23,7 +23,7 @@ from pathlib import Path, PosixPath
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping
 
 from ._format import _OBJECT_NAME_RE, _validate_hex64
-from .hashing import blake3_file, blake3_json, normalize_integral_floats
+from .hashing import blake3_file, blake3_json, normalize_integral_floats, setting_text
 
 
 if TYPE_CHECKING:
@@ -290,7 +290,10 @@ def _pid_is_alive(pid: int) -> bool:
         return True
 
 
-def file_signature(path: str | os.PathLike[str]) -> tuple[str, int, int, int, int]:
+FileSignature = tuple[str, int, int, int, int]
+
+
+def file_signature(path: str | os.PathLike[str]) -> FileSignature:
     """Return `(resolved_path, st_ino, st_size, st_mtime_ns, st_ctime_ns)` for drift detection."""
     p = Path(path).resolve()
     st = p.stat()
@@ -392,6 +395,21 @@ class CacheStats:
     ephemeral_bytes: int = 0
     shared_count: int = 0
     shared_bytes: int = 0
+
+
+def _matches_request(record: Any, key: str) -> bool:
+    return (isinstance(record, dict) and type(record.get("v")) is int
+            and record["v"] == 2 and record.get("request_key") == key)
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    """Finish a private metadata file before publishing it, even on a short write."""
+    remaining = memoryview(data)
+    while remaining:
+        written = os.write(fd, remaining)
+        if written <= 0:
+            raise OSError(errno.EIO, "No progress writing metadata")
+        remaining = remaining[written:]
 
 
 def _append_line(path: Path, line: str) -> None:
@@ -1034,32 +1052,37 @@ class Cache:
 
     def hash_file(self, path: str | os.PathLike[str]) -> str:
         """Hash a file with BLAKE3, memoized by `(path, inode, size, mtime_ns, ctime_ns)`."""
+        return self._hash_with_signature(path)[0]
+
+    def _hash_with_signature(self, path: str | os.PathLike[str]) -> tuple[str, FileSignature]:
+        """Bind the digest to the signature used for subsequent drift checks."""
         sig = file_signature(path)
         with self._memo_lock:
             cached = self._stat_hash_memo.get(sig)
         if cached is not None:
-            return cached
+            return cached, sig
         digest = blake3_file(sig[0])  # outside the lock: two threads may hash one file, both get the same digest
-        # Re-verify file didn't change while hashing before memoizing.
-        if file_signature(sig[0]) == sig:
-            with self._memo_lock:
-                self._stat_hash_memo[sig] = digest
-        return digest
+        if file_signature(path) != sig:
+            raise RuntimeError(f"File '{path}' changed while hashing")
+        with self._memo_lock:
+            self._stat_hash_memo[sig] = digest
+        return digest, sig
 
     def raw_file(self, path: str | os.PathLike[str], *, name: str = "file") -> Artifact:
-        """Wrap an external input file as an Artifact identified by its BLAKE3 content hash."""
-        p = Path(path).resolve()
-        st = p.stat()
-        digest = self.hash_file(p)
+        """Record a file's content ID. A stage refuses the handle if the bytes have changed."""
+        return self._raw_file(path, name)[0]
+
+    def _raw_file(self, path: str | os.PathLike[str], name: str) -> tuple[Artifact, FileSignature]:
+        digest, sig = self._hash_with_signature(path)
         return Artifact(
-            path=p,
+            path=Path(sig[0]),
             content_id=digest,
             name=name,
             stage="input",
             request_key=None,
             cached=True,
-            size_bytes=st.st_size,
-        )
+            size_bytes=sig[2],
+        ), sig
 
     def run(
         self,
@@ -1142,21 +1165,26 @@ class Cache:
         output_specs: Mapping[str, str] | None = None,
         env: Mapping[str, str] | None = None,
         *,
-        normalize_settings: bool = True,
+        normalize_settings: bool = False,
     ) -> str:
         """Compute the BLAKE3 request key for a stage invocation.
 
-        Integral floats in `settings` hash as ints unless `normalize_settings=False` (a stage
-        that can tell `1` from `1.0`, such as a Python function stage).
+        Set `normalize_settings=True` only when executing with integral floats
+        converted to integers. Ambiguous v2 keys get a new key even for integers.
         """
+        if normalize_settings:
+            settings = normalize_integral_floats(settings)
+        spellings = setting_text(settings)
         payload: dict[str, Any] = {
-            "v": 2,
+            "v": 3 if spellings else 2,
             "stage": stage_name,
             "code_hash": code_hash,
             "inputs": inputs,
-            "settings": normalize_integral_floats(settings) if normalize_settings else settings,
+            "settings": settings,
             "output_specs": dict(output_specs) if output_specs is not None else {"out": cls.default_extension},
         }
+        if spellings:
+            payload["setting_text"] = spellings
         if env:
             payload["env"] = dict(env)
         return blake3_json(payload)
@@ -1464,7 +1492,7 @@ class Cache:
                 discard(req_path)
                 return None
 
-            if not isinstance(record, dict):
+            if not _matches_request(record, request_key):
                 discard(req_path)
                 return None
 
@@ -1592,7 +1620,7 @@ class Cache:
         fd = os.open(str(req_tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         try:
             try:
-                os.write(fd, (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+                _write_all(fd, (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8"))
                 try:
                     os.fsync(fd)
                 except OSError:
@@ -1781,8 +1809,7 @@ class Cache:
                     record = json.loads(p.read_bytes())
                 except (OSError, ValueError):
                     continue
-                if not (isinstance(record, dict) and record.get("v") == 2
-                        and record.get("request_key") == p.stem and "outputs" in record):
+                if not _matches_request(record, p.stem) or "outputs" not in record:
                     continue
             records.append(p)
         return records
@@ -1801,7 +1828,7 @@ class Cache:
                 removed += 1
                 continue
 
-            if not isinstance(record, dict):
+            if not _matches_request(record, req_path.stem):
                 req_path.unlink(missing_ok=True)
                 removed += 1
                 continue
@@ -2119,7 +2146,7 @@ class Cache:
                 record = json.loads(req_path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            if not isinstance(record, dict):
+            if not _matches_request(record, req_path.stem):
                 continue
             if not prefix:
                 matches.append(record)

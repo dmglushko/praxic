@@ -184,14 +184,14 @@ def test_inputs_settings_env_and_output_specs_select_the_request(kit: StageKit) 
     other = kit.root / "elsewhere.txt"
     other.write_text("two")
     assert run_one(inputs={"inp": other}, settings={"tag": "t"}) == "HIT"
-    # Environment overrides are part of the key; integral floats hash as ints for CLI stages.
+    # Environment overrides and the spelling of numeric arguments are part of the key.
     assert run_one(inputs={"inp": data}, settings={"tag": "t"}, env={"PRAXIC_TEST_FLAG": "1"}) == "MISS"
     assert run_one(inputs={"inp": data}, settings={"tag": "t"}, env={"PRAXIC_TEST_FLAG": "1"}) == "HIT"
     assert run_one(settings={"tag": "t", "sleep": 0}) == "MISS"
-    assert run_one(settings={"tag": "t", "sleep": 0.0}) == "HIT"
+    assert run_one(settings={"tag": "t", "sleep": 0.0}) == "MISS"
     key_int = Cache.compute_request_key("s", "c", {}, {"n": 1})
-    assert key_int == Cache.compute_request_key("s", "c", {}, {"n": 1.0})
-    assert key_int != Cache.compute_request_key("s", "c", {}, {"n": 1.0}, normalize_settings=False)
+    assert key_int != Cache.compute_request_key("s", "c", {}, {"n": 1.0})
+    assert key_int == Cache.compute_request_key("s", "c", {}, {"n": 1.0}, normalize_settings=True)
     assert key_int != Cache.compute_request_key("s", "c", {}, {"n": 1}, output_specs={"out": ".txt"})
 
 

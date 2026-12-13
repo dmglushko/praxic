@@ -49,7 +49,7 @@ from pathlib import Path
 from typing import Any
 
 from .benchmark import measure
-from .cache import Artifact, Cache, file_signature
+from .cache import Artifact, Cache
 from .engine import EngineExecutor, MemoryFailure, TaskHandedOff, TaskReleased, TaskSlot, detect_gpus
 from .executor import ExecutionRequest, Executor, LocalExecutor, StageCancelled
 from .hashing import blake3_bytes, blake3_file, canonical_json
@@ -922,7 +922,7 @@ def run_task_spec(
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> dict[str, Artifact]:
     """Execute a task another worker submitted, from its spec and template, and publish it."""
-    from ._local import _oversubscription
+    from ._local import _before_start, _check_files, _oversubscription
 
     tmpl = str(spec["template"])
     stage_dir = cache.make_temp_path()
@@ -934,7 +934,9 @@ def run_task_spec(
         temp_outputs = {name: (stage_dir / rel, ext) for name, (rel, ext) in spec["outputs"].items()}
         info_path = stage_dir / "info.json"
         slot = TaskSlot(**spec["slot"], key=spec["tid"], on_event=on_event)
+        signatures = {Path(p): tuple(sig) for p, sig in spec["pre_signatures"]}
         request = ExecutionRequest(
+            before_start=_before_start(cache, spec["stage"], signatures),
             stage_name=spec["stage"],
             command=command,
             env=env,
@@ -957,18 +959,7 @@ def run_task_spec(
                 f"Stage '{spec['stage']}' requested {over[0]} threads on {over[1]} usable CPUs; "
                 "its timings are oversubscribed (give the job more CPUs, or fewer threads)"
             )
-        objects_dir = cache.objects_dir.resolve()
-        for path_text, before in spec.get("pre_signatures") or []:
-            p = Path(path_text)
-            if Path(before[0]).parent == objects_dir:
-                if not p.is_file() or p.stat().st_size != before[2]:
-                    raise RuntimeError(f"Cache object '{p}' disappeared while stage '{spec['stage']}' was running")
-                continue
-            if not p.is_file() or list(file_signature(p)) != list(before):
-                raise RuntimeError(
-                    f"File '{p}' changed while stage '{spec['stage']}' was running; "
-                    "refusing to publish result under stale cache key"
-                )
+        _check_files(cache, spec["stage"], signatures)
         return cache.store(
             request_key=spec["request_key"],
             stage_name=spec["stage"],
