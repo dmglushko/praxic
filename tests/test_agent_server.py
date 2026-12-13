@@ -76,6 +76,10 @@ def test_stdio(tmp_path):
         "checks": [{"name": "limit", "output": "score", "op": "<=", "value": 4}],
     }
     (tmp_path / "report.json").write_text(json.dumps(report))
+    stage = {"stage": "score", "status": "MISS", "cached": False, "reused": False, "dry_run": False,
+             "execution": {"benchmark": {"repeats": 2, "warmup": 0}, "varying_info_fields": ["Private key"]}}
+    measured = {**report, "branches": [{**report["branches"][0], "stages": [stage]}]}
+    (tmp_path / "measured.json").write_text(json.dumps(measured))
     (tmp_path / "checks.json").write_text(json.dumps(protocol))
     (tmp_path / "table.csv").write_text("case,method,n,score,time\nx,a,1,3,2\nx,b,1,4,1\n")
     spec = {
@@ -132,6 +136,9 @@ def test_stdio(tmp_path):
             assert audited["counts"]["fresh"] == 0
             assert audited["flags"][0]["kind"] == "duplicate_report"
             assert "requests" not in audited
+            varied = await call("audit_measurements", runs=["measured.json"])
+            assert varied["flags"][0]["kind"] == "varying_info"
+            assert varied["flags"][0]["fields"] == 1 and "Private key" not in str(varied)
             verification = await call("verify", report_path=".", protocol_path="checks.json")
             assert verification["status"] == "pass"
             assert "branches" not in verification["checks"][0]

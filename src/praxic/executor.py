@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from . import _launch_control
 
@@ -178,6 +178,9 @@ class ExecutionRequest:
     on_start: Callable[[int], None] | None = field(default=None, compare=False)
     before_start: Callable[[], None] | None = field(default=None, compare=False)
     cpu_limit: int | None = None
+    # Direct executor calls default to full capture. Measured stages only
+    # need the end of each stream to explain a failure.
+    log_tail_bytes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -220,6 +223,14 @@ class Executor(abc.ABC):
 
 
 _EXECUTOR_INIT_LOCK = threading.Lock()
+
+
+def _read_log(stream: BinaryIO, limit: int | None) -> str:
+    size = stream.seek(0, os.SEEK_END)
+    start = max(0, size - limit) if limit is not None else 0
+    stream.seek(start)
+    prefix = f"[{start} earlier bytes omitted]\n" if start else ""
+    return prefix + stream.read(size - start).decode("utf-8", errors="replace")
 
 
 class LocalExecutor(Executor):
@@ -303,6 +314,8 @@ class LocalExecutor(Executor):
         return proc.wait(), None
 
     def run(self, request: ExecutionRequest) -> ExecutionResult:
+        if request.log_tail_bytes is not None and (type(request.log_tail_bytes) is not int or request.log_tail_bytes < 1):
+            raise ValueError("log_tail_bytes must be a positive integer or None")
         env = None
         if request.env is not None:
             env = os.environ.copy()
@@ -390,10 +403,8 @@ class LocalExecutor(Executor):
             if cpu_user_s is not None and cpu_sys_s is not None and wall_time_s > 0.0:
                 cpu_efficiency = (cpu_user_s + cpu_sys_s) / wall_time_s
 
-            out_fp.seek(0)
-            err_fp.seek(0)
-            stdout = out_fp.read().decode("utf-8", errors="replace")
-            stderr = err_fp.read().decode("utf-8", errors="replace")
+            stdout = _read_log(out_fp, request.log_tail_bytes)
+            stderr = _read_log(err_fp, request.log_tail_bytes)
 
         environment = collect_host_environment(request.env)
         if request.cpu_limit is not None and hasattr(os, "sched_setaffinity") and environment["cpu_count"]:

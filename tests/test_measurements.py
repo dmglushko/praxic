@@ -256,3 +256,70 @@ def test_repeated_id_with_changed_identity_is_incomplete(tmp_path):
     assert result["status"] == "incomplete"
     assert result["counts"]["unknown"] == 1
     assert "measurement ID" in result["issues"][0]
+
+
+def test_stable_files_do_not_hide_varying_measurements(tmp_path):
+    counter = tmp_path / "count"
+    command = """import json, sys
+from pathlib import Path
+counter = Path(sys.argv[1])
+n = int(counter.read_text()) + 1 if counter.exists() else 0
+counter.write_text(str(n))
+Path(sys.argv[3]).write_text("identical")
+info = {"time": n, "score": n, "typed": n == 1 if n == 1 else 1,
+        "zero": -0.0 if n == 1 else 0.0, "nested": {"v": [n]}, "fixed": n > 0}
+if n == 2:
+    info["sometimes"] = None
+Path(sys.argv[5]).write_text(json.dumps(info))
+"""
+    score = Stage.from_cli("score", binary=sys.executable, extra_args=["-c", command, str(counter)],
+                           info_flag="--info")
+
+    def pipeline(run):
+        return {"score": run.run_stage(score).info["score"]}
+
+    cache = Cache(tmp_path / "cache")
+    report = run_experiment(pipeline, cache=cache, repeats=3, warmup=1)
+    assert report.branches[0].result == {"score": 3}
+    trace = report.branches[0].stages[0]
+    assert "final repeat" in trace.warnings[0]
+    assert trace.execution["benchmark"]["info_time_s"]["samples"] == [1, 2, 3]
+    saved = report.save(tmp_path / "first")
+    hit = run_experiment(pipeline, cache=cache).save(tmp_path / "cached")
+    result = audit(saved, hit)
+    fresh, cached = observations(result)
+    assert fresh["determinism"] == "same_bytes"
+    assert fresh["varying_info_fields"] == ["nested", "score", "sometimes", "typed", "zero"]
+    assert cached["varying_info_fields"] is None
+    assert result["flags"] == [{"kind": "varying_info", "request_key": trace.request_key,
+                                "observation": [0, 0, 0], "fields": 5}]
+    assert result["status"] == "complete"
+
+
+def test_invalid_info_variation_record_is_incomplete(tmp_path):
+    saved = synthetic(tmp_path / "run", {"varying_info_fields": ["time"]})
+    result = audit(saved)
+    assert "invalid info variation record" in result["issues"][0]
+    assert observations(result)[0]["varying_info_fields"] is None
+
+
+def test_verbose_stage_retains_bounded_failure_tail(tmp_path):
+    noisy = stage("verbose", "import sys; print('x' * 200000); sys.exit('y' * 200000 + ' important')")
+    with pytest.raises(RuntimeError, match="earlier bytes omitted") as exc:
+        run_experiment(lambda run: run.run_stage(noisy), cache=Cache(tmp_path / "cache"))
+    assert str(exc.value).endswith("important")
+    assert len(str(exc.value)) < 66000
+
+
+def test_direct_executor_can_capture_all_or_just_the_tail():
+    from praxic import ExecutionRequest, LocalExecutor
+
+    executor = LocalExecutor()
+    cmd = [sys.executable, "-c", "import sys;print('hello');sys.stderr.write('world')"]
+    result = executor.run(ExecutionRequest("logs", cmd))
+    assert result.stdout == "hello\n" and result.stderr == "world"
+    result = executor.run(ExecutionRequest("logs", cmd, log_tail_bytes=4))
+    assert result.stdout == "[2 earlier bytes omitted]\nllo\n"
+    assert result.stderr == "[1 earlier bytes omitted]\norld"
+    with pytest.raises(ValueError):
+        executor.run(ExecutionRequest("logs", cmd, log_tail_bytes=-1))

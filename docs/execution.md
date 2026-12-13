@@ -85,6 +85,14 @@ thread count affects a result.
 Register a command with `Stage.from_cli`. Its default output is `--out PATH`
 with extension `.bin`. An empty input or output flag passes a positional
 path. Set `info_flag` only for programs that write a JSON metrics file.
+Use a JSON object with unique keys and finite numbers. The [measurement
+audit](measurements.md) flags fields that vary across measured repeats.
+Keep scientific results in declared outputs or metrics. Local stages spool
+stdout and stderr to temporary files and retain up to 64 KiB from the end of
+each stream for diagnostics. Allow space for the full logs while the process
+runs. Direct calls to `LocalExecutor.run` capture the full text unless the
+request sets `log_tail_bytes`.
+
 Native library tracking uses `ldd` and `readelf`. It excludes base system
 libraries and normally follows direct dependencies only. With no
 `readelf`, the fallback may include transitive dependencies.

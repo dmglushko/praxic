@@ -82,6 +82,12 @@ For fresh calls:
 - `determinism` is `same_bytes` (all runs, warmup included, wrote identical
   outputs), `differed` (with `differing_outputs`), `single_run` (one run, so
   nothing was compared) or `unknown`.
+- `varying_info_fields` lists top-level fields that changed across **measured**
+  repeats, excluding the timing field `time`. A missing field differs from a
+  field set to null. The check compares JSON types and nested values, including
+  changes in metadata. An empty list means no differences were observed.
+  A null value means no comparison is available, as with one measured run,
+  a cache hit or an older report. Results retain the last measured values.
 - `timing` holds the saved headline values `time_s` (the stage's own
   reported time), `wall_time_s` and `max_rss_kb`, and `statistics`. Each
   recorded summary (`wall_time_s`, `info_time_s`, `cpu_user_s`, `cpu_sys_s`,
@@ -109,6 +115,10 @@ For fresh calls:
   Each variant lists its observations.
 - `nondeterministic_repeats`: repeated runs of one fresh call wrote different
   bytes.
+- `varying_info` gives the number of fields that changed in a fresh call.
+  Check these fields before reporting a score, even when output files were
+  byte-identical. The read-only agent receives the count without the names
+  or values.
 - `inconsistent_stage`: one request key was saved under different stage names.
 
 ## Limitations

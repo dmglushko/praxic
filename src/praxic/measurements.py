@@ -240,7 +240,7 @@ def audit_measurements(*runs: str | os.PathLike[str]) -> dict[str, Any]:
 
     for obs, _ in calls:
         if obs["kind"] != "fresh":
-            for key in ("repeats", "warmup", "determinism", "timing", "host"):
+            for key in ("repeats", "warmup", "determinism", "timing", "host", "varying_info_fields"):
                 obs[key] = None
             obs.pop("differing_outputs", None)
 
@@ -311,6 +311,13 @@ def _observation(report: int, digest: str, branch: int, step: int, stage: dict[s
                     summary = None
                 statistics[key] = summary
     determinism, differing = _determinism(execution, repeats, warmup)
+    varying_info = execution.get("varying_info_fields")
+    if kind == "fresh" and "varying_info_fields" in execution and (
+        not isinstance(varying_info, list) or not all(isinstance(k, str) and k != "time" for k in varying_info)
+        or len(set(varying_info)) != len(varying_info) or repeats is None or repeats < 2
+    ):
+        issues.append(f"{where}: invalid info variation record")
+        varying_info = None
     obs: dict[str, Any] = {
         "report": report, "sha256": digest, "branch": branch, "step": step,
         "stage": stage["stage"], "group": stage.get("group") if isinstance(stage.get("group"), str) else None,
@@ -319,6 +326,7 @@ def _observation(report: int, digest: str, branch: int, step: int, stage: dict[s
         "kind": kind, "measurement_id": measurement_id, "same_execution_as": None, "content_ids": content_ids,
         "repeats": repeats, "warmup": warmup if repeats is not None else None,
         "determinism": determinism, "differing_outputs": differing,
+        "varying_info_fields": varying_info,
         "timing": {
             "time_s": _num(stage.get("time_s")),
             "wall_time_s": _num(stage.get("wall_time_s")),
@@ -355,6 +363,11 @@ def _requests(observations: list[dict[str, Any]], flags: list[dict[str, Any]]) -
         if len(stages) > 1:
             flags.append({"kind": "inconsistent_stage", "request_key": first["request_key"], "stages": stages})
         for obs in observations_:
+            if obs["varying_info_fields"]:
+                # The read-only server returns flags, so keep stage-provided
+                # keys and values out of the summary.
+                flags.append({"kind": "varying_info", "request_key": obs["request_key"],
+                              "observation": _refs([obs])[0], "fields": len(obs["varying_info_fields"])})
             if obs["determinism"] == "differed":
                 flags.append({"kind": "nondeterministic_repeats", "request_key": obs["request_key"],
                               "observation": _refs([obs])[0], "outputs": obs["differing_outputs"]})
