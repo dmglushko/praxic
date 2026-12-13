@@ -1,0 +1,9 @@
+{
+  "format": "praxic-verification-protocol",
+  "version": 1,
+  "name": "birthday-simulation",
+  "checks": [
+    {"name": "estimate within one percentage point", "output": "absolute_error", "op": "<", "value": 0.01},
+    {"name": "observed variation across seeds", "output": "standard_error", "op": ">", "value": 0}
+  ]
+}

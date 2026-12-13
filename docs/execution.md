@@ -1,0 +1,71 @@
+# Planning, execution and reuse
+
+## Plan from a script
+
+An experiment passes a Python function to `experiment_main`. Run the script
+with `--help` to list its options. `--count --json` executes the Python
+control flow and probes the cache without running stages. Plan only trusted
+scripts. Even discovery can run arbitrary top-level Python.
+
+- `requests` counts calls and `distinct` counts unique request keys.
+  `shared` is the difference. Of the distinct keys, `cached` are already
+  available and `new` would have to run.
+- A cold plan that needs to read a missing value stops at that read.
+  Check `partial`, `warnings` and `resources.provisional` before using the
+  counts for scheduling. A placeholder can lead to different downstream
+  keys once the bytes are available.
+- Set `PRAXIC_PLAN_JSON` to a dedicated output file to collect the same
+  data alongside human-readable `--count` output. This file is replaced on
+  each request. Planning may initialize an empty cache directory.
+
+Use `--cores 4` to explore branches concurrently, with `--lazy` to overlap
+independent stage calls. Use `--select method=greedy` for a subset. Choices
+discovered during execution can be renumbered when other paths are skipped.
+Compare runs by explicit case outputs. `--collect --out DIR` replays the
+whole experiment and refuses to compute missing results by default.
+
+## Make the cache policy explicit
+
+| Stage policy | Read persistent results | Publish new results |
+| --- | --- | --- |
+| `use` (default) | yes | yes |
+| `read_only` | yes | no |
+| `refresh` | no | yes |
+| `off` | no | no |
+
+All four policies share identical requests within the same experiment.
+A read-only miss can still execute. Use `run_experiment(..., require_cached=True)`
+to prohibit that. Use `repeats` and `warmup` on a fresh execution to measure a
+stage multiple times. Praxic checks the resulting files for differing bytes
+and records discrepancies in the execution metadata. Include `threads` if
+thread count affects a result.
+
+Register a command with `Stage.from_cli`. Its default output is `--out PATH`
+with extension `.bin`. An empty input or output flag passes a positional
+path. Set `info_flag` only for programs that write a JSON metrics file.
+Native library tracking uses `ldd` and `readelf`. It excludes base system
+libraries and normally follows direct dependencies only. With no
+`readelf`, the fallback may include transitive dependencies.
+
+## Worker pools (experimental)
+
+Pool workers share a cache and a filesystem supporting atomic hard links.
+Use a fresh run ID. Plan once, start one process per worker with the same
+script and environment, then collect. For a small local trial on Linux,
+run from the repository root with the virtual environment active.
+
+```sh
+export PRAXIC_CACHE_DIR="$PWD/.praxic_cache"
+python examples/simulate.py --pool-plan trial --workers 1
+python examples/simulate.py --pool-worker trial
+python examples/simulate.py --pool-status trial
+python examples/simulate.py --pool-collect trial --out runs/trial
+```
+
+For a cluster, supply the submission script and job resources appropriate
+to the site. Make sure workers see the same inputs, executables, Python
+installation and cache. Use `PRAXIC_CACHE_LOCK_MODE=lockfile` when creating a
+shared cache where advisory file locking is unsuitable. The cache records
+the lock mode and refuses to mix modes. Keep the environment consistent
+between the planning, worker and collection jobs. Praxic does not submit
+jobs to a scheduler itself.

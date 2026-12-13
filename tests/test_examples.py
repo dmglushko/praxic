@@ -54,6 +54,8 @@ def test_optimize(tmp_path):
 
 def test_simulate(tmp_path):
     report = run_twice(tmp_path, "simulate.py", 1)
+    from praxic import verify
+    assert verify(tmp_path / "first", EXAMPLES / "birthday-checks.json")["status"] == "pass"
     assert report["cache_misses"] == 8
     branch = report["branches"][0]
     stages = branch["stages"]
@@ -63,3 +65,22 @@ def test_simulate(tmp_path):
     assert 0.50 < outputs["probability"] < 0.52
     assert 0 < outputs["standard_error"] < 0.01
     assert outputs["absolute_error"] < 0.01
+
+
+def test_native_sort_example(tmp_path, monkeypatch):
+    from praxic import Stage, run_experiment
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PRAXIC_CACHE_DIR", str(tmp_path / "cache"))
+    Path("data.txt").write_text("beta\nalpha\n")
+    sort = Stage.from_cli(
+        "sort", binary="sort", input_flags={"source": ""},
+        output_flags={"out": "--output"}, output_specs={"out": ".txt"},
+    )
+
+    def experiment(run):
+        return {"sorted": run.run_stage(sort, inputs={"source": "data.txt"}, env={"LC_ALL": "C"})}
+
+    report = run_experiment(experiment)
+    assert report.branches[0].outputs["sorted"].path.read_text() == "alpha\nbeta\n"
+    assert run_experiment(experiment).cache_hits == 1

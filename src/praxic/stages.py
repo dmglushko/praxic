@@ -272,6 +272,7 @@ class Stage:
         """Declaratively register a CLI stage without writing a custom `build_command` lambda.
 
         - `input_flags`: maps input slot name -> CLI flag (list inputs repeat the flag).
+          Use an empty flag for a positional input or output path.
         - `setting_flags`: maps flat scalar setting name -> CLI flag (optional).
         - `config_flag`: if set (e.g. `"--config"`), writes the entire nested `settings` dict
           to a temporary JSON file and passes `[config_flag, <path>]`, ideal for stages with
@@ -292,11 +293,10 @@ class Stage:
                 val = call.inputs.get(in_name)
                 if val is None:
                     continue
-                if isinstance(val, list):
-                    for art in val:
-                        cmd.extend([flag, str(art.path)])
-                else:
-                    cmd.extend([flag, str(val.path)])
+                for art in val if isinstance(val, list) else [val]:
+                    if flag:
+                        cmd.append(flag)
+                    cmd.append(str(art.path))
 
             if config_flag is not None:
                 if call.config_path is None:
@@ -313,7 +313,9 @@ class Stage:
                     cmd.extend([flag, str(v)])
 
             for out_name, flag in out_flags.items():
-                cmd.extend([flag, str(call.outputs[out_name])])
+                if flag:
+                    cmd.append(flag)
+                cmd.append(str(call.outputs[out_name]))
 
             if info_flag is not None:
                 cmd.extend([info_flag, str(call.info_path)])

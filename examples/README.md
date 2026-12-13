@@ -8,6 +8,7 @@ python examples/optimize.py --count
 python examples/optimize.py --out runs/tours
 python examples/simulate.py --count
 python examples/simulate.py --out runs/birthdays
+praxic verify runs/birthdays examples/birthday-checks.json
 ```
 
 Open each run's `report.csv` for the results or `report.json` for the stage
@@ -29,3 +30,8 @@ Each of eight seeds generates 5,000 rooms of 23 people with independent,
 uniform birthdays over 365 days. The report gives the estimated probability
 of a match, the standard error across replications, and the absolute error
 against the exact probability (about 0.5073). Check that `absolute_error < 0.01`.
+
+On a cold cache the tour plan is partial because the starting points depend
+on the matrix. Use `--count --json` to see which requests the planner can
+resolve. After the run, check both starting points with
+`praxic verify runs/tours examples/tour-checks.json`.

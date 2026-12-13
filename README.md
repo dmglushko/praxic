@@ -1,3 +1,155 @@
 # Praxic
 
-Praxic runs computational experiments with a content-addressed cache and runtime branching.
+Praxic runs computational experiments in Python. Wrap an executable or a
+Python function as a stage, read its result, then decide which experiments
+to run next. Save the results so someone else can check a claim or compare
+two implementations.
+
+Suppose you rebuild a data generator. Praxic reruns it because the executable
+changed. If the generated dataset has the same bytes, an expensive analysis
+that reads it can still use its cached result.
+
+## Try it on Linux or WSL
+
+Use Python 3.11 or newer. The core package needs only `blake3` at runtime.
+Install from GitHub to use Praxic in another project.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install git+https://github.com/dmglushko/praxic.git
+```
+
+For the examples, clone the repository and install it in an active virtual
+environment. Run these commands from a new checkout.
+
+```sh
+git clone https://github.com/dmglushko/praxic.git
+cd praxic
+python -m pip install .
+python examples/optimize.py --count --json
+python examples/optimize.py --out runs/first
+python examples/optimize.py --count --json
+python examples/optimize.py --out runs/second
+praxic explain runs/second --against runs/first
+praxic verify runs/first examples/tour-checks.json --json
+praxic compare runs/first runs/second --match matrix start method --metric travel_time --better lower
+```
+
+The [tour experiment](examples/optimize.py) picks two starting points by
+reading a travel-time matrix. On an empty cache the plan stops at that read
+and reports `partial: true`. The first execution discovers four combinations
+of starting point and method. The next plan can see all four, with no new
+stage executions needed.
+
+The checks ask whether 2-opt saves over 10% at **each** start. The comparison
+pairs tours by the matrix's content ID, starting point and method. Running
+the same code twice should give four unchanged pairs. Try changing the
+tour implementation and saving a third run.
+
+The [birthday simulation](examples/simulate.py) uses eight explicit random
+seeds. It estimates the probability of a shared birthday and reports the
+standard error and the difference from the exact probability.
+
+```sh
+python examples/simulate.py --out runs/birthdays
+praxic verify runs/birthdays examples/birthday-checks.json
+```
+
+## Write an experiment
+
+Save this as `squares.py` and run `python squares.py --out runs/squares`.
+Python stages execute in a child interpreter, so put their definitions in
+an importable file and guard the entry point.
+
+```python
+from praxic import compare, experiment_main, load_value, python_stage
+
+@python_stage
+def square(inputs, *, n):
+    return n * n
+
+def experiment(run):
+    n = compare("number", [2, 3, 5])
+    result = square(run, n=n)
+    if not run.dry_run:
+        return {"n": n, "square": load_value(result)}
+
+if __name__ == "__main__":
+    raise SystemExit(experiment_main(experiment))
+```
+
+Praxic replays the experiment function to explore choices. Keep side effects
+inside stages. Pass files as inputs and random seeds as settings. For native
+programs, map arguments to flags with `Stage.from_cli`. This example wraps
+GNU sort and returns a file artifact.
+
+```python
+from praxic import Stage, run_experiment
+
+sort = Stage.from_cli(
+    "sort", binary="sort", input_flags={"source": ""},
+    output_flags={"out": "--output"}, output_specs={"out": ".txt"},
+)
+
+def experiment(run):
+    return {"sorted": run.run_stage(sort, inputs={"source": "data.txt"}, env={"LC_ALL": "C"})}
+
+run_experiment(experiment).save("runs/sorted")
+```
+
+## When can a result be reused?
+
+- A **request key** covers the stage name, code fingerprint, inputs, settings,
+  output formats and explicit environment. Native stages track the executable
+  and applicable direct shared libraries on Linux. Use `code_files` or
+  `version` for dependencies Praxic cannot see, such as a dynamically loaded
+  plugin. Inherited environment, hardware and external services can affect
+  results. Declare dependencies that matter.
+- An **artifact ID** is a BLAKE3 digest of the bytes produced. Later stages
+  consume that identity. `praxic explain RUN --against EARLIER --json` shows
+  what changed, even after cache eviction.
+- A **timing** belongs to the execution that measured it. Use
+  `cache="refresh"` to measure again. A cached or shared result cannot
+  satisfy a fresh timing check. For independent replications, make each
+  seed part of its request.
+
+The default cache is `.praxic_cache`. Set `PRAXIC_CACHE_DIR` to a dedicated
+directory to share work across checkouts. Use `praxic cache status`,
+`praxic cache inspect` and `praxic cache clean --max-gb 10` to inspect or
+limit it. Cleanup can evict results needed by unbundled runs.
+
+## Save and check evidence
+
+A saved run contains `report.json`, two CSV tables and any bundled artifacts.
+By default Praxic tries to hard-link returned artifacts on the same filesystem.
+Bundle intermediate files too before moving the run or retiring the cache.
+
+```sh
+praxic run bundle runs/first --stages
+praxic run status runs/first --stages --verify
+```
+
+- [Verification](docs/verification.md) checks recorded numbers against a
+  versioned JSON protocol. Exit codes are 0 for pass, 1 for fail, 2 for
+  invalid input and 3 for incomplete evidence.
+- [Comparison](docs/comparison.md) requires unique matching pairs. Declare
+  which outputs identify equivalent cases and which direction is better.
+- [Execution](docs/execution.md) covers cache behavior, workers and planning.
+- [Roadmap](docs/roadmap.md) describes the next experiments and open questions.
+
+Use trusted scripts, binaries, caches and saved runs. Praxic runs code with
+your permissions. Reports can include paths, hostnames, arguments, settings
+and environment details. Review them before sharing. Verification checks the
+report you supply and cannot independently establish how it was produced.
+
+## Development
+
+```sh
+python -m pip install -e '.[test]'
+python -m pytest -q
+```
+
+The native tests use a C compiler, `ldd` and `readelf`. Install the optional
+`dataframe` extra for pandas exports. Praxic is in alpha and is distributed
+under the [Apache License 2.0](LICENSE).
