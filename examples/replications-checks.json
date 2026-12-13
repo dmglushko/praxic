@@ -1,0 +1,9 @@
+{
+  "format": "praxic-verification-protocol",
+  "version": 1,
+  "name": "monte-carlo-branches",
+  "checks": [
+    {"name": "eight calls", "output": "evaluations", "op": "within", "value": 8, "tolerance": 0},
+    {"name": "absolute error below 0.125", "output": "absolute_error", "op": "<", "value": 0.125}
+  ]
+}
