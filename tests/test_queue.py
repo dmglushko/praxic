@@ -1,7 +1,6 @@
 import argparse
 import json
 import os
-import time
 from pathlib import Path
 
 import pytest
@@ -35,7 +34,8 @@ if name == "fail" or (name == "retry" and args.out.parent.name == "1"):
     sys.exit(7)
 if name == "timeout":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    subprocess.Popen([sys.executable, "-c", "import time, pathlib; time.sleep(1.7); pathlib.Path(__import__('sys').argv[1]).touch()", str(base / "escaped")])
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    (base / "timeout.child").write_text(str(child.pid))
     time.sleep(30)
 time.sleep(0.08)
 """
@@ -153,13 +153,14 @@ def test_failures_retries_dependencies_resume(plan, tmp_path):
 
 
 def test_timeout_kills_process_group_and_releases_capacity(plan, tmp_path):
-    path = plan(dict(id="timeout", timeout_s=0.4), dict(id="next"), cores=1)
+    # Allow for two Python interpreter starts on a shared CI worker.
+    path = plan(dict(id="timeout", timeout_s=2), dict(id="next"), cores=1)
     result = run_queue(path, tmp_path / "result")
     assert result["jobs"][0]["reason"] == "timeout"
     assert result["jobs"][1]["state"] == "succeeded"
     assert (tmp_path / "timeout.started").exists()
-    time.sleep(0.5)
-    assert not (tmp_path / "escaped").exists()
+    child = (tmp_path / "timeout.child").read_text()
+    assert not (Path("/proc") / child).exists()
 
 
 def test_real_experiment_main(plan, tmp_path, monkeypatch):
