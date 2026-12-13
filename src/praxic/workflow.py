@@ -131,22 +131,32 @@ class Workflow:
         return result
 
 
-def _parse(path: Path) -> Workflow:
-    data = _object(load_json(path.read_text(encoding="utf-8")), "workflow", "praxic_workflow",
-                   "inputs", "nodes", "sweeps", "labels", "artifacts", "metrics")
-    version = data.get("praxic_workflow")
-    if type(version) is not int or version != 1:
-        raise WorkflowError("expected praxic_workflow version 1")
+def _external_inputs(root: Path, data: dict) -> dict:
     inputs = _object(data.get("inputs", {}), "inputs")
     for name, spec in inputs.items():
         _object(spec, f"inputs.{name}", "path", "type")
         kind = spec.get("type")
         if not isinstance(kind, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_.+-]*(/[a-z0-9][a-z0-9_.+-]*)*", kind):
             raise WorkflowError(f"inputs.{name}: invalid type {kind!r}")
-        file = _relative(path.parent, spec.get("path"), name)
+        file = _relative(root, spec.get("path"), name)
         if not file.is_file():
             raise WorkflowError(f"inputs.{name}: missing file {file}")
+    return inputs
 
+
+def _check_sweep(key: str, values: Any) -> None:
+    if not isinstance(values, list) or any(type(v) not in (int, float, str, bool) for v in values):
+        raise WorkflowError(f"sweeps.{key}: expected a list of scalar choices")
+    Compare(values, name=key)
+
+
+def _parse(path: Path, data: Any) -> Workflow:
+    data = _object(data, "workflow", "praxic_workflow",
+                   "inputs", "nodes", "sweeps", "labels", "artifacts", "metrics")
+    version = data.get("praxic_workflow")
+    if type(version) is not int or version != 1:
+        raise WorkflowError("expected praxic_workflow version 1")
+    inputs = _external_inputs(path.parent, data)
     nodes = _object(data.get("nodes"), "nodes")
     if not nodes or "inputs" in nodes:
         raise WorkflowError("provide at least one node; 'inputs' is reserved")
@@ -157,9 +167,7 @@ def _parse(path: Path) -> Workflow:
 
     sweeps = _object(data.get("sweeps", {}), "sweeps")
     for key, values in sweeps.items():
-        if not isinstance(values, list) or any(type(v) not in (int, float, str, bool) for v in values):
-            raise WorkflowError(f"sweeps.{key}: expected a list of scalar choices")
-        Compare(values, name=key)
+        _check_sweep(key, values)
 
     graph = TopologicalSorter()
     edges = []
@@ -217,7 +225,9 @@ def load_workflow(path: str | Path) -> Workflow:
     """Read workflow.json or its directory without importing or executing module code."""
     try:
         file = Path(path).resolve()
-        return _parse(file / "workflow.json" if file.is_dir() else file)
+        if file.is_dir():
+            file = file / "workflow.json"
+        return _parse(file, load_json(file.read_text(encoding="utf-8")))
     except (OSError, ValueError, OverflowError, RecursionError, RuntimeError) as exc:
         raise WorkflowError(f"{path}: {exc}") from exc
 
