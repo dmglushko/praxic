@@ -15,11 +15,13 @@ def register(subparsers) -> None:
     listing = actions.add_parser("list", help="Index JSON files without executing code")
     listing.add_argument("root", type=Path)
     listing.add_argument("--kind", choices=KINDS)
+    listing.add_argument("--max-files", type=int, default=1000, help="JSON candidates to read (default 1000)")
+    listing.add_argument("--max-depth", type=int, default=8, help="Maximum depth, with root files at 0 (default 8)")
     listing.add_argument("--json", action="store_true")
 
 
 def dispatch(args: argparse.Namespace) -> int:
-    result = scan_workspace(args.root)
+    result = scan_workspace(args.root, max_files=args.max_files, max_depth=args.max_depth)
     if args.kind:
         result["items"] = [item for item in result["items"] if item["kind"] == args.kind]
     if args.json:

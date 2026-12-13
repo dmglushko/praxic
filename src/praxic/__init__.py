@@ -43,6 +43,7 @@ _EXPORTS = {
     "starters": ("create_project",),
     "starter_library": ("add_starter", "list_starters", "show_starter", "verify_starter"),
     "workflow": ("Workflow", "WorkflowError", "load_workflow", "validate_workflow", "plan_workflow", "run_workflow"),
+    "workspace": ("scan_workspace",),
     "config": ("Settings", "config_path", "load_config", "new_config", "read_config",
                "resolve_config", "save_config", "validate_config"),
     "project": ("pack_project", "project_inventory", "inspect_project", "restore_project"),

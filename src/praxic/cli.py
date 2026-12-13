@@ -24,6 +24,7 @@ from . import (
     slurm_workflow_cli,
     starter_cli,
     workflow_cli,
+    workspace_cli,
 )
 from .bundle import bundle_saved_run, format_bytes, saved_run_status
 from .cache import Cache
@@ -39,6 +40,7 @@ _COMMANDS = {
     "queue": queue_cli,
     "slurm": slurm_cli,
     "workflow": workflow_cli,
+    "workspace": workspace_cli,
 }
 
 
@@ -84,6 +86,7 @@ _GROUPS = {
         "preset": "Inspect and copy review templates",
     },
     "Manage files and cache": {
+        "workspace": "Find local projects, studies, queues and evidence",
         "cache": "Inspect or clean the stage cache",
         "exchange": "Transfer trusted cached results offline",
         "hash": "Compute BLAKE3 file digests",

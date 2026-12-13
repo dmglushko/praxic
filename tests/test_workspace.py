@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from praxic import workspace, workspace_cli
-from praxic.workspace import scan_workspace
+from praxic import scan_workspace, workspace, workspace_cli
+from praxic.cli import main
 
 
 def write(path, data):
@@ -50,6 +50,8 @@ def test_custom_documents_passive(tmp_path):
         "impact-snapshot": {"praxic_impact_snapshot": 1, "nodes": {"a": {}}},
         "table-provenance": {"format": "praxic-table-provenance", "version": 1,
                              "table": {"columns": ["SECRET"]}, "rows": [{}]},
+        "figure-provenance": {"format": "praxic-figure-provenance", "version": 1,
+                              "figure": {"series": [{}], "title": "Trial"}, "points": [{}, {}]},
         "verification-evidence": {"format": "praxic-verification-evidence", "version": 1, "checks": []},
         "verification-protocol": {"format": "praxic-verification-protocol", "version": 1, "checks": [{}]},
         "review-protocol": {"format": "praxic-review-protocol", "version": 1, "cases": [{}]},
@@ -70,6 +72,8 @@ def test_custom_documents_passive(tmp_path):
     assert items["run"]["summary"] == {"branches": 2, "errors": 1}
     assert items["config"]["summary"] == {"settings": 2}
     assert items["study"]["title"] == "Observations"
+    assert items["figure-provenance"]["title"] == "Trial"
+    assert items["figure-provenance"]["summary"] == {"points": 2, "series": 1}
     assert [i["path"] for i in result["items"]] == sorted(f"nested/custom-{n}.JSON" for n in range(len(docs)))
 
 
@@ -191,3 +195,45 @@ def test_warning_budget(tmp_path):
     result = scan_workspace(tmp_path)
     assert result["truncated"] and len(result["diagnostics"]) == 256
     assert result["diagnostics_omitted"] == 4
+
+
+def test_registered_cli_limits(tmp_path, capsys):
+    write(tmp_path / "study.json", STUDY)
+    write(tmp_path / "sub/notes.json", STUDY)
+    args = ["workspace", "list", str(tmp_path), "--kind", "study", "--json"]
+    assert main(args + ["--max-files", "3", "--max-depth", "0"]) == 0
+    assert json.loads(capsys.readouterr().out) == scan_workspace(tmp_path, max_depth=0, max_files=3)
+    assert main(args + ["--max-files", "0"]) == 2
+    assert "max_files" in json.loads(capsys.readouterr().out)["error"]
+
+
+@pytest.mark.parametrize("change", ["new_bytes", "linked", "symlink", "ancestor", "oversize", "fifo"])
+def test_open_requires_scanned_file(tmp_path, change):
+    path = write(tmp_path / "work" / "doc.json", STUDY)
+    item, = scan_workspace(tmp_path)["items"]
+    assert workspace.read_item(tmp_path, item) == path.read_bytes()
+    if change == "new_bytes":
+        # Identical summary and size, different bytes.
+        write(path, {**STUDY, "title": "ObservatiOns"})
+    elif change == "linked":
+        (tmp_path / "alias").hardlink_to(path)
+    elif change == "symlink":
+        path.symlink_to(path.rename(tmp_path / "moved"))
+    elif change == "ancestor":
+        path.parent.symlink_to(path.parent.rename(tmp_path / "moved"), target_is_directory=True)
+    elif change == "oversize":
+        with path.open("wb") as stream:
+            stream.truncate(1 << 30)
+    else:
+        path.unlink()
+        os.mkfifo(path)
+    with pytest.raises((ValueError, OSError)):
+        workspace.read_item(tmp_path, item)
+
+
+@pytest.mark.parametrize("relative", ["/abs/doc.json", "../notes.json", "sub/../notes.json", "./notes.json"])
+def test_reopen_only_accepts_confined_paths(tmp_path, relative):
+    write(tmp_path / "notes.json", STUDY)
+    item, = scan_workspace(tmp_path)["items"]
+    with pytest.raises(ValueError):
+        workspace.read_item(tmp_path, {**item, "path": relative})

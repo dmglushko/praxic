@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-import json
-import math
+import hashlib
 import os
 import stat
 from pathlib import Path
+
+from ._evidence import load_json
+from ._files import directory, read_file
+from ._format import _validate_hex64
+
+__all__ = ["scan_workspace"]
 
 _MARKERS = {
     "praxic_workflow": "workflow",
@@ -23,6 +28,7 @@ _FORMATS = {
     "praxic-verification-protocol": "verification-protocol",
     "praxic-verification-evidence": "verification-evidence",
     "praxic-table-provenance": "table-provenance",
+    "praxic-figure-provenance": "figure-provenance",
 }
 KINDS = tuple(sorted([*_MARKERS.values(), *_FORMATS.values(), "run", "study", "queue-plan", "queue-status"]))
 _SKIP = {
@@ -40,18 +46,6 @@ _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 def _require(condition):
     if not condition:
         raise ValueError
-
-
-def _unique(pairs):
-    result = dict(pairs)
-    _require(len(result) == len(pairs))
-    return result
-
-
-def _number(value):
-    result = float(value)
-    _require(math.isfinite(result))
-    return result
 
 
 def _string(value):
@@ -160,6 +154,10 @@ def _summary(kind, doc):
         return counts("metrics", "settings", "match")
     if kind in ("verification-protocol", "verification-evidence"):
         return {"checks": rows("checks")}
+    if kind == "figure-provenance":
+        figure = doc.get("figure")
+        _require(isinstance(figure, dict) and isinstance(figure.get("series"), list))
+        return {"points": rows("points"), "series": len(figure["series"])}
     if kind == "table-provenance":
         table = doc.get("table")
         _require(isinstance(table, dict) and isinstance(table.get("columns"), list))
@@ -169,36 +167,51 @@ def _summary(kind, doc):
     return {"jobs": rows("jobs")}
 
 
-def _item(path, doc):
+def _item(path, doc, raw):
     kind = _kind(doc)
     if kind is None:
         return None
     field = {"study": "title", "preset": "title", "module": "name",
              "verification-protocol": "name", "review-protocol": "name"}.get(kind)
     title = doc.get(field) if field else None
+    if kind == "figure-provenance" and isinstance(doc.get("figure"), dict):
+        title = doc["figure"].get("title")
     if not _string(title) or not title.isprintable() or "<" in title or ">" in title:
         file = Path(path)
         title = file.stem
         if file.parent.name and title.lower() in ("workflow", "report", "praxic", "status", "provenance",
                                                   "workflow-snapshot", "suite", "queue", "checks"):
             title = file.parent.name
-    return {"path": path, "kind": kind, "title": title.strip()[:96] or kind, "summary": _summary(kind, doc)}
+    item = {"path": path, "kind": kind, "title": title.strip()[:96] or kind,
+            "summary": _summary(kind, doc), "sha256": hashlib.sha256(raw).hexdigest()}
+    # A recorded digest is only a hint for finding related documents locally.
+    # Never use paths supplied by the file itself for discovery.
+    if kind in ("table-provenance", "figure-provenance", "citation"):
+        source, table = doc.get("source"), doc.get("table")
+        report = doc.get("report_sha256") if kind == "citation" else (
+            source.get("sha256") if isinstance(source, dict) else None)
+        if _validate_hex64(report):
+            item["report_sha256"] = report
+        if kind == "figure-provenance" and isinstance(table, dict) and _validate_hex64(table.get("provenance_sha256")):
+            item["table_provenance_sha256"] = table["provenance_sha256"]
+    return item
 
 
-def _open_root(root):
-    # Check every component, including ancestors of the requested directory.
-    path = Path(root)
-    fd = os.open(path.anchor or ".", _DIRECTORY)
-    try:
-        parts = path.parts[1:] if path.anchor else path.parts
-        for part in parts:
-            child = os.open(part, _DIRECTORY, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        return fd
-    except BaseException:
-        os.close(fd)
-        raise
+def _unchanged(stream, before, raw):
+    after = os.fstat(stream.fileno())
+    return (len(raw) == before.st_size == after.st_size and after.st_nlink == 1
+            and before.st_mtime_ns == after.st_mtime_ns and before.st_ctime_ns == after.st_ctime_ns)
+
+
+def read_item(root, item):
+    """Read exactly the selected document again before handing it to an editor."""
+    with directory(Path(root)) as fd, read_file(fd, item["path"]) as stream:
+        info = os.fstat(stream.fileno())
+        if info.st_nlink == 1 and info.st_size <= _FILE_BYTES:
+            raw = stream.read(info.st_size)
+            if _unchanged(stream, info, raw) and hashlib.sha256(raw).hexdigest() == item["sha256"]:
+                return raw
+    raise ValueError("This document changed after scanning. Refresh the workspace and select it again.")
 
 
 def scan_workspace(root, *, max_files=1000, max_depth=8) -> dict:
@@ -229,8 +242,7 @@ def scan_workspace(root, *, max_files=1000, max_depth=8) -> dict:
             stopped = True
             return
         scanned += 1
-        with open(name, "rb", buffering=0, opener=lambda n, flags: os.open(
-                n, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)) as stream:
+        with read_file(fd, name) as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 return
@@ -243,17 +255,16 @@ def scan_workspace(root, *, max_files=1000, max_depth=8) -> dict:
                 return
             raw = stream.read(info.st_size)
             used += len(raw)
-            if len(raw) != info.st_size or os.fstat(stream.fileno()).st_size != info.st_size:
+            if not _unchanged(stream, info, raw):
                 issue(path, "changed", "File changed during scan")
                 return
         try:
-            doc = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique,
-                             parse_constant=_number, parse_float=_number)
+            doc = load_json(raw.decode("utf-8-sig"))
         except (ValueError, RecursionError, OverflowError):
             issue(path, "invalid_json", "Invalid or excessively complex JSON")
             return
         try:
-            item = _item(path, doc)
+            item = _item(path, doc, raw)
         except ValueError:
             issue(path, "invalid_document", "Unsupported or malformed Praxic document")
             return
@@ -300,15 +311,12 @@ def scan_workspace(root, *, max_files=1000, max_depth=8) -> dict:
                         os.close(child)
                 elif lower.endswith(".json") and stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                     inspect(fd, name, path)
-            except OSError:
+            except (OSError, ValueError):
                 issue(path, "unreadable", "Cannot read workspace entry")
 
     try:
-        fd = _open_root(root)
-        try:
+        with directory(Path(root)) as fd:
             visit(fd, "", 0)
-        finally:
-            os.close(fd)
     except (OSError, ValueError):
         raise ValueError("Cannot read workspace root as a directory without links") from None
     return {"items": sorted(items, key=lambda item: item["path"]), "diagnostics": diagnostics,
