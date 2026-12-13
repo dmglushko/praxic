@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .bundle import bundle_saved_run, format_bytes, saved_run_status
 from .cache import Cache
-from . import cache_cli, review_cli
+from . import _replay_cli, cache_cli, review_cli
 from .explain import explain
 
 
@@ -26,6 +26,7 @@ def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> ar
 
     cache_cli.register(sub, cache_type)
     review_cli.register(sub)
+    _replay_cli.register(sub)
 
     explain_p = sub.add_parser("explain", help="Explain cache decisions from a saved report")
     explain_p.add_argument("run", type=Path)
@@ -68,6 +69,8 @@ def main(argv: list[str] | None = None, *, cache_type: type[Cache] = Cache, prog
 
 
 def _dispatch(args: argparse.Namespace, cache_type: type[Cache]) -> int:
+    if args.command == "replay":
+        return _replay_cli.dispatch(args)
     if args.command == "explain":
         report = explain(args.run, against=args.against)
         if args.json:
