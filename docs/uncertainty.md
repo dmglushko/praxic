@@ -6,14 +6,22 @@ identifier, such as a random seed, `paired_uncertainty` groups the paired
 differences of each condition across its replicates and reports their
 mean, spread and a bootstrap interval of the mean.
 
+Try the [paired Monte Carlo example](replications.md).
+
+```sh
+python examples/replications.py --out runs/paired
+praxic uncertainty runs/paired --protocol examples/replications-review.json --replicate seed
+```
+
 ```python
-from praxic.uncertainty import paired_uncertainty
+from praxic import paired_uncertainty
 
 result = paired_uncertainty("runs/solvers", "solver-review.json", replicate="seed")
 print(result["status"])                    # complete, unmet or incomplete
 for group in result["groups"]:
     summary = group["summary"]
-    print(group["match"], summary["mean"], summary["interval"])
+    if summary is not None:
+        print(group["match"], summary["mean"], summary["interval"])
     for caution in group["cautions"]:
         print("  ", caution)
 ```

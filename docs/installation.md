@@ -2,7 +2,9 @@
 
 Choose one distribution or install several together. All three require Python
 3.11 or newer. Use Linux or WSL for execution and for the optional MCP server.
-A basic review uses only the Python standard library.
+A basic review uses only the Python standard library. The standalone
+Review package can also analyze files on Windows and macOS. Isolated
+[replay](replay.md) requires Bubblewrap and Linux user namespaces.
 
 | Task | Install from a checkout | Python import | Command |
 | --- | --- | --- | --- |
@@ -40,12 +42,12 @@ python -m pip install 'praxic-review[agents] @ git+https://github.com/dmglushko/
 Run `praxic-review review` on an ordinary CSV file with the column names and
 target you choose. The [worked example](review.md) includes the data and
 options. Replace `praxic` with `praxic-review` in the review, compare,
-inspect, measurements and verify commands. In Python, import those functions
+inspect, measurements, table, uncertainty and verify commands. In Python, import those functions
 from `praxic_review`.
 
 - Install `'./packages/review[verify]'` for BLAKE3 content IDs in verification.
 - Install `'./packages/review[agents]'` for verification and the
-  [six read-only MCP tools](agents.md). The command is `praxic-review-mcp`.
+  [eight read-only MCP tools](agents.md). The command is `praxic-review-mcp`.
 - With the full package, verification is included. Use `'.[agents]'` for
   `praxic-mcp`, `'.[dataframe]'` for pandas exports or `'.[all]'` for both.
 

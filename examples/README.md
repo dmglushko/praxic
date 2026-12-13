@@ -1,6 +1,6 @@
 # Praxic examples
 
-With Praxic installed, run these from the repository root. All three scripts use
+With Praxic installed, run these from the repository root. All four scripts use
 only Praxic and the Python standard library.
 
 ```sh
@@ -42,3 +42,9 @@ Run `python examples/quadrature.py --out runs/integrals` to compare midpoint
 and Simpson integration on two functions with known integrals. Follow the
 [review guide](../docs/review.md) to measure cost at a fixed accuracy or
 compare errors with a fixed number of function evaluations.
+
+## Paired randomized methods
+
+Use [paired Monte Carlo integration](../docs/replications.md) to compare
+two sampling strategies across twelve seeds. Audit a CSV export and
+estimate the mean difference with a paired bootstrap interval.

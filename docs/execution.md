@@ -21,7 +21,9 @@ scripts. Even discovery can run arbitrary top-level Python.
 Use `--cores 4` to explore branches concurrently, with `--lazy` to overlap
 independent stage calls. Use `--select method=greedy` for a subset. Choices
 discovered during execution can be renumbered when other paths are skipped.
-Compare runs by explicit case outputs. `--collect --out DIR` replays the
+The [decision record](choices.md) keeps the selected label and a typed digest
+of supported values. Ambiguous duplicate labels are refused. Compare runs by
+explicit case outputs. `--collect --out DIR` replays the
 whole experiment and refuses to compute missing results by default.
 
 ## Limit a local run and read its summary

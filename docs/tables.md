@@ -6,8 +6,19 @@ the same table from the run and tells you whether the files still agree
 with it. Both functions only read `report.json`. They evaluate no
 expressions, open no artifact files and never change the saved run.
 
+The [paired example](replications.md) includes a complete CLI workflow.
+Use a new destination whose parent directory already exists.
+
+```sh
+praxic table export runs/cold runs/observations --columns examples/replications-columns.json
+praxic table check runs/cold runs/observations --columns examples/replications-columns.json
+```
+
 ```python
-from praxic.tables import check_table, export_table
+from pathlib import Path
+from praxic import check_table, export_table
+
+Path("tables").mkdir(exist_ok=True)
 
 columns = {
     "case": "case",

@@ -9,6 +9,10 @@ Suppose you rebuild a data generator. Praxic reruns it because the executable
 changed. If the generated dataset has the same bytes, an expensive analysis
 that reads it can still use its cached result.
 
+The [platform roadmap](docs/roadmap.md) covers researcher-written modules,
+scientific presets, Studio, shared studies, GPU execution, scheduling,
+agent tools and executable publications.
+
 ## Choose a starting point
 
 - **Already have results?** Install [Praxic Review](packages/review) to
@@ -96,6 +100,23 @@ that both methods skipped.
 praxic review runs/integrals --protocol examples/quadrature-review.json --json
 ```
 
+## Compare randomized methods
+
+[Paired Monte Carlo](docs/replications.md) compares two sampling strategies
+with the same eight evaluations on each of twelve seeds. The uncertainty
+command resamples pairs, keeping the two estimates for each seed together.
+
+```sh
+python examples/replications.py --out runs/paired
+praxic uncertainty runs/paired --protocol examples/replications-review.json --replicate seed
+praxic table export runs/paired runs/table --columns examples/replications-columns.json
+praxic table check runs/paired runs/table --columns examples/replications-columns.json
+```
+
+[Exported tables](docs/tables.md) keep a record of the source report,
+branch and transformation for each cell. The checker rebuilds the table
+from the report and checks both files. Ordinary CSV reviews still work.
+
 ## Write an experiment
 
 Save this as `squares.py` and run `python squares.py --out runs/squares`.
@@ -180,6 +201,10 @@ praxic run status runs/first --stages --verify
   from reused results and flag inconsistent outputs.
 - The [optional MCP server](docs/agents.md) gives agents read-only access to
   evidence under a directory you choose.
+- [Isolated replay](docs/replay.md) runs declared files with a new cache
+  under Bubblewrap, then compares results and verifies both reports.
+  [Output comparison](docs/reproduction.md) also works on existing reports.
+- [Choice records](docs/choices.md) detect changes behind a branch label.
 - [Execution](docs/execution.md) covers cache behavior, workers and planning.
 - [Roadmap](docs/roadmap.md) describes the next experiments and open questions.
 

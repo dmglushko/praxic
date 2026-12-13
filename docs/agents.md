@@ -36,6 +36,8 @@ extension. No evidence is copied or modified.
 | [review_methods](review.md) | `{"source":"table.csv","match":["case"],"method":"method","baseline":"a","candidate":"b","progress":"n","quality":"score","cost":"time","better":"higher","target":3}` |
 | [review_protocol](review-protocol.md) | `{"source":"table.csv","protocol":"review.json"}` |
 | [audit_measurements](measurements.md) | `{"runs":["baseline","trial"]}` |
+| [compare_reproduction](reproduction.md) | `{"baseline":"baseline","reproduced":"trial","atol":1e-10}` |
+| [paired_uncertainty](uncertainty.md) | `{"source":"table.csv","protocol":"review.json","replicate":"seed"}` |
 | [verify](verification.md) | `{"report_path":"trial","protocol_path":"checks.json"}` |
 
 Review accepts a run or CSV and requires exactly one of `target` and `budget`.

@@ -30,9 +30,8 @@ The [review protocol](../examples/replications-review.json) matches on
 `case` and `seed` and lists all 12 expected pairs. It records progress as
 `samples` and measures cost as `evaluations` counted inside the integrand.
 The budget sets an upper limit. An equality constraint also catches a
-method that used fewer calls. For a standalone CSV, keep the six
-`res.` columns of `report.csv` and remove that prefix from their headers.
-Keep seed labels such as `seed-01` unchanged.
+method that used fewer calls. The [column declaration](../examples/replications-columns.json)
+preserves seed labels such as `seed-01` when exporting to CSV.
 
 A pair's `delta` is stratified `absolute_error` minus plain `absolute_error`.
 For `seed-01`, the error fell from 0.05244 to 0.03838, giving a delta of
@@ -49,3 +48,22 @@ Treat the 12 separately seeded streams as independent replications for
 this experiment. Distinct seeds alone do not prove independence.
 The warm run adds no observations. All pairs use one integrand and one
 budget, so the win count says little about other functions or budgets.
+
+## Estimate a paired difference and check an exported table
+
+```sh
+praxic uncertainty runs/cold --protocol examples/replications-review.json --replicate seed
+praxic table export runs/cold runs/observations --columns examples/replications-columns.json
+praxic table check runs/cold runs/observations --columns examples/replications-columns.json
+praxic uncertainty runs/observations/table.csv --protocol examples/replications-review.json --replicate seed
+```
+
+The mean of the 12 paired differences is about -0.0273. The default 95%
+bootstrap interval is approximately [-0.0463, -0.00865]. The interval
+summarizes the observed pairs under the independence assumption. It gives
+no guarantee that stratification improves every seed.
+
+Both inputs give the same estimate. The [table check](tables.md) rederives
+the CSV and its cell-level provenance from the original report. Keep
+the expected column declaration and source digest with your study.
+Reviewing a CSV directly can only use the values in it.

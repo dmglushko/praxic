@@ -3,8 +3,14 @@
 Use `compare_reproduction` to check whether two saved runs recorded equivalent
 branch outputs. Each argument can point to a run directory or its `report.json`.
 
+```sh
+praxic compare original replay --all-outputs --atol 1e-9 --rtol 1e-6 --json
+```
+
+For a fresh execution, use [isolated replay](replay.md).
+
 ```python
-from praxic.reproduction import compare_reproduction
+from praxic import compare_reproduction
 
 result = compare_reproduction("original", "replay/report.json", atol=1e-9, rtol=1e-6)
 if result["status"] == "incomplete":
@@ -23,8 +29,17 @@ that the results satisfy a review protocol.
 
 Branches pair by the complete mapping of choice names to exact string labels.
 Different branches can have different sets of choices. A single branch with
-no choices is valid. Branch order, indices, choice values, timing, stage
-metadata and cache locations do not determine equivalence.
+no choices is valid. Branch order, indices, timing and cache locations do
+not determine equivalence. If both runs recorded a [decision digest](choices.md)
+for a selected value, they must agree even if the labels and results match.
+A difference is reported as `decision_value` at the named choice. Options
+may be reordered between independent runs.
+
+`decisions.checked` counts compared values. `unchecked` counts values without
+a digest on one or both sides, including older reports and opaque values.
+`lost` counts the subset where only the baseline had a digest. A file-only
+comparison can still match with unchecked values. Losing a known digest in
+an isolated replay makes that replay incomplete.
 
 The comparison visits every named output. Mapping order does not matter.
 Sequences compare in order, and lists and tuples are distinct. Escaped
@@ -47,7 +62,7 @@ excluding booleans.
 
 The JSON-compatible dictionary contains `status`, `baseline_sha256`,
 `reproduced_sha256`, `baseline_branches`, `reproduced_branches`, `atol`,
-`rtol`, `changes` and `issues`. Digests cover the exact report bytes and
+`rtol`, `decisions`, `changes` and `issues`. Digests cover the exact report bytes and
 are null for unreadable files. Counts are null for unvalidated reports.
 
 - `match` has no changes or issues.

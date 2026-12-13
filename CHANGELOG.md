@@ -1,5 +1,16 @@
 # Changes
 
+## 0.3.0
+
+- [Replay packaged experiments](docs/replay.md) with an empty cache and
+  independent checks. Compare every saved output with `compare --all-outputs`.
+- Record [adaptive decisions](docs/choices.md) and detect changed values
+  behind stable labels. Choices now need distinct string labels.
+- Calculate [paired uncertainty](docs/uncertainty.md) across declared
+  replicates, with a [Monte Carlo example](docs/replications.md).
+- [Export and check CSV tables](docs/tables.md) with per-cell provenance.
+- Add read-only MCP tools for reproduction comparison and paired uncertainty.
+
 ## 0.2.0
 
 - Install [Cache or Review independently](docs/installation.md). Run one
