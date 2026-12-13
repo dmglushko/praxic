@@ -269,8 +269,15 @@ def submit_run(editor, budget, cores=1):
 
 def test_local_run_reuse_changes_and_html(editor, workspace, monkeypatch):
     cold = submit_run(editor, 12, 2)
-    assert cold["status"] == "ok" and cold["cache_misses"] == 11 and cold["reused"] == 1
+    assert cold["status"] == "ok" and cold["cache_misses"] == 11
+    # Both window-one branches score identical bytes. The second can join
+    # the active request or see its result in the cache after publication.
+    assert cold["reused"] + cold["cache_hits"] == 1
     run = editor.last_run
+    scores = [b["stages"][1] for b in json.loads((run / "report.json").read_bytes())["branches"]
+              if b["choices"]["window"] == "1"]
+    assert len(scores) == 2 and scores[0]["request_key"] == scores[1]["request_key"]
+    assert sum(stage["status"] == "MISS" for stage in scores) == 1
     snapshot = run / "workflow-snapshot.json"
     assert cold["snapshot_id"] == json.loads(snapshot.read_bytes())["id"]
     assert editor.impact_button.isVisible() and editor.results_button.isVisible()
