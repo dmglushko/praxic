@@ -32,7 +32,7 @@ _EXPORTS = {
     "comparison": ("compare_runs",),
     "catalog": ("add_module", "list_modules", "lock_modules", "restore_modules", "verify_modules"),
     "catalog_exchange": ("pack_catalog", "inspect_catalog_pack", "unpack_catalog"),
-    "approvals": ("prepare_approval", "check_approval"),
+    "approvals": ("preview_approval", "prepare_approval", "check_approval"),
     "conformance": ("run_suite", "validate_suite"),
     "authoring": ("WorkflowDraft",),
     "module_draft": ("ModuleDraft",),

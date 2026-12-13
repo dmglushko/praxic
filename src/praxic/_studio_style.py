@@ -117,9 +117,10 @@ QPushButton#mini {background:transparent; padding:3px; border:1px solid transpar
 QPushButton#mini:hover {border-color:#39474f; background:#273238;}
 QPushButton#mini:focus {border-color:#89afff;}
 QCheckBox {spacing:8px;}
-QCheckBox::indicator {width:16px; height:16px; border-radius:4px; background:#1d252a; border:1px solid #657781;}
-QCheckBox::indicator:checked {background:#61dfc2; border:2px solid #275348;}
-QCheckBox::indicator:focus {border-color:#89afff;}
+QCheckBox::indicator {width:18px; height:18px;}
+QCheckBox:checked {color:#61dfc2;}
+QCheckBox:focus {color:#89afff;}
+QLineEdit:disabled, QComboBox:disabled {background:#151b1f; color:#83949e; border-color:#2c373e;}
 QLabel {background:transparent;}
 QFrame#top {background:#13191d; border-bottom:1px solid #2c373e;}
 QFrame#sidebar {background:#13191d; border-right:1px solid #2c373e;}

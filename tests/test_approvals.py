@@ -205,3 +205,26 @@ def test_other_writer_keeps_its_directory(starter, tmp_path, monkeypatch):
         prepare_approval(starter, out=destination, name="demo", include_inputs=True)
     assert (destination / "notes").read_text() == "other work"
     assert not (destination / "jobs.json").exists()
+
+
+def test_preview_is_passive_and_pins_exact_inputs(starter, tmp_path, capsys):
+    from praxic import preview_approval
+
+    assert cli.main(["approval", "preview", str(starter), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report == preview_approval(starter)
+    assert report["inputs"] == ["data.json"]
+    assert {f["role"] for f in report["files"]} == {"input", "manifest", "code", "workflow"}
+    assert not (starter / ".praxic_cache").exists()
+    target = tmp_path / "approved"
+    args = ["approval", "prepare", str(starter), "--out", str(target), "--name", "study", "--include-inputs",
+            "--expect-inventory", report["inventory_sha256"], "--json"]
+    data = starter / "data.json"
+    old = data.read_bytes()
+    data.write_bytes(old + b"\n")
+    assert cli.main(args) == 2
+    assert "inventory changed" in json.loads(capsys.readouterr().out)["error"]
+    assert not target.exists()
+    data.write_bytes(old)
+    assert cli.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["inventory_sha256"] == report["inventory_sha256"]

@@ -532,3 +532,45 @@ def test_starter_add_library_pin_and_create_from_studio(tmp_path):
     assert (dialog.project / "data.json").read_bytes() == (root / "data.json").read_bytes()
     assert not (dialog.project / ".praxic_cache").exists()
     editor.close()
+
+
+def test_approval_is_private_explicit_and_plan_only(editor, tmp_path):
+    from praxic import check_approval
+    from praxic._workflow_approval import ApprovalForm
+
+    assert editor.approve_action.isEnabled()
+    form = ApprovalForm(editor)
+    target = tmp_path / "private"
+    form.path.setText(str(target))
+    assert not form.submit.isEnabled() and not target.exists()
+    assert not form.execute.isChecked()
+    form.inputs.setChecked(True)
+    assert "--expect-inventory" in form.command.text()
+    assert form.submit.isEnabled()
+    form.commit()
+    assert form.result["inventory_sha256"] == form.inventory["inventory_sha256"]
+    assert check_approval(target / "jobs.json")["jobs"][0]["max_runs"] == 0
+    assert {p.name for p in target.iterdir()} == {"graph", "jobs.json"}
+    editor.modify("set_setting", "smooth", "window", 3)
+    assert not editor.approve_action.isEnabled()
+
+
+def test_approval_review_rejects_input_drift(editor, workspace, tmp_path):
+    from praxic._workflow_approval import ApprovalForm
+
+    form = ApprovalForm(editor)
+    target = tmp_path / "run-bounds"
+    form.path.setText(str(target))
+    form.inputs.setChecked(True)
+    form.execute.setChecked(True)
+    form.fields["max_new_stage_executions"].setText("12")
+    data = workspace / "data/signal.csv"
+    original = data.read_bytes()
+    data.write_bytes(original + b"\n")
+    with pytest.raises(ValueError, match="inventory changed"):
+        form.commit()
+    assert not target.exists()
+    data.write_bytes(original)
+    form.commit()
+    spec = form.result["jobs"][0]
+    assert spec["max_new_stage_executions"] == 12 and spec["max_runs"] == 1

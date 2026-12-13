@@ -87,6 +87,7 @@ class WorkflowWindow(QMainWindow):
         menu.addAction("Open saved run…", self.open_run)
         menu.addAction("Compare with snapshot…", self.compare_snapshot)
         menu.addSeparator()
+        self.approve_action = menu.addAction("Prepare agent job…", self.approve)
         menu.addAction("Project settings…", self.settings)
         self.files.setMenu(menu)
         self.files.setAccessibleName("Workflow and project menu")
@@ -226,6 +227,7 @@ class WorkflowWindow(QMainWindow):
         self.redo_button.setEnabled(bool(self.future) and not busy)
         self.save_button.setEnabled(self.dirty and not busy)
         self.pack_button.setEnabled(not busy and not self.dirty)
+        self.approve_action.setEnabled(not busy and not self.dirty)
         self.stop_button.setVisible(busy)
         self.stop_button.setEnabled(busy)
         ready = bool(self.last_run) and not busy
@@ -306,6 +308,16 @@ class WorkflowWindow(QMainWindow):
             paths["project"] = config_path(env=env)
         try:
             show_window(StudioWindow(paths=paths, env=env))
+        except ERRORS as exc:
+            self._message(str(exc), "error")
+
+    def approve(self):
+        from ._workflow_approval import ApprovalForm
+        try:
+            self._saved_workflow()
+            form = ApprovalForm(self)
+            if form.exec():
+                self._message(f"Prepared {form.result['manifest']}. No server started.", "ok")
         except ERRORS as exc:
             self._message(str(exc), "error")
 
