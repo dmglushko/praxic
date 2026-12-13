@@ -22,7 +22,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal
 
-from ._evidence import check_branch, check_saved_report, coverage_flags, load_json, workflow_issue
+from ._evidence import SOURCE_BRANCH, check_branch, check_saved_report, coverage_flags, load_json, workflow_issue
 from .bundle import list_bundled_names
 from .cache import Cache
 from .driver import RunContext, run_experiment
@@ -30,9 +30,6 @@ from .records import decode
 from .report import BranchResult, ExperimentReport, StageTrace
 
 __all__ = ["SOURCE_BRANCH", "SavedRun", "evaluate", "load_run"]
-
-SOURCE_BRANCH = "source_branch"
-"""Choice key `evaluate` uses for the saved branch each evaluation branch ran on."""
 
 
 def _label(value: Any) -> str:
@@ -271,7 +268,8 @@ def evaluate(
     source_keys = {k for b in saved.branches for k in b.choice_labels}
     ancestry = deepcopy(saved.report.evaluation_sources or [])
     if SOURCE_BRANCH in source_keys and not ancestry:
-        raise ValueError(f"Saved run already uses the reserved choice name {SOURCE_BRANCH!r}")
+        raise ValueError(f"Saved run already uses the reserved choice name {SOURCE_BRANCH!r}. "
+                         "For a legacy evaluation, evaluate the original run again to record source coverage.")
     source_key = SOURCE_BRANCH
     suffix = 2
     while source_key in source_keys:

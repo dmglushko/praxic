@@ -141,9 +141,15 @@ Saving, reloading and evaluating again preserve this history. A citation keeps
 the selection and limit labels through evaluation. Failed sources cannot be
 cited. Dry-run placeholders and changed workflow inputs prevent evaluation.
 Keep the original reports to check the recorded digests. Verification reads
-only the supplied report and protocol. Older evaluations without source
-metadata cannot establish their original coverage. Regenerate them from the
-original runs and use a reader that understands `evaluation_sources`.
+only the supplied report and protocol.
+
+Older evaluations without source metadata cannot establish their original
+coverage. A numeric `source_branch` label without a recorded value digest or
+`evaluation_sources` is ambiguous. Praxic treats it as a legacy evaluation,
+even if the original run was complete. You can still load and inspect these
+rows. Verification cannot pass and old citations are incomplete. Regenerate
+the evaluation and citations from the original run. Use a different choice
+name in new experiments to avoid ambiguity.
 
 ## Evidence format (version 1)
 

@@ -7,7 +7,8 @@ from dataclasses import replace
 import pytest
 
 from praxic import (
-    Cache, audit_measurements, cite_result, evaluate, export_table, inspect_run, load_run, run_experiment, verify,
+    Cache, audit_measurements, check_citation, cite_result, evaluate, export_table, inspect_run, load_run,
+    run_experiment, verify,
 )
 from praxic._evidence import complete_report
 
@@ -91,6 +92,44 @@ def test_full_evaluation_keeps_both_a_pass_and_a_counterexample(tmp_path, source
     assert [s["report_sha256"] for s in saved.report.evaluation_sources] == [
         sha256((run / "report.json").read_bytes()).hexdigest() for run in (source, derived)
     ]
+
+
+@pytest.mark.parametrize("decisions", [True, False])
+def test_legacy_evaluation_has_unknown_coverage_even_with_a_matching_citation(source, tmp_path, protocol, decisions):
+    derived = evaluate(source, identity).save(tmp_path / "derived")
+    citation = cite_result(derived, branch=0, output="x")
+
+    def legacy(data):
+        data.pop("evaluation_sources")
+        if not decisions:
+            for row in data["branches"]:
+                row.pop("decisions")
+
+    edit(derived, legacy)
+    raw = (derived / "report.json").read_bytes()
+    citation["report_sha256"] = sha256(raw).hexdigest()
+    saved = load_run(derived)
+    assert len(saved.branches) == 2
+    result = verify(derived, protocol())
+    assert result["status"] == "incomplete"
+    assert "legacy evaluation" in " ".join(result["reasons"])
+    assert check_citation(derived, citation)["status"] == "incomplete"
+    assert inspect_run(derived)["status"] == audit_measurements(derived)["status"] == "incomplete"
+    with pytest.raises(ValueError, match="evaluation source"):
+        cite_result(derived, branch=0, output="x")
+    with pytest.raises(ValueError, match="evaluation source"):
+        complete_report(raw)
+    with pytest.raises(ValueError, match="original run"):
+        evaluate(saved, identity)
+
+
+def test_ordinary_typed_source_branch_choice_keeps_known_coverage(tmp_path, protocol):
+    def pipeline(run):
+        return {"x": run.compare("source_branch", [1, 2])}
+
+    path = run_experiment(pipeline, cache=Cache(tmp_path / "cache")).save(tmp_path / "ordinary")
+    assert verify(path, protocol())["status"] == "pass"
+    assert cite_result(path, branch=0, output="x")["coverage"] == "full"
 
 
 @pytest.mark.parametrize("options,coverage", [

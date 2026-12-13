@@ -13,6 +13,8 @@ from ._format import REPORT_FORMAT_VERSION, _validate_hex64
 
 # Keys of one saved `compare()` decision, in wire order (see `BranchResult.decisions`).
 DECISION_KEYS = ("name", "index", "label", "options", "labels_digest", "value_digest")
+SOURCE_BRANCH = "source_branch"
+"""Choice key used to select the saved branch for an evaluation."""
 
 
 def decisions_from_json(data: Any, choice_labels: Mapping[str, str], *, where: str) -> list[dict[str, Any]]:
@@ -140,6 +142,21 @@ def _limits(report: dict[str, Any], count: int) -> set[str]:
     return flags
 
 
+def _legacy_evaluation(row: Any) -> bool:
+    # Before evaluation_sources, evaluate() compared opaque BranchResult
+    # objects under their decimal indices. An ordinary numeric choice with
+    # this name has a typed value digest and remains unambiguous.
+    choices = row.get("choices") if isinstance(row, dict) else None
+    label = choices.get(SOURCE_BRANCH) if isinstance(choices, dict) else None
+    if not isinstance(label, str) or not label.isascii() or not label.isdecimal():
+        return False
+    decisions = row.get("decisions")
+    return not isinstance(decisions, list) or not any(
+        isinstance(d, dict) and d.get("name") == SOURCE_BRANCH and _validate_hex64(d.get("value_digest"))
+        for d in decisions
+    )
+
+
 def coverage_flags(report: dict[str, Any], *, inherited_only: bool = False) -> set[str]:
     """Validate selection and limits, including the ancestry of an evaluation.
 
@@ -151,6 +168,8 @@ def coverage_flags(report: dict[str, Any], *, inherited_only: bool = False) -> s
     if inherited_only:
         flags.clear()
     if "evaluation_sources" not in report:
+        if any(_legacy_evaluation(row) for row in rows):
+            flags.add("legacy evaluation")
         return flags
     sources = report["evaluation_sources"]
     if not isinstance(sources, list) or not sources:
