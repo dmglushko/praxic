@@ -151,7 +151,7 @@ def render_workflow(
         "array": f"0-{plan['tasks'] - 1}%{resources['max_concurrent']}",
     }
     script = "#!/bin/bash\n" + "".join(f"#SBATCH --{k}={v}\n" for k, v in options.items() if v is not None)
-    command = [sys.executable, "-m", "praxic", "cluster", "worker", str(root), "--expect-manifest", digest]
+    command = [sys.executable, "-P", "-m", "praxic", "cluster", "worker", str(root), "--expect-manifest", digest]
     _require(all(not re.search(r"[\r\n\x00]", s) for s in [plan["cwd"], *command]), "Invalid script path")
     script += f"set -euo pipefail\ncd -- {shlex.quote(plan['cwd'])}\n"
     script += "exec " + shlex.join(command) + ' --index "${SLURM_ARRAY_TASK_ID:?missing array index}"\n'
@@ -178,25 +178,36 @@ def _open(root, expected=None):
         _read(root / "manifest.sha256") == (digest + "\n").encode() and expected in (None, digest),
         "Manifest changed",
     )
-    settings = _settings()
     try:
         plan = load_json(raw)
         _require(
-            plan["format"] == "praxic-slurm-workflow" and type(plan["tasks"]) is int and plan["tasks"] > 0,
+            plan["format"] == "praxic-slurm-workflow" and type(plan["version"]) is int and plan["version"] == 1
+            and type(plan["tasks"]) is int and plan["tasks"] > 0
+            and isinstance(plan["cwd"], str) and os.path.isabs(plan["cwd"])
+            and isinstance(plan["workflow"], str) and os.path.isabs(plan["workflow"]),
             "Invalid manifest",
         )
         workflow, resources = plan["workflow"], plan["resources"]
     except (KeyError, TypeError, RecursionError) as exc:
         raise ValueError("Invalid manifest") from exc
+    if str(Path.cwd()) != plan["cwd"]:
+        reason = f"Run from the render working directory {plan['cwd']!r}. Current directory is {str(Path.cwd())!r}."
+        return plan, digest, None, None, reason
     try:
+        settings = _settings()
+        if settings.fingerprint() != plan["settings_sha256"]:
+            return plan, digest, None, None, "Effective Praxic settings changed since rendering."
         w = load_workflow(workflow)
-        if _encode(_plan(w, settings, resources)) != raw:
-            w = None
-    except (OSError, ValueError, OverflowError):
-        w = None
+        current = _plan(w, settings, resources)
+        if _encode(current) != raw:
+            fields = [key for key, value in current.items() if key not in plan or _encode(value) != _encode(plan[key])]
+            detail = ", ".join(fields) or "manifest encoding or extra fields"
+            return plan, digest, None, None, f"Rendered workflow plan differs in {detail}."
+    except (OSError, ValueError, OverflowError) as exc:
+        return plan, digest, None, None, f"Cannot recheck workflow or settings: {exc}"
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("Invalid manifest") from exc
-    return plan, digest, settings, w
+    return plan, digest, settings, w, None
 
 
 def _point(plan, index):
@@ -412,8 +423,8 @@ def _attempt(root, index):
 def run_worker(directory, *, index, expect_manifest=None):
     """Run one trusted workflow point in a fresh task directory and seal its receipt."""
     root = Path(directory)
-    plan, digest, settings, w = _open(root, expect_manifest)
-    _require(w is not None, "Workflow, settings or working directory changed")
+    plan, digest, settings, w, reason = _open(root, expect_manifest)
+    _require(w is not None, reason)
     select, _, _ = _point(plan, index)
     r = plan["resources"]
     with _allocation(r, settings, index), _attempt(root, index) as task:
@@ -429,15 +440,15 @@ def run_worker(directory, *, index, expect_manifest=None):
             )
         raw = _read(task / "report.json")
         _verify(task, plan, w, index, raw)
-        _, _, _, current = _open(root, digest)
-        _require(current is not None, "Inputs or settings changed during execution")
+        _, _, _, current, reason = _open(root, digest)
+        _require(current is not None, f"Recheck after execution failed. {reason}")
         receipt = {"manifest_sha256": digest, "index": index, "report_sha256": _digest(raw)}
         _write(task / "receipt.json", _encode(receipt))
     return {"status": "complete", "index": index, "selection": select, "new_stage_executions": control.used}
 
 
 def _inventory(root, *, collect=False):
-    plan, digest, _, w = _open(root)
+    plan, digest, _, w, reason = _open(root)
     changed = w is None
     total = plan["tasks"]
     counts = {"complete": 0, "missing": total, "changed": 0, "invalid": 0}
@@ -459,8 +470,11 @@ def _inventory(root, *, collect=False):
                 and _validate_hex64(receipt["report_sha256"]),
                 "Wrong receipt",
             )
-            if changed or receipt["report_sha256"] != _digest(raw):
+            if changed:
                 state = "changed"
+            elif receipt["report_sha256"] != _digest(raw):
+                state = "changed"
+                entry["error"] = "Task report differs from the recorded SHA-256."
             else:
                 report, view, files = _verify(task, plan, w, index, raw)
                 state = "complete"
@@ -479,12 +493,10 @@ def _inventory(root, *, collect=False):
         if counts["complete"] == total and not counts["invalid"]
         else "incomplete"
     )
-    return (
-        {"status": status, "total": total, "counts": counts, "tasks": tasks, "manifest_sha256": digest},
-        plan,
-        reports,
-        objects,
-    )
+    inventory = {"status": status, "total": total, "counts": counts, "tasks": tasks, "manifest_sha256": digest}
+    if reason is not None:
+        inventory["reason"] = reason
+    return inventory, plan, reports, objects
 
 
 def workflow_status(directory):
@@ -496,7 +508,9 @@ def collect_workflow(directory, *, out):
     """Publish a full run only after independent verification of every original index."""
     root = Path(directory)
     inventory, plan, reports, objects = _inventory(root, collect=True)
-    _require(inventory["status"] == "complete", "Need complete, unchanged coverage")
+    if inventory["status"] != "complete":
+        detail = inventory.get("reason", "Inspect task errors and missing indices with praxic cluster status.")
+        raise ValueError(f"Need complete, unchanged coverage. {detail}")
     ordered, views = zip(*(reports[i] for i in range(plan["tasks"])))
     wall = sum(report["total_wall_time_s"] for report in ordered)
     _require(_duration(wall), "Invalid total duration")

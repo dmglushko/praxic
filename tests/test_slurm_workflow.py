@@ -158,6 +158,35 @@ def test_budget(cli):
     assert cli("status", code=1)["counts"]["missing"] == 6
 
 
+def test_wrong_working_directory_is_actionable_for_every_array_command(cli, monkeypatch, capsys):
+    _single_point()
+    cli("render")
+    cli("worker", "--index", "0")
+    original, array = Path.cwd(), JOB.absolute()
+    Path("other").mkdir()
+    with monkeypatch.context() as patch:
+        patch.chdir("other")
+        # A local project file must not obscure the working directory diagnostic.
+        Path("praxic.json").write_text("unreadable")
+        for command, args, code, key in (
+            ("status", [], 1, "reason"), ("collect", ["--out", "run"], 2, "error"),
+            ("worker", ["--index", "0"], 2, "error"),
+        ):
+            assert main(["cluster", command, str(array), *args, "--json"]) == code
+            data = json.loads(capsys.readouterr().out)
+            assert "render working directory" in data[key] and str(original) in data[key]
+        assert not Path("run").exists()
+    assert cli("status")["status"] == "complete"
+
+
+def test_failed_workflow_load_explains_why_status_changed(cli):
+    cli("render")
+    Path("modules/workflow.json").unlink()
+    result = cli("status", code=1)
+    assert result["status"] == "changed"
+    assert "Cannot recheck" in result["reason"] and "workflow.json" in result["reason"]
+
+
 def test_changed_inputs_and_untrustworthy_evidence(cli):
     cli("render")
     cli("worker", "--index", "0")
@@ -168,14 +197,16 @@ def test_changed_inputs_and_untrustworthy_evidence(cli):
     source = Path("modules/data/signal.csv")
     original = source.read_bytes()
     source.write_bytes(original + b"\n")
-    assert cli("status", code=1)["counts"]["changed"] == 1
+    changed = cli("status", code=1)
+    assert changed["counts"]["changed"] == 1 and "input_ids" in changed["reason"]
     cli("worker", "--index", "2", code=2)
     assert not (TASKS / "2").exists()
     source.write_bytes(original)
     path = task / "report.json"
     raw = path.read_bytes()
     path.write_bytes(raw + b" ")
-    assert cli("status", code=1)["counts"]["changed"] == 1
+    changed = cli("status", code=1)
+    assert changed["counts"]["changed"] == 1 and "SHA-256" in changed["tasks"][0]["error"]
     path.write_bytes(raw)
     next((task / "objects").iterdir()).unlink()
     assert cli("status", code=1)["counts"]["invalid"] == 3
@@ -268,7 +299,8 @@ def test_settings_defaults_and_caps(cli, monkeypatch):
     monkeypatch.delenv("SLURM_JOB_ID")
     assert cli("status", code=1)["counts"]["complete"] == 1
     monkeypatch.setenv("PRAXIC_PROFILE", "development")
-    assert cli("status", code=1)["status"] == "changed"
+    changed = cli("status", code=1)
+    assert changed["status"] == "changed" and "settings" in changed["reason"]
 
 
 def test_reject_partial_settings_and_unbounded_budget(cli):

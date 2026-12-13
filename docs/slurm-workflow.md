@@ -82,6 +82,13 @@ praxic cluster status smoothing-array --json
 praxic cluster collect smoothing-array --out smoothing-run
 ```
 
+Run `status`, `worker` and `collect` from the directory where you rendered
+the array. Keep the workflow and its declared files at the same paths
+until collection finishes. The generated script changes to this directory
+automatically. If the working directory, inputs, settings or workflow no
+longer match, status includes a `reason` and refuses to mark tasks complete.
+The collected run can move independently of the array.
+
 Status lists present tasks and counts missing indices. A task without a
 valid receipt, including one still running, is invalid for collection.
 Changed inputs, settings or report bytes and unexpected entries under
