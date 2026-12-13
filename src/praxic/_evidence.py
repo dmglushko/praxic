@@ -76,6 +76,22 @@ def load_json(raw: bytes | str) -> Any:
     return json.loads(raw, object_pairs_hook=unique_object, parse_constant=_invalid_constant, parse_float=_finite_float)
 
 
+WORKFLOW_DRIFT = "Declared files changed during execution. Repeat the workflow with stable inputs."
+
+
+def workflow_issue(report: dict[str, Any]) -> str | None:
+    if "workflow_evidence" not in report:
+        return None
+    data = report["workflow_evidence"]
+    if isinstance(data, dict):
+        if data.get("status") == "changed":
+            return WORKFLOW_DRIFT
+        if (data.get("status") == "stable" and set(data) == {"status", "snapshot_id"}
+                and _validate_hex64(data.get("snapshot_id"))):
+            return None
+    return "Invalid workflow evidence"
+
+
 def complete_report(raw: bytes) -> dict[str, Any]:
     """Read a complete run for pairing, table derivation or reproduction.
 
@@ -90,6 +106,8 @@ def complete_report(raw: bytes) -> dict[str, Any]:
     version = report.get("format_version")
     if type(version) is not int or version != REPORT_FORMAT_VERSION:
         raise ValueError("unsupported report format_version")
+    if issue := workflow_issue(report):
+        raise ValueError(issue)
     if report.get("dry_run") is not False:
         raise ValueError("dry_run must be false")
     for flag in ("selection", "branch_limit", "max_branches"):

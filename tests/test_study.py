@@ -200,3 +200,22 @@ def test_cli(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["changes"][0]["reason"] == "missing"
     assert run("status") == 1
     assert "plot.svg  missing" in capsys.readouterr().out
+
+
+def test_selected_run_indices_can_be_cited(book, tmp_path):
+    from praxic import Cache, run_experiment
+
+    def pipeline(run):
+        return {"value": run.compare("case", [1, 2, 3, 4])}
+
+    result = run_experiment(pipeline, cache=Cache(tmp_path / "cache"), select={"case": ["4"]})
+    result.save(tmp_path / "run", allow_partial=True)
+    file = tmp_path / "run/report.json"
+    doc = json.loads(file.read_bytes())
+    assert doc["branches"][0]["index"] == 3
+    add_study_entry(book, "observation", "observation", "Selected subset", files=[("run", "run/report.json")])
+    assert study_status(book)["status"] == "current"
+    doc["branches"][0]["index"] = -1
+    file.write_text(json.dumps(doc))
+    with pytest.raises(ValueError):
+        add_study_entry(book, "b", "observation", "Invalid index", files=[("run", "run/report.json")])

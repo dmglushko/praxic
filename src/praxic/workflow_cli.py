@@ -11,7 +11,7 @@ from typing import Any
 from ._launch_control import workflow_budget
 from .cache import Cache
 from .config import load_config
-from .impact import snapshot_workflow
+from ._evidence import WORKFLOW_DRIFT
 from .workflow import load_workflow, plan_workflow, run_workflow
 
 
@@ -36,6 +36,8 @@ def register(subparsers: Any) -> None:
             command.add_argument("--require-cached", action="store_true", help="Fail on a cache miss")
             command.add_argument("--max-new-stage-executions", type=int,
                                  help="Limit new stage requests (zero permits cache hits only)")
+            command.add_argument("--expect-settings", metavar="SHA256",
+                                 help="Require the effective settings fingerprint returned by plan --json")
             command.add_argument("--record-impact", action="store_true",
                                  help="Check declared files before and after the run and keep a snapshot")
             command.add_argument("--summary-only", action="store_true", help="Omit scalar rows from JSON")
@@ -53,6 +55,7 @@ def dispatch(args: argparse.Namespace) -> int:
             data = plan_workflow(workflow, probe_cache=args.probe_cache, settings=settings,
                                  cache=settings.open_cache(args.cache_dir) if args.probe_cache else None)
             data["cores"] = settings.cores()
+            data["settings_sha256"] = settings.fingerprint()
             data["max_branches"] = settings.get("execution.max_branches")
             lines = [summary, "Order: " + " -> ".join(workflow.order)]
             for name, spec in workflow.inputs.items():
@@ -70,6 +73,8 @@ def dispatch(args: argparse.Namespace) -> int:
                 lines.extend(probe["warnings"])
         else:
             settings = load_config()
+            if args.expect_settings is not None and settings.fingerprint() != args.expect_settings:
+                raise ValueError("Effective settings changed. Check the plan before running again.")
             cores = settings.cores(args.cores)
             limit = args.max_new_stage_executions
             if limit is None:
@@ -80,11 +85,11 @@ def dispatch(args: argparse.Namespace) -> int:
                 raise ValueError(f"--out must be a new directory: {args.out} already exists")
             if Cache._resolve_root(settings.cache_path(args.cache_dir)).is_relative_to(args.out.resolve()):
                 raise ValueError("Cache must be outside --out")
-            before = snapshot_workflow(workflow.path) if args.record_impact else None
             with workflow_budget(limit) as control:
                 try:
                     report = run_workflow(workflow, cache=settings.open_cache(args.cache_dir), out=args.out,
-                                          cores=cores, require_cached=args.require_cached, settings=settings)
+                                          cores=cores, require_cached=args.require_cached, settings=settings,
+                                          record_impact=args.record_impact)
                 except RuntimeError:
                     # A parallel consumer may surface a wrapped failure from the producer.
                     if control is None or control.refusal is None:
@@ -107,21 +112,12 @@ def dispatch(args: argparse.Namespace) -> int:
                 lines = ["  ".join(f"{k}={v}" for k, v in b.scalars.items()) for b in report.branches]
             elif not args.summary_only:
                 data["rows"] = [b.scalars for b in report.branches]
-            if before is not None:
-                # A changed project is still worth inspecting. Never associate its
-                # current files with results obtained from an earlier declaration.
-                try:
-                    unchanged = snapshot_workflow(workflow.path) == before
-                except ValueError:
-                    unchanged = False
-                if unchanged:
-                    with (args.out / "workflow-snapshot.json").open("x", encoding="utf-8") as file:
-                        file.write(json.dumps(before, indent=2, allow_nan=False) + "\n")
-                    data["snapshot_id"] = before["id"]
+            if report.workflow_evidence:
+                if report.workflow_evidence["status"] == "stable":
+                    data["snapshot_id"] = report.workflow_evidence["snapshot_id"]
                 else:
-                    data["status"] = "changed"
-                    data["error"] = "Declared files changed during execution. Check the saved run before reuse."
-                    lines.append(data["error"])
+                    data.update(status="changed", error=WORKFLOW_DRIFT)
+                    lines.append(WORKFLOW_DRIFT)
             lines.append(f"Saved {args.out} ({report.cache_hits} cache hits, {report.cache_misses} stages run)")
         print(json.dumps(data, indent=2, allow_nan=False) if args.json else "\n".join(lines))
         return 1 if data.get("status") in {"failed", "changed"} else 0

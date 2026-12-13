@@ -300,6 +300,11 @@ class Settings:
         value = self.values[key]
         return fallback if value is None else value
 
+    def fingerprint(self) -> str:
+        """Hash effective values for confirming a plan without recording machine paths."""
+        raw = json.dumps(self.values, sort_keys=True, allow_nan=False, separators=(",", ":"))
+        return hashlib.sha256(raw.encode()).hexdigest()
+
     def describe(self) -> dict:
         return {"format": "praxic-effective-config", "version": VERSION,
                 "settings": _nest(self.values), "sources": self.sources, "limits": self.limits}

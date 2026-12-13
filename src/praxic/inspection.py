@@ -8,7 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from ._evidence import load_json
+from ._evidence import load_json, workflow_issue
 from ._format import REPORT_FORMAT_VERSION
 
 __all__ = ["inspect_run"]
@@ -121,6 +121,8 @@ def _summarize(report, result):
     if type(version) is not int or version != REPORT_FORMAT_VERSION:
         issues.append("unsupported report format_version")
         return
+    if issue := workflow_issue(report):
+        issues.append(issue)
     if report.get("dry_run") is not False:
         issues.append("dry run or unknown dry-run status")
     for flag in ("selection", "branch_limit", "max_branches"):

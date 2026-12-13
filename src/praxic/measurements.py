@@ -11,7 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from ._evidence import is_number as _number, load_json
+from ._evidence import is_number as _number, load_json, workflow_issue
 from ._format import REPORT_FORMAT_VERSION
 
 __all__ = ["audit_measurements"]
@@ -129,6 +129,8 @@ def _validate(report: Any) -> dict[str, Any]:
     version = report.get("format_version")
     if type(version) is not int or version != REPORT_FORMAT_VERSION:
         raise ValueError("unsupported report format_version")
+    if issue := workflow_issue(report):
+        raise ValueError(issue)
     if report.get("dry_run") is not False:
         raise ValueError("dry runs record no measurements")
     if not isinstance(report.get("branches"), list):

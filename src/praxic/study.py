@@ -189,7 +189,14 @@ def _saved_run(report: Any) -> bool:
     for branch in branches:
         if not isinstance(branch, dict) or type(branch.get("index")) is not int:
             return False
+        if branch["index"] < 0 or branch["index"] in indices:
+            return False
         indices.add(branch["index"])
+    # Selected branches retain their source indices. A citation records the
+    # bytes of this partial run, without granting it complete evidence status.
+    selection = report.get("selection")
+    if isinstance(selection, dict) and selection:
+        return True
     return indices == set(range(count))
 
 

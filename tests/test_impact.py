@@ -252,3 +252,16 @@ def test_pinned_dependency_change_is_a_direct_cause(project):
     new = compare_workflow(project, old)
     assert new["direct"] == {"smooth": ["contract"]}
     assert new["downstream"] == ["score"]
+
+
+def test_declaration_order_matters_for_limited_runs(project):
+    old = snapshot_workflow(project)
+    file = project / "workflow.json"
+    doc = read(file)
+    doc["sweeps"] = dict(reversed(doc["sweeps"].items()))
+    write(file, doc)
+    report = compare_workflow(project, old)
+    assert report["changed"]
+    assert report["changes"]["sweep_order"] == ["method", "window"]
+    assert report["direct"] == {"smooth": ["sweep_order"]}
+    assert report["downstream"] == ["score"]

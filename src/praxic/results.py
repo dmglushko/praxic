@@ -203,6 +203,7 @@ def load_run(directory: str | os.PathLike[str], *, cache: Cache | None = None) -
         selection=payload.get("selection") or None,
         branch_limit=payload.get("branch_limit"),
         configuration=payload.get("configuration"),
+        workflow_evidence=payload.get("workflow_evidence"),
     )
     report._from_saved = True
     return SavedRun(path=report_json.parent, report=report, source_revision=revision)

@@ -21,7 +21,7 @@ from .workflow import plan_workflow
 def project_env(root):
     """Match a terminal opened in the workflow folder with the same overrides."""
     env = os.environ.copy()
-    for key in ("PRAXIC_CONFIG", "PRAXIC_MACHINE_CONFIG", "XDG_CONFIG_HOME"):
+    for key in ("PRAXIC_CONFIG", "PRAXIC_MACHINE_CONFIG", "XDG_CONFIG_HOME", "PRAXIC_CACHE_DIR"):
         if env.get(key) and not Path(env[key]).expanduser().is_absolute():
             env[key] = str(root / env[key])
     return env
@@ -48,9 +48,10 @@ def next_dir(root):
     return base / f"run-{index:03d}"
 
 
-def run_args(path, out, cores, limit):
+def run_args(path, out, cores, limit, settings_id):
     return ["workflow", "run", str(path), "--out", str(out), "--cores", str(cores),
-            "--max-new-stage-executions", str(limit), "--record-impact", "--summary-only", "--json"]
+            "--max-new-stage-executions", str(limit), "--expect-settings", settings_id,
+            "--record-impact", "--summary-only", "--json"]
 
 
 class PlanForm(Form):
@@ -130,7 +131,8 @@ class RunForm(Form):
             self.out.setText(path)
 
     def refresh(self):
-        args = run_args(self.workflow.path, self.out.text(), self.cores.text(), self.limit.text())
+        args = run_args(self.workflow.path, self.owner.draft.root / Path(self.out.text()).expanduser(),
+                        self.cores.text(), self.limit.text(), self.settings.fingerprint())
         self.command.setText(shlex.join(["praxic", *args]))
         self.command.setCursorPosition(0)
 
@@ -144,7 +146,10 @@ class RunForm(Form):
             raise ValueError("Use whole numbers for the CPU and request limits.")
         cores = self.settings.cores(int(self.cores.text()))
         limit = int(self.limit.text())
-        self.owner.start_run(out, cores, limit, self.settings.get("launch.timeout_s"))
+        digest = self.settings.fingerprint()
+        if digest != settings_for(self.owner.draft.root).fingerprint():
+            raise ValueError("Effective settings changed. Close this dialog and review the new limits before running.")
+        self.owner.start_run(out, cores, limit, self.settings.get("launch.timeout_s"), settings_id=digest)
 
 
 class Runner(QProcess):
@@ -170,7 +175,7 @@ class Runner(QProcess):
         self.hard_stop.timeout.connect(self._kill)
         self.reported = False
 
-    def launch(self, path, out, cores, limit, timeout):
+    def launch(self, path, out, cores, limit, timeout, settings_id):
         self.setWorkingDirectory(str(path.parent))
         self.setUnixProcessParameters(QProcess.UnixProcessFlag.CreateNewSession)
         env = QProcessEnvironment()
@@ -184,7 +189,7 @@ class Runner(QProcess):
             env.insert(name, value)
         self.setProcessEnvironment(env)
         self.setStandardInputFile(QProcess.nullDevice())
-        self.start(sys.executable, ["-P", "-m", "praxic", *run_args(path, out, cores, limit)])
+        self.start(sys.executable, ["-P", "-m", "praxic", *run_args(path, out, cores, limit, settings_id)])
         if timeout:
             self.timer.start(min(2_147_483_647, timeout * 1000))
 

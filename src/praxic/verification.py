@@ -22,7 +22,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from ._evidence import unique_object
+from ._evidence import unique_object, workflow_issue
 from ._format import REPORT_FORMAT_VERSION
 
 __all__ = [
@@ -75,6 +75,8 @@ def verify(report_path: str | os.PathLike[str], protocol_path: str | os.PathLike
 
     branches = report["branches"]
     report_reasons: list[str] = []
+    if issue := workflow_issue(report):
+        report_reasons.append(issue)
     if report.get("dry_run") is True:
         report_reasons.append("dry-run report: outputs are placeholders")
     if not branches:

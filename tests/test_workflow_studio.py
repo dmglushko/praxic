@@ -328,3 +328,48 @@ def test_cancellation_keeps_window_alive_and_terminates_stage(tmp_path):
     assert window.result["status"] == "cancelled"
     wait_for(lambda: not Path(f"/proc/{pid}").exists())
     assert window.close()
+
+
+def test_settings_changed_after_confirmation_requires_a_new_plan(editor, workspace):
+    path = workspace / "praxic.json"
+    save_config(path, {**new_config(profile="quick"), "execution": {"max_branches": 1}})
+    confirm = RunForm(editor, editor.draft.validate())
+    confirm.show()
+    original = confirm.settings.fingerprint()
+    path.write_text(json.dumps(new_config(profile="publication")))
+    confirm.submit.click()
+    assert confirm.isVisible() and "settings changed" in confirm.problem.text()
+    assert not editor.runner and not (workspace / "runs").exists()
+    confirm.reject()
+    # Check the race between the dialog and the command independently.
+    editor.start_run(workspace / "out", 1, 12, 10, settings_id=original)
+    wait_for(lambda: editor.runner is None)
+    assert editor.result["status"] == "error" and "settings changed" in editor.result["error"]
+    assert not (workspace / "out").exists() and not (workspace / ".praxic_cache").exists()
+
+
+def test_refusal_clears_previous_result_controls(editor, workspace):
+    assert submit_run(editor, 12)["status"] == "ok"
+    original = editor.last_run
+    (workspace / "smooth/series.py").write_text("# new source\n")
+    assert submit_run(editor, 0)["status"] == "budget_exceeded"
+    assert (original / "report.json").is_file()
+    assert not editor.last_run and not editor.results_button.isVisible() and not editor.impact_button.isVisible()
+
+
+def test_input_drift_is_still_incomplete_after_reopening_and_html(editor, workspace, monkeypatch):
+    stage = workspace / "score/score.py"
+    with stage.open("a") as stream:
+        stream.write("\nwith open('smooth/series.py', 'a') as out:\n    out.write('\\n# drift\\n')\n")
+    assert submit_run(editor, 12)["status"] == "changed"
+    assert editor.last_run and not (editor.last_run / "workflow-snapshot.json").exists()
+    editor.reload()
+    form = ResultsForm(editor, editor.last_run)
+    assert form.summary["status"] == "incomplete"
+    assert "changed during execution" in " ".join(form.summary["issues"])
+    dest = workspace / "drift.html"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(dest), ""))
+    form.create()
+    assert form.review["status"] == "incomplete"
+    assert "changed during execution" in " ".join(form.review["issues"])
+    assert dest.is_file()

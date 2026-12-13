@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any
 
-from ._evidence import is_number, load_json
+from ._evidence import WORKFLOW_DRIFT, is_number, load_json
 from .cache import Cache
 from .config import Settings
 from .driver import Compare, RunContext, run_experiment
@@ -267,10 +268,13 @@ def plan_workflow(path: str | Path | Workflow, *, probe_cache: bool = False,
 
 def run_workflow(path: str | Path | Workflow, *, out: str | Path | None = None,
                  cache: Cache | None = None, cores: int | None = None, require_cached: bool = False,
-                 settings: Settings | None = None) -> ExperimentReport:
+                 settings: Settings | None = None, record_impact: bool = False) -> ExperimentReport:
     """Execute trusted modules, optionally saving a complete run with bundled final artifacts."""
     w = path if isinstance(path, Workflow) else load_workflow(path)
     options = settings.experiment_options() if settings else {}
+    if record_impact:
+        from .impact import snapshot_workflow
+        before = snapshot_workflow(w)
     budget = settings.cores(cores) if settings else (1 if cores is None else cores)
     if settings and cache is None:
         cache = settings.open_cache()
@@ -283,7 +287,24 @@ def run_workflow(path: str | Path | Workflow, *, out: str | Path | None = None,
     if settings and cache is not None:
         report.configuration = settings.experiment_record(
             options, cores=budget, bundle=bundle, verify_hashes=cache.verify_hashes)
+    if record_impact:
+        try:
+            stable = snapshot_workflow(w.path) == before
+        except ValueError:
+            stable = False
+        if stable:
+            report.workflow_evidence = {"status": "stable", "snapshot_id": before["id"]}
+        else:
+            report.workflow_evidence = {"status": "changed"}
+            # Older consumers also reject these branches. Keep their recorded
+            # measurements and results for diagnostics, including in the CSV.
+            report.branches = [
+                replace(b, error=WORKFLOW_DRIFT + (f" {b.error}" if b.error else "")) for b in report.branches
+            ]
     if out is not None:
         report.save(out, bundle="link" if bundle == "link" else "link_or_copy",
                     include="stages" if bundle == "stages" else "outputs")
+        if record_impact and stable:
+            with (Path(out) / "workflow-snapshot.json").open("x", encoding="utf-8") as file:
+                file.write(json.dumps(before, indent=2, allow_nan=False) + "\n")
     return report

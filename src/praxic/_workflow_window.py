@@ -18,7 +18,7 @@ from ._studio_widgets import button, divider, layout, symbol, text
 from ._workflow_forms import ERRORS, FD, AddFile, count_text
 from ._workflow_graph import WorkflowGraph
 from ._workflow_inspector import Inspector, tool
-from ._workflow_run import PlanForm, RunForm, Runner, project_env
+from ._workflow_run import PlanForm, RunForm, Runner, project_env, settings_for
 from .authoring import WorkflowDraft
 from .config import config_path
 from .workflow import WorkflowError
@@ -329,16 +329,19 @@ class WorkflowWindow(QMainWindow):
         except ERRORS as exc:
             self._message(str(exc), "error")
 
-    def start_run(self, out, cores, limit, timeout):
+    def start_run(self, out, cores, limit, timeout, *, settings_id=None):
         if self.runner:
             raise WorkflowError("This editor already has a running workflow.")
         self._saved_workflow()
+        if settings_id is None:
+            settings_id = settings_for(self.draft.root).fingerprint()
+        self.last_run = self.result = None
         self.run_directory = out
         self.runner = Runner(self)
         self.runner.complete.connect(self._finished)
         self._refresh()
         self._message(f"Running {out.name}  ·  {count_text(cores, 'core')}  ·  up to {count_text(limit, 'new request')}")
-        self.runner.launch(self.draft.path, out, cores, limit, timeout)
+        self.runner.launch(self.draft.path, out, cores, limit, timeout, settings_id)
 
     def stop(self):
         if self.runner:

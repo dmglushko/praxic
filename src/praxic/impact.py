@@ -85,15 +85,15 @@ def _node(workflow: Workflow, name: str) -> dict:
     }
 
 
-def snapshot_workflow(path: str | Path) -> dict[str, Any]:
+def snapshot_workflow(path: str | Path | Workflow) -> dict[str, Any]:
     """Fingerprint a v1 workflow and only its declared files, without running it."""
     try:
-        file = Path(path)
+        file = path.path if isinstance(path, Workflow) else Path(path)
         if file.is_dir():
             file = file / "workflow.json"
         if not file.is_file() or file.is_symlink():
             raise ValueError("expected regular workflow file")
-        workflow = load_workflow(file)
+        workflow = path if isinstance(path, Workflow) else load_workflow(file)
         root = workflow.path.parent
         data = {
             "praxic_impact_snapshot": 1,
@@ -102,6 +102,7 @@ def snapshot_workflow(path: str | Path) -> dict[str, Any]:
                        for k, v in workflow.inputs.items()},
             "nodes": {name: _node(workflow, name) for name in sorted(workflow.nodes)},
             "edges": sorted(workflow.edges, key=lambda edge: edge["to"]),
+            "sweep_order": list(workflow.sweeps),
             "sweeps": {k: {"count": len(v), "sha256": _digest(v)} for k, v in workflow.sweeps.items()},
             "labels": {k: _digest(v) for k, v in workflow.labels.items()},
             "artifacts": workflow.artifacts,
@@ -143,7 +144,7 @@ def _port(nodes, ref, section):
 
 
 def _validate(data):
-    _fields(data, "praxic_impact_snapshot id branches inputs nodes edges sweeps labels artifacts metrics")
+    _fields(data, "praxic_impact_snapshot id branches inputs nodes edges sweeps sweep_order labels artifacts metrics")
     _require(type(data["praxic_impact_snapshot"]) is int and data["praxic_impact_snapshot"] == 1)
     _require(data["id"] == _digest({k: v for k, v in data.items() if k != "id"}))
     for _, item in _names(data["inputs"]):
@@ -154,6 +155,8 @@ def _validate(data):
         _fields(item, "count sha256")
         _require(type(item["count"]) is int and item["count"] > 0)
         _match(item["sha256"], _HASH)
+    axes = data["sweep_order"]
+    _require(isinstance(axes, list) and len(axes) == len(data["sweeps"]) and set(axes) == set(data["sweeps"]))
     _require(type(data["branches"]) is int and
              data["branches"] == math.prod(v["count"] for v in data["sweeps"].values()))
     nodes = data["nodes"]
@@ -250,6 +253,11 @@ def compare_workflow(path: str | Path, snapshot: Mapping | str | Path) -> dict[s
     new = snapshot_workflow(path)
     changes = {key: _changed(old[key], new[key]) for key in ("inputs", "sweeps", "labels", *_RESULTS)}
     changes["axis_bindings"] = []
+    # Truncation by branch count makes axis order observable even with equal choices.
+    earlier = [k for k in old["sweep_order"] if k in new["sweeps"]]
+    later = [k for k in new["sweep_order"] if k in old["sweeps"]]
+    reordered = {a for a, b in zip(earlier, later) if a != b}
+    changes["sweep_order"] = later if reordered else []
     old_users, new_users = _axis_users(old), _axis_users(new)
     direct = {}
     metadata = []
@@ -282,6 +290,8 @@ def compare_workflow(path: str | Path, snapshot: Mapping | str | Path) -> dict[s
             regrouped = previous != current and old_users.get(previous) != new_users.get(current)
             if regrouped or old["sweeps"].get(previous) != new["sweeps"].get(current):
                 reasons.append("sweep." + key)
+        if reordered.intersection(after["axes"].values()):
+            reasons.append("sweep_order")
         if reasons:
             direct[name] = reasons
         if before["axes"] != after["axes"]:
