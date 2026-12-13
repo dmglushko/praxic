@@ -83,9 +83,9 @@ A selected plan retains all original `sweeps` and adds `selection` and
 `total_branches`. Its `branches` counts matching points before the configured
 `execution.max_branches` limit. A cache probe and a run apply that limit
 after selection. Their branch counts reflect the points actually probed or
-run. Static planning uses sweep sizes. Probing and execution discover the
-full set of branch paths to preserve original indexes and choice identities.
-Only matching points can start stages.
+run. Static planning uses sweep sizes. For selected or limited local workflows,
+probing and execution [derive original branch indices](workflow-paths.md)
+directly from the ordered axes. Only matching points can start stages.
 
 Pass the plan's `settings_sha256` to `run --expect-settings` to catch changes
 in effective settings. Repeat the same selection on the run command. The

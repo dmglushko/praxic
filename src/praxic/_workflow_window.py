@@ -353,7 +353,7 @@ class WorkflowWindow(QMainWindow):
         except ERRORS as exc:
             self._message(str(exc), "error")
 
-    def start_run(self, out, cores, limit, timeout, *, settings_id=None):
+    def start_run(self, out, cores, limit, timeout, *, settings_id=None, select=None, snapshot_id=None):
         if self.runner:
             raise WorkflowError("This editor already has a running workflow.")
         self._saved_workflow()
@@ -365,7 +365,8 @@ class WorkflowWindow(QMainWindow):
         self.runner.complete.connect(self._finished)
         self._refresh()
         self._message(f"Running {out.name}  ·  {count_text(cores, 'core')}  ·  up to {count_text(limit, 'new request')}")
-        self.runner.launch(self.draft.path, out, cores, limit, timeout, settings_id)
+        self.runner.launch(self.draft.path, out, cores, limit, timeout, settings_id,
+                           select=select, snapshot_id=snapshot_id)
 
     def stop(self):
         if self.runner:

@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 from PySide6.QtCore import QAbstractTableModel, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QAbstractItemView, QFileDialog, QLineEdit, QTableView
+from PySide6.QtWidgets import QAbstractItemView, QFileDialog, QLineEdit, QPlainTextEdit, QTableView
 
-from ._evidence import load_json
+from ._evidence import load_json, workflow_issue
 from ._studio_task import perform
 from ._studio_widgets import button, layout, text
 from ._workflow_forms import ERRORS, FD, Form, compact, count_text
-from .impact import compare_workflow
+from .citations import cite_result
+from .impact import compare_workflow, snapshot_workflow
 from .inspection import inspect_run
 from .visual_review import write_review_html
 
@@ -116,6 +118,47 @@ def review_file(path):
     return None
 
 
+class CitationForm(Form):
+    """Preview exactly what a reader will receive, including the choice labels."""
+
+    def __init__(self, owner, branch, output):
+        super().__init__(owner, "Cite a saved result", "Save citation")
+        self.resize(586, 570)
+        self.item = item = perform(owner, "Checking the selected observation…",
+                                   lambda: cite_result(owner.directory, branch=branch, output=output))
+        if item["report_sha256"] != owner.summary["report_sha256"]:
+            raise ValueError("The report changed. Open the saved run again.")
+        self.body.addWidget(text(f"Branch {branch}   ·   {output}   ·   {item['coverage'].replace('_', ' ')} coverage",
+                                 "label", wrap=True))
+        self.body.addWidget(text("Review the choice labels and value before sharing. A reader needs the exact "
+                                 "saved report to check this citation.", "muted", wrap=True))
+        self.data = json.dumps(item, allow_nan=False, indent=2) + "\n"
+        preview = QPlainTextEdit(self.data)
+        preview.setObjectName("code")
+        preview.setReadOnly(True)
+        preview.setAccessibleName("Citation file content")
+        self.body.addWidget(preview, 1)
+        self.body.addWidget(text("New citation file", "label"))
+        row = layout(horizontal=True, gap=8)
+        self.path = QLineEdit(str(owner.directory / f"branch-{branch}-{output[:60]}.json"))
+        self.path.setAccessibleName("New citation file")
+        row.addWidget(self.path, 1)
+        row.addWidget(button("Browse…", action=self.browse))
+        self.body.addLayout(row)
+
+    def browse(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Save citation", self.path.text(), "JSON (*.json)",
+                                              options=FD | QFileDialog.Option.DontConfirmOverwrite)
+        if path:
+            self.path.setText(path)
+
+    def commit(self):
+        self.destination = self.owner.directory / Path(self.path.text()).expanduser()
+        self.owner.check_report()
+        with self.destination.open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(self.data)
+
+
 class ResultsForm(Form):
     def __init__(self, owner, directory, *, workflow=None):
         super().__init__(owner, f"Saved results   /   {directory.name}", "Close")
@@ -130,7 +173,12 @@ class ResultsForm(Form):
             raise ValueError("The report changed while opening. Open it again.")
         if not self.summary["branches"]:
             raise ValueError("Cannot display this run. " + " ".join(self.summary["issues"][:2]))
-        names, rows = _columns(load_json(raw))
+        report = load_json(raw)
+        names, rows = _columns(report)
+        self.choices = {b["index"]: b.get("choices") for b in report["branches"]
+                        if isinstance(b, dict) and type(b.get("index")) is int}
+        evidence = report.get("workflow_evidence")
+        self.snapshot_id = evidence["snapshot_id"] if evidence and not workflow_issue(report) else None
         counts = self.summary["counts"]
         self.body.addWidget(text(
             f"{count_text(len(rows), 'branch', 'es')}   ·   {counts['fresh']} fresh   ·   {counts['hit']} cached   ·   "
@@ -140,11 +188,21 @@ class ResultsForm(Form):
             self.body.addWidget(text("Incomplete evidence. " + "  ·  ".join(self.summary["issues"][:3]),
                                      "warning", wrap=True))
         self.table = _table(names, rows, "Recorded branch outputs", self)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
         self.body.addWidget(self.table, 1)
-        self.detail = text("Select a cell to see its full value.", "caption", wrap=True)
+        self.detail = text("Select a result to inspect its value.", "caption", wrap=True)
         self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.table.selectionModel().currentChanged.connect(self._details)
-        self.body.addWidget(self.detail)
+        point = layout(horizontal=True, gap=8)
+        point.addWidget(self.detail, 1)
+        self.cite = button("Cite result…", action=self.save_citation)
+        self.cite.setEnabled(False)
+        point.addWidget(self.cite)
+        self.rerun = button("Rerun point…", action=self.rerun_point)
+        self.rerun.setEnabled(False)
+        self.rerun.setVisible(bool(self.snapshot_id and workflow is None and any(self.choices.values())))
+        point.addWidget(self.rerun)
+        self.body.addLayout(point)
         self.body.addWidget(text("Compare methods with a review protocol", "label"))
         bar = layout(horizontal=True, gap=8)
         self.protocol = QLineEdit()
@@ -171,7 +229,63 @@ class ResultsForm(Form):
         self._reset()
 
     def _details(self, index):
+        if not index.isValid():
+            self.cite.setEnabled(False)
+            self.rerun.setEnabled(False)
+            return
+        branch, _, values = self.table.model().rows[index.row()]
+        self.cite.setEnabled(index.column() >= 2 and self.table.model().names[index.column()] in values)
+        self.rerun.setEnabled(bool(self.choices.get(branch)))
         self.detail.setText(f"{self.table.model().names[index.column()]}   ·   {index.data(Qt.ItemDataRole.UserRole)}"[:512])
+
+    def check_report(self):
+        if hashlib.sha256((self.directory / "report.json").read_bytes()).hexdigest() != self.summary["report_sha256"]:
+            raise ValueError("The report changed. Open the saved run again.")
+
+    def save_citation(self):
+        index = self.table.currentIndex()
+        if not index.isValid() or index.column() < 2:
+            return
+        model = self.table.model()
+        self.problem.hide()
+        try:
+            form = CitationForm(self, model.rows[index.row()][0], model.names[index.column()])
+            if form.exec():
+                self.detail.setText(f"Saved citation   ·   {form.destination.name}")
+        except ERRORS as exc:
+            self.problem.setText(str(exc))
+            self.problem.show()
+
+    def rerun_point(self):
+        from ._workflow_run import RunForm
+
+        index = self.table.currentIndex()
+        if not index.isValid() or not self.snapshot_id:
+            return
+        self.problem.hide()
+        try:
+            self.check_report()
+            workflow = self.owner._saved_workflow()
+            snapshot = perform(self, "Checking declared inputs and modules…", lambda: snapshot_workflow(workflow))
+            if snapshot["id"] != self.snapshot_id:
+                raise ValueError("The workflow or its files have changed. Check changes before running a new study.")
+            branch = self.table.model().rows[index.row()][0]
+            select = self.choices[branch]
+            if not isinstance(select, dict) or set(select) != set(workflow.sweeps) or not select:
+                raise ValueError("This branch does not specify every workflow choice.")
+            position = 0
+            for axis, options in workflow.sweeps.items():
+                labels = list(map(str, options))
+                if select[axis] not in labels:
+                    raise ValueError("A recorded choice is missing from the workflow.")
+                position = position * len(options) + labels.index(select[axis])
+            if position != branch:
+                raise ValueError("Branch index and recorded choices disagree.")
+            if RunForm(self.owner, workflow, select=select, branch=branch, snapshot_id=self.snapshot_id).exec():
+                self.accept()
+        except ERRORS as exc:
+            self.problem.setText(str(exc))
+            self.problem.show()
 
     def _reset(self):
         self.review = None
@@ -197,9 +311,7 @@ class ResultsForm(Form):
             target = Path(path)
             if target.suffix.lower() not in (".html", ".htm"):
                 target = Path(path + ".html")
-            current = (self.directory / "report.json").read_bytes()
-            if hashlib.sha256(current).hexdigest() != self.summary["report_sha256"]:
-                raise ValueError("The report has changed. Open the saved run again.")
+            self.check_report()
             protocol = self.root / self.protocol.text()
             self.review = perform(self, "Preparing offline review…",
                                   lambda: write_review_html(self.directory, protocol, target))

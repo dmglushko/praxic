@@ -574,3 +574,93 @@ def test_approval_review_rejects_input_drift(editor, workspace, tmp_path):
     form.commit()
     spec = form.result["jobs"][0]
     assert spec["max_new_stage_executions"] == 12 and spec["max_runs"] == 1
+
+
+def _point_form(editor, branch=3, field="rmse"):
+    form = ResultsForm(editor, editor.last_run)
+    form.show()
+    QApplication.processEvents()
+    model = form.table.model()
+    row = next(idx for idx, record in enumerate(model.rows) if record[0] == branch)
+    form.table.setCurrentIndex(model.index(row, model.names.index(field)))
+    return form
+
+
+def test_point_rerun_at_original_index_and_verified_citation(editor, workspace):
+    from praxic import check_citation
+    from praxic._workflow_results import CitationForm
+
+    assert submit_run(editor, 12)["status"] == "ok"
+    original = editor.last_run
+    f = _point_form(editor)
+    assert f.rerun.isVisible() and f.rerun.isEnabled()
+
+    def launch(dialog):
+        assert dialog.select == {"window": "5", "method": "median"}
+        assert "--select method=median" in dialog.command.text()
+        assert "--expect-snapshot " + editor.result["snapshot_id"] in dialog.command.text()
+        dialog.limit.setText("0")
+        dialog.submit.click()
+        assert not dialog.isVisible(), dialog.problem.text()
+
+    modal(f.rerun, RunForm, launch)
+    assert not f.isVisible()
+    wait_for(lambda: editor.runner is None)
+    assert editor.result["status"] == "partial" and editor.result["branches"] == 1
+    assert editor.result["cache_hits"] == 2 and editor.result["cache_misses"] == 0
+    assert editor.last_run != original
+    second = _point_form(editor)
+    item = workspace / "point.json"
+
+    def save(dialog):
+        assert dialog.item["branch"] == 3 and dialog.item["coverage"] == "selected"
+        dialog.path.setText(str(item))
+        dialog.submit.click()
+        assert not dialog.isVisible(), dialog.problem.text()
+
+    modal(second.cite, CitationForm, save)
+    assert check_citation(editor.last_run, item)["status"] == "verified"
+    assert check_citation(original, item)["status"] == "mismatch"
+    second.reject()
+
+
+def test_point_guards_edited_report_and_code(editor, workspace):
+    from praxic._workflow_results import CitationForm
+
+    submit_run(editor, 12)
+    form = _point_form(editor, field="errors")
+    assert form.cite.isEnabled()
+    source = workspace / "smooth/series.py"
+    source.write_text(source.read_text() + "\n# edit\n")
+    form.rerun.click()
+    assert "files have changed" in form.problem.text() and editor.runner is None
+    cite = CitationForm(form, 3, "errors")
+    assert cite.item["result"]["kind"] == "artifact"
+    path = editor.last_run / "report.json"
+    before = path.read_bytes()
+    cite.path.setText(str(path))
+    with pytest.raises(FileExistsError):
+        cite.commit()
+    assert path.read_bytes() == before
+    path.write_bytes(before + b"\n")
+    target = workspace / "refused.json"
+    cite.path.setText(str(target))
+    with pytest.raises(ValueError, match="report changed"):
+        cite.commit()
+    assert not target.exists()
+    form.rerun.click()
+    assert "report changed" in form.problem.text() and editor.runner is None
+    form.reject()
+
+
+def test_no_launch_after_edit_during_point_confirmation(editor, workspace):
+    submit_run(editor, 12)
+    form = _point_form(editor)
+    def drift(dialog):
+        with (workspace / "data/signal.csv").open("a") as stream:
+            stream.write("\n")
+        dialog.submit.click()
+    modal(form.rerun, RunForm, drift)
+    wait_for(lambda: editor.runner is None)
+    assert editor.result["status"] == "error" and "snapshot" in editor.result["error"].lower()
+    assert not editor.run_directory.exists()

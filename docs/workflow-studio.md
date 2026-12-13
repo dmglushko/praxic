@@ -130,3 +130,25 @@ omitted inputs. Studio checks the previewed inventory again before writing
 and opens the restored project without executing it. Confirm the sender
 and inspect the code separately. The [command-line handoff](project-handoff.md)
 works without Qt.
+
+## Inspect a point without rerunning the whole sweep
+
+Open **Results** and select a cell. In the example smoothing project, choose
+the RMSE on branch 3. **Cite result** shows the exact [citation](citations.md)
+you can save, including its value, choice labels, report digest and coverage.
+Review it for private labels. A recipient can run `praxic-review cite check`
+against a copy of the exact report. The citation contains no input files.
+
+For a stable workflow run with sweeps, **Rerun point** checks the original
+choices, branch index and [snapshot](impact.md). Studio shows a fresh
+confirmation with the current settings, including the repeat count and
+the equivalent [selection command](workflow-selection.md). Specify zero
+new stage requests to check whether the point is available in cache.
+Change cache mode to **Bypass cache** in project settings and allow the
+required stage requests for a fresh calculation.
+
+Studio saves the point in a new directory at its original branch index.
+Its report is partial and cannot establish full coverage. If a module
+or input changed, use **Check changes** to see what happened. A new run
+of the current workflow can then establish a new baseline. A snapshot
+checks declared dependencies and cannot freeze a working directory.

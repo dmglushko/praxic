@@ -30,10 +30,15 @@ def next_dir(root):
     return base / f"run-{index:03d}"
 
 
-def run_args(path, out, cores, limit, settings_id):
-    return ["workflow", "run", str(path), "--out", str(out), "--cores", str(cores),
+def run_args(path, out, cores, limit, settings_id, *, select=None, snapshot_id=None):
+    args = ["workflow", "run", str(path), "--out", str(out), "--cores", str(cores),
             "--max-new-stage-executions", str(limit), "--expect-settings", settings_id,
             "--record-impact", "--summary-only", "--json"]
+    if snapshot_id is not None:
+        args.extend(("--expect-snapshot", snapshot_id))
+    for axis, label in (select or {}).items():
+        args.extend(("--select", f"{axis}={label}"))
+    return args
 
 
 class PlanForm(Form):
@@ -62,24 +67,36 @@ class PlanForm(Form):
 
 
 class RunForm(Form):
-    def __init__(self, owner, workflow):
-        super().__init__(owner, "Run trusted modules", "Run locally")
+    def __init__(self, owner, workflow, *, select=None, snapshot_id=None, branch=None):
+        super().__init__(owner, f"Rerun branch {branch}" if select else "Run trusted modules", "Run locally")
         self.workflow = workflow
+        self.select = select
+        self.snapshot_id = snapshot_id
         self.settings = settings = settings_for(owner.draft.root)
         self.resize(540, 0)
         branches = workflow.branches
         cap = settings.get("execution.max_branches")
-        scheduled = min(cap, branches) if cap else branches
+        if select:
+            if not snapshot_id or set(select) != set(workflow.sweeps):
+                raise ValueError("A point needs a matching snapshot and one label for every sweep.")
+            scheduled = plan_workflow(workflow, select=select, settings=settings)["branches"]
+            self.body.addWidget(text("   ·   ".join(f"{key} = {select[key]}" for key in workflow.sweeps),
+                                     "mono", wrap=True))
+            self.body.addWidget(text("Only this point will be saved. The report will be marked partial.",
+                                     "warning", wrap=True))
+        else:
+            scheduled = min(cap, branches) if cap else branches
         count = scheduled * len(workflow.nodes)
         self.body.addWidget(text(
             f"{scheduled:,} of {count_text(branches, 'branch', 'es')}  ·  {count_text(len(workflow.nodes), 'module')}  ·  "
             f"{count_text(settings.get('execution.repeats', 1), 'repeat')}  ·  "
-            f"{count_text(settings.get('execution.warmup', 0), 'warmup')}",
+            f"{count_text(settings.get('execution.warmup', 0), 'warmup')}  ·  "
+            f"Cache {settings.get('cache.mode') or 'as configured by stage'}",
             "muted", wrap=True))
         modules = ", ".join(f"{name} ({spec.runtime})" for name, spec in workflow.modules.items())
         self.body.addWidget(text("Runs with your account permissions. Review the code first.", "warning", wrap=True))
         self.body.addWidget(text(modules, "mono", wrap=True))
-        if scheduled < branches:
+        if scheduled < branches and not select:
             self.body.addWidget(text("Your branch limit will produce a partial report.", "warning", wrap=True))
         row = layout(horizontal=True, gap=8)
         self.out = QLineEdit(str(next_dir(owner.draft.root)))
@@ -114,7 +131,8 @@ class RunForm(Form):
 
     def refresh(self):
         args = run_args(self.workflow.path, self.owner.draft.root / Path(self.out.text()).expanduser(),
-                        self.cores.text(), self.limit.text(), self.settings.fingerprint())
+                        self.cores.text(), self.limit.text(), self.settings.fingerprint(),
+                        select=self.select, snapshot_id=self.snapshot_id)
         self.command.setText(shlex.join(["praxic", *args]))
         self.command.setCursorPosition(0)
 
@@ -131,7 +149,8 @@ class RunForm(Form):
         digest = self.settings.fingerprint()
         if digest != settings_for(self.owner.draft.root).fingerprint():
             raise ValueError("Effective settings changed. Close this dialog and review the new limits before running.")
-        self.owner.start_run(out, cores, limit, self.settings.get("launch.timeout_s"), settings_id=digest)
+        self.owner.start_run(out, cores, limit, self.settings.get("launch.timeout_s"), settings_id=digest,
+                             select=self.select, snapshot_id=self.snapshot_id)
 
 
 def prepare_command(process, root):
@@ -174,9 +193,10 @@ class Runner(QProcess):
         self.hard_stop.timeout.connect(self._kill)
         self.reported = False
 
-    def launch(self, path, out, cores, limit, timeout, settings_id):
+    def launch(self, path, out, cores, limit, timeout, settings_id, *, select=None, snapshot_id=None):
         prepare_command(self, path.parent)
-        self.start(sys.executable, ["-P", "-m", "praxic", *run_args(path, out, cores, limit, settings_id)])
+        args = run_args(path, out, cores, limit, settings_id, select=select, snapshot_id=snapshot_id)
+        self.start(sys.executable, ["-P", "-m", "praxic", *args])
         if timeout:
             self.timer.start(min(2_147_483_647, timeout * 1000))
 
