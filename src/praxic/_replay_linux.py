@@ -76,6 +76,10 @@ def _command(work: Path, files: Path, script: str, bounds: dict[str, Any]) -> li
         "PRAXIC_CACHE_DIR": "/scratch/cache", "OMP_NUM_THREADS": "1",
         "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "MALLOC_ARENA_MAX": "2",
     }
+    if executable.startswith("/opt/python/"):
+        # Some relocatable interpreters rely on an absolute loader path for
+        # libpython. Only the read-only library directory exists in this namespace.
+        env["LD_LIBRARY_PATH"] = "/opt/python/lib"
     scratch_size = str(bounds["scratch_mb"] * 1024**2)
     args += [
         "--ro-bind", str(config), "/runtime/pyvenv.cfg",
