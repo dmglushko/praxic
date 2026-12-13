@@ -72,10 +72,10 @@ def plans(tmp_path, monkeypatch):
             monkeypatch.delenv(key)
     (tmp_path / "job.py").write_text(SCRIPT)
 
-    def write(name, cores=1, gpu_ids=("A", "B"), mb=10, **job):
+    def write(name, cores=1, gpu_ids=("A", "B"), mb=10, extra_jobs=(), **job):
         path = tmp_path / f"{name}.json"
         path.write_text(json.dumps(dict(version=1, limits=dict(cores=cores, memory_mb=mb, gpu_ids=gpu_ids),
-                                        jobs=[dict(id="probe", script="job.py", **job)])))
+                                        jobs=[dict(id="probe", script="job.py", **job), *extra_jobs])))
         return path
 
     return write
@@ -216,6 +216,49 @@ def test_backoff_releases_slot(start, tmp_path):
     finish(second)
     request_queue_control(out, "cancel")
     assert finish(proc, 1)["jobs"][0]["attempts"] == 1
+
+
+def test_pool_damage_keeps_running_jobs_and_allows_resume(start, tmp_path):
+    other = tmp_path / "next.py"
+    other.write_text('import sys, pathlib\npathlib.Path(sys.argv[sys.argv.index("--out")+1]).mkdir()\n')
+    out, proc = start("first", extra_jobs=[dict(id="next", script="next.py")])
+    until(lambda: (out / "ready").exists())
+    pool = tmp_path / "pool"
+    note = pool / "notes.txt"
+    note.write_text("foreign")
+    until(lambda: queue_status(out)["jobs"][1]["state"] == "failed")
+    assert queue_status(out)["jobs"][0]["state"] == "running"
+    (out / "release").touch()
+    first, second = finish(proc, 1)["jobs"]
+    assert first["state"] == "succeeded"
+    assert second["attempts"] == 0 and "resource pool unavailable" in second["reason"]
+    assert note.read_text() == "foreign"
+    note.unlink()
+    again = run_queue(tmp_path / "first.json", tmp_path / "recovered", resume_from=out, resource_pool=pool)
+    assert again["state"] == "succeeded"
+    assert [j["attempts"] for j in again["jobs"]] == [0, 1]
+
+
+def test_pool_shortage_changes_do_not_grow_history(monkeypatch, plans, tmp_path):
+    from contextlib import contextmanager
+
+    path = plans("first")
+    (tmp_path / "job.py").write_text("pass")
+    shortages = iter(["cores", "memory_mb"] * 5)
+
+    @contextmanager
+    def changing(pool, capacity, root, job, free):
+        shortage = next(shortages, None)
+        if shortage:
+            yield free, [shortage], None
+        else:
+            with reserve(pool, capacity, root, job, free) as actual:
+                yield actual
+
+    monkeypatch.setattr("praxic.queue.reserve", changing)
+    status = run_queue(path, tmp_path / "out", resource_pool=tmp_path / "pool")
+    assert status["state"] == "succeeded"
+    assert [event["state"] for event in status["events"]] == ["pending", "running", "succeeded"]
 
 
 def test_confirmation_resume_and_mismatch(start, plans, tmp_path):

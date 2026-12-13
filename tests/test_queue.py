@@ -219,6 +219,27 @@ def test_resume_requires_same_settings_and_saved_report(tmp_path, plan, monkeypa
     assert not (tmp_path / "four").exists()
 
 
+def test_deeply_nested_report_is_a_job_failure_and_not_reused(plan, tmp_path):
+    import hashlib
+
+    path = plan(dict(id="nested"), dict(id="independent"), cores=1)
+    (tmp_path / "trusted script.py").write_text(SCRIPT + """
+if name == 'nested':
+    (args.out / 'report.json').write_text('[' * 100000 + ']' * 100000)
+""")
+    first = tmp_path / "first"
+    result = run_queue(path, first)
+    job, other = result["jobs"]
+    assert job["state"] == "failed" and "invalid saved run" in job["reason"]
+    assert other["state"] == "succeeded"
+    report = Path(job["output"]) / "report.json"
+    job.update(state="succeeded", report_sha256=hashlib.sha256(report.read_bytes()).hexdigest())
+    (first / "status.json").write_text(json.dumps(result))
+    retry, reused = run_queue(path, tmp_path / "again", resume_from=first)["jobs"]
+    assert retry["attempts"] == 1 and retry["state"] == "failed"
+    assert reused["attempts"] == 0 and reused["state"] == "succeeded"
+
+
 def test_partial_script_fails_and_cannot_be_reused(plan, tmp_path, monkeypatch):
     import hashlib
 

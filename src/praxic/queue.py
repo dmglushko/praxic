@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from collections.abc import Sequence
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
@@ -109,7 +109,7 @@ def _report_digest(output: str, *, require_complete: bool = False) -> str | None
 def _reusable_report(old, job):
     try:
         return old.get("report_sha256") == _report_digest(old["output"], require_complete="workflow" in job)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False
 
 
@@ -472,8 +472,13 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
         status["resource_pool"] = str(pool.path)
     root.mkdir(parents=True, exist_ok=False)
 
+    last_save = 0.0
+    wait_changed = False
+
     def save():
+        nonlocal last_save, wait_changed
         _publish_state(root / "status.json", json.dumps(status, indent=2) + "\n")
+        last_save, wait_changed = time.monotonic(), False
 
     def record(job, state, reason):
         job.update(state=state, reason=reason)
@@ -552,13 +557,14 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
             else:
                 try:
                     report = _report_digest(job["output"], require_complete="workflow" in job)
-                except (ValueError, OSError) as exc:
+                except (ValueError, OSError, RecursionError) as exc:
                     failure(job, f"invalid saved run: {exc}")
                     continue
                 job["report_sha256"] = report
                 change(job, "succeeded", "exit 0")
 
     def admit():
+        nonlocal wait_changed
         free = capacity if pool else available(capacity, (jobs[name] for name in active))
         for job in order:
             if job["state"] != "pending":
@@ -578,12 +584,26 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
             retry_at.pop(name, None)
             job.pop("retry_at", None)
             n, g, mb = job["cores"], job["gpus"], job["memory_mb"]
-            with reserve(pool, capacity, root, job, free) as (free, short, lease):
+            with ExitStack() as stack:
+                try:
+                    free, short, lease = stack.enter_context(reserve(pool, capacity, root, job, free))
+                except (ValueError, OSError, RecursionError) as exc:
+                    if pool is None:
+                        raise
+                    # A damaged pool prevents admission. Healthy attempts keep their leases
+                    # and can finish normally, then be reused after the operator repairs it.
+                    change(job, "failed", f"resource pool unavailable: {exc}")
+                    continue
                 cpus_left, gpus_left = free["cpu_ids"], free["gpu_ids"]
                 if short:
-                    reason = ("waiting for resource pool: " if pool else "waiting for ") + ", ".join(short)
+                    prefix = "waiting for resource pool: " if pool else "waiting for "
+                    reason = prefix + ", ".join(short)
                     if job["reason"] != reason:
-                        change(job, "pending", reason)
+                        if pool and job["reason"].startswith(prefix):
+                            job["reason"] = reason
+                            wait_changed = True
+                        else:
+                            change(job, "pending", reason)
                     continue
                 reason = changed(job)
                 # Serialize each admission with requests, including during a batch
@@ -606,6 +626,9 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
                 del cpus_left[:n], gpus_left[:g]
                 free["memory_mb"] -= mb
             change(job, "running", f"started pid {active[name].process.pid}")
+        # A change in the list of scarce resources is a diagnostic, not another wait event.
+        if wait_changed and time.monotonic() - last_save >= 0.5:
+            save()
 
     with _sigterm_as_exit(), (root / ".runner.lock").open("xb") as owner:
         fcntl.flock(owner, fcntl.LOCK_EX)

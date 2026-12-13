@@ -60,6 +60,14 @@ A job waiting for capacity stays pending with a reason such as
 Priority and dependencies apply within each queue. There is no global
 ordering or fairness guarantee. Pause, continue and cancel still target
 one output directory. Retry delays and reused successes hold no resources.
+A changing shortage updates the current reason without adding another wait
+event. Status updates for these changes are batched for up to half a second.
+
+A damaged pool prevents a queue from starting. If the pool becomes invalid
+during a run, a job that cannot reserve resources fails before launch.
+Already running jobs keep their reservations and can finish. Fix the pool
+without altering live leases, then use `--resume-from` with a new output
+directory to reuse successful jobs.
 
 ## Inspect reservations
 
