@@ -231,17 +231,42 @@ def _links(values: Iterable[str]) -> list[str]:
     return list(values)
 
 
+def _open_revision(path: Path):
+    with _directory(path.parent) as root, _read(root, path.name) as stream:
+        raw = stream.read()
+    data = _json(raw)
+    _validate(data, path.name)
+    return {**data, "entries": _select(data, None, None)}, hashlib.sha256(raw).hexdigest()
+
+
+def _study_file(path: Path, relative: str, kind: str) -> str:
+    name = _file_path(relative, path.name)
+    if kind not in FILE_KINDS:
+        raise ValueError(f"Unknown file kind {kind!r}")
+    with _directory(path.parent) as root:
+        digest, error = _snapshot(root, name, kind)
+    if error:
+        raise ValueError(error)
+    return digest
+
+
 def add_study_entry(
     path: str | Path, entry_id: str, kind: str, text: str, *,
     files: Iterable[tuple[str, str]] = (), supports: Iterable[str] = (),
     contradicts: Iterable[str] = (), depends_on: Iterable[str] = (),
+    expected_notebook: str | None = None, expected_files: dict[str, str] | None = None,
 ) -> _Record:
     """Append one entry, snapshotting only its new (kind, relative path) pairs."""
     notebook = Path(path)
     entry = {"id": entry_id, "kind": kind, "text": text, "supports": _links(supports),
              "contradicts": _links(contradicts), "depends_on": _links(depends_on), "files": []}
     with _directory(notebook.parent, writing=True) as root:
-        data, _ = _load(root, notebook.name)
+        with _read(root, notebook.name) as stream:
+            raw = stream.read()
+        if expected_notebook is not None and hashlib.sha256(raw).hexdigest() != expected_notebook:
+            raise ValueError("The study changed on disk. Reload the notebook and review the links again.")
+        data = _json(raw)
+        _validate(data, notebook.name)
         data["entries"].append(entry)
         for file_kind, filename in files:
             filename = _file_path(filename, notebook.name)
@@ -251,6 +276,8 @@ def add_study_entry(
             if error:
                 raise ValueError(error)
             entry["files"].append({"kind": file_kind, "path": filename, "sha256": digest})
+        if expected_files is not None and {f["path"]: f["sha256"] for f in entry["files"]} != expected_files:
+            raise ValueError("An attached file changed. Check its contents and attach it again.")
         _write(root, notebook.name, data, True)
     return entry
 

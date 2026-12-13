@@ -198,10 +198,12 @@ def _create(root, name):
 
 
 def pack_study(notebook: str | Path, archive: str | Path, *, entry_ids: Iterable[str] | None = None,
-               include: Iterable[str] = ()) -> dict:
+               include: Iterable[str] = (), expected: dict | None = None) -> dict:
     """Write the selected notebook and only named evidence bytes to a new archive."""
     index, payload = _prepare(notebook, entry_ids, include)
     raw = _encode(index)
+    if expected is not None and raw != _encode(expected):
+        raise ValueError("The study inventory changed. Review the selected files again.")
     path = Path(archive)
     with _directory(path.parent, writing=True) as root:
         target = _create(root, path.name)

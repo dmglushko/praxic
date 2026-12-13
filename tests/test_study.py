@@ -219,3 +219,36 @@ def test_selected_run_indices_can_be_cited(book, tmp_path):
     file.write_text(json.dumps(doc))
     with pytest.raises(ValueError):
         add_study_entry(book, "b", "observation", "Invalid index", files=[("run", "run/report.json")])
+
+
+def test_reviewed_note_checks_notebook_and_evidence_revisions(book):
+    from praxic.study import _open_revision, _study_file
+
+    data = book.parent / "data.csv"
+    data.write_bytes(b"observations")
+    _, revision = _open_revision(book)
+    pins = {"data.csv": _study_file(book, "data.csv", "dataset")}
+    options = dict(files=[("dataset", "data.csv")], expected_notebook=revision, expected_files=pins)
+    data.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="attached file"):
+        add_study_entry(book, "a", "observation", "Recorded.", **options)
+    assert inspect_study(book)["entries"] == []
+    data.write_bytes(b"observations")
+    add_study_entry(book, "a", "observation", "Recorded.", **options)
+    with pytest.raises(ValueError, match="study changed"):
+        add_study_entry(book, "b", "claim", "Other.", **options)
+    assert [entry["id"] for entry in inspect_study(book)["entries"]] == ["a"]
+
+
+def test_changed_pack_inventory_is_rejected_before_publication(book):
+    from praxic.study_exchange import pack_study, study_inventory
+
+    data = book.parent / "ref.txt"
+    data.write_bytes(b"123")
+    add_study_entry(book, "x", "observation", "A reference", files=[("dataset", data.name)])
+    old = study_inventory(book, include=[data.name])
+    target = book.parent / "send.pack"
+    data.write_bytes(b"456")
+    with pytest.raises(ValueError, match="inventory changed"):
+        pack_study(book, target, include=[data.name], expected=old)
+    assert not target.exists()
