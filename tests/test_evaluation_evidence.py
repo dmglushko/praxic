@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -41,6 +42,40 @@ def edit(directory, change):
     report = json.loads(path.read_bytes())
     change(report)
     path.write_text(json.dumps(report))
+
+
+def test_editing_a_loaded_run_cannot_hide_a_counterexample(tmp_path, protocol):
+    source = run_experiment(lambda run: {"x": run.compare("x", [1, -1])},
+                            cache=Cache(tmp_path / "cache")).save(tmp_path / "source")
+    assert verify(source, protocol())["status"] == "fail"
+    saved = load_run(source)
+    saved.report.branches = saved.select(x=1)
+    with pytest.raises(ValueError, match="changed in memory"):
+        evaluate(saved, lambda run, b: pytest.fail("unexpected evaluation"))
+
+    saved = load_run(source)
+    saved.branches[1].result["x"] = 1
+    with pytest.raises(ValueError, match="changed in memory"):
+        evaluate(saved, identity)
+
+
+def test_evaluator_cannot_change_its_source_before_recording_coverage(source):
+    saved = load_run(source)
+
+    def mutate(run, branch):
+        saved.report.branch_limit = 10
+        return identity(run, branch)
+
+    with pytest.raises(ValueError, match="changed in memory"):
+        evaluate(saved, mutate)
+
+
+def test_a_manually_assembled_run_cannot_claim_a_source_digest(source, tmp_path, protocol):
+    saved = load_run(source)
+    synthetic = replace(saved, report=replace(saved.report, branches=saved.select(x=1)))
+    derived = evaluate(synthetic, identity).save(tmp_path / "derived")
+    assert load_run(derived).report.evaluation_sources[0]["report_sha256"] is None
+    assert verify(derived, protocol())["status"] == "incomplete"
 
 
 def test_full_evaluation_keeps_both_a_pass_and_a_counterexample(tmp_path, source, protocol):

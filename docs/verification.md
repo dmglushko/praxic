@@ -130,6 +130,13 @@ or limit can also exclude work before the source was saved. Those missing
 indices cannot be inferred. The evaluation's own selection and limit remain
 separate because one source branch can produce many evaluation branches.
 
+Treat a loaded run as read-only during evaluation. To evaluate only specific
+branches, pass `select={"source_branch": ["0", "2"]}` to `evaluate`. Editing
+the loaded rows or their outputs invalidates the association with the source
+digest, so evaluation rejects changes before and during the callback.
+A manually assembled `SavedRun` has unknown source coverage. These checks do
+not reread files referenced by the report.
+
 Saving, reloading and evaluating again preserve this history. A citation keeps
 the selection and limit labels through evaluation. Failed sources cannot be
 cited. Dry-run placeholders and changed workflow inputs prevent evaluation.

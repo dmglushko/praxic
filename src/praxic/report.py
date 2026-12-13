@@ -9,7 +9,7 @@ import math
 import os
 import tempfile
 import warnings
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -389,8 +389,11 @@ class ExperimentReport:
     def to_dict(self, *, strict: bool = False) -> dict[str, Any]:
         """JSON-ready dict. `strict=True` raises `RecordError` on outputs that cannot be saved;
         otherwise they become `$unserializable` placeholders. Choice values are always lenient."""
-        objects_dir = self._objects_dir
-        ephemeral_dir = self._ephemeral_dir
+        payload = self._metadata()
+        payload["branches"] = list(self._encoded_branches(strict=strict))
+        return payload
+
+    def _metadata(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "dry_run": self.dry_run,
             "total_wall_time_s": self.total_wall_time_s,
@@ -411,7 +414,11 @@ class ExperimentReport:
             payload["branch_limit"] = self.branch_limit
         if self.selection:
             payload["selection"] = self.selection
-        branches_out: list[dict[str, Any]] = []
+        return payload
+
+    def _encoded_branches(self, *, strict: bool = False) -> Iterator[dict[str, Any]]:
+        objects_dir = self._objects_dir
+        ephemeral_dir = self._ephemeral_dir
         for b in self.branches:
             bd: dict[str, Any] = {
                 "index": b.index,
@@ -462,9 +469,7 @@ class ExperimentReport:
                 bd["decisions"] = [
                     {k: d.get(k) for k in DECISION_KEYS} for d in b.decisions
                 ]
-            branches_out.append(bd)
-        payload["branches"] = branches_out
-        return payload
+            yield bd
 
     def save_json(self, path: str | os.PathLike[str]) -> None:
         Path(path).write_text(json.dumps(self.to_dict(), indent=2) + "\n", encoding="utf-8")

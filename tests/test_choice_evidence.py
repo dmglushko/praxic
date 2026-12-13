@@ -402,7 +402,10 @@ def test_evaluation_keeps_source_and_evaluation_decisions(kit: StageKit) -> None
     evaluated.save(kit.root / "evaluated")
     assert [b.decisions for b in load_run(kit.root / "evaluated").branches] == [b.decisions for b in evaluated.branches]
 
+    path = kit.root / "run" / "report.json"
+    payload = json.loads(path.read_bytes())
+    for row in payload["branches"]:
+        del row["decisions"]
+    path.write_text(json.dumps(payload))
     stripped = load_run(kit.root / "run")
-    for b in stripped.branches:
-        object.__setattr__(b, "decisions", None)
     assert all(b.decisions is None for b in evaluate(stripped, analysis, cache=Cache(kit.root / "cache")).branches)

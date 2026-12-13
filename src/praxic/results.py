@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 from collections.abc import Callable, Iterator
 from copy import deepcopy
@@ -45,6 +46,29 @@ class SavedRun:
     path: Path
     report: ExperimentReport
     source_revision: str | None = None
+    _loaded_state: bytes | None = dataclasses.field(default=None, init=False, repr=False, compare=False)
+
+    def _state(self) -> bytes:
+        """Bind the on-disk revision to the decoded report, one branch at a time."""
+        digest = sha256()
+
+        def add(value: Any) -> None:
+            digest.update(json.dumps(value, separators=(",", ":"), allow_nan=False).encode())
+            digest.update(b"\n")
+
+        add([str(self.path), self.source_revision, self.report._metadata()])
+        for row in self.report._encoded_branches():
+            add(row)
+        return digest.digest()
+
+    def _checked_revision(self) -> str | None:
+        if self._loaded_state is None:
+            return None  # A manually assembled SavedRun has no verified source.
+        if self._state() != self._loaded_state:
+            raise ValueError(
+                "Saved run changed in memory. Reload the report and use select= in evaluate() to filter branches."
+            )
+        return self.source_revision
 
     @property
     def branches(self) -> list[BranchResult]:
@@ -209,7 +233,9 @@ def load_run(directory: str | os.PathLike[str], *, cache: Cache | None = None) -
         evaluation_sources=payload.get("evaluation_sources"),
     )
     report._from_saved = True
-    return SavedRun(path=report_json.parent, report=report, source_revision=revision)
+    saved = SavedRun(path=report_json.parent, report=report, source_revision=revision)
+    saved._loaded_state = saved._state()
+    return saved
 
 
 def evaluate(
@@ -228,7 +254,9 @@ def evaluate(
     Saved outputs are read from where `load_run` resolved them. Pass a `SavedRun` loaded
     with `cache=` to relocate them.
     """
-    if not isinstance(saved, SavedRun):
+    if isinstance(saved, SavedRun):
+        saved._checked_revision()
+    else:
         saved = load_run(saved)
     if saved.report.dry_run or any(
         b.dry_run_stopped is not None or any(s.dry_run for s in b.stages) for b in saved.branches
@@ -260,6 +288,7 @@ def evaluate(
         return fn(run, branch)
 
     report = run_experiment(pipeline, **run_options)
+    revision = saved._checked_revision()  # A callback can also mutate the original report.
 
     # One name per evaluation choice across the whole report, never shadowing a saved choice.
     used = set(source_keys) | {source_key}
@@ -302,7 +331,7 @@ def evaluate(
         merged.append(dataclasses.replace(eb, choice_labels=labels, choices=values, decisions=decisions))
     included = {b.choice_labels[source_key] for b in merged}
     ancestry.append({
-        "report_sha256": saved.source_revision,
+        "report_sha256": revision,
         "branch_count": len(saved.branches),
         "choice": source_key,
         "selection": deepcopy(saved.report.selection),
