@@ -59,6 +59,12 @@ limit stage cost, runtime or resource access. Selected or capped runs are
 marked partial even if every requested branch succeeds. The cap is recorded
 in the saved report. Use a full run for verification and method comparison.
 
+For a Python experiment, parallel discovery stops after finding enough
+branches to fill the cap. A selection can require more dry runs to find
+matching branches, preserve their original indices and validate every
+requested label. Discovery still checks all options at each choice it
+visits. Choices behind a stage output read can appear during execution.
+
 `--json` on a local run prints one summary with branch and stage counts,
 failed branch indices, elapsed time, warnings, the report path and bundle
 counts. Diagnostic prints from the experiment go to standard error. Check
@@ -75,7 +81,19 @@ partial run exits zero. Pool commands and collection retain their own output.
 | `refresh` | no | yes |
 | `off` | no | no |
 
-All four policies share identical requests within the same experiment.
+After checking the persistent cache when allowed, all four policies can share
+a fresh execution in the same experiment. A call that needs to publish can
+only share an execution that publishes. The rules are the same at any core
+count.
+
+- A cold `off` or `read_only` followed by `use` or `refresh` runs twice.
+  The second call publishes. Each execution counts against the launch limit.
+- A cold `use` followed by `refresh` shares the fresh result. If `use` was
+  a cache hit, `refresh` runs and replaces the entry. A later `use` reads
+  the new entry.
+- Concurrent callers can share a publishing execution already in progress.
+  Use `run.wait()` on the first output to enforce order in a lazy scope.
+
 A read-only miss can still execute. Use `run_experiment(..., require_cached=True)`
 to prohibit that. Use `repeats` and `warmup` on a fresh execution to measure a
 stage multiple times. Praxic checks the resulting files for differing bytes

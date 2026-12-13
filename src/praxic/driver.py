@@ -13,8 +13,9 @@ import os
 import signal
 import threading
 import time
+from bisect import bisect_right
 from collections import deque
-from collections.abc import Collection, Hashable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Hashable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Generic, TypeVar
@@ -108,6 +109,32 @@ class Compare(Generic[T]):
                 f"occurs more than once among {self.labels!r}. Labels are the options' str() "
                 "(or the mapping's keys as strings); pass a mapping with distinct string keys"
             )
+
+
+@dataclass(frozen=True)
+class _Axis:
+    """The options and replay evidence for one compare() call."""
+
+    values: Sequence[Any]
+    labels: list[str]
+    labels_digest: str
+    per_option: list[str | None]
+    options_digest: str
+
+    @classmethod
+    def build(cls, spec: Compare[Any]) -> _Axis:
+        digests = [value_digest(v) for v in spec.values]
+        return cls(spec.values, spec.labels, labels_digest(spec.labels), digests, options_digest(digests))
+
+
+def _range_axes() -> Callable[[range], _Axis]:
+    # Equal ranges yield the same ordered integers. Keep a bounded cache per experiment.
+    # A caller-supplied Compare, even one built from a range, has mutable lists.
+    @functools.lru_cache(maxsize=16)
+    def axis(options: range) -> _Axis:
+        return _Axis.build(Compare(options))
+
+    return axis
 
 
 class _Cancelled(BaseException):
@@ -236,6 +263,14 @@ class _LocalBudget:
 
 
 @dataclass
+class _Execution:
+    """A fresh execution or dry-run prediction. Even ephemeral placeholders have request keys."""
+
+    outputs: dict[str, Artifact]
+    writes: bool
+
+
+@dataclass
 class _ExperimentState:
     """State shared by every branch of one `run_experiment` call (or one pool worker).
 
@@ -255,7 +290,10 @@ class _ExperimentState:
     `lock` guards the dicts, since a parallel run's branches share them across threads.
     """
 
-    executed: dict[str, dict[str, Artifact]] = field(default_factory=dict)
+    executed: dict[str, _Execution] = field(default_factory=dict)
+    range_axis: Callable[[range], _Axis] = field(default_factory=_range_axes)
+    # Without selection, a capped run cannot reach a later sibling on any axis.
+    axis_limit: int | None = None
     hits: dict[str, dict[str, Artifact]] = field(default_factory=dict)
     stages: dict[Hashable, Stage] = field(default_factory=dict)
     in_flight: dict[tuple[str, bool], _InFlight] = field(default_factory=dict)  # (request_key, writes)
@@ -282,7 +320,6 @@ class _LazyNode:
         self.done = threading.Event()
         self.outputs: dict[str, Artifact] | None = None
         self.error: BaseException | None = None
-        self.thread: threading.Thread | None = None
 
     def result(self) -> dict[str, Artifact]:
         while not self.done.wait(0.25):
@@ -540,24 +577,29 @@ class RunContext:
         if isinstance(name_or_options, Compare):
             if options is not None:
                 raise TypeError("Expected compare(Compare(...)), compare(options), or compare(name, options)")
-            spec = name_or_options
-        elif isinstance(name_or_options, str) and options is not None:
-            spec = Compare(options, name=name_or_options)
-        elif options is None:
-            spec = Compare(name_or_options)  # type: ignore[arg-type]
+            name = name_or_options.name
+            spec = _Axis.build(name_or_options)
         else:
-            raise TypeError("Expected compare(Compare(...)), compare(options), or compare(name, options)")
+            if options is None:
+                name, options = None, name_or_options
+            elif isinstance(name_or_options, str):
+                name = name_or_options
+            else:
+                raise TypeError("Expected compare(Compare(...)), compare(options), or compare(name, options)")
+            if type(options) is range:
+                spec = self._state.range_axis(options)
+            else:
+                spec = _Axis.build(Compare(options, name=name))
 
-        choice_name = spec.name if spec.name is not None else f"choice_{self._step}"
+        choice_name = name if name is not None else f"choice_{self._step}"
         if choice_name in self.choices:
             raise ValueError(
                 f"Duplicate compare() name '{choice_name}' in the same branch; use distinct names for each choice site"
             )
 
         n = len(spec.values)
-        labels_d = labels_digest(spec.labels)
-        per_option = [value_digest(v) for v in spec.values]
-        options_d = options_digest(per_option)
+        stop = min(n, self._state.axis_limit) if self._state.axis_limit is not None else n
+        labels_d, per_option, options_d = spec.labels_digest, spec.per_option, spec.options_digest
         # A dry run (discovery included) sees placeholder outputs, so values computed after a
         # stage call may legitimately differ when the branch really runs: record no value
         # evidence for them (their labels are still checked).
@@ -601,7 +643,7 @@ class RunContext:
         elif self._planned and self._branch_sink is not None:
             # A compare() the dry-run discovery didn't see (it follows a stage-output read): take
             # the first (selected) option here and queue the siblings as new branches.
-            allowed = list(range(n))
+            allowed = list(range(stop))
             if choice_name in self._selection:
                 allowed = [i for i, label in enumerate(spec.labels) if label in self._selection[choice_name]]
                 if not allowed:
@@ -620,7 +662,7 @@ class RunContext:
             idx = 0
             chosen_step = step(0)
             # Push remaining options in reverse order so DFS pops them in natural user order.
-            for other_idx in range(n - 1, 0, -1):
+            for other_idx in range(stop - 1, 0, -1):
                 self._todo_stack.append(tuple(self._prefix) + (step(other_idx),))
 
         self._decisions.append({
@@ -767,14 +809,12 @@ class RunContext:
         """Outputs of the same request executed earlier in this experiment, if still on disk.
 
         Dry-run placeholders count only when `placeholders` (a dry-run call); a call that really
-        executes must never "reuse" a placeholder. `published`:
-        only outputs that went to the cache count (a parallel run's call whose mode writes)."""
+        executes must never reuse a placeholder. Writers require a publishing execution."""
         with self._state.lock:
-            prior = self._state.executed.get(request_key)
-            if prior is None:
+            execution = self._state.executed.get(request_key)
+            if execution is None or (published and not execution.writes):
                 return None
-            if published and any(a.request_key is None for a in prior.values()):
-                return None
+            prior = execution.outputs
             for art in prior.values():
                 if _is_dry_run_placeholder(art):
                     if not placeholders:
@@ -809,9 +849,10 @@ class RunContext:
     ) -> Artifact | dict[str, Artifact]:
         """Run a stage with content-addressed caching, 4-mode control, repeats, and dry-run.
 
-        Lookup order: persistent cache (if the mode reads it) -> outputs of the same request
-        already executed earlier in this experiment -> execute. A cache hit is used whatever
-        `repeats` it was measured with; pass `cache="refresh"` to re-measure.
+        Read the persistent cache if allowed, then try to share a fresh execution of the
+        same request in this experiment. A writer can only share a publishing execution.
+        A cache hit is used whatever `repeats` it was measured with. Pass `cache="refresh"`
+        to bypass the persistent entry.
 
         `threads=N` sets `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS` and `MKL_NUM_THREADS` to N in
         the stage's `env`, so the thread count is part of the request key, and makes the task's
@@ -960,7 +1001,6 @@ class RunContext:
 
         t = threading.Thread(target=contextvars.copy_context().run, args=(run,),
                              name=f"praxic-lazy-{stage.name}-{step}", daemon=True)
-        node.thread = t
         t.start()
         return _single_or_dict(outputs)  # type: ignore[arg-type]
 
@@ -1024,11 +1064,18 @@ class RunContext:
 
         # In a parallel run, a request another branch is executing and publishing wins over an
         # old cache entry: a `use` call joins a running `refresh` instead of reading stale data.
-        joining = False
+        prefer_fresh = False
         if sched is not None and mode.reads:
             with self._state.lock:
-                joining = (request_key, True) in self._state.in_flight
-        if mode.reads and not self._skip_cache_lookup and not resolved.has_placeholder and not joining:
+                flight = self._state.in_flight.get((request_key, True))
+            if flight is not None:
+                sched.wait_for(flight, stage.name, request_key)
+                prefer_fresh = True
+        elif dry_run and mode.reads:
+            # A planned publish also supersedes an old cache entry during a dry run.
+            planned = self._state.executed.get(request_key)
+            prefer_fresh = planned is not None and planned.writes
+        if mode.reads and not self._skip_cache_lookup and not resolved.has_placeholder and not prefer_fresh:
             hit = self._earlier_hit(request_key)
             if hit is None:
                 if self._probe_cache:
@@ -1041,9 +1088,8 @@ class RunContext:
             if hit is not None:
                 return record(stage, hit, request_key=request_key, settings=settings_dict, cached=True)
 
-        # In a parallel run, a call whose mode writes reuses only published outputs, so it still
-        # publishes when an `off` branch ran the same request first.
-        prior = self._reusable(request_key, placeholders=dry_run, published=sched is not None and mode.writes)
+        # A writer must still publish when an earlier call produced only ephemeral outputs.
+        prior = self._reusable(request_key, placeholders=dry_run, published=mode.writes)
         if prior is not None:
             first = next(iter(prior.values()))
             if _is_dry_run_placeholder(first):
@@ -1063,7 +1109,7 @@ class RunContext:
             note_request(request_key, stage.name, resources, env_threads, exclusive,
                          n_repeats + n_warmup, resolved.has_placeholder)
             artifacts = self._placeholders(stage, request_key)
-            self._state.executed[request_key] = artifacts
+            self._state.executed[request_key] = _Execution(artifacts, mode.writes)
             self._last_placeholder_stage = stage.name
             return record(stage, artifacts, request_key=request_key, settings=settings_dict)
 
@@ -1125,7 +1171,7 @@ class RunContext:
         else:
             artifacts = execute()
             with self._state.lock:
-                self._state.executed[request_key] = artifacts
+                self._state.executed[request_key] = _Execution(artifacts, mode.writes)
         return record(
             stage, artifacts, request_key=request_key if mode.writes else None, settings=settings_dict
         )
@@ -1242,7 +1288,7 @@ class RunContext:
                 return prior, True
             with state.lock:
                 published = state.executed.get(request_key)
-                if published is not None and not (writes and any(a.request_key is None for a in published.values())):
+                if published is not None and (not writes or published.writes):
                     continue  # published meanwhile: check it again
                 flight = state.in_flight.get((request_key, True))
                 if flight is None and not writes:
@@ -1257,8 +1303,8 @@ class RunContext:
                 artifacts = run()
                 with state.lock:
                     existing = state.executed.get(request_key)
-                    if writes or existing is None or any(a.request_key is None for a in existing.values()):
-                        state.executed[request_key] = artifacts
+                    if writes or existing is None or not existing.writes:
+                        state.executed[request_key] = _Execution(artifacts, writes)
             except BaseException as exc:
                 if isinstance(exc, StageCancelled) and sched.cancelled:
                     flight.error = _Cancelled()
@@ -1317,7 +1363,7 @@ def _normalize_select(select: Mapping[str, str | Sequence[str]] | None) -> dict[
 
 
 def _validate_path_selection(
-    seen: Mapping[str, Sequence[str]], selection: Mapping[str, Sequence[str]], *, truncated: bool
+    seen: Mapping[str, Collection[str]], selection: Mapping[str, Sequence[str]], *, truncated: bool
 ) -> None:
     for name, labels in selection.items():
         if name not in seen:
@@ -1343,11 +1389,9 @@ def _workflow_paths(
     for name, spec in specs.items():
         # Replay checks the complete original axis, including its unselected options.
         allowed = set(selection[name]) if name in selection else None
-        labels_d = labels_digest(spec.labels)
-        digests = [value_digest(value) for value in spec.values]
-        options_d = options_digest(digests)
+        axis = _Axis.build(spec)
         axes.append([
-            _ChoiceStep(name, i, label, len(spec.values), labels_d, options_d, digests[i])
+            _ChoiceStep(name, i, label, len(axis.values), axis.labels_digest, axis.options_digest, axis.per_option[i])
             for i, label in enumerate(spec.labels) if allowed is None or label in allowed
         ])
 
@@ -1364,8 +1408,9 @@ def _workflow_paths(
 
 
 def _select_paths(
-    indexed: list[tuple[int, _DiscoveredBranch]],
+    indexed: Iterable[tuple[int, _DiscoveredBranch]],
     selection: Mapping[str, Sequence[str]],
+    limit: int | None = None,
 ) -> list[tuple[int, _DiscoveredBranch]]:
     """Keep branches whose every selected choice has an allowed label; reject unknown names/labels.
 
@@ -1374,22 +1419,28 @@ def _select_paths(
     and its `compare()` is filtered when the run reaches it (dynamic discovery).
     """
     if not selection:
-        return indexed
-    seen: dict[str, list[str]] = {}
-    truncated = any(b.truncated is not None for _, b in indexed)
-    for _, branch in indexed:
-        for step in branch.path:
-            labels = seen.setdefault(step.name, [])
-            if step.label not in labels:
-                labels.append(step.label)
-    _validate_path_selection(seen, selection, truncated=truncated)
+        return list(itertools.islice(indexed, limit))
+    # Keep original DFS indices, including skipped paths. After filling the cap we may
+    # still need to validate additional requested labels on later conditional paths.
+    seen: dict[str, dict[str, None]] = {}
+    missing = {(name, label) for name, labels in selection.items() for label in labels}
+    truncated = False
     kept = []
     for index, branch in indexed:
+        truncated |= branch.truncated is not None
         labels = {step.name: step.label for step in branch.path}
-        if all(labels[name] in allowed for name, allowed in selection.items() if name in labels) and (
+        for name, label in labels.items():
+            seen.setdefault(name, {})[label] = None
+            missing.discard((name, label))
+        if (limit is None or len(kept) < limit) and all(
+            labels[name] in allowed for name, allowed in selection.items() if name in labels
+        ) and (
             branch.truncated is not None or all(name in labels for name in selection)
         ):
             kept.append((index, branch))
+        if limit is not None and len(kept) >= limit and (truncated or not missing):
+            break
+    _validate_path_selection(seen, selection, truncated=truncated)
     if not kept:
         raise ValueError(f"select: no branch matches {dict(selection)!r}")
     return kept
@@ -1449,8 +1500,9 @@ def _discover_branch_paths(
     takes_ctx: bool,
     config: _BranchConfig,
     plan_calls: list[dict[str, Any]] | None = None,
-) -> list[_DiscoveredBranch]:
-    """Discover all branch choice paths via a cache-free, zero-execution dry-run pass.
+    axis_limit: int | None = None,
+) -> Iterator[_DiscoveredBranch]:
+    """Yield branch choice paths in DFS order via a cache-free, zero-execution dry-run pass.
 
     Skips cache lookups and leases so every pool worker and the submit step see the exact same
     branches regardless of cache state, and avoids lock contention at startup. A branch that reads
@@ -1463,17 +1515,15 @@ def _discover_branch_paths(
         require_cached=False,
         skip_cache_lookup=True,
     )
-    state = _ExperimentState(plan_calls=plan_calls)
+    state = _ExperimentState(plan_calls=plan_calls, axis_limit=axis_limit)
     null_lease = _NullLease()
     todo_stack: list[tuple[_ChoiceStep, ...]] = [()]
-    discovered: list[_DiscoveredBranch] = []
     while todo_stack:
         path = todo_stack.pop()
-        state.plan_branch = len(discovered)
         ctx = discovery.context_type._for_branch(discovery, path=path, todo_stack=todo_stack, lease=null_lease, state=state)
         _, stopped = _call_dry_run_pipeline(pipeline_fn, ctx, takes_ctx, path)
-        discovered.append(_DiscoveredBranch(tuple(ctx._prefix), truncated=stopped))
-    return discovered
+        yield _DiscoveredBranch(tuple(ctx._prefix), truncated=stopped)
+        state.plan_branch += 1
 
 
 @contextlib.contextmanager
@@ -1654,7 +1704,7 @@ class _BranchQueue:
 
 
 def _order_branches(
-    results: list[BranchResult], discovered: list[_DiscoveredBranch] | None, dynamic: bool
+    results: list[BranchResult], seeds: list[tuple[int, _DiscoveredBranch]], dynamic: bool
 ) -> list[BranchResult]:
     """Sort branches into sequential DFS order. Without dynamically found branches each keeps its
     discovery index (that of the full experiment); otherwise indices are ranks in DFS order among
@@ -1662,15 +1712,22 @@ def _order_branches(
     ordered = sorted(results, key=lambda b: _path_key(getattr(b, "_path", ())))
     if not dynamic:
         return ordered
-    keys = {_path_key(getattr(b, "_path", ())) for b in ordered}
-    for branch in discovered or ():
-        key = _path_key(branch.path)
-        if branch.truncated is None or not any(k[: len(key)] == key for k in keys):
-            keys.add(key)
-    # A truncated prefix that was run is replaced by the branches it expanded into.
-    rank = {k: i for i, k in enumerate(sorted(k for k in keys if not any(
-        o != k and o[: len(k)] == k for o in keys)))}
-    return [dataclasses.replace(b, index=rank.get(_path_key(getattr(b, "_path", ())), b.index)) for b in ordered]
+    # Discovery yields disjoint DFS prefixes, so the last seed at or before a result
+    # owns it. Each extra leaf under that seed shifts all subsequent indices by one.
+    # Skipped seeds already count in the original indices and need no storage here.
+    prefixes = [_path_key(b.path) for _, b in seeds]
+    previous = None
+    extra = 0
+    for i, branch in enumerate(ordered):
+        key = _path_key(getattr(branch, "_path", ()))
+        pos = bisect_right(prefixes, key) - 1
+        if pos < 0 or key[:len(prefixes[pos])] != prefixes[pos]:
+            continue  # a failed replay stopped before reaching its seed
+        if previous == pos:
+            extra += 1
+        previous = pos
+        ordered[i] = dataclasses.replace(branch, index=seeds[pos][0] + extra)
+    return ordered
 
 
 def _run_dataflow(
@@ -1695,6 +1752,7 @@ def _run_dataflow(
     every thread is joined (so its staging files are gone) before the error is raised."""
     results: list[BranchResult] = []
     threads: list[threading.Thread] = []
+    launched = 0
     live = 0
     dispatch = sched.dispatch
     queue._notify = dispatch
@@ -1723,8 +1781,10 @@ def _run_dataflow(
     try:
         with dispatch:
             while not sched.cancelled:
-                if max_branches is not None and len(threads) >= max_branches:
+                if max_branches is not None and launched >= max_branches:
                     break
+                if len(threads) > live:
+                    threads = [t for t in threads if t.is_alive()]
                 if live - sched.idle < sched.cores and live < _MAX_BRANCH_THREADS:
                     item = queue.pop()
                     if item is not None:
@@ -1735,6 +1795,7 @@ def _run_dataflow(
                             name=f"praxic-branch-{index if index is not None else 'dyn'}", daemon=True,
                         )
                         live += 1
+                        launched += 1
                         threads.append(t)
                         t.start()
                         continue
@@ -1830,8 +1891,8 @@ def run_experiment(
     - repeats/warmup: per-call `repeats=`/`warmup=` > `stage_repeats[name]`/`stage_warmup[name]` >
       `repeats`/`warmup`
 
-    A stage request executed once in this call is reused by every later branch that makes the
-    same request, even under `refresh`/`off`.
+    Branches share fresh executions, even under `refresh`/`off`. A `use` miss or a `refresh`
+    requires a publishing execution, so it runs again after an ephemeral result.
     `select={"mesh": "fine"}` (or `{"mesh": ["coarse", "fine"]}`) keeps only the branches whose
     choice has one of those labels. Several names must all match. Branches known at discovery
     keep their original indices. Later choices can be renumbered when selection skips paths,
@@ -1846,10 +1907,11 @@ def run_experiment(
     one NUMA node, where `cpus` comes from `resources` < `stage_resources[stage]` < the call's
     `run_stage(..., resources=)` (default 1); stages named in `exclusive_stages`
     (or called with `exclusive=True`) hold all N and run alone, and memory is admitted against the
-    machine's limit. A request two branches make runs once; the second waits for it. Branches are
-    found by a dry run first; a `compare()` that follows a stage-output read is found when the
-    branch reaches it, and its other options become new branches. `cores=1` (default) runs
-    branches one after another; a dry run is always sequential.
+    machine's limit. A branch can wait for another branch's compatible execution. Branches are
+    found by a dry run up to the cap, scanning farther if needed for selection. A `compare()`
+    that follows a stage-output read is found when the branch reaches it, and its other
+    options become new branches. `cores=1` (default) runs branches one after another.
+    A dry run is always sequential.
 
     `lazy=True` runs every branch inside `run.lazy()` (see `RunContext.lazy`).
     """
@@ -1889,7 +1951,7 @@ def run_experiment(
         if control.limit is not None and type(config.executor) is not LocalExecutor:
             raise ValueError("--max-new-stage-executions requires the standard local executor")
     takes_ctx = len(inspect.signature(pipeline_fn).parameters) > 0
-    state = _ExperimentState(lazy=lazy)
+    state = _ExperimentState(lazy=lazy, axis_limit=None if selection else max_branches)
     if _enforce_cores and not dry_run:
         state.budget = _LocalBudget(cores, resources, stage_resources, exclusive)
     branches: list[BranchResult] = []
@@ -1897,7 +1959,6 @@ def run_experiment(
 
     with _sigterm_as_exit():
         selected: list[tuple[int, _DiscoveredBranch]] | None = None
-        all_paths: list[_DiscoveredBranch] | None = None
         if max_branches is not None and max_branches <= 0:
             selected = []  # nothing to run: skip the discovery too
         elif (selection or max_branches is not None) and context_type is RunContext:
@@ -1907,10 +1968,9 @@ def run_experiment(
             if type(pipeline_fn) is Workflow:
                 selected = _workflow_paths(pipeline_fn.sweeps, selection, max_branches)
         if selected is None and (selection or parallel):
-            all_paths = _discover_branch_paths(pipeline_fn, takes_ctx=takes_ctx, config=config)
-            selected = _select_paths(list(enumerate(all_paths)), selection)
-            if max_branches is not None:
-                selected = selected[:max_branches]
+            selected = _select_paths(enumerate(_discover_branch_paths(
+                pipeline_fn, takes_ctx=takes_ctx, config=config, axis_limit=state.axis_limit,
+            )), selection, max_branches)
 
         lease = contextlib.nullcontext(_NullLease()) if probe_cache else cache.lease()
         with lease as experiment_lease:
@@ -1937,7 +1997,7 @@ def run_experiment(
                                             selection=selection, max_branches=max_branches)
                 finally:
                     state.scheduler.engine.shutdown()
-                branches = _order_branches(results, all_paths, queue.dynamic > 0)
+                branches = _order_branches(results, selected, queue.dynamic > 0)
             elif selected is not None:
                 queue = _BranchQueue(selected)
                 results = []
@@ -1958,7 +2018,7 @@ def run_experiment(
                     )
                     if r is not None:
                         results.append(r)
-                branches = _order_branches(results, all_paths, queue.dynamic > 0)
+                branches = _order_branches(results, selected, queue.dynamic > 0)
             else:
                 todo_stack: list[tuple[_ChoiceStep, ...]] = [()]
                 while todo_stack:
