@@ -251,3 +251,71 @@ def test_double_click_dispatches_the_correct_editor(editor):
     QTimer.singleShot(0, dismiss)
     editor.table.cellDoubleClicked.emit(0, 0)
     assert observed == [editor.entries[0]]
+
+
+def test_source_checks_without_execution_and_keeps_bytes(editor, lab, monkeypatch):
+    from praxic._module_source import SourceForm
+
+    script = editor.draft.root / editor.module.entry
+    marker = lab / "should-not-run"
+    script.write_bytes(f"# α\u00a0β\r\nfrom pathlib import Path\r\nPath({str(marker)!r}).touch()\r\n".encode())
+    before = script.read_bytes()
+    form = SourceForm(editor, script.name)
+    form.show()
+    assert not form.source.dirty
+    assert form.check() and not marker.exists()
+    form.search.setText("touch")
+    form.find()
+    assert form.code.textCursor().selectedText() == "touch"
+    form.code.setPlainText("if True:\n")
+    form.submit.click()
+    assert form.isVisible() and form.problem.text()
+    assert script.read_bytes() == before and not marker.exists()
+    form.code.setPlainText(before.decode().replace("\r\n", "\n") + "# preserved\n")
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Cancel)
+    form.reject()
+    assert form.isVisible() and form.source.dirty
+    form.submit.click()
+    assert not form.isVisible() and form.saved
+    assert script.read_bytes() == before + b"# preserved\r\n" and not marker.exists()
+
+
+def test_source_save_conflict_keeps_edits(editor, lab, monkeypatch):
+    from praxic._module_source import SourceForm
+
+    form = SourceForm(editor, editor.module.entry)
+    form.show()
+    form.code.setPlainText("print(1)\n")
+    form.source.path.write_text("print(2)\n")
+    form.submit.click()
+    assert form.isVisible() and form.problem.text()
+    assert form.source.path.read_text() == "print(2)\n"
+    assert form.code.contents() == "print(1)\n"
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Discard)
+    form.reject()
+    assert not form.isVisible()
+
+
+def test_source_menu_tracks_current_module_and_undo(editor, lab):
+    from praxic._module_source import SourceForm
+
+    helper = editor.draft.root / "shared.py"
+    helper.write_text("x = 0\n")
+    editor.apply_manifest({**editor.draft.data, "code": ["shared.py"]})
+    assert not editor.sources.isEnabled()
+    editor.undo()
+    assert len(editor.sources.menu().actions()) == 1
+    editor.redo()
+    assert editor.save()
+    assert len(editor.sources.menu().actions()) == 2
+
+    def change():
+        form = QApplication.activeModalWidget()
+        assert isinstance(form, SourceForm)
+        form.code.setPlainText("x = 1\n")
+        form.submit.click()
+
+    QTimer.singleShot(0, change)
+    editor.sources.menu().actions()[1].trigger()
+    assert helper.read_text() == "x = 1\n"
+    assert "Saved shared.py" in editor.notice.text()

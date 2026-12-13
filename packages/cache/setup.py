@@ -11,7 +11,7 @@ if not Path("PKG-INFO").is_file():  # source checkout
         "cache", "hashing", "stages", "executor", "benchmark", "_local", "_launch_control", "_format",
         "_evidence", "config", "config_cli", "config_compare", "cache_cli", "resident",
         "conformance", "conformance_cli",
-        "exchange", "exchange_cli", "modules", "module_cli", "module_draft", "catalog", "catalog_cli", "catalog_exchange", "resources", "memory", "topology",
+        "exchange", "exchange_cli", "modules", "module_cli", "module_draft", "module_source", "catalog", "catalog_cli", "catalog_exchange", "resources", "memory", "topology",
     ))
 
 setup()

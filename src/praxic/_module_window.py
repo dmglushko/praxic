@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from ._module_forms import EntryForm, IdentityForm, ResourcesForm
+from ._module_source import SourceForm
 from ._module_tools import ChecksForm, ExportForm
 from ._studio import show_window
 from ._studio_style import ACCENT, AMBER, BLUE, icon
@@ -105,7 +106,9 @@ class ModuleWindow(QMainWindow):
         self.entry = field_text("", "mono")
         self.entry.setWordWrap(False)
         row.addWidget(self.entry, 1)
-        self.runtime = button(" Code and resources…", image="memory", role="link",
+        self.sources = button(" Source", image="edit", role="quiet")
+        row.addWidget(self.sources)
+        self.runtime = button(" Runtime…", image="memory", role="link",
                               action=lambda: ResourcesForm(self).exec())
         row.addWidget(self.runtime)
         work.addLayout(row)
@@ -287,6 +290,12 @@ class ModuleWindow(QMainWindow):
         line = f"{module.runtime.capitalize()}    ·    {module.entry}    ·    {count_text(len(module.files), 'file')}"
         self.entry.setText(line)
         self.entry.setToolTip("\n".join(module.files))
+        if old := self.sources.menu():
+            old.deleteLater()
+        menu = QMenu(self.sources)
+        for file in (module.entry, *module.code):
+            menu.addAction(file.replace("&", "&&"), lambda checked=False, name=file: self.edit_source(name))
+        self.sources.setMenu(menu)
         self.setWindowTitle(f"{module.label}{' *' if self.draft.dirty else ''} · Praxic Studio")
         self.table.blockSignals(True)
         self.entries = [(section, name) for section in _SECTIONS for name in getattr(module, section)]
@@ -309,9 +318,9 @@ class ModuleWindow(QMainWindow):
         self.summary.setText(resources or "Uses the execution environment’s default resources.")
         self.summary.setToolTip(self.summary.text())
         self.save_button.setEnabled(self.draft.dirty)
-        for control in (self.check_button, self.pack_button):
+        for control in (self.check_button, self.pack_button, self.sources):
             control.setEnabled(not self.draft.dirty)
-            control.setToolTip("Save the module before testing or packing." if self.draft.dirty else "")
+            control.setToolTip("Save the module to use these files." if self.draft.dirty else "")
         self.undo_button.setEnabled(bool(self.past))
         self.redo_button.setEnabled(bool(self.future))
         if self.draft.dirty:
@@ -382,6 +391,14 @@ class ModuleWindow(QMainWindow):
                 self.apply_manifest(data)
             except ERRORS as exc:
                 self._message(str(exc), "error")
+
+    def edit_source(self, name):
+        try:
+            dialog = SourceForm(self, name)
+            if dialog.exec() and dialog.saved:
+                self._message(f"Saved {name}. Run reference checks again to test the new code.", "ok")
+        except ERRORS as exc:
+            self._message(str(exc), "error")
 
     def browse(self, new):
         try:

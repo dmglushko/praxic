@@ -36,6 +36,7 @@ _EXPORTS = {
     "conformance": ("run_suite", "validate_suite"),
     "authoring": ("WorkflowDraft",),
     "module_draft": ("ModuleDraft",),
+    "module_source": ("ModuleSource",),
     "config_compare": ("compare_settings",),
     "starters": ("create_project",),
     "starter_library": ("add_starter", "list_starters", "show_starter", "verify_starter"),
