@@ -1,0 +1,97 @@
+# Compose researcher modules with JSON
+
+[workflow.json](../examples/modules/workflow.json) expresses the same experiment as
+[pipeline.py](../examples/modules/pipeline.py). It smooths a signal with two methods
+at three window sizes, then scores every estimate against a clean series.
+
+```sh
+praxic workflow validate examples/modules/workflow.json
+praxic workflow plan examples/modules --json
+praxic workflow run examples/modules --out runs/smoothing
+praxic workflow plan examples/modules --probe-cache
+praxic review runs/smoothing --protocol examples/modules/workflow-review.json
+```
+
+The [review protocol](../examples/modules/workflow-review.json) compares the lowest
+RMSE each method achieves subject to a maximum absolute error of 0.5. The window
+size records progress in samples. The cost column here measures peak error.
+
+## Version 1
+
+A minimal workflow with one fixed setting looks like this. Save it alongside
+the example's module directories and data.
+
+```json
+{
+  "praxic_workflow": 1,
+  "inputs": {"raw": {"path": "data/signal.csv", "type": "table/csv/series"}},
+  "nodes": {
+    "filter": {
+      "module": "smooth",
+      "inputs": {"signal": "inputs.raw"},
+      "settings": {"window": 5}
+    }
+  },
+  "artifacts": {"estimate": "filter.smoothed"}
+}
+```
+
+Use the integer version 1 and at least one node. Select at least one artifact or
+metric. Other sections can be omitted. Names match `[a-z][a-z0-9_]{0,63}`.
+Duplicate keys, unknown fields and nonfinite numbers are errors. Paths are
+relative to the JSON file and must stay inside its directory. A directory
+argument selects its `workflow.json`.
+
+| Field | Meaning |
+| --- | --- |
+| `inputs` | Each external file has a `path` and declared `type`. Praxic checks the file exists and trusts the declared type. |
+| `nodes` | Each node specifies a `module` directory or manifest, plus optional `inputs` and `settings`. The node name becomes the stage name. The name `inputs` is reserved. |
+| `nodes.*.inputs` | Map module input names to `inputs.name` or `node.output`. A multiple port also accepts a nonempty ordered list. Omit unused optional ports. |
+| `nodes.*.settings` | Supply literal module settings or references such as `{"sweep": "window"}`. Omitted settings use module defaults. |
+| `sweeps` | Map choice names to nonempty arrays of scalar options with distinct string labels. Every option must satisfy every setting that uses it. Each sweep must be used. |
+| `labels` | Constant scalar columns for every branch, such as a dataset name. |
+| `artifacts` | Map final artifact names to `node.output`. |
+| `metrics` | Map scalar column names to `node.metric`. Selected metrics must be declared in the manifest and emitted as finite numbers in the module's info JSON. |
+
+Every node runs in dependency order, including nodes with no selected output.
+Cycles are errors. Types follow the [module](modules.md) rules. For example,
+`table/csv/series` can feed `table/csv`, `table` or `file`.
+Sweeps expand as a Cartesian product in declaration order. Reusing the same
+sweep ties settings to the same choice. With no sweeps there is one branch.
+Each branch returns its choices, labels, artifacts and metrics under distinct
+names so saved rows work with the [review tools](review.md).
+
+## Planning and execution
+
+Validation and the default plan read manifests and check files without running
+module programs or opening a cache. The plan includes the order, typed edges,
+resource requests, inputs, sweep values and branch count. It does not expand
+the product. Use `--json` on any command for machine-readable output.
+
+An optional `plan --probe-cache` expands the branches through a dry run and
+can initialize a cache directory. It supports Python modules only because
+executable dependency inspection can invoke system tools. Downstream requests
+whose inputs have yet to be computed count as provisional misses.
+
+Run only trusted code. Use `--cache-dir DIR` for a specific cache on run or
+probe, `--require-cached` to fail on a miss, or `--cores N` to run branches
+locally in parallel. Each module supplies its stage resources. Use a fresh
+`--out` directory for each run. The saved report includes JSON, CSV and
+bundled final artifacts. The CLI's JSON run summary lists scalar rows.
+
+```python
+from praxic.workflow import load_workflow, plan_workflow, run_workflow, validate_workflow
+
+assert not validate_workflow("examples/modules")
+workflow = load_workflow("examples/modules")
+print(plan_workflow(workflow)["branches"])  # 6
+report = run_workflow(workflow, out="runs/smoothing-python")
+for branch in report.branches:
+    print(branch["window"], branch["method"], branch["rmse"])
+```
+
+`validate_workflow(path)` returns a list of diagnostics. `load_workflow(path)`
+raises `WorkflowError` on invalid input. A loaded `Workflow` is also a callable
+pipeline for `run_experiment`. Both `plan_workflow` and `run_workflow` accept
+a path or loaded workflow and an optional `cache=Cache(...)`. The Python
+runner returns an `ExperimentReport` and saves it only when given `out=`.
