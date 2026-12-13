@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,7 @@ import tomllib
 import venv
 
 SCRIPT = Path(__file__).resolve()
+GUI = SCRIPT.with_name("_install_gui.py")
 ROOT = SCRIPT.parent.parent
 MODULES = {"full": "praxic", "cache": "praxic_cache", "review": "praxic_review", "resident": "praxic_resident"}
 EXTRAS = {"agents": "mcp", "dataframe": "pandas", "studio": "PySide6.QtWidgets"}
@@ -106,24 +108,31 @@ def build(kit, component, extras):
         pip(python, "download", "--only-binary=:all:", "--dest", str(wheels),
             wheel.name + extra_suffix(extras), cwd=work)
     shutil.copyfile(SCRIPT, kit / "install.py")
+    shutil.copyfile(GUI, kit / GUI.name)
     manifest = {
         "format": 1,
         "target": compatibility(),
         "component": component,
         "extras": extras,
         "installer_sha256": digest(kit / "install.py"),
+        "gui_sha256": digest(kit / GUI.name),
         "wheels": {p.name: digest(p) for p in sorted(wheels.iterdir())},
     }
     (kit / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
-def verify(kit):
-    data = json.loads((kit / "manifest.json").read_text(encoding="utf-8"))
+def verify(kit, *, expected=None):
+    content = (kit / "manifest.json").read_bytes()
+    if expected is not None and hashlib.sha256(content).hexdigest() != expected:
+        raise ValueError("Offline kit manifest changed. Review the kit again.")
+    data = json.loads(content.decode("utf-8"))
     if data["format"] != 1 or data["target"] != compatibility():
         raise ValueError("Incompatible kit format, Python ABI, platform or libc")
     selection(data["component"], data["extras"])
-    if digest(kit / "install.py") != data["installer_sha256"]:
+    if (kit / "install.py").is_symlink() or digest(kit / "install.py") != data["installer_sha256"]:
         raise ValueError("Installer SHA-256 mismatch")
+    if "gui_sha256" in data and ((kit / GUI.name).is_symlink() or digest(kit / GUI.name) != data["gui_sha256"]):
+        raise ValueError("Setup window SHA-256 mismatch")
     wheels = kit / "wheelhouse"
     hashes = data["wheels"]
     if (not isinstance(hashes, dict) or not hashes or wheels.is_symlink() or
@@ -158,9 +167,25 @@ def restore(kit, data, destination):
         print(f"Smoke test passed. Commands are in {python.parent}")
 
 
+def open_setup(kit):
+    bundled = (SCRIPT.parent / "manifest.json").is_file()
+    if bundled:
+        manifest = json.loads((SCRIPT.parent / "manifest.json").read_text(encoding="utf-8"))
+        if GUI.is_symlink() or manifest.get("gui_sha256") != digest(GUI):
+            raise ValueError("Setup window SHA-256 mismatch")
+        kit = kit or SCRIPT.parent
+    try:
+        ui = runpy.run_path(str(GUI))
+    except ImportError as exc:
+        raise ValueError("The setup window needs Python with Tk. Use install.py --help for terminal setup.") from exc
+    ui["run"](SCRIPT, SUPPORTED, kit=kit, bundled=bundled)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+    window = commands.add_parser("gui", help="open the graphical installer (requires Python with Tk)")
+    window.add_argument("--kit", type=Path, help="start with an offline kit")
     for action, help_text in [
         ("install", "build online and install into a new venv"),
         ("build-kit", "prepare a kit online from this source tree"),
@@ -175,12 +200,15 @@ def main(argv=None):
                 cmd.add_argument("--" + name, action="store_true")
         else:
             cmd.add_argument("--kit", type=Path, default=SCRIPT.parent)
+            cmd.add_argument("--expect-manifest", help="require this SHA-256 of manifest.json")
         if action in ("install", "restore"):
             cmd.add_argument("--venv", type=Path, required=True)
         if action == "build-kit":
             cmd.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
+        if args.action == "gui":
+            return open_setup(args.kit)
         if hasattr(args, "venv"):
             args.venv = args.venv.absolute()
             check_destination(args.venv)
@@ -204,7 +232,7 @@ def main(argv=None):
                 return
         else:
             kit = args.kit.absolute()
-            data = verify(kit)
+            data = verify(kit, expected=args.expect_manifest)
             print(f"Verified {selection(data['component'], data['extras'])} in {kit}")
             if args.action == "verify":
                 return
