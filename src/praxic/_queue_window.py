@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 
 from ._queue_forms import JobForm, LimitsForm, QueueRunForm, queue_args
 from ._queue_status import (
-    DONE, LIVE, Capacity, History, JobList, LogForm, check_rows, read_status, report_dir, state_detail,
+    DONE, LIVE, Capacity, History, JobList, LogForm, PoolForm, check_rows, read_status, report_dir, state_detail,
 )
 from ._studio import show_window
 from ._studio_task import perform
@@ -65,6 +65,7 @@ class QueueWindow(QMainWindow):
         self.draft = draft
         self.directory = directory
         self.snapshot = snapshot
+        self.launched_pool = None
         self.process = None
         self.signature = None
         self.stderr = bytearray()
@@ -89,6 +90,8 @@ class QueueWindow(QMainWindow):
         title.addStretch()
         self.limits_button = button(" Capacity", image="setup", role="quiet", action=self.edit_limits)
         title.addWidget(self.limits_button)
+        self.pool_button = button(" Shared pool…", image="machine", role="link", action=self.inspect_pool)
+        title.addWidget(self.pool_button)
         main.addLayout(title)
         self.capacity = Capacity()
         main.addWidget(self.capacity)
@@ -293,6 +296,8 @@ class QueueWindow(QMainWindow):
         self.save_button.setEnabled(bool(editing and self.draft.dirty))
         self.run_button.setEnabled(bool(editing and jobs))
         self.preview_button.setEnabled(bool(editing and jobs))
+        self.pool_button.setVisible(bool(self.snapshot and data.get("resource_pool")))
+        self.pool_button.setToolTip(data.get("resource_pool", ""))
         self.logs.setVisible(not editing)
         self.results.setVisible(not editing)
         self.cancel_button.setVisible(live)
@@ -310,8 +315,11 @@ class QueueWindow(QMainWindow):
         self.counts.setText(count_text(len(jobs), "job") + ("  ·  " + "  ·  ".join(
             f"{sum(j.get('state') == k for j in jobs)} {k}" for k in ("running", "pending", "succeeded")
         ) if self.snapshot else "  ·  Select a row to inspect requests"))
-        self.caption.setText("Capacity shows active reservations. Memory is not a hard limit."
-                             if jobs else "Add a workflow or a Python experiment to get started.")
+        if self.snapshot and data.get("resource_pool"):
+            self.caption.setText("These reservations cover this queue. Open Shared pool to see all queues.")
+        else:
+            self.caption.setText("Capacity shows active reservations. Memory is not a hard limit."
+                                 if jobs else "Add a workflow or a Python experiment to get started.")
         if self.snapshot:
             limits = self.snapshot["limits"]
         else:
@@ -443,10 +451,11 @@ class QueueWindow(QMainWindow):
         except ERRORS as exc:
             self._message(str(exc), "error")
 
-    def launch(self, plan, out, resume):
+    def launch(self, plan, out, resume, resource_pool=None):
         if self.process:
             raise ValueError("This window already has a running queue.")
-        args = queue_args(self.draft.path, out, plan["confirmation_sha256"], resume)
+        args = queue_args(self.draft.path, out, plan["confirmation_sha256"], resume, resource_pool)
+        self.launched_pool = plan.get("resource_pool")
         self.directory = out
         self.snapshot = self.signature = None
         self.stderr.clear()
@@ -531,6 +540,12 @@ class QueueWindow(QMainWindow):
                                 "Stop active jobs and cancel pending jobs? Completed results will be kept.",
                                 buttons.Yes | buttons.No, buttons.No) == buttons.Yes:
             self.control("cancel")
+
+    def inspect_pool(self):
+        if self.snapshot and (path := self.snapshot.get("resource_pool")):
+            form = PoolForm(self, path, confirmed=path == self.launched_pool)
+            form.exec()
+            form.deleteLater()
 
     def log(self):
         if self.current():

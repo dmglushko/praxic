@@ -431,7 +431,7 @@ class StudioWindow(QMainWindow):
             self._resources()
         elif self.page == "execution":
             if local:
-                self._group("Local scheduling limits", ["machine.max_cores", "machine.memory_mb"])
+                self._group("Local scheduling", ["machine.max_cores", "machine.memory_mb", "machine.resource_pool"])
             self._group("Run defaults", ["execution.cores", "execution.lazy", "execution.max_branches",
                                          "execution.continue_on_error"])
             self._group("Measurement policy", ["execution.repeats", "execution.warmup"])

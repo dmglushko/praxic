@@ -51,6 +51,7 @@ HELP = {
     "machine.max_cores": "Upper bound for local runs, queues and isolated replays.",
     "machine.memory_mb": "Admission limit for queues and configured resident sessions.",
     "machine.gpu_ids": "Comma-separated visible IDs. Use [] to disable GPUs.",
+    "machine.resource_pool": "Use a dedicated local directory to share CPU, memory and GPU reservations across queues.",
     "machine.gpu_memory_mb": "Upper bound per GPU in configured resident sessions.",
     "machine.cache_dir": "Absolute path. Defaults to .praxic_cache in the working directory.",
     "machine.cache_max_gb": "Evict least recently used objects as space runs out.",
@@ -65,6 +66,7 @@ PLACEHOLDERS = {
     "machine.lock_mode": "Automatic", "machine.cache_dir": ".praxic_cache",
     "machine.max_cores": "Available cores", "machine.memory_mb": "Available memory",
     "machine.gpu_ids": "From allocation", "machine.gpu_memory_mb": "No limit",
+    "machine.resource_pool": "Independent queues",
     "machine.cache_max_gb": "No limit", "slurm.mem": "e.g. 8G", "slurm.time": "e.g. 02:00:00",
 }
 

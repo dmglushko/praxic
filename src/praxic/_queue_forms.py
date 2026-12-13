@@ -10,7 +10,8 @@ from pathlib import Path
 from PySide6.QtWidgets import QFileDialog, QGridLayout, QLineEdit, QPlainTextEdit, QWidget
 
 from ._studio_widgets import button, layout, text
-from ._workflow_forms import FD, Form, choice, count_text, identifier
+from ._workflow_forms import ERRORS, FD, Form, choice, count_text, identifier
+from .queue import _confirm_resources
 
 
 def _number(control, key, *, minimum=0, decimal=False):
@@ -184,8 +185,10 @@ class JobForm(Form):
         self.owner.update_draft("set_job", job, selected=name)
 
 
-def queue_args(path, out, token, resume):
+def queue_args(path, out, token, resume, resource_pool=None):
     args = ["queue", "run", str(path), "--out", str(out), "--expect-plan", token]
+    if resource_pool is not None:
+        args.extend(("--resource-pool", str(resource_pool)))
     if resume:
         args.extend(("--resume-from", str(resume)))
     return args
@@ -196,12 +199,16 @@ class QueueRunForm(Form):
         super().__init__(owner, "Run this queue locally", "Resume queue" if resume else "Start queue")
         self.plan, self.resume = plan, resume
         self.root = owner.draft.path.parent
-        self.resize(570, 0)
+        self.resize(620, min(660, self.screen().availableGeometry().height() - 70))
+        self.scroll_body()
         limits = plan["limits"]
         jobs = plan["jobs"]
         self.body.addWidget(text("  ·  ".join((
             count_text(len(jobs), "job"), count_text(limits["cores"], "core"),
             f"{limits['memory_mb']:,} MiB", count_text(len(limits["gpu_ids"]), "GPU"))), "label", wrap=True))
+        cpu_ids = ", ".join(map(str, plan["cpu_ids"]))
+        gpu_ids = ", ".join(limits["gpu_ids"]) or "none"
+        self.body.addWidget(text(f"CPU IDs  {cpu_ids}    ·    GPU IDs  {gpu_ids}", "caption", wrap=True))
         self.body.addWidget(text("Only run scripts and modules you trust. They use your account permissions. "
                                  "Keep this window open until the queue finishes.", "warning", wrap=True))
         listing = QPlainTextEdit("\n".join(
@@ -224,19 +231,53 @@ class QueueRunForm(Form):
         row = layout(horizontal=True, gap=8)
         self.pick = _browse(row, self.out, self.browse)
         self.body.addLayout(row)
+        self.pool = QLineEdit()
+        self.pool.setAccessibleName("Shared resource pool directory")
+        default = plan.get("resource_pool", "")
+        self.pool.setPlaceholderText(default or "Independent scheduling")
+        self.pool.setText((owner.launched_pool if resume else None) or default)
+        self.pool.setCursorPosition(0)
+        self.body.addWidget(text("Shared resource pool", "label"))
+        row = layout(horizontal=True, gap=8)
+        self.pool_pick = _browse(row, self.pool, self.browse_pool)
+        self.pool_pick.setAccessibleName("Browse for a shared resource pool")
+        self.body.addLayout(row)
+        hint = ("Leave blank to use the machine default." if default else
+                "Use the same dedicated local folder for queues that share resources.")
+        self.body.addWidget(text(hint, "caption", wrap=True))
         self.command = QLineEdit()
         self.command.setReadOnly(True)
         self.field("Equivalent command", self.command, "Run from the queue plan's folder.")
         self.out.textChanged.connect(self.refresh)
+        self.pool.textChanged.connect(self.refresh)
         self.refresh()
         self.submit.setAutoDefault(False)
         self.submit.setDefault(False)
         self.cancel.setDefault(True)
         self.cancel.setFocus()
 
+    def _selection(self):
+        value = self.pool.text()
+        if not value or value == self.plan.get("resource_pool"):
+            return self.plan, None
+        if not value.strip():
+            raise ValueError("Choose a dedicated pool directory or clear the field.")
+        plan = _confirm_resources(self.plan, self.root / Path(value).expanduser())
+        return plan, plan["resource_pool"]
+
     def refresh(self):
-        args = queue_args(self.owner.draft.path, self.root / self.out.text(), self.plan["confirmation_sha256"], self.resume)
+        try:
+            plan, pool = self._selection()
+        except ERRORS as exc:
+            self.command.clear()
+            self.problem.setText(str(exc))
+            self.problem.show()
+            return
+        self.problem.hide()
+        args = queue_args(self.owner.draft.path, self.root / self.out.text(), plan["confirmation_sha256"],
+                          self.resume, pool)
         self.command.setText(shlex.join(["praxic", *args]))
+        self.command.setToolTip(self.command.text())
         self.command.setCursorPosition(0)
 
     def browse(self):
@@ -245,8 +286,15 @@ class QueueRunForm(Form):
         if path:
             self.out.setText(path)
 
+    def browse_pool(self):
+        path = QFileDialog.getExistingDirectory(self, "Shared resource pool", self.pool.text() or str(self.root),
+                                                options=FD)
+        if path:
+            self.pool.setText(path)
+
     def commit(self):
         out = self.root / self.out.text()
         if os.path.lexists(out):
             raise ValueError("Choose a new directory for the queue.")
-        self.owner.launch(self.plan, out, self.resume)
+        plan, pool = self._selection()
+        self.owner.launch(plan, out, self.resume, pool)

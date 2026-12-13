@@ -8,11 +8,16 @@ import re
 
 from PySide6.QtCore import QAbstractTableModel, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QFrame, QPlainTextEdit, QSizePolicy, QWidget
+from PySide6.QtWidgets import (
+    QAbstractItemView, QApplication, QFrame, QHeaderView, QLineEdit, QPlainTextEdit, QSizePolicy,
+    QTableWidget, QTableWidgetItem, QWidget,
+)
 
 from ._evidence import load_json
 from ._studio_style import ACCENT, AMBER, BLUE, ERROR, INK, LINE, MUTED
-from ._studio_widgets import layout, symbol, text
+from ._studio_task import perform
+from ._studio_widgets import button, layout, symbol, text
+from .queue_resources import pool_path, pool_status
 from ._workflow_forms import ERRORS, Form, choice
 from ._files import directory as _directory, read_file as _read
 
@@ -57,6 +62,10 @@ def read_status(directory):
             or not isinstance(status.get("jobs"), list) or not status["jobs"]):
         raise ValueError("Expected a version 1 queue status with jobs.")
     check_rows(status["jobs"])
+    if "resource_pool" in status:
+        path = status["resource_pool"]
+        if not isinstance(path, str) or not os.path.isabs(path) or str(pool_path(path)) != path:
+            raise ValueError("Invalid resource pool path in queue status.")
     limits = status.get("limits")
     events = status.get("events", [])
     if not isinstance(events, list) or not all(
@@ -185,6 +194,106 @@ class Capacity(QFrame):
             label.setText(f"{used:,} / {total:,}{suffix}" if total or used else "Off")
             track.fraction = min(1.0, used / total) if total else 0
             track.update()
+
+
+class PoolForm(Form):
+    """Show current leases. An imported queue status cannot open a path on its own."""
+
+    def __init__(self, owner, path, *, confirmed=False):
+        super().__init__(owner, "Shared resource pool", "Close")
+        self.resize(820, 492)
+        self.cancel.hide()
+        self.path = path
+        address = QLineEdit(path)
+        address.setAccessibleName("Resource pool directory")
+        address.setReadOnly(True)
+        address.setCursorPosition(0)
+        self.body.addWidget(address)
+        self.note = text("This path comes from a saved queue. Inspect it only if you trust the directory.",
+                         "muted", wrap=True)
+        self.body.addWidget(self.note)
+        self.capacity = Capacity()
+        self.body.addWidget(self.capacity)
+        self.table = QTableWidget(0, 6)
+        self.table.setAccessibleName("Active reservations across queues")
+        self.table.setHorizontalHeaderLabels(("Queue directory", "Job", "Attempt", "CPU IDs", "MiB", "GPU IDs"))
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideLeft)
+        self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(39)
+        head = self.table.horizontalHeader()
+        head.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        head.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column, width in enumerate((136, 86, 97, 82, 102), 1):
+            self.table.setColumnWidth(column, width)
+        self.body.addWidget(self.table, 1)
+        self.free = text("", "caption", wrap=True)
+        self.body.addWidget(self.free)
+        self.read = button("Inspect pool", action=self.refresh)
+        self.read.setAutoDefault(False)
+        self.actions.insertWidget(0, self.read)
+        self.timer = QTimer(self)
+        self.timer.setInterval(1400)
+        self.timer.timeout.connect(self.refresh)
+        self.finished.connect(self.timer.stop)
+        self.previous = None
+        self.capacity.hide()
+        self.table.hide()
+        self.free.hide()
+        if confirmed:
+            self.refresh()
+        else:
+            self.resize(660, 0)
+
+    def refresh(self):
+        self.timer.stop()
+        try:
+            snapshot = perform(self, "Reading active reservations…", lambda: pool_status(self.path))
+        except ERRORS as exc:
+            self.problem.setText(f"Could not inspect the pool. {exc}")
+            self.problem.show()
+            self.previous = None
+            self.capacity.hide()
+            self.table.hide()
+            self.free.hide()
+            self.note.setText("No current reservations available.")
+            return
+        self.problem.hide()
+        self.read.setText("Refresh")
+        self.timer.start()
+        if snapshot == self.previous:
+            return
+        if self.previous is None:
+            self.resize(820, 492)
+            self.table.show()
+            self.capacity.show()
+            self.free.show()
+        self.previous = snapshot
+        capacity, free, rows = snapshot["capacity"], snapshot["available"], snapshot["allocations"]
+        self.capacity.update_usage(
+            {**capacity, "cores": len(capacity["cpu_ids"])},
+            [dict(state="running", cores=len(r["cpu_ids"]), gpus=len(r["gpu_ids"]), memory_mb=r["memory_mb"])
+             for r in rows],
+        )
+        self.note.setText("Reserved across all participating queues. Updates automatically." if rows else
+                          "No active reservations. Updates automatically.")
+        self.free.setText(f"Available    {len(free['cpu_ids'])} CPU cores    ·    {free['memory_mb']:,} MiB"
+                          f"    ·    {len(free['gpu_ids'])} GPUs")
+        self.table.setRowCount(len(rows))
+        base = os.path.commonpath([os.path.dirname(row["out"]) for row in rows]) if rows else "/"
+        for index, row in enumerate(rows):
+            label = os.path.relpath(row["out"], base)
+            cells = (label, row["id"], str(row["attempt"]), ", ".join(map(str, row["cpu_ids"])),
+                     f"{row['memory_mb']:,}", ", ".join(row["gpu_ids"]) or "None")
+            for column, value in enumerate(cells):
+                cell = QTableWidgetItem(value)
+                cell.setToolTip(row["out"] if column == 0 else value)
+                if column == 0 and row["out"] == str(self.owner.directory):
+                    cell.setForeground(QColor(ACCENT))
+                self.table.setItem(index, column, cell)
 
 
 class JobList(QAbstractTableModel):

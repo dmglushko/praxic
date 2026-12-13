@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from praxic import QueueDraft, create_project, queue_status, request_queue_control
 from praxic._queue_forms import JobForm, LimitsForm, QueueRunForm
-from praxic._queue_status import LogForm, _tail, read_status
+from praxic._queue_status import LogForm, PoolForm, _tail, read_status
 from praxic._queue_window import QueueWindow
 from praxic._studio_style import apply_style
 from praxic._workflow_results import ResultsForm
@@ -173,6 +173,81 @@ def test_queue_run_preview_matches_dash_prefixed_output(window, plan, monkeypatc
     form.commit()
     expected = plan.parent / "-with a space"
     assert str(calls[0][1]) == command[command.index("--out") + 1] == str(expected)
+
+
+def test_pool_override_and_live_reservations_from_studio(window, plan, monkeypatch):
+    pool = plan.parent / "lab pool"
+    form = QueueRunForm(window, window._plan())
+    form.show()
+    form.pool.setText("../outside")
+    form.submit.click()
+    assert form.isVisible() and not window.process and not form.command.text()
+    form.pool.setText("lab pool")
+    args = shlex.split(form.command.text())
+    expected = window.draft.validate(resource_pool=pool)
+    assert args[args.index("--resource-pool") + 1] == str(pool)
+    assert args[args.index("--expect-plan") + 1] == expected["confirmation_sha256"]
+    assert not pool.exists() and "resource_pool" not in window.draft.data
+    out = Path(form.out.text())
+    form.submit.click()
+    wait_for(lambda: window.snapshot is not None and (out / "jobs/prepare/1/started").exists())
+    assert window.snapshot["resource_pool"] == str(pool) and window.pool_button.isVisible()
+    view = PoolForm(window, str(pool), confirmed=True)
+    view.show()
+    assert view.table.rowCount() == 1
+    assert view.table.item(0, 0).text() == out.name
+    assert view.table.item(0, 0).toolTip() == str(out)
+    assert view.table.item(0, 1).text() == "prepare"
+    assert view.capacity.controls["memory_mb"][0].text() == "64 / 256 MiB"
+    assert view.timer.isActive()
+
+    # An externally opened status can display an address but must wait for explicit inspection.
+    monitor = QueueWindow.from_path(out, kind="monitor")
+    snapshot = PoolForm(monitor, str(pool))
+    snapshot.show()
+    assert not snapshot.timer.isActive() and snapshot.previous is None
+    snapshot.read.click()
+    assert snapshot.table.rowCount() == 1
+    snapshot.close()
+    assert not snapshot.timer.isActive()
+    monitor.close()
+    (plan.parent / "release").touch()
+    wait_for(lambda: window.process is None)
+    view.refresh()
+    assert not view.table.rowCount() and window.snapshot["state"] == "succeeded"
+    (pool / "unexpected").touch()
+    view.refresh()
+    assert view.problem.isVisible() and not view.timer.isActive() and not view.capacity.isVisible()
+    view.close()
+    resume = QueueRunForm(window, window._plan(), resume=out)
+    assert resume.pool.text() == str(pool)
+
+
+def test_machine_pool_change_after_confirmation_is_refused(window, plan, tmp_path):
+    from praxic import config_path, new_config, save_config
+
+    machine = config_path("machine")
+    pool = tmp_path / "resources"
+    revision = save_config(machine, {**new_config("machine"), "machine": {"resource_pool": str(pool)}})
+    form = QueueRunForm(window, window._plan())
+    form.show()
+    assert form.pool.text() == str(pool) and "--resource-pool" not in shlex.split(form.command.text())
+    save_config(machine, new_config("machine"), expected_sha256=revision)
+    form.submit.click()
+    wait_for(lambda: window.process is None)
+    assert not Path(form.out.text()).exists() and not pool.exists()
+    assert "confirmation" in window.notice.text()
+
+
+@pytest.mark.parametrize("recorded", [[], "relative/path", "/tmp/../elsewhere", "/"])
+def test_monitor_rejects_malformed_pool_paths(plan, tmp_path, recorded):
+    out = tmp_path / "imported"
+    out.mkdir()
+    status = QueueDraft.open(plan).validate()
+    status.update(state="succeeded", resource_pool=recorded)
+    (out / "status.json").write_text(json.dumps(status))
+    with pytest.raises(ValueError, match="resource pool"):
+        read_status(out)
 
 
 def test_pause_from_monitor_continue_and_resume(window, plan):

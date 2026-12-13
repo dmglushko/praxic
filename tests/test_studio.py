@@ -102,6 +102,7 @@ def test_settings_edit_cap_provenance_and_keyboard_save(window):
     click(window.scopes["machine"])
     click(window.navigation["execution"])
     type_into(window.rows["machine.max_cores"].control, "2")
+    type_into(window.rows["machine.resource_pool"].control, "~/queues/shared")
     click(window.save_button)
     assert not window.dirty and window.paths["machine"].exists()
     click(window.scopes["project"])
@@ -117,6 +118,7 @@ def test_settings_edit_cap_provenance_and_keyboard_save(window):
     assert not window.dirty
     saved = load_config(**window.paths, env={})
     assert saved.cores() == 2 and saved.portable()["execution"]["cores"] == 16
+    assert saved.get("machine.resource_pool") == "~/queues/shared" and "machine" not in saved.portable()
     assert saved.get("execution.continue_on_error") is False
     assert saved.get("execution.lazy") and saved.get("cache.verify_hashes")
     click(window.navigation["effective"])

@@ -36,6 +36,19 @@ or by running `praxic-studio --queue batch.json`. Saving refuses to replace
 a plan edited on disk since you opened it. An edit that leaves all fields
 unchanged preserves the original resume fingerprint.
 
+## Coordinate two queues
+
+Choose the same **Shared resource pool** directory in both launch dialogs
+to reserve disjoint cores and GPUs and share a memory budget. Give both
+queues the same effective capacity. Each job can request a different share.
+Use a dedicated local directory separate from the project cache, output
+and resume folders. See [pool requirements](queue-resources.md) before use.
+
+Set a default in **Machine** under **Execution**. A launch override stays
+local to that run and does not change the portable plan. The preview
+includes the exact CPU IDs, GPU IDs and pool path. Confirm again if any
+of these change.
+
 ## Watch a run
 
 Keep the launching window open. The process runs in the foreground. To
@@ -51,6 +64,12 @@ devices. Capacity bars show reservations. Memory reservations guide
 admission and cannot stop a job from allocating more RAM. **View log**
 opens recent stdout or stderr for the selected attempt. **Results**
 opens a local saved report when the attempt has produced one.
+
+In a shared run, the main bars show only this queue. Choose **Shared pool**
+to see all active reservations and the remaining resources. The view
+updates while open. Hover over a queue name for its full output path.
+When opening a monitor from disk, check the displayed directory before
+choosing **Inspect pool**. Opening the monitor alone never reads that path.
 
 - **Pause** stops new admissions. Active jobs can complete or time out.
 - **Continue** permits admissions again, subject to resource limits.
