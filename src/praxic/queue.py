@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any
+from typing import Any, BinaryIO
 
 from ._evidence import complete_report, load_json
 from .config import load_config
@@ -215,6 +215,7 @@ def _plan_queue(path, raw, settings, cores=None, memory_mb=None, gpu_ids=None):
 class _Running:
     process: subprocess.Popen
     deadline: float
+    timeout_notice: BinaryIO
     terminating: bool = False
 
 
@@ -249,7 +250,7 @@ def _track_launch():
             signal.raise_signal(pending[0])
 
 
-def _supervise():
+def _supervise(expires, notice):
     """Run one attempt as a Linux child subreaper, isolated from other jobs."""
     import ctypes
 
@@ -273,8 +274,17 @@ def _supervise():
     signal.signal(signal.SIGTERM, terminate)
     if deadline is not None:
         return 1
+    if time.monotonic() >= expires:
+        os.write(notice, b"T")
+        return 124
     proc = subprocess.Popen(sys.argv[1:])
     while proc.poll() is None:
+        # Admission can block on hashing large inputs in the scheduler. This
+        # session leader owns the same monotonic deadline independently.
+        if deadline is None and time.monotonic() >= expires:
+            with suppress(BrokenPipeError):
+                os.write(notice, b"T")
+            os.killpg(os.getpgrp(), signal.SIGTERM)
         if deadline is not None and time.monotonic() >= deadline:
             proc.kill()
             break
@@ -318,12 +328,24 @@ def _launch(job, directory):
         roots.extend(p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p)
         env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(roots))
     bootstrap = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
-                 "from praxic.queue import _supervise; sys.exit(_supervise())")
-    argv = [sys.executable, "-P", "-c", bootstrap, str(Path(__file__).resolve().parents[1]), *argv]
+                 "from praxic.queue import _supervise; "
+                 "sys.exit(_supervise(float(sys.argv.pop(1)), int(sys.argv.pop(1))))")
     with open(job["stdout"], "wb") as stdout, open(job["stderr"], "wb") as stderr:
-        proc = subprocess.Popen(argv, stdout=stdout, stderr=stderr, stdin=subprocess.DEVNULL,
-                                env=env, start_new_session=True)
-    return _Running(proc, time.monotonic() + job.get("timeout_s", math.inf))
+        # A separate byte distinguishes a supervisor timeout from a script
+        # exiting with the same code. The actual job never inherits the pipe.
+        reader, writer = os.pipe()
+        try:
+            expires = time.monotonic() + job.get("timeout_s", math.inf)
+            argv = [sys.executable, "-P", "-c", bootstrap, str(Path(__file__).resolve().parents[1]),
+                    str(expires), str(writer), *argv]
+            proc = subprocess.Popen(argv, stdout=stdout, stderr=stderr, stdin=subprocess.DEVNULL,
+                                    env=env, start_new_session=True, pass_fds=(writer,))
+        except BaseException:
+            os.close(reader)
+            raise
+        finally:
+            os.close(writer)
+    return _Running(proc, expires, os.fdopen(reader, "rb"))
 
 
 def _publish_state(path: Path, content: str) -> None:
@@ -487,10 +509,12 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
                     return
                 code = proc.wait()
                 del active[name]
+            with run.timeout_notice:
+                timed_out = run.timeout_notice.read(1) == b"T"
             job["returncode"] = code
             if status["state"] == "cancelling":
                 change(job, "cancelled", "queue cancelled")
-            elif run.terminating:
+            elif run.terminating or timed_out:
                 failure(job, "timeout")
             elif code:
                 failure(job, f"exit {code}")
@@ -546,11 +570,11 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
             with _control_lock(root):
                 if _requested(root) != "continue":
                     return
-                job.update(cpu_ids=free_cpus[:n], gpu_ids=free_gpus[:g], attempts=job["attempts"] + 1)
-                job.pop("returncode", None)
                 if reason:
                     change(job, "failed", reason)
                     continue
+                job.update(cpu_ids=free_cpus[:n], gpu_ids=free_gpus[:g], attempts=job["attempts"] + 1)
+                job.pop("returncode", None)
                 with _track_launch():
                     try:
                         active[name] = _launch(job, root / "jobs" / name / str(job["attempts"]))
@@ -596,6 +620,7 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
                 _signal(run.process, signal.SIGTERM)
             for name, run in active.items():
                 run.process.wait()
+                run.timeout_notice.close()
                 jobs[name].update(state="interrupted", reason="queue interrupted")
             status["state"] = "interrupted"
             save()

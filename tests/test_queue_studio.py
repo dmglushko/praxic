@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import time
 from pathlib import Path
 
@@ -141,6 +142,37 @@ def test_new_plan_and_dialog_validation(plan):
     assert w.save() and new.is_file()
     assert QueueDraft.open(new).data == w.draft.data
     assert w.close()
+
+
+def test_unchanged_form_preserves_resume_and_numeric_types(window, plan):
+    current = window.draft.validate()["fingerprint"]
+    for job in list(window.draft.data["jobs"]):
+        JobForm(window, job).commit()
+    assert not window.draft.dirty
+    assert window.draft.validate()["fingerprint"] == current
+    original = {"id": "test", "script": "prepare.py", "inputs": [], "depends_on": [],
+                "retry_backoff_s": 2, "timeout_s": 12.0, "cores": 1}
+    window.update_draft("set_job", original)
+    window.save()
+    form = JobForm(window, original)
+    form.commit()
+    assert not window.draft.dirty
+    form.limits["memory_mb"].setText("32")
+    form.commit()
+    revised = window.draft.data["jobs"][-1]
+    assert revised == {**original, "memory_mb": 32}
+    assert type(revised["retry_backoff_s"]) is int and type(revised["timeout_s"]) is float
+
+
+def test_queue_run_preview_matches_dash_prefixed_output(window, plan, monkeypatch):
+    calls = []
+    monkeypatch.setattr(window, "launch", lambda *args: calls.append(args))
+    form = QueueRunForm(window, window._plan())
+    form.out.setText("-with a space")
+    command = shlex.split(form.command.text())
+    form.commit()
+    expected = plan.parent / "-with a space"
+    assert str(calls[0][1]) == command[command.index("--out") + 1] == str(expected)
 
 
 def test_pause_from_monitor_continue_and_resume(window, plan):

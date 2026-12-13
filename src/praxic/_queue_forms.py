@@ -66,6 +66,7 @@ class LimitsForm(Form):
         self.memory = QLineEdit(str(values.get("memory_mb", "")))
         ids = values.get("gpu_ids")
         self.devices = QLineEdit("" if ids is None else ", ".join(map(str, ids)) if ids else "[]")
+        self.initial_fields = self.cores.text(), self.memory.text(), self.devices.text()
         for control in (self.cores, self.memory, self.devices):
             control.setPlaceholderText("Inherit")
         self.field("CPU cores", self.cores)
@@ -73,8 +74,12 @@ class LimitsForm(Form):
         self.field("Visible GPU IDs", self.devices, "Separate IDs with commas. Enter [] to disable GPUs.")
 
     def commit(self):
+        if self.initial_fields == (self.cores.text(), self.memory.text(), self.devices.text()):
+            return
         raw = self.devices.text().strip()
         ids = None if not raw else [] if raw == "[]" else [s.strip() for s in raw.split(",")]
+        if self.devices.text() == self.initial_fields[2]:
+            ids = self.owner.draft.data.get("limits", {}).get("gpu_ids")
         self.owner.update_draft(
             "set_limits",
             cores=_number(self.cores, "CPU cores", minimum=1) if self.cores.text().strip() else None,
@@ -118,11 +123,11 @@ class JobForm(Form):
         self.inputs_row = self.field("Script inputs to track for resume", self.inputs,
                                      "One relative file path per line. The script opens the files itself.")
         self.kind.currentIndexChanged.connect(self._visibility)
-        defaults = {"cores": 1, "memory_mb": 0, "gpus": 0, "priority": 0, "retries": 0, "retry_backoff_s": 0}
+        self.defaults = {"cores": 1, "memory_mb": 0, "gpus": 0, "priority": 0, "retries": 0, "retry_backoff_s": 0}
         self.labels = {"cores": "CPU cores", "memory_mb": "Memory (MiB)", "gpus": "GPUs",
                        "timeout_s": "Timeout (seconds)", "priority": "Priority", "retries": "Retries",
                        "retry_backoff_s": "Retry delay (seconds)"}
-        grid, self.limits = _grid(self.labels, {**defaults, **job}, 3)
+        grid, self.limits = _grid(self.labels, {**self.defaults, **job}, 3)
         self.limits["timeout_s"].setPlaceholderText("No timeout")
         self.body.addWidget(grid)
         self.body.addWidget(text("Higher priority runs first. Memory is reserved while this job is active.",
@@ -151,12 +156,17 @@ class JobForm(Form):
             raise ValueError("Provide both a job ID and a target.")
         if not self.initial and any(j["id"] == name for j in self.owner.draft.data["jobs"]):
             raise ValueError(f"{name!r} is already in this queue. Edit that job or choose another ID.")
-        job = {"id": name, kind: self.path.text().strip()}
+        initial = self.initial or {}
+        job = {"id": name, kind: self.path.text()}
         if self.after.text().strip():
             job["depends_on"] = [s.strip() for s in self.after.text().split(",")]
+        elif "depends_on" in initial:
+            job["depends_on"] = []
         if kind == "script":
             inputs = [p.strip() for p in self.inputs.toPlainText().splitlines() if p.strip()]
-            if inputs:
+            if self.inputs.toPlainText() == "\n".join(initial.get("inputs", [])) and "inputs" in initial:
+                job["inputs"] = initial["inputs"]
+            elif inputs or "inputs" in initial:
                 job["inputs"] = inputs
         for key, ctrl in self.limits.items():
             if key == "timeout_s" and not ctrl.text().strip():
@@ -165,7 +175,11 @@ class JobForm(Form):
             value = _number(ctrl, self.labels[key], minimum=minimum, decimal=key in ("timeout_s", "retry_backoff_s"))
             if key == "timeout_s" and value == 0:
                 raise ValueError("Timeout must be positive or blank.")
-            if value or (self.initial and key in self.initial):
+            # Resume fingerprints cover the original JSON, including omitted
+            # defaults and the distinction between integers and floats.
+            if key in initial and initial[key] == value:
+                job[key] = initial[key]
+            elif key in initial or value != self.defaults.get(key):
                 job[key] = value
         self.owner.update_draft("set_job", job, selected=name)
 
@@ -221,7 +235,7 @@ class QueueRunForm(Form):
         self.cancel.setFocus()
 
     def refresh(self):
-        args = queue_args(self.owner.draft.path, self.out.text(), self.plan["confirmation_sha256"], self.resume)
+        args = queue_args(self.owner.draft.path, self.root / self.out.text(), self.plan["confirmation_sha256"], self.resume)
         self.command.setText(shlex.join(["praxic", *args]))
         self.command.setCursorPosition(0)
 

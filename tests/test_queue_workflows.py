@@ -3,6 +3,7 @@
 import argparse
 import json
 import shutil
+import time
 from pathlib import Path
 
 import pytest
@@ -95,7 +96,54 @@ def test_drift_while_waiting(plan, tmp_path, file):
     path = plan(dict(id="edit", script="edit.py"), dict(id="later", depends_on=["edit"], **target))
     job = run_queue(path, tmp_path / "out")["jobs"][1]
     assert job["state"] == "failed" and "changed" in job["reason"]
-    assert "output" not in job
+    assert job["attempts"] == 0
+    assert not {"output", "cpu_ids", "gpu_ids", "stdout", "stderr"}.intersection(job)
+    assert not (tmp_path / "out/jobs/later").exists()
+
+
+def test_supervisor_enforces_timeout_during_other_file_checks(plan, tmp_path, monkeypatch):
+    from praxic import queue
+
+    (tmp_path / "slow.py").write_text(
+        "import pathlib, time\ntime.sleep(0.7)\npathlib.Path(__file__).with_suffix('.done').touch()\n"
+    )
+    path = plan(dict(id="slow", script="slow.py", timeout_s=0.4),
+                dict(id="other", script="test.py", inputs=["data.txt"]))
+    launched = False
+    launch = queue._launch
+    original = queue._declared_files
+
+    def stall(job, base):
+        nonlocal launched
+        if launched and job["id"] == "other":
+            # Simulate hashing the next large declared input while a
+            # successfully launched process outlives its deadline.
+            launched = False
+            time.sleep(1.3)
+        return original(job, base)
+
+    def start(job, directory):
+        nonlocal launched
+        result = launch(job, directory)
+        if job["id"] == "slow":
+            launched = True
+        return result
+
+    monkeypatch.setattr(queue, "_declared_files", stall)
+    monkeypatch.setattr(queue, "_launch", start)
+    if plan_queue(path)["limits"]["cores"] < 2:
+        pytest.skip("needs two queue slots")
+    slow, other = run_queue(path, tmp_path / "out")["jobs"]
+    assert slow["state"] == "failed" and slow["reason"] == "timeout"
+    assert not (tmp_path / "slow.done").exists()
+    assert other["state"] == "succeeded"
+
+
+def test_script_exit_124_is_not_a_timeout(plan, tmp_path):
+    (tmp_path / "exit.py").write_text("raise SystemExit(124)")
+    path = plan(dict(id="normal", script="exit.py", timeout_s=20))
+    job = run_queue(path, tmp_path / "out")["jobs"][0]
+    assert job["reason"] == "exit 124"
 
 
 def test_workflow_timeout_retries_and_blocks(plan, tmp_path):
