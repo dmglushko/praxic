@@ -173,7 +173,8 @@ def _run(args: argparse.Namespace) -> int:
     config = load_config()
     cache = config.open_cache(args.cache_dir)
     mode = "refresh" if args.refresh else "use" if args.require_cached else config.get("cache.mode")
-    outputs = run_module(module, inputs, settings, cache=cache, mode=mode, require_cached=args.require_cached)
+    outputs = run_module(module, inputs, settings, cache=cache, mode=mode, require_cached=args.require_cached,
+                         cpu_limit=config.get("machine.max_cores"))
     copies = _copy_outputs(module, outputs, args.copy_to) if args.copy_to is not None else {}
     metrics = module.metrics_of(outputs) if module.metrics else {}
     data = {

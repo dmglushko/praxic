@@ -113,7 +113,7 @@ def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> ar
     except metadata.PackageNotFoundError:
         version = "unknown"
     parser.add_argument("--version", action="version", version=f"%(prog)s {version}")
-    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND",
+    sub = parser.add_subparsers(prog=prog, dest="command", required=True, metavar="COMMAND",
                                 parser_class=launch_cli.ArgumentParser, help=argparse.SUPPRESS)
     parser.commands = sub.choices
 

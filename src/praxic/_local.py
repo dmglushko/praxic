@@ -370,12 +370,18 @@ def run_cached(
     repeats: int,
     warmup: int,
     require_cached: bool,
+    cpu_limit: int | None = None,
 ) -> Artifact | dict[str, Artifact]:
     """Run one local command without discovery, a scheduler or an experiment report."""
     _validate_repeats(repeats, warmup)
     policy = normalize_cache_mode(stage.default_cache if mode is None else mode)
     with cache.lease() as lease:
         request = prepare_stage(cache, lease, stage, inputs, settings, env, threads)
+        if cpu_limit is not None:
+            if type(cpu_limit) is not int or cpu_limit < 1:
+                raise ValueError("cpu_limit must be a positive integer")
+            if request.threads is not None and request.threads > cpu_limit:
+                raise ValueError(f"Stage '{stage.name}' requests more than {cpu_limit} CPU threads")
         if request.resolved.has_placeholder:
             raise ValueError("A dry-run placeholder cannot be used as an input")
         if policy.reads:
@@ -384,9 +390,15 @@ def run_cached(
                 return _single_or_dict(hit)
         if require_cached:
             raise CacheMissError(stage.name, request.key)
+        runtime_env = request.env
+        if cpu_limit is not None:
+            runtime_env = dict(runtime_env or {})
+            for name in THREAD_ENV_KEYS:
+                runtime_env.setdefault(name, str(request.threads or cpu_limit))
         artifacts = execute_stage(
             cache, lease, LocalExecutor(), stage, mode=policy, resolved=request.resolved,
-            settings=request.settings, env=request.env, resources=None, code_hash=request.code_hash,
+            settings=request.settings, env=runtime_env, resources=None, code_hash=request.code_hash,
+            cpu_limit=cpu_limit,
             request_key=request.key, repeats=repeats, warmup=warmup, pre_signatures=request.signatures,
         )
         return _single_or_dict(artifacts)

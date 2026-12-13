@@ -85,8 +85,10 @@ def _exec(args: argparse.Namespace, cache_type: type[Cache]) -> int:
         Path(args.executable).name, binary=args.executable, input_flags=flags,
         setting_flags={k: f"--{k}" for k in settings}, output_specs=outputs,
     )
+    cpu_options = {}
     if cache_type is Cache:
         config = load_config()
+        cpu_options["cpu_limit"] = config.get("machine.max_cores")
         cache = config.open_cache(args.cache_dir, existing=args.require_cached)
         mode = config.get("cache.mode", "use")
     else:
@@ -94,7 +96,7 @@ def _exec(args: argparse.Namespace, cache_type: type[Cache]) -> int:
         mode = "use"
     result = cache.run(stage, inputs=inputs, settings=settings, env=_entries(args.env),
                        mode="refresh" if args.refresh else "use" if args.require_cached else mode,
-                       require_cached=args.require_cached)
+                       require_cached=args.require_cached, **cpu_options)
     files = {"out": result} if isinstance(result, Artifact) else result
     first = next(iter(files.values()))
     status = "HIT" if first.cached else "MISS"
@@ -176,9 +178,15 @@ def dispatch(args: argparse.Namespace, cache_type: type[Cache] = Cache) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="praxic-cache")
-    register(parser.add_subparsers(dest="command", required=True))
+    from . import config_cli
+
+    commands = parser.add_subparsers(dest="command", required=True)
+    register(commands)
+    config_cli.register(commands, desktop=False)
     args = parser.parse_args(argv)
     try:
+        if args.command == "config":
+            return config_cli.dispatch(args)
         return dispatch(args)
     except (OSError, ValueError, RuntimeError, OverflowError) as exc:
         if getattr(args, "json", False):

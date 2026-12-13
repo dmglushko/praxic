@@ -1071,6 +1071,7 @@ class Cache:
         outputs: Mapping[str, str] | None = None,
         env: Mapping[str, str] | None = None,
         threads: int | None = None,
+        cpu_limit: int | None = None,
         mode: CacheMode | str | bool | None = None,
         repeats: int = 1,
         warmup: int = 0,
@@ -1105,7 +1106,7 @@ class Cache:
             )
         return run_cached(
             self, stage, inputs=inputs or {}, settings=settings, env=env, threads=threads,
-            mode=mode, repeats=repeats, warmup=warmup, require_cached=require_cached,
+            mode=mode, repeats=repeats, warmup=warmup, require_cached=require_cached, cpu_limit=cpu_limit,
         )
 
     def make_temp_path(self, suffix: str = "") -> Path:

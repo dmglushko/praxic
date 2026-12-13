@@ -34,3 +34,17 @@ jobs:
           cd "$RUNNER_TEMP"/praxic-*/
           python -m pytest -q
           bash tests/check_components.sh "$wheel"
+
+  studio:
+    runs-on: ubuntu-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - run: python -m pip install pytest '.[studio]'
+      - run: python -m pip check
+      - run: python -c "from PySide6.QtWidgets import QApplication; print(QApplication([]).platformName())"
+      - run: python -m pytest -q tests/test_studio.py tests/test_config.py

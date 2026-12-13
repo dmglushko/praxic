@@ -12,9 +12,10 @@ from .config import (
 )
 
 
-def register(sub) -> None:
-    configure = sub.add_parser("configure", help="Open the settings window (Studio extra)")
-    configure.add_argument("--scope", choices=SCOPES, default="project")
+def register(sub, *, desktop=True) -> None:
+    if desktop:
+        configure = sub.add_parser("configure", help="Open the settings window (Studio extra)")
+        configure.add_argument("--scope", choices=SCOPES, default="project")
     config = sub.add_parser("config", help="Inspect, edit and share settings")
     actions = config.add_subparsers(dest="action", required=True)
     for name, help_text in (

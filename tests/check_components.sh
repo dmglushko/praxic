@@ -5,6 +5,8 @@ set -euo pipefail
 wheel=$(realpath "$1")
 root=$PWD
 work=$(mktemp -d)
+export XDG_CONFIG_HOME="$work/xdg"
+unset PRAXIC_MACHINE_CONFIG PRAXIC_CONFIG PRAXIC_NO_CONFIG
 trap 'rm -rf -- "$work"' EXIT
 python -m build --outdir "$work/dist" packages/resident
 python -m build --outdir "$work/dist" packages/cache
@@ -67,6 +69,17 @@ import praxic_cache
 for name in ("praxic", "praxic_cache.driver", "praxic_cache.pool", "praxic_cache.review", "mcp", "pandas"):
     assert find_spec(name) is None, name
 PY
+praxic-cache config set machine.max_cores 1 --scope machine
+praxic-cache module validate "$root/examples/modules/smooth"
+praxic-cache catalog add library "$root/examples/modules/smooth"
+praxic-cache catalog lock library smooth@1.0.0 -o pinned.json
+praxic-cache catalog restore library pinned.json modules
+praxic-cache catalog verify pinned.json modules
+praxic-cache module run modules/smooth --input "signal=$root/examples/modules/data/signal.csv" --cache-dir original
+praxic-cache exchange export exported --all --cache-dir original
+praxic-cache exchange verify exported
+praxic-cache exchange import exported --cache-dir destination
+praxic-cache module run modules/smooth --input "signal=$root/examples/modules/data/signal.csv" --cache-dir destination --require-cached
 printf 'pear\napple\n' > fruit.txt
 args=(exec sort --positional fruit.txt --output output=.txt --env LC_ALL=C --json)
 praxic-cache "${args[@]}" > first.json

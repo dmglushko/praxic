@@ -189,3 +189,16 @@ def test_python_resource_admission(argv):
     with pytest.raises(ValueError, match="cpus=4"):
         experiment_main(lambda run: probe(run, resources={"cpus": 4}), argv=argv)
     assert not Path("observed").exists()
+
+
+def test_command_cache_threads_limit(tmp_path):
+    result_path = tmp_path / "input"
+    result_path.write_text("test")
+    cache = Cache(tmp_path / "cache")
+    stage = Stage.from_cli("cap", binary="sort", input_flags={"source": ""},
+                           output_flags={"out": "--output"}, output_specs={"out": ".txt"})
+    with pytest.raises(ValueError, match="more than 1 CPU"):
+        cache.run(stage, inputs={"source": result_path}, threads=2, cpu_limit=1)
+    result = cache.run(stage, inputs={"source": result_path}, cpu_limit=1)
+    assert result.path.read_text() == "test\n"
+    assert result.execution["environment"]["cpu_count"] == 1

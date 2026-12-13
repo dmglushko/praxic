@@ -430,13 +430,17 @@ def run_module(
     cache: Cache | None = None,
     mode: str | None = None,
     require_cached: bool = False,
+    cpu_limit: int | None = None,
 ) -> dict[str, Artifact]:
     """Run one module as a cached stage outside an experiment (`Cache.run`)."""
     mod = module if isinstance(module, Module) else load_module(module)
     mod.check_inputs(inputs)
     resolved = mod.resolve_settings(settings)
     cache = cache if cache is not None else Cache()
-    result = cache.run(mod.stage(), inputs=dict(inputs), settings=resolved, mode=mode, require_cached=require_cached)
+    if cpu_limit is not None and mod.resources.get("cpus", 1) > cpu_limit:
+        raise ModuleError(f"{mod.name} asks for more CPUs than the limit of {cpu_limit}")
+    result = cache.run(mod.stage(), inputs=dict(inputs), settings=resolved, mode=mode,
+                       require_cached=require_cached, cpu_limit=cpu_limit)
     return result if isinstance(result, dict) else {"out": result}
 
 

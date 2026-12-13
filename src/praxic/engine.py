@@ -51,7 +51,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import _launch_control
-from .executor import ExecutionRequest, ExecutionResult, Executor, StageCancelled
+from .executor import ExecutionRequest, ExecutionResult, Executor, StageCancelled, launcher_command
 from .memory import MiB, MemoryProbe
 from .topology import CpuAllocator, CpuTopology, format_cpulist
 
@@ -81,53 +81,6 @@ def detect_gpus(environ: Mapping[str, str] | None = None) -> list[str]:
     except ValueError:
         n = 0
     return [str(i) for i in range(max(0, n))]
-
-# setsid, oom_score_adj and CPU affinity, then exec: the launcher shim (no preexec_fn).
-_SHIM = """\
-import os, sys
-adj, placement, limit = sys.argv[1:4]
-command = sys.argv[4:]
-if adj:
-    try:
-        os.setsid()
-    except OSError:
-        pass
-    try:
-        with open('/proc/self/oom_score_adj', 'w') as f:
-            f.write(adj)
-    except OSError:
-        pass
-if hasattr(os, 'sched_setaffinity'):
-    if limit:
-        allowed = os.sched_getaffinity(0)
-        cpus = allowed.intersection(map(int, placement.split(','))) if placement else allowed
-        os.sched_setaffinity(0, sorted(cpus)[:int(limit)])
-    elif placement:
-        try:
-            os.sched_setaffinity(0, list(map(int, placement.split(','))))
-        except OSError:
-            pass
-try:
-    os.execvp(command[0], command)
-except OSError as e:
-    sys.stderr.write('praxic launcher: cannot execute %r: %s\\n' % (command[0], e))
-    os._exit(127)
-"""
-
-
-def launcher_command(
-    command: list[str], *, oom_score_adj: int | None, cpus: tuple[int, ...] | None,
-    cpu_limit: int | None = None,
-) -> list[str]:
-    """Apply a placement, or cap the inherited mask for sequential and virtual slots.
-
-    An explicit limit makes affinity errors fatal. Without an OOM tier, keep the
-    original session so sequential stages still receive terminal signals.
-    """
-    cpu_arg = ",".join(str(c) for c in cpus) if cpus else ""
-    adj = "" if oom_score_adj is None else str(int(oom_score_adj))
-    limit = "" if cpu_limit is None else str(cpu_limit)
-    return [sys.executable, "-I", "-S", "-c", _SHIM, adj, cpu_arg, limit, *command]
 
 
 class TaskHandedOff(Exception):
