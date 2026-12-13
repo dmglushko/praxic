@@ -1,54 +1,400 @@
-# Roadmap
+# The Praxic roadmap
 
-Praxic should help someone answer three questions about a change to a
-computational method. Did it solve the same problem, did it meet the
-accuracy requirement, and what did it cost?
+A researcher develops a method on a laptop. A colleague combines it with an
+existing method, runs a study on a cluster and shares a figure. A reviewer
+selects a point, checks the inputs and repeats just that calculation. Six
+months later, the lab changes a reference dataset. Everyone can see which
+results, figures and conclusions need another look.
 
-## Available now
+That is the end-to-end test for Praxic. Someone who only wants to cache a
+command or compare a CSV file should be able to stop there.
 
-- The installable runner supports command-line and Python stages,
-  content-addressed artifacts, choices after reading results, parallel
-  execution and an experimental worker pool.
-- The [examples](../examples/README.md) exercise a deterministic optimization
-  problem, a replicated simulation and a numerical integration study.
-  They share the same runner and report format.
-- [Review](review.md) compares cost at a common quality target or quality
-  under a cost budget. It accepts saved runs, CSV files and Python records.
-- Plans, cache explanations, paired comparisons and threshold checks have
-  JSON output. Saved runs can retain the underlying artifacts. Legacy
-  reports may lack branch limits or the inputs needed to explain a change.
-- [Cache and Review](installation.md) install separately. A cached program
-  can become a stage in an experiment, and reviews can run without a runner.
-- [Review protocols](review-protocol.md) check declared cases, references,
-  units and constraints. [Measurement audits](measurements.md) distinguish
-  fresh observations from reused results and flag inconsistent outputs.
-- [Inspection](inspection.md) traces possible file dependencies. The
-  [optional MCP server](agents.md) reads saved evidence within one directory.
+## What to expect
 
-## Next steps
+| Stage | What a user can do | State |
+| --- | --- | --- |
+| 1. Independent tools | Cache one command, branch on results, review an existing dataset and check saved evidence | Available |
+| 2. Research projects | Install a preset, contribute a method, configure two machines, move a project and control its resources | In development |
+| 3. Shared studies | Explore results visually, trace claims, collaborate through a catalog and give an agent bounded tasks | In development and planned |
+| 4. Research environment | Edit methods and workflows visually, refresh affected results and manage distributed experiments | Planned |
+| 5. Executable publications and discovery | Reproduce figures independently, evaluate new algorithms against protected tests and prioritize experiments by expected value | Research |
 
-1. **Quantify uncertainty.** Separate independent replications from repeats
-   within a single call. Test how noise, early stopping and cache hits affect
-   a comparison. Make uncertainty and the limits of each claim explicit.
-2. **Track the source of a table.** Link observations back to their evidence
-   and record which transformations produced them. A plain CSV column can
-   contain a cached timing or a stale reference without identifying either.
-3. **Reproduce a claim independently.** Bundle a declared baseline,
-   verification protocol, code and required inputs. Replay in a clean,
-   isolated environment with explicit resource limits. Report missing
-   evidence and differences between the recorded and reproduced outcomes.
-   Checking a saved JSON file alone cannot prove that a computation ran.
-4. **Try the interface with people and agents.** Measure how often an
-   experiment misses a check, makes an incorrect claim or repeats expensive
-   work. Use identical tasks and compare ordinary scripts with the Praxic
-   commands. Include misleading cached timings, incompatible inputs and
-   changed baselines. Track compute use and human intervention. Include
-   the read-only MCP tools in the evaluation.
-5. **Build review tools around demonstrated needs.** Start with tables
-   and plots derived from saved evidence, refresh only affected analyses
-   and show which inputs changed. Try these with independent researchers
-   before introducing a shared service, visual editor or a plugin catalog.
+The stages overlap. The sections below distinguish working features from
+work in development, engineering plans and open research questions. A plan
+is not an API guarantee. The [changelog](../CHANGELOG.md) records shipped
+interfaces and the [installation guide](installation.md) covers what you
+can install today.
 
-Keep scientific models, cluster configuration and discipline-specific
-analysis in client projects. A new domain should be able to use the core
-without changing how it schedules work or stores results.
+## 1. Independently useful components
+
+**Available.** [Cache](../packages/cache) wraps a program and tracks
+requests and output bytes. The [runner](execution.md) adds command and
+Python stages, conditional choices, shared work and an experimental worker
+pool. [Review](../packages/review) accepts reports, CSV and Python records
+without a runner. [Read-only MCP tools](agents.md) expose saved evidence.
+[Examples](../examples/README.md) cover optimization, quadrature and
+replicated simulation.
+
+**In development.** Ship domain presets with Review, cache exchange with
+Cache and an optional desktop application. Keep the command line usable
+on a headless compute node. A user can graduate from a small installation
+to the runner with the same cache, report and protocol files.
+
+**Planned.** Maintain one set of versioned contracts for artifacts, stage
+requests, resources, decisions, measurements and evidence. Give Analysis,
+HPC adapters, agent tools and Studio explicit dependency boundaries. Split
+additional distributions where an independent user needs them. Build
+wheels, source archives and offline installation kits with a compatibility
+matrix, constraints files, examples and migration checks. Publish signed
+release artifacts and package-index installs after naming and release
+ownership are settled.
+
+**Acceptance test.** On clean machines, install just Review and open a
+colleague's results, install just Cache and reuse a calculation, then add
+the runner and run the same calculation with zero additional executions.
+Test upgrades, mixed versions and unsupported formats explicitly.
+
+## 2. Installation and settings
+
+**In development.** Provide a configuration window, a headless CLI and a
+hardware and installation diagnostic. Give every setting a source and show
+the effective value before a run. Keep project defaults in a portable file
+and machine settings local. Profiles cover quick starts, development,
+research, HPC and publication. A researcher can start with one and override
+a single field.
+
+| Settings area | Scope and intended controls |
+| --- | --- |
+| Project | Preset, case definitions, units, metric roles, seeds, repetition policy, quality gates and default views |
+| Execution | Local or scheduler backend, workers, CPU affinity, threads, RAM, GPU IDs, device memory, wall time, priorities, failure handling and retries |
+| Cache and storage | Local and shared roots, quota, eviction, retention, integrity checks, dependency policy, temporary files and permitted transfers |
+| Reproducibility | Environment capture, hardware compatibility, source snapshots, deterministic checks, independent replay and evidence retention |
+| Development | Source roots, native toolchains, build presets, libraries, language servers, environment selection and module discovery |
+| Sharing and agents | Project roots, export policy, trusted publishers, allowed commands, spend limits and confirmation requirements |
+
+**Planned.** Add a first-run component chooser, configuration diffs and
+migrations, team policy files, import previews and dry-run diagnostics.
+Keep secrets in external credential stores. Machine paths, account names,
+credentials and scheduler partitions stay out of portable exports.
+A command can override project defaults within a machine's limits. A
+project cannot silently grant itself more resources or permission to run
+code. Record the effective scientific settings in each study.
+
+**Acceptance test.** Move a laptop project to a cluster using a second
+machine profile. The settings window, CLI plan and agent plan agree on
+the scientific request. Each reports its own hardware limits and explains
+any incompatible request before allocating resources.
+
+## 3. Researcher-written modules and connected workflows
+
+**In development.** Describe an existing implementation with a versioned
+manifest. Declare inputs, outputs, parameter types, defaults, ranges,
+resources, implementation files and identity. Support scaffolding,
+validation, inspection, explicit execution and offline installation.
+Reading a manifest should never execute its implementation.
+
+**Planned.**
+
+- Connect named ports into workflows. Use data contracts for compatibility.
+  Categories such as optimizer or solver help browsing. They cannot establish
+  that two fields have the same shape, coordinates, units or precision.
+- Make the common path work with ordinary executables and Python functions.
+  Add adapters for notebooks, compiled libraries, containers and services.
+  Give C, C++, Fortran, Julia, R and other languages the same file and
+  metadata contracts. Keep argument conversion and input validation in one
+  place. Show a generated invocation before running it.
+- Support optional ports, parameter sweeps, conditional stages, feedback
+  loops, checkpoints and reusable subworkflows. Keep arbitrary Python
+  available for decisions that depend on a value discovered at run time.
+- Provide examples, fixture inputs, reference outputs, conformance tests
+  and benchmarks for each module. Compare a replacement against its
+  predecessor without rewriting the surrounding workflow.
+- Scaffold a development project with build, test, debug and documentation
+  commands. Track compiler options, toolchain, generated files and build
+  inputs. Integrate with native build systems and editor language servers.
+
+**Acceptance test.** Someone outside the project packages an existing
+method, connects it to a compatible evaluator and publishes its tests
+without modifying Praxic. An incompatible input is refused with the exact
+port and mismatch before an expensive job starts.
+
+## 4. Domain presets and a contribution path
+
+**In development.** Presets describe cases, controlled variables, methods,
+progress, quality, cost, direction, units, scales and constraints. A lab
+can customize one in a text file and start from runnable synthetic data.
+Keep scientific assumptions visible to the person choosing a preset.
+
+| Domain | Example study a domain package should support |
+| --- | --- |
+| Numerical methods and finite elements | Error against a reference, convergence under refinement, conservation, time and memory at fixed accuracy |
+| Optimization and operations research | Feasibility, objective gap or best solution at a fixed evaluation budget across instances and starts |
+| Stochastic simulation | Paired independent seeds, uncertainty, sample efficiency and stopping rules |
+| Machine learning | Fixed dataset and split, validation quality, training budget, hardware and inference latency |
+| Signal and image processing | Fidelity against a reference, sampling or resolution, throughput and visual differences |
+| Time series and dynamical systems | Forecast horizon, stability, event timing and error over a shared time grid |
+
+**Planned.** Let domains supply data readers, validators, converters,
+reference implementations, verification suites, example workflows,
+axis labels and default views. Start with declarative files. Give optional
+executable extensions an explicit install and trust step. Include schema
+versions and migration examples. Check new contributions in CI using small
+public fixtures, license and attribution metadata, deterministic tests and
+an independent reviewer. Support private catalogs under the same rules.
+
+**Acceptance test.** A new discipline can supply its own terminology,
+checks, plots and reference cases without changing the engine. A researcher
+can start from plain measurements from a different tool.
+
+## 5. Sharing across machines, teams and institutions
+
+**Available.** Saved reports can retain their artifacts. [Replay
+packages](replay.md) carry explicitly selected code and input files.
+
+**In development.** Move chosen cache entries and versioned modules
+offline with integrity checks. Transfer a result separately from evidence
+about a fresh timing. Show conflicts before replacing anything.
+
+**Planned.**
+
+1. Export a project with an inventory of code, pinned modules, presets,
+   protocols, required data, licenses and environment versions. Choose
+   metadata only, selected artifacts or a self-contained snapshot. Show
+   the byte count, omitted private files and unresolved dependencies.
+2. Install from a local folder, removable disk, Git revision or team
+   catalog. Resolve names to immutable digests in a lockfile. Preview
+   upgrades and incompatible changes. Allow rollback and offline mirrors.
+3. Add a searchable community catalog with maintainers, compatibility,
+   worked examples, citations, release signatures, revocation notices
+   and reproducibility reports. Keep private projects usable independently.
+4. Support read-only shared caches, local write layers, object stores,
+   resumable chunk transfer, replication, explicit access control and
+   audit logs. Verify content on arrival. A hash checks bytes. Trust in
+   the producer is a separate decision.
+5. Support shared study branches, comments and review of proposed results.
+   Keep the original data owner in control of which inputs leave a site.
+
+**Acceptance test.** A collaborator restores a study without access to the
+original home directory, user account, cache or network. A project with
+restricted data lists exactly what a local data steward must provide.
+
+## 6. Scheduling and resource management
+
+**Available.** The runner shares in-flight work, evaluates branches in
+parallel under a core budget and supports a pool of workers.
+
+**In development.** Schedule multiple experiments with prerequisites,
+priorities, timeouts, failure propagation and resumable output. Reserve
+CPU, memory and visible GPUs per job. Generate inspectable Slurm planning,
+worker and collection commands. Distinguish reservations from enforced
+limits and test generated scripts without submitting jobs.
+
+**Planned.**
+
+- Add a durable queue with pause, cancel, restart, retry and backoff.
+  Cover recurring and event-triggered studies, priorities, deadlines,
+  fair sharing, dependencies between studies and resource reservations.
+- Use measured peaks and hardware topology to advise on thread counts,
+  NUMA placement, oversubscription, memory pressure and GPU concurrency.
+  Support hard limits through operating system or scheduler controls where
+  available. Expose actual usage, queue time and failed work separately.
+- Extend Slurm to heterogeneous arrays, preemption, checkpoint recovery,
+  status and accounting. Add adapters for other batch systems and remote
+  workers. Keep submission a separate, explicit action.
+- Prefer workers that already hold expensive inputs. Show transfer cost,
+  scratch capacity and cache reuse alongside CPU hours, GPU hours, wall
+  time, spend and remaining budget. Replan as branches appear.
+- Exercise worker loss, network partitions, clock skew and interrupted
+  writes. Recover leases safely and label work whose completion is unknown.
+
+**Acceptance test.** A memory-heavy job and two GPU jobs share a machine
+without double allocation. Interrupt a worker and resume only missing work.
+Repeat with a real cluster allocation and compare accounting with the
+scheduler before claiming production support.
+
+## 7. Data placement, memory and GPU execution
+
+**In development.** Keep intermediate Python objects in process, including
+device arrays, with explicit lifetimes, memory accounting and release.
+A stage should be able to hand its result to a consumer on the same GPU
+without serialization, hashing the payload, downloading it or writing it
+to disk. Disabling persistent file caching alone cannot provide this.
+
+**Planned.** Declare placement per port or intermediate. Policies include
+ephemeral host memory, device-only, shared memory, local scratch, durable
+cache and remote storage. Specify whether to spill, checkpoint, evict,
+recompute or fail when space runs out. Honor no-disk and no-host-copy
+constraints even under pressure. Show the planned copies and their cost.
+
+Integrate zero-copy array interfaces, device streams and events, buffer
+ownership, pinned memory, allocation pools and multiple devices. Support
+chunked arrays and streams larger than memory. Coordinate transfers with
+scheduling and acknowledge external allocations. Explicitly materialize
+only outputs needed for durable comparison. A handle lost on worker exit
+cannot support a future cache hit.
+
+**Acceptance test.** Instrument a multi-stage GPU pipeline on real hardware.
+Check the device and buffer identity, transfers and peak memory. Force
+insufficient memory and worker loss. Confirm no forbidden intermediate
+appears in a temporary directory, saved run, log or transfer.
+
+## 8. Cache correctness, dependencies and adaptive execution
+
+**Available.** Request keys and output identities are separate. A changed
+executable can give byte-identical results and preserve downstream reuse.
+Praxic tracks declared code and inputs, selected shared libraries and
+[adaptive decisions](choices.md). Plans stop honestly at an unknown read.
+
+**Planned.**
+
+- Explain every cache decision with the changed component, affected
+  outputs and the next step. Add conservative, development and publication
+  policies covering environment, platform, compiler, hardware and runtime.
+- Track configuration reads, imports, file access, plugins, dynamically
+  loaded and transitive libraries and optional build dependencies.
+  Compare observed dependencies with declarations. Warn on gaps and keep
+  unobserved paths explicit. A single observed execution cannot prove
+  independence from an input.
+- Measure hash cost for large data, support chunk identities and manifests
+  and test incremental reuse after localized changes. Study symbol-level
+  invalidation and canonical representations of structured data. Require
+  a named, versioned equivalence rule before weakening byte equality.
+- Test repeated outcomes, nondeterminism, stale metadata, interrupted
+  writes and contention across filesystems. Provide cache inspection,
+  retention previews, repair reports and storage accounting.
+- Preserve the branch decision log and compare it with a replay. Detect
+  changed labels, values, order, code and environment. Handle loops,
+  data-dependent stopping and side effects with explicit checkpoints and
+  recorded inputs. Never invent the unseen part of a plan.
+
+**Acceptance test.** Change code, data, a linked library and an irrelevant
+setting independently. Compare the reused result with an empty-cache
+run. Report unnecessary computation separately from incorrect reuse.
+
+## 9. Review, verification and statistical evidence
+
+**Available.** [Protocols](review-protocol.md) specify expected cases,
+bounds, units, constraints and reference identities. [Verification](verification.md)
+checks explicit claims. [Measurement audits](measurements.md) separate
+fresh observations from reused answers. [Paired uncertainty](uncertainty.md)
+uses declared replications. [Table exports](tables.md) preserve cell
+provenance. [Reproduction checks](reproduction.md) compare recorded outputs.
+
+**In development.** Interactive, portable Review pages link methods, curves,
+selected observations, unmet bounds, regressions and individual source rows.
+
+**Planned.** Add linked plots and tables, convergence estimates, residual
+curves, distributions, Pareto fronts, field viewers, meshes, time-series
+playback and side-by-side differences. Let users filter cases, change
+axes and units, annotate outliers and save named views. Keep original
+observations distinct from fitted or interpolated values. Regenerate only
+affected analysis when a result changes.
+
+Extend the evidence model to correlated trials, repeated measures,
+heterogeneous machines, sequential experiments, multiple comparisons
+and sensitivity to stopping rules. Record exclusions, missing data and
+the design behind each estimate. Report byte agreement, numeric tolerance,
+domain verification and performance replication separately. Expose
+unknowns, conflicting evidence and assumptions individually.
+
+**Acceptance test.** A faster but inaccurate implementation, a changed
+reference, an absent case, a cached timing and duplicated samples cannot
+produce an unqualified win. Every point in a published view links to the
+source, transformation, units, method and decision rule.
+
+## 10. Studio and reactive development
+
+**In development.** Start with a desktop settings window that edits the
+same files as the CLI. Keep manual and headless workflows first-class.
+
+**Planned.** Add a project browser and visual stage editor, typed port
+connections, forms generated from module settings and an experiment
+builder for comparisons and adaptive decisions. Preview the generated
+description and the equivalent Python or CLI invocation. Preserve source
+extensions that cannot round-trip through a graphical editor.
+
+Provide build diagnostics, test results, dependency inspection, live logs,
+queue controls and a view of running work. When an implementation changes,
+preview what becomes stale, what would be reused and what another run would
+cost. Refresh cheap local analyses automatically by choice. Require an
+explicit budget before launching expensive work. A user selecting an
+interesting region of a plot can propose a finer study there.
+
+**Acceptance test.** Add a method, connect it, run a small case, change
+one implementation and see the exact effect on a saved comparison.
+A colleague can reproduce the workflow without installing Studio.
+
+## 11. CLI, MCP and AI-assisted research
+
+**Available.** The [agent guide](agents.md) describes structured commands
+and a read-only server restricted to saved evidence. [Inspection](inspection.md)
+traces likely downstream file dependencies.
+
+**Planned.** Use the same operations in Python, the CLI, MCP and Studio.
+Provide concise summaries, stable identifiers, versioned JSON, pagination,
+machine-readable errors, suggested repairs and idempotent retry rules.
+
+| Task | Operations to expose |
+| --- | --- |
+| Discover | List modules, compatible methods, cases, available evidence and known failures |
+| Develop | Scaffold a method, inspect dependencies, build it and run its conformance tests |
+| Experiment | Explain a plan, estimate marginal cost, reserve a budget, run, cancel and resume |
+| Analyze | Inspect changes, verify claims, compare methods, trace a regression and export a figure |
+| Research | Record a hypothesis, attach evidence, find contradictions and propose the next study |
+
+Separate read-only access from execution. Give an execution server an
+explicit project allowlist, immutable approved entry points and limits on
+jobs, time, storage and compute. Bound output and redact sensitive fields.
+Avoid arbitrary shell tools. Record the requesting actor and exact request.
+Coordinate multiple agents through shared reservations and durable results.
+Keep independent reference cases, scoring rules and verification outside
+the candidate's write authority.
+
+**Acceptance test.** Give the same tasks to researchers and agents using
+ordinary scripts, the CLI and MCP. Include changed thresholds, missing
+pairs, stale timing, duplicate requests and hidden costs. Measure wrong
+claims, useful results, total compute, context, elapsed time and human
+interventions. Publish failures as well as successes.
+
+## 12. Scientific memory, publications and discovery
+
+**In development.** A portable study records questions, hypotheses,
+observations, contradictory findings and evidence snapshots. Trace which
+entries need review when inputs change. A stale dependency says something
+needs rechecking. A researcher decides whether the conclusion still holds.
+
+**Planned.** Connect code revisions, datasets, environments, runs,
+protocols, figures, discussions and citations. Support signed reviews,
+independent replication, private evidence and archival exports. Build
+executable publications where selecting a figure reveals its provenance,
+reproduction cost and a constrained replay. Separate an author's package
+from the environment and tests chosen by a reviewer.
+
+**Research.** Rank potential experiments by expected information,
+uncertainty, coverage, marginal cost, cache reuse and remaining budget.
+Compare the policy against a grid, random sampling and expert choices.
+Let optimization and algorithm-discovery systems propose candidates
+through a common evaluation interface. Track negative results, guard
+against overfitting to public checks and reserve independent cases.
+Require independent replication before promoting exploratory gains.
+
+**Acceptance test.** Replace one reference file and trace every affected
+claim and figure while leaving independent studies intact. Rebuild a
+publication on another machine and show exactly which checks agree,
+disagree or cannot be evaluated.
+
+## How we decide what is ready
+
+For each component, demonstrate a small isolated install, an end-to-end
+example and a failure case. Test compatibility with existing clients and
+older saved data. Measure cold and warm runs, dynamic branching, storage
+use and recovery under interruption. Document platform limits and what
+has only been simulated.
+
+For the project as a whole, invite researchers from unrelated disciplines
+to package a method and reproduce a colleague's study without help from a
+maintainer. Track setup time, manual steps, unexpected recomputation,
+incorrect conclusions and the parts they replace with their own scripts.
+Use those findings to prioritize the next release. Maintain a public
+contribution guide, ownership for each interface, migration notes and a
+path to propose changes to shared formats.
