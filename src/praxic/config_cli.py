@@ -10,6 +10,29 @@ from .config import (
     FIELDS, PROFILES, SCOPES, config_path, load_config, new_config, parse_setting, read_config,
     save_config, with_setting,
 )
+from .config_compare import preview_import
+
+
+def _diff_lines(result):
+    lines = ["Declared changes"]
+    for key, change in result["declared"].items():
+        lines.append(f"  {key}: {json.dumps(change['before'])} -> {json.dumps(change['after'])}")
+    if not result["declared"]:
+        lines.append("  None")
+    lines.append("Effective changes" if result["effective"] else "No effective value changes")
+    for key, sources in result["sources"].items():
+        parts = []
+        for side in ("before", "after"):
+            value = (result["effective"][key][side] if key in result["effective"]
+                     else result["unchanged"][key])
+            label = sources[side]
+            limit = result["limits"].get(key, {}).get(side)
+            if limit:
+                label += f", requested {json.dumps(limit['requested'])} by {limit['source']}"
+            parts.append(f"{json.dumps(value)} ({label})")
+        lines.append(f"  {key}: {parts[0]} -> {parts[1]}")
+    lines.append(f"Confirm with --expect-diff {result['diff_sha256']}")
+    return lines
 
 
 def register(sub, *, desktop=True) -> None:
@@ -26,6 +49,7 @@ def register(sub, *, desktop=True) -> None:
         ("unset", "Remove an override and inherit the default"),
         ("validate", "Validate a settings file without executing it"),
         ("export", "Write portable settings without machine details to a new file"),
+        ("diff", "Preview a portable configuration before import"),
         ("import", "Read a portable configuration into this project"),
     ):
         action = actions.add_parser(name, help=help_text)
@@ -38,9 +62,11 @@ def register(sub, *, desktop=True) -> None:
             action.add_argument("key", metavar="FIELD", help="Example: execution.cores")
         if name == "set":
             action.add_argument("value", help="Text, a number, true, false or a JSON array of GPU IDs")
-        if name in ("validate", "import", "export"):
+        if name in ("validate", "import", "export", "diff"):
             action.add_argument("path", type=Path)
         if name == "import":
+            action.add_argument("--expect-diff", metavar="SHA256",
+                                help="Require the preview from config diff to match with --replace")
             action.add_argument("--replace", action="store_true", help="Replace a valid existing project file")
 
 
@@ -56,6 +82,9 @@ def dispatch(args: argparse.Namespace) -> int:
     if action == "profiles":
         result = {k: dict(title=t, description=d, settings=s) for k, (t, d, s) in PROFILES.items()}
         lines = [f"{k:<14} {item['description']}" for k, item in result.items()]
+    elif action == "diff":
+        result, _, _ = preview_import(args.path, config_path())
+        lines = _diff_lines(result)
     elif action == "show" and not args.scope:
         config = load_config()
         result = config.describe()
@@ -80,9 +109,16 @@ def dispatch(args: argparse.Namespace) -> int:
         elif action == "export":
             data = load_config().portable()
         elif action == "import":
-            data, _ = read_config(args.path, scope="project")
-            if args.replace and target.exists():
-                _, revision = read_config(target, scope=scope)
+            if args.expect_diff is not None:
+                if not args.replace:
+                    raise ValueError("--expect-diff requires --replace")
+                preview, data, revision = preview_import(args.path, target)
+                if preview["diff_sha256"] != args.expect_diff:
+                    raise ValueError("Configuration preview changed or invalid token. Run config diff again")
+            else:
+                data, _ = read_config(args.path, scope="project")
+                if args.replace and target.exists():
+                    _, revision = read_config(target, scope=scope)
         else:
             try:
                 data, revision = read_config(target, scope=scope)
