@@ -1,0 +1,24 @@
+{
+  "praxic_module": 1,
+  "name": "decay",
+  "version": "1.0.0",
+  "category": "simulation",
+  "description": "Integrate first-order decay from unit fraction for one second. Praxic contributors, Apache-2.0.",
+  "runtime": "python",
+  "entry": "solve.py",
+  "inputs": {
+    "rates": {"type": "parameters/json/decay", "description": "Map case names to rates in inverse seconds."}
+  },
+  "outputs": {
+    "endpoint": {"type": "report/json/decay", "ext": ".json", "description": "Estimated and exact fractions at one second."}
+  },
+  "settings": {
+    "case": {"type": "str", "default": "slow", "description": "Key in the rate map."},
+    "method": {"type": "str", "choices": ["euler", "heun"], "default": "euler"},
+    "steps": {"type": "int", "min": 1, "default": 4}
+  },
+  "metrics": {
+    "error": {"label": "Absolute endpoint error", "unit": "fraction", "direction": "minimize"},
+    "calls": {"label": "Derivative evaluations", "unit": "calls", "direction": "minimize"}
+  }
+}

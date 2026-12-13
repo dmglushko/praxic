@@ -1,0 +1,15 @@
+{
+  "praxic_workflow": 1,
+  "inputs": {"rates": {"path": "rates.json", "type": "parameters/json/decay"}},
+  "sweeps": {"case": ["slow", "fast"], "method": ["euler", "heun"], "steps": [2, 4, 8]},
+  "nodes": {
+    "solve": {
+      "module": "modules/decay",
+      "inputs": {"rates": "inputs.rates"},
+      "settings": {"case": {"sweep": "case"}, "method": {"sweep": "method"}, "steps": {"sweep": "steps"}}
+    }
+  },
+  "labels": {"progress_unit": "steps", "quality_unit": "fraction", "cost_unit": "calls"},
+  "artifacts": {"endpoint": "solve.endpoint"},
+  "metrics": {"error": "solve.error", "calls": "solve.calls"}
+}
