@@ -75,7 +75,10 @@ Once the previous scheduler has stopped, resume into another new directory.
 praxic queue run examples/queue.json --resume-from results/first --out results/second
 ```
 
-The plan, resolved script paths and script contents must match. Successful
+The plan, effective configuration, resolved script paths and script
+contents must match. The queue rechecks settings and script bytes before
+launch and after successful exit. It compares a recorded report digest
+before reusing a job that wrote `report.json`. Successful
 jobs with existing output directories and reusable prerequisites keep their
 original output paths. Keep those directories intact. Other jobs start fresh
 with their full retry allowance. Imported modules, input data and environment

@@ -55,6 +55,10 @@ traversal. The server verifies all pins at startup and the selected job's
 pins before every new launch. Keep files immutable during service. Checks
 cannot prevent changes between hashing and use or discover unlisted imports.
 The manifest is loaded at startup. Stop the service to revoke approval.
+The child ignores automatic Praxic configuration files, inherited Praxic
+profile and core preferences, and the parent's Praxic cache settings. It
+runs with a cache under the output root. Dependencies and other environment
+variables remain the operator's responsibility.
 
 From the project directory, create an empty private local directory and
 configure your MCP client to start the second command with these arguments

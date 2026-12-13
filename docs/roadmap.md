@@ -14,8 +14,8 @@ command or compare a CSV file should be able to stop there.
 | Stage | What a user can do | State |
 | --- | --- | --- |
 | 1. Independent tools | Cache one command, branch on results, review an existing dataset and check saved evidence | Available |
-| 2. Research projects | Install a preset, contribute a method, configure two machines, move a project and control its resources | In development |
-| 3. Shared studies | Explore results visually, trace claims, collaborate through a catalog and give an agent bounded tasks | In development and planned |
+| 2. Research projects | Install a preset, contribute a method, configure two machines, move a project and control its resources | Available locally and offline |
+| 3. Shared studies | Explore results visually, trace claims, collaborate through a catalog and give an agent bounded tasks | Local tools available, shared services planned |
 | 4. Research environment | Edit methods and workflows visually, refresh affected results and manage distributed experiments | Planned |
 | 5. Executable publications and discovery | Reproduce figures independently, evaluate new algorithms against protected tests and prioritize experiments by expected value | Research |
 
@@ -35,10 +35,11 @@ without a runner. [Read-only MCP tools](agents.md) expose saved evidence.
 [Examples](../examples/README.md) cover optimization, quadrature and
 replicated simulation.
 
-**In development.** Ship domain presets with Review, cache exchange with
-Cache and an optional desktop application. Keep the command line usable
-on a headless compute node. A user can graduate from a small installation
-to the runner with the same cache, report and protocol files.
+**Available.** Install [Resident](../packages/resident) for live objects,
+Review for [presets](presets.md), or Cache for [cache exchange](cache-exchange.md)
+and module commands. The [installer](offline-install.md) prepares offline
+kits. The [desktop application](settings.md) is optional. Moving to the
+full runner preserves cache, report and protocol files.
 
 **Planned.** Maintain one set of versioned contracts for artifacts, stage
 requests, resources, decisions, measurements and evidence. Give Analysis,
@@ -56,12 +57,13 @@ Test upgrades, mixed versions and unsupported formats explicitly.
 
 ## 2. Installation and settings
 
-**In development.** Provide a configuration window, a headless CLI and a
-hardware and installation diagnostic. Give every setting a source and show
-the effective value before a run. Keep project defaults in a portable file
-and machine settings local. Profiles cover quick starts, development,
-research, HPC and publication. A researcher can start with one and override
-a single field.
+**Available.** [Studio and the CLI](settings.md) edit portable projects
+and local machine defaults. Inspect the source of each effective value,
+change individual fields and run [hardware diagnostics](doctor.md).
+Profiles cover quick starts, development, research, HPC and publication.
+
+The table describes the full scope. See the [version 1 fields](settings.md#version-1-fields)
+for the current controls.
 
 | Settings area | Scope and intended controls |
 | --- | --- |
@@ -87,15 +89,15 @@ any incompatible request before allocating resources.
 
 ## 3. Researcher-written modules and connected workflows
 
-**In development.** Describe an existing implementation with a versioned
-manifest. Declare inputs, outputs, parameter types, defaults, ranges,
-resources, implementation files and identity. Support scaffolding,
-validation, inspection, explicit execution and offline installation.
-Reading a manifest should never execute its implementation.
+**Available.** A [module manifest](modules.md) describes inputs, outputs,
+parameters, ranges, resources, files and identity. Scaffold a module,
+validate and inspect it without execution, then run it explicitly.
+[Workflows](workflows.md) connect compatible named ports and can sweep
+settings across several methods.
 
 **Planned.**
 
-- Connect named ports into workflows. Use data contracts for compatibility.
+- Extend port contracts to cover scientific compatibility.
   Categories such as optimizer or solver help browsing. They cannot establish
   that two fields have the same shape, coordinates, units or precision.
 - Make the common path work with ordinary executables and Python functions.
@@ -120,10 +122,12 @@ port and mismatch before an expensive job starts.
 
 ## 4. Domain presets and a contribution path
 
-**In development.** Presets describe cases, controlled variables, methods,
+**Available.** [Presets](presets.md) describe cases, controlled variables, methods,
 progress, quality, cost, direction, units, scales and constraints. A lab
 can customize one in a text file and start from runnable synthetic data.
-Keep scientific assumptions visible to the person choosing a preset.
+The [contribution guide](../CONTRIBUTING.md) and its
+[decay example](../examples/contributions/decay) show how to propose a
+new method and validate it on a second installation.
 
 | Domain | Example study a domain package should support |
 | --- | --- |
@@ -151,9 +155,10 @@ can start from plain measurements from a different tool.
 **Available.** Saved reports can retain their artifacts. [Replay
 packages](replay.md) carry explicitly selected code and input files.
 
-**In development.** Move chosen cache entries and versioned modules
-offline with integrity checks. Transfer a result separately from evidence
-about a fresh timing. Show conflicts before replacing anything.
+**Available.** [Project archives](project-handoff.md) list inputs by
+digest and omit their bytes by default. [Offline catalogs](catalog.md)
+support exact locks for modules. [Cache exchange](cache-exchange.md)
+checks content, detects conflicts and omits the producer's timings.
 
 **Planned.**
 
@@ -183,11 +188,11 @@ restricted data lists exactly what a local data steward must provide.
 **Available.** The runner shares in-flight work, evaluates branches in
 parallel under a core budget and supports a pool of workers.
 
-**In development.** Schedule multiple experiments with prerequisites,
-priorities, timeouts, failure propagation and resumable output. Reserve
-CPU, memory and visible GPUs per job. Generate inspectable Slurm planning,
-worker and collection commands. Distinguish reservations from enforced
-limits and test generated scripts without submitting jobs.
+**Available.** A [local queue](queue.md) schedules dependencies, priorities,
+timeouts, retries and resumable output. Jobs reserve CPUs, memory and
+visible GPUs. [Slurm scripts](slurm.md) handle planning, workers and
+collection. These have local integration tests with scheduler substitutes.
+A real cluster trial is still needed.
 
 **Planned.**
 
@@ -214,11 +219,11 @@ scheduler before claiming production support.
 
 ## 7. Data placement, memory and GPU execution
 
-**In development.** Keep intermediate Python objects in process, including
-device arrays, with explicit lifetimes, memory accounting and release.
-A stage should be able to hand its result to a consumer on the same GPU
-without serialization, hashing the payload, downloading it or writing it
-to disk. Disabling persistent file caching alone cannot provide this.
+**Available.** [Resident sessions](resident.md) keep objects in one
+process, with explicit lifetimes, accounting and release. The
+[GPU example](resident-gpu.md) passes a device buffer to another operation
+without copying it through host memory or disk. Driver allocations and
+temporary library workspaces remain outside session accounting.
 
 **Planned.** Declare placement per port or intermediate. Policies include
 ephemeral host memory, device-only, shared memory, local scratch, durable
@@ -280,7 +285,7 @@ fresh observations from reused answers. [Paired uncertainty](uncertainty.md)
 uses declared replications. [Table exports](tables.md) preserve cell
 provenance. [Reproduction checks](reproduction.md) compare recorded outputs.
 
-**In development.** Interactive, portable Review pages link methods, curves,
+**Available.** [Interactive Review pages](visual-review.md) link methods, curves,
 selected observations, unmet bounds, regressions and individual source rows.
 
 **Planned.** Add linked plots and tables, convergence estimates, residual
@@ -304,8 +309,9 @@ source, transformation, units, method and decision rule.
 
 ## 10. Studio and reactive development
 
-**In development.** Start with a desktop settings window that edits the
-same files as the CLI. Keep manual and headless workflows first-class.
+**Available.** [Studio](settings.md) edits the same files as the CLI,
+creates synthetic preset examples, shows hardware diagnostics and writes
+interactive Review pages. Both interfaces work offline.
 
 **Planned.** Add a project browser and visual stage editor, typed port
 connections, forms generated from module settings and an experiment
@@ -328,7 +334,11 @@ A colleague can reproduce the workflow without installing Studio.
 
 **Available.** The [agent guide](agents.md) describes structured commands
 and a read-only server restricted to saved evidence. [Inspection](inspection.md)
-traces likely downstream file dependencies.
+traces likely downstream file dependencies. The [launcher](launch.md)
+supports stage request budgets and timeouts. A separate [MCP job
+server](agent-jobs.md) accepts named, operator-approved jobs with pinned
+files and persistent request limits. Trusted code still has the operating
+system permissions of the account running it.
 
 **Planned.** Use the same operations in Python, the CLI, MCP and Studio.
 Provide concise summaries, stable identifiers, versioned JSON, pagination,
@@ -358,7 +368,7 @@ interventions. Publish failures as well as successes.
 
 ## 12. Scientific memory, publications and discovery
 
-**In development.** A portable study records questions, hypotheses,
+**Available.** A [portable study](studies.md) records questions, hypotheses,
 observations, contradictory findings and evidence snapshots. Trace which
 entries need review when inputs change. A stale dependency says something
 needs rechecking. A researcher decides whether the conclusion still holds.

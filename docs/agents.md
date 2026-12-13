@@ -1,5 +1,8 @@
 # Read saved evidence over MCP
 
+For trusted code execution see the separate [approved jobs service](agent-jobs.md).
+The evidence server below has no execution tools.
+
 From the repository root, install `python -m pip install '.[agents]'` for the
 full package or `python -m pip install './packages/review[agents]'` for review
 alone. The [installation guide](installation.md) also covers direct GitHub installs.

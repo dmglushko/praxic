@@ -10,6 +10,11 @@ praxic slurm render examples/simulate.py --out jobs/trial \
   --workers 4 --cpus 2 --mem 8G --time 02:00:00
 ```
 
+[Machine settings](settings.md) can supply the shared cache path,
+partition and account. The HPC profile supplies sample worker defaults.
+Options on the command line take priority. Workers respect
+`SLURM_CPUS_PER_TASK` even when the visible affinity mask is larger.
+
 Use a fresh run ID in the cache. Supply `--partition NAME` and
 `--account NAME` if required by your site. Add `--gpus 1` for one GPU per
 worker. Names and run IDs accept ASCII letters, digits, underscores, dots

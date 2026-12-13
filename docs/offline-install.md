@@ -16,7 +16,7 @@ You can run it as an ordinary user without activating an environment.
 
 Full includes cache, resident and review functionality. Extras are opt-in.
 Agents adds MCP support, dataframe adds pandas and Studio adds PySide6-Essentials
-on releases that declare the Studio extra. Resident and base Review use only
+for the full package. Resident and base Review use only
 the standard library at runtime. Resident keeps live CPU or GPU objects in one
 process. Your code supplies any GPU library.
 

@@ -119,6 +119,14 @@ child. The digest distinguishes local changes even at the same version.
 only. They cannot relax an independent verification check, change an
 artifact's content ID or hide a changed decision value.
 
+The parent compares the default repetition count, warmups and cache
+policy recorded in each run. A mismatch or loss of recorded defaults makes
+an otherwise successful replay incomplete. The result appears under
+`measurements.policy`. Older baselines without configuration give
+`unrecorded`. These defaults do not certify every per-stage override.
+Include matching portable project settings with `--input praxic.json`
+when the baseline used them.
+
 The parent checks the report after execution. It cannot prove the method
 is correct, establish the origin of the original report, or prevent a
 dishonest script from inventing results. Review the code, keep independent

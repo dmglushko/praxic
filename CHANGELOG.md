@@ -1,5 +1,23 @@
 # Changes
 
+## 0.4.0
+
+- Configure a project or a machine with [Studio or the CLI](docs/settings.md).
+  The optional desktop window and [offline Review](docs/visual-review.md)
+  use a dark theme. Both use the same operations as the CLI.
+- Choose one of six [scientific presets](docs/presets.md). Build
+  [typed workflows](docs/workflows.md) and share modules through a
+  [local catalog](docs/catalog.md) or an [offline project](docs/project-handoff.md).
+- Install [Resident](packages/resident) on its own for CPU and GPU object
+  reuse. Transfer [verified cache entries](docs/cache-exchange.md) and
+  [package wheels for disconnected machines](docs/offline-install.md).
+- Plan and run trusted scripts with a [stage budget](docs/launch.md).
+  Schedule [local jobs](docs/queue.md) and generate [Slurm scripts](docs/slurm.md).
+- Link claims and changing evidence in [study notebooks](docs/studies.md).
+  Replay flags changed measurement defaults.
+- Keep read-only evidence tools separate from the opt-in
+  [approved jobs MCP server](docs/agent-jobs.md).
+
 ## 0.3.0
 
 - [Replay packaged experiments](docs/replay.md) with an empty cache and

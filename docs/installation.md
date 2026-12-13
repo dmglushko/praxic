@@ -1,6 +1,6 @@
 # Install only what you use
 
-Choose one distribution or install several together. All three require Python
+Choose one distribution or install several together. All four require Python
 3.11 or newer. Use Linux or WSL for execution and for the optional MCP server.
 A basic review uses only the Python standard library. The standalone
 Review package can also analyze files on Windows and macOS. Isolated
@@ -9,12 +9,19 @@ Review package can also analyze files on Windows and macOS. Isolated
 | Task | Install from a checkout | Python import | Command |
 | --- | --- | --- | --- |
 | Review CSV files and saved experiments | `python -m pip install ./packages/review` | `praxic_review` | `praxic-review` |
+| Keep CPU and GPU objects in memory | `python -m pip install ./packages/resident` | `praxic_resident` | Python only |
 | Cache a command-line program | `python -m pip install ./packages/cache` | `praxic_cache` | `praxic-cache` |
 | Run experiments and use all the above APIs | `python -m pip install .` | `praxic` | `praxic` |
+| Configure projects on a desktop | `python -m pip install '.[studio]'` | `praxic` | `praxic configure` |
 
 The runner and cache depend on `blake3`. The full package includes the same
 source modules as the smaller distributions under its own name. You can
 uninstall any one of them independently.
+
+For a clean environment with selected components, try
+`python tools/install.py install --venv .venv --studio`. The
+[installer guide](offline-install.md) covers offline kits and verification.
+Run `praxic doctor` to check the installation and available hardware.
 
 ## Install from GitHub
 
@@ -24,6 +31,7 @@ Git and follow the default branch.
 
 ```sh
 python -m pip install 'git+https://github.com/dmglushko/praxic.git#subdirectory=packages/review'
+python -m pip install 'git+https://github.com/dmglushko/praxic.git#subdirectory=packages/resident'
 python -m pip install 'git+https://github.com/dmglushko/praxic.git#subdirectory=packages/cache'
 python -m pip install 'git+https://github.com/dmglushko/praxic.git'
 ```
@@ -49,7 +57,11 @@ from `praxic_review`.
 - Install `'./packages/review[agents]'` for verification and the
   [eight read-only MCP tools](agents.md). The command is `praxic-review-mcp`.
 - With the full package, verification is included. Use `'.[agents]'` for
-  `praxic-mcp`, `'.[dataframe]'` for pandas exports or `'.[all]'` for both.
+  `praxic-mcp` and the separate [approved jobs service](agent-jobs.md).
+  Use `'.[dataframe]'` for pandas exports, `'.[studio]'` for the
+  [desktop editor](settings.md) or `'.[all]'` for all three extras.
+  PySide6 needs a working desktop display and system libraries for the Qt
+  platform plugin. On a headless node use `praxic config` instead.
 
 ## Cache one command
 

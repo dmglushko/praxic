@@ -1,7 +1,7 @@
 # Praxic examples
 
-With Praxic installed, run these from the repository root. All four scripts use
-only Praxic and the Python standard library.
+Run the examples from the repository root. Only the optional GPU example
+needs a third-party array library in addition to Praxic.
 
 ```sh
 python examples/optimize.py --count
@@ -48,3 +48,13 @@ compare errors with a fixed number of function evaluations.
 Use [paired Monte Carlo integration](../docs/replications.md) to compare
 two sampling strategies across twelve seeds. Audit a CSV export and
 estimate the mean difference with a paired bootstrap interval.
+
+## Modules, memory and scheduling
+
+- [Signal smoothing](modules) connects two research modules with a typed
+  workflow. Try the [project handoff](../docs/project-handoff.md) on another machine.
+- [Decay](contributions/decay) shows how to contribute an independent solver and preset.
+- [Resident signal processing](resident.py) keeps arrays in one process.
+  [GPU variance](resident_gpu.py) uses optional CuPy and transfers only a final scalar.
+- [Local scheduling](../docs/queue.md) shares resources across scripts.
+  [Slurm rendering](../docs/slurm.md) writes scripts for review.

@@ -15,5 +15,13 @@ result = review_protocol("observations.csv", "protocol.json")
 print(result["status"], result["issues"])
 ```
 
-Run `praxic-review --help` to see the CLI. See the [review guide](https://github.com/dmglushko/praxic/blob/main/docs/review.md)
+Try the interactive report with a synthetic dataset. It uses a dark
+theme and runs offline in a browser.
+
+```sh
+praxic-review preset init numerical-simulation demo
+praxic-review review demo/observations.csv --protocol demo/review.json --html demo/review.html
+```
+
+Study notebooks currently require POSIX. Run `praxic-review --help` to see the CLI. See the [review guide](https://github.com/dmglushko/praxic/blob/main/docs/review.md)
 for a worked CSV example.

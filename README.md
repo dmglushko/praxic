@@ -19,14 +19,47 @@ agent tools and executable publications.
   compare CSV files or inspect saved runs using just the standard library.
 - **Want to cache one program?** Install [Praxic Cache](packages/cache).
   Wrap a command with `Cache.run` or try `praxic-cache exec`.
-- **Building an experiment?** The full package includes both APIs, Python
-  stages, adaptive branching and parallel execution.
+- **Working in RAM or on a GPU?** Install [Praxic Resident](packages/resident).
+  Keep intermediate objects in one process with a budget per device.
+- **Building an experiment?** Use the full runner for Python stages,
+  [typed modules](docs/modules.md), adaptive branching and parallel work.
+  Add [Studio](docs/settings.md) for a desktop settings window.
 
 The [installation guide](docs/installation.md) has direct GitHub installs
 for each package, optional dependencies and a worked example with GNU sort.
 The small packages share on-disk caches and reports with the full runner.
 
-## Try it on Linux or WSL
+## Start with a preset
+
+On Linux or WSL, use Python 3.11 or newer in a virtual environment.
+This example needs no checkout, compiler or workflow code.
+
+```sh
+python -m pip install 'praxic[studio] @ git+https://github.com/dmglushko/praxic.git'
+praxic configure
+```
+
+Select a profile, inspect the metrics of a scientific preset and create a
+synthetic example. Set local CPU, GPU and cache limits in **Machine**.
+Keep portable defaults in **Project**.
+
+![Praxic Studio project settings](docs/images/studio.png)
+
+For a headless installation, omit `[studio]` and run the same operations
+from a terminal in a fresh directory.
+
+```sh
+praxic doctor
+praxic config init --profile research
+praxic config set preset optimization
+praxic preset init demo
+praxic review demo/observations.csv --protocol demo/review.json --html demo/review.html
+```
+
+Open the HTML file offline. The synthetic rows demonstrate the format.
+Replace them and the protocol before drawing conclusions about a method.
+
+## Run an experiment on Linux or WSL
 
 Use Python 3.11 or newer. The core package needs only `blake3` at runtime.
 Install from GitHub to use Praxic in another project.
@@ -75,6 +108,25 @@ python examples/simulate.py --out runs/birthdays
 praxic verify runs/birthdays examples/birthday-checks.json
 ```
 
+## Collaborate on a workflow
+
+The [smoothing workflow](examples/modules/workflow.json) connects two
+modules and compares six combinations of method and window size.
+
+```sh
+praxic workflow plan examples/modules
+praxic workflow run examples/modules --out runs/smoothing
+praxic review runs/smoothing --protocol examples/modules/workflow-review.json --html runs/smoothing.html
+praxic project pack examples/modules -o smoothing.praxic --protocol examples/modules/workflow-review.json
+```
+
+The [handoff](docs/project-handoff.md) includes module code and hashes of
+the required inputs. Raw input bytes stay local by default. Share versions
+through a [module catalog](docs/catalog.md), send [selected cache results](docs/cache-exchange.md)
+or prepare an [offline installation](docs/offline-install.md).
+The [contribution guide](CONTRIBUTING.md) walks through an independent
+numerical method and its tests.
+
 ## Compare methods at the same accuracy
 
 The [integration example](examples/quadrature.py) compares midpoint and
@@ -89,6 +141,14 @@ praxic review runs/integrals --match case --baseline midpoint --candidate simpso
 
 Use `--budget 17` in place of `--target 0.001` to ask which method reached
 the lowest error with at most 17 function evaluations.
+Export the same study as an [interactive page](docs/visual-review.md).
+
+```sh
+praxic review runs/integrals --protocol examples/quadrature-review.json --html runs/integrals.html
+```
+
+![Interactive Review comparing integration methods](docs/images/review.png)
+
 [Review](docs/review.md) also works with ordinary CSV files or Python
 records, so you can use it with data from other tools.
 
@@ -206,6 +266,12 @@ praxic run status runs/first --stages --verify
   [Output comparison](docs/reproduction.md) also works on existing reports.
 - [Choice records](docs/choices.md) detect changes behind a branch label.
 - [Execution](docs/execution.md) covers cache behavior, workers and planning.
+- [Command guide](docs/commands.md) covers planning, launching, and checking runs.
+- [Local queues](docs/queue.md) reserve resources across experiments.
+  [Slurm](docs/slurm.md) generates scripts for review before submission.
+- [Study notebooks](docs/studies.md) show which claims depend on changed evidence.
+- [Approved jobs over MCP](docs/agent-jobs.md) give an agent a separate,
+  bounded interface to trusted experiments.
 - [Roadmap](docs/roadmap.md) describes the next experiments and open questions.
 
 Use trusted scripts, binaries, caches and saved runs. Praxic runs code with
