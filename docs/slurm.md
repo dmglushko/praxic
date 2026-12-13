@@ -1,5 +1,8 @@
 # Running a Praxic pool on Slurm
 
+For a typed `workflow.json` sweep, see [workflow arrays](slurm-workflow.md).
+The pool commands below distribute stage requests from a Python experiment.
+
 Render from the working directory where you normally run the experiment.
 The command writes three Bash scripts to a new directory. It does not import
 the experiment, create a pool or contact Slurm.
