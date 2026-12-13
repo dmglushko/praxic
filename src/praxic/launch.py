@@ -140,7 +140,8 @@ def _launch(
     env = os.environ.copy()
     if not use_config:
         env["PRAXIC_NO_CONFIG"] = "1"
-        for key in ("PRAXIC_PROFILE", "PRAXIC_CORES", "PRAXIC_MACHINE_CONFIG", "PRAXIC_CONFIG"):
+        for key in ("PRAXIC_PROFILE", "PRAXIC_CORES", "PRAXIC_MACHINE_CONFIG", "PRAXIC_CONFIG",
+                    "PRAXIC_CACHE_LOCK_MODE", "PRAXIC_CACHE_DIR", "PRAXIC_CACHE_MAX_GB"):
             env.pop(key, None)
     env.pop(PLAN_ENV, None)
     env.pop(CHILD_ENV, None)

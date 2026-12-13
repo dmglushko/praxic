@@ -417,6 +417,14 @@ def resolve_config(*, project: dict | None = None, machine: dict | None = None,
         values.update(layer)
         sources.update(dict.fromkeys(layer, source))
     limits = {}
+    if (env.get("SLURM_JOB_ID") and sources["machine.lock_mode"] == "machine"
+            and values["machine.lock_mode"] != "lockfile"):
+        # A workstation preference must not act as an explicit lock override
+        # on a multi-node filesystem.
+        limits["machine.lock_mode"] = {"requested": values["machine.lock_mode"], "source": "machine",
+                                       "limit": "Slurm"}
+        values["machine.lock_mode"] = "lockfile"
+        sources["machine.lock_mode"] = "Slurm"
     for key, cap in _CAPS.items():
         requested, maximum = values[key], values[cap]
         if maximum is not None and (requested is None and key.startswith("resident.")

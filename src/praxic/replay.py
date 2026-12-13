@@ -72,6 +72,31 @@ def _measurement_ids(report: Path) -> set[str]:
     }
 
 
+def _measurement_policy(baseline: Path, report: Path, issues: list[str]) -> dict[str, Any]:
+    """Distinguish agreement on values from agreement on measurement defaults."""
+    from .config import validate_config
+
+    original = load_json(baseline.read_bytes()).get("configuration")
+    current = load_json(report.read_bytes()).get("configuration")
+    if original is None:
+        return {"status": "unrecorded", "changes": []}
+    if current is None:
+        issues.append("The replay lost the baseline's measurement settings")
+        return {"status": "missing", "changes": []}
+    old, new = (validate_config(doc, scope="project") for doc in (original, current))
+    changes = []
+    for group, key, fallback in (("execution", "repeats", 1), ("execution", "warmup", 0),
+                                 ("cache", "mode", None)):
+        before = old.get(group, {}).get(key, fallback)
+        after = new.get(group, {}).get(key, fallback)
+        if before != after:
+            changes.append({"setting": f"{group}.{key}", "baseline": before, "replay": after})
+    if changes:
+        fields = ", ".join(item["setting"] for item in changes)
+        issues.append(f"Measurement settings changed ({fields}). Pack matching defaults with --input praxic.json.")
+    return {"status": "changed" if changes else "consistent", "changes": changes}
+
+
 def _freshness(report: Path, baseline: Path, issues: list[str]) -> dict[str, Any]:
     """A hit within this replay is valid only if this replay also produced it."""
     audit = audit_measurements(report)
@@ -95,7 +120,8 @@ def _freshness(report: Path, baseline: Path, issues: list[str]) -> dict[str, Any
         issues.append(f"{unrelated} hit(s) have no fresh producer in this replay")
     if older and not audit["counts"]["fresh"]:
         issues.append("The baseline recorded stage executions but the replay measured none")
-    return {"counts": audit["counts"], "flags": audit["flags"]}
+    return {"counts": audit["counts"], "flags": audit["flags"],
+            "policy": _measurement_policy(baseline, report, issues)}
 
 
 def _evaluate(source: Path, out: Path, result: dict[str, Any], *, files: Path, atol: float, rtol: float) -> None:

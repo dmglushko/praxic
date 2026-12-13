@@ -196,3 +196,18 @@ def test_required_flags_and_optional_sdk(config, monkeypatch, capsys):
     with pytest.raises(SystemExit):
         job_server.main()
     assert "praxic[agents]" in capsys.readouterr().err
+
+
+def test_job_ignores_ambient_cache_policy(config, monkeypatch):
+    manifest, root = config
+    monkeypatch.setenv("PRAXIC_CACHE_LOCK_MODE", "flock")
+    with open_jobs(*config) as jobs:
+        assert jobs.request("plan_job", "demo", "first")["status"] in ("partial", "planned")
+        monkeypatch.setenv("PRAXIC_CACHE_LOCK_MODE", "lockfile")
+        monkeypatch.setenv("PRAXIC_CACHE_MAX_GB", "invalid")
+        monkeypatch.setenv("PRAXIC_PROFILE", "publication")
+        monkeypatch.setenv("PRAXIC_CONFIG", str(manifest))
+        result = jobs.request("execute_job", "demo", "second")
+        assert result["status"] == "complete", result
+        data = json.loads((root / result["report"]).read_bytes())
+        assert data["configuration"]["profile"] == "quick"

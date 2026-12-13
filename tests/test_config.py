@@ -232,3 +232,17 @@ def test_bad_environment_and_strict_parsing(monkeypatch, capsys):
     with pytest.raises(ValueError):
         parse_setting("execution.lazy", "1")
     assert parse_setting("machine.gpu_ids", '["GPU-1",2]') == ["GPU-1", "2"]
+
+
+@pytest.mark.parametrize("lock", ["none", "flock"])
+def test_slurm_does_not_inherit_single_machine_locks(workspace, capsys, monkeypatch, lock):
+    machine = {**new_config("machine"), "machine": {"lock_mode": lock}}
+    save_config(config_path("machine"), machine)
+    cache = load_config().open_cache()
+    assert cache.lock_mode.value == lock
+    monkeypatch.setenv("SLURM_JOB_ID", "123")
+    settings = load_config()
+    assert settings.get("machine.lock_mode") == "lockfile"
+    with pytest.raises(ValueError, match="conflicts"):
+        settings.open_cache(existing=True)
+    assert settings.open_cache(workspace / "cluster").lock_mode.value == "lockfile"

@@ -326,3 +326,28 @@ def test_validate_every_input_reference(project):
         payload = {"branches": [{"outputs": [{"$artifact": desc}, {"$artifact": {**desc, **change}}]}]}
         with pytest.raises(ValueError, match="BLAKE3 or size"):
             _artifacts(project, project, payload, project)
+
+
+def test_measurement_defaults_do_not_silently_change(bubblewrap, project, tmp_path):
+    from praxic import new_config, save_config
+
+    save_config(project / "praxic.json", new_config(profile="publication"))
+    subprocess.run([sys.executable, project / "main.py", "--out", "original"], cwd=project,
+                   env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+                        "PRAXIC_CACHE_DIR": str(tmp_path / "published-cache"),
+                        "XDG_CONFIG_HOME": str(tmp_path / "config")},
+                   check=True, capture_output=True)
+    for include in (False, True):
+        inputs = ["input/n.txt"] + (["praxic.json"] if include else [])
+        package = tmp_path / f"package-{include}"
+        pack_replay(project / "original", package, script="main.py",
+                    inputs=inputs, protocol=project / "checks.json", root=project)
+        result = run_replay(package, tmp_path / f"result-{include}")
+        assert result["comparison"]["status"] == "match"
+        policy = result["measurements"]["policy"]
+        if include:
+            assert result["status"] == "pass" and policy["status"] == "consistent"
+        else:
+            assert result["status"] == "incomplete" and policy["status"] == "changed"
+            assert {change["setting"] for change in policy["changes"]} == {
+                "execution.repeats", "execution.warmup", "cache.mode"}

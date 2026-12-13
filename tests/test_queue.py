@@ -192,3 +192,27 @@ def test_changed_script_cannot_become_a_reusable_success(plan, tmp_path):
     assert result["state"] == "failed"
     assert result["jobs"][1]["reason"] == "script changed after planning"
     assert not (tmp_path / "later.started").exists()
+
+
+def test_resume_requires_same_settings_and_saved_report(tmp_path, plan, monkeypatch):
+    from praxic import new_config, save_config
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.delenv("PRAXIC_NO_CONFIG", raising=False)
+    monkeypatch.setenv("PRAXIC_CONFIG", str(tmp_path / "settings.json"))
+    config = tmp_path / "settings.json"
+    initial = save_config(config, new_config(profile="quick"))
+    path = plan(dict(id="example"))
+    (tmp_path / "trusted script.py").write_text(SCRIPT + '''
+(args.out / "report.json").write_text('{"value":42}')
+''')
+    run = run_queue(path, tmp_path / "one")
+    assert run["jobs"][0]["report_sha256"]
+    assert run_queue(path, tmp_path / "two", resume_from=tmp_path / "one")["jobs"][0]["attempts"] == 0
+    (Path(run["jobs"][0]["output"]) / "report.json").write_text('{"changed":true}')
+    assert run_queue(path, tmp_path / "three", resume_from=tmp_path / "two")["jobs"][0]["attempts"] == 1
+    save_config(config, new_config(profile="publication"), expected_sha256=initial)
+    with pytest.raises(ValueError, match="configuration"):
+        run_queue(path, tmp_path / "four", resume_from=tmp_path / "three")
+    assert not (tmp_path / "four").exists()

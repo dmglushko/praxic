@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from ._evidence import load_json
+from .config import load_config
 from .driver import _sigterm_as_exit
 from .engine import detect_gpus
 from .memory import MemoryProbe
@@ -52,7 +53,7 @@ def _ids(values):
     return ids
 
 
-def _limits(limits, cores, memory_mb, gpu_ids):
+def _limits(limits, cores, memory_mb, gpu_ids, machine):
     _fields(limits, ("cores", "memory_mb", "gpu_ids"), "limits")
     if any(v is None for v in limits.values()):
         raise ValueError("limits cannot be null")
@@ -67,7 +68,7 @@ def _limits(limits, cores, memory_mb, gpu_ids):
             if cap:
                 mb = min(mb, cap) if mb is not None else cap
     visible = _ids(detect_gpus()) if any(k in os.environ for k in _GPU_ENV) else None
-    for source in (dict(cores=cores, memory_mb=memory_mb, gpu_ids=gpu_ids), limits):
+    for source in (machine, dict(cores=cores, memory_mb=memory_mb, gpu_ids=gpu_ids), limits):
         if source.get("cores") is not None:
             cpu_count = min(cpu_count, _integer(source["cores"], "cores"))
         if source.get("memory_mb") is not None:
@@ -81,6 +82,20 @@ def _limits(limits, cores, memory_mb, gpu_ids):
     return dict(cores=cpu_count, memory_mb=mb or 0, gpu_ids=visible or [])
 
 
+def _configuration_digest(settings) -> str:
+    # Hash effective values without writing paths or account data to the queue.
+    data = json.dumps(settings.values, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def _report_digest(output: str) -> str | None:
+    report = Path(output) / "report.json"
+    if not report.is_file() or report.is_symlink():
+        return None
+    with report.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def plan_queue(plan: str | Path, *, cores: int | None = None, memory_mb: int | None = None,
                gpu_ids: Sequence[str | int] | None = None) -> dict[str, Any]:
     """Validate a version 1 plan without importing or executing its scripts."""
@@ -89,12 +104,15 @@ def plan_queue(plan: str | Path, *, cores: int | None = None, memory_mb: int | N
     _fields(raw, ("version", "limits", "jobs"), "plan")
     if _integer(raw.get("version"), "version") != 1:
         raise ValueError("expected queue version 1")
-    limits = _limits(raw.get("limits", {}), cores, memory_mb, gpu_ids)
+    settings = load_config()
+    configuration = _configuration_digest(settings)
+    limits = _limits(raw.get("limits", {}), cores, memory_mb, gpu_ids, settings.queue_limits())
     jobs = raw.get("jobs")
     if not isinstance(jobs, list) or not jobs:
         raise ValueError("jobs must be a nonempty list")
     graph = {}
     digest = hashlib.sha256(json.dumps(raw, sort_keys=True).encode())
+    digest.update(bytes.fromhex(configuration))
     for job in jobs:
         _fields(job, (*_JOB_DEFAULTS, "id", "script", "depends_on", "timeout_s"), "job")
         name, script = job.get("id"), job.get("script")
@@ -130,7 +148,8 @@ def plan_queue(plan: str | Path, *, cores: int | None = None, memory_mb: int | N
         TopologicalSorter(graph).prepare()
     except CycleError as exc:
         raise ValueError(f"dependency cycle: {exc.args[1]}") from exc
-    return dict(version=1, plan=str(path), fingerprint=digest.hexdigest(), limits=limits, jobs=jobs)
+    return dict(version=1, plan=str(path), fingerprint=digest.hexdigest(), configuration_sha256=configuration,
+                limits=limits, jobs=jobs)
 
 
 @dataclass
@@ -184,7 +203,7 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
     if resume_from is not None:
         previous = queue_status(resume_from)
         if previous.get("fingerprint") != status["fingerprint"]:
-            raise ValueError("resume requires the same queue plan and scripts")
+            raise ValueError("resume requires the same queue plan, scripts and configuration")
         status["resume_from"] = str(Path(resume_from).absolute())
         prior = {j["id"]: j for j in previous["jobs"]}
         graph = {name: job["depends_on"] for name, job in jobs.items()}
@@ -192,8 +211,10 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
             old = prior[name]
             if (old["state"] == "succeeded" and Path(old["output"]).is_dir()
                     and old.get("script_sha256") == jobs[name]["script_sha256"]
+                    and old.get("report_sha256") == _report_digest(old["output"])
                     and all(jobs[d]["state"] == "succeeded" for d in graph[name])):
-                jobs[name].update(state="succeeded", reason="reused previous success", output=old["output"])
+                jobs[name].update(state="succeeded", reason="reused previous success", output=old["output"],
+                                  report_sha256=old.get("report_sha256"))
     root.mkdir(parents=True, exist_ok=False)
 
     def save():
@@ -212,6 +233,16 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
             change(job, "pending", f"{reason}, retry scheduled")
         else:
             change(job, "failed", reason)
+
+    def changed(job):
+        try:
+            if hashlib.sha256(Path(job["script"]).read_bytes()).hexdigest() != job["script_sha256"]:
+                return "script changed after planning"
+            if _configuration_digest(load_config()) != status["configuration_sha256"]:
+                return "configuration changed after planning"
+        except (OSError, ValueError) as exc:
+            return f"unable to recheck script or configuration: {exc}"
+        return None
 
     def collect():
         for name, run in list(active.items()):
@@ -237,7 +268,10 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
                 failure(job, "timeout")
             elif code:
                 failure(job, f"exit {code}")
+            elif reason := changed(job):
+                change(job, "failed", reason)
             else:
+                job["report_sha256"] = _report_digest(job["output"])
                 change(job, "succeeded", "exit 0")
 
     def admit():
@@ -274,8 +308,8 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
             job.update(cpu_ids=free_cpus[:n], gpu_ids=free_gpus[:g], attempts=job["attempts"] + 1)
             job.pop("returncode", None)
             try:
-                if hashlib.sha256(Path(job["script"]).read_bytes()).hexdigest() != job["script_sha256"]:
-                    change(job, "failed", "script changed after planning")
+                if reason := changed(job):
+                    change(job, "failed", reason)
                     continue
                 active[name] = _launch(job, root / "jobs" / name / str(job["attempts"]))
             except OSError as exc:
