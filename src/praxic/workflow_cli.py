@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,8 @@ def register(subparsers: Any) -> None:
         command.add_argument("path", type=Path, help="Workflow JSON file or directory containing workflow.json")
         command.add_argument("--json", action="store_true", help="Print machine-readable JSON")
         if name != "validate":
+            command.add_argument("--config", type=Path, metavar="FILE",
+                                 help="Use this project settings file (default: PRAXIC_CONFIG or ./praxic.json)")
             command.add_argument("--cache-dir", "--cache", type=Path, help="Cache for execution or probing")
             command.add_argument("--select", action="append", metavar="AXIS=LABEL",
                                  help="Inspect a partial run, repeat once per sweep axis")
@@ -59,22 +62,44 @@ def _parse_selection(pairs: list[str] | None) -> dict[str, str]:
     return selection
 
 
+def _ignored_config(workflow_file: Path, config: Path | None) -> str | None:
+    if config is not None or os.environ.get("PRAXIC_CONFIG") or os.environ.get("PRAXIC_NO_CONFIG") == "1":
+        return None
+    adjacent = workflow_file.with_name("praxic.json")
+    default = Path("praxic.json")
+    try:
+        if not adjacent.is_file() or (default.is_file() and default.samefile(adjacent)):
+            return None
+    except OSError:
+        # An inaccessible file outside the working directory should not block a launch.
+        return None
+    return (f"Ignoring {str(adjacent)!r}. Project settings default to the working directory. "
+            "Review the file before selecting it with --config FILE.")
+
+
 def dispatch(args: argparse.Namespace) -> int:
+    effective = {}
     try:
         workflow = load_workflow(args.path)
         summary = f"{len(workflow.nodes)} nodes, {workflow.branches} branches"
         if args.workflow_cmd != "validate":
             # Validate before opening a cache, which can create directories.
             selection = _validate_selection(workflow, _parse_selection(args.select))
+            settings = load_config(project=args.config)
+            effective = {"profile": settings.get("profile"), "preset": settings.get("preset"),
+                         "verify_hashes": settings.get("cache.verify_hashes"),
+                         "settings_sha256": settings.fingerprint()}
+            warning = _ignored_config(workflow.path, args.config)
+            if warning:
+                print(f"warning: {warning}", file=sys.stderr)
+                effective["warnings"] = [warning]
         if args.workflow_cmd == "validate":
             data = {"status": "ok", "nodes": len(workflow.nodes), "branches": workflow.branches}
             lines = [f"Valid workflow ({summary})"]
         elif args.workflow_cmd == "plan":
-            settings = load_config()
             data = plan_workflow(workflow, select=selection, probe_cache=args.probe_cache, settings=settings,
                                  cache=settings.open_cache(args.cache_dir) if args.probe_cache else None)
             data["cores"] = settings.cores()
-            data["settings_sha256"] = settings.fingerprint()
             data["max_branches"] = settings.get("execution.max_branches")
             if selection:
                 summary = (f"{len(workflow.nodes)} nodes, {data['branches']} of {workflow.branches} branches "
@@ -94,8 +119,7 @@ def dispatch(args: argparse.Namespace) -> int:
                 lines.append(f"{probe['cached']} cached, {probe['new']} new, {probe['shared']} shared")
                 lines.extend(probe["warnings"])
         else:
-            settings = load_config()
-            if args.expect_settings is not None and settings.fingerprint() != args.expect_settings:
+            if args.expect_settings is not None and effective["settings_sha256"] != args.expect_settings:
                 raise ValueError("Effective settings changed. Check the plan before running again.")
             cores = settings.cores(args.cores)
             limit = args.max_new_stage_executions
@@ -118,7 +142,7 @@ def dispatch(args: argparse.Namespace) -> int:
                     if control is None or control.refusal is None:
                         raise
                     if args.json:
-                        print(json.dumps({"status": "budget_exceeded", "error": control.refusal,
+                        print(json.dumps({**effective, "status": "budget_exceeded", "error": control.refusal,
                                           "message": control.refusal, "out": str(args.out),
                                           "new_stage_executions": control.used, "max_new_stage_executions": limit}))
                     else:
@@ -146,11 +170,12 @@ def dispatch(args: argparse.Namespace) -> int:
                     data.update(status="changed", error=WORKFLOW_DRIFT)
                     lines.append(WORKFLOW_DRIFT)
             lines.append(f"Saved {args.out} ({report.cache_hits} cache hits, {report.cache_misses} stages run)")
+        data.update(effective)
         print(json.dumps(data, indent=2, allow_nan=False) if args.json else "\n".join(lines))
         return 1 if data.get("status") in {"failed", "changed"} else 0
     except (OSError, ValueError, RuntimeError) as exc:
         if args.json:
-            print(json.dumps({"status": "error", "error": str(exc)}))
+            print(json.dumps({**effective, "status": "error", "error": str(exc)}))
         else:
             print(f"error: {exc}", file=sys.stderr)
         return 1 if args.workflow_cmd == "validate" else 2

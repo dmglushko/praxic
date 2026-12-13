@@ -332,7 +332,7 @@ def run_workflow(path: str | Path | Workflow, *, out: str | Path | None = None,
     budget = settings.cores(cores) if settings else (1 if cores is None else cores)
     if cache is None:
         if settings:
-            cache = settings.open_cache(cache_dir)
+            cache = settings.open_cache(cache_dir, existing=require_cached)
         elif cache_dir is not None:
             cache = Cache(cache_dir)
     if settings and settings.get("machine.max_cores") is not None:

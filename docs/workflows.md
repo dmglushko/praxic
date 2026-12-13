@@ -68,14 +68,35 @@ module programs or opening a cache. The plan includes the order, typed edges,
 resource requests, inputs, sweep values and branch count. It does not expand
 the product. Use `--json` on any command for machine-readable output.
 
+By default, `plan` and `run` look for `praxic.json` in the working directory.
+If a different `praxic.json` sits beside the workflow, Praxic warns on stderr
+and includes the warning in JSON under `warnings`. It leaves that file unread.
+After reviewing the file, select it explicitly for both commands.
+
+```sh
+praxic workflow plan ../project --config ../project/praxic.json --json
+praxic workflow run ../project --config ../project/praxic.json --out runs/first --json
+```
+
+`--config FILE` resolves from the working directory and takes precedence over
+`PRAXIC_CONFIG`. The file must exist. `PRAXIC_NO_CONFIG=1` skips automatic
+file loading, including `PRAXIC_CONFIG`, but still honors `--config`. These
+explicit choices suppress the warning. Both JSON summaries show `profile`,
+`preset`, `verify_hashes` and `settings_sha256`. Check `verify_hashes` to see
+whether Praxic verifies cached bytes, since settings can override the
+profile default.
+
 An optional `plan --probe-cache` expands the branches through a dry run and
 can initialize a cache directory. It supports Python modules only because
 executable dependency inspection can invoke system tools. Downstream requests
 whose inputs have yet to be computed count as provisional misses.
 
 Run only trusted code. Use `--cache-dir DIR` for a specific cache on run or
-probe, `--require-cached` to fail on a miss, or `--cores N` to run branches
-locally in parallel. Each module supplies its stage resources. Give each run
+probe, or `--cores N` to run branches locally in parallel. With
+`--require-cached`, a run needs an existing cache and fails on a miss.
+Praxic leaves a missing cache directory untouched.
+
+Each module supplies its stage resources. Give each run
 a new `--out` path. The CLI rejects existing files, directories (even empty
 ones) and symlinks before running any stages. Keep the cache outside that
 destination. The saved report includes JSON, CSV and bundled final artifacts.

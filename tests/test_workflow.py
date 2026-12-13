@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import runpy
 import shutil
 from pathlib import Path
@@ -182,3 +183,84 @@ def test_executable_plan_skips_dependency_scan(example, tmp_path):
     assert plan_workflow(example)["branches"] == 6
     with pytest.raises(WorkflowError, match="Python modules"):
         plan_workflow(example, probe_cache=True)
+
+
+@pytest.fixture
+def workflow_cli(example, tmp_path, monkeypatch, capsys):
+    from praxic.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    for name in list(os.environ):
+        if name.startswith("PRAXIC_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+
+    def invoke(command, *args, path="example", code=0, warned=False):
+        result = main(["workflow", command, path, "--json", *args])
+        output = capsys.readouterr()
+        data = json.loads(output.out)
+        assert result == code, data
+        if warned:
+            warning, = data["warnings"]
+            assert "--config" in warning and "example/praxic.json" in warning
+            assert warning in output.err
+        else:
+            assert "warnings" not in data and "warning:" not in output.err
+        return data
+
+    return invoke
+
+
+def test_workflow_ignores_adjacent_settings(workflow_cli, monkeypatch):
+    from praxic import new_config, save_config
+
+    adjacent = Path("example/praxic.json")
+    adjacent.write_text("invalid and untrusted")
+    assert workflow_cli("validate")["status"] == "ok"
+    plan = workflow_cli("plan", path="example/workflow.json", warned=True)
+    assert (plan["profile"], plan["preset"], plan["verify_hashes"]) == ("quick", "generic", False)
+    save_config("praxic.json", new_config(profile="research"))
+    run = workflow_cli("run", "--out", "run", "--select", "window=1", warned=True)
+    assert run["profile"] == "research" and run["verify_hashes"] is True
+    assert run["settings_sha256"] != plan["settings_sha256"]
+    assert "error" in workflow_cli("plan", "--config", str(adjacent), code=2)
+    monkeypatch.setenv("PRAXIC_CONFIG", "praxic.json")
+    assert workflow_cli("plan")["profile"] == "research"
+    monkeypatch.setenv("PRAXIC_NO_CONFIG", "1")
+    assert workflow_cli("plan")["settings_sha256"] == plan["settings_sha256"]
+
+
+def test_explicit_workflow_settings(workflow_cli, monkeypatch):
+    from praxic import load_config, new_config, save_config
+
+    config = "example/praxic.json"
+    save_config(config, {**new_config(profile="research"), "preset": "signal-processing",
+                         "cache": {"verify_hashes": False}})
+    monkeypatch.setenv("PRAXIC_CONFIG", "missing.json")
+    args = ("--config", config, "--select", "window=1")
+    plan = workflow_cli("plan", *args, "--probe-cache")
+    assert plan["settings_sha256"] == load_config(project=config).fingerprint()
+    monkeypatch.setenv("PRAXIC_NO_CONFIG", "1")
+    run = workflow_cli("run", *args, "--out", "run", "--expect-settings", plan["settings_sha256"])
+    saved = load_run("run").report.configuration
+    for data in (plan, run):
+        assert data["profile"] == saved["profile"] == "research"
+        assert data["preset"] == saved["preset"] == "signal-processing"
+        assert data["verify_hashes"] is saved["cache"]["verify_hashes"] is False
+    warm = workflow_cli("run", *args, "--out", "warm", "--require-cached", "--summary-only")
+    assert warm["cache_hits"] and warm["verify_hashes"] is False
+    edit(Path(config), "cache.verify_hashes", True)
+    refused = workflow_cli("run", *args, "--out", "changed", "--expect-settings", plan["settings_sha256"], code=2)
+    assert "settings changed" in refused["error"] and refused["verify_hashes"] is True
+    assert not Path("changed").exists()
+    monkeypatch.delenv("PRAXIC_NO_CONFIG")
+    monkeypatch.delenv("PRAXIC_CONFIG")
+    monkeypatch.chdir("example")
+    assert workflow_cli("plan", path=".")["settings_sha256"] == refused["settings_sha256"]
+
+
+def test_workflow_cache_only_preflight(workflow_cli):
+    args = ("--out", "run", "--cache-dir", "missing", "--require-cached")
+    assert "missing.json" in workflow_cli("run", *args, "--config", "missing.json", code=2)["error"]
+    assert "No cache" in workflow_cli("run", *args, code=2)["error"]
+    assert not Path("missing").exists() and not Path("run").exists()
