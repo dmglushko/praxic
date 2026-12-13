@@ -36,9 +36,24 @@ if __name__ == "__main__":
 '''
 
 
-def create_project(destination: str | Path, *, preset: str = "generic", profile: str = "research") -> dict:
+def create_project(destination: str | Path, *, preset: str | None = None, profile: str | None = None,
+                   library: str | Path | None = None, starter: str | None = None,
+                   sha256: str | None = None) -> dict:
     """Write a new project directory. Refuse existing paths, including empty directories."""
     root = Path(destination)
+    if any(value is not None for value in (library, starter, sha256)):
+        if library is None or starter is None or sha256 is None:
+            raise ValueError("provide --library, --starter ID@VERSION and --sha256 together")
+        if preset is not None or profile is not None:
+            raise ValueError("a library starter cannot override --preset or --profile")
+        from .starter_library import _read_starter
+
+        entry = _read_starter(library, starter, sha256, root)
+        return {"status": "created", "directory": str(root), "starter": starter, "sha256": sha256,
+                "title": entry["title"], "publisher_verified": False,
+                "files": [record["path"] for record in entry["files"]], "run": _RUN, "review": _REVIEW}
+    preset = "generic" if preset is None else preset
+    profile = "research" if profile is None else profile
     config = validate_config({**new_config(), "preset": preset, "profile": profile})
     experiment = EXPERIMENTS[preset]
     doc = preset_catalog()[preset]
