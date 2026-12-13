@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import math
@@ -10,9 +11,10 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Sequence
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
@@ -174,7 +176,8 @@ def plan_queue(plan: str | Path, *, cores: int | None = None, memory_mb: int | N
     digest = hashlib.sha256(json.dumps(raw, sort_keys=True).encode())
     digest.update(bytes.fromhex(configuration))
     for job in jobs:
-        _fields(job, (*_JOB_DEFAULTS, "id", "script", "workflow", "inputs", "depends_on", "timeout_s"), "job")
+        _fields(job, (*_JOB_DEFAULTS, "id", "script", "workflow", "inputs", "depends_on", "timeout_s",
+                      "retry_backoff_s"), "job")
         name = job.get("id")
         if not isinstance(name, str) or not re.fullmatch(r"[\w-][\w.-]*", name) or name in graph:
             raise ValueError(f"invalid or duplicate job id {name!r}")
@@ -188,6 +191,9 @@ def plan_queue(plan: str | Path, *, cores: int | None = None, memory_mb: int | N
             cap = len(limits["gpu_ids"]) if key == "gpus" else limits.get(key)
             if cap is not None and value > cap:
                 raise ValueError(f"{name}: {key} request {value} exceeds limit {cap}")
+        delay = job.setdefault("retry_backoff_s", 0)
+        if type(delay) not in (int, float) or not 0 <= delay <= sys.float_info.max:
+            raise ValueError(f"{name}: invalid retry_backoff_s")
         if "timeout_s" in job:
             t = job["timeout_s"]
             if type(t) not in (int, float) or not 0 < t <= sys.float_info.max:
@@ -211,8 +217,88 @@ class _Running:
 
 
 def _signal(proc, sig):
-    with suppress(ProcessLookupError):
+    # Only signal a session we launched and still own. Even during exception
+    # cleanup, a reaped leader must never be used as a process group ID.
+    if proc.returncode is not None:
+        return
+    with suppress(ChildProcessError, ProcessLookupError):
+        os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
         os.killpg(proc.pid, sig)
+
+
+@contextmanager
+def _track_launch():
+    # A Python signal handler raising between Popen and registration would
+    # orphan the new session. Blocking signals instead would mask them in jobs.
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    pending = []
+    handlers = {}
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            if callable(signal.getsignal(sig)):
+                handlers[sig] = signal.signal(sig, lambda number, frame: pending.append(number))
+        yield
+    finally:
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
+        if pending:
+            signal.raise_signal(pending[0])
+
+
+def _supervise():
+    """Run one attempt as a Linux child subreaper, isolated from other jobs."""
+    import ctypes
+
+    # Parallel stages have their own sessions. If the experiment exits first,
+    # Linux reparents its descendants to this process, even across sessions.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+    children = Path("/proc/thread-self/children")
+    children.read_text()  # Require procfs before launching any work.
+    deadline = None
+
+    def terminate(signum, frame):
+        nonlocal deadline
+        if deadline is None:
+            deadline = time.monotonic() + 1
+
+    # The runner sends TERM to the whole group. Stay alive to reap stage
+    # sessions and enforce the grace period even if the script ignores TERM.
+    signal.signal(signal.SIGTERM, terminate)
+    if deadline is not None:
+        return 1
+    proc = subprocess.Popen(sys.argv[1:])
+    while proc.poll() is None:
+        if deadline is not None and time.monotonic() >= deadline:
+            proc.kill()
+            break
+        time.sleep(0.01)
+    code = proc.wait()
+    # Only this single-threaded supervisor reaps children. A verified direct
+    # child cannot have its PID reused before our next wait. Repeat as further
+    # generations are adopted. Never use group IDs read from job files.
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            break
+        if pid:
+            continue
+        for child in map(int, children.read_text().split()):
+            with suppress(ChildProcessError, ProcessLookupError):
+                if os.waitid(os.P_PID, child, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+                    os.kill(child, signal.SIGKILL)
+        time.sleep(0.01)
+    if code < 0:
+        sig = -code
+        if sig != signal.SIGKILL:
+            signal.signal(sig, signal.SIG_DFL)
+        signal.raise_signal(sig)
+    return code
 
 
 def _launch(job, directory):
@@ -225,6 +311,9 @@ def _launch(job, directory):
     argv = ["taskset", "--cpu-list", ",".join(map(str, job["cpu_ids"])),
             sys.executable, *command, "--cores", str(job["cores"]), "--out", job["output"], "--json"]
     env = dict(os.environ, CUDA_VISIBLE_DEVICES=",".join(job["gpu_ids"]))
+    bootstrap = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
+                 "from praxic.queue import _supervise; sys.exit(_supervise())")
+    argv = [sys.executable, "-c", bootstrap, str(Path(__file__).resolve().parents[1]), *argv]
     with open(job["stdout"], "wb") as stdout, open(job["stderr"], "wb") as stderr:
         proc = subprocess.Popen(argv, stdout=stdout, stderr=stderr, stdin=subprocess.DEVNULL,
                                 env=env, start_new_session=True)
@@ -239,6 +328,48 @@ def queue_status(directory: str | Path) -> dict[str, Any]:
     return status
 
 
+@contextmanager
+def _control_lock(root):
+    # This inode stays fixed while the desired action is atomically replaced.
+    with (root / ".control.lock").open("r+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _requested(root):
+    action = (root / ".control").read_text(encoding="ascii")
+    if action not in ("pause", "continue", "cancel"):
+        raise ValueError("invalid queue control file")
+    return action
+
+
+def request_queue_control(directory: str | Path, action: str) -> dict[str, Any]:
+    """Request a change in admissions or cancellation. Only the runner signals jobs."""
+    if action not in ("pause", "continue", "cancel"):
+        raise ValueError("expected pause, continue or cancel")
+    root = Path(directory)
+    with _control_lock(root):
+        state = queue_status(root).get("state")
+        if state not in ("running", "paused", "cancelling"):
+            raise ValueError(f"queue is closed ({state})")
+        # A stale snapshot after a crash is insufficient evidence of a runner.
+        with (root / ".runner.lock").open("rb") as owner:
+            try:
+                fcntl.flock(owner, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                raise ValueError("queue runner is no longer active")
+        current = _requested(root)
+        if current == "cancel" and action != "cancel":
+            raise ValueError("queue cancellation already requested")
+        if current != action:
+            tmp = root / ".control.tmp"
+            tmp.write_text(action, encoding="ascii")
+            tmp.replace(root / ".control")
+        return dict(action=action, accepted=True, state=state)
+
+
 def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
               memory_mb: int | None = None, gpu_ids: Sequence[str | int] | None = None,
               resume_from: str | Path | None = None) -> dict[str, Any]:
@@ -250,6 +381,7 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
     jobs = {j["id"]: j for j in status["jobs"]}
     order = sorted(jobs.values(), key=lambda j: -j["priority"])
     active: dict[str, _Running] = {}
+    retry_at: dict[str, float] = {}
     status.update(state="running", events=[], out=str(root))
     for job in order:
         job.update(state="pending", attempts=0, reason="waiting for admission")
@@ -277,14 +409,21 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
         tmp.write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
         tmp.replace(root / "status.json")
 
-    def change(job, state, reason):
+    def record(job, state, reason):
         job.update(state=state, reason=reason)
         status["events"].append(dict(time=time.time(), id=job["id"], attempt=job["attempts"],
                                      state=state, reason=reason))
+
+    def change(job, state, reason):
+        record(job, state, reason)
         save()
 
     def failure(job, reason):
         if job["attempts"] <= job["retries"]:
+            delay = job["retry_backoff_s"]
+            if delay:
+                retry_at[job["id"]] = time.monotonic() + delay
+                job["retry_at"] = time.time() + delay
             change(job, "pending", f"{reason}, retry scheduled")
         else:
             change(job, "failed", reason)
@@ -301,27 +440,42 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
             return f"unable to recheck job files or configuration: {exc}"
         return None
 
+    def cancel():
+        status["state"] = "cancelling"
+        for run in active.values():
+            if not run.terminating:
+                _signal(run.process, signal.SIGTERM)
+                run.terminating = True
+        for job in order:
+            if job["state"] == "pending":
+                job.pop("retry_at", None)
+                record(job, "cancelled", "queue cancelled")
+            elif job["state"] == "running":
+                record(job, "running", "cancellation requested, terminating")
+        save()
+
     def collect():
         for name, run in list(active.items()):
             job = jobs[name]
             proc = run.process
-            # Leave the leader unreaped until after signaling its group to prevent PID reuse.
             exited = os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
             if not exited:
-                if time.monotonic() < run.deadline:
-                    continue
-                if not run.terminating:
+                if not run.terminating and time.monotonic() >= run.deadline:
                     _signal(proc, signal.SIGTERM)
                     run.terminating = True
-                    run.deadline = time.monotonic() + 1
                     change(job, "running", "timeout, terminating")
-                    continue
-            if run.terminating:
-                _signal(proc, signal.SIGKILL)
-            code = proc.wait()
-            del active[name]
+                continue
+            with _control_lock(root):
+                # A cancel may have arrived while validating another result.
+                # Keep the group addressable until cancellation has run.
+                if status["state"] != "cancelling" and _requested(root) == "cancel":
+                    return
+                code = proc.wait()
+                del active[name]
             job["returncode"] = code
-            if run.terminating:
+            if status["state"] == "cancelling":
+                change(job, "cancelled", "queue cancelled")
+            elif run.terminating:
                 failure(job, "timeout")
             elif code:
                 failure(job, f"exit {code}")
@@ -358,6 +512,11 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
                 if job["reason"] != reason:
                     change(job, "pending", reason)
                 continue
+            name = job["id"]
+            if time.monotonic() < retry_at.get(name, 0):
+                continue
+            retry_at.pop(name, None)
+            job.pop("retry_at", None)
             n, g, mb = job["cores"], job["gpus"], job["memory_mb"]
             short = [key for key, available in (("cores", len(free_cpus)), ("gpus", len(free_gpus)),
                                                 ("memory_mb", free_mb)) if job[key] > available]
@@ -366,41 +525,63 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
                 if job["reason"] != reason:
                     change(job, "pending", reason)
                 continue
-            name = job["id"]
-            job.update(cpu_ids=free_cpus[:n], gpu_ids=free_gpus[:g], attempts=job["attempts"] + 1)
-            job.pop("returncode", None)
-            try:
-                if reason := changed(job):
+            reason = changed(job)
+            # Serialize each admission with requests, including during a batch
+            # of parallel launches. File hashing happens outside this lock.
+            with _control_lock(root):
+                if _requested(root) != "continue":
+                    return
+                job.update(cpu_ids=free_cpus[:n], gpu_ids=free_gpus[:g], attempts=job["attempts"] + 1)
+                job.pop("returncode", None)
+                if reason:
                     change(job, "failed", reason)
                     continue
-                active[name] = _launch(job, root / "jobs" / name / str(job["attempts"]))
-            except OSError as exc:
-                failure(job, f"launch error: {exc}")
-                continue
+                with _track_launch():
+                    try:
+                        active[name] = _launch(job, root / "jobs" / name / str(job["attempts"]))
+                    except OSError as exc:
+                        failure(job, f"launch error: {exc}")
+                        continue
             del free_cpus[:n], free_gpus[:g]
             free_mb -= mb
             change(job, "running", f"started pid {active[name].process.pid}")
 
-    save()
-    with _sigterm_as_exit():
+    with _sigterm_as_exit(), (root / ".runner.lock").open("xb") as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX)
+        (root / ".control.lock").touch()
+        (root / ".control").write_text("continue", encoding="ascii")
+        save()
         try:
-            while active or any(j["state"] == "pending" for j in order):
+            while True:
+                with _control_lock(root):
+                    action = _requested(root)
+                    if not active and not any(j["state"] == "pending" for j in order):
+                        if action == "cancel":
+                            status["state"] = "cancelled"
+                        else:
+                            success = all(j["state"] == "succeeded" for j in order)
+                            status["state"] = "succeeded" if success else "failed"
+                        save()
+                        return status
+                if action == "cancel":
+                    if status["state"] != "cancelling":
+                        cancel()
+                else:
+                    state = "paused" if action == "pause" else "running"
+                    if status["state"] != state:
+                        status["state"] = state
+                        save()
                 collect()
-                admit()
-                if active:
+                if action == "continue":
+                    admit()
+                if active or retry_at or action == "pause":
                     time.sleep(0.02)
         except BaseException:
             for run in active.values():
                 _signal(run.process, signal.SIGTERM)
-            if active:
-                time.sleep(1)
             for name, run in active.items():
-                _signal(run.process, signal.SIGKILL)
                 run.process.wait()
                 jobs[name].update(state="interrupted", reason="queue interrupted")
             status["state"] = "interrupted"
             save()
             raise
-    status["state"] = "succeeded" if all(j["state"] == "succeeded" for j in order) else "failed"
-    save()
-    return status

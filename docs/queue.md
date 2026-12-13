@@ -32,7 +32,8 @@ directory and cache settings. Nothing runs automatically. Every invocation of
     {"id": "prepare", "workflow": "modules/workflow.json", "priority": 2,
      "cores": 2, "memory_mb": 1024},
     {"id": "fit", "script": "fit.py", "inputs": ["data/train.csv"], "depends_on": ["prepare"],
-     "cores": 2, "memory_mb": 1024, "gpus": 1, "timeout_s": 600, "retries": 1}
+     "cores": 2, "memory_mb": 1024, "gpus": 1, "timeout_s": 600, "retries": 1,
+     "retry_backoff_s": 10}
   ]
 }
 ```
@@ -70,17 +71,61 @@ not automatically increase the queue reservation.
   IDs explicitly. The queue does not probe hardware. Concurrent jobs receive
   distinct IDs in `CUDA_VISIBLE_DEVICES`. CPU-only jobs receive an empty list.
 
+## Control a running queue
+
+Keep the foreground runner open. From another terminal, pass its output
+directory to a control command. The directory can have a different mount
+path on another machine. Use a trusted shared filesystem that supports
+cross-host `flock` locks, coherent reads and atomic rename. Leave the hidden
+control and lock files in place. Only the runner manages processes on its
+own machine. Controllers never signal PIDs from a snapshot.
+
+```sh
+praxic queue pause results/first --json
+praxic queue status results/first --json
+praxic queue continue results/first --json
+praxic queue cancel results/first --json
+```
+
+* `pause` holds new attempts, including retries. Running jobs can finish,
+  and their timeouts still apply. The runner stays alive with pending work
+  even if all active jobs finish. If no work remains, the queue closes.
+* `continue` allows admissions again. For concurrent pause and continue
+  requests the last accepted action wins.
+* `cancel` is final. The runner marks pending jobs `cancelled`, stops active
+  attempts without retrying and preserves earlier successes. The queue
+  passes through `cancelling` during cleanup and finishes `cancelled`.
+  Use `--resume-from` to start another run after cancellation.
+
+A successful command exits 0 and acknowledges the request immediately.
+For example, `{"action":"pause","accepted":true,"state":"running"}` reports
+the last observed state. Check `queue status` for the resulting `paused`,
+`running` or `cancelled` state. Repeating an action is safe while the queue
+is open. Missing, inactive and closed queues reject requests, as do pause
+and continue after cancellation. With `--json`, these errors return
+`{"error":"..."}` and exit 2.
+
 ## Failures and recovery
 
 A zero script exit means success. A workflow also needs a complete saved
 report. A partial run, for example from a configured branch limit, fails the
 job and cannot release dependents. A positive `timeout_s` applies per attempt
-and defaults to unlimited. On timeout the runner sends SIGTERM to the process
-group and allows up to one second before SIGKILL. Ctrl+C or SIGTERM also
-triggers cleanup. Scripts that detach children into separate sessions must
-clean them up themselves. `retries` counts extra attempts (default zero).
+and defaults to unlimited. On timeout or cancellation the runner sends
+SIGTERM to the attempt's process group and allows up to one second before
+forcing termination. Ctrl+C or SIGTERM also triggers cleanup. Each attempt
+uses a Linux child subreaper and requires `/proc/thread-self/children`.
+When the job exits, the supervisor kills and reaps leftover descendants,
+including parallel stages in separate sessions. Finish any background work
+before returning from a script.
+
+`retries` counts extra attempts (default zero). `retry_backoff_s` is a fixed,
+finite, nonnegative delay in seconds before each retry (default zero).
+The job stays pending without reserving resources. During the delay,
+`retry_at` gives the approximate earliest start as Unix time in seconds.
+The delay runs on a monotonic clock and continues during a pause.
+
 After final failure, dependent jobs become blocked and independent work
-continues. The run command exits 0 on success, 1 for failed work and 2 for
+continues. The run command exits 0 on success, 1 for failure or cancellation and 2 for
 usage or input errors.
 
 Inspect `status.json` during or after execution. Each atomic snapshot includes
@@ -124,3 +169,14 @@ snapshot = queue_status("results/python")
 All three return JSON-compatible dictionaries. The optional machine limits
 further restrict detected and plan resources. `run_queue` also accepts
 `resume_from=` with a previous output directory.
+
+From a separate process, use the same actions and acknowledgement as the CLI.
+
+```python
+from praxic.queue import request_queue_control
+
+ack = request_queue_control("results/python", "pause")
+```
+
+Handle `ValueError` for a rejected request and `OSError` for filesystem
+errors such as a missing run directory.
