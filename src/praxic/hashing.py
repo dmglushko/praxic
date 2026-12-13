@@ -84,6 +84,12 @@ def setting_text(settings: dict[str, Any]) -> dict[str, str]:
     }
 
 
+def settings_json(settings: dict[str, Any]) -> str:
+    """Serialize validated stage settings without discarding the sign of zero."""
+    return json.dumps(settings, default=_canonicalize, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False, allow_nan=False)
+
+
 def canonical_json(value: Any) -> str:
     """Serialize `value` to canonical deterministic JSON."""
     return json.dumps(_canonicalize(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False)

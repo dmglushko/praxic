@@ -35,7 +35,7 @@ from .cache import (
 )
 from .engine import EngineExecutor, TaskHandedOff, TaskReleased, TaskSlot, detect_gpus
 from .executor import Executor, LocalExecutor, StageCancelled
-from .hashing import blake3_json, normalize_integral_floats
+from .hashing import blake3_json, setting_text
 from .memory import parse_memory_size
 from .report import BranchResult, ExperimentReport, StageTrace
 from .stages import Stage
@@ -1050,10 +1050,11 @@ class RunContext:
             else None
         )
         # The group is read here, in the caller's context, and never enters the request key.
+        spellings = setting_text(settings_dict)
         identity = {
             "code": code,
             "inputs": resolved.spec,
-            "settings_hash": blake3_json(normalize_integral_floats(settings_dict) if stage.normalize_settings else settings_dict),
+            "settings_hash": blake3_json([settings_dict, spellings] if spellings else settings_dict),
             "output_specs": dict(stage.output_specs),
             "env_hash": blake3_json(env_dict or {}),
         }

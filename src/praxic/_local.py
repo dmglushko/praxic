@@ -12,9 +12,9 @@ from pathlib import Path
 from typing import Any
 
 from . import _launch_control
+from ._format import _OBJECT_NAME_RE
 from .benchmark import measure
 from .cache import (
-    _OBJECT_NAME_RE,
     Artifact,
     Cache,
     CacheLease,
@@ -24,7 +24,7 @@ from .cache import (
     normalize_cache_mode,
 )
 from .executor import ExecutionRequest, Executor, LocalExecutor
-from .hashing import blake3_file, blake3_json, canonical_json, normalize_integral_floats
+from .hashing import blake3_file, blake3_json, normalize_integral_floats, settings_json
 from .stages import Stage, StageCall
 
 _PathLike = Artifact | str | os.PathLike[str]
@@ -63,7 +63,7 @@ def _stage_files(
     config_tmp: Path | None = None
     if stage.uses_config_file:
         config_tmp = stage_dir / "config.json"
-        config_tmp.write_text(canonical_json(settings) + "\n", encoding="utf-8")
+        config_tmp.write_text(settings_json(settings) + "\n", encoding="utf-8")
     call = StageCall(
         executable=stage.executable,
         inputs=inputs,

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .cache import Artifact, CacheMode, _validate_ext, normalize_cache_mode
-from .hashing import blake3_json, canonical_json
+from .hashing import blake3_json, canonical_json, settings_json
 from .stages import Stage, StageCall
 
 if TYPE_CHECKING:
@@ -615,7 +615,7 @@ class PythonStage:
             }
             manifest["outputs"] = {k: str(p) for k, p in call.outputs.items()}
             manifest["info"] = str(call.info_path)
-            manifest["settings"] = json.loads(canonical_json(call.settings))
+            manifest["settings"] = json.loads(settings_json(call.settings))
             staging = call.info_path.parent
             manifest_path = staging / "python_stage.json"
             manifest_path.write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")

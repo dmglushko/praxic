@@ -149,6 +149,14 @@ def test_settings_types_and_package_sources_select_the_entry(kit: StageKit, pkg:
     assert pkg.calls_of("echo") == 3
 
 
+def test_python_settings_preserve_signed_zero(kit: StageKit, pkg: Package) -> None:
+    cache = Cache(kit.root / "cache")
+    for n, status in ((-0.0, "MISS"), (0.0, "MISS"), (-0.0, "HIT")):
+        report = run_experiment(lambda run: {"v": load_value(pkg.mod.echo(run, value=[n]))}, cache=cache)
+        assert repr(report.branches[0]["v"][0][0]) == repr(n)
+        assert report.branches[0].stages[0].status == status
+
+
 @pytest.mark.parametrize("as_script", [False, True])
 def test_sibling_helper_edits_across_processes(kit: StageKit, as_script: bool) -> None:
     project = kit.root / "project"

@@ -153,6 +153,7 @@ def test_argument_spelling_survives_hits_and_experiment_reuse(tmp_path):
     branch = run_experiment(pipeline, cache=cache, cores=2, require_cached=True).branches[0]
     assert [branch[str(i)].path.read_text() for i in range(len(values))] == list(map(str, values))
     assert len({s.request_key for s in branch.stages}) == len(values)
+    assert len({s.request_identity["settings_hash"] for s in branch.stages}) == len(values)
 
 
 def test_normalization_is_opt_in_and_changes_execution_too(tmp_path):
@@ -168,11 +169,11 @@ def test_nested_config_keeps_numeric_types(tmp_path):
     cache = Cache(tmp_path / "cache")
     stage = Stage.from_cli("config", binary=sys.executable, config_flag="--config", track_shared_libs=False,
                            extra_args=["-c", "import sys,shutil;shutil.copyfile(sys.argv[2],sys.argv[-1])"])
-    for n in (1, 1.0):
+    for n in (1, 1.0, 0.0, -0.0):
         settings = {"box": {"items": [n]}}
         result = cache.run(stage, settings=settings)
         assert not result.cached
-        assert type(json.loads(result.path.read_bytes())["box"]["items"][0]) is type(n)
+        assert repr(json.loads(result.path.read_bytes())["box"]["items"][0]) == repr(n)
         assert cache.run(stage, settings=settings).cached
 
 
