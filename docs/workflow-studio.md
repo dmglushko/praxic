@@ -1,5 +1,8 @@
 # Edit and run a workflow in Studio
 
+To change an implementation or its ports, open the [module editor](module-studio.md).
+Use **Workflow** and **Prepare agent job** for a [private approval copy](approvals.md).
+
 Studio works offline on a Linux or WSL desktop. Install the
 [Studio extra](installation.md) and open a project.
 

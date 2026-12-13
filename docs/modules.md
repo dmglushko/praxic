@@ -1,5 +1,9 @@
 # Researcher modules
 
+Use [Studio](module-studio.md) to edit the interface and source, or use the
+[manifest editor API](module-authoring.md). Publish [reference checks](conformance.md)
+so colleagues can test their installation independently.
+
 A module is a folder holding an ordinary script or program and a `module.json`
 manifest that describes it: typed file inputs and outputs, typed settings,
 optional metrics, the code files it depends on and the resources it needs.

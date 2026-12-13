@@ -74,8 +74,11 @@ for the current controls.
 | Development | Source roots, native toolchains, build presets, libraries, language servers, environment selection and module discovery |
 | Sharing and agents | Project roots, export policy, trusted publishers, allowed commands, spend limits and confirmation requirements |
 
-**Planned.** Add a first-run component chooser, configuration diffs and
-migrations, team policy files, import previews and dry-run diagnostics.
+**Available.** The [setup window](offline-install.md) selects components
+and verifies offline kits. [Configuration comparisons](config-compare.md)
+show file changes, effective values and local resource ceilings before import.
+
+**Planned.** Add settings migrations, team policy files and dry-run diagnostics.
 Keep secrets in external credential stores. Machine paths, account names,
 credentials and scheduler partitions stay out of portable exports.
 A command can override project defaults within a machine's limits. A
@@ -98,6 +101,9 @@ settings across several methods. The [draft editor](authoring.md) and
 Modules can require exact installed versions of Python distributions.
 [Port contracts](port-contracts.md) check declarations of units, shapes,
 data types and coordinate frames on connections before execution.
+The [module editor](module-studio.md) edits the manifest and declared
+source files. [Conformance suites](conformance.md) check fresh results
+against reference bytes and numerical criteria.
 
 **Planned.**
 
@@ -109,11 +115,10 @@ data types and coordinate frames on connections before execution.
   Give C, C++, Fortran, Julia, R and other languages the same file and
   metadata contracts. Keep argument conversion and input validation in one
   place. Show a generated invocation before running it.
-- Support optional ports, parameter sweeps, conditional stages, feedback
-  loops, checkpoints and reusable subworkflows. Keep arbitrary Python
+- Extend declarative workflows with conditional stages, feedback loops,
+  checkpoints and reusable subworkflows. Keep arbitrary Python
   available for decisions that depend on a value discovered at run time.
-- Provide examples, fixture inputs, reference outputs, conformance tests
-  and benchmarks for each module. Compare a replacement against its
+- Extend fixture and benchmark coverage across community modules. Compare a replacement against its
   predecessor without rewriting the surrounding workflow.
 - Scaffold a development project with build, test, debug and documentation
   commands. Track compiler options, toolchain, generated files and build
@@ -165,7 +170,7 @@ packages](replay.md) carry explicitly selected code and input files.
 **Available.** [Project archives](project-handoff.md) list inputs by
 digest and omit their bytes by default. [Study archives](study-exchange.md)
 preserve linked claims and selected evidence. [Offline catalogs](catalog.md)
-support exact locks for modules. [Cache exchange](cache-exchange.md)
+support exact locks and [single-file handoffs](catalog-exchange.md) for modules. [Cache exchange](cache-exchange.md)
 checks content, detects conflicts and omits the producer's timings.
 
 **Planned.**
@@ -332,8 +337,10 @@ branches and [trace changes](impact.md) through connected modules.
 The [queue window](queue-studio.md) edits local jobs, shows reservations,
 opens logs and results and controls active batches.
 
-**Planned.** Add a project browser, a module authoring environment and
-an experiment builder for comparisons and adaptive decisions. Preview
+**Available.** [Module development](module-studio.md) includes source and
+manifest editing, syntax checks, local reference tests and sharing.
+
+**Planned.** Add a project browser and an experiment builder for comparisons and adaptive decisions. Preview
 the equivalent Python invocation. Preserve source
 extensions that cannot round-trip through a graphical editor.
 
@@ -355,7 +362,8 @@ and a read-only server restricted to saved evidence. [Inspection](inspection.md)
 traces likely downstream file dependencies. The [launcher](launch.md)
 supports stage request budgets and timeouts. A separate [MCP job
 server](agent-jobs.md) accepts named scripts and workflows with operator-approved
-file pins and persistent request limits. Trusted code still has the operating
+file pins and persistent request limits. Operators can [prepare a pinned job](approvals.md)
+from Studio or the CLI. Trusted code still has the operating
 system permissions of the account running it.
 
 **Planned.** Use the same operations in Python, the CLI, MCP and Studio.

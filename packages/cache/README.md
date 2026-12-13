@@ -14,7 +14,7 @@ print(result.path, result.cached)
 ```
 
 The `praxic-cache` command provides `exec`, `hash`, `cache`, `config`,
-`module`, `catalog` and `exchange`. Use `praxic-cache config show` to see
+`module`, `conformance`, `catalog` and `exchange`. Use `praxic-cache config show` to see
 where defaults came from. The package can run individual modules.
 Composing full experiments needs the runner.
 The full [Praxic](https://github.com/dmglushko/praxic) runner reads and

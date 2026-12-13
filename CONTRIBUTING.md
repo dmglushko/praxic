@@ -38,6 +38,14 @@ alongside the original archive and lock. Check a received lock against a
 trusted copy. Verification detects changed bytes, and cannot establish
 authorship or code safety.
 
+Run the reference checks separately from the workflow. The
+[module editor](docs/module-studio.md) offers the same checks from **Test suite**.
+
+```sh
+praxic conformance validate examples/contributions/decay/checks/suite.json
+praxic conformance run examples/contributions/decay/checks/suite.json --json
+```
+
 ## Author your own
 
 Create a directory under `examples/contributions/` with a short README.

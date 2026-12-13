@@ -18,7 +18,8 @@ The runner and cache depend on `blake3`. The full package includes the same
 source modules as the smaller distributions under its own name. You can
 uninstall any one of them independently.
 
-For a clean environment with selected components, try
+For the [graphical component chooser](offline-install.md), run
+`python tools/install.py gui` from a checkout. For a terminal installation, try
 `python tools/install.py install --venv .venv --studio`. The
 [installer guide](offline-install.md) covers offline kits and verification.
 Run `praxic doctor` to check the installation and available hardware.

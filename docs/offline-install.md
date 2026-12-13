@@ -5,6 +5,33 @@ from the root of a trusted Praxic checkout or unpacked **full** source distribut
 The installer uses only the standard library and the pip bundled with Python.
 You can run it as an ordinary user without activating an environment.
 
+## Use the setup window
+
+On a desktop with Python and Tk, open the installer before installing
+any Praxic package. A terminal installation works without Tk.
+
+```sh
+python tools/install.py gui
+```
+
+![Select the full runner or a single component and its optional features](images/setup.png)
+
+Choose **Install here**, **Build offline kit** or **Use offline kit**.
+The full runner starts with Studio selected in this window. Clear it for
+a headless install. Smaller components enable only the features they
+support. Choose an absent or empty destination directory. **Review setup**
+shows the terminal command, checks the selection and verifies an offline
+kit before any installation. Confirm to proceed. Keep the window open
+until the dependency and import checks finish.
+
+To restore from a trusted kit on another computer, open the copied
+folder and run `python install.py gui`. You can also use
+`python tools/install.py gui --kit PATH` from your own checkout.
+The window pins the previewed manifest, so any change before installation
+requires a new review. The equivalent terminal flag is
+`restore --expect-manifest HASH`, where the hash is the SHA-256 of
+`manifest.json`. This check does not authenticate the publisher.
+
 ## Pick one package
 
 | `--component` | Package | Optional flags |
@@ -14,7 +41,7 @@ You can run it as an ordinary user without activating an environment.
 | `resident` | `praxic-resident` (Python API only) | None |
 | `review` | `praxic-review` | `--agents` |
 
-Full includes cache, resident and review functionality. Extras are opt-in.
+Full includes cache, resident and review functionality. On the command line, extras are opt-in.
 Agents adds MCP support, dataframe adds pandas and Studio adds PySide6-Essentials
 for the full package. Resident and base Review use only
 the standard library at runtime. Resident keeps live CPU or GPU objects in one
@@ -59,7 +86,7 @@ from PyPI. It ignores pip configuration and `PIP_*` environment settings.
 If no matching binary wheel exists, preparation fails. The direct `install`
 command uses a temporary kit and follows the same restore steps.
 
-Transfer the entire chosen directory. It contains `install.py`, `manifest.json`
+Transfer the entire chosen directory. It contains `install.py`, `_install_gui.py`, `manifest.json`
 and `wheelhouse/`. On the disconnected machine, after authenticating the files,
 run the following from the directory containing the copied kit.
 

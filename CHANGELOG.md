@@ -1,5 +1,20 @@
 # Changes
 
+## 0.7.0
+
+- Pick a package and optional features in the [setup window](docs/offline-install.md).
+  Verify offline kits before installation. Terminal setup remains independent of Tk.
+- [Compare shared settings](docs/config-compare.md) against machine limits in
+  Studio or the CLI. Guard imports against changes to the previewed files.
+- [Develop modules in Studio](docs/module-studio.md). Edit declarations and
+  source, check Python syntax, compare fresh outputs with [reference cases](docs/conformance.md)
+  and share a verified inventory. The standalone Cache package also runs these checks.
+- Share a [locked catalog](docs/catalog-exchange.md) in one file. Inspection
+  and restore use the same bytes as the integrity check.
+- [Prepare an agent job](docs/approvals.md) from a saved workflow with explicit
+  raw data consent and operator-selected limits. The default allows one plan
+  and zero runs.
+
 ## 0.6.0
 
 - Build and confirm a [batch in Studio](docs/queue-studio.md). Monitor it

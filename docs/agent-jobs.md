@@ -1,5 +1,8 @@
 # Approved local jobs over MCP
 
+To prepare workflow jobs from a starter or a project, [preview and pin the files](approvals.md)
+in Studio or from the terminal.
+
 Keep `praxic-mcp` for read-only evidence review. Enable the separate
 `praxic-jobs-mcp` stdio service only for a client allowed to spend the entire
 approved budget. **Script planning and all execution run trusted code with

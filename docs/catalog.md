@@ -1,5 +1,7 @@
 # Share a pinned set of modules offline
 
+To send selected versions together with their lock, [pack the catalog](catalog-exchange.md).
+
 A lab can keep a directory of [module packs](modules.md) on local storage and
 copy selected versions to another machine. Catalog commands only inspect, hash,
 pack and unpack files. They never run a module, install dependencies, resolve

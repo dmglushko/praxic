@@ -5,6 +5,16 @@ Neither command requires MCP or Studio. They read and validate declarations
 without importing module code, running jobs, consuming allowances or creating
 server state.
 
+## From the workflow window
+
+Save the workflow. Choose **Workflow** and **Prepare agent job**.
+Check the files to be copied and select **Include declared raw data**
+only when you are permitted to do so. The initial limits allow one plan
+and zero executions. To permit runs, explicitly enable execution and
+choose run and stage allowances. **Create private copy** checks the
+reviewed inventory again and creates the folder. It starts no jobs or
+servers. Review the files on disk before enabling an agent.
+
 ## Create and review a plan-only copy
 
 From a trusted working directory, create a starter and inspect its
@@ -12,9 +22,14 @@ From a trusted working directory, create a starter and inspect its
 
 ```sh
 praxic new demo
+praxic approval preview demo --json
 praxic approval prepare demo/workflow.json --name demo --out approved --include-inputs
 praxic approval check approved/jobs.json --json
 ```
+
+To require the exact previewed files, pass the `inventory_sha256` value
+from the preview as `--expect-inventory HASH` to `prepare`. The digest
+covers the inventory and file contents. Review the job allowances separately.
 
 **The copy includes raw data.** Every declared input must be available locally
 and requires explicit consent with `--include-inputs`. A declaration can name

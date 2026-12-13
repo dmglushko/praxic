@@ -19,6 +19,19 @@ also turn off caching and set three measured repetitions. Conversely, changing
 a request from four cores to eight on a machine capped at one leaves the
 effective value at one. The preview shows both requests and the ceiling.
 
+## In Studio
+
+Choose **Import** in the project settings window. Review the current and
+proposed values. Select an affected row to see its declaration and limiting
+source. In this example a project requests 12 cores on a machine that allows
+four. Studio retains the portable request and shows the effective value.
+
+![A settings import with the CPU ceiling applied](images/configuration.png)
+
+Choose **Use as draft**, then save or revert. If the machine or project file
+changes after the preview, reload it and compare again. The active project
+cannot serve as its own import source.
+
 ## Confirm a reviewed preview
 
 Copy the 64 hexadecimal characters shown after `--expect-diff` or returned

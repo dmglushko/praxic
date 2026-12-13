@@ -29,7 +29,10 @@ installation details. Saving is explicit. The **Workflows** menu opens
    reloads both files. If the file changed on disk, reload it before saving.
 
 **Export settings** writes a new portable file using the current draft.
-**Import** loads a project file for review. Save it to apply the changes.
+**Import** shows [the changes](config-compare.md) before loading a
+project file. The preview resolves both sets of values on the same machine.
+Select a row to see a requested value that exceeds local limits. **Use as draft**
+leaves the project file untouched until you save.
 A machine file cannot be imported as a project.
 
 ## Set up the same study from a terminal

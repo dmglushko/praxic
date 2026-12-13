@@ -26,6 +26,10 @@ agent tools and executable publications.
   [typed modules](docs/modules.md), adaptive branching and parallel work.
   Use [Studio](docs/workflow-studio.md) to edit, run and share a workflow visually.
 
+From a checkout, run `python tools/install.py gui` for the
+[setup window](docs/offline-install.md). Choose just the component you
+need, add optional tools or prepare an offline kit for a second machine.
+
 The [installation guide](docs/installation.md) has direct GitHub installs
 for each package, optional dependencies and a worked example with GNU sort.
 The small packages share on-disk caches and reports with the full runner.
@@ -130,6 +134,23 @@ standard error and the difference from the exact probability.
 python examples/simulate.py --out runs/birthdays
 praxic verify runs/birthdays examples/birthday-checks.json
 ```
+
+## Develop and share a method
+
+Try the [contribution example](examples/contributions/decay) in a checkout.
+Open the [module editor](docs/module-studio.md) to change a parameter,
+inspect the Python implementation and run a reference suite.
+
+```sh
+praxic-studio --module examples/contributions/decay/modules/decay
+```
+
+![Praxic Studio inspecting a method and its allowed options](docs/images/module.png)
+
+The [module checks](docs/conformance.md) also work with standalone Cache.
+Use a [locked catalog archive](docs/catalog-exchange.md) to send selected
+versions to another lab. [Preview portable settings](docs/config-compare.md)
+to see how a new machine will apply its limits.
 
 ## Collaborate on a workflow
 
@@ -297,7 +318,8 @@ praxic run status runs/first --stages --verify
   [Slurm](docs/slurm.md) generates scripts for review before submission.
 - [Study notebooks](docs/studies.md) show which claims depend on changed evidence.
 - [Approved jobs over MCP](docs/agent-jobs.md) give an agent a separate,
-  bounded interface to trusted experiments.
+  bounded interface to trusted experiments. [Prepare a job](docs/approvals.md)
+  with exact file pins and plan-only access by default.
 - [Roadmap](docs/roadmap.md) describes the next experiments and open questions.
 
 Use trusted scripts, binaries, caches and saved runs. Praxic runs code with
