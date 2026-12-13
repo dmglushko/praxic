@@ -85,12 +85,6 @@ def _limits(limits, cores, memory_mb, gpu_ids, machine):
     return dict(cores=cpu_count, memory_mb=mb or 0, gpu_ids=visible or [])
 
 
-def _configuration_digest(settings) -> str:
-    # Hash effective values without writing paths or account data to the queue.
-    data = json.dumps(settings.values, sort_keys=True, allow_nan=False, separators=(",", ":"))
-    return hashlib.sha256(data.encode()).hexdigest()
-
-
 def _report_digest(output: str, *, require_complete: bool = False) -> str | None:
     report = Path(output) / "report.json"
     if not report.is_file() or report.is_symlink():
@@ -162,12 +156,15 @@ def plan_queue(plan: str | Path, *, cores: int | None = None, memory_mb: int | N
                gpu_ids: Sequence[str | int] | None = None) -> dict[str, Any]:
     """Validate a version 1 plan without importing or executing job code."""
     path = Path(plan).absolute()
-    raw = load_json(path.read_bytes())
+    return _plan_queue(path, load_json(path.read_bytes()), load_config(), cores, memory_mb, gpu_ids)
+
+
+def _plan_queue(path, raw, settings, cores=None, memory_mb=None, gpu_ids=None):
+    """Expand a private copy of the queue document into a runnable plan."""
     _fields(raw, ("version", "limits", "jobs"), "plan")
     if _integer(raw.get("version"), "version") != 1:
         raise ValueError("expected queue version 1")
-    settings = load_config()
-    configuration = _configuration_digest(settings)
+    configuration = settings.fingerprint()
     limits = _limits(raw.get("limits", {}), cores, memory_mb, gpu_ids, settings.queue_limits())
     jobs = raw.get("jobs")
     if not isinstance(jobs, list) or not jobs:
@@ -205,8 +202,12 @@ def plan_queue(plan: str | Path, *, cores: int | None = None, memory_mb: int | N
         TopologicalSorter(graph).prepare()
     except CycleError as exc:
         raise ValueError(f"dependency cycle: {exc.args[1]}") from exc
-    return dict(version=1, plan=str(path), fingerprint=digest.hexdigest(), configuration_sha256=configuration,
-                limits=limits, jobs=jobs)
+    result = dict(version=1, plan=str(path), fingerprint=digest.hexdigest(),
+                  configuration_sha256=configuration, limits=limits, jobs=jobs)
+    # Resume tolerates allocation changes. Explicit confirmation covers the entire preview.
+    preview = json.dumps(result, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    result["confirmation_sha256"] = hashlib.sha256(preview.encode()).hexdigest()
+    return result
 
 
 @dataclass
@@ -372,9 +373,11 @@ def request_queue_control(directory: str | Path, action: str) -> dict[str, Any]:
 
 def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
               memory_mb: int | None = None, gpu_ids: Sequence[str | int] | None = None,
-              resume_from: str | Path | None = None) -> dict[str, Any]:
+              resume_from: str | Path | None = None, expected_plan: str | None = None) -> dict[str, Any]:
     """Run a trusted plan in a new directory, optionally reusing previous successes."""
     status = plan_queue(plan, cores=cores, memory_mb=memory_mb, gpu_ids=gpu_ids)
+    if expected_plan is not None and expected_plan != status["confirmation_sha256"]:
+        raise ValueError("queue plan changed since confirmation, review the plan again")
     root = Path(out).absolute()
     limits = status["limits"]
     cpus = sorted(os.sched_getaffinity(0))[:limits["cores"]]
@@ -434,7 +437,7 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
                 return "script changed after planning"
             if _declared_files(job, Path(status["plan"]).parent) != job.get("files_sha256", {}):
                 return "workflow or declared inputs changed after planning"
-            if _configuration_digest(load_config()) != status["configuration_sha256"]:
+            if load_config().fingerprint() != status["configuration_sha256"]:
                 return "configuration changed after planning"
         except (OSError, ValueError) as exc:
             return f"unable to recheck job files or configuration: {exc}"

@@ -24,6 +24,7 @@ def register(subparsers) -> None:
     for action in (plan, run):
         action.add_argument("plan", type=Path)
     run.add_argument("--out", type=Path, required=True, metavar="NEW_DIR")
+    run.add_argument("--expect-plan", metavar="SHA256", help="Require confirmation_sha256 from queue plan --json")
     run.add_argument("--resume-from", type=Path, metavar="PREVIOUS_DIR")
     for action in (status, *controls):
         action.add_argument("directory", type=Path)
@@ -34,7 +35,7 @@ def dispatch(args: argparse.Namespace) -> int:
         if args.queue_cmd == "plan":
             data = plan_queue(args.plan)
         elif args.queue_cmd == "run":
-            data = run_queue(args.plan, args.out, resume_from=args.resume_from)
+            data = run_queue(args.plan, args.out, resume_from=args.resume_from, expected_plan=args.expect_plan)
         elif args.queue_cmd == "status":
             data = queue_status(args.directory)
         else:
