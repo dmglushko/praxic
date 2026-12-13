@@ -15,7 +15,7 @@ from . import study_exchange as exchange
 from ._studio_task import perform
 from ._studio_widgets import button, layout, text
 from ._workflow_forms import ERRORS, FD, Form, count_text
-from .study import _directory
+from ._files import directory as _directory
 from .study_merge import merge_studies, preview_study_merge
 
 

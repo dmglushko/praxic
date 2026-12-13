@@ -6,7 +6,8 @@ import json
 import unicodedata
 from pathlib import Path
 
-from .study import _directory, _json, _validate, _write
+from ._files import directory as _directory
+from .study import _json, _validate, _write
 from .study_exchange import _METADATA, _bounded, _digest, _encode, _paths, _prepare
 
 __all__ = ["preview_study_merge", "merge_studies"]

@@ -14,7 +14,7 @@ from ._evidence import load_json
 from ._studio_style import ACCENT, AMBER, BLUE, ERROR, INK, LINE, MUTED
 from ._studio_widgets import layout, symbol, text
 from ._workflow_forms import ERRORS, Form, choice
-from .study import _directory, _read
+from ._files import directory as _directory, read_file as _read
 
 LIVE = {"running", "paused", "cancelling"}
 DONE = {"succeeded", "failed", "cancelled", "interrupted"}

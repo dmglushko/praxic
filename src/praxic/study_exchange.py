@@ -10,15 +10,13 @@ import unicodedata
 from collections.abc import Iterable
 from pathlib import Path
 
+from ._files import descend as _descend, directory as _directory, read_file as _read
 from ._format import _OBJECT_NAME_RE, _validate_hex64
 from .study import (
     _LINKS,
-    _descend,
-    _directory,
     _fields,
     _identifier,
     _json,
-    _read,
     _saved_run,
     _validate,
 )

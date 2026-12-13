@@ -8,13 +8,13 @@ import os
 import re
 import secrets
 import stat
-from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Iterable
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 
 from ._evidence import load_json
+from ._files import directory as _directory, read_file as _read
 from ._format import REPORT_FORMAT_VERSION, _validate_hex64
 
 __all__ = ["create_study", "add_study_entry", "inspect_study", "study_status"]
@@ -92,46 +92,6 @@ def _validate(data: Any, notebook: str) -> list[str]:
         return list(TopologicalSorter(graph).static_order())
     except CycleError as exc:
         raise ValueError("Dependency cycle: " + " -> ".join(exc.args[1])) from exc
-
-
-@contextmanager
-def _descend(fd: int, parts: Iterable[str]) -> Iterator[int]:
-    """Take ownership of fd and pin each directory before descending."""
-    try:
-        for part in parts:
-            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        yield fd
-    finally:
-        os.close(fd)
-
-
-@contextmanager
-def _directory(path: Path, *, writing: bool = False) -> Iterator[int]:
-    if os.name != "posix":
-        raise RuntimeError("Study notebooks require POSIX directory descriptors")
-    first = os.open(path.anchor or ".", os.O_RDONLY | os.O_DIRECTORY)
-    with _descend(first, path.parts[1:] if path.anchor else path.parts) as fd:
-        if writing:
-            import fcntl
-
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        yield fd
-
-
-@contextmanager
-def _read(root: int, path: str) -> Iterator[BinaryIO]:
-    parts = path.split("/")
-    with _descend(os.dup(root), parts[:-1]) as parent:
-        mode = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False).st_mode
-        if not stat.S_ISREG(mode):
-            raise ValueError(f"Expected regular file {path!r}")
-        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-        with os.fdopen(os.open(parts[-1], flags, dir_fd=parent), "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                raise ValueError(f"Expected regular file {path!r}")
-            yield stream
 
 
 def _write(root: int, name: str, data: _Record, overwrite: bool) -> None:
