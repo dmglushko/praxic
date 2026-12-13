@@ -14,6 +14,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import threading
 import time
 import uuid
@@ -89,6 +90,26 @@ def normalize_cache_mode(value: CacheMode | str | bool) -> CacheMode:
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _SAFE_EXT_RE = re.compile(r"^\.[A-Za-z0-9._-]{1,32}$")
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+# Names the cache itself creates. Cleanup and eviction delete only entries whose names match these
+# patterns, so a directory that is not a cache (or a stray file someone put in one) is never wiped.
+_OBJECT_NAME_RE = re.compile(r"^[0-9a-f]{64}\.[A-Za-z0-9._-]{1,32}$")  # <content_id><ext>
+_REQUEST_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}\.json$")  # <request_key>.json
+_REQUEST_TEMP_RE = re.compile(r"^\.[A-Za-z0-9_-]{1,128}\.[0-9a-f]{32}\.tmp$")  # see `_publish_record`
+# `<host>_<pid>_<uuid hex><suffix>` from `make_temp_path` / `make_ephemeral_path`. The host may
+# itself contain `_`, so the owner is matched up to the first `_<pid>_<32 hex>`.
+_OWNED_ENTRY_RE = re.compile(r"^(?P<host>.+?)_(?P<pid>\d+)_[0-9a-f]{32}")
+
+# Top-level entries of a cache root. A non-empty directory without a valid `.lock_mode` is adopted
+# as a cache (an older cache, or one another process is creating right now) only if every entry in
+# it is one of these; anything else means the path is not a cache and is refused.
+_LAYOUT_DIRS = ("objects", "requests", "tmp", "ephemeral", "leases", "pools", "stats")
+_LAYOUT_FILES = (".lock_mode", ".cache.lock", ".cache.lock.excl")
+_LAYOUT_FILE_PREFIXES = (".cache.lock.tmp.", ".cache.lock.stale.", ".cache.lock.reclaim.")
+
+
+class InvalidCacheError(ValueError):
+    """The path exists but is not a cache that is safe to open (unrelated files, corrupt marker)."""
 _LINK_UNSUPPORTED_ERRNOS = frozenset({errno.EPERM, errno.EOPNOTSUPP, errno.EXDEV, errno.EMLINK, errno.ENOSYS})
 _TRANSIENT_FS_ERRNOS = frozenset(
     e for e in (errno.EBUSY, errno.EAGAIN, getattr(errno, "ESTALE", None)) if e is not None
@@ -146,7 +167,7 @@ def _entry_latest_mtime(path: Path) -> float:
 
 
 def _count_files_in_entry(path: Path) -> int:
-    if path.is_dir():
+    if path.is_dir() and not path.is_symlink():
         count = 0
         for _, _, files in os.walk(path):
             count += len(files)
@@ -155,10 +176,96 @@ def _count_files_in_entry(path: Path) -> int:
 
 
 def _remove_entry(path: Path) -> None:
+    """Remove a file or a real directory tree. A symlink is unlinked, never followed."""
     if path.is_dir() and not path.is_symlink():
         shutil.rmtree(path, ignore_errors=True)
     else:
         path.unlink(missing_ok=True)
+
+
+def _is_regular_file(path: Path) -> bool:
+    """True for a regular file that is not a symlink (`Path.is_file` follows links)."""
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except OSError:
+        return False
+
+
+def _is_layout_entry(name: str) -> bool:
+    return name in _LAYOUT_DIRS or name in _LAYOUT_FILES or name.startswith(_LAYOUT_FILE_PREFIXES)
+
+
+def _read_lock_mode_file(marker: Path) -> LockMode | None:
+    """The lock mode recorded in `marker`, or None if there is no marker.
+
+    A marker that exists but does not name a mode raises `InvalidCacheError` instead of being
+    ignored: guessing a mode would let processes sharing the cache disagree on locking. An empty
+    marker gets a moment to fill in, because the `O_EXCL` fallback of `_publish_exclusive_file`
+    creates the file before it writes the mode."""
+    deadline = time.monotonic() + 2.0
+    while True:
+        try:
+            text = marker.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except (OSError, UnicodeError) as exc:
+            raise InvalidCacheError(f"Cannot read cache marker {marker}: {exc}") from exc
+        if text.strip() or time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+    try:
+        return normalize_lock_mode(text)
+    except ValueError:
+        raise InvalidCacheError(
+            f"Cache marker {marker} is corrupt ({text[:40]!r}). Drain every process using this cache, "
+            f"then write the lock mode it was created with (flock, lockfile or none) into the marker."
+        ) from None
+
+
+def _inspect_cache_root(root: Path, *, require_existing: bool) -> LockMode | None:
+    """Check that `root` is safe to use as a cache and return the lock mode it records.
+
+    Accepted:
+      - a missing or empty directory: a new cache (refused with `require_existing=True`);
+      - a directory with a valid `.lock_mode` marker: a cache, whatever else it holds;
+      - a directory without the marker whose entries are all cache layout names: a cache from
+        before the marker existed, or one another process is creating right now (it makes the
+        layout directories first and publishes `.lock_mode` last). With `require_existing=True`
+        it must also have `objects/` and `requests/`.
+
+    Refused with `InvalidCacheError`: a non-directory, a corrupt marker, a directory holding
+    anything else (a project folder, a saved run, a typo'd path), and layout directories that are
+    symlinks or files. Cleanup deletes inside `tmp/`, `ephemeral/`, `objects/`, `requests/` and
+    `pools/`, so a symlinked layout directory would let it delete files outside the cache.
+    Missing roots raise `FileNotFoundError` with `require_existing=True`."""
+    if not root.exists():
+        if require_existing:
+            raise FileNotFoundError(f"No cache at {root}")
+        return None
+    if not root.is_dir():
+        raise InvalidCacheError(f"Cache root {root} is not a directory")
+    for name in _LAYOUT_DIRS:
+        sub = root / name
+        if sub.is_symlink() or (sub.exists() and not sub.is_dir()):
+            raise InvalidCacheError(
+                f"Cache directory {sub} is a symlink or not a directory; refusing to use {root} as a cache "
+                f"because cleaning it could delete files elsewhere. Symlink the cache root instead."
+            )
+    mode = _read_lock_mode_file(root / ".lock_mode")
+    if mode is not None:
+        return mode
+    with os.scandir(root) as it:
+        unknown = sorted(e.name for e in it if not _is_layout_entry(e.name))
+    if unknown:
+        shown = ", ".join(unknown[:5]) + (", ..." if len(unknown) > 5 else "")
+        raise InvalidCacheError(
+            f"{root} is not a cache: it has no .lock_mode marker and holds other files ({shown}). "
+            f"Refusing to use it, since cache cleanup could delete files in it. "
+            f"Pass a new or empty directory, or the right cache directory."
+        )
+    if require_existing and not ((root / "objects").is_dir() and (root / "requests").is_dir()):
+        raise InvalidCacheError(f"{root} is not an initialized cache (no .lock_mode, objects/ or requests/)")
+    return None
 
 
 def _validate_ext(ext: str) -> str:
@@ -516,10 +623,12 @@ class Cache:
         (another host) counts as abandoned; owners refresh theirs every `lock_stale_s / 3`.
         `lock_timeout_s` is how long to wait for the lockfile and must exceed `lock_stale_s`, so a
         waiter outlives a lock left behind by a killed job and can reclaim it.
+
+        A non-empty `root` that is not recognizably a cache is refused with `InvalidCacheError`
+        before anything is created in it (see `_inspect_cache_root`). Use `open_existing` to open
+        a cache without creating one.
         """
-        if root is None:
-            root = os.environ.get(self.env_prefix + "DIR", self.default_root)
-        self.root = Path(root).resolve()
+        self.root = self._resolve_root(root)
 
         if max_bytes is None:
             env_gb = os.environ.get(self.env_prefix + "MAX_GB")
@@ -551,7 +660,7 @@ class Cache:
         self._lock_path = self.root / ".cache.lock"
         self._excl_lock_path = self.root / ".cache.lock.excl"
 
-        existing_mode = self._read_lock_mode_marker()
+        existing_mode = _inspect_cache_root(self.root, require_existing=False)
         if existing_mode is not None:
             self.lock_mode = self._validate_existing_lock_mode(existing_mode, requested_lock_mode)
         else:
@@ -603,13 +712,26 @@ class Cache:
         self._thread_lock = threading.RLock()
         self._lock_depth = 0
 
+    @classmethod
+    def _resolve_root(cls, root: Path | str | None) -> Path:
+        if root is None:
+            root = os.environ.get(cls.env_prefix + "DIR", cls.default_root)
+        return Path(root).resolve()
+
+    @classmethod
+    def open_existing(cls, root: Path | str | None = None, *, lock_mode: LockMode | str | None = None) -> Cache:
+        """Open the cache at `root` (default: `<env_prefix>DIR` or `default_root`) without creating one.
+
+        For commands that only make sense on an existing cache (status, clean): a typo'd path must
+        fail rather than produce a fresh empty cache. Raises `FileNotFoundError` if `root` does not
+        exist and `InvalidCacheError` if it is not a cache (empty, unrelated files, corrupt marker).
+        A cache from before the `.lock_mode` marker is adopted, which writes the marker."""
+        path = cls._resolve_root(root)
+        _inspect_cache_root(path, require_existing=True)
+        return cls(path, lock_mode=lock_mode)
+
     def _read_lock_mode_marker(self) -> LockMode | None:
-        if not self._lock_mode_marker.is_file():
-            return None
-        try:
-            return normalize_lock_mode(self._lock_mode_marker.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
+        return _read_lock_mode_file(self._lock_mode_marker)
 
     def _validate_existing_lock_mode(self, existing: LockMode, requested: LockMode | None) -> LockMode:
         if requested is not None and requested != existing:
@@ -657,7 +779,7 @@ class Cache:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             return data if isinstance(data, dict) else None
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):
             return None
 
     def _is_lockfile_stale(self, path: Path, st: os.stat_result, meta: dict[str, Any] | None) -> bool:
@@ -1043,7 +1165,7 @@ class Cache:
                 try:
                     fp.seek(0)
                     data = json.load(fp)
-                except (OSError, json.JSONDecodeError):
+                except (OSError, ValueError):
                     data = None
 
                 lease_mode = data.get("mode", "flock") if isinstance(data, dict) else "flock"
@@ -1283,7 +1405,9 @@ class Cache:
 
             try:
                 record = json.loads(req_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+            except OSError:  # unreadable right now (gone, permissions, I/O): a miss, keep the record
+                return None
+            except ValueError:  # JSONDecodeError or UnicodeDecodeError: a damaged record
                 discard(req_path)
                 return None
 
@@ -1539,11 +1663,13 @@ class Cache:
         entries: list[tuple[float, int, str, Path]] = []
         total_bytes = 0
         for p in self.objects_dir.iterdir():
-            if not p.is_file():
-                continue
+            if not _OBJECT_NAME_RE.match(p.name):
+                continue  # not an object the cache wrote: never evicted
             try:
-                st = p.stat()
+                st = p.lstat()
             except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
                 continue
             # Hard-linked objects shared with saved runs cost no extra disk to keep in the cache,
             # and unlinking them frees 0 bytes while losing cache hits.
@@ -1586,12 +1712,22 @@ class Cache:
         with self._locked():
             return self._evict_lru_unlocked(max_bytes=max_bytes, extra_protected_names=protected_object_names)
 
+    def _request_records(self) -> list[Path]:
+        """Request records the cache may delete: regular files named `<request_key>.json`."""
+        if not self.requests_dir.is_dir():
+            return []
+        return [p for p in self.requests_dir.iterdir() if _REQUEST_NAME_RE.match(p.name) and _is_regular_file(p)]
+
     def _prune_stale_requests_unlocked(self, missing_object_names: set[str] | None = None) -> int:
+        """Delete request records that are corrupt or point at a missing object. A record that
+        cannot be read right now (permissions, I/O error) is kept: it may be fine."""
         removed = 0
-        for req_path in self.requests_dir.glob("*.json"):
+        for req_path in self._request_records():
             try:
                 record = json.loads(req_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+            except OSError:
+                continue
+            except ValueError:  # JSONDecodeError or UnicodeDecodeError: damaged record
                 req_path.unlink(missing_ok=True)
                 removed += 1
                 continue
@@ -1654,25 +1790,18 @@ class Cache:
         now = time.time()
         removed = 0
         for p in list(directory.iterdir()):
-            if not (p.is_file() or p.is_dir()):
+            # Only `<host>_<pid>_<uuid>...` entries from `make_temp_path`/`make_ephemeral_path`;
+            # anything else was not written by the cache and is left alone, even with `force`.
+            m = _OWNED_ENTRY_RE.match(p.name)
+            if m is None or not (p.is_file() or p.is_dir() or p.is_symlink()):
                 continue
             if not force:
-                parts = p.name.split("_", 2)
-                if len(parts) >= 2 and parts[1].isdigit():
-                    owner = (parts[0], int(parts[1]))
-                    if owner[0] == local_host and _pid_is_alive(owner[1]):
-                        continue
-                    if owner in owners:
-                        continue
-                    if owner[0] != local_host:
-                        if not all_readable:
-                            continue
-                        try:
-                            if now - _entry_latest_mtime(p) < 3600:
-                                continue
-                        except OSError:
-                            continue
-                else:
+                owner = (m.group("host"), int(m.group("pid")))
+                if owner[0] == local_host and _pid_is_alive(owner[1]):
+                    continue
+                if owner in owners:
+                    continue
+                if owner[0] != local_host:
                     if not all_readable:
                         continue
                     try:
@@ -1708,8 +1837,10 @@ class Cache:
         now = time.time()
         removed = 0
         for p in self.requests_dir.glob(".*.tmp"):
+            if not _REQUEST_TEMP_RE.match(p.name):
+                continue
             try:
-                if now - p.stat().st_mtime < 3600:
+                if now - p.lstat().st_mtime < 3600:
                     continue
             except OSError:
                 continue
@@ -1811,7 +1942,7 @@ class Cache:
         now = time.time()
         removed = 0
         for pool in list(self.pools_dir.iterdir()):
-            if pool.name in live or not pool.is_dir():
+            if pool.name in live or pool.name.startswith(".") or pool.is_symlink() or not pool.is_dir():
                 continue
             complete = pool / "control" / "complete"
             try:
@@ -1823,6 +1954,8 @@ class Cache:
                 continue
             for log in pool.glob("pins/*.log"):
                 for name, t in read_pin_log(log).items():
+                    if not _OBJECT_NAME_RE.match(name):
+                        continue
                     obj = self.objects_dir / name
                     try:
                         if obj.stat().st_mtime < t:
@@ -1866,12 +1999,12 @@ class Cache:
                 removed_objects = 0
                 if all_readable:
                     for p in self.objects_dir.iterdir():
-                        if p.is_file() and p.name not in protected:
+                        if _OBJECT_NAME_RE.match(p.name) and _is_regular_file(p) and p.name not in protected:
                             p.unlink(missing_ok=True)
                             removed_objects += 1
                 removed_requests = 0 if live_pools else self._prune_stale_requests_unlocked()
                 if all_readable and not protected:
-                    for p in self.requests_dir.glob("*.json"):
+                    for p in self._request_records():
                         p.unlink(missing_ok=True)
                         removed_requests += 1
                 with self._memo_lock:
@@ -1904,7 +2037,7 @@ class Cache:
         for req_path in sorted(self.requests_dir.glob("*.json")):
             try:
                 record = json.loads(req_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+            except (OSError, ValueError):
                 continue
             if not isinstance(record, dict):
                 continue
