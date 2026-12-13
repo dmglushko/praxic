@@ -5,15 +5,51 @@ to see its arguments. You can also use `python -m praxic`.
 `praxic --version` reports the installed Praxic distribution version, or
 `unknown` when no distribution metadata is available.
 
-## Plan and run an experiment
+## Find a command
 
-Both commands execute Python code without sandboxing. Use trusted scripts
-that call `experiment_main`. From the repository root, try a single branch
-of the quadrature example.
+| Task | Commands |
+| --- | --- |
+| [Launch a Python experiment](launch.md) or [cache an executable](execution.md) | `plan`, `run`, `exec` |
+| [Schedule local jobs](queue.md) and [share resources](queue-resources.md) | `queue` |
+| Distribute [Python stages](slurm.md) or [workflow sweep points](slurm-workflow.md) on Slurm | `slurm`, `cluster` |
+| [Create a starter](starters.md) or [share it offline](starter-library.md) | `new`, `starter` |
+| [Build modules](modules.md) and [test reference cases](conformance.md) | `module`, `conformance` |
+| [Run workflows](workflows.md), [assess changes](impact.md) or [approve agent jobs](approvals.md) | `workflow`, `impact`, `approval` |
+| Share a [module catalog](catalog.md) or [project](project-handoff.md) | `catalog`, `project` |
+| [Trace results](inspection.md) and [audit measurements](measurements.md) | `inspect`, `explain`, `measurements` |
+| [Check a protocol](verification.md) or [reproduce an experiment](replay.md) | `verify`, `replay` |
+| [Compare branches](comparison.md), [review tradeoffs](review.md) and [estimate uncertainty](uncertainty.md) | `compare`, `review`, `uncertainty` |
+| Export or check [tables](tables.md), [figures](figures.md) and [citations](citations.md) | `table`, `figure`, `cite` |
+| [Keep research notes](studies.md) or [copy review templates](presets.md) | `study`, `preset` |
+| [Find local documents](workspace.md), manage the cache, [transfer entries](cache-exchange.md) or hash files | `workspace`, `cache`, `exchange`, `hash` |
+| [Check the installation](doctor.md) or [edit settings](settings.md) in the terminal or Studio | `doctor`, `config`, `configure` |
+
+## Try a workflow
+
+From a directory without a `demand` subdirectory, create the
+[forecasting starter](time-series.md), inspect its sweep and review the results.
 
 ```sh
-praxic plan examples/quadrature.py --max-branches 1
-praxic run examples/quadrature.py --max-branches 1 --out first-run
+praxic new demand --preset time-series
+praxic workspace list demand --kind workflow --json
+praxic workflow plan demand
+praxic workflow run demand --out demand/run
+praxic review demand/run --protocol demand/review.json
+```
+
+Workspace discovery reads a bounded set of JSON files. Check `truncated`
+and `diagnostics` if a file you expect is missing. Use
+`workflow validate` to check a graph and its files. Only run trusted modules.
+
+## Plan and run a Python experiment
+
+`plan` and `run` execute Python code without sandboxing. Use trusted scripts
+that call `experiment_main`. From the repository root, try the
+quadrature example.
+
+```sh
+praxic plan examples/quadrature.py
+praxic run examples/quadrature.py --out first-run
 praxic inspect first-run
 ```
 
@@ -37,22 +73,11 @@ artifacts into the run directory. Verification checks their BLAKE3 digests.
 For scripts literally named `status` or `bundle`, use a path such as
 `./status` to distinguish the script from a saved-run command.
 
-## Find related commands
-
-| Task | Commands |
-| --- | --- |
-| Run a cached executable or schedule work | `exec`, `queue`, `slurm` |
-| Build and share workflows | `new`, `starter`, `module`, `conformance`, `workflow`, `catalog`, `project`, `impact`, `approval` |
-| Investigate and reproduce results | `explain`, `measurements`, `verify`, `replay` |
-| Compare results and report findings | `compare`, `review`, `uncertainty`, `table`, `study`, `preset` |
-| Manage files and cached results | `hash`, `cache`, `exchange` |
-| Check the installation and change settings | `doctor`, `config`, `configure` |
-
 ## Use commands in scripts
 
 Check command help for JSON support. Place `--json` on the command that
-accepts it, as in `praxic plan experiment.py --json`. A usage error exits
-with code 2. With `--json`, it writes one object to stdout with
-`"status": "error"` and a human-readable `error` string. Without it, usage
-errors go to stderr. Check the exit code and fields instead of matching the
-wording of the message.
+accepts it, as in `praxic plan examples/quadrature.py --json`.
+A usage error exits with code 2. With `--json`, it writes one object to
+stdout with `"status": "error"` and a human-readable `error` string.
+Without it, usage errors go to stderr. Check the exit code and fields
+instead of matching the wording of the message.

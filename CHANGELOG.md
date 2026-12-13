@@ -1,5 +1,47 @@
 # Changes
 
+## 0.9.0.dev1 (local development, unreleased)
+
+- [Browse a workspace](docs/workspace.md) in Studio or list local documents
+  with `praxic workspace list`. In Studio, draft a queue from a workflow,
+  monitor jobs and trace checked figures, tables and citations to saved branches.
+- [Share CPU, GPU and memory reservations](docs/queue-resources.md) across
+  local Linux queues. Inspect allocations in Studio or with `praxic queue resources`.
+- [Prepare a Slurm array](docs/slurm-workflow.md) with `praxic cluster`.
+  Check for changes to the reviewed workflow, settings and inputs before
+  collecting one verified result per sweep point.
+- Try [rolling-origin demand forecasting](docs/time-series.md) with the
+  time-series starter and Review preset. [Stream generated inputs](docs/resident-stream.md)
+  through a fixed-size Resident accumulator.
+- [Audit changing metrics](docs/measurements.md) across repeats even when
+  output bytes match. [Evaluations](docs/verification.md) now preserve
+  source coverage through successive evaluations.
+- [Local execution](docs/execution.md) checks external inputs for changes,
+  respects cache publication policies when sharing work and avoids a full
+  object scan on most stores below quota.
+- Cancel [MCP script plans and runs](docs/agent-jobs.md). The server waits
+  for cleanup before admitting another job.
+- [Refresh an offline kit](docs/offline-install.md) with a pinned replacement
+  wheel and the existing dependencies. Install evidence verification for
+  standalone Review without MCP.
+
+### Upgrading from 0.8
+
+- Expect some [cache misses](docs/execution.md#what-makes-a-cache-hit-valid).
+  Python stages track local imports and command keys distinguish more
+  setting types. Local `Stage.from_cli` hits also check recorded flags for
+  older enum or float subclass values that shared a key with a plain value.
+  If that ambiguity is possible, refresh affected stages before export or
+  use a fresh cache. Exchanged records lack commands and custom command
+  builders cannot be checked this way.
+- [Legacy evaluations](docs/verification.md#checking-an-evaluation) with
+  ambiguous numeric `source_branch` labels remain readable, but their
+  source coverage is unknown. Verification cannot pass and citations are
+  incomplete. Regenerate evaluations and citations from the original runs.
+- [Queue resume](docs/queue.md) reruns workflow jobs that lack a matching
+  snapshot. A script that saves a partial Praxic run now fails the job
+  even if it exits zero. It cannot release dependents or be reused on resume.
+
 ## 0.8.0
 
 - Select a [workflow point](docs/workflow-selection.md) in Studio or the CLI.
