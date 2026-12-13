@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import asdict
 from difflib import get_close_matches
 from pathlib import Path
 
@@ -171,6 +172,8 @@ def _saved_runs(prog: str) -> argparse.ArgumentParser:
     status_p.add_argument("--verify", action="store_true", help="Verify BLAKE3 digests of all present artifacts")
     status_p.add_argument("--stages", action="store_true", help="Also check intermediate stage outputs")
     status_p.add_argument("--cache-dir", "--cache", default=None, help=cache_help)
+    for command in (status_p, bundle_p):
+        command.add_argument("--json", action="store_true", help="Print artifact counts and issues as JSON")
 
     return parser
 
@@ -237,6 +240,10 @@ def _dispatch(args: argparse.Namespace, cache_type: type[Cache]) -> int:
         if args.run_cmd == "bundle":
             mode = "link" if args.link_only else "link_or_copy"
             summary = bundle_saved_run(args.directory, mode=mode, include=include, cache_dir=cache_dir)
+            if args.json:
+                status = "missing" if summary.missing else "cache_only" if summary.left_in_cache else "bundled"
+                print(json.dumps({"status": status, "scope": include, **asdict(summary)}))
+                return int(bool(summary.missing))
             parts = [
                 f"{summary.linked} linked ({_format_bytes(summary.linked_bytes)})",
                 f"{summary.copied} copied ({_format_bytes(summary.copied_bytes)})",
@@ -256,6 +263,11 @@ def _dispatch(args: argparse.Namespace, cache_type: type[Cache]) -> int:
 
         if args.run_cmd == "status":
             st = saved_run_status(args.directory, include=include, cache_dir=cache_dir, verify=args.verify)
+            if args.json:
+                status = ("corrupted" if st.corrupted else "missing" if st.missing
+                          else "cache_only" if st.cache_only else "bundled")
+                print(json.dumps({"status": status, "scope": include, "verify": args.verify, **asdict(st)}))
+                return int(bool(st.missing or st.corrupted))
             print(f"Saved run:     {args.directory}")
             print(f"Scope:         {include}")
             print(f"Bundled:       {st.bundled}/{st.total} ({_format_bytes(st.bundled_bytes)})")

@@ -165,3 +165,52 @@ def test_do_not_create_files_through_a_received_lock(received, tmp_path):
     with pytest.raises(OSError):
         bundle_saved_run(run, cache_dir=sender.root)
     assert not target.exists()
+
+
+def test_machine_readable_transfer_reports_all_object_states(received, tmp_path, capsys):
+    from praxic import cli
+
+    run, obj, sender = received
+
+    def request(command, cache, *options, code=0):
+        assert cli.main(["run", command, str(run), "--cache", str(cache), *options, "--json"]) == code
+        captured = capsys.readouterr()
+        assert captured.err == ""
+        return json.loads(captured.out)
+
+    empty = tmp_path / "empty"
+    for command in ("status", "bundle"):
+        report = request(command, empty, code=1)
+        assert report["status"] == "missing" and report["missing_objects"] == [obj.name]
+        assert report["scope"] == "outputs"
+    assert not empty.exists()
+    before = request("status", sender.root, "--stages", "--verify")
+    assert before["status"] == "cache_only" and before["cache_only"] == 1
+    assert before["verify"] is True and before["scope"] == "stages"
+    assert request("bundle", sender.root)["linked"] == 1
+    assert request("bundle", empty)["already_present"] == 1
+    after = request("status", empty, "--verify")
+    assert after["status"] == "bundled" and after["bundled"] == 1
+    bundled = run / "objects" / obj.name
+    bundled.unlink()
+    bundled.write_bytes(b"wrong")
+    assert request("status", empty)["verify"] is False
+    damaged = request("status", empty, "--verify", code=1)
+    assert damaged["status"] == "corrupted" and damaged["corrupted"] == [obj.name]
+    assert request("bundle", empty, code=2)["status"] == "error"
+
+
+def test_repeated_object_cannot_mask_an_inconsistent_size(received):
+    from praxic import saved_run_status
+
+    run, obj, sender = received
+    path = run / "report.json"
+    payload = json.loads(path.read_bytes())
+    outputs = payload["branches"][0]["outputs"]
+    desc = outputs["r"]["$artifact"]
+    outputs["again"] = {"$artifact": {**desc, "size_bytes": desc["size_bytes"] + 1}}
+    path.write_text(json.dumps(payload))
+    for fn in (saved_run_status, bundle_saved_run):
+        with pytest.raises(ValueError, match="Conflicting artifact sizes"):
+            fn(run, cache_dir=sender.root)
+    assert not (run / "objects" / obj.name).exists()

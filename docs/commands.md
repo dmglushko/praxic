@@ -81,6 +81,23 @@ historical only. Bundle checks the size and BLAKE3 digest of each object
 before publishing a hard link or copy. Status checks types and sizes.
 Add `--verify` to read and hash the contents as well.
 
+For a scripted handoff, use `praxic run status DIR --verify --json`.
+Both status and bundle accept `--json`. Their `status` describes managed
+objects in the requested `scope` (`outputs` or `stages`). Check the counts
+as well as the exit code.
+
+| Status | Meaning | Exit |
+| --- | --- | --- |
+| `bundled` | All requested objects are in the run, including the case of zero managed outputs | 0 |
+| `cache_only` | At least one object still needs the local cache | 0 |
+| `missing` | At least one required object is unavailable | 1 |
+| `corrupted` | Status found invalid bytes, size or file type | 1 |
+| `error` | The report could not be read or an operation failed, including refusal to bundle a corrupt object | 2 |
+
+Status reports `missing_objects`, `corrupted` and `external_missing` separately.
+A missing external input can prevent a rerun even when every managed output
+is bundled. The path list can contain private machine information.
+
 In Python, `load_run(path, cache=Cache(directory))` selects the fallback
 for unbundled outputs. `saved_run_status` and `bundle_saved_run` accept
 `cache_dir=directory`. The Python default is `PRAXIC_CACHE_DIR` or

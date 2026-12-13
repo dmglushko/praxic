@@ -4,6 +4,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pytest
+
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -86,12 +88,18 @@ def test_native_sort_example(tmp_path, monkeypatch):
     assert run_experiment(experiment).cache_hits == 1
 
 
-def test_smoothing_study(tmp_path):
-    from praxic import check_citation, check_figure, check_table, inspect_study_pack, restore_study, study_status
-
+@pytest.fixture
+def signal_study(tmp_path):
     root = tmp_path / "signal"
     subprocess.run([sys.executable, EXAMPLES / "smoothing_study.py", root], check=True,
                    env={**os.environ, "PRAXIC_NO_CONFIG": "1"}, timeout=30)
+    return root
+
+
+def test_smoothing_study(tmp_path, signal_study):
+    from praxic import check_citation, check_figure, check_table, inspect_study_pack, restore_study, study_status
+
+    root = signal_study
     assert check_table(root / "runs/first", root / "table")["status"] == "verified"
     assert check_figure(root / "runs/first", root / "table", root / "figure")["status"] == "verified"
     report = json.loads((root / "runs/point/report.json").read_bytes())
@@ -109,3 +117,48 @@ def test_smoothing_study(tmp_path):
     (root / "data/signal.csv").write_bytes(b"edited")
     assert study_status(book, entry_id="filter")["status"] == "stale"
     assert study_status(book, entry_id="peak")["status"] == "current"
+
+
+def test_relocate_study_reuse_work_and_trace_a_reference_change(tmp_path, signal_study):
+    from praxic import (
+        Cache, bundle_saved_run, check_figure, compare_workflow, export_exchange, import_exchange,
+        pack_project, pack_study, restore_project, restore_study, run_workflow, saved_run_status,
+        study_inventory, study_status,
+    )
+
+    book = signal_study / "study.json"
+    files = [f["path"] for f in study_inventory(book)["files"]]
+    pack_study(book, tmp_path / "study.pack", include=files)
+    pack_project(signal_study, tmp_path / "project.pack", include_inputs=True, protocol=signal_study / "review.json")
+    export_exchange(signal_study / ".praxic_cache", tmp_path / "exchange", all_requests=True)
+    signal_study.rename(tmp_path / "offline")
+
+    lab = tmp_path / "second lab"
+    lab.mkdir()
+    received = lab / "received"
+    restore_study(tmp_path / "study.pack", received)
+    assert study_status(received / "study.json")["status"] == "current"
+    run = received / "runs/first"
+    assert check_figure(run, received / "table", received / "figure")["status"] == "verified"
+    before = saved_run_status(run, cache_dir=lab / "empty")
+    assert before.missing == before.total > 0
+
+    project = lab / "project"
+    restore_project(tmp_path / "project.pack", project)
+    cache = Cache(tmp_path / "local")
+    import_exchange(cache, tmp_path / "exchange")
+    bundle_saved_run(run, cache_dir=cache.root)
+    after = saved_run_status(run, cache_dir=lab / "empty", verify=True)
+    assert after.bundled == before.total
+    repeat = run_workflow(project, cache=cache, out=project / "repeat", require_cached=True, record_impact=True)
+    assert repeat.cache_hits == 12 and repeat.cache_misses == 0
+
+    data = project / "data/clean.csv"
+    data.write_bytes(data.read_bytes().replace(b"0.1,0.0998", b"0.1,0.1001"))
+    result = compare_workflow(project, project / "repeat/workflow-snapshot.json", workspace=lab)
+    assert "smoothed" in result["unaffected"]["artifacts"]
+    rows = result["workspace"]["review"]
+    assert [r["kind"] for r in rows] == [
+        "run", "run", "citation", "table", "figure", "observation", "observation", "claim",
+    ]
+    assert rows[-1]["path"] == "received/study.json" and rows[-1]["entry_id"] == "filter"

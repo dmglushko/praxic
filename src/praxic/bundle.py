@@ -166,6 +166,19 @@ def _size(desc: Mapping[str, Any]) -> int | None:
     return size
 
 
+def _record_object(objects: dict[str, dict[str, Any]], desc: dict[str, Any]) -> None:
+    """Check all size declarations before deduplicating repeated content."""
+    name = descriptor_object_name(desc)
+    if name is None:
+        return
+    size = _size(desc)
+    previous = objects.get(name)
+    if previous is None or previous.get("size_bytes") is None:
+        objects[name] = desc
+    elif size is not None and size != previous["size_bytes"]:
+        raise ValueError(f"Conflicting artifact sizes for {name}")
+
+
 @contextlib.contextmanager
 def report_lock(directory: Path) -> Iterator[None]:
     """Lock the selected run without creating a file through a supplied link."""
@@ -289,9 +302,7 @@ def materialize_ephemeral_artifacts(
     for desc in iter_report_artifacts(payload, include=include):
         if not _descriptor_is_ephemeral(desc, cache_root):
             continue
-        obj = descriptor_object_name(desc)
-        if obj is not None and obj not in seen:
-            seen[obj] = desc
+        _record_object(seen, desc)
 
     count = 0
     missing_names: list[str] = []
@@ -346,11 +357,7 @@ def bundle_report_objects(
 
     unique: dict[str, dict[str, Any]] = {}
     for desc in iter_report_artifacts(payload, include=include):
-        if desc.get("location") == "external" or desc.get("stage") == "input":
-            continue
-        obj = descriptor_object_name(desc)
-        if obj is not None and obj not in unique:
-            unique[obj] = desc
+        _record_object(unique, desc)
 
     if not unique:
         return BundleSummary()
@@ -503,9 +510,7 @@ def report_artifact_status(
                 if not Path(raw_path).is_file():
                     external_missing.append(raw_path)
             continue
-        obj = descriptor_object_name(desc)
-        if obj is not None and obj not in unique:
-            unique[obj] = desc
+        _record_object(unique, desc)
 
     bundled = bundled_bytes = cache_only = cache_only_bytes = 0
     missing: list[str] = []
