@@ -2,13 +2,23 @@
 
 import argparse
 from contextlib import ExitStack, contextmanager
+import hashlib
 import os
 from pathlib import Path
 import stat
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
-from . import comparison, inspection, measurements, reproduction, review, uncertainty, verification
+from . import (
+    citations, comparison, inspection, measurements, reproduction, review, study, uncertainty, verification,
+)
+
+# Study responses stay small enough to read in one tool call.
+_NOTEBOOK_BYTES = 16 * 1024 * 1024
+_ENTRIES = 50
+_LINKS = 20
+_ID = 128
+_TEXT = 4000
 
 
 @contextmanager
@@ -48,7 +58,65 @@ def _evidence(root: int, name: str, *, csv=False, protocol=False):
             raise ValueError("Invalid evidence, path or tool arguments.") from None
 
 
-def _server(root: int):
+def _notebook(root: int, name: str) -> tuple[str, dict[str, Any]]:
+    """Read and validate one notebook in memory without opening its linked files."""
+    with _evidence(root, name, protocol=True) as path:
+        with path.open("rb") as stream:
+            raw = stream.read(_NOTEBOOK_BYTES + 1)
+        if len(raw) > _NOTEBOOK_BYTES:
+            raise ValueError("Notebook too large")
+        data = study._json(raw)
+        study._validate(data, Path(name).name)
+    return hashlib.sha256(raw).hexdigest(), data
+
+
+def _clip(text: str) -> dict[str, Any]:
+    return {"text": text[:_TEXT], "text_truncated": len(text) > _TEXT}
+
+
+def _relations(links: dict[str, list[str]]) -> dict[str, Any]:
+    return {kind: {"count": len(ids), "ids": ids[:_LINKS]} for kind, ids in links.items()}
+
+
+def _study_summary(
+    digest: str, data: dict[str, Any], entry_id: str | None, kind: str | None, text: bool,
+) -> dict[str, Any]:
+    entries = data["entries"]
+    known = {item["id"]: item["kind"] for item in entries}
+    if any(len(key) > _ID for key in known):
+        raise ValueError(f"Entry IDs longer than {_ID} characters are not supported.")
+    # Keep client-supplied values out of error messages.
+    if entry_id is not None and entry_id not in known:
+        raise ValueError("Unknown entry ID.")
+    if entry_id is not None and kind is not None and known[entry_id] != kind:
+        raise ValueError("The entry has a different kind.")
+    selected = study._select(data, entry_id, kind)
+    result = {
+        "format_version": data["format_version"], "notebook_sha256": digest, "entry_count": len(entries),
+        "kinds": {name: sum(item["kind"] == name for item in entries) for name in study.KINDS},
+        "links": {name: sum(len(item[name]) for item in entries) for name in study._LINKS},
+        "selected": len(selected), "truncated": len(selected) > _ENTRIES,
+        "text": "shown" if text else "hidden", "entries": [],
+    }
+    if text:
+        title = _clip(data["title"])
+        result |= {"title": title["text"], "title_truncated": title["text_truncated"]}
+    for item in selected[:_ENTRIES]:
+        files: dict[str, int] = {}
+        for record in item["files"]:
+            files[record["kind"]] = files.get(record["kind"], 0) + 1
+        summary = {
+            "id": item["id"], "kind": item["kind"], "files": files,
+            "outgoing": _relations({name: item[name] for name in study._LINKS}),
+            "incoming": _relations(item["incoming"]),
+        }
+        if text:
+            summary |= _clip(item["text"])
+        result["entries"].append(summary)
+    return result
+
+
+def _server(root: int, *, study_text: bool = False):
     from mcp.server.fastmcp import FastMCP
     from mcp.types import ToolAnnotations
 
@@ -128,12 +196,47 @@ def _server(root: int):
             "checks": [{k: check[k] for k in ("name", "kind", "status")} for check in result["checks"]],
         }
 
+    @server.tool(annotations=hints)
+    def cite_result(run: str, branch: int, output: str | list[str | int]) -> dict[str, Any]:
+        """Return a citation for one saved output by branch index and literal field path. Writes no file."""
+        with _evidence(root, run) as report:
+            return citations.cite_result(report, branch=branch, output=output)
+
+    @server.tool(annotations=hints)
+    def check_citation(run: str, citation: str | dict[str, Any]) -> dict[str, Any]:
+        """Check a citation object, or a relative citation JSON file, against a relative run."""
+        with ExitStack() as stack:
+            report = stack.enter_context(_evidence(root, run))
+            if isinstance(citation, str):
+                citation = stack.enter_context(_evidence(root, citation, protocol=True))
+            return citations.check_citation(report, citation)
+
+    @server.tool(annotations=hints)
+    def inspect_study(
+        notebook: str, entry_id: str | None = None,
+        kind: Literal["question", "hypothesis", "claim", "observation"] | None = None,
+        include_text: bool = False,
+    ) -> dict[str, Any]:
+        """Summarize entry kinds, file counts and links in a relative study notebook.
+
+        Note text, the title and file paths stay hidden. Linked files are never opened.
+        include_text shows one entry's text with entry_id, if the server allows it.
+        """
+        if include_text and not study_text:
+            raise ValueError("Note text is disabled. The operator can enable it with --allow-study-text.")
+        if include_text and entry_id is None:
+            raise ValueError("Select one entry with entry_id to include its text.")
+        digest, data = _notebook(root, notebook)
+        return _study_summary(digest, data, entry_id, kind, include_text)
+
     return server
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True, help="directory of shareable evidence")
+    parser.add_argument("--allow-study-text", action="store_true",
+                        help="let inspect_study return the text of one selected note on request")
     args = parser.parse_args()
     if not hasattr(os, "O_PATH") or not Path("/proc/self/fd").is_dir():
         parser.error("The evidence server requires Linux with /proc mounted.")
@@ -143,7 +246,7 @@ def main():
         parser.error("--root must be an accessible directory")
     try:
         try:
-            server = _server(root)
+            server = _server(root, study_text=args.allow_study_text)
         except ModuleNotFoundError as exc:
             if exc.name not in {"mcp", "mcp.server.fastmcp"}:
                 raise
