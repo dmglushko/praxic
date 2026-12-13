@@ -1,5 +1,20 @@
 # Changes
 
+## 0.5.0
+
+- Create one of six [running projects](docs/starters.md) with `praxic new`.
+  Edit typed connections and parameter sweeps in [Studio](docs/workflow-studio.md)
+  or through [Python](docs/authoring.md).
+- Limit new requests during workflow runs, inspect saved branches and
+  [check the effect of changes](docs/impact.md). A changed declaration
+  during a checked run makes the saved evidence incomplete.
+- Check Python distribution pins for modules. Queue both scripts and
+  workflows with fingerprints for declared inputs and code.
+- Preview a [project handoff](docs/project-handoff.md), transfer optional
+  settings and selectively share [study evidence](docs/study-exchange.md).
+- Allow an operator to approve a fully pinned workflow on the separate
+  [MCP jobs server](docs/agent-jobs.md).
+
 ## 0.4.0
 
 - Configure a project or a machine with [Studio or the CLI](docs/settings.md).

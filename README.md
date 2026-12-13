@@ -23,7 +23,7 @@ agent tools and executable publications.
   Keep intermediate objects in one process with a budget per device.
 - **Building an experiment?** Use the full runner for Python stages,
   [typed modules](docs/modules.md), adaptive branching and parallel work.
-  Add [Studio](docs/settings.md) for a desktop settings window.
+  Use [Studio](docs/workflow-studio.md) to edit, run and share a workflow visually.
 
 The [installation guide](docs/installation.md) has direct GitHub installs
 for each package, optional dependencies and a worked example with GNU sort.
@@ -31,9 +31,11 @@ The small packages share on-disk caches and reports with the full runner.
 
 ## Create a working project
 
-With the full installation, start with a small numerical experiment.
+Using Python 3.11 or newer in a Linux or WSL virtual environment, create
+a numerical study with two methods and two refinement levels.
 
 ```sh
+python -m pip install git+https://github.com/dmglushko/praxic.git
 praxic new decay --preset numerical-simulation
 cd decay
 praxic workflow run . --out run
@@ -55,11 +57,13 @@ python -m pip install 'praxic[studio] @ git+https://github.com/dmglushko/praxic.
 praxic configure
 ```
 
-Select a profile, inspect the metrics of a scientific preset and create a
-synthetic example. Set local CPU, GPU and cache limits in **Machine**.
-Keep portable defaults in **Project**.
+Select a profile and preset, then choose **New project**. Work in a
+[visual editor](docs/workflow-studio.md) with typed connections, parameter
+sweeps and a review of the proposed work before it runs. The
+[settings window](docs/settings.md) keeps shared defaults in **Project**
+and local CPU, GPU and cache limits in **Machine**.
 
-![Praxic Studio project settings](docs/images/studio.png)
+![Praxic Studio editing a signal-processing workflow](docs/images/workflow.png)
 
 For a headless installation, omit `[studio]` and run the same operations
 from a terminal in a fresh directory.
@@ -131,7 +135,8 @@ modules and compares six combinations of method and window size.
 
 ```sh
 praxic workflow plan examples/modules
-praxic workflow run examples/modules --out runs/smoothing
+praxic workflow run examples/modules --out runs/smoothing --record-impact
+praxic impact check examples/modules runs/smoothing/workflow-snapshot.json
 praxic review runs/smoothing --protocol examples/modules/workflow-review.json --html runs/smoothing.html
 praxic project pack examples/modules -o smoothing.praxic --protocol examples/modules/workflow-review.json
 ```
@@ -139,7 +144,8 @@ praxic project pack examples/modules -o smoothing.praxic --protocol examples/mod
 The [handoff](docs/project-handoff.md) includes module code and hashes of
 the required inputs. Raw input bytes stay local by default. Share versions
 through a [module catalog](docs/catalog.md), send [selected cache results](docs/cache-exchange.md)
-or prepare an [offline installation](docs/offline-install.md).
+package [selected study evidence](docs/study-exchange.md) or prepare an
+[offline installation](docs/offline-install.md).
 The [contribution guide](CONTRIBUTING.md) walks through an independent
 numerical method and its tests.
 

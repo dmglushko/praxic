@@ -53,6 +53,7 @@ edited.save()
   Omit choices to share an existing axis. To change only one participant in a
   shared sweep, give it a new axis name. `clear_setting(node, key)` removes
   either kind of override. An axis disappears when its last user goes away.
+- `set_label(name, value)` sets a shared scalar output. Use `None` to remove it.
 - `select(section, alias, ref)` sets or replaces a result in `"artifacts"` or
   `"metrics"`. Pass `None` for the reference to deselect the alias.
 - Drafts can lack required bindings, settings or results. `validate()` returns

@@ -102,3 +102,10 @@ A current entry means its recorded files and prerequisites match their
 snapshots. An entry with no such files has nothing to check. Hashes cannot
 authenticate a notebook that someone has also edited. Preserve a trusted
 copy or use version control to review changes to the notes and hashes.
+
+## Send a subset to a colleague
+
+Use [study archives](study-exchange.md) to preview and share linked entries
+together with specific evidence files. Selected runs with original branch
+indices are valid notebook citations. They remain partial for comparison
+and verification.

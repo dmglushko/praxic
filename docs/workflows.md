@@ -114,3 +114,13 @@ raises `WorkflowError` on invalid input. A loaded `Workflow` is also a callable
 pipeline for `run_experiment`. Both `plan_workflow` and `run_workflow` accept
 a path or loaded workflow and an optional `cache=Cache(...)`. The Python
 runner returns an `ExperimentReport` and saves it only when given `out=`.
+
+## Check before running
+
+Use [Studio](workflow-studio.md) or [a Python draft](authoring.md) for
+checked edits. `praxic workflow plan . --json` returns `settings_sha256`,
+a digest of the effective Praxic settings. Pass it to `praxic workflow run`
+with `--expect-settings DIGEST` to refuse a launch when those defaults
+have changed. Keep explicit command options the same as well. Choose
+`--record-impact` to [check workflow files](impact.md) at the start and
+end of the run and retain a snapshot for later comparisons.

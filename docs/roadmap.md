@@ -16,7 +16,7 @@ command or compare a CSV file should be able to stop there.
 | 1. Independent tools | Cache one command, branch on results, review an existing dataset and check saved evidence | Available |
 | 2. Research projects | Install a preset, contribute a method, configure two machines, move a project and control its resources | Available locally and offline |
 | 3. Shared studies | Explore results visually, trace claims, collaborate through a catalog and give an agent bounded tasks | Local tools available, shared services planned |
-| 4. Research environment | Edit methods and workflows visually, refresh affected results and manage distributed experiments | Planned |
+| 4. Research environment | Edit methods and workflows visually, refresh affected results and manage distributed experiments | Visual workflow editing and impact checks available, distributed management planned |
 | 5. Executable publications and discovery | Reproduce figures independently, evaluate new algorithms against protected tests and prioritize experiments by expected value | Research |
 
 The stages overlap. The sections below distinguish working features from
@@ -93,7 +93,9 @@ any incompatible request before allocating resources.
 parameters, ranges, resources, files and identity. Scaffold a module,
 validate and inspect it without execution, then run it explicitly.
 [Workflows](workflows.md) connect compatible named ports and can sweep
-settings across several methods.
+settings across several methods. The [draft editor](authoring.md) and
+[Studio](workflow-studio.md) validate connections without running code.
+Modules can require exact installed versions of Python distributions.
 
 **Planned.**
 
@@ -124,7 +126,8 @@ port and mismatch before an expensive job starts.
 
 **Available.** [Presets](presets.md) describe cases, controlled variables, methods,
 progress, quality, cost, direction, units, scales and constraints. A lab
-can customize one in a text file and start from runnable synthetic data.
+can customize a text file or generate a [runnable project](starters.md)
+for each of the six presets, with editable code, data and a protocol.
 The [contribution guide](../CONTRIBUTING.md) and its
 [decay example](../examples/contributions/decay) show how to propose a
 new method and validate it on a second installation.
@@ -156,7 +159,8 @@ can start from plain measurements from a different tool.
 packages](replay.md) carry explicitly selected code and input files.
 
 **Available.** [Project archives](project-handoff.md) list inputs by
-digest and omit their bytes by default. [Offline catalogs](catalog.md)
+digest and omit their bytes by default. [Study archives](study-exchange.md)
+preserve linked claims and selected evidence. [Offline catalogs](catalog.md)
 support exact locks for modules. [Cache exchange](cache-exchange.md)
 checks content, detects conflicts and omits the producer's timings.
 
@@ -189,7 +193,8 @@ restricted data lists exactly what a local data steward must provide.
 parallel under a core budget and supports a pool of workers.
 
 **Available.** A [local queue](queue.md) schedules dependencies, priorities,
-timeouts, retries and resumable output. Jobs reserve CPUs, memory and
+timeouts, retries and resumable output for scripts and typed workflows.
+Jobs reserve CPUs, memory and
 visible GPUs. [Slurm scripts](slurm.md) handle planning, workers and
 collection. These have local integration tests with scheduler substitutes.
 A real cluster trial is still needed.
@@ -310,13 +315,15 @@ source, transformation, units, method and decision rule.
 ## 10. Studio and reactive development
 
 **Available.** [Studio](settings.md) edits the same files as the CLI,
-creates synthetic preset examples, shows hardware diagnostics and writes
-interactive Review pages. Both interfaces work offline.
+creates runnable starter projects and shows hardware diagnostics. The
+[visual editor](workflow-studio.md) connects typed ports, generates
+setting forms, edits parameter sweeps, previews commands, launches local
+jobs with budgets and writes interactive Review pages. Inspect saved
+branches and [trace changes](impact.md) through connected modules.
 
-**Planned.** Add a project browser and visual stage editor, typed port
-connections, forms generated from module settings and an experiment
-builder for comparisons and adaptive decisions. Preview the generated
-description and the equivalent Python or CLI invocation. Preserve source
+**Planned.** Add a project browser, a module authoring environment and
+an experiment builder for comparisons and adaptive decisions. Preview
+the equivalent Python invocation. Preserve source
 extensions that cannot round-trip through a graphical editor.
 
 Provide build diagnostics, test results, dependency inspection, live logs,
@@ -336,8 +343,8 @@ A colleague can reproduce the workflow without installing Studio.
 and a read-only server restricted to saved evidence. [Inspection](inspection.md)
 traces likely downstream file dependencies. The [launcher](launch.md)
 supports stage request budgets and timeouts. A separate [MCP job
-server](agent-jobs.md) accepts named, operator-approved jobs with pinned
-files and persistent request limits. Trusted code still has the operating
+server](agent-jobs.md) accepts named scripts and workflows with operator-approved
+file pins and persistent request limits. Trusted code still has the operating
 system permissions of the account running it.
 
 **Planned.** Use the same operations in Python, the CLI, MCP and Studio.

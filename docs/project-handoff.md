@@ -104,3 +104,22 @@ protocol=None, preset=None, settings=None)`, `inspect_project(archive)` and
 `restore_project(archive, directory, *, inputs=None)`. Each returns the archive
 inventory. Pass a dictionary of workflow input names to local paths as
 `inputs`. The inventory's `included` flags always describe the archive.
+
+## Preview before sharing
+
+```sh
+praxic project pack examples/modules --dry-run --protocol examples/modules/workflow-review.json
+```
+
+Preview lists roles, sizes, logical paths, digests and which bytes travel.
+In Python, call `project_inventory(workflow, **options)` with the same
+options you intend to use for packing. Pass its dictionary to
+`pack_project(workflow, archive, expected=inventory, **options)` to refuse
+changes since the preview. When restoring, use `inspect_project(archive)`
+then `restore_project(archive, directory, expected=inventory, inputs=...)`.
+[Studio](workflow-studio.md) performs these checks in both directions.
+
+Names, metadata, source code, arguments, settings and optional evidence can
+contain identifying details. Praxic rejects certain reserved names and
+recognizable local paths in declarations. Review the content independently
+before sending the archive.

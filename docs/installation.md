@@ -12,7 +12,7 @@ Review package can also analyze files on Windows and macOS. Isolated
 | Keep CPU and GPU objects in memory | `python -m pip install ./packages/resident` | `praxic_resident` | Python only |
 | Cache a command-line program | `python -m pip install ./packages/cache` | `praxic_cache` | `praxic-cache` |
 | Run experiments and use all the above APIs | `python -m pip install .` | `praxic` | `praxic` |
-| Configure projects on a desktop | `python -m pip install '.[studio]'` | `praxic` | `praxic configure` |
+| [Edit and run projects on a desktop](workflow-studio.md) | `python -m pip install '.[studio]'` | `praxic` | `praxic configure` |
 
 The runner and cache depend on `blake3`. The full package includes the same
 source modules as the smaller distributions under its own name. You can

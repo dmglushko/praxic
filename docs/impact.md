@@ -42,6 +42,7 @@ The top-level object contains exactly these fields.
 | `id` | SHA-256 of the object without this field |
 | `branches` | Product of sweep lengths |
 | `inputs` | External name to object with `type` and file `sha256` |
+| `sweep_order` | Axis names in declaration order. Reordering can change which branches a capped run visits |
 | `sweeps` | Axis name to object with `count` and ordered choice array `sha256` |
 | `labels` | Label name to value digest |
 | `nodes` | Node name to the record described below |
@@ -75,7 +76,7 @@ Hashes of small choice sets or settings can be guessed. Treat snapshots accordin
 `praxic_impact` is integer 1 and `potential_only` is true. `original` and
 `current` are complete snapshots. `changed` indicates unequal identities.
 `changes` lists changed names under `inputs`, `sweeps`, `labels`, `artifacts`,
-`metrics`, `manifests` and `axis_bindings`.
+`metrics`, `manifests`, `axis_bindings` and `sweep_order`.
 
 `direct` maps nodes to causes such as `added`, `removed`, `entry`, `code`,
 `contract`, `bindings`, `inputs.signal`, `setting.window` or `sweep.window`.
@@ -88,3 +89,23 @@ for removals and rewiring.
 `metrics` arrays. A changed selection affects the old and new result aliases
 even when every calculation stays the same. Editing only workflow labels leaves
 all three affected lists empty.
+
+## Bind an impact check to a run
+
+```sh
+praxic workflow run examples/modules --out first --record-impact
+praxic impact check examples/modules first/workflow-snapshot.json
+```
+
+The Python equivalent is `run_workflow(path, out="first", record_impact=True)`.
+The runner hashes the declared files and workflow before execution and
+checks again before saving. Equal snapshots produce `workflow-snapshot.json`
+and a matching `workflow_evidence.snapshot_id` in the report. When the files
+change or disappear, the command returns a nonzero exit code and status
+`changed`. All affected evidence in this run is withheld from successful
+comparisons. The results remain in the saved report with a branch error.
+
+Checks do not lock the project, authenticate the producer or detect a file
+changed and reverted between reads. They do not cover undeclared inputs.
+Keep files stable throughout an experiment. A clean check alone cannot
+establish reproducibility.

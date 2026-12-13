@@ -25,3 +25,7 @@ praxic-review review demo/observations.csv --protocol demo/review.json --html de
 
 Study notebooks currently require POSIX. Run `praxic-review --help` to see the CLI. See the [review guide](https://github.com/dmglushko/praxic/blob/main/docs/review.md)
 for a worked CSV example.
+
+On POSIX systems, use `praxic-review study pack` to share
+[selected notes and evidence](../../docs/study-exchange.md) with a collaborator.
+The recipient can inspect and restore them with this distribution alone.

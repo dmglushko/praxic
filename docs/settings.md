@@ -15,7 +15,8 @@ installation details. Saving is explicit.
 
 1. Choose **Project** for settings to share. Select a profile and a
    scientific preset. The table shows the corresponding starting metrics.
-2. Choose **Create example** to write synthetic observations and a protocol
+2. Choose **New project** to open a [runnable starter](workflow-studio.md)
+   in the visual editor. Choose **Sample CSV** for synthetic observations and a protocol
    to a new folder. **Review** can turn them into an [offline page](visual-review.md).
    The preset supplies an example. It does not choose thresholds or change
    a protocol for existing results.
@@ -130,7 +131,7 @@ are rejected. An example project file follows.
 | --- | --- |
 | `profile`, `preset` | A profile above and one of the six [built-in preset names](presets.md) |
 | `execution` | `cores`, `lazy`, `repeats`, `warmup`, `continue_on_error`, `max_branches` for local scripts and workflows. A branch limit marks results partial. |
-| `launch` | `timeout_s` for `praxic plan` and `praxic run`, plus `max_new_stage_executions` for `run`. A stage request can include several measured processes. See [launcher limits](launch.md). |
+| `launch` | `timeout_s` for `praxic plan`, `praxic run` and Studio runs, plus `max_new_stage_executions` for script and workflow commands and Studio. A stage request can include several measured processes. See [launcher limits](launch.md). |
 | `cache` | `mode` is `use`, `refresh`, `read_only` or `off`. `verify_hashes` checks cached bytes. `bundle` is `link` for final outputs on the same filesystem, `outputs` to allow a copy or `stages` to include intermediates. |
 | `resident` | `cpu_mb` and `gpu_mb` cap tracked live values per device. `max_cached` limits released, unpinned results kept for reuse. |
 | `replay` | `cores`, `timeout_s`, `memory_mb` per-process address space and `scratch_mb` for the [isolated replay](replay.md). |
