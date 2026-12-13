@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import stat
 from contextlib import contextmanager
@@ -213,6 +214,16 @@ class WorkflowDraft:
                 setting.check(value)
         self.data.setdefault("sweeps", {})[axis] = values[:]
         self._assign(node, key, {"sweep": axis})
+
+    def set_label(self, name: str, value: str | bool | int | float | None) -> None:
+        """Assign a scalar result label or remove it with None."""
+        self._available("labels", name)
+        if value is None:
+            self.data.get("labels", {}).pop(name, None)
+        elif type(value) not in (str, bool, int, float) or (type(value) is float and not math.isfinite(value)):
+            raise WorkflowError(f"labels.{name}: expected a finite scalar")
+        else:
+            self.data.setdefault("labels", {})[name] = value
 
     def select(self, section: str, alias: str, ref: str | None) -> None:
         """Set an artifact or metric alias. Pass None to deselect."""

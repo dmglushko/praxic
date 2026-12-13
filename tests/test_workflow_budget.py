@@ -121,3 +121,22 @@ def test_enclosing_launch_control(run, tmp_path, monkeypatch):
     assert outer.used == 1 and not Path("refused").exists()
     assert run(LIMIT, 3)["new_stage_executions"] == 3
     assert outer.used == 4
+
+
+def test_snapshot_is_optional_and_compact(run):
+    result = run("--record-impact", "--summary-only")
+    raw = json.loads(Path("run/workflow-snapshot.json").read_bytes())
+    assert result["status"] == "ok" and result["snapshot_id"] == raw["id"]
+    assert "rows" not in result
+    assert "snapshot_id" not in run(out="plain")
+    assert not Path("plain/workflow-snapshot.json").exists()
+
+
+def test_no_snapshot_for_mid_run_file_drift(run):
+    entry = Path("number/number.py")
+    with entry.open("a") as file:
+        file.write('Path("workflow.json").write_text(Path("workflow.json").read_text().replace("[1, 2, 3]", "[1, 2, 4]"))\n')
+    result = run("--record-impact", code=1)
+    assert result["status"] == "changed" and "changed" in result["error"]
+    assert Path("run/report.json").exists()
+    assert not Path("run/workflow-snapshot.json").exists()

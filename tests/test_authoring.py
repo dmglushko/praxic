@@ -227,3 +227,18 @@ def test_cannot_rewrite_declared_input(existing):
     with pytest.raises(WorkflowError, match="declared input"):
         draft.save()
     assert "self" not in load_workflow(existing).inputs
+
+
+def test_label_edits_preserve_types_and_names(tmp_path):
+    draft = WorkflowDraft(tmp_path)
+    for value in (True, 1, 1.0, "1"):
+        draft.set_label("seed", value)
+        assert type(draft.data["labels"]["seed"]) is type(value)
+    for bad in ([], {}, float("inf"), float("nan")):
+        with pytest.raises(WorkflowError):
+            draft.set_label("seed", bad)
+    with pytest.raises(WorkflowError):
+        draft.set_label("invalid.name", 1)
+    assert draft.data["labels"] == {"seed": "1"}
+    draft.set_label("seed", None)
+    assert draft.data["labels"] == {}
