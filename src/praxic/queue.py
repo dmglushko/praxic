@@ -18,6 +18,7 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any
 
+from ._evidence import load_json
 from .driver import _sigterm_as_exit
 from .engine import detect_gpus
 from .memory import MemoryProbe
@@ -84,7 +85,7 @@ def plan_queue(plan: str | Path, *, cores: int | None = None, memory_mb: int | N
                gpu_ids: Sequence[str | int] | None = None) -> dict[str, Any]:
     """Validate a version 1 plan without importing or executing its scripts."""
     path = Path(plan).absolute()
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw = load_json(path.read_bytes())
     _fields(raw, ("version", "limits", "jobs"), "plan")
     if _integer(raw.get("version"), "version") != 1:
         raise ValueError("expected queue version 1")
@@ -106,7 +107,9 @@ def plan_queue(plan: str | Path, *, cores: int | None = None, memory_mb: int | N
             raise ValueError(f"{name}: missing script {target}")
         job["script"] = str(target)
         digest.update(str(target).encode())
-        digest.update(hashlib.sha256(target.read_bytes()).digest())
+        script_digest = hashlib.sha256(target.read_bytes())
+        job["script_sha256"] = script_digest.hexdigest()
+        digest.update(script_digest.digest())
         deps = job.setdefault("depends_on", [])
         if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
             raise ValueError(f"{name}: expected a depends_on list of ids")
@@ -188,6 +191,7 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
         for name in TopologicalSorter(graph).static_order():
             old = prior[name]
             if (old["state"] == "succeeded" and Path(old["output"]).is_dir()
+                    and old.get("script_sha256") == jobs[name]["script_sha256"]
                     and all(jobs[d]["state"] == "succeeded" for d in graph[name])):
                 jobs[name].update(state="succeeded", reason="reused previous success", output=old["output"])
     root.mkdir(parents=True, exist_ok=False)
@@ -270,6 +274,9 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
             job.update(cpu_ids=free_cpus[:n], gpu_ids=free_gpus[:g], attempts=job["attempts"] + 1)
             job.pop("returncode", None)
             try:
+                if hashlib.sha256(Path(job["script"]).read_bytes()).hexdigest() != job["script_sha256"]:
+                    change(job, "failed", "script changed after planning")
+                    continue
                 active[name] = _launch(job, root / "jobs" / name / str(job["attempts"]))
             except OSError as exc:
                 failure(job, f"launch error: {exc}")

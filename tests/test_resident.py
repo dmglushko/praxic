@@ -564,3 +564,14 @@ def test_real_gpu_buffers_stay_on_the_device():
         assert c_ptr in freed and s.usage("cuda:0") == 64 * mib
     gc.collect()
     assert len(freed) == 3
+
+
+def test_keyword_order_is_visible_to_a_resident_step():
+    def values(**kwargs):
+        return list(kwargs.values())
+
+    with ResidentSession() as session:
+        first = session.call(values, settings={"a": 1, "b": 2}, key="order", nbytes=len)
+        second = session.call(values, settings={"b": 2, "a": 1}, key="order", nbytes=len)
+        assert session.get(first) == [1, 2]
+        assert session.get(second) == [2, 1]

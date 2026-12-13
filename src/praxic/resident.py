@@ -105,7 +105,7 @@ def _freeze(value: Any, where: str) -> tuple:
     if isinstance(value, dict):
         if not all(isinstance(k, str) for k in value):
             raise TypeError(f"{where}: dict keys must be strings")
-        return ("dict", tuple((k, _freeze(value[k], where)) for k in sorted(value)))
+        return ("dict", tuple((k, _freeze(v, where)) for k, v in value.items()))
     if isinstance(value, Handle):
         raise TypeError(f"{where}: pass handles as positional inputs, not inside settings")
     raise TypeError(

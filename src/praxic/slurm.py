@@ -55,7 +55,7 @@ cd -- {quote(str(root))}
     if gpus:
         worker_options.append(f"--gpus={gpus}")
 
-    worker = header + setup + f"exec srun {command} --pool-worker {run_id} --time-limit {time}\n"
+    worker = header + setup + f"exec srun --cpus-per-task={cpus} {command} --pool-worker {run_id} --time-limit {time}\n"
     collect = header + setup + f'exec {command} --pool-collect {run_id} --out "${{1:?missing results path}}"\n'
     launcher = header + f"""here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 {setup}

@@ -1427,8 +1427,9 @@ class PoolWorker:
         if self._engine is None:
             topo = CpuTopology.detect()
             slurm_cpus = os.environ.get("SLURM_CPUS_PER_TASK")
-            if slurm_cpus and slurm_cpus.isdigit() and int(slurm_cpus) != topo.size:
-                self._log(f"warning: {topo.size} schedulable CPUs (affinity) but SLURM_CPUS_PER_TASK={slurm_cpus}; using {topo.size}")
+            if slurm_cpus and slurm_cpus.isdigit() and 0 < int(slurm_cpus) < topo.size:
+                self._log(f"Restricting {topo.size} available CPUs to SLURM_CPUS_PER_TASK={slurm_cpus}")
+                topo = topo.restricted(topo.cpus[:int(slurm_cpus)])
             self._engine = EngineExecutor(
                 self._executor or LocalExecutor(), topology=topo, history=self.cache.stage_history, gpus=detect_gpus()
             )

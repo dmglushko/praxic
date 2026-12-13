@@ -47,7 +47,7 @@ def cluster(tmp_path, monkeypatch):
     monkeypatch.setenv("PRAXIC_POOL_NODE_LOCAL", "")
     monkeypatch.setenv("PRAXIC_POOL_POLL_S", "0.05")
     for name, body in {
-        "srun": 'exec "$@"',
+        "srun": '[[ $1 == --cpus-per-task=2 ]]; export SLURM_CPUS_PER_TASK=2; shift; exec "$@"',
         "sbatch": r"""
 printf '%s\n' "$*" >> calls
 if [[ " $* " == *" ./worker.sh "* ]]; then

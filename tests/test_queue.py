@@ -179,3 +179,16 @@ if __name__ == "__main__":
     assert result["state"] == "succeeded", Path(job["stderr"]).read_text()
     assert Path(job["output"]).is_dir()
     assert json.loads(Path(job["stdout"]).read_text())
+
+
+def test_changed_script_cannot_become_a_reusable_success(plan, tmp_path):
+    changed = tmp_path / "later.py"
+    changed.write_text(SCRIPT)
+    (tmp_path / "edit.py").write_text(
+        "from pathlib import Path\nPath(__file__).with_name('later.py').write_text('pass')\n"
+    )
+    path = plan(dict(id="edit", script="edit.py"), dict(id="later", script="later.py", depends_on=["edit"]))
+    result = run_queue(path, tmp_path / "out")
+    assert result["state"] == "failed"
+    assert result["jobs"][1]["reason"] == "script changed after planning"
+    assert not (tmp_path / "later.started").exists()
