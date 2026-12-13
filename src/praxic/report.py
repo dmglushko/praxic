@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import fcntl
 import json
 import math
 import os
@@ -22,6 +21,7 @@ from .bundle import (
     materialize_ephemeral_artifacts,
     _load_saved_payload,
     prune_replaced_objects,
+    report_lock,
     validate_bundle_options,
 )
 from .cache import Artifact
@@ -516,13 +516,7 @@ class ExperimentReport:
         out_dir = Path(directory)
         report_json = out_dir / "report.json"
         out_dir.mkdir(parents=True, exist_ok=True)
-        with (out_dir / ".report.lock").open("a") as lock_fp:
-            try:
-                fcntl.flock(lock_fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise RuntimeError(f"Another process is saving a report into {out_dir}") from None
-            except OSError:
-                pass  # filesystem without flock support: proceed unlocked
+        with report_lock(out_dir):
             if report_json.exists() and not overwrite:
                 raise FileExistsError(f"{report_json} already exists; pass overwrite=True to replace it")
 
@@ -576,6 +570,7 @@ class ExperimentReport:
                 mode=bundle,
                 include=include,
                 cache_root=self.cache_root,
+                live_artifacts=True,
             )
             self._last_bundle_summary = summary
 
@@ -587,7 +582,7 @@ class ExperimentReport:
             warnings.warn(
                 f"{summary.left_in_cache} result file(s) ({format_bytes(summary.left_in_cache_bytes)}) "
                 f"left in {where}: different filesystem. Keep them with: "
-                f"python3 -m praxic run bundle {out_dir}",
+                f"python3 -m praxic run bundle {out_dir} --cache-dir {where}",
                 stacklevel=2,
             )
         return out_dir

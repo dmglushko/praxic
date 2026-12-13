@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
+from .bundle import descriptor_object_name
 from .cache import Artifact, _SAFE_EXT_RE, _validate_hex64
 
 __all__ = [
@@ -231,7 +232,7 @@ def decode(
     bundle_objects_dir: Path | None = None,
     bundled_names: set[str] | frozenset[str] | None = None,
 ) -> Any:
-    """Inverse of `encode`. Resolves bundled objects first, then `objects_dir`, then saved `path`."""
+    """Resolve managed objects by name under the bundle or the caller's cache."""
 
     def dec(v: Any) -> Any:
         if isinstance(v, list):
@@ -244,25 +245,18 @@ def decode(
                 path = Path(d["path"])
                 cid = d["content_id"]
                 ext = d.get("ext")
-                obj = d.get("object")
-                inferred_obj = obj
-                if inferred_obj is None and d.get("stage") != "input" and _validate_hex64(cid):
-                    inferred_ext = ext or _infer_ext(path, cid)
-                    if inferred_ext is not None:
-                        inferred_obj = f"{cid}{inferred_ext}"
-                        if ext is None:
-                            ext = inferred_ext
-                resolved = False
-                if inferred_obj and bundle_objects_dir is not None:
-                    if bundled_names is not None:
-                        if inferred_obj in bundled_names:
-                            path = bundle_objects_dir / inferred_obj
-                            resolved = True
-                    elif (bundle_objects_dir / inferred_obj).is_file():
-                        path = bundle_objects_dir / inferred_obj
-                        resolved = True
-                if not resolved and obj and objects_dir is not None:
-                    path = objects_dir / obj
+                obj = descriptor_object_name(d)
+                if obj:
+                    ext = obj[64:]
+                    if objects_dir is not None:
+                        path = objects_dir / obj
+                    if bundle_objects_dir is not None:
+                        candidate = bundle_objects_dir / obj
+                        bundled = obj in bundled_names if bundled_names is not None else candidate.is_file()
+                        if bundled:
+                            path = candidate
+                    if path.is_symlink() or (path.exists() and not path.is_file()):
+                        raise ValueError(f"Expected a regular object without symlinks: {obj}")
                 return Artifact(
                     path=path,
                     content_id=cid,

@@ -13,8 +13,9 @@ from __future__ import annotations
 import contextlib
 import errno
 import fcntl
-import json
+import hashlib
 import os
+import stat
 import uuid
 import warnings
 from collections.abc import Iterator, Mapping
@@ -22,9 +23,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .cache import Cache, _LINK_UNSUPPORTED_ERRNOS, _SAFE_EXT_RE, _validate_hex64
-from .hashing import blake3_file
+from blake3 import blake3
+
+from ._evidence import check_saved_report, load_json
 from ._format import format_bytes as format_bytes
+from .cache import Cache, _LINK_UNSUPPORTED_ERRNOS, _SAFE_EXT_RE, _validate_hex64
 
 BUNDLE_MODES = ("link", "link_or_copy", "none")
 BUNDLE_INCLUDES = ("outputs", "stages")
@@ -105,18 +108,18 @@ def descriptor_object_name(desc: Mapping[str, Any]) -> str | None:
         return None
     cid = desc.get("content_id")
     if not _validate_hex64(cid):
-        return None
+        raise ValueError("Invalid artifact content ID")
     obj = desc.get("object")
     if obj is not None:
         if not isinstance(obj, str) or not obj.startswith(cid) or not _SAFE_EXT_RE.fullmatch(obj[64:]) or ".." in obj:
             raise ValueError(f"Invalid object name for {cid}")
         return obj
     ext = desc.get("ext")
-    if not isinstance(ext, str) or not _SAFE_EXT_RE.match(ext) or ".." in ext:
+    if not isinstance(ext, str) or not _SAFE_EXT_RE.fullmatch(ext) or ".." in ext:
         suffix = Path(str(desc.get("path", ""))).suffix
-        ext = suffix if suffix and _SAFE_EXT_RE.match(suffix) and ".." not in suffix else None
+        ext = suffix if suffix and _SAFE_EXT_RE.fullmatch(suffix) and ".." not in suffix else None
     if ext is None:
-        return None
+        raise ValueError(f"Missing artifact extension for {cid}")
     return f"{cid}{ext}"
 
 
@@ -147,6 +150,8 @@ def collect_referenced_objects(payload: Mapping[str, Any]) -> set[str]:
 
 def list_bundled_names(bundle_objects_dir: Path) -> set[str]:
     """Read `<run_dir>/objects` once into a set, ignoring dot-files (such as in-flight `.tmp-*`)."""
+    if bundle_objects_dir.is_symlink():
+        raise ValueError("Refusing a symlinked bundle directory")
     try:
         entries = os.listdir(bundle_objects_dir)
     except OSError:
@@ -154,41 +159,47 @@ def list_bundled_names(bundle_objects_dir: Path) -> set[str]:
     return {name for name in entries if not name.startswith(".")}
 
 
-def _same_inode(a: Path, b: Path) -> bool:
-    try:
-        sa = a.stat()
-        sb = b.stat()
-    except OSError:
-        return False
-    return sa.st_dev == sb.st_dev and sa.st_ino == sb.st_ino
+def _size(desc: Mapping[str, Any]) -> int | None:
+    size = desc.get("size_bytes")
+    if size is not None and (type(size) is not int or size < 0):
+        raise ValueError("Invalid artifact size")
+    return size
 
 
-def _copy_from_fd_verified(src: Path, dst: Path, *, content_id: str) -> int:
-    """Copy `src` from a single open fd into a temp file beside `dst`, verify BLAKE3, and rename."""
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.parent / f".tmp-{uuid.uuid4().hex}"
-    try:
-        with src.open("rb") as rfp, tmp.open("wb") as wfp:
-            while True:
-                chunk = rfp.read(_COPY_CHUNK_BYTES)
-                if not chunk:
-                    break
-                wfp.write(chunk)
-        actual_cid = blake3_file(tmp)
-        if actual_cid != content_id:
-            raise RuntimeError(
-                f"Content hash mismatch while bundling {dst.name}: expected {content_id}, got {actual_cid}"
-            )
-        size = tmp.stat().st_size
+@contextlib.contextmanager
+def report_lock(directory: Path) -> Iterator[None]:
+    """Lock the selected run without creating a file through a supplied link."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(directory / ".report.lock", flags, 0o600), "wb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Invalid report lock")
         try:
-            os.chmod(tmp, 0o444)
-        except OSError:
-            pass
-        os.replace(tmp, dst)
-        return size
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError(f"Another process is modifying the saved run at {directory}") from None
+        except OSError as exc:
+            if exc.errno not in (errno.ENOSYS, errno.EOPNOTSUPP):
+                raise
+        yield
+
+
+def _check_object(path: Path, content_id: str, expected_size: int | None, *, verify: bool = True) -> int:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"Expected a regular object without symlinks: {path.name}")
+    if expected_size is not None and info.st_size != expected_size:
+        raise ValueError(f"Object size mismatch for {path.name}")
+    if verify:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            if not os.path.samestat(info, os.fstat(stream.fileno())):
+                raise ValueError(f"Object changed before verification: {path.name}")
+            digest = hashlib.file_digest(stream, blake3).hexdigest()
+            after = os.fstat(stream.fileno())
+            if (digest != content_id or after.st_size != info.st_size or after.st_mtime_ns != info.st_mtime_ns
+                    or not os.path.samestat(after, path.lstat())):
+                raise ValueError(f"Object hash mismatch for {content_id}")
+    return info.st_size
 
 
 def _materialize_one(
@@ -199,46 +210,49 @@ def _materialize_one(
     expected_size: int | None,
     allow_copy: bool,
 ) -> tuple[str, int]:
-    """Place `src` at `dst` via hard link, falling back to verified copy when `allow_copy` is True."""
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if dst.is_file():
-        if _same_inode(src, dst):
-            return "already_present", dst.stat().st_size
-        try:
-            existing_size = dst.stat().st_size
-            if expected_size is None or existing_size == expected_size:
-                return "already_present", existing_size
-        except OSError:
-            pass
-        # Size mismatch or unreadable existing file: replace atomically.
-        tmp = dst.parent / f".tmp-link-{uuid.uuid4().hex}"
-        try:
-            os.link(src, tmp)
-            os.replace(tmp, dst)
-            return "linked", dst.stat().st_size
-        except OSError as exc:
-            tmp.unlink(missing_ok=True)
-            if exc.errno not in _LINK_UNSUPPORTED_ERRNOS:
-                raise
-            if not allow_copy:
-                sz = src.stat().st_size if src.is_file() else (expected_size or 0)
-                return "left_in_cache", sz
-            return "copied", _copy_from_fd_verified(src, dst, content_id=content_id)
+    """Publish only verified bytes, even on a same-filesystem hard link."""
+    if os.path.lexists(dst):
+        return "already_present", _check_object(dst, content_id, expected_size)
 
+    info = src.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"Expected a regular source object without symlinks: {src.name}")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.parent / f".tmp-{uuid.uuid4().hex}"
+    created = False
     try:
-        os.link(src, dst)
-        return "linked", dst.stat().st_size
-    except FileExistsError:
-        if dst.is_file():
-            return "already_present", dst.stat().st_size
-        raise
-    except OSError as exc:
-        if exc.errno not in _LINK_UNSUPPORTED_ERRNOS:
-            raise
-        if not allow_copy:
-            sz = src.stat().st_size if src.is_file() else (expected_size or 0)
-            return "left_in_cache", sz
-        return "copied", _copy_from_fd_verified(src, dst, content_id=content_id)
+        # Keep a private name until the exact inode to be published has
+        # passed verification. Never share a writable inode between labs.
+        linked = False
+        if not info.st_mode & 0o222:
+            try:
+                os.link(src, tmp, follow_symlinks=False)
+                linked = created = True
+                if not os.path.samestat(info, tmp.lstat()):
+                    raise ValueError(f"Object changed before linking: {src.name}")
+            except OSError as exc:
+                if exc.errno not in _LINK_UNSUPPORTED_ERRNOS:
+                    raise
+        if not linked:
+            if not allow_copy:
+                return "left_in_cache", _check_object(src, content_id, expected_size)
+            with os.fdopen(os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+                if not os.path.samestat(info, os.fstat(source.fileno())):
+                    raise ValueError(f"Object changed before copying: {src.name}")
+                with tmp.open("xb") as target:
+                    created = True
+                    while chunk := source.read(_COPY_CHUNK_BYTES):
+                        target.write(chunk)
+                    os.fchmod(target.fileno(), 0o444)
+        size = _check_object(tmp, content_id, expected_size)
+        if os.path.lexists(dst):
+            return "already_present", _check_object(dst, content_id, expected_size)
+        os.replace(tmp, dst)
+        created = False
+        return ("linked" if linked else "copied"), size
+    finally:
+        if created:
+            tmp.unlink(missing_ok=True)
 
 
 @contextlib.contextmanager
@@ -283,9 +297,9 @@ def materialize_ephemeral_artifacts(
     missing_names: list[str] = []
     for obj, desc in seen.items():
         dst = bundle_objects_dir / obj
-        expected_size = desc.get("size_bytes")
-        expected_size = int(expected_size) if isinstance(expected_size, int) and not isinstance(expected_size, bool) else None
-        if dst.is_file() and (expected_size is None or dst.stat().st_size == expected_size):
+        expected_size = _size(desc)
+        if os.path.lexists(dst):
+            _check_object(dst, desc["content_id"], expected_size)
             continue
         src = Path(str(desc["path"]))
         if not src.is_file():
@@ -320,6 +334,7 @@ def bundle_report_objects(
     include: str = "outputs",
     cache_root: Path | None = None,
     cache: Cache | None = None,
+    live_artifacts: bool = False,
 ) -> BundleSummary:
     """Bundle cache (and any remaining ephemeral) artifacts of `payload` into `<run_dir>/objects/`."""
     validate_bundle_options(mode, include)
@@ -349,30 +364,19 @@ def bundle_report_objects(
             lease.pin(list(unique.keys()))
         for obj, desc in unique.items():
             dst = bundle_objects_dir / obj
-            expected_size = desc.get("size_bytes")
-            expected_size = (
-                int(expected_size) if isinstance(expected_size, int) and not isinstance(expected_size, bool) else None
-            )
-            # Pick source: prefer cache objects_dir, else the recorded path (e.g. another bundle or ephemeral).
-            src: Path | None = None
-            if cache_objects_dir is not None and (cache_objects_dir / obj).is_file():
-                src = cache_objects_dir / obj
-            else:
-                recorded = Path(str(desc["path"]))
-                if recorded.is_file():
-                    src = recorded
+            expected_size = _size(desc)
+            if os.path.lexists(dst):
+                _check_object(dst, desc["content_id"], expected_size)
+                already += 1
+                continue
 
-            if dst.is_file():
-                if src is not None and _same_inode(src, dst):
-                    already += 1
-                    continue
-                try:
-                    if expected_size is None or dst.stat().st_size == expected_size:
-                        already += 1
-                        continue
-                except OSError:
-                    pass
-
+            # Only an in-memory report can carry an artifact from another
+            # bundle. A received JSON file never chooses a source path.
+            src = cache_objects_dir / obj if cache_objects_dir is not None else None
+            if live_artifacts and (src is None or not os.path.lexists(src)):
+                other = Path(str(desc["path"]))
+                if other.name == obj and other.parent.name == "objects" and not other.parent.is_symlink():
+                    src = other
             if src is None:
                 missing.append(obj)
                 continue
@@ -435,9 +439,10 @@ def prune_replaced_objects(run_dir: Path, previous: set[str], current: set[str])
 def _load_saved_payload(directory: str | os.PathLike[str]) -> tuple[Path, dict[str, Any]]:
     path = Path(directory)
     report_json = path / "report.json" if path.is_dir() else path
-    payload = json.loads(report_json.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict) or payload.get("saved_run") is not True or type(payload.get("format_version")) is not int:
-        raise ValueError(f"{report_json} is not a saved run (use ExperimentReport.save, not save_json)")
+    if report_json.is_symlink() or not report_json.is_file():
+        raise ValueError("Expected a regular saved report without symlinks")
+    payload = load_json(report_json.read_bytes())
+    check_saved_report(payload, report_json)
     return report_json.parent, payload
 
 
@@ -448,20 +453,13 @@ def bundle_saved_run(
     include: str = "outputs",
     cache_dir: str | os.PathLike[str] | None = None,
 ) -> BundleSummary:
-    """Idempotently bundle a previously saved run's artifacts into `<dir>/objects/`."""
+    """Bundle from the selected local cache. Ignore cache paths embedded in the report."""
     validate_bundle_options(mode, include)
     path = Path(directory)
     run_dir = path if path.is_dir() else path.parent
-    with (run_dir / ".report.lock").open("a") as lock_fp:
-        try:
-            fcntl.flock(lock_fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise RuntimeError(f"Another process is modifying the saved run at {run_dir}") from None
-        except OSError:
-            pass
+    with report_lock(run_dir):
         _, payload = _load_saved_payload(directory)
-        saved_root = payload.get("cache_root")
-        cache_root = Path(cache_dir).resolve() if cache_dir is not None else (Path(saved_root) if saved_root else None)
+        cache_root = Cache._resolve_root(cache_dir)
         summary = bundle_report_objects(payload, run_dir, mode=mode, include=include, cache_root=cache_root)
     return summary
 
@@ -488,11 +486,10 @@ def report_artifact_status(
 ) -> RunArtifactStatus:
     """Inspect artifact locations using an already parsed saved-run report."""
     validate_bundle_options("link", include)
-    saved_root = payload.get("cache_root")
-    cache_root = Path(cache_dir).resolve() if cache_dir is not None else (Path(saved_root) if saved_root else None)
-    cache_objects_dir = cache_root / "objects" if cache_root is not None else None
+    cache_objects_dir = Cache._resolve_root(cache_dir) / "objects"
+    if cache_objects_dir.is_symlink():
+        raise ValueError("Refusing a symlinked cache objects directory")
     bundle_objects_dir = _bundle_directory(run_dir)
-    bundled_names = list_bundled_names(bundle_objects_dir)
 
     unique: dict[str, dict[str, Any]] = {}
     external_missing: list[str] = []
@@ -515,30 +512,25 @@ def report_artifact_status(
     corrupted: list[str] = []
 
     for obj, desc in unique.items():
-        cid = str(desc["content_id"])
-        if obj in bundled_names:
-            p = bundle_objects_dir / obj
-            if p.is_file():
-                bundled += 1
-                bundled_bytes += p.stat().st_size
-                if verify and blake3_file(p) != cid:
-                    corrupted.append(obj)
+        expected_size = _size(desc)
+        for directory in (bundle_objects_dir, cache_objects_dir):
+            path = directory / obj
+            try:
+                size = _check_object(path, desc["content_id"], expected_size, verify=verify)
+            except FileNotFoundError:
                 continue
-        if cache_objects_dir is not None and (cache_objects_dir / obj).is_file():
-            p = cache_objects_dir / obj
-            cache_only += 1
-            cache_only_bytes += p.stat().st_size
-            if verify and blake3_file(p) != cid:
+            except ValueError:
                 corrupted.append(obj)
-            continue
-        recorded = Path(str(desc["path"]))
-        if recorded.is_file():
-            cache_only += 1
-            cache_only_bytes += recorded.stat().st_size
-            if verify and blake3_file(recorded) != cid:
-                corrupted.append(obj)
-            continue
-        missing.append(obj)
+                break
+            if directory == bundle_objects_dir:
+                bundled += 1
+                bundled_bytes += size
+            else:
+                cache_only += 1
+                cache_only_bytes += size
+            break
+        else:
+            missing.append(obj)
 
     return RunArtifactStatus(
         total=len(unique),

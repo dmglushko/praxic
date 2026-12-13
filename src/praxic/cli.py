@@ -163,13 +163,14 @@ def _saved_runs(prog: str) -> argparse.ArgumentParser:
     bundle_p.add_argument("directory", type=Path, help="Saved run directory (or path to report.json)")
     bundle_p.add_argument("--link-only", action="store_true", help="Only hard-link; do not copy across filesystems")
     bundle_p.add_argument("--stages", action="store_true", help="Also bundle intermediate stage outputs (not just final outputs)")
-    bundle_p.add_argument("--cache-dir", "--cache", default=None, help="Override cache directory for finding unbundled objects")
+    cache_help = "Look for unbundled objects only here (default: this machine's configured cache)"
+    bundle_p.add_argument("--cache-dir", "--cache", default=None, help=cache_help)
 
     status_p = run_sub.add_parser("status", help="Report whether a saved run's artifacts are bundled, in cache only, or missing")
     status_p.add_argument("directory", type=Path, help="Saved run directory (or path to report.json)")
     status_p.add_argument("--verify", action="store_true", help="Verify BLAKE3 digests of all present artifacts")
     status_p.add_argument("--stages", action="store_true", help="Also check intermediate stage outputs")
-    status_p.add_argument("--cache-dir", "--cache", default=None, help="Override cache directory for finding unbundled objects")
+    status_p.add_argument("--cache-dir", "--cache", default=None, help=cache_help)
 
     return parser
 
@@ -229,10 +230,13 @@ def _dispatch(args: argparse.Namespace, cache_type: type[Cache]) -> int:
         return 0
 
     if args.command == "run":
+        from .config import load_config
+
+        cache_dir = args.cache_dir if args.cache_dir is not None else load_config().cache_path()
         include = "stages" if args.stages else "outputs"
         if args.run_cmd == "bundle":
             mode = "link" if args.link_only else "link_or_copy"
-            summary = bundle_saved_run(args.directory, mode=mode, include=include, cache_dir=args.cache_dir)
+            summary = bundle_saved_run(args.directory, mode=mode, include=include, cache_dir=cache_dir)
             parts = [
                 f"{summary.linked} linked ({_format_bytes(summary.linked_bytes)})",
                 f"{summary.copied} copied ({_format_bytes(summary.copied_bytes)})",
@@ -251,7 +255,7 @@ def _dispatch(args: argparse.Namespace, cache_type: type[Cache]) -> int:
             return 0
 
         if args.run_cmd == "status":
-            st = saved_run_status(args.directory, include=include, cache_dir=args.cache_dir, verify=args.verify)
+            st = saved_run_status(args.directory, include=include, cache_dir=cache_dir, verify=args.verify)
             print(f"Saved run:     {args.directory}")
             print(f"Scope:         {include}")
             print(f"Bundled:       {st.bundled}/{st.total} ({_format_bytes(st.bundled_bytes)})")
@@ -259,7 +263,7 @@ def _dispatch(args: argparse.Namespace, cache_type: type[Cache]) -> int:
             print(f"Missing:       {st.missing}/{st.total}")
             if st.external_missing:
                 print(f"Missing inputs: {len(st.external_missing)} ({', '.join(st.external_missing[:5])})")
-            if args.verify:
+            if args.verify or st.corrupted:
                 print(f"Corrupted:     {len(st.corrupted)}")
             if st.missing:
                 print(f"Missing objects: {', '.join(st.missing_objects[:10])}", file=sys.stderr)

@@ -27,6 +27,11 @@
 
 ### Upgrading from 0.8
 
+- [Saved runs](docs/commands.md#check-and-preserve-a-run) now resolve
+  unbundled outputs against the caller's cache. Use `--cache-dir` or
+  `load_run(..., cache=...)` for a non-default directory. Bundling verifies
+  both hard links and copies. This can add an extra read of large outputs.
+
 - Expect some [cache misses](docs/execution.md#what-makes-a-cache-hit-valid).
   Python stages track local imports and command keys distinguish more
   setting types. Local `Stage.from_cli` hits also check recorded flags for

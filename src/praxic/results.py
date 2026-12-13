@@ -176,9 +176,9 @@ def _stage_from_dict(
 def load_run(directory: str | os.PathLike[str], *, cache: Cache | None = None) -> SavedRun:
     """Reload a run saved with `ExperimentReport.save(directory)`.
 
-    Output artifacts resolve first in `<directory>/objects/` when bundled, else in the cache
-    the run used (pass `cache=` to resolve unbundled artifacts under another mount or copy of
-    that cache). Records come back through `register_record` types (import the module that
+    Output artifacts resolve first in `<directory>/objects/` when bundled, else in the caller's
+    cache (pass `cache=` for a non-default directory). Recorded cache paths are provenance.
+    Records come back through `register_record` types (import the module that
     registers them before loading), else as `UnresolvedRecord`.
     """
     path = Path(directory)
@@ -192,9 +192,10 @@ def load_run(directory: str | os.PathLike[str], *, cache: Cache | None = None) -
         raise ValueError("Invalid workflow evidence")
     coverage_flags(payload)
 
-    saved_root = payload.get("cache_root")
-    cache_root = cache.root if cache is not None else (Path(saved_root) if saved_root else None)
-    objects_dir = cache_root / "objects" if cache_root is not None else None
+    cache_root = cache.root if cache is not None else Cache._resolve_root(None)
+    objects_dir = cache_root / "objects"
+    if objects_dir.is_symlink():
+        raise ValueError("Refusing a symlinked cache objects directory")
     bundle_objects_dir = report_json.parent / "objects"
     bundled_names = list_bundled_names(bundle_objects_dir)
     decode_kw = dict(objects_dir=objects_dir, bundle_objects_dir=bundle_objects_dir, bundled_names=bundled_names)
@@ -247,14 +248,14 @@ def evaluate(
     and its choices as columns. A partial source remains partial in `evaluation_sources`.
     An evaluation choice whose name clashes with a saved choice is renamed `eval.<name>`
     (`eval.<name>~2`, ... if that is taken too). `run_options` go to `run_experiment`.
-    Evaluation stages use `cache`, which defaults to the cache the saved run used.
+    Evaluation stages use `cache`, which defaults to the cache selected at load time.
     Saved outputs are read from where `load_run` resolved them. Pass a `SavedRun` loaded
     with `cache=` to relocate them.
     """
     if isinstance(saved, SavedRun):
         saved._checked_revision()
     else:
-        saved = load_run(saved)
+        saved = load_run(saved, cache=run_options.get("cache"))
     if saved.report.dry_run or any(
         b.dry_run_stopped is not None or any(s.dry_run for s in b.stages) for b in saved.branches
     ):

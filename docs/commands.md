@@ -68,8 +68,18 @@ praxic run status first-run --stages --verify
 ```
 
 By default, these commands check or bundle final outputs. Add `--stages`
-to include intermediate artifacts. Bundling links or copies available
-artifacts into the run directory. Verification checks their BLAKE3 digests.
+to include intermediate artifacts. Both commands look in the run and the
+local cache selected for this invocation. Pass `--cache-dir DIR` to choose
+a different source. Paths to the original lab's cache in a report are
+historical only. Bundle checks the size and BLAKE3 digest of each object
+before publishing a hard link or copy. Status checks types and sizes.
+Add `--verify` to read and hash the contents as well.
+
+In Python, `load_run(path, cache=Cache(directory))` selects the fallback
+for unbundled outputs. `saved_run_status` and `bundle_saved_run` accept
+`cache_dir=directory`. The Python default is `PRAXIC_CACHE_DIR` or
+`.praxic_cache`. External input paths remain references and are never
+bundled by these commands.
 For scripts literally named `status` or `bundle`, use a path such as
 `./status` to distinguish the script from a saved-run command.
 
