@@ -80,6 +80,11 @@ praxic-cache module validate "$root/examples/modules/smooth"
 praxic-cache conformance run "$root/examples/contributions/decay/checks/suite.json" --json
 praxic-cache catalog add library "$root/examples/modules/smooth"
 praxic-cache catalog lock library smooth@1.0.0 -o pinned.json
+praxic-cache catalog pack library pinned.json lab.zip
+praxic-cache catalog inspect-pack lab.zip
+praxic-cache catalog unpack lab.zip lab --sha256 "$(sha256sum lab.zip | cut -d " " -f 1)"
+praxic-cache catalog restore lab/catalog lab/modules.lock.json transferred
+praxic-cache catalog verify lab/modules.lock.json transferred
 praxic-cache catalog restore library pinned.json modules
 praxic-cache catalog verify pinned.json modules
 praxic-cache module run modules/smooth --input "signal=$root/examples/modules/data/signal.csv" --cache-dir original
