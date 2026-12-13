@@ -134,6 +134,8 @@ def _stage_from_dict(
         reused=bool(d.get("reused", False)),
         dry_run=bool(d.get("dry_run", False)),
         request_key=d.get("request_key"),
+        request_identity=dict(d.get("request_identity") or {}),
+        cache_mode=d.get("cache_mode"),
         content_ids=dict(d.get("content_ids") or {}),
         settings=dict(decode(d.get("settings") or {}, **kw)),
         time_s=d.get("time_s"),

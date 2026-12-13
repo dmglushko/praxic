@@ -68,6 +68,9 @@ def measure(
 
     def run_once(phase: str) -> ExecutionResult:
         nonlocal reference_ids
+        # A previous repeat must never supply a missing result to a later one.
+        for path in outputs.values():
+            path.unlink(missing_ok=True)
         info_path.unlink(missing_ok=True)
         result = executor.run(request)
         if result.exit_code != 0:
@@ -77,7 +80,10 @@ def measure(
                 f"Stage '{request.stage_name}' failed{during} with exit code {result.exit_code}: {detail}"
             )
         if check_determinism:
-            ids = {name: hash_file(path) for name, path in outputs.items() if path.is_file()}
+            for name, path in outputs.items():
+                if not path.is_file():
+                    raise RuntimeError(f"Stage '{request.stage_name}' did not produce expected output '{name}' during {phase}")
+            ids = {name: hash_file(path) for name, path in outputs.items()}
             if reference_ids is None:
                 reference_ids = ids
             else:

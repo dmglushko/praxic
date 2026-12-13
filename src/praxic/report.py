@@ -66,6 +66,8 @@ class StageTrace:
     warnings: list[str] = field(default_factory=list)
     outputs: dict[str, Artifact] = field(default_factory=dict)
     group: str | None = None
+    request_identity: dict[str, Any] = field(default_factory=dict)
+    cache_mode: str | None = None
 
     @property
     def executed(self) -> bool:
@@ -422,6 +424,8 @@ class ExperimentReport:
                         "reused": s.reused,
                         "dry_run": s.dry_run,
                         "request_key": s.request_key,
+                        "request_identity": s.request_identity,
+                        "cache_mode": s.cache_mode,
                         "content_ids": s.content_ids,
                         "outputs": encode(s.outputs, strict=False, objects_dir=objects_dir, ephemeral_dir=ephemeral_dir),
                         "settings": encode(s.settings, strict=False, objects_dir=objects_dir, ephemeral_dir=ephemeral_dir),

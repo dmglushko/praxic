@@ -39,6 +39,8 @@ from .python_stages import PythonStage, load_value, python_stage
 from .results import SOURCE_BRANCH, SavedRun, evaluate, load_run
 from .hashing import blake3_bytes, blake3_file, blake3_json, blake3_version
 from .benchmark import Measurement, measure, summarize_numbers
+from .comparison import compare_runs
+from .explain import explain
 from .verification import verify
 from .stages import Stage, StageCall, resolve_binary, shared_library_deps
 
@@ -59,6 +61,8 @@ __all__ = [
     "collect_host_environment",
     "Compare",
     "compare",
+    "compare_runs",
+    "explain",
     "detect_cpu_model",
     "DryRunPlaceholderError",
     "evaluate",

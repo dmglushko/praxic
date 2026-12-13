@@ -34,7 +34,7 @@ from .cache import (
 )
 from .engine import EngineExecutor, TaskHandedOff, TaskReleased, TaskSlot, detect_gpus
 from .executor import ExecutionRequest, Executor, LocalExecutor, StageCancelled
-from .hashing import blake3_file, canonical_json
+from .hashing import blake3_file, blake3_json, canonical_json, normalize_integral_floats
 from .memory import parse_memory_size
 from .report import BranchResult, ExperimentReport, StageTrace
 from .stages import Stage, StageCall
@@ -784,6 +784,8 @@ class RunContext:
         *,
         request_key: str | None,
         settings: dict[str, Any],
+        identity: dict[str, Any],
+        mode: CacheMode,
         cached: bool = False,
         reused: bool = False,
         trace_slot: int | None = None,
@@ -825,6 +827,8 @@ class RunContext:
                 dry_run=self.dry_run or is_placeholder,
                 outputs=dict(artifacts),
                 group=group,
+                request_identity=identity,
+                cache_mode=mode.value,
             )
         )
         with self._trace_lock:
@@ -1078,6 +1082,7 @@ class RunContext:
         n_repeats, n_warmup = self._resolve_repeats(stage, repeats, warmup)
         resolved = self._resolve_inputs(inputs)
         watched = resolved.watched_paths + stage.tracked_code_files()
+        watched.extend(path for _, path in stage.tracked_shared_libs())
         pre_signatures = {p: file_signature(p) for p in watched}
         if raw_signatures:
             pre_signatures.update({p: sig for p, sig in raw_signatures.items() if p in pre_signatures})
@@ -1090,7 +1095,8 @@ class RunContext:
                 f"Stage '{stage.name}' asks for {env_threads} threads but resources cpus={cpus}; "
                 "give it at least as many cpus as threads"
             )
-        code_hash = stage.compute_code_hash(self.cache)
+        code = stage.code_identity(self.cache)
+        code_hash = blake3_json(code)
         request_key = Cache.compute_request_key(
             stage.name,
             code_hash,
@@ -1110,7 +1116,17 @@ class RunContext:
             else None
         )
         # The group is read here, in the caller's context, and never enters the request key.
-        record = functools.partial(self._record, trace_slot=trace_slot, group=_STAGE_GROUP.get())
+        identity = {
+            "code": code,
+            "inputs": resolved.spec,
+            "settings_hash": blake3_json(normalize_integral_floats(settings_dict) if stage.normalize_settings else settings_dict),
+            "output_specs": dict(stage.output_specs),
+            "env_hash": blake3_json(env_dict or {}),
+        }
+        record = functools.partial(
+            self._record, trace_slot=trace_slot, group=_STAGE_GROUP.get(),
+            identity=identity, mode=mode,
+        )
 
         # In a parallel run, a request another branch is executing and publishing wins over an
         # old cache entry: a `use` call joins a running `refresh` instead of reading stale data.

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .cache import Artifact, Cache, CacheMode, file_signature, normalize_cache_mode
+from .cache import Artifact, Cache, CacheMode, _validate_ext, file_signature, normalize_cache_mode
 from .hashing import blake3_json
 
 _LDD_LINE_RE = re.compile(r"^\s*(\S+)\s+=>\s+(\S+)\s+\(0x[0-9a-fA-F]+\)\s*$")
@@ -201,9 +201,12 @@ def resolve_binary(name: str, build_dir: Path | str | None = None) -> Path:
         if candidate.is_file():
             return candidate.resolve()
 
+    found = shutil.which(name)
+    if found:
+        return Path(found).resolve()
     searched = ", ".join(str(d) for d in search_dirs)
     raise FileNotFoundError(
-        f"Stage binary '{name}' not found. Build the project with CMake or set PRAXIC_BUILD_DIR. "
+        f"Stage binary '{name}' not found. Pass a path or set PRAXIC_BUILD_DIR. "
         f"Searched: {searched}"
     )
 
@@ -227,7 +230,7 @@ class Stage:
     name: str
     build_command: Callable[[StageCall], list[str]]
     executable: Path | None = None
-    output_specs: dict[str, str] = field(default_factory=lambda: {"out": ".h5"})
+    output_specs: dict[str, str] = field(default_factory=lambda: {"out": ".bin"})
     code_files: list[Path] = field(default_factory=list)
     version: str | None = None
     ignore_binary_hash: bool = False
@@ -239,6 +242,10 @@ class Stage:
 
     def __post_init__(self) -> None:
         self.default_cache = normalize_cache_mode(self.default_cache)
+        if not self.output_specs:
+            raise ValueError(f"Stage {self.name!r} must declare at least one output")
+        for ext in self.output_specs.values():
+            _validate_ext(ext)
 
     resolve_binary = staticmethod(resolve_binary)
 
@@ -253,7 +260,7 @@ class Stage:
         config_flag: str | None = None,
         output_flags: Mapping[str, str] | None = None,
         output_specs: Mapping[str, str] | None = None,
-        info_flag: str | None = "--info-out",
+        info_flag: str | None = None,
         extra_args: list[str] | tuple[str, ...] = (),
         build_dir: Path | str | None = None,
         code_files: list[Path] | None = None,
@@ -275,7 +282,7 @@ class Stage:
         exe = cls.resolve_binary(str(binary), build_dir=build_dir)
         in_map = dict(input_flags)
         set_map = dict(setting_flags)
-        out_specs = dict(output_specs) if output_specs is not None else {"out": ".h5"}
+        out_specs = dict(output_specs) if output_specs is not None else {"out": ".bin"}
         out_flags = dict(output_flags) if output_flags is not None else {k: f"--{k}" for k in out_specs}
         static_args = list(extra_args)
 
@@ -362,6 +369,10 @@ class Stage:
 
     def compute_code_hash(self, cache: Cache) -> str:
         """Hash the stage's binary, its directly linked shared libraries, code_files, and version."""
+        return blake3_json(self.code_identity(cache))
+
+    def code_identity(self, cache: Cache) -> dict[str, Any]:
+        """Return the version and ordered file and library digests behind the code hash."""
         parts: dict[str, Any] = {}
         if self.version is not None:
             parts["version"] = self.version
@@ -371,4 +382,4 @@ class Stage:
             if libs:
                 # Keyed by soname (not install path) so identical libraries in different prefixes match.
                 parts["shared_libs"] = [[name, cache.hash_file(lib)] for name, lib in libs]
-        return blake3_json(parts)
+        return parts

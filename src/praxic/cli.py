@@ -10,6 +10,8 @@ from pathlib import Path
 from .bundle import bundle_saved_run, format_bytes, saved_run_status
 from .cache import Cache
 from .hashing import blake3_file, blake3_version
+from .comparison import compare_runs
+from .explain import explain
 from .verification import verify
 
 
@@ -34,7 +36,7 @@ def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> ar
     )
     cache_sub = cache_p.add_subparsers(dest="cache_cmd", required=True)
 
-    cache_sub.add_parser("status", help="Show cache disk usage and entry counts")
+    cache_status = cache_sub.add_parser("status", help="Show cache disk usage and entry counts")
 
     clean_p = cache_sub.add_parser("clean", help="Remove temporary files and/or evict cached objects")
     group = clean_p.add_mutually_exclusive_group()
@@ -43,6 +45,22 @@ def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> ar
 
     inspect_p = cache_sub.add_parser("inspect", help="Show provenance metadata for cached entries")
     inspect_p.add_argument("prefix", nargs="?", default="", help="Optional request_key or content_id hex prefix")
+
+    for action in (cache_status, clean_p, inspect_p):
+        action.add_argument("--cache-dir", default=argparse.SUPPRESS, help="Cache directory")
+
+    explain_p = sub.add_parser("explain", help="Explain cache decisions from a saved report")
+    explain_p.add_argument("run", type=Path)
+    explain_p.add_argument("--against", type=Path, help="Earlier run to compare requests and outputs with")
+    explain_p.add_argument("--json", action="store_true")
+
+    compare_p = sub.add_parser("compare", help="Pair saved branches using explicit matching outputs")
+    compare_p.add_argument("baseline", type=Path)
+    compare_p.add_argument("candidate", type=Path)
+    compare_p.add_argument("--metric", required=True, help="Numeric branch output")
+    compare_p.add_argument("--match", nargs="+", required=True, help="Outputs that must match")
+    compare_p.add_argument("--better", choices=("lower", "higher"), required=True)
+    compare_p.add_argument("--json", action="store_true")
 
     run_p = sub.add_parser("run", help="Inspect or bundle artifacts of a saved experiment run")
     run_sub = run_p.add_subparsers(dest="run_cmd", required=True)
@@ -77,15 +95,55 @@ def main(argv: list[str] | None = None, *, cache_type: type[Cache] = Cache, prog
     parser = build_parser(cache_type=cache_type, prog=prog)
     args = parser.parse_args(argv)
 
+    try:
+        return _dispatch(args, cache_type)
+    except (OSError, ValueError, RuntimeError, OverflowError) as exc:
+        if getattr(args, "json", False):
+            print(json.dumps({"status": "error", "error": str(exc)}))
+        else:
+            print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+def _dispatch(args: argparse.Namespace, cache_type: type[Cache]) -> int:
+    if args.command == "explain":
+        report = explain(args.run, against=args.against)
+        if args.json:
+            print(json.dumps(report, indent=2, allow_nan=False))
+        else:
+            for branch in report["branches"]:
+                print(f"Branch {branch['index']} {branch['choices']}")
+                if branch["error"] is not None:
+                    print(f"  Failed: {branch['error']}")
+                for trace in branch["stages"]:
+                    print(f"  {trace['status']:6} {trace['stage']}  {trace['reason']}")
+                    if args.against:
+                        old = trace["previous"]
+                        if old is None:
+                            print("         No unique previous call.")
+                            continue
+                        changes = old["changed"]
+                        detail = "unknown" if changes is None else ", ".join(changes) or "none"
+                        outputs = "identical" if old["same_outputs"] else "changed"
+                        print(f"         Request changes: {detail}. Outputs: {outputs}.")
+        return 0
+
+    if args.command == "compare":
+        comparison = compare_runs(args.baseline, args.candidate, metric=args.metric,
+                                  match=args.match, better=args.better)
+        if args.json:
+            print(json.dumps(comparison, indent=2, allow_nan=False))
+        else:
+            print(comparison["status"].upper())
+            for issue in comparison["issues"]:
+                print(f"  {issue}")
+            for pair in comparison["pairs"]:
+                print(f"  {pair['baseline_index']} -> {pair['candidate_index']}  {pair['direction']}  "
+                      f"{args.metric} {pair['baseline']} -> {pair['candidate']} (delta {pair['delta']})")
+        return 0 if comparison["status"] == "comparable" else 3
+
     if args.command == "verify":
-        try:
-            evidence = verify(args.run, args.protocol)
-        except (OSError, ValueError) as exc:
-            if args.json:
-                print(json.dumps({"status": "error", "error": str(exc)}))
-            else:
-                print(f"error: {exc}", file=sys.stderr)
-            return 2
+        evidence = verify(args.run, args.protocol)
         if args.json:
             print(json.dumps(evidence, indent=2, allow_nan=False))
         else:
