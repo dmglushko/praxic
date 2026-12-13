@@ -10,7 +10,7 @@ if not Path("PKG-INFO").is_file():  # source checkout
     prepare("praxic_review", (
         "review", "_review_protocol", "review_cli", "comparison", "inspection", "measurements",
         "_format", "_evidence", "verification", "hashing", "agent_server",
-        "reproduction", "tables", "uncertainty", "presets", "preset_cli", "study", "study_cli",
+        "reproduction", "tables", "uncertainty", "presets", "preset_cli", "study", "study_cli", "study_exchange",
         "visual_review", "_review_html",
     ))
 

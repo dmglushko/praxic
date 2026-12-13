@@ -136,7 +136,7 @@ def test_links_and_limits(book, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("fault", [
     "magic", "checksum", "payload", "truncate", "extra", "duplicate key", "duplicate entry",
-    "duplicate record", "version", "size", "oversize", "status", "home", "unreferenced",
+    "duplicate record", "version", "size", "oversize", "omitted overflow", "status", "home", "unreferenced",
     "../escape", "/absolute", "raw//trial", "raw/../trial", "a\\b", "study.json", "RESULT", "result/sub",
 ])
 def test_invalid_archive(book, tmp_path, fault):
@@ -156,7 +156,9 @@ def test_invalid_archive(book, tmp_path, fault):
     elif fault == "size":
         index["files"][0]["size"] = True
     elif fault == "oversize":
-        index["files"][0]["size"] = 1 << 60
+        next(f for f in index["files"] if f["included"])["size"] = 1 << 60
+    elif fault == "omitted overflow":
+        next(f for f in index["files"] if not f["included"])["size"] = 1 << 63
     elif fault == "status":
         index["source_status"]["decision"]["status"] = "current"
     elif fault == "home":
@@ -193,3 +195,20 @@ def test_cli(book, tmp_path, capsys):
     index = json.loads(run(*args, "--json"))
     assert json.loads(run("inspect-pack", archive, "--json")) == index
     assert json.loads(run("restore", archive, tmp_path / "copy", "--json")) == index
+
+
+def test_omitted_large_dataset_does_not_consume_archive_limit(tmp_path, monkeypatch):
+    notebook = tmp_path / "study.json"
+    create_study(notebook, "Remote observations")
+    data = tmp_path / "observations"
+    data.write_bytes(b"0123456789" * 15000)
+    add_study_entry(notebook, "one", "observation", "Separate data",
+                    files=[("dataset", data.name)])
+    monkeypatch.setattr(exchange, "_EVIDENCE", 128)
+    archive = tmp_path / "portable.pack"
+    summary = exchange.pack_study(notebook, archive)
+    assert exchange.inspect_study_pack(archive) == summary
+    assert summary["files"][0]["size"] == data.stat().st_size
+    assert archive.stat().st_size < data.stat().st_size
+    with pytest.raises(ValueError):
+        exchange.study_inventory(notebook, include=["observations"])

@@ -51,6 +51,7 @@ _EXPORTS = {
         "Handle", "ResidentBudgetError", "ResidentError", "ResidentSession", "StaleHandleError", "WrongDeviceError",
     ),
     "slurm": ("render_slurm",),
+    "study_exchange": ("inspect_study_pack", "pack_study", "restore_study", "study_inventory"),
     "study": ("add_study_entry", "create_study", "inspect_study", "study_status"),
     "visual_review": ("write_review_html",),
     "driver": (

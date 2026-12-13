@@ -84,8 +84,9 @@ Missing observations use null. Included bytes follow in inventory order,
 without compression, padding, permissions or timestamps.
 
 Use stable POSIX directories. The notebook and inventory are each limited
-to 4 MiB. Up to 1,024 distinct citations by path may total 64 MiB,
-including omitted evidence. Paths have at most 32 components, 255 UTF-8
+to 4 MiB. A selection can cite up to 1,024 files. Included bytes and
+saved reports that are inspected as JSON may total 64 MiB. Omitted
+datasets and other regular files are hashed in chunks outside that limit. Paths have at most 32 components, 255 UTF-8
 bytes per component and 4,096 bytes overall. Hidden and tilde-prefixed
 components, trailing spaces or periods, nonprinting characters, case or
 Unicode normalization collisions, links, special files and conflicts with

@@ -158,6 +158,17 @@ def _prepare(notebook, entry_ids, include):
         for name, kinds in sorted(paths.items()):
             record = {"path": name, "included": name in included, "size": None, "sha256": None, "valid_run": None}
             try:
+                if not record["included"] and "run" not in kinds:
+                    # An omitted research dataset can be much larger than the archive.
+                    with _read(root, name) as stream:
+                        _regular(stream)
+                        size = os.fstat(stream.fileno()).st_size
+                        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                        if size != os.fstat(stream.fileno()).st_size:
+                            raise ValueError(f"Evidence size changed during packing: {name}")
+                        record.update(size=size, sha256=digest)
+                    files.append(record)
+                    continue
                 content = _bounded(root, name, remaining)
             except FileNotFoundError:
                 if record["included"]:
@@ -222,10 +233,13 @@ def _verify(index, raw, stream):
             raise ValueError("Invalid or duplicate file record")
         if size is None and digest is None and valid is None and not record["included"]:
             continue
-        if (type(size) is not int or not 0 <= size <= remaining or not _validate_hex64(digest)
+        buffered = record["included"] or "run" in kinds
+        limit = remaining if buffered else (1 << 63) - 1
+        if (type(size) is not int or not 0 <= size <= limit or not _validate_hex64(digest)
                 or (type(valid) is not bool if "run" in kinds else valid is not None)):
             raise ValueError("Invalid evidence metadata or size")
-        remaining -= size
+        if buffered:
+            remaining -= size
         if record["included"]:
             content = stream.read(size)
             if (len(content) != size or _digest(content) != digest

@@ -100,5 +100,11 @@ python "$root/examples/quadrature.py" --json --out study
 praxic-review review study --protocol "$root/examples/quadrature-review.json"
 python -m pip uninstall -y praxic
 praxic-review inspect study
+praxic-review study create notebook.json --title "Quadrature"
+praxic-review study add notebook.json observed observation "Observed errors" --file run study/report.json
+praxic-review study pack notebook.json trial.pack --include study/report.json
+praxic-review study inspect-pack trial.pack
+praxic-review study restore trial.pack companion
+praxic-review study status companion/study.json
 praxic-cache "${args[@]}" --require-cached
 python -m pip check
