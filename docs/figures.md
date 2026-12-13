@@ -11,9 +11,46 @@ A figure is drawn only from a table that verifies against its report. The
 exporter reads `report.json`, `table.csv` and the table's `provenance.json`
 once each, applies the same checks as `check_table` to those bytes, and
 draws from the same bytes it checked. Nothing is fitted, smoothed,
-interpolated, filtered or summarized: one marker is one table row.
+interpolated, filtered or summarized. One marker represents one table row.
 
-## Walkthrough: quadrature convergence
+## Draw directly from results
+
+For top-level scalar outputs, provide the run and a single new destination.
+Praxic creates `table/` and `figure/` together. This example starts from
+the [smoothing study](study-studio.md).
+
+```sh
+python examples/smoothing_study.py signal
+praxic figure export signal/runs/first error-plot --x window --y rmse \
+  --series method --style line --x-unit samples --y-unit 'signal units'
+praxic figure check signal/runs/first error-plot
+```
+
+In Python, call `plot_results(run, destination, x="window", y="rmse",
+series="method")`. Supply `expected_report=` with the reviewed SHA-256 to
+refuse changes. The extra plot options match `export_figure`. The table
+contains the selected columns only. Both provenance files include choice
+labels, so read them before sharing. A colleague can run
+`praxic-review figure check` with the same arguments on another machine.
+
+## Explore in Studio
+
+Open the workflow, choose **Open saved run** and select a numeric cell
+under **Results**. Choose **Figure**, set the axes and group columns and
+press **Update plot**. Only complete results can be plotted.
+
+![Selecting the five-sample median on the smoothing plot](images/figure.png)
+
+Click a marker or use the arrow keys to see its exact values. If points
+overlap, click again to cycle through them. Press Enter or **Go to result**
+to select the original cell. From there you can [cite the result](citations.md)
+or [rerun the point](workflow-selection.md). **Save table and figure**
+publishes the plotted bytes in a fresh directory after checking the source
+report. Units are supplied by the author.
+
+## Use an existing verified table
+
+### Quadrature convergence
 
 The [quadrature example](../examples/quadrature.py) integrates two
 functions with the midpoint and Simpson rules at 4, 8, 16 and 32 panels.
@@ -87,7 +124,7 @@ so `report.json` branch 5, output `absolute_error`, holds the same float.
 | Argument | CLI | Meaning |
 | --- | --- | --- |
 | `x`, `y` | `--x`, `--y` | Table column names for the horizontal and vertical axes. Required and different. |
-| `series` | `--series`, repeatable | Zero to four column names. Rows with the same cell text in these columns form one series, in order of first appearance. |
+| `series` | `--series`, repeatable | Zero to four column names. Rows with the same cell text in these columns form one series in order of first appearance. Equal labels with conflicting data types are refused. |
 | `style` | `--style` | `scatter` (default) draws markers. `line` also joins each series with straight segments in order of increasing x. |
 | `x_scale`, `y_scale` | `--x-scale`, `--y-scale` | `linear` (default) or `log` (base 10). |
 | `title` | `--title` | Defaults to `<y label> against <x label>`. |

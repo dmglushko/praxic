@@ -5,6 +5,10 @@ in a project directory. Anyone with a copy can check which notes rely on
 changed files. Praxic records the text you give it. It makes no judgement
 about whether a claim is true.
 
+[Open the notebook in Studio](study-studio.md) to follow links visually,
+append observations from a run and check which claims need attention.
+To combine changes from two researchers, [preview a merge](study-merge.md).
+
 ## Try it
 
 In an empty directory on Linux, record two observations and a qualified claim.

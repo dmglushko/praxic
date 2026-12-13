@@ -3,7 +3,8 @@
 Studio works with local files. The sharing dialogs never import or run
 attached code. Use a new destination in an existing folder for each operation.
 You can type a path, use Tab to move between controls and press Alt+P to
-preview again.
+preview again. Relative destinations are resolved beside the open notebook,
+or beside the selected archive when restoring.
 
 ## Pack a study
 

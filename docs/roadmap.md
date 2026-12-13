@@ -339,6 +339,9 @@ opens logs and results and controls active batches.
 
 **Available.** [Module development](module-studio.md) includes source and
 manifest editing, syntax checks, local reference tests and sharing.
+Select a [figure marker](figures.md) to find its result and rerun one
+[workflow point](workflow-selection.md) against the original snapshot.
+Studio can add a result to a [research notebook](study-studio.md).
 
 **Planned.** Add a project browser and an experiment builder for comparisons and adaptive decisions. Preview
 the equivalent Python invocation. Preserve source
@@ -358,7 +361,8 @@ A colleague can reproduce the workflow without installing Studio.
 ## 11. CLI, MCP and AI-assisted research
 
 **Available.** The [agent guide](agents.md) describes structured commands
-and a read-only server restricted to saved evidence. [Inspection](inspection.md)
+and a read-only server restricted to saved evidence. The server checks citations and
+summarizes notebook relationships with text hidden by default. [Inspection](inspection.md)
 traces likely downstream file dependencies. The [launcher](launch.md)
 supports stage request budgets and timeouts. A separate [MCP job
 server](agent-jobs.md) accepts named scripts and workflows with operator-approved
@@ -393,6 +397,12 @@ claims, useful results, total compute, context, elapsed time and human
 interventions. Publish failures as well as successes.
 
 ## 12. Scientific memory, publications and discovery
+
+**Available.** [Merge study notebooks](study-merge.md) into a new file.
+A [single result citation](citations.md) identifies the report, branch,
+output and coverage. [Figures](figures.md) can be independently rederived
+from a report and a verified table. A saved point can still be checked
+after moving those files to a different machine.
 
 **Available.** A [portable study](studies.md) records questions, hypotheses,
 observations, contradictory findings and evidence snapshots. Trace which

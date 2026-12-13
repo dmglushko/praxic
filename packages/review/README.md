@@ -29,3 +29,8 @@ for a worked CSV example.
 On POSIX systems, use `praxic-review study pack` to share
 [selected notes and evidence](../../docs/study-exchange.md) with a collaborator.
 The recipient can inspect and restore them with this distribution alone.
+
+Use `praxic-review cite check RUN CITATION` to verify one saved observation.
+Use `praxic-review figure check RUN PLOT` to rederive a combined table and
+figure, or pass separate table and figure directories after the run. Both
+checks work without running the experiment.

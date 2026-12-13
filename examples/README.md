@@ -15,6 +15,12 @@ Open each run's `report.csv` for the results or `report.json` for the stage
 settings and cache keys. Repeat either `--count` command to see how much work
 remains. Use a fresh output directory to save another run with the same cache.
 
+## Smoothing study
+
+Run `python examples/smoothing_study.py signal` from the checkout.
+The [walkthrough](../docs/study-studio.md) traces a numerical comparison
+through method choices, a figure, a selected rerun and a research notebook.
+
 ## Island tours
 
 Four tours share one table of fastest travel times between 100 stops.

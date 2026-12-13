@@ -1,5 +1,20 @@
 # Changes
 
+## 0.8.0
+
+- Select a [workflow point](docs/workflow-selection.md) in Studio or the CLI.
+  Guard it against changes to the saved workflow. Limited and selected
+  [static sweeps](docs/workflow-paths.md) skip excluded combinations.
+- [Explore and verify figures](docs/figures.md) with a source branch for
+  every marker. Check [single-result citations](docs/citations.md) and
+  coverage in both Praxic and standalone Review.
+- [Record notes and inspect evidence](docs/study-studio.md) in Studio.
+  Share selected files, [merge notebooks](docs/study-merge.md) and keep
+  draft notes when another writer updates the study.
+- [Read-only MCP](docs/agents.md) can return citations, verify them and
+  inspect links between notes. Sharing a note's text requires an operator
+  opt-in and a request for a specific entry.
+
 ## 0.7.0
 
 - Pick a package and optional features in the [setup window](docs/offline-install.md).

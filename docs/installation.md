@@ -51,12 +51,12 @@ python -m pip install 'praxic-review[agents] @ git+https://github.com/dmglushko/
 Run `praxic-review review` on an ordinary CSV file with the column names and
 target you choose. The [worked example](review.md) includes the data and
 options. Replace `praxic` with `praxic-review` in the review, compare,
-inspect, measurements, table, uncertainty and verify commands. In Python, import those functions
+inspect, measurements, table, figure, cite, uncertainty and verify commands. In Python, import those functions
 from `praxic_review`.
 
 - Install `'./packages/review[verify]'` for BLAKE3 content IDs in verification.
 - Install `'./packages/review[agents]'` for verification and the
-  [eight read-only MCP tools](agents.md). The command is `praxic-review-mcp`.
+  [read-only MCP tools](agents.md). The command is `praxic-review-mcp`.
 - With the full package, verification is included. Use `'.[agents]'` for
   `praxic-mcp` and the separate [approved jobs service](agent-jobs.md).
   Use `'.[dataframe]'` for pandas exports, `'.[studio]'` for the

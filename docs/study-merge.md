@@ -59,7 +59,9 @@ A successful write returns `status` equal to `merged`.
 
 Both titles must match exactly. Each notebook must pass study validation
 independently, including all link targets and dependency cycle checks.
-Study exchange path, text and input size restrictions apply. The merged
+The file path and size checks for exchange apply. A local merge preserves
+private notes. Archive sharing separately screens for common home paths in
+titles and text. Ordinary web addresses with a `/users/` route are allowed. The merged
 notebook must also fit the notebook size limit. Large inventories can
 still exceed the separate [pack limits](study-exchange.md).
 

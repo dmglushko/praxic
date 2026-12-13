@@ -223,6 +223,24 @@ praxic table check runs/paired runs/table --columns examples/replications-column
 branch and transformation for each cell. The checker rebuilds the table
 from the report and checks both files. Ordinary CSV reviews still work.
 
+## Trace a result to a study
+
+From the checkout, run a small [smoothing study](docs/study-studio.md).
+Open the notebook, follow an observation back to its hypothesis and
+check the evidence. The figure, table and citation can be checked with
+the standalone Review package.
+
+```sh
+python examples/smoothing_study.py signal
+praxic cite check signal/runs/first signal/median-5.json
+praxic figure check signal/runs/first signal/table signal/figure
+praxic-studio --study signal/study.json
+```
+
+In [Studio](docs/workflow-studio.md), select a [figure marker](docs/figures.md)
+to find its original branch. Rerun just that point, or record the
+observation in a [shared notebook](docs/study-sharing-studio.md).
+
 ## Write an experiment
 
 Save this as `squares.py` and run `python squares.py --out runs/squares`.
