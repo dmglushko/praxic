@@ -25,6 +25,13 @@ outputs. Missing files can be documented but cannot be included. Review
 file contents for private information, including machine paths in reports.
 Praxic copies included bytes unchanged.
 
+To share a single bundled output, cite its relative path under the saved
+run's `objects/` directory and include that exact path. A read-only hard link
+to a cache object is accepted only when its BLAKE3 digest matches its
+content-addressed name. This source check needs full Praxic or
+`praxic-review[verify]`. The recipient can inspect and restore the independent
+copy with plain Review. Other hard links are rejected.
+
 ## Check the handoff
 
 On the receiving machine, use an existing installation of Praxic or
@@ -89,7 +96,7 @@ saved reports that are inspected as JSON may total 64 MiB. Omitted
 datasets and other regular files are hashed in chunks outside that limit. Paths have at most 32 components, 255 UTF-8
 bytes per component and 4,096 bytes overall. Hidden and tilde-prefixed
 components, trailing spaces or periods, nonprinting characters, case or
-Unicode normalization collisions, links, special files and conflicts with
+Unicode normalization collisions, symbolic links, special files and conflicts with
 `study.json` are rejected. Common home-directory paths in titles and notes
 are rejected. This check cannot identify every secret. Existing archives
 and destination directories are never replaced. A disk error during

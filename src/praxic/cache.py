@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PosixPath
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping
 
-from ._format import _validate_hex64
+from ._format import _OBJECT_NAME_RE, _validate_hex64
 from .hashing import blake3_file, blake3_json, normalize_integral_floats
 
 
@@ -98,7 +98,6 @@ _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 # Names the cache itself creates. Cleanup and eviction delete only entries whose names match these
 # patterns, so a directory that is not a cache (or a stray file someone put in one) is never wiped.
-_OBJECT_NAME_RE = re.compile(r"^[0-9a-f]{64}\.[A-Za-z0-9._-]{1,32}$")  # <content_id><ext>
 _REQUEST_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}\.json$")  # <request_key>.json
 _REQUEST_TEMP_RE = re.compile(r"^\.[A-Za-z0-9_-]{1,128}\.[0-9a-f]{32}\.tmp$")  # see `_publish_record`
 # `<host>_<pid>_<uuid hex><suffix>` from `make_temp_path` / `make_ephemeral_path`. The host may

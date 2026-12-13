@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 REPORT_FORMAT_VERSION = 2
+_OBJECT_NAME_RE = re.compile(r"^[0-9a-f]{64}\.[A-Za-z0-9._-]{1,32}$")  # <content_id><ext>
 
 
 def _validate_hex64(value: Any) -> bool:

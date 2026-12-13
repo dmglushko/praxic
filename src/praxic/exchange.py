@@ -11,7 +11,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from .cache import Cache, _OBJECT_NAME_RE, _inspect_cache_root
+from ._format import _OBJECT_NAME_RE
+from .cache import Cache, _inspect_cache_root
 from .hashing import blake3_file, blake3_json
 
 _FORMAT = "praxic-cache-exchange"
@@ -26,9 +27,13 @@ def _check(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
-def _regular(path: Path) -> int:
+def _regular(path: Path, *, cache_object: bool = False) -> int:
     st = path.lstat()
-    _check(stat.S_ISREG(st.st_mode) and st.st_nlink == 1, f"Expected a regular file with no other links: {path}")
+    # Saved runs can share a read-only inode with their local cache. Never
+    # accept links in a transport directory or in mutable request metadata.
+    bundled = cache_object and st.st_nlink > 1 and not st.st_mode & 0o222
+    _check(stat.S_ISREG(st.st_mode) and (st.st_nlink == 1 or bundled),
+           f"Expected a regular file without unsafe links: {path}")
     return st.st_size
 
 
@@ -87,8 +92,8 @@ def _portable(path: Path) -> _Record:
     return row
 
 
-def _verify_file(path: Path, size: int) -> None:
-    _check(_regular(path) == size, f"Size mismatch: {path.name}")
+def _verify_file(path: Path, size: int, *, cache_object: bool = False) -> None:
+    _check(_regular(path, cache_object=cache_object) == size, f"Size mismatch: {path.name}")
     _check(blake3_file(path) == path.name[:64], f"BLAKE3 mismatch: {path.name}")
 
 
@@ -124,7 +129,7 @@ def export_exchange(cache: _Source, directory: str | Path, keys: Iterable[str] =
             target.mkdir()
             for name, size in objects.items():
                 src = source.objects_dir / name
-                _check(_regular(src) == size, f"Size mismatch: {name}")
+                _check(_regular(src, cache_object=True) == size, f"Size mismatch: {name}")
                 shutil.copyfile(src, target / name)
                 _verify_file(target / name, size)
             (root / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
@@ -180,7 +185,7 @@ def import_exchange(cache: _Source, directory: str | Path) -> _Record:
         for name, size in objects.items():
             path = dest.objects_dir / name
             if os.path.lexists(path):
-                _verify_file(path, size)
+                _verify_file(path, size, cache_object=True)
             else:
                 missing.append(name)
 

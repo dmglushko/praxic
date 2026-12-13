@@ -10,7 +10,7 @@ import unicodedata
 from collections.abc import Iterable
 from pathlib import Path
 
-from ._format import _validate_hex64
+from ._format import _OBJECT_NAME_RE, _validate_hex64
 from .study import (
     _LINKS,
     _descend,
@@ -146,6 +146,46 @@ def _bounded(root, name, limit):
         return raw
 
 
+def _read_evidence(root, name, limit):
+    """Hash a pinned file once. Keep bytes only for inclusion or report inspection."""
+    with _read(root, name) as stream:
+        info = os.fstat(stream.fileno())
+        content_id = None
+        if info.st_nlink != 1:
+            # A saved run normally shares read-only objects with its cache.
+            # The name alone is insufficient to identify such a file.
+            path = Path(name)
+            if (info.st_nlink < 2 or info.st_mode & 0o222 or path.parent.name != "objects"
+                    or ".." in path.name or not _OBJECT_NAME_RE.fullmatch(path.name)):
+                raise ValueError("Only read-only bundled objects may have hard links")
+            try:
+                from blake3 import blake3
+            except ModuleNotFoundError as exc:
+                if exc.name != "blake3":
+                    raise
+                raise RuntimeError("Checking linked run objects requires praxic-review[verify]") from exc
+            content_id = blake3()
+        if limit is not None and info.st_size > limit:
+            raise ValueError("Study size limit exceeded")
+        digest = hashlib.sha256()
+        chunks = []
+        size = 0
+        while chunk := stream.read(1 << 20):
+            size += len(chunk)
+            if limit is not None:
+                if size > limit:
+                    raise ValueError("Study size limit exceeded")
+                chunks.append(chunk)
+            digest.update(chunk)
+            if content_id is not None:
+                content_id.update(chunk)
+        if size != info.st_size or size != os.fstat(stream.fileno()).st_size:
+            raise ValueError(f"Evidence size changed during packing: {name}")
+        if content_id is not None and content_id.hexdigest() != path.name[:64]:
+            raise ValueError(f"BLAKE3 mismatch for linked run object: {name}")
+        return size, digest.hexdigest(), b"".join(chunks) if limit is not None else None
+
+
 def _prepare(notebook, entry_ids, include, *, for_sharing=True):
     path = Path(notebook)
     included = _unique(include)
@@ -167,24 +207,15 @@ def _prepare(notebook, entry_ids, include, *, for_sharing=True):
         for name, kinds in sorted(paths.items()):
             record = {"path": name, "included": name in included, "size": None, "sha256": None, "valid_run": None}
             try:
-                if not record["included"] and "run" not in kinds:
-                    # An omitted research dataset can be much larger than the archive.
-                    with _read(root, name) as stream:
-                        _regular(stream)
-                        size = os.fstat(stream.fileno()).st_size
-                        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-                        if size != os.fstat(stream.fileno()).st_size:
-                            raise ValueError(f"Evidence size changed during packing: {name}")
-                        record.update(size=size, sha256=digest)
-                    files.append(record)
-                    continue
-                content = _bounded(root, name, remaining)
+                limit = remaining if record["included"] or "run" in kinds else None
+                size, digest, content = _read_evidence(root, name, limit)
             except FileNotFoundError:
                 if record["included"]:
                     raise ValueError(f"Missing selected file {name}") from None
             else:
-                remaining -= len(content)
-                record.update(size=len(content), sha256=_digest(content))
+                if content is not None:
+                    remaining -= size
+                record.update(size=size, sha256=digest)
                 if "run" in kinds:
                     record["valid_run"] = _valid_run(content)
                 if record["included"]:

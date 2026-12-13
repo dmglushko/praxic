@@ -46,6 +46,12 @@ A later identical request can hit the destination cache. Use `require_cached=Tru
 
 ## Storage and conflicts
 
+You can export after saving a run and import into a cache with saved runs.
+A local cache object may share a read-only inode with a run bundle. Export
+copies its bytes and checks the copy against the content ID. Import rechecks
+any existing object before reuse. Transport files and request records must
+still be regular files without other links.
+
 Import checks all existing targets before publishing. Identical portable records retain their local execution metadata. Conflicting records and damaged objects fail without replacement. Import requires hard links within the destination cache and stages copies of missing objects locally. It skips eviction even if the cache has a size limit. Allow enough space and use normal cache cleanup afterwards if needed.
 
 Use a quiet destination. Import holds the cache lock while checking and publishing, refuses active worker pools and relies on exclusive access for lock mode `none`. Publication is atomic per file. An interruption can leave a subset of files in the cache. Objects are published before requests.
