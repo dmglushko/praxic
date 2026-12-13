@@ -9,8 +9,15 @@ from pathlib import Path
 
 from .bundle import bundle_saved_run, format_bytes, saved_run_status
 from .cache import Cache
-from . import _replay_cli, cache_cli, review_cli
 from .explain import explain
+from . import _replay_cli, cache_cli, doctor_cli, queue_cli, review_cli, slurm_cli, workflow_cli
+
+_COMMANDS = {
+    "doctor": doctor_cli,
+    "queue": queue_cli,
+    "slurm": slurm_cli,
+    "workflow": workflow_cli,
+}
 
 
 def _format_bytes(num: int) -> str:
@@ -20,13 +27,15 @@ def _format_bytes(num: int) -> str:
 def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=prog,
-        description="Manage the BLAKE3 content-addressed stage cache, saved runs, and file hashing.",
+        description="Build, run and review computational experiments.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
     cache_cli.register(sub, cache_type)
     review_cli.register(sub)
     _replay_cli.register(sub)
+    for command in _COMMANDS.values():
+        command.register(sub)
 
     explain_p = sub.add_parser("explain", help="Explain cache decisions from a saved report")
     explain_p.add_argument("run", type=Path)
@@ -69,6 +78,8 @@ def main(argv: list[str] | None = None, *, cache_type: type[Cache] = Cache, prog
 
 
 def _dispatch(args: argparse.Namespace, cache_type: type[Cache]) -> int:
+    if args.command in _COMMANDS:
+        return _COMMANDS[args.command].dispatch(args)
     if args.command == "replay":
         return _replay_cli.dispatch(args)
     if args.command == "explain":
@@ -132,7 +143,7 @@ def _dispatch(args: argparse.Namespace, cache_type: type[Cache]) -> int:
                 print(f"Corrupted objects: {', '.join(st.corrupted[:10])}", file=sys.stderr)
             return 1 if (st.missing or st.corrupted) else 0
 
-    if args.command in ("hash", "cache", "exec"):
+    if args.command in ("hash", "cache", "exec", "exchange", "module", "catalog"):
         return cache_cli.dispatch(args, cache_type)
     return review_cli.dispatch(args)
 

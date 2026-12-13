@@ -30,6 +30,22 @@ _EXPORTS = {
         "normalize_lock_mode",
     ),
     "comparison": ("compare_runs",),
+    "catalog": ("add_module", "list_modules", "lock_modules", "restore_modules", "verify_modules"),
+    "workflow": ("Workflow", "WorkflowError", "load_workflow", "validate_workflow", "plan_workflow", "run_workflow"),
+    "doctor": ("diagnose",),
+    "exchange": ("export_exchange", "import_exchange", "verify_exchange"),
+    "modules": (
+        "Module", "ModuleError", "check_connection", "compatible", "init_module", "inspect_module",
+        "install_module", "load_module", "pack_module", "run_module", "validate_module",
+    ),
+    "presets": ("load_preset", "preset_catalog", "preset_protocol"),
+    "queue": ("plan_queue", "queue_status", "run_queue"),
+    "resident": (
+        "Handle", "ResidentBudgetError", "ResidentError", "ResidentSession", "StaleHandleError", "WrongDeviceError",
+    ),
+    "slurm": ("render_slurm",),
+    "study": ("add_study_entry", "create_study", "inspect_study", "study_status"),
+    "visual_review": ("write_review_html",),
     "driver": (
         "Compare",
         "RunContext",

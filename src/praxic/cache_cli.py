@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from . import catalog_cli, exchange_cli, module_cli
 from ._format import format_bytes as _format_bytes
 from .cache import Artifact, Cache
 from .hashing import blake3_file, blake3_version
@@ -14,6 +15,9 @@ from .stages import Stage
 
 
 def register(sub, cache_type: type[Cache] = Cache) -> None:
+    catalog_cli.register(sub)
+    exchange_cli.register(sub)
+    module_cli.register(sub)
     cache_p = sub.add_parser("cache", help="Inspect or clean the stage cache")
     cache_p.add_argument("--cache-dir", default=None, help=f"Cache directory (default: {cache_type.env_prefix}DIR or {cache_type.default_root})")
     cache_p.add_argument(
@@ -99,6 +103,12 @@ def _exec(args: argparse.Namespace, cache_type: type[Cache]) -> int:
 
 
 def dispatch(args: argparse.Namespace, cache_type: type[Cache] = Cache) -> int:
+    if args.command == "catalog":
+        return catalog_cli.dispatch(args)
+    if args.command == "exchange":
+        return exchange_cli.dispatch(args)
+    if args.command == "module":
+        return module_cli.dispatch(args)
     if args.command == "exec":
         return _exec(args, cache_type)
 

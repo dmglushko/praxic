@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from . import preset_cli, study_cli
 from ._evidence import load_json
 from .comparison import compare_runs
 from .reproduction import compare_reproduction
@@ -26,6 +27,8 @@ def _numeric_bound(value: str) -> int | float:
 
 
 def register(sub) -> None:
+    preset_cli.register(sub)
+    study_cli.register(sub)
     inspect_p = sub.add_parser("inspect", help="Summarize a report and trace possible downstream file dependencies")
     inspect_p.add_argument("run", type=Path)
     inspect_p.add_argument("--stage", help="Stage to trace by exact name")
@@ -49,6 +52,7 @@ def register(sub) -> None:
     review_p = sub.add_parser("review", help="Compare observed cost at a target quality or quality under a budget")
     review_p.add_argument("source", type=Path, help="Saved run or CSV file")
     review_p.add_argument("--protocol", type=Path, help="Complete versioned review declaration")
+    review_p.add_argument("--html", type=Path, help="Write an offline interactive review with --protocol")
     review_p.add_argument("--match", nargs="+", help="Columns identifying the case and replicate")
     review_p.add_argument("--method", help="Method column (default: method)")
     review_p.add_argument("--baseline", help="Baseline method name")
@@ -87,6 +91,10 @@ def register(sub) -> None:
 
 
 def dispatch(args: argparse.Namespace) -> int:
+    if args.command == "preset":
+        return preset_cli.dispatch(args)
+    if args.command == "study":
+        return study_cli.dispatch(args)
     if args.command == "table":
         columns = None
         if args.columns is not None:
@@ -163,8 +171,15 @@ def dispatch(args: argparse.Namespace) -> int:
         if args.protocol is not None:
             if any(value is not None for value in options.values()):
                 raise ValueError("A review protocol cannot be overridden by individual options")
-            result = review_protocol(args.source, args.protocol)
+            if args.html is None:
+                result = review_protocol(args.source, args.protocol)
+            else:
+                from .visual_review import write_review_html
+
+                result = write_review_html(args.source, args.protocol, args.html)
         else:
+            if args.html is not None:
+                raise ValueError("--html requires --protocol")
             options["method"] = args.method if args.method is not None else "method"
             missing = [k for k in names[:-2] if options[k] is None]
             if missing:
@@ -173,6 +188,8 @@ def dispatch(args: argparse.Namespace) -> int:
         if args.json:
             print(json.dumps(result, indent=2, allow_nan=False))
         else:
+            if args.html is not None:
+                print(f"Review saved to {args.html}")
             print(f"{result['status'].upper()}  {result['baseline']} -> {result['candidate']}  {result['metric']}")
             for issue in result["issues"]:
                 print(f"  {issue}")
