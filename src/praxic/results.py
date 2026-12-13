@@ -13,20 +13,20 @@
 from __future__ import annotations
 
 import dataclasses
-from hashlib import sha256
-import json
 import os
 from collections.abc import Callable, Iterator
+from copy import deepcopy
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal
 
+from ._evidence import check_branch, check_saved_report, coverage_flags, load_json, workflow_issue
 from .bundle import list_bundled_names
 from .cache import Cache
 from .driver import RunContext, run_experiment
 from .records import decode
-from ._evidence import decisions_from_json
-from .report import REPORT_FORMAT_VERSION, BranchResult, ExperimentReport, StageTrace
+from .report import BranchResult, ExperimentReport, StageTrace
 
 __all__ = ["SOURCE_BRANCH", "SavedRun", "evaluate", "load_run"]
 
@@ -127,13 +127,15 @@ def _stage_from_dict(
     bundle_objects_dir: Path | None,
     bundled_names: set[str],
 ) -> StageTrace:
+    if "stage" not in d:
+        raise ValueError("Missing stage name")
     kw = dict(objects_dir=objects_dir, bundle_objects_dir=bundle_objects_dir, bundled_names=bundled_names)
     outputs = decode(d.get("outputs") or {}, **kw)
     return StageTrace(
         stage=d["stage"],
-        cached=bool(d.get("cached", False)),
-        reused=bool(d.get("reused", False)),
-        dry_run=bool(d.get("dry_run", False)),
+        cached=d.get("cached", d["status"] == "HIT"),
+        reused=d.get("reused", d["status"] == "REUSED"),
+        dry_run=d["dry_run"],
         request_key=d.get("request_key"),
         request_identity=dict(d.get("request_identity") or {}),
         cache_mode=d.get("cache_mode"),
@@ -162,13 +164,12 @@ def load_run(directory: str | os.PathLike[str], *, cache: Cache | None = None) -
     report_json = path / "report.json" if path.is_dir() else path
     raw = report_json.read_bytes()
     revision = sha256(raw).hexdigest()
-    payload = json.loads(raw)
+    payload = load_json(raw)
     del raw
-    version = payload.get("format_version")
-    if payload.get("saved_run") is not True or not isinstance(version, int):
-        raise ValueError(f"{report_json} is not a saved run (use ExperimentReport.save, not save_json)")
-    if version > REPORT_FORMAT_VERSION:
-        raise ValueError(f"{report_json} has format_version {version}; this praxic reads up to {REPORT_FORMAT_VERSION}")
+    check_saved_report(payload, report_json)
+    if "workflow_evidence" in payload and payload["workflow_evidence"] is None:
+        raise ValueError("Invalid workflow evidence")
+    coverage_flags(payload)
 
     saved_root = payload.get("cache_root")
     cache_root = cache.root if cache is not None else (Path(saved_root) if saved_root else None)
@@ -178,32 +179,34 @@ def load_run(directory: str | os.PathLike[str], *, cache: Cache | None = None) -
     decode_kw = dict(objects_dir=objects_dir, bundle_objects_dir=bundle_objects_dir, bundled_names=bundled_names)
 
     branches: list[BranchResult] = []
-    for bd in payload.get("branches", []):
-        labels = {str(k): str(v) for k, v in (bd.get("choices") or {}).items()}
+    for bd in payload["branches"]:
+        decisions = check_branch(bd, payload["branch_count"], payload.get("selection"))
+        labels = bd["choices"]
         values = decode(bd["choice_values"], **decode_kw) if "choice_values" in bd else dict(labels)
         branches.append(
             BranchResult(
-                index=int(bd["index"]),
+                index=bd["index"],
                 choices=values if isinstance(values, dict) else dict(labels),
                 choice_labels=labels,
-                stages=[_stage_from_dict(sd, objects_dir, bundle_objects_dir, bundled_names) for sd in bd.get("stages", [])],
-                result=decode(bd.get("outputs") or {}, **decode_kw),
-                error=bd.get("error"),
+                stages=[_stage_from_dict(sd, objects_dir, bundle_objects_dir, bundled_names) for sd in bd["stages"]],
+                result=decode(bd["outputs"], **decode_kw),
+                error=bd["error"],
                 wall_time_s=float(bd.get("wall_time_s") or 0.0),
-                decisions=decisions_from_json(
-                    bd.get("decisions"), labels, where=f"{report_json} branch {bd.get('index')}"
-                ),
+                dry_run_stopped=bd.get("dry_run_stopped"),
+                decisions=decisions,
             )
         )
+    limit = payload.get("branch_limit")
     report = ExperimentReport(
         branches=branches,
         total_wall_time_s=float(payload.get("total_wall_time_s") or 0.0),
-        dry_run=bool(payload.get("dry_run", False)),
+        dry_run=payload["dry_run"],
         cache_root=cache_root,
-        selection=payload.get("selection") or None,
-        branch_limit=payload.get("branch_limit"),
+        selection=payload.get("selection"),
+        branch_limit=limit if limit is not None else payload.get("max_branches"),
         configuration=payload.get("configuration"),
         workflow_evidence=payload.get("workflow_evidence"),
+        evaluation_sources=payload.get("evaluation_sources"),
     )
     report._from_saved = True
     return SavedRun(path=report_json.parent, report=report, source_revision=revision)
@@ -217,22 +220,35 @@ def evaluate(
     """Run `fn(run, branch)` once per successful saved branch, as an ordinary experiment.
 
     `fn` may call cached stages and `compare(...)` like any pipeline. The returned report has the
-    saved branch's index under `source_branch` and its choices as columns; an evaluation choice
-    whose name clashes with a saved choice is renamed `eval.<name>` (`eval.<name>~2`, ... if that
-    is taken too). `run_options` go to `run_experiment`; `cache` is where evaluation stages are
-    cached and defaults to the cache the saved run used. Saved outputs are always read from where
-    `load_run` resolved them (pass a `SavedRun` loaded with `cache=` to relocate them).
+    saved branch's index under `source_branch` (`source_branch.2`, etc. for further evaluations)
+    and its choices as columns. A partial source remains partial in `evaluation_sources`.
+    An evaluation choice whose name clashes with a saved choice is renamed `eval.<name>`
+    (`eval.<name>~2`, ... if that is taken too). `run_options` go to `run_experiment`.
+    Evaluation stages use `cache`, which defaults to the cache the saved run used.
+    Saved outputs are read from where `load_run` resolved them. Pass a `SavedRun` loaded
+    with `cache=` to relocate them.
     """
     if not isinstance(saved, SavedRun):
         saved = load_run(saved)
-    if saved.report.dry_run:
+    if saved.report.dry_run or any(
+        b.dry_run_stopped is not None or any(s.dry_run for s in b.stages) for b in saved.branches
+    ):
         raise ValueError("Cannot evaluate a dry-run report: its outputs are placeholders")
+    if saved.report.workflow_evidence is not None:
+        if issue := workflow_issue({"workflow_evidence": saved.report.workflow_evidence}):
+            raise ValueError(issue)
     sources = saved.successful
     if not sources:
         raise ValueError(f"Saved run at {saved.path} has no successful branches to evaluate")
     source_keys = {k for b in saved.branches for k in b.choice_labels}
-    if SOURCE_BRANCH in source_keys:
+    ancestry = deepcopy(saved.report.evaluation_sources or [])
+    if SOURCE_BRANCH in source_keys and not ancestry:
         raise ValueError(f"Saved run already uses the reserved choice name {SOURCE_BRANCH!r}")
+    source_key = SOURCE_BRANCH
+    suffix = 2
+    while source_key in source_keys:
+        source_key = f"{SOURCE_BRANCH}.{suffix}"
+        suffix += 1
     if run_options.get("cache") is None and saved.report.cache_root is not None:
         context_type = run_options.get("context_type", RunContext)
         run_options["cache"] = context_type.cache_type(saved.report.cache_root)
@@ -240,17 +256,17 @@ def evaluate(
     options = {str(b.index): b for b in sources}
 
     def pipeline(run: RunContext) -> Any:
-        branch = run.compare(SOURCE_BRANCH, options)
+        branch = run.compare(source_key, options)
         return fn(run, branch)
 
     report = run_experiment(pipeline, **run_options)
 
     # One name per evaluation choice across the whole report, never shadowing a saved choice.
-    used = set(source_keys) | {SOURCE_BRANCH}
+    used = set(source_keys) | {source_key}
     rename: dict[str, str] = {}
     for eb in report.branches:
         for k in eb.choice_labels:
-            if k == SOURCE_BRANCH or k in rename:
+            if k == source_key or k in rename:
                 continue
             name = k
             if k in used:
@@ -264,15 +280,15 @@ def evaluate(
 
     merged: list[BranchResult] = []
     for eb in report.branches:
-        label = eb.choice_labels.get(SOURCE_BRANCH, "")
+        label = eb.choice_labels.get(source_key, "")
         src = options.get(label)
-        labels: dict[str, str] = {SOURCE_BRANCH: label}
-        values: dict[str, Any] = {SOURCE_BRANCH: int(label) if label.isdigit() else label}
+        labels: dict[str, str] = {source_key: label}
+        values: dict[str, Any] = {source_key: int(label) if label.isdigit() else label}
         if src is not None:
             labels.update(src.choice_labels)
             values.update({k: src.choices.get(k, v) for k, v in src.choice_labels.items()})
         for k, v in eb.choice_labels.items():
-            if k == SOURCE_BRANCH:
+            if k == source_key:
                 continue
             key = rename[k]
             labels[key] = v
@@ -280,8 +296,20 @@ def evaluate(
         decisions = None
         if src is not None and src.decisions is not None and eb.decisions is not None:
             decisions = [dict(d) for d in src.decisions] + [
-                {**d, "name": d["name"] if d["name"] == SOURCE_BRANCH else rename[d["name"]]}
+                {**d, "name": d["name"] if d["name"] == source_key else rename[d["name"]]}
                 for d in eb.decisions
             ]
         merged.append(dataclasses.replace(eb, choice_labels=labels, choices=values, decisions=decisions))
-    return dataclasses.replace(report, branches=merged)
+    included = {b.choice_labels[source_key] for b in merged}
+    ancestry.append({
+        "report_sha256": saved.source_revision,
+        "branch_count": len(saved.branches),
+        "choice": source_key,
+        "selection": deepcopy(saved.report.selection),
+        "branch_limit": saved.report.branch_limit,
+        "included": [b.index for b in sources if str(b.index) in included],
+        "omitted": [b.index for b in sources if str(b.index) not in included],
+        "failed": [b.index for b in saved.branches if not b.ok],
+    })
+    selection = {rename.get(k, k): v for k, v in report.selection.items()} if report.selection else None
+    return dataclasses.replace(report, branches=merged, selection=selection, evaluation_sources=ancestry)

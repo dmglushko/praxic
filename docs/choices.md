@@ -106,7 +106,10 @@ otherwise `load_run` raises `ValueError`.
 `evaluate` reports list the saved branch's decisions followed by the
 evaluation's own (`source_branch` first, renamed choices under their new
 names). When the saved run has no decisions, the evaluation's branches have
-none either.
+none either. Evaluating a saved evaluation keeps the earlier choices and uses
+the next available `source_branch.2`, `source_branch.3`, etc. for the new
+source index. The `choice` field of each [evaluation source](verification.md#checking-an-evaluation)
+identifies that column.
 
 ## Pool logs
 

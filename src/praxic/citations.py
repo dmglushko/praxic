@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ._evidence import decisions_from_json, is_number, load_json, workflow_issue
+from ._evidence import check_branch, coverage_flags, is_number, load_json, workflow_issue
 from ._format import REPORT_FORMAT_VERSION, _validate_hex64
 
 __all__ = ["check_citation", "cite_result"]
@@ -38,43 +38,23 @@ def _coverage(report: _Object) -> str:
     count, rows = report.get("branch_count"), report.get("branches")
     if type(count) is not int or not isinstance(rows, list) or not rows or len(rows) != count:
         raise ValueError("Missing or inconsistent branch_count")
-    selection = report.get("selection")
-    if selection is not None and (
-        not isinstance(selection, dict) or not selection or any(
-            not name or not isinstance(labels, list) or not labels
-            or not all(isinstance(s, str) for s in labels) or len(set(labels)) != len(labels)
-            for name, labels in selection.items()
-        )
-    ):
-        raise ValueError("Invalid selection")
-    limits = [report[k] for k in ("branch_limit", "max_branches") if report.get(k) is not None]
-    if any(type(n) is not int or n < count for n in limits) or len(set(limits)) > 1:
-        raise ValueError("Invalid branch limit")
+    flags = coverage_flags(report)
+    if flags - {"selected", "limited", "omitted"} or ("omitted" in flags and not flags & {"selected", "limited"}):
+        raise ValueError("Incomplete evaluation source")
     seen = set()
     for row in rows:
-        index = row.get("index") if isinstance(row, dict) else None
-        if type(index) is not int or index < 0 or index in seen or (not selection and index >= count):
-            raise ValueError("Missing, invalid or duplicate branch index")
-        seen.add(index)
-        if (row.get("error", True) is not None or row.get("dry_run_stopped") is not None
-                or row.get("dry_run", False) is not False):
+        if not isinstance(row, dict):
+            raise ValueError("Invalid branch record")
+        check_branch(row, count, report.get("selection"))
+        if row["index"] in seen:
+            raise ValueError("Duplicate branch index")
+        seen.add(row["index"])
+        if row["error"] is not None or row.get("dry_run_stopped") is not None:
             raise ValueError("Failed, dry-run or incomplete branch")
-        stages = row.get("stages")
-        if not isinstance(stages, list) or any(
-            not isinstance(s, dict) or s.get("dry_run") is not False
-            or s.get("status") not in ("HIT", "REUSED", "MISS") for s in stages
-        ):
-            raise ValueError("Invalid or dry-run stage")
-        choices = row.get("choices")
-        if not isinstance(choices, dict) or not all(isinstance(v, str) for v in choices.values()):
-            raise ValueError("Invalid choice labels")
-        if selection and any(choices.get(k) not in allowed for k, allowed in selection.items()):
-            raise ValueError("Branch contradicts selection")
-        decisions_from_json(row.get("decisions"), choices, where="Saved branch")
-        _field_map(row.get("outputs"))
-    if selection:
-        return "selected_limited" if limits else "selected"
-    return "limited" if limits else "full"
+        _field_map(row["outputs"])
+    if "selected" in flags:
+        return "selected_limited" if "limited" in flags else "selected"
+    return "limited" if "limited" in flags else "full"
 
 
 def _token(value: Any) -> bool:

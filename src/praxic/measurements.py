@@ -11,7 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from ._evidence import is_number as _number, load_json, workflow_issue
+from ._evidence import check_branch, coverage_flags, is_number as _number, load_json, workflow_issue
 from ._format import REPORT_FORMAT_VERSION
 
 __all__ = ["audit_measurements"]
@@ -176,12 +176,13 @@ def audit_measurements(*runs: str | os.PathLike[str]) -> dict[str, Any]:
         seen_sha[digest] = position
         try:
             report = _validate(load_json(raw))
+            coverage = coverage_flags(report)
         except (ValueError, RecursionError) as exc:
             issues.append(f"report {position}: {exc}")
             continue
         entry["valid"] = True
         entry["branches"] = len(report["branches"])
-        entry["partial"] = any(report.get(k) is not None for k in ("selection", "branch_limit", "max_branches"))
+        entry["partial"] = bool(coverage)
         failed: list[int] = []
         indexes: set[int] = set()
         for b_pos, branch in enumerate(report["branches"]):
@@ -194,6 +195,12 @@ def audit_measurements(*runs: str | os.PathLike[str]) -> dict[str, Any]:
                 issues.append(f"report {position}: duplicate branch index {b}")
                 continue
             indexes.add(b)
+            try:
+                check_branch(branch, len(report["branches"]), report.get("selection"))
+            except ValueError as exc:
+                issues.append(f"report {position}: {exc}")
+            if branch.get("dry_run_stopped") is not None:
+                issues.append(f"report {position}: branch {b} stopped during dry run")
             if branch.get("error") is not None:
                 failed.append(b)
             for step, stage in enumerate(branch["stages"]):

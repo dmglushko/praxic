@@ -8,7 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from ._evidence import load_json, workflow_issue
+from ._evidence import coverage_flags, decisions_from_json, load_json, workflow_issue
 from ._format import REPORT_FORMAT_VERSION
 
 __all__ = ["inspect_run"]
@@ -135,6 +135,11 @@ def _summarize(report, result):
     if not isinstance(branches, list) or not branches:
         issues.append("missing or empty branches")
         return
+    try:
+        if coverage_flags(report, inherited_only=True):
+            issues.append("partial run (evaluation source)")
+    except ValueError as exc:
+        issues.append(str(exc))
     count = report.get("branch_count")
     if type(count) is not int or count != len(branches):
         issues.append("inconsistent branch_count")
@@ -159,6 +164,11 @@ def _summarize(report, result):
         labels = _labels(branch.get("choices"))
         if labels is None:
             issues.append(f"branch {index} lacks choice labels")
+        elif "decisions" in branch:
+            try:
+                decisions_from_json(branch["decisions"], branch["choices"], where=f"branch {index}")
+            except ValueError as exc:
+                issues.append(str(exc))
         outputs = branch.get("outputs")
         if isinstance(outputs, dict) and outputs.keys() == {"$map"}:
             outputs = outputs["$map"]

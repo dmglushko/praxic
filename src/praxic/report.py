@@ -341,6 +341,7 @@ class ExperimentReport:
     branch_limit: int | None = None
     configuration: dict[str, Any] | None = None
     workflow_evidence: dict[str, Any] | None = None
+    evaluation_sources: list[dict[str, Any]] | None = None
     _from_saved: bool = field(default=False, init=False, repr=False, compare=False)
     _last_bundle_summary: BundleSummary | None = field(default=None, init=False, repr=False, compare=False)
 
@@ -404,6 +405,8 @@ class ExperimentReport:
             payload["configuration"] = self.configuration
         if self.workflow_evidence is not None:
             payload["workflow_evidence"] = self.workflow_evidence
+        if self.evaluation_sources is not None:
+            payload["evaluation_sources"] = self.evaluation_sources
         if self.branch_limit is not None:
             payload["branch_limit"] = self.branch_limit
         if self.selection:

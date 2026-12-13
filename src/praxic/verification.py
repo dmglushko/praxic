@@ -22,8 +22,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from ._evidence import unique_object, workflow_issue
-from ._format import REPORT_FORMAT_VERSION
+from ._evidence import check_branch, check_saved_report, coverage_flags, unique_object, workflow_issue
 
 __all__ = [
     "EVIDENCE_FORMAT",
@@ -70,11 +69,11 @@ def verify(report_path: str | os.PathLike[str], protocol_path: str | os.PathLike
     protocol_raw = Path(protocol_path).read_bytes()
 
     protocol = _parse_protocol(_load_json(protocol_raw, protocol_path, "protocol"))
-    report = _load_json(report_raw, report_file, "report")
-    _check_report(report, report_file)
+    report_reasons: list[str] = []
+    report = _load_json(report_raw, report_file, "report", report_reasons)
+    check_saved_report(report, report_file)
 
     branches = report["branches"]
-    report_reasons: list[str] = []
     if issue := workflow_issue(report):
         report_reasons.append(issue)
     if report.get("dry_run") is True:
@@ -88,7 +87,24 @@ def verify(report_path: str | os.PathLike[str], protocol_path: str | os.PathLike
     if report.get("selection") is not None:
         report_reasons.append("report holds only the branches selected by select=; verify the full run")
 
-    checks = [_run_check(check, branches, dry_run=report.get("dry_run") is True) for check in protocol["checks"]]
+    selection = report.get("selection")
+    try:
+        flags = coverage_flags(report, inherited_only=True)
+    except ValueError as exc:
+        report_reasons.append(str(exc))
+        selection = None
+    else:
+        if flags:
+            report_reasons.append("incomplete evaluation source coverage: " + ", ".join(sorted(flags)))
+    # Check every row, even when all protocol checks filter it out.
+    invalid = {}
+    for branch in branches:
+        try:
+            check_branch(branch, len(branches), selection)
+        except ValueError as exc:
+            invalid[branch["index"]] = str(exc)
+            report_reasons.append(str(exc))
+    checks = [_run_check(check, branches, dry_run=report["dry_run"], invalid=invalid) for check in protocol["checks"]]
     statuses = [c["status"] for c in checks] + [INCOMPLETE] * bool(report_reasons)
     by_kind = {
         kind: _combine([c["status"] for c in checks if c["kind"] == kind])
@@ -122,42 +138,18 @@ def verify(report_path: str | os.PathLike[str], protocol_path: str | os.PathLike
 # ---------------------------------------------------------------------------- loading
 
 
-def _load_json(raw: bytes, path: Any, what: str) -> Any:
+def _load_json(raw: bytes, path: Any, what: str, reasons: list[str] | None = None) -> Any:
+    def number(token: str) -> float:
+        value = float(token)
+        if not math.isfinite(value) and reasons is not None and not reasons:
+            # Keep the per-measurement diagnostic for older files with bare NaN.
+            reasons.append("report contains a non-finite JSON number")
+        return value
+
     try:
-        return json.loads(raw, object_pairs_hook=unique_object)
+        return json.loads(raw, object_pairs_hook=unique_object, parse_float=number, parse_constant=number)
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         raise ValueError(f"{what} {path} is not valid JSON: {e}") from None
-
-
-def _check_report(report: Any, path: Path) -> None:
-    if not isinstance(report, dict) or report.get("saved_run") is not True:
-        raise ValueError(f"{path} is not a saved run report (no \"saved_run\": true)")
-    version = report.get("format_version")
-    if not _is_int(version) or version < 1:
-        raise ValueError(f"{path} has no integer format_version")
-    if version > REPORT_FORMAT_VERSION:
-        raise ValueError(f"{path} has format_version {version}; this verifier reads up to {REPORT_FORMAT_VERSION}")
-    branches = report.get("branches")
-    if not isinstance(report.get("dry_run"), bool):
-        raise ValueError(f"{path} requires a boolean dry_run flag")
-    if not isinstance(branches, list) or not all(isinstance(b, dict) for b in branches):
-        raise ValueError(f"{path} has no list of branch objects under \"branches\"")
-
-
-    count = report.get("branch_count")
-    if not _is_int(count) or count != len(branches):
-        raise ValueError(f"{path} has an inconsistent branch_count")
-    seen = set()
-    for b in branches:
-        index = b.get("index")
-        if not _is_int(index) or index < 0 or index in seen:
-            raise ValueError(f"{path} has a missing, invalid or duplicate branch index")
-        seen.add(index)
-        choices = b.get("choices")
-        if not isinstance(choices, dict) or not all(isinstance(v, str) for v in choices.values()):
-            raise ValueError(f"{path} has invalid choice labels for branch {index}")
-        if "error" not in b or not isinstance(b.get("stages"), list):
-            raise ValueError(f"{path} has an incomplete branch record at index {index}")
 
 
 def _parse_protocol(p: Any) -> dict[str, Any]:
@@ -233,7 +225,8 @@ def _no_unknown_keys(obj: dict[str, Any], allowed: set[str], where: str) -> None
 # ---------------------------------------------------------------------------- checking
 
 
-def _run_check(c: dict[str, Any], branches: list[dict[str, Any]], *, dry_run: bool) -> dict[str, Any]:
+def _run_check(c: dict[str, Any], branches: list[dict[str, Any]], *, dry_run: bool,
+               invalid: dict[int, str]) -> dict[str, Any]:
     kind = "result" if "output" in c else "timing"
     if kind == "result":
         measure: dict[str, Any] = {"output": c["output"]}
@@ -248,7 +241,7 @@ def _run_check(c: dict[str, Any], branches: list[dict[str, Any]], *, dry_run: bo
         labels = b.get("choices") if isinstance(b.get("choices"), dict) else {}
         if not all(labels.get(k) in vals for k, vals in where.items()):
             continue
-        rows.append(_check_branch(c, kind, b, labels, dry_run))
+        rows.append(_check_branch(c, kind, b, labels, dry_run, invalid.get(b["index"])))
 
     reasons = [] if rows else ["no branch matches \"where\"" if where else "no branches to check"]
     status = _combine([r["status"] for r in rows]) if rows else INCOMPLETE
@@ -264,10 +257,13 @@ def _run_check(c: dict[str, Any], branches: list[dict[str, Any]], *, dry_run: bo
     return out
 
 
-def _check_branch(c: dict[str, Any], kind: str, b: dict[str, Any], labels: dict[str, Any], dry_run: bool) -> dict[str, Any]:
+def _check_branch(c: dict[str, Any], kind: str, b: dict[str, Any], labels: dict[str, Any],
+                  dry_run: bool, issue: str | None) -> dict[str, Any]:
     row: dict[str, Any] = {"index": b.get("index"), "choices": labels, "status": INCOMPLETE, "measured": None, "reason": None}
     if dry_run:
         row["reason"] = "dry-run report"
+    elif issue:
+        row["reason"] = issue
     elif b.get("error") is not None:
         row["reason"] = f"branch failed: {b['error']}"
     elif b.get("dry_run_stopped") is not None:

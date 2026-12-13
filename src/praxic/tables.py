@@ -239,8 +239,9 @@ def _timing_cell(source: dict[str, Any], index: int, branch: dict[str, Any],
 def _derive(raw: bytes, columns: list[dict[str, Any]]) -> tuple[bytes, dict[str, Any]]:
     """Rederive (CSV bytes, provenance) from report bytes. Raises _Incomplete."""
     digest = sha256(raw).hexdigest()
+    stage_issues: list[str] = []
     try:
-        report = complete_report(raw)
+        report = complete_report(raw, stage_issues=stage_issues)
     except (ValueError, RecursionError) as exc:  # UnicodeDecodeError is a ValueError
         raise _Incomplete(f"report: {exc}") from None
     branches = sorted(((b["index"], b) for b in report["branches"]), key=lambda item: item[0])
@@ -277,8 +278,8 @@ def _derive(raw: bytes, columns: list[dict[str, Any]]) -> tuple[bytes, dict[str,
             cells.append({"column": column["name"], **evidence})
         cells_text.append(texts)
         rows.append({"row": row_number, "branch": index, "choices": branch["choices"], "cells": cells})
-    if issues:
-        raise _Incomplete(*issues)
+    if issues or stage_issues:
+        raise _Incomplete(*(issues or stage_issues))
 
     buffer = io.StringIO(newline="")
     writer = csv.writer(buffer, lineterminator="\r\n")

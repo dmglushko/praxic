@@ -107,11 +107,36 @@ or no branch matched, else `pass`.
 
 The overall status is `fail` if any check fails, else `incomplete` if any check is incomplete
 or the report itself cannot support a pass, else `pass`. The report cannot support a pass when
-it is a dry run, has no branches, or holds only the branches picked by `select=` (verify the
-full run instead). These report-level reasons are listed under `reasons`.
+it is a dry run, has no branches, contains failed branches, uses `select=` or
+`max_branches=`, or comes from an incomplete evaluation source. These report-level
+reasons are listed under `reasons`. They apply even to rows outside a check's `where`.
 
 So nothing passes by default: an empty report, a dry run, a failed branch or a missing number
 never produces `pass`.
+
+## Checking an evaluation
+
+`evaluate` runs on successful saved branches. For example, if a sweep produced
+values 1 and 2, selecting only 1 and copying it into an evaluation can satisfy
+an individual check for values below 2. The overall verdict stays `incomplete`.
+To check a specific subset of a complete run, use `where` in the protocol.
+
+Each evaluation adds an entry to `evaluation_sources` in the saved report,
+oldest source first. Each entry records the SHA-256 of the source report bytes,
+its branch count, selection and limit, and three lists of source branch indices.
+`included` identifies branches represented in the evaluation, `failed` lists
+failed source branches and `omitted` lists successful ones left out. A selection
+or limit can also exclude work before the source was saved. Those missing
+indices cannot be inferred. The evaluation's own selection and limit remain
+separate because one source branch can produce many evaluation branches.
+
+Saving, reloading and evaluating again preserve this history. A citation keeps
+the selection and limit labels through evaluation. Failed sources cannot be
+cited. Dry-run placeholders and changed workflow inputs prevent evaluation.
+Keep the original reports to check the recorded digests. Verification reads
+only the supplied report and protocol. Older evaluations without source
+metadata cannot establish their original coverage. Regenerate them from the
+original runs and use a reader that understands `evaluation_sources`.
 
 ## Evidence format (version 1)
 
@@ -186,6 +211,12 @@ written by `ExperimentReport.save(...)`. It uses each branch's `index`, `choices
 under the report's `{"$map": {...}}` wrapper are unwrapped; every other tagged value
 (`$artifact`, `$path`, `$tuple`, `$record`, ...) is not a number and makes the check
 incomplete.
+
+Reports without the optional `decisions` list remain readable. Recorded
+decisions must agree with the choice labels. Selected reports may retain gaps
+in the original branch indices. A complete run needs every index from zero
+through `branch_count - 1` exactly once. Invalid branch or stage execution
+flags prevent a pass even for checks that read only outputs.
 
 ## Command line
 
