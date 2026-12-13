@@ -16,6 +16,26 @@ It keeps the original order and includes each entry once. Selecting a
 hypothesis alone does not pull in later notes pointing to it. Select those
 observations too, or select a decision that depends on both sides.
 
+For example, in the smoothing study, compare these previews before sharing.
+
+```sh
+praxic study inspect study.json --id peak
+praxic study pack study.json --id peak --dry-run
+praxic study pack study.json --id peak --id median-5 --dry-run
+```
+
+The first preview includes the question that `peak` depends on. It leaves out
+the observation pointing back to `peak`. The second adds that observation
+and its dependencies. Check the original locally for other relevant notes.
+Send only what you intend to disclose.
+
+If any entries remain outside the selection after following links, Praxic
+marks the notebook as an **excerpt**. The marker gives no omitted IDs,
+text, paths, counts or link summaries. It applies to the whole notebook,
+even if only unrelated entries were left out. It survives restore, appends,
+merges and sharing every entry of an excerpt. Omitting file bytes alone
+does not make a notebook an excerpt.
+
 Review the title, notes, links, relative filenames, digests and sizes before
 sharing. All appear even with no payload. Preview and packing read the
 selected citations to check their current state. Each invocation checks
@@ -48,6 +68,13 @@ source status consistency and all included file sizes and SHA-256 digests.
 Restore verifies first and writes regular, non-executable files under a new
 directory. Neither operation imports or runs attached code. Keep untrusted
 files outside application and Python search paths.
+
+Look for `notebook.scope` equal to `excerpt` in inventory JSON and `scope`
+in restored study status. Incoming observations, including contradictions,
+may be missing even when every entry is `current`. Ask the sender to check
+the original or share more context. Older v1 packs could also be subsets.
+An absent marker means unrecorded scope. Neither checksums nor checking
+every available file establishes coverage.
 
 The inventory reports **source status at packing time**. Each citation keeps
 its recorded digest even if the included bytes have changed. In the cooling
@@ -89,6 +116,12 @@ JSON with sorted keys, ASCII escaping and compact separators. It contains
 `included`, observed `size` and `sha256`, and `valid_run` for saved reports.
 Missing observations use null. Included bytes follow in inventory order,
 without compression, padding, permissions or timestamps.
+
+Version 2 uses the same layout with `praxic-study-v2`, `praxic_study` 2
+and a version 2 [notebook](studies.md) carrying `"scope": "excerpt"`.
+All three versions must agree. Older readers need an update to open
+excerpts. Exporting all entries of a v1 notebook keeps the v1 format,
+including when a single selected ID reaches them all.
 
 Use stable POSIX directories. The notebook and inventory are each limited
 to 4 MiB. A selection can cite up to 1,024 files. Included bytes and

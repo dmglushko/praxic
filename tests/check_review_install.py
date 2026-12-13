@@ -48,7 +48,25 @@ def save(run):
     return raw
 
 
+def check_excerpt(root):
+    def study(*args):
+        return json.loads(subprocess.check_output(["praxic-review", "study", *args, "--json"], cwd=root))
+
+    study("create", "notes.json", "--title", "Filters")
+    study("add", "notes.json", "peak", "hypothesis", "Smaller error")
+    study("add", "notes.json", "median", "observation", "Larger error", "--contradicts", "peak")
+    preview = study("pack", "notes.json", "--id", "peak", "--dry-run")
+    assert preview["notebook"]["scope"] == "excerpt"
+    assert study("pack", "notes.json", "notes.pack", "--id", "peak") == preview
+    assert study("inspect-pack", "notes.pack") == study("restore", "notes.pack", "received") == preview
+    status = study("status", "received/study.json")
+    assert status["status"] == "current" and status["scope"] == "excerpt"
+    assert study("pack", "received/study.json", "again.pack")["notebook"]["scope"] == "excerpt"
+
+
 def check(root):
+    if os.name == "posix":
+        check_excerpt(root)
     run, table = root / "run", root / "table"
     raw = save(run)
     citation = cite_result(run, branch=1, output="calls")

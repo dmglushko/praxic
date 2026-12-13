@@ -23,7 +23,7 @@ from .study import (
 
 __all__ = ["inspect_study_pack", "pack_study", "restore_study", "study_inventory"]
 
-_MAGIC = b"praxic-study-v1\n"
+_MAGIC = {1: b"praxic-study-v1\n", 2: b"praxic-study-v2\n"}
 _METADATA = 4 << 20
 _EVIDENCE = 64 << 20
 _MAX_FILES = 1024
@@ -59,7 +59,11 @@ def _subset(book, ids):
         selected.add(key)
         for link in _LINKS:
             pending.extend(entries[key][link])
-    return {**book, "entries": [e for k, e in entries.items() if k in selected]}
+    subset = {**book, "entries": [e for k, e in entries.items() if k in selected]}
+    # Follow outgoing links first. A small root set can still reach every entry.
+    if len(selected) < len(entries):
+        subset.update(format_version=2, scope="excerpt")
+    return subset
 
 
 def _home_path(text):
@@ -126,7 +130,7 @@ def _inventory(book, ids, source, files, order):
         stale = [k for k in entry["depends_on"] if statuses[k]["status"] == "stale"]
         statuses[key] = {"status": "stale" if changes or stale else "current",
                          "changes": changes, "stale_dependencies": stale}
-    return {"praxic_study": 1, "source_sha256": source, "selected": ids,
+    return {"praxic_study": book["format_version"], "source_sha256": source, "selected": ids,
             "notebook": book, "files": files, "source_status": statuses}
 
 
@@ -247,7 +251,7 @@ def pack_study(notebook: str | Path, archive: str | Path, *, entry_ids: Iterable
         target = _create(root, path.name)
         try:
             with target:
-                target.write(_MAGIC + hashlib.sha256(raw).digest() + raw)
+                target.write(_MAGIC[index["praxic_study"]] + hashlib.sha256(raw).digest() + raw)
                 target.writelines(payload.values())
         except BaseException:
             os.unlink(path.name, dir_fd=root)
@@ -255,10 +259,12 @@ def pack_study(notebook: str | Path, archive: str | Path, *, entry_ids: Iterable
     return index
 
 
-def _verify(index, raw, stream):
+def _verify(index, raw, stream, magic):
     _fields(index, "praxic_study", "source_sha256", "selected", "notebook", "files", "source_status")
     book, ids, files = index["notebook"], index["selected"], index["files"]
     order = _validate(book, _BOOK)
+    if magic != _MAGIC[book["format_version"]]:
+        raise ValueError("Study archive and notebook versions differ")
     paths = _paths(book)
     if (not _validate_hex64(index["source_sha256"]) or not isinstance(ids, list)
             or ids != _unique(ids) or _subset(book, ids) != book
@@ -296,13 +302,14 @@ def _unpack(archive):
     path = Path(archive)
     with _directory(path.parent) as root, _read(root, path.name) as stream:
         _regular(stream)
-        if stream.read(len(_MAGIC)) != _MAGIC:
-            raise ValueError("Expected a Praxic study v1 archive")
+        magic = stream.read(len(_MAGIC[1]))
+        if magic not in _MAGIC.values():
+            raise ValueError("Expected a Praxic study v1 or v2 archive")
         checksum = stream.read(32)
         raw = stream.readline(_METADATA + 1)
         if len(raw) > _METADATA or hashlib.sha256(raw).digest() != checksum:
             raise ValueError("Invalid study inventory size or checksum")
-        return _verify(_json(raw), raw, stream)
+        return _verify(_json(raw), raw, stream, magic)
 
 
 def inspect_study_pack(archive: str | Path) -> dict:

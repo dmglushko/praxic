@@ -46,7 +46,9 @@ def _plan(left: Path, right: Path) -> tuple[dict, dict]:
         for target in sorted(set(entry["supports"]) & set(entry["contradicts"])):
             conflicts.append(f"Entry {key} both supports and contradicts {target}")
 
-    book = {**first, "entries": [entries[k] for k in sorted(entries)]}
+    # A union cannot establish that previously omitted context was recovered.
+    template = second if "scope" in second else first
+    book = {**template, "entries": [entries[k] for k in sorted(entries)]}
     if not conflicts:
         # Normalize object key order even when the two writers used different encoders.
         book = _json(_encode(book))
@@ -59,6 +61,7 @@ def _plan(left: Path, right: Path) -> tuple[dict, dict]:
             conflicts.append("Merged study exceeds size limit")
 
     return {
+        "scope": book.get("scope", "unrecorded"),
         "status": "conflict" if conflicts else "ready",
         "title": first["title"], "left_sha256": a, "right_sha256": b,
         "token": _digest(_encode(["study-merge-v1", a, b])),
@@ -69,7 +72,7 @@ def _plan(left: Path, right: Path) -> tuple[dict, dict]:
 
 
 def preview_study_merge(left: str | Path, right: str | Path) -> dict:
-    """Compare two complete notebooks without reading evidence or writing files."""
+    """Compare two notebooks without reading evidence or writing files."""
     return _plan(Path(left), Path(right))[0]
 
 

@@ -249,3 +249,18 @@ def test_local_notes_can_merge_but_home_paths_do_not_travel(projects, home):
     assert result["status"] == "merged" and result["evidence_status"] == "stale"
     with pytest.raises(ValueError, match="Home path in study text"):
         study_exchange.study_inventory(out)
+
+
+def test_excerpt_survives_union_with_original(projects, tmp_path):
+    left, _, out = projects
+    archive = tmp_path / "excerpt"
+    study_exchange.pack_study(left, archive, entry_ids=["h"])
+    folder = tmp_path / "received"
+    study_exchange.restore_study(archive, folder)
+    copy = folder / "study.json"
+    assert preview_study_merge(left, copy)["scope"] == "excerpt"
+    assert merge_studies(left, copy, out)["scope"] == "excerpt"
+    reverse = out.with_name("reverse.json")
+    merge_studies(copy, left, reverse)
+    assert out.read_bytes() == reverse.read_bytes()
+    assert study.study_status(out)["scope"] == "excerpt"

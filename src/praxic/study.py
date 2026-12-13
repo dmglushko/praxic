@@ -52,9 +52,15 @@ def _fields(obj: Any, *names: str) -> None:
 
 
 def _validate(data: Any, notebook: str) -> list[str]:
-    _fields(data, "format_version", "title", "entries")
-    if type(data["format_version"]) is not int or data["format_version"] != 1:
+    version = data.get("format_version") if isinstance(data, dict) else None
+    if type(version) is not int or version not in (1, 2):
         raise ValueError("Unsupported study format_version")
+    if version == 2:
+        _fields(data, "format_version", "title", "entries", "scope")
+        if data["scope"] != "excerpt":
+            raise ValueError("Expected study scope 'excerpt'")
+    else:
+        _fields(data, "format_version", "title", "entries")
     _text(data["title"], "title")
     if not isinstance(data["entries"], list):
         raise ValueError("Expected a list of entries")

@@ -55,6 +55,12 @@ leaves both inputs untouched and refuses existing destinations, including
 symlinks. A stale token or unresolved conflict raises `ValueError`.
 A successful write returns `status` equal to `merged`.
 
+Preview and merge report `scope` as `excerpt` if either input is an excerpt,
+otherwise `unrecorded`. The merged notebook keeps the version 2 excerpt
+marker even when merged with the original. Matching IDs cannot establish
+that all context was recovered. Two version 1 inputs still produce version 1.
+Scope does not affect evidence status or exit codes.
+
 ## What can be combined
 
 Both titles must match exactly. Each notebook must pass study validation

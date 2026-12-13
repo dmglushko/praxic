@@ -42,7 +42,9 @@ def register(subparsers) -> None:
     pack.add_argument("notebook", type=Path)
     pack.add_argument("archive", type=Path, nargs="?")
     pack.add_argument("--dry-run", action="store_true", help="Show inventory without writing")
-    pack.add_argument("--id", dest="entry_ids", action="append", help="Entry to share (repeatable, default all)")
+    pack.add_argument("--id", dest="entry_ids", action="append",
+                      help="Share an entry and its outgoing links (repeatable, default all). "
+                           "Add incoming observations explicitly.")
     pack.add_argument("--include", action="append", default=[], metavar="PATH",
                       help="Include bytes for this exact cited path (repeatable, default none)")
     verify = actions.add_parser("inspect-pack", help="Verify an archive and show its inventory")
@@ -69,6 +71,16 @@ def register(subparsers) -> None:
         action.add_argument("--kind", choices=KINDS)
 
 
+def _show_scope(book):
+    if book.get("scope") == "excerpt":
+        print("Scope: excerpt. Incoming observations, including contradictions, may be missing.")
+        print("Check incoming links with study inspect ORIGINAL --id ID. "
+              "Repeat --id when packing or ask the sender for more context.")
+    else:
+        print("Scope: unrecorded. Earlier selections may be unknown.")
+    print("'current' refers only to files and prerequisites. Coverage is unverified.")
+
+
 def _exchange(args):
     if args.study_action == "inspect-pack":
         result = inspect_study_pack(args.archive)
@@ -85,6 +97,7 @@ def _exchange(args):
         return 0
     book = result["notebook"]
     print(repr(book["title"]), " source SHA-256", result["source_sha256"])
+    _show_scope(book)
     print("Selected", *result["selected"])
     for entry in book["entries"]:
         state = result["source_status"][entry["id"]]
@@ -115,6 +128,7 @@ def _merge(args):
         print(json.dumps(result, indent=2, allow_nan=False))
     else:
         print(result["status"].upper(), repr(result["title"]), result["entry_count"], "entries")
+        _show_scope(result)
         for group in ("left_only", "right_only", "identical"):
             print("  ", group.replace("_", " "), *result[group])
         for problem in result["conflicts"]:
@@ -153,6 +167,7 @@ def dispatch(args: argparse.Namespace) -> int:
         print(f"Added {result['kind']}  {result['id']}")
     else:
         print(result["title"], result.get("status", ""))
+        _show_scope(result)
         for item in result["entries"]:
             print(item["id"], item["kind"], item.get("status", ""), item["text"])
             for file in item["files"]:

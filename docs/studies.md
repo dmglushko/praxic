@@ -74,7 +74,7 @@ file appears as missing at its recorded path. Praxic never searches for
 replacements. Restoring the original bytes clears that change. To document
 a correction, append a new observation with a new ID and a new snapshot.
 
-## Sharing and format version 1
+## Sharing and notebook versions
 
 Copy the notebook **and** its evidence tree together, preserving exact
 bytes and relative names. The directory containing the JSON is the project
@@ -86,13 +86,20 @@ coordinate with a directory lock and publish each update atomically.
 Creation refuses an existing path unless you explicitly pass
 `--overwrite` or `overwrite=True`, which replaces the entire notebook.
 
-The UTF-8 JSON object has exactly `format_version` (integer 1), `title`
+New notebooks use version 1. The UTF-8 JSON object has exactly
+`format_version` (integer 1), `title`
 and `entries` (an array). Each entry has a unique `id`, a `kind`
 (question, hypothesis, claim or observation), nonempty `text`, three
 arrays of target IDs (`supports`, `contradicts`, `depends_on`) and a
 `files` array. IDs start with an ASCII letter or digit and may also
 contain periods, underscores and hyphens. Duplicate JSON keys, dangling
 links, self-links and dependency cycles are errors.
+
+Version 2 uses integer `format_version` 2 and adds exactly one required
+field, `"scope": "excerpt"`. A [partial export](study-exchange.md)
+sets this marker. Appending entries keeps it. Inspect and status return it
+even when filtering by ID or kind. A query filter alone never changes
+notebook scope. Version 1 has no scope field and can include older excerpts.
 
 Each file stores `kind`, `path` and `sha256` (64 lowercase hexadecimal
 digits). Use `run` for a saved Praxic report.json file. Praxic checks the

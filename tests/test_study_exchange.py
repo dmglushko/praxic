@@ -212,3 +212,90 @@ def test_omitted_large_dataset_does_not_consume_archive_limit(tmp_path, monkeypa
     assert archive.stat().st_size < data.stat().st_size
     with pytest.raises(ValueError):
         exchange.study_inventory(notebook, include=["observations"])
+
+
+def test_excerpt_privacy_and_resharing(tmp_path, capsys):
+    book = tmp_path / "study.json"
+    create_study(book, "Smoothing")
+    add_study_entry(book, "study", "question", "Which filter?")
+    add_study_entry(book, "peak", "hypothesis", "Smaller error", depends_on=["study"])
+    (tmp_path / "secret.csv").write_bytes(b"private data")
+    add_study_entry(book, "median-5", "observation", "Larger error", contradicts=["peak"],
+                    files=[("dataset", "secret.csv")])
+    parser = argparse.ArgumentParser()
+    study_cli.register(parser.add_subparsers())
+
+    def run(*argv):
+        assert study_cli.dispatch(parser.parse_args(["study", *map(str, argv)])) == 0
+        output = capsys.readouterr().out
+        assert "Scope: excerpt" in output and "contradictions" in output and "--id" in output
+        assert "median-5" not in output and "secret.csv" not in output
+        return output
+
+    archive = tmp_path / "pack"
+    args = ["pack", book, archive, "--id", "peak"]
+    assert run(*args, "--dry-run") == run(*args) == run("inspect-pack", archive)
+    raw = archive.read_bytes()
+    assert raw.startswith(b"praxic-study-v2\n")
+    for secret in (b"secret.csv", b"private data", b"median-5", b"Larger error"):
+        assert secret not in raw
+    index = exchange.inspect_study_pack(archive)
+    assert index["praxic_study"] == 2 and index["selected"] == ["peak"]
+    assert index["notebook"].keys() == {"format_version", "title", "scope", "entries"}
+    assert [e["id"] for e in index["notebook"]["entries"]] == ["study", "peak"]
+    folder = tmp_path / "received"
+    run("restore", archive, folder)
+    copy = folder / "study.json"
+    assert "current" in run("status", copy, "--id", "peak")
+    add_study_entry(copy, "note", "claim", "Check", depends_on=["peak"])
+    assert inspect_study(copy)["scope"] == study_status(copy)["scope"] == "excerpt"
+    forwarded = tmp_path / "forwarded"
+    run("pack", copy, forwarded)
+    assert exchange.inspect_study_pack(forwarded)["notebook"]["scope"] == "excerpt"
+    assert exchange.study_inventory(copy, entry_ids=["study"])["notebook"]["scope"] == "excerpt"
+
+
+def test_whole_closure_and_legacy_excerpt(book, tmp_path):
+    index = exchange.study_inventory(book, entry_ids=["decision", "private"])
+    assert index["notebook"] == json.loads(book.read_bytes())
+    # Legacy packers wrote the same v1 structure even for a strict subset.
+    index = exchange.study_inventory(book, entry_ids=["h"])
+    index["praxic_study"] = index["notebook"]["format_version"] = 1
+    del index["notebook"]["scope"]
+    archive = tmp_path / "legacy"
+    raw = exchange._encode(index)
+    archive.write_bytes(b"praxic-study-v1\n" + hashlib.sha256(raw).digest() + raw)
+    assert exchange.inspect_study_pack(archive) == index
+    exchange.restore_study(archive, tmp_path / "legacy-copy")
+    assert "scope" not in study_status(tmp_path / "legacy-copy/study.json")
+
+
+@pytest.mark.parametrize("fault", ["missing", "extra", "boolean", "unknown", "v1", "inventory", "magic"])
+def test_invalid_excerpt(book, tmp_path, fault):
+    index = exchange.study_inventory(book, entry_ids=["h"])
+    notebook = index["notebook"]
+    magic = b"praxic-study-v2\n"
+    if fault == "missing":
+        del notebook["scope"]
+    elif fault == "extra":
+        notebook["count"] = 3
+    elif fault == "boolean":
+        notebook["scope"] = True
+    elif fault == "unknown":
+        notebook["scope"] = "complete"
+    elif fault == "v1":
+        notebook["format_version"] = 1
+    elif fault == "inventory":
+        index["praxic_study"] = 1
+    elif fault == "magic":
+        magic = b"praxic-study-v1\n"
+    if fault not in ("inventory", "magic"):
+        book.write_bytes(exchange._encode(notebook))
+        with pytest.raises(ValueError):
+            study_status(book)
+    raw = exchange._encode(index)
+    archive = tmp_path / "bad"
+    archive.write_bytes(magic + hashlib.sha256(raw).digest() + raw)
+    with pytest.raises(ValueError):
+        exchange.restore_study(archive, tmp_path / "copy")
+    assert not (tmp_path / "copy").exists()
