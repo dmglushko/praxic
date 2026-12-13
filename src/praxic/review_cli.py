@@ -7,7 +7,10 @@ import json
 import sys
 from pathlib import Path
 
-from .comparison import compare_runs
+from .comparison import _invalid_constant, _unique_object, compare_runs
+from .reproduction import compare_reproduction
+from .tables import check_table, export_table
+from .uncertainty import paired_uncertainty
 from .inspection import inspect_run
 from .measurements import audit_measurements
 from .review import review_methods, review_protocol
@@ -34,9 +37,12 @@ def register(sub) -> None:
     compare_p = sub.add_parser("compare", help="Pair saved branches using explicit matching outputs")
     compare_p.add_argument("baseline", type=Path)
     compare_p.add_argument("candidate", type=Path)
-    compare_p.add_argument("--metric", required=True, help="Numeric branch output")
-    compare_p.add_argument("--match", nargs="+", required=True, help="Outputs that must match")
-    compare_p.add_argument("--better", choices=("lower", "higher"), required=True)
+    compare_p.add_argument("--metric", help="Numeric branch output")
+    compare_p.add_argument("--match", nargs="+", help="Outputs that must match")
+    compare_p.add_argument("--better", choices=("lower", "higher"))
+    compare_p.add_argument("--all-outputs", action="store_true", help="Compare all outputs by branch choices")
+    compare_p.add_argument("--atol", type=float, help="Absolute tolerance for --all-outputs")
+    compare_p.add_argument("--rtol", type=float, help="Relative tolerance for --all-outputs")
     compare_p.add_argument("--json", action="store_true")
 
     review_p = sub.add_parser("review", help="Compare observed cost at a target quality or quality under a budget")
@@ -55,6 +61,24 @@ def register(sub) -> None:
     bound.add_argument("--budget", type=_numeric_bound, help="Cost limit for comparing quality")
     review_p.add_argument("--json", action="store_true")
 
+    uncertainty = sub.add_parser("uncertainty", help="Summarize paired method deltas across replications")
+    uncertainty.add_argument("source", type=Path)
+    uncertainty.add_argument("--protocol", type=Path, required=True, help="Versioned review protocol")
+    uncertainty.add_argument("--replicate", required=True, help="Match column holding the replicate identifier")
+    uncertainty.add_argument("--confidence", type=float, default=0.95)
+    uncertainty.add_argument("--resamples", type=int, default=10000)
+    uncertainty.add_argument("--seed", type=int, default=0, help="Bootstrap seed")
+    uncertainty.add_argument("--json", action="store_true")
+
+    table = sub.add_parser("table", help="Export CSV with provenance or check it against the original report")
+    actions = table.add_subparsers(dest="action", required=True)
+    for name in ("export", "check"):
+        action = actions.add_parser(name)
+        action.add_argument("run", type=Path, help="Saved report or run directory")
+        action.add_argument("directory", type=Path, help="Directory for table.csv and provenance.json")
+        action.add_argument("--columns", type=Path, required=name == "export", help="Expected JSON column declaration")
+        action.add_argument("--json", action="store_true")
+
     verify_p = sub.add_parser("verify", help="Apply a JSON protocol to a saved experiment")
     verify_p.add_argument("run", type=Path, help="Run directory or report.json")
     verify_p.add_argument("protocol", type=Path, help="JSON file of numeric checks")
@@ -62,6 +86,48 @@ def register(sub) -> None:
 
 
 def dispatch(args: argparse.Namespace) -> int:
+    if args.command == "table":
+        columns = None
+        if args.columns is not None:
+            columns = json.loads(args.columns.read_bytes(), object_pairs_hook=_unique_object,
+                                 parse_constant=_invalid_constant)
+            if not isinstance(columns, dict):
+                raise ValueError("Expected a JSON object declaring the columns")
+        action = export_table if args.action == "export" else check_table
+        result = action(args.run, args.directory, columns=columns)
+        if args.json:
+            print(json.dumps(result, indent=2, allow_nan=False))
+        else:
+            print(f"{result['status'].upper()}  {args.directory / 'table.csv'}")
+            if result.get("table_sha256"):
+                print(f"  Table SHA-256  {result['table_sha256']}")
+            for issue in [*result["issues"], *result.get("mismatches", [])]:
+                print(f"  {issue}")
+        return {"exported": 0, "verified": 0, "mismatch": 1, "incomplete": 3}[result["status"]]
+
+    if args.command == "uncertainty":
+        result = paired_uncertainty(args.source, args.protocol, replicate=args.replicate,
+                                    confidence=args.confidence, resamples=args.resamples, seed=args.seed)
+        if args.json:
+            print(json.dumps(result, indent=2, allow_nan=False))
+        else:
+            print(f"{result['status'].upper()}  {result['metric']}  {result['delta']}")
+            for group in result["groups"]:
+                summary = group["summary"]
+                print(f"  {group['match']}  {group['counts']}")
+                if summary:
+                    print(f"    n={summary['n']}  mean={summary['mean']}  SE={summary['standard_error']}")
+                    interval = summary["interval"]
+                    if interval:
+                        print(f"    {args.confidence:.1%} bootstrap interval  "
+                              f"[{interval['lower']}, {interval['upper']}]")
+                for caution in group["cautions"]:
+                    print(f"    {caution}")
+            for issue in result["issues"]:
+                print(f"  {issue}")
+            print("  Intervals assume independent, exchangeable pairs.")
+        return {"complete": 0, "unmet": 1, "incomplete": 3}[result["status"]]
+
     if args.command == "inspect":
         result = inspect_run(args.run, stage=args.stage)
         if args.json:
@@ -116,7 +182,25 @@ def dispatch(args: argparse.Namespace) -> int:
                 print(f"  {pair['match']}  {values[0]} -> {values[1]}  {pair['direction'] or ''}".rstrip())
         return {"comparable": 0, "unmet": 1, "incomplete": 3}[result["status"]]
 
+    if args.command == "compare" and args.all_outputs:
+        if any(value is not None for value in (args.metric, args.match, args.better)):
+            raise ValueError("--all-outputs pairs by choices and cannot be mixed with --metric, --match or --better")
+        comparison = compare_reproduction(args.baseline, args.candidate, atol=args.atol or 0, rtol=args.rtol or 0)
+        if args.json:
+            print(json.dumps(comparison, indent=2, allow_nan=False))
+        else:
+            print(comparison["status"].upper())
+            for change in comparison["changes"]:
+                print(f"  {change['choices']}  {change['kind']}  {change['path']}")
+            for issue in comparison["issues"]:
+                print(f"  {issue}")
+        return {"match": 0, "different": 1, "incomplete": 3}[comparison["status"]]
+
     if args.command == "compare":
+        if args.atol is not None or args.rtol is not None:
+            raise ValueError("--atol and --rtol require --all-outputs")
+        if any(value is None for value in (args.metric, args.match, args.better)):
+            raise ValueError("Supply --metric, --match and --better, or use --all-outputs")
         comparison = compare_runs(args.baseline, args.candidate, metric=args.metric,
                                   match=args.match, better=args.better)
         if args.json:

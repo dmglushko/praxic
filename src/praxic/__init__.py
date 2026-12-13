@@ -82,6 +82,10 @@ _EXPORTS = {
         "evaluate",
         "load_run",
     ),
+    "replay": ("check_replay", "pack_replay", "run_replay"),
+    "reproduction": ("compare_reproduction",),
+    "tables": ("check_table", "export_table"),
+    "uncertainty": ("paired_uncertainty",),
     "review": (
         "review_methods",
         "review_protocol",
