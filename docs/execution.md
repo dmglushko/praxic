@@ -174,6 +174,27 @@ sources in `code_files`. This disables both import discovery and the
 whole-package hash. Directory declarations skip dot directories,
 `__pycache__` and nested directory symlinks. List external targets explicitly.
 
+## Cache size limit
+
+`cache_max_gb`, `PRAXIC_CACHE_MAX_GB` or `Cache(max_bytes=...)` sets a
+quota for objects the cache alone holds. Objects hard-linked into saved runs
+take no extra space and are neither counted nor evicted. A store that pushes
+the total over the quota evicts the least recently used objects that no
+live run has leased.
+
+A store does not list every object to check the quota. Processes sharing a
+cache keep a byte estimate in `stats/quota.json`, updated under the cache
+lock. A store scans and evicts as before when the estimate is missing or
+damaged, when `objects/` changed without an update to it, when the estimate
+is within 1/16 of the quota and during a live worker pool. Eviction still
+trims to the quota itself. Stores also rescan 60 seconds after the last scan
+and after a number of stores equal to a quarter of the objects, at least 32.
+
+The estimate can miss two changes: deleting a saved run that shares
+objects, and another program adding an object within the same clock tick as
+a store where directory timestamps are coarse. The cache can then exceed its
+quota until the next periodic scan. Run `praxic cache clean --max-gb` for an
+immediate trim. A cache kept full scans on every store, as before.
 
 ## Worker pools (experimental)
 
