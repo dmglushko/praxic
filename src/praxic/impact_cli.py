@@ -19,6 +19,8 @@ def register(subparsers: Any) -> None:
         command.add_argument("--json", action="store_true", help="Print machine-readable JSON")
     save.add_argument("--out", "-o", type=Path, required=True, help="New snapshot file")
     check.add_argument("snapshot", type=Path, help="Previous snapshot file")
+    check.add_argument("--workspace", type=Path, metavar="DIR",
+                       help="Find saved results, exports and study entries that may need review")
 
 
 def _summary(report: dict) -> str:
@@ -36,6 +38,18 @@ def _summary(report: dict) -> str:
     for group in ("affected", "unaffected"):
         for key, names in report[group].items():
             lines.append(f"{group.capitalize()} {key}: {', '.join(names) or 'none'}")
+    if "workspace" in report:
+        from ._workspace_impact import describe, scan_summary
+
+        evidence = report["workspace"]
+        lines.append(scan_summary(evidence))
+        for i, row in enumerate(evidence["review"], 1):
+            kind, target, reason = describe(row, evidence["review"])
+            lines.append(f"  {i}. {kind}  {target}  ({reason})")
+        for d in evidence["diagnostics"][:8]:
+            lines.append(f"  {d['path']}: {d['message']}")
+        if len(evidence["diagnostics"]) > 8:
+            lines.append("  More diagnostics available with --json.")
     return "\n".join(lines)
 
 
@@ -47,7 +61,7 @@ def dispatch(args: argparse.Namespace) -> int:
                 stream.write(json.dumps(data, indent=2, allow_nan=False) + "\n")
             summary = f"Saved snapshot {data['id']} ({len(data['nodes'])} nodes, {data['branches']} branches)"
         else:
-            data = compare_workflow(args.workflow, args.snapshot)
+            data = compare_workflow(args.workflow, args.snapshot, workspace=args.workspace)
             summary = _summary(data)
     except (OSError, ValueError) as exc:
         if isinstance(exc, FileExistsError):

@@ -195,6 +195,12 @@ def _item(path, doc, raw):
     # Never use paths supplied by the file itself for discovery.
     if kind == "queue-status" and _validate_hex64(doc.get("fingerprint")):
         item["queue_fingerprint"] = doc["fingerprint"]
+    if kind == "impact-snapshot" and _validate_hex64(doc.get("id")):
+        item["snapshot_id"] = doc["id"]
+    evidence = doc.get("workflow_evidence")
+    if (kind == "run" and isinstance(evidence, dict) and evidence.get("status") == "stable"
+            and _validate_hex64(evidence.get("snapshot_id"))):
+        item["snapshot_id"] = evidence["snapshot_id"]
     if kind in ("table-provenance", "figure-provenance", "citation"):
         source, table = doc.get("source"), doc.get("table")
         report = doc.get("report_sha256") if kind == "citation" else (

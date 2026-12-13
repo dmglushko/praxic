@@ -257,8 +257,9 @@ def _axis_users(data):
     return users
 
 
-def compare_workflow(path: str | Path, snapshot: Mapping | str | Path) -> dict[str, Any]:
-    """Compare declared evidence and propagate possible changes across both graphs."""
+def compare_workflow(path: str | Path, snapshot: Mapping | str | Path, *,
+                     workspace: str | Path | None = None) -> dict[str, Any]:
+    """Compare both graphs, optionally tracing recorded evidence in a bounded workspace scan."""
     old = _read(snapshot)
     new = snapshot_workflow(path)
     changes = {key: _changed(old[key], new[key]) for key in ("inputs", "sweeps", "labels", *_RESULTS)}
@@ -321,8 +322,15 @@ def compare_workflow(path: str | Path, snapshot: Mapping | str | Path) -> dict[s
             aliases.update(k for k, ref in side[section].items() if ref.split(".")[0] in affected)
         impacted[section] = sorted(aliases)
         unaffected[section] = sorted(new[section].keys() - aliases)
-    return {
+    report = {
         "praxic_impact": 1, "potential_only": True, "changed": old["id"] != new["id"],
         "original": old, "current": new, "changes": changes, "direct": direct,
         "downstream": sorted(affected - direct.keys()), "affected": impacted, "unaffected": unaffected,
     }
+    if workspace is not None:
+        from ._workspace_impact import trace
+        from .workspace import _resolve_root, _scan_resolved
+
+        root = _resolve_root(workspace)
+        report["workspace"] = trace(report, root, _scan_resolved(root))
+    return report
