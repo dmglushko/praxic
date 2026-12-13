@@ -56,7 +56,11 @@ def check_rows(jobs):
 
 def read_status(directory):
     with _directory(directory) as root, _read(root, "status.json") as source:
-        status = load_json(source.read())
+        return parse_status(source.read())
+
+
+def parse_status(raw):
+    status = load_json(raw)
     if (not isinstance(status, dict) or type(status.get("version")) is not int or status["version"] != 1
             or not isinstance(status.get("state"), str) or status["state"] not in LIVE | DONE
             or not isinstance(status.get("jobs"), list) or not status["jobs"]):

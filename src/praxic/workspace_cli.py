@@ -30,6 +30,8 @@ def dispatch(args: argparse.Namespace) -> int:
         for item in result["items"]:
             counts = " ".join(f"{key}={value}" for key, value in item["summary"].items())
             print(item["kind"], item["path"], item["title"], counts, sep="  ")
+        if result["skipped_count"]:
+            print(f"{result['skipped_count']} entries skipped. Use --json to see paths and reasons.")
         for issue in result["diagnostics"]:
             print(f"Warning [{issue['code']}] {issue['path']}: {issue['message']}")
         if result["diagnostics_omitted"]:

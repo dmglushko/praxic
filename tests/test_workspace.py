@@ -80,7 +80,7 @@ def test_custom_documents_passive(tmp_path):
 def test_skip_files_and_directories(tmp_path):
     root = tmp_path / "root"
     source = write(tmp_path / "outside/file.json", STUDY)
-    for folder in (".git", "venv", "build", "dist", "cache", "objects", "artifacts",
+    for folder in (".git", "venv", "build", "dist", "cache", "objects",
                    "__pycache__", "node_modules", "vendor", ".hidden"):
         write(root / folder / "test.json", STUDY)
     write(root / "custom/.lock_mode", {})
@@ -90,10 +90,53 @@ def test_skip_files_and_directories(tmp_path):
     (root / "dir").symlink_to(source.parent)
     (root / "hard.json").hardlink_to(source)
     os.mkfifo(root / "pipe.json")
-    assert scan_workspace(root)["scanned"] == 0
-    for bad in (root / "dir", root / "dir/..", source, root / "missing"):
-        with pytest.raises(ValueError):
-            scan_workspace(bad)
+    result = scan_workspace(root)
+    assert result["scanned"] == 0
+    skipped = {item["path"] for item in result["skipped"]}
+    assert {"build", "dist", "cache", "objects", "dir", "hard.json", "link.json", "pipe.json"} <= skipped
+    assert result["skipped_count"] == len(skipped)
+    with pytest.raises(ValueError, match="directory"):
+        scan_workspace(source)
+    with pytest.raises(ValueError, match="does not exist"):
+        scan_workspace(root / "missing")
+
+
+def test_explicit_alias_resolves_but_nested_links_are_never_followed(tmp_path):
+    study = write(tmp_path / "lab/data/study.json", STUDY)
+    alias = tmp_path / "alias"
+    alias.symlink_to(tmp_path / "lab")
+    (tmp_path / "lab/loop").symlink_to(tmp_path)
+    assert scan_workspace(alias) == scan_workspace(tmp_path / "lab")
+    assert scan_workspace(alias / "data")["items"][0]["path"] == study.name
+    assert scan_workspace(alias)["skipped"] == [{"path": "loop", "reason": "Symbolic link"}]
+
+
+def test_common_lab_names_and_queue_attempt_titles(tmp_path):
+    for name in ("env", "artifacts", "target"):
+        write(tmp_path / name / "notes.json", STUDY)
+    write(tmp_path / "environment/pyvenv.cfg", {})
+    write(tmp_path / "environment/notes.json", STUDY)
+    report = {"saved_run": True, "format_version": 2, "branches": [{"error": None}]}
+    write(tmp_path / "trial/jobs/evaluate/2/run/report.json", report)
+    result = scan_workspace(tmp_path)
+    assert [item["title"] for item in result["items"]] == ["Observations"] * 3 + ["evaluate · attempt 2"]
+
+
+def test_unrelated_data_names_have_their_own_bound(tmp_path, monkeypatch):
+    folder = tmp_path / "data"
+    folder.mkdir()
+    for i in range(10):
+        (folder / f"{i}.tif").touch()
+    write(tmp_path / "projects/notes.json", STUDY)
+    monkeypatch.setattr(workspace, "_TOTAL_ENTRIES", 4)
+    result = scan_workspace(tmp_path, max_files=4)
+    assert len(result["items"]) == 1 and not result["truncated"]
+    monkeypatch.setattr(workspace, "_DIRECTORY_NAMES", 6)
+    result = scan_workspace(tmp_path, max_files=4)
+    assert result["truncated"] and len(result["items"]) == 1
+    assert result["diagnostics"][0]["code"] == "directory_names"
+    monkeypatch.setattr(workspace, "_TOTAL_NAMES", 4)
+    assert scan_workspace(tmp_path, max_files=4)["diagnostics"][0]["code"] == "total_names"
 
 
 def test_unknown_or_malformed(tmp_path):
@@ -156,7 +199,7 @@ def test_oversize_and_wide(tmp_path, monkeypatch):
     assert result["truncated"] and result["diagnostics"][0]["code"] == "file_bytes"
     assert result["items"][0]["kind"] == "study"
     for n in range(5):
-        (tmp_path / str(n)).touch()
+        (tmp_path / str(n)).mkdir()
     monkeypatch.setattr(workspace, "_DIRECTORY_ENTRIES", 4)
     result = scan_workspace(tmp_path)
     assert result["truncated"] and result["scanned"] == 0

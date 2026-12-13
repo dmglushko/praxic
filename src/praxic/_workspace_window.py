@@ -18,7 +18,7 @@ from ._studio_task import perform
 from ._studio_widgets import button, divider, layout, symbol, text
 from ._workflow_forms import ERRORS, FD, Form, count_text, identifier
 from .config import _directory_env, config_path
-from .workspace import read_item, scan_workspace
+from .workspace import _read_current, _resolve_root, _scan_resolved, read_item
 
 # Keep uncommon document kinds discoverable without a long list of individual filters.
 _GROUPS = (
@@ -142,7 +142,7 @@ class WorkspaceWindow(QMainWindow):
         self.setWindowTitle("Workspace · Praxic Studio")
         self.setMinimumSize(902, 550)
         self.resize(1240, 762)
-        self.root = Path(root).absolute()
+        self.root = _resolve_root(root)
         self.group = 0
         self.index = None
         container = QWidget()
@@ -279,19 +279,22 @@ class WorkspaceWindow(QMainWindow):
 
     def refresh(self, checked=False, *, root=None):
         try:
-            self._scan(root or self.root)
+            self._scan(_resolve_root(root) if root is not None else self.root)
         except ERRORS as exc:
             self._message(str(exc), "error")
 
     def _scan(self, root):
-        data = perform(self, "Finding Praxic documents…", lambda: scan_workspace(root))
+        data = perform(self, "Finding Praxic documents…", lambda: _scan_resolved(root))
         new_root = self.root != root
         self.root, self.index = root, data
         self.folder.setText(root.name or str(root))
         self.folder.setToolTip(str(root))
         self.total.setText(f"{data['scanned']:,} / {data['limits']['max_files']:,} JSON files")
         warnings = len(data["diagnostics"]) + data["diagnostics_omitted"]
-        self.details.setText("Scan details" + (f"  ({warnings})" if warnings else ""))
+        suffix = f"  ({warnings})" if warnings else ""
+        if data["skipped_count"]:
+            suffix += f"  ·  {data['skipped_count']:,} skipped"
+        self.details.setText("Scan details" + suffix)
         if data["truncated"]:
             self._message("Scan limit reached. See details or open a smaller folder.", "warn")
         elif warnings:
@@ -314,14 +317,18 @@ class WorkspaceWindow(QMainWindow):
             f"{count_text(len(data['items']), 'document')} found in {count_text(data['scanned'], 'JSON file')}. "
             f"Limits are {limits['max_files']:,} JSON files, {limits['max_depth']} levels, "
             f"{limits['file_bytes'] >> 20} MiB per file and {limits['total_bytes'] >> 20} MiB in total. "
-            f"At most {limits['directory_entries']:,} entries per directory and "
-            f"{limits['total_entries']:,} across the workspace.", wrap=True))
+            f"At most {limits['directory_entries']:,} folder, link and JSON candidates per directory and "
+            f"{limits['total_entries']:,} overall. Up to {limits['directory_names']:,} file names per directory "
+            f"and {limits['total_names']:,} overall.", wrap=True))
         dialog.body.addWidget(text(
             "Hidden files, links, environments, caches and build folders are skipped. "
             "Discovery does not resolve references or validate results.", "muted", wrap=True))
         lines = [f"{d['path']}   ·   {d['message']}" for d in data["diagnostics"]]
         if data["diagnostics_omitted"]:
             lines.append(f"{data['diagnostics_omitted']} additional warnings omitted")
+        if data["skipped_count"]:
+            lines.append(f"Skipped entries  ·  Showing {len(data['skipped'])} of {data['skipped_count']}")
+            lines.extend(f"{d['path']}   ·   {d['reason']}" for d in data["skipped"])
         listing = QPlainTextEdit("\n".join(lines) or "No scan warnings.")
         listing.setAccessibleName("Scan warnings")
         listing.setReadOnly(True)
@@ -436,9 +443,19 @@ class WorkspaceWindow(QMainWindow):
         if not _action(doc):
             return self.show_json()
         try:
-            read_item(self.root, doc)
             path = self.root / doc["path"]
             kind = doc["kind"]
+            if kind == "queue-status" and doc.get("queue_fingerprint"):
+                from ._queue_status import parse_status
+                from ._queue_window import QueueWindow
+
+                # A running queue publishes new status on every event. Bind to the
+                # same plan while opening the current snapshot from the selected folder.
+                status = parse_status(_read_current(self.root, doc["path"]))
+                if status.get("fingerprint") != doc["queue_fingerprint"]:
+                    raise ValueError("The queue changed after scanning. Refresh the workspace and select it again.")
+                return show_window(QueueWindow(directory=path.parent, snapshot=status))
+            read_item(self.root, doc)
             if kind == "workflow":
                 from ._workflow_window import WorkflowWindow
                 window = WorkflowWindow.from_path(path)

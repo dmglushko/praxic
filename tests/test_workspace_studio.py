@@ -142,6 +142,44 @@ def test_create_unsaved_queue_from_workflow(browser, root, monkeypatch):
     assert "demand/batch.json" in {doc["path"] for doc in browser.index["items"]}
 
 
+def test_opening_an_alias_keeps_the_chosen_physical_root(root):
+    alias = root.parent / "lablink"
+    alias.symlink_to(root)
+    browser = WorkspaceWindow(alias)
+    browser.show()
+    assert browser.root == root
+    alias.unlink()
+    alias.symlink_to(root / "demand")
+    browser.refresh()
+    assert browser.root == root and browser.current()["path"] == "demand/workflow.json"
+    assert isinstance(browser.open_selected(), WorkflowWindow)
+
+
+def test_running_queue_updates_can_be_monitored_but_a_replaced_plan_cannot(root):
+    from praxic import QueueDraft
+
+    status = QueueDraft.open(root / "queue.json").validate()
+    status.update(state="running", events=[])
+    status["jobs"][0].update(state="pending", attempts=0, reason="waiting")
+    folder = root / "queues" / "trial"
+    folder.mkdir(parents=True)
+    file = folder / "status.json"
+    file.write_text(json.dumps(status))
+    browser = WorkspaceWindow(root)
+    browser.show()
+    select(browser, "queue-status")
+    status.update(state="paused")
+    file.write_text(json.dumps(status))
+    monitor = browser.open_selected()
+    assert isinstance(monitor, QueueWindow) and monitor.state.text() == "Paused"
+    monitor.close()
+    status["fingerprint"] = "0" * 64
+    file.write_text(json.dumps(status))
+    assert browser.open_selected() is None and "changed" in browser.notice.text()
+    file.symlink_to(file.rename(root / "elsewhere"))
+    assert browser.open_selected() is None and browser.notice.property("severity") == "error"
+
+
 def test_changed_document_requires_refresh(browser, root, monkeypatch):
     target = root / "demand/workflow.json"
     target.write_bytes(target.read_bytes() + b"\n")
