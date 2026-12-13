@@ -6,7 +6,20 @@ import argparse
 import json
 from pathlib import Path
 
-from .study import FILE_KINDS, KINDS, add_study_entry, create_study, inspect_study, study_status
+from .study import (
+    FILE_KINDS,
+    KINDS,
+    add_study_entry,
+    create_study,
+    inspect_study,
+    study_status,
+)
+from .study_exchange import (
+    inspect_study_pack,
+    pack_study,
+    restore_study,
+    study_inventory,
+)
 
 
 def register(subparsers) -> None:
@@ -16,6 +29,20 @@ def register(subparsers) -> None:
     add = actions.add_parser("add", help="Append an entry and snapshot its evidence")
     inspect = actions.add_parser("inspect", help="Read recorded entries and links")
     status = actions.add_parser("status", help="Check evidence for changes")
+    pack = actions.add_parser("pack", help="Preview or create a study archive")
+    pack.add_argument("notebook", type=Path)
+    pack.add_argument("archive", type=Path, nargs="?")
+    pack.add_argument("--dry-run", action="store_true", help="Show inventory without writing")
+    pack.add_argument("--id", dest="entry_ids", action="append", help="Entry to share (repeatable, default all)")
+    pack.add_argument("--include", action="append", default=[], metavar="PATH",
+                      help="Include bytes for this exact cited path (repeatable, default none)")
+    verify = actions.add_parser("inspect-pack", help="Verify an archive and show its inventory")
+    restore = actions.add_parser("restore", help="Verify and restore into a new directory")
+    for action in (verify, restore):
+        action.add_argument("archive", type=Path)
+    restore.add_argument("directory", type=Path)
+    for action in (pack, verify, restore):
+        action.add_argument("--json", action="store_true")
     for action in (create, add, inspect, status):
         action.add_argument("notebook", type=Path)
         action.add_argument("--json", action="store_true")
@@ -33,8 +60,45 @@ def register(subparsers) -> None:
         action.add_argument("--kind", choices=KINDS)
 
 
+def _exchange(args):
+    if args.study_action == "inspect-pack":
+        result = inspect_study_pack(args.archive)
+    elif args.study_action == "restore":
+        result = restore_study(args.archive, args.directory)
+    elif args.dry_run:
+        result = study_inventory(args.notebook, entry_ids=args.entry_ids, include=args.include)
+    elif args.archive is None:
+        raise ValueError("Supply an archive path or use --dry-run")
+    else:
+        result = pack_study(args.notebook, args.archive, entry_ids=args.entry_ids, include=args.include)
+    if args.json:
+        print(json.dumps(result, indent=2, allow_nan=False))
+        return 0
+    book = result["notebook"]
+    print(repr(book["title"]), " source SHA-256", result["source_sha256"])
+    print("Selected", *result["selected"])
+    for entry in book["entries"]:
+        state = result["source_status"][entry["id"]]
+        print(entry["id"], entry["kind"], "at source", state["status"], repr(entry["text"]))
+        for relation in ("supports", "contradicts", "depends_on"):
+            if entry[relation]:
+                print("  ", relation, "->", ", ".join(entry[relation]))
+        for item in entry["files"]:
+            print("  ", item["kind"], item["path"], "recorded", item["sha256"])
+        for change in state["changes"]:
+            print("  ", change["reason"], change["path"])
+        if state["stale_dependencies"]:
+            print("   stale dependencies", *state["stale_dependencies"])
+    for item in result["files"]:
+        print("included" if item["included"] else "omitted", item["path"],
+              item["size"], item["sha256"] or "missing")
+    return 0
+
+
 def dispatch(args: argparse.Namespace) -> int:
     action = args.study_action
+    if action in ("pack", "inspect-pack", "restore"):
+        return _exchange(args)
     if action == "create":
         result = create_study(args.notebook, args.title, overwrite=args.overwrite)
     elif action == "add":

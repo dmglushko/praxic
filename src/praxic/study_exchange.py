@@ -1,0 +1,283 @@
+"""Deterministic, data-only study handoffs for offline review."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import unicodedata
+from collections.abc import Iterable
+from pathlib import Path
+
+from ._format import _validate_hex64
+from .study import (
+    _LINKS,
+    _descend,
+    _directory,
+    _fields,
+    _identifier,
+    _json,
+    _read,
+    _saved_run,
+    _validate,
+)
+
+__all__ = ["inspect_study_pack", "pack_study", "restore_study", "study_inventory"]
+
+_MAGIC = b"praxic-study-v1\n"
+_METADATA = 4 << 20
+_EVIDENCE = 64 << 20
+_MAX_FILES = 1024
+_BOOK = "study.json"
+
+
+def _encode(value) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode() + b"\n"
+
+
+def _digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _unique(values):
+    items = list(values)
+    if (isinstance(values, str) or not all(isinstance(item, str) for item in items)
+            or len(set(items)) != len(items)):
+        raise ValueError("Invalid or duplicate selection")
+    return sorted(items)
+
+
+def _subset(book, ids):
+    entries = {entry["id"]: entry for entry in book["entries"]}
+    pending = list(ids)
+    selected = set()
+    while pending:
+        key = _identifier(pending.pop())
+        if key in selected:
+            continue
+        if key not in entries:
+            raise ValueError(f"Unknown entry ID {key}")
+        selected.add(key)
+        for link in _LINKS:
+            pending.extend(entries[key][link])
+    return {**book, "entries": [e for k, e in entries.items() if k in selected]}
+
+
+def _paths(book):
+    for text in [book["title"], *(e["text"] for e in book["entries"])]:
+        if re.search(r"(?i)(?:[/\\](?:home|users|root)[/\\]|~[/\\])", text):
+            raise ValueError("Home path in study text")
+    paths = {}
+    for entry in book["entries"]:
+        for item in entry["files"]:
+            paths.setdefault(item["path"], set()).add(item["kind"])
+    if len(paths) > _MAX_FILES:
+        raise ValueError("Too many evidence files")
+    seen = {}
+    for path in [_BOOK, *paths]:
+        parts = path.split("/")
+        if (len(parts) > 32 or len(path.encode()) > 4096 or not path.isprintable()
+                or any(len(p.encode()) > 255 or p.startswith((".", "~")) or p.endswith((" ", "."))
+                       for p in parts)):
+            raise ValueError(f"Unsafe evidence path {path!r}")
+        for i in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:i])
+            folded = unicodedata.normalize("NFC", prefix.casefold())
+            identity = (prefix, i == len(parts))
+            if seen.setdefault(folded, identity) != identity:
+                raise ValueError("Conflicting evidence paths")
+    return paths
+
+
+def _valid_run(raw):
+    try:
+        return _saved_run(_json(raw))
+    except ValueError:
+        return False
+
+
+def _inventory(book, ids, source, files, order):
+    """Derive status from snapshots, keeping original and observed hashes separate."""
+    records = {f["path"]: f for f in files}
+    entries = {e["id"]: e for e in book["entries"]}
+    statuses = {}
+    for key in order:
+        entry = entries[key]
+        changes = []
+        for item in entry["files"]:
+            record = records[item["path"]]
+            if record["sha256"] is None:
+                reason = "missing"
+            elif item["kind"] == "run" and not record["valid_run"]:
+                reason = "invalid run"
+            elif item["sha256"] != record["sha256"]:
+                reason = "changed"
+            else:
+                continue
+            changes.append({"path": item["path"], "reason": reason})
+        stale = [k for k in entry["depends_on"] if statuses[k]["status"] == "stale"]
+        statuses[key] = {"status": "stale" if changes or stale else "current",
+                         "changes": changes, "stale_dependencies": stale}
+    return {"praxic_study": 1, "source_sha256": source, "selected": ids,
+            "notebook": book, "files": files, "source_status": statuses}
+
+
+def _regular(stream):
+    if os.fstat(stream.fileno()).st_nlink != 1:
+        raise ValueError("Expected a regular file without hard links")
+
+
+def _bounded(root, name, limit):
+    with _read(root, name) as stream:
+        _regular(stream)
+        raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError("Study size limit exceeded")
+        return raw
+
+
+def _prepare(notebook, entry_ids, include):
+    path = Path(notebook)
+    included = _unique(include)
+    payload = {}
+    with _directory(path.parent) as root:
+        raw = _bounded(root, path.name, _METADATA)
+        book = _json(raw)
+        _validate(book, path.name)
+        ids = sorted(e["id"] for e in book["entries"]) if entry_ids is None else _unique(entry_ids)
+        if not ids and book["entries"]:
+            raise ValueError("Empty entry selection")
+        book = _subset(book, ids)
+        order = _validate(book, _BOOK)
+        paths = _paths(book)
+        if set(included) - paths.keys():
+            raise ValueError("Only referenced files in this selection can be included")
+        files = []
+        remaining = _EVIDENCE
+        for name, kinds in sorted(paths.items()):
+            record = {"path": name, "included": name in included, "size": None, "sha256": None, "valid_run": None}
+            try:
+                content = _bounded(root, name, remaining)
+            except FileNotFoundError:
+                if record["included"]:
+                    raise ValueError(f"Missing selected file {name}") from None
+            else:
+                remaining -= len(content)
+                record.update(size=len(content), sha256=_digest(content))
+                if "run" in kinds:
+                    record["valid_run"] = _valid_run(content)
+                if record["included"]:
+                    payload[name] = content
+            files.append(record)
+    index = _inventory(book, ids, _digest(raw), files, order)
+    if len(_encode(index)) > _METADATA:
+        raise ValueError("Study inventory too large")
+    return index, payload
+
+
+def study_inventory(notebook: str | Path, *, entry_ids: Iterable[str] | None = None,
+                    include: Iterable[str] = ()) -> dict:
+    """Preview selection, source status and disclosure without writing an archive."""
+    return _prepare(notebook, entry_ids, include)[0]
+
+
+def _create(root, name):
+    return os.fdopen(os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=root), "wb")
+
+
+def pack_study(notebook: str | Path, archive: str | Path, *, entry_ids: Iterable[str] | None = None,
+               include: Iterable[str] = ()) -> dict:
+    """Write the selected notebook and only named evidence bytes to a new archive."""
+    index, payload = _prepare(notebook, entry_ids, include)
+    raw = _encode(index)
+    path = Path(archive)
+    with _directory(path.parent, writing=True) as root:
+        target = _create(root, path.name)
+        try:
+            with target:
+                target.write(_MAGIC + hashlib.sha256(raw).digest() + raw)
+                target.writelines(payload.values())
+        except BaseException:
+            os.unlink(path.name, dir_fd=root)
+            raise
+    return index
+
+
+def _verify(index, raw, stream):
+    _fields(index, "praxic_study", "source_sha256", "selected", "notebook", "files", "source_status")
+    book, ids, files = index["notebook"], index["selected"], index["files"]
+    order = _validate(book, _BOOK)
+    paths = _paths(book)
+    if (not _validate_hex64(index["source_sha256"]) or not isinstance(ids, list)
+            or ids != _unique(ids) or _subset(book, ids) != book
+            or not isinstance(files, list) or len(files) != len(paths)):
+        raise ValueError("Invalid study selection or inventory")
+    remaining = _EVIDENCE
+    payload = {}
+    for record, (name, kinds) in zip(files, sorted(paths.items())):
+        _fields(record, "path", "size", "included", "sha256", "valid_run")
+        size, digest, valid = record["size"], record["sha256"], record["valid_run"]
+        if record["path"] != name or type(record["included"]) is not bool:
+            raise ValueError("Invalid or duplicate file record")
+        if size is None and digest is None and valid is None and not record["included"]:
+            continue
+        if (type(size) is not int or not 0 <= size <= remaining or not _validate_hex64(digest)
+                or (type(valid) is not bool if "run" in kinds else valid is not None)):
+            raise ValueError("Invalid evidence metadata or size")
+        remaining -= size
+        if record["included"]:
+            content = stream.read(size)
+            if (len(content) != size or _digest(content) != digest
+                    or ("run" in kinds and _valid_run(content) != valid)):
+                raise ValueError(f"Evidence mismatch for {name}")
+            payload[name] = content
+    expected = _inventory(book, ids, index["source_sha256"], files, order)
+    if _encode(expected) != raw or stream.read(1):
+        raise ValueError("Invalid study inventory, status or trailing data")
+    return expected, payload
+
+
+def _unpack(archive):
+    path = Path(archive)
+    with _directory(path.parent) as root, _read(root, path.name) as stream:
+        _regular(stream)
+        if stream.read(len(_MAGIC)) != _MAGIC:
+            raise ValueError("Expected a Praxic study v1 archive")
+        checksum = stream.read(32)
+        raw = stream.readline(_METADATA + 1)
+        if len(raw) > _METADATA or hashlib.sha256(raw).digest() != checksum:
+            raise ValueError("Invalid study inventory size or checksum")
+        return _verify(_json(raw), raw, stream)
+
+
+def inspect_study_pack(archive: str | Path) -> dict:
+    """Verify all included bytes and return the source inventory."""
+    return _unpack(archive)[0]
+
+
+def _restore_file(root, name, content):
+    part, separator, rest = name.partition("/")
+    if not separator:
+        with _create(root, part) as target:
+            target.write(content)
+        return
+    try:
+        os.mkdir(part, 0o700, dir_fd=root)
+    except FileExistsError:
+        pass
+    with _descend(os.dup(root), [part]) as child:
+        _restore_file(child, rest, content)
+
+
+def restore_study(archive: str | Path, directory: str | Path) -> dict:
+    """Verify before creating a private directory. Publish study.json last."""
+    index, payload = _unpack(archive)
+    path = Path(directory)
+    with _directory(path.parent, writing=True) as parent:
+        os.mkdir(path.name, 0o700, dir_fd=parent)
+        with _descend(os.dup(parent), [path.name]) as root:
+            for name, content in payload.items():
+                _restore_file(root, name, content)
+            _restore_file(root, _BOOK, _encode(index["notebook"]))
+    return index

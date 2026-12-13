@@ -1,0 +1,95 @@
+# Share a study offline
+
+Start with the [cooling trials notebook](studies.md). Preview the claim and
+its sources, then make a metadata-only archive or choose individual files.
+
+```sh
+praxic study pack study.json --id c --dry-run
+praxic study pack study.json notes.pack --id c
+praxic study pack study.json --id c --include a.csv --include b.csv --dry-run
+praxic study pack study.json trials.pack --id c --include a.csv --include b.csv
+```
+
+Omit `--id` to share all entries. Repeat it to select several. Selection
+follows outgoing `depends_on`, `supports` and `contradicts` links transitively.
+It keeps the original order and includes each entry once. Selecting a
+hypothesis alone does not pull in later notes pointing to it. Select those
+observations too, or select a decision that depends on both sides.
+
+Review the title, notes, links, relative filenames, digests and sizes before
+sharing. All appear even with no payload. Preview and packing read the
+selected citations to check their current state. Each invocation checks
+again, so inspect the final pack before sending. Only exact cited paths
+passed to `--include` contribute bytes. A report never pulls in adjacent
+outputs. Missing files can be documented but cannot be included. Review
+file contents for private information, including machine paths in reports.
+Praxic copies included bytes unchanged.
+
+## Check the handoff
+
+On the receiving machine, use an existing installation of Praxic or
+Praxic Review. No network or scientist environment is needed.
+
+```sh
+praxic study inspect-pack trials.pack --json
+praxic study restore trials.pack received
+praxic study status received/study.json
+```
+
+Inspection verifies the inventory checksum, notebook graph, selection,
+source status consistency and all included file sizes and SHA-256 digests.
+Restore verifies first and writes regular, non-executable files under a new
+directory. Neither operation imports or runs attached code. Keep untrusted
+files outside application and Python search paths.
+
+The inventory reports **source status at packing time**. Each citation keeps
+its recorded digest even if the included bytes have changed. In the cooling
+example, `b.csv` changed and the claim depending on it remains stale.
+Contradictions stay visible even when both observations are current.
+After restore, status checks the local tree. Omitted files appear as missing
+until supplied separately at their original paths. Archive commands return
+0 on success even for stale studies. Invalid input returns 2. A stale
+`study status` returns 1. All commands support `--json`.
+
+## Python
+
+```python
+from praxic.study_exchange import (
+    inspect_study_pack, pack_study, restore_study, study_inventory,
+)
+
+options = {"entry_ids": ["c"], "include": ["a.csv"]}
+print(study_inventory("study.json", **options))
+index = pack_study("study.json", "partial.pack", **options)
+assert inspect_study_pack("partial.pack") == index
+restore_study("partial.pack", "partial")
+```
+
+Each call returns the same inventory for unchanged inputs. `source_sha256`
+identifies the exact original notebook bytes, including any unselected
+entries. The archive contains only the selected notebook and its linked
+entries. A recipient cannot independently verify omitted bytes or the
+original notebook from a subset. Checksums detect corruption. Confirm
+authorship and the archive digest separately with the sender.
+
+## Format and limits
+
+Version 1 starts with ASCII `praxic-study-v1` and LF, then the 32-byte
+SHA-256 of the following inventory line including LF. The line uses Python
+JSON with sorted keys, ASCII escaping and compact separators. It contains
+`praxic_study` (1), `source_sha256`, sorted `selected` IDs, `notebook`,
+`source_status` by ID and `files` sorted by path. Each file records `path`,
+`included`, observed `size` and `sha256`, and `valid_run` for saved reports.
+Missing observations use null. Included bytes follow in inventory order,
+without compression, padding, permissions or timestamps.
+
+Use stable POSIX directories. The notebook and inventory are each limited
+to 4 MiB. Up to 1,024 distinct citations by path may total 64 MiB,
+including omitted evidence. Paths have at most 32 components, 255 UTF-8
+bytes per component and 4,096 bytes overall. Hidden and tilde-prefixed
+components, trailing spaces or periods, nonprinting characters, case or
+Unicode normalization collisions, links, special files and conflicts with
+`study.json` are rejected. Common home-directory paths in titles and notes
+are rejected. This check cannot identify every secret. Existing archives
+and destination directories are never replaced. A disk error during
+restore may leave a partial directory. The notebook is written last.
