@@ -10,12 +10,14 @@ list neither blocks the next build nor leaves the old module in the wheel.
 Any other unexpected module stops the build and is left in place.
 """
 
-from hashlib import sha256
 import json
 import os
-from pathlib import Path
 import shutil
+import stat
+import tempfile
 import tomllib
+from hashlib import sha256
+from pathlib import Path
 
 RECORD = ".generated.json"
 
@@ -27,6 +29,26 @@ def prepare(package: str, modules: tuple[str, ...]) -> None:
 
 def _digest(data: bytes) -> str:
     return sha256(data).hexdigest()
+
+
+def _unsafe(path: Path, *, directory: bool = False) -> bool:
+    """Reject existing links and special files before any part of staging writes."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if directory:
+        return not stat.S_ISDIR(info.st_mode)
+    return not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+
+
+def _check_targets(package: str, paths: list[Path]) -> None:
+    if paths:
+        listed = ", ".join(str(path) for path in paths)
+        raise RuntimeError(
+            f"Unexpected files in the staged {package} package: {listed}. "
+            "Unrecognized files and links were left in place. Move them elsewhere and build again."
+        )
 
 
 def _stage(root: Path, here: Path, package: str, modules: tuple[str, ...]) -> None:
@@ -43,16 +65,23 @@ def _stage(root: Path, here: Path, package: str, modules: tuple[str, ...]) -> No
     target = here / "_src" / package
     built = here / "build" / "lib" / package
     record_path = here / "_src" / RECORD
+    # Check each parent before any operation can descend into an external tree.
+    for folder in (target.parent, target, here / "build", built.parent, built):
+        if _unsafe(folder, directory=True):
+            _check_targets(package, [folder])
+    _check_targets(package, [p for p in (record_path, here / "LICENSE", here / "VERSION") if _unsafe(p)])
     try:
         record = json.loads(record_path.read_text(encoding="utf-8"))
-        known = {name: set(hashes) for name, hashes in record.get(package, {}).items()}
-    except (OSError, ValueError, TypeError, AttributeError):
+        known = {}
+        for name, hashes in record.get(package, {}).items():
+            if not isinstance(hashes, list) or not all(isinstance(d, str) and len(d) == 64 for d in hashes):
+                raise ValueError("Invalid generated module hashes")
+            known[name] = set(hashes)
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         # A missing or unreadable record falls back to comparing with the current sources.
         record, known = {}, {}
 
     def generated(path: Path) -> bool:
-        if path.is_symlink() or not path.is_file():
-            return False
         digest = _digest(path.read_bytes())
         # Checkouts staged before the record existed hold verbatim copies of src.
         current = src / path.name
@@ -61,23 +90,16 @@ def _stage(root: Path, here: Path, package: str, modules: tuple[str, ...]) -> No
         )
 
     # Decide everything before changing anything, so an unknown file stops the build cleanly.
-    stale, foreign = [], [target] if target.is_symlink() else []
+    stale, foreign = [], []
     for folder in (target, built):
-        if not folder.is_dir() or folder.is_symlink():
+        if not folder.is_dir():
             continue
         for path in sorted(folder.glob("*.py")):
-            if path.name not in sources:
-                (stale if generated(path) else foreign).append(path)
-            elif folder == target and (path.is_symlink() or not path.is_file()):
-                # Writing the module would go through the link or fail on a directory.
+            if _unsafe(path):
                 foreign.append(path)
-    if foreign:
-        listed = ", ".join(str(path) for path in foreign)
-        raise RuntimeError(
-            f"Unexpected files in the staged {package} package: {listed}. "
-            "They are not copies this script generated, so they were left in place. "
-            "Move them elsewhere and build again."
-        )
+            elif path.name not in sources:
+                (stale if generated(path) else foreign).append(path)
+    _check_targets(package, foreign)
 
     # Record new hashes before writing, so every file this script wrote is recognizable later.
     for name, data in sources.items():
@@ -105,6 +127,12 @@ def _stage(root: Path, here: Path, package: str, modules: tuple[str, ...]) -> No
 def _save(path: Path, record: dict, package: str, known: dict[str, set[str]]) -> None:
     record[package] = {name: sorted(hashes) for name, hashes in sorted(known.items())}
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as out:
+        temporary = Path(out.name)
+        try:
+            json.dump(record, out, indent=1, sort_keys=True)
+            out.write("\n")
+            out.close()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)

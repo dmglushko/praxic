@@ -52,4 +52,7 @@ Staging records the SHA-256 of each module it writes in
 still match a recorded copy (or, without a usable record, the current source).
 This keeps an old module out of the next wheel and does not block the build.
 Any other unexpected `.py` file in those two folders stops the build with its
-path and is left in place. Nothing outside them is deleted.
+path and is left in place. Staging refuses linked parents and linked output
+files. Each component wheel uses a fresh temporary build directory. This keeps
+unrelated files and older copies with misleading timestamps out of the
+distribution. Nothing outside the staging and build trees is deleted.

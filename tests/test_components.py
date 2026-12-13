@@ -7,6 +7,7 @@ is enough for these checks to cover it.
 import ast
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -345,6 +346,48 @@ def test_linked_module_is_not_written_through(tmp_path, monkeypatch):
     assert outside.read_bytes() == b"MINE = 1\n"
 
 
+@pytest.mark.parametrize("relative", ["_src", "_src/pkg", "build", "build/lib", "build/lib/pkg"])
+def test_staging_refuses_linked_parent_before_writing(relative, tmp_path, monkeypatch):
+    stage = load_component_tool(monkeypatch)._stage
+    root, here = fake_root(tmp_path, {"a": "A = 1\n", "b": "B = 2\n"})
+    stage(root, here, "pkg", ("a", "b"))
+    build_lib(here)
+    destination = here / relative
+    external = destination.rename(tmp_path / "external")
+    destination.symlink_to(external, target_is_directory=True)
+    (root / "src/praxic/a.py").write_text("A = 10\n")
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    with pytest.raises(RuntimeError, match="left in place"):
+        stage(root, here, "pkg", ("a",))
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize("relative", [
+    "_src/.generated.json", "_src/pkg/a.py", "build/lib/pkg/a.py", "LICENSE", "VERSION",
+])
+def test_staging_never_overwrites_a_hard_link(relative, tmp_path, monkeypatch):
+    stage = load_component_tool(monkeypatch)._stage
+    root, here = fake_root(tmp_path, {"a": "A = 1\n"})
+    stage(root, here, "pkg", ("a",))
+    build_lib(here)
+    external = tmp_path / "keep"
+    external.hardlink_to(here / relative)
+    external.write_text("unchanged")
+    with pytest.raises(RuntimeError, match="left in place"):
+        stage(root, here, "pkg", ("a",))
+    assert external.read_text() == "unchanged"
+
+
+def test_staging_does_not_claim_a_preexisting_temporary_filename(tmp_path, monkeypatch):
+    stage = load_component_tool(monkeypatch)._stage
+    root, here = fake_root(tmp_path, {"a": "A = 1\n"})
+    path = here / "_src/.generated.json.tmp"
+    path.parent.mkdir()
+    path.write_text("unrelated")
+    stage(root, here, "pkg", ("a",))
+    assert path.read_text() == "unrelated"
+
+
 @pytest.mark.parametrize("record", [None, "not json", "[]", '{"pkg": {"b.py": 7}}'])
 def test_checkout_without_a_usable_record_recognizes_current_sources(tmp_path, record, monkeypatch):
     stage = load_component_tool(monkeypatch)._stage
@@ -381,7 +424,10 @@ def test_wheel_after_shorter_module_list_holds_only_listed_modules(tmp_path):
                                 check=False, capture_output=True, text=True)
         assert result.returncode == 0, result.stderr[-3000:]
         built, = out.glob("*.whl")
-        return sorted(name for name in zipfile.ZipFile(built).namelist() if name.endswith(".py"))
+        with zipfile.ZipFile(built) as wheel_file:
+            assert not any("scratch" in name for name in wheel_file.namelist())
+            assert wheel_file.read(f"{package}/resident.py") == (source / "src/praxic/resident.py").read_bytes()
+            return sorted(name for name in wheel_file.namelist() if name.endswith(".py"))
 
     # Build once with an additional module, then with the real list.
     (here / "setup.py").write_text(
@@ -391,5 +437,15 @@ def test_wheel_after_shorter_module_list_holds_only_listed_modules(tmp_path):
         encoding="utf-8")
     assert f"{package}/{extra}.py" in wheel(tmp_path / "first")
     (here / "setup.py").write_bytes(real)
+    # A wheel build normally trusts mtimes and copies other files from build/lib too.
+    previous = here / "build" / "lib" / package
+    old = previous / "resident.py"
+    assert old.is_file()
+    os.utime(old, (2147483640, 2147483640))
+    scratch = previous / "scratch.txt"
+    scratch.write_text("unrelated")
+    with (source / "src/praxic/resident.py").open("a") as stream:
+        stream.write("\n# Revised source\n")
     expected = sorted(f"{package}/{name}.py" for name in ("__init__", *modules))
     assert wheel(tmp_path / "second") == expected
+    assert scratch.read_text() == "unrelated"

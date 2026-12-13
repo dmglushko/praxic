@@ -1,5 +1,6 @@
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 
 from setuptools import setup
 
@@ -14,4 +15,9 @@ if not Path("PKG-INFO").is_file():  # source checkout
         "visual_review", "_review_html", "citations", "citation_cli", "study_merge", "figures", "figure_cli",
     ))
 
-setup()
+# A previous build tree can contain unlisted files or newer timestamps than the sources.
+if "bdist_wheel" in sys.argv:
+    with TemporaryDirectory() as build:
+        setup(options={"build": {"build_base": build}})
+else:
+    setup()
