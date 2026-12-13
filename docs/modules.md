@@ -57,6 +57,7 @@ hand with the same flags while you develop it.
 | `runtime` | `python` (default) runs `entry` with the interpreter running Praxic. `executable` runs `entry` directly, so it needs the executable bit. |
 | `entry`, `code` | Relative paths with `/` separators inside the folder. Their contents are hashed, so editing any of them runs the module again. |
 | `requires` | Text only, such as `"numpy>=1.24"`, shown by `inspect`. Praxic never installs anything. |
+| `python_lock` | Optional object mapping Python distribution names to exact installed versions. |
 | `inputs` | Name to `{"type", "description", "optional", "multiple"}`, or just a type string. |
 | `outputs` | Name to `{"type", "ext", "description"}`. At least one output is required. |
 | `settings` | Name to `{"type", "default", "choices", "min", "max", "description"}`. `type` is `int`, `float`, `bool` or `str`. A setting without `default` is required. `min` and `max` apply to numbers. |
@@ -67,6 +68,44 @@ Input, output and setting names share one namespace and use `a-z`, `0-9`
 and `_`. The name `info` is reserved. Keys starting with `x-` are ignored,
 so tools can keep their own data in the manifest. Unknown keys are errors,
 with a suggestion when the name looks like a typo.
+
+## Pin Python dependencies
+
+For a Python module, add a top-level field like this to `module.json`.
+
+```json
+{"python_lock": {"numpy": "2.2.3", "scikit-learn": "1.6.1"}}
+```
+
+Use distribution names, such as `scikit-learn` for the import `sklearn`.
+Names start and end with ASCII letters or digits. Praxic lowercases names
+and treats runs of dots, underscores and hyphens as one hyphen. Duplicate
+names after normalization are errors. Values are literal version strings
+with numeric release parts and optional suffixes in order, for example
+`1.0rc1`, `2.0.post1.dev2` or `2.3.0+cpu`. Local labels use lowercase
+letters, digits and dots. Include the full local label. `1.0`, `1.0.0` and
+`1.0+cpu` are distinct. Operators, ranges, wildcards, URLs, extras and
+markers are unsupported.
+
+```sh
+praxic module check-env my-module
+praxic module check-env my-module.zip --json
+```
+
+The check reads installed distribution metadata with the interpreter
+running Praxic. It never imports the requested packages or runs the entry.
+It accepts a folder, manifest or pack and exits with 0 for a match or no
+pins, 1 for missing or different versions, and 2 for errors. JSON includes
+`status`, `python`, `python_lock`, `installed` (null for missing versions)
+and `problems` on completed checks. Validation, inspection, packing,
+installation and static workflow planning work without the packages.
+
+Cache probes and runs check pins before lookup, even for cache-only runs.
+Praxic checks again when preparing a command. The stage key includes the
+normalized names and exact versions, independent of order and installation
+folder. After an upgrade, update the pins to use the new environment and
+get a fresh key. Omitting the lock or using `{}` keeps the original key.
+All `requires` text remains advisory, even entries containing `==`.
 
 ## How the program is called
 
@@ -176,6 +215,7 @@ All in `praxic.modules`:
   `module.json`. Raises `ModuleError`, whose `problems` lists every issue.
 - `validate_module(path) -> list[str]` and `inspect_module(path) -> dict`
   work on folders and pack archives.
+- `check_module_env(path) -> dict` returns the environment check report.
 - `init_module(directory, name=None) -> Module` writes the starter.
 - `run_module(module, inputs, settings=None, cache=None, mode=None,
   require_cached=False) -> dict[str, Artifact]` runs one module outside an
@@ -185,16 +225,25 @@ All in `praxic.modules`:
 - `compatible(output_type, input_type)` and
   `check_connection(source, output, target, input)`.
 - `Module` has `inputs`, `outputs` (`Port`), `settings` (`Setting`),
-  `metrics` (`Metric`), `code`, `requires`, `resources`, `files`,
+  `metrics` (`Metric`), `code`, `requires`, `python_lock`, `resources`, `files`,
   `stage()`, `run()`, `resolve_settings()`, `check_inputs()`,
   `metrics_of(outputs)` and `to_dict()`. `Setting.parse(text)` converts
   command-line text. `to_dict()` is the JSON that `inspect --json` prints.
 
 ## Limits
 
-- Python packages a script imports are not hashed. Bump `version` after
-  upgrading one that changes results. The interpreter's major and minor
-  version are part of the key.
+- Only listed distributions are checked. Pin transitive dependencies
+  explicitly. Praxic includes Python major and minor versions in the key.
+  It does not hash installed package contents or detect same-version
+  rebuilds, editable source changes, import shadowing, native libraries,
+  drivers or interpreter patch updates. Bump the module version for
+  changes outside the lock that affect results.
+- Use a stable environment on all workers. The check sees the local
+  interpreter's inherited environment. Set Python search paths before
+  starting Praxic. `Module.run` rejects per-call overrides of `PYTHONPATH`,
+  `PYTHONHOME`, `PYTHONUSERBASE` and `PYTHONNOUSERSITE` with a lock.
+  Direct low-level stage calls and remote executors must keep the same
+  environment. A lock neither installs packages nor isolates code.
 - Files the program reads that are not declared under `entry` or `code` are
   neither hashed nor packed. Pass data as inputs instead.
 - An `executable` module runs on systems that can execute its entry. Praxic

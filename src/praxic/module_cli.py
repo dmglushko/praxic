@@ -1,4 +1,4 @@
-"""`praxic module init|inspect|validate|run|pack|install`: researcher modules from the command line."""
+"""`praxic module init|inspect|validate|check-env|run|pack|install`: researcher modules from the command line."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from .config import load_config
 from .modules import (
     Module,
     ModuleError,
+    check_module_env,
     init_module,
     inspect_module,
     install_module,
@@ -38,6 +39,9 @@ def register(sub: Any) -> None:
     validate_p = msub.add_parser("validate", help="Check a module folder or pack without running its code")
     validate_p.add_argument("path", type=Path, help="Module folder, its module.json, or a pack archive")
 
+    check_p = msub.add_parser("check-env", help="Check Python distribution pins without running module code")
+    check_p.add_argument("path", type=Path, help="Module folder, its module.json, or a pack archive")
+
     run_p = msub.add_parser("run", help="Run a module once as a cached stage")
     run_p.add_argument("path", type=Path, help="Module folder or its module.json")
     run_p.add_argument("--input", action="append", default=[], metavar="NAME=PATH",
@@ -60,7 +64,7 @@ def register(sub: Any) -> None:
     install_p.add_argument("destination", type=Path, help="New folder to create for the module")
     install_p.add_argument("--sha256", default=None, help="Expected SHA-256 of the archive")
 
-    for parser in (init_p, inspect_p, validate_p, run_p, pack_p, install_p):
+    for parser in (init_p, inspect_p, validate_p, check_p, run_p, pack_p, install_p):
         parser.add_argument("--json", action="store_true", help="Print machine-readable JSON")
 
 
@@ -124,6 +128,8 @@ def _inspect(args: argparse.Namespace) -> int:
         lines.append(f"  metric {m['name']}: {m['label']}{unit}" + (f", {m['direction']}" if m["direction"] else ""))
     if info["requires"]:
         lines.append(f"  needs  {', '.join(info['requires'])} (not installed by Praxic)")
+    for name, version in info.get("python_lock", {}).items():
+        lines.append(f"  locked {name}=={version}")
     if info["resources"]:
         lines.append("  uses   " + ", ".join(f"{k}={v}" for k, v in info["resources"].items()))
     if info.get("archive_sha256"):
@@ -138,6 +144,18 @@ def _validate(args: argparse.Namespace) -> int:
     _emit(args, {"status": status, "problems": problems},
           [f"{status.upper()}  {args.path}", *(f"  - {p}" for p in problems)])
     return 1 if problems else 0
+
+
+def _check_env(args: argparse.Namespace) -> int:
+    report = check_module_env(args.path)
+    lines = [f"{report['status'].upper()}  {report['python']}"]
+    if not report["python_lock"]:
+        lines.append("  No Python distribution pins declared.")
+    for name, expected in report["python_lock"].items():
+        actual = report["installed"][name] or "missing"
+        lines.append(f"  {name} requires {expected}, found {actual}")
+    _emit(args, report, lines)
+    return 1 if report["problems"] else 0
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -240,6 +258,7 @@ _COMMANDS = {
     "init": _init,
     "inspect": _inspect,
     "validate": _validate,
+    "check-env": _check_env,
     "run": _run,
     "pack": _pack,
     "install": _install,

@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -48,6 +49,7 @@ __all__ = [
     "Port",
     "Setting",
     "check_connection",
+    "check_module_env",
     "compatible",
     "init_module",
     "inspect_module",
@@ -81,7 +83,7 @@ _PART_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]*$")
 _RESERVED = frozenset({"info"})
 _TOP_KEYS = frozenset({
     "praxic_module", "name", "version", "category", "description", "runtime", "entry", "code",
-    "requires", "inputs", "outputs", "settings", "metrics", "resources",
+    "requires", "python_lock", "inputs", "outputs", "settings", "metrics", "resources",
 })
 _INPUT_KEYS = frozenset({"type", "description", "optional", "multiple"})
 _OUTPUT_KEYS = frozenset({"type", "ext", "description"})
@@ -235,6 +237,86 @@ _OUTPUT_TYPES: dict[tuple[str, str], str | None] = {}
 _OUTPUT_TYPES_LOCK = threading.Lock()
 
 
+# A deliberately small subset of normalized distribution versions. Compare literally.
+_PIN_RE = re.compile(
+    r"[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?(?:\.dev[0-9]+)?"
+    r"(?:\+[a-z0-9]+(?:\.[a-z0-9]+)*)?"
+)
+
+
+def _parse_lock(data: dict[str, Any], runtime: str, problems: list[str]) -> dict[str, str]:
+    if "python_lock" in data and runtime != "python":
+        problems.append("python_lock requires the python runtime")
+    pins: dict[str, str] = {}
+    for name, version in _section(data, "python_lock", problems).items():
+        if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?", name):
+            problems.append(f"python_lock: invalid distribution name {name!r}")
+            continue
+        key = re.sub(r"[-_.]+", "-", name.lower())
+        if key in pins:
+            problems.append(f"python_lock: duplicate distribution {key!r}")
+        elif not isinstance(version, str) or not _PIN_RE.fullmatch(version):
+            problems.append(f"python_lock: {name!r} needs an exact version string such as '1.2.3'")
+        else:
+            pins[key] = version
+    return dict(sorted(pins.items()))
+
+
+# Start the same interpreter as the entry, preserving its venv and inherited PYTHONPATH.
+# -P keeps the probe from adding the caller's directory to the import path for -c.
+_VERSION_PROBE = """
+import importlib.metadata as metadata
+import json
+import sys
+
+versions = {}
+for name in json.load(sys.stdin):
+    try:
+        versions[name] = metadata.version(name)
+    except metadata.PackageNotFoundError:
+        versions[name] = None
+print(json.dumps(versions))
+"""
+
+
+def _check_pins(python: Path, pins: Mapping[str, str]) -> dict[str, Any]:
+    installed = {}
+    if pins:
+        try:
+            result = subprocess.run(
+                [str(python), "-B", "-P", "-c", _VERSION_PROBE], input=json.dumps(list(pins)),
+                capture_output=True, text=True, check=True,
+            )
+            installed = json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            raise ModuleError(f"cannot read distribution metadata with {python}: {exc}") from None
+    problems = []
+    for name, expected in pins.items():
+        actual = installed.get(name)
+        if actual != expected:
+            found = f"installed {actual}" if actual else "missing"
+            problems.append(f"{name} requires {expected}, {found}")
+    return {"status": "mismatch" if problems else "ok", "python": str(python),
+            "python_lock": dict(pins), "installed": installed, "problems": problems}
+
+
+def _require_pins(python: Path, pins: Mapping[str, str], name: str) -> None:
+    report = _check_pins(python, pins)
+    if report["problems"]:
+        raise ModuleError(report["problems"], where=f"{name} ({python})")
+
+
+@dataclass
+class _LockedStage(Stage):
+    python_lock: Mapping[str, str] = field(default_factory=dict)
+
+    def code_identity(self, cache: Cache) -> dict[str, Any]:
+        # Runs for every request, even with a memoized stage or a cache-only plan.
+        assert self.executable is not None
+        _require_pins(self.executable, self.python_lock, self.name)
+        return {**super().code_identity(cache), "python_lock": dict(self.python_lock)}
+
+
 @dataclass(frozen=True)
 class Module:
     """A loaded, validated module. Build with `load_module`; never imports the module's code."""
@@ -254,6 +336,7 @@ class Module:
     requires: tuple[str, ...] = ()
     resources: Mapping[str, Any] = field(default_factory=dict)
     manifest_sha256: str = ""
+    python_lock: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def files(self) -> tuple[str, ...]:
@@ -336,13 +419,18 @@ class Module:
             "version": version,
         }
         if self.runtime == "python":
-            stage = Stage.from_cli(
+            stage_type = _LockedStage if self.python_lock else Stage
+            stage = stage_type.from_cli(
                 stage_name, binary=sys.executable, code_files=[entry, *(self.root / c for c in self.code)],
                 track_shared_libs=False, **options,
             )
+            pins = dict(self.python_lock)
             inner = stage.build_command
 
             def build_command(call: StageCall) -> list[str]:
+                if pins:
+                    assert call.executable is not None
+                    _require_pins(call.executable, pins, stage_name)
                 command = inner(call)
                 # -B keeps __pycache__ out of the module folder; the script path stays out of the
                 # cache key (its content is hashed through code_files).
@@ -352,6 +440,8 @@ class Module:
             # leave the environment and its packages behind.
             python = Path(os.path.abspath(sys.executable))
             stage = replace(stage, executable=python, build_command=build_command, hash_executable=False)
+            if isinstance(stage, _LockedStage):
+                stage.python_lock = pins
         else:
             stage = Stage.from_cli(
                 stage_name, binary=entry, code_files=[self.root / c for c in self.code], **options,
@@ -380,6 +470,9 @@ class Module:
         `resources=`, ...); the manifest's resources are the weakest layer under `resources=`."""
         self.check_inputs(inputs)
         resolved = self.resolve_settings(settings)
+        if self.python_lock and any(k.upper() in {"PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONNOUSERSITE"}
+                                    for k in options.get("env") or {}):
+            raise ModuleError("set Python search paths before starting Praxic for a locked module")
         key = ("praxic.module", str(self.root), self.manifest_sha256, name)
         stage = run.get_stage(key, lambda _build_dir: self.stage(name))
         if self.resources:
@@ -404,6 +497,7 @@ class Module:
             "settings": [s.to_dict() for s in self.settings.values()],
             "metrics": [m.to_dict() for m in self.metrics.values()],
             "code": list(self.code), "requires": list(self.requires), "resources": dict(self.resources),
+            **({"python_lock": dict(self.python_lock)} if self.python_lock else {}),
             "files": [_file_record(self.root, rel) for rel in self.files],
         }
 
@@ -495,6 +589,12 @@ def inspect_module(path: str | os.PathLike[str]) -> dict[str, Any]:
     return description
 
 
+def check_module_env(path: str | os.PathLike[str]) -> dict[str, Any]:
+    """Compare a folder or archive's pins with this interpreter without importing the module."""
+    info = inspect_module(path)
+    return _check_pins(Path(os.path.abspath(sys.executable)), info.get("python_lock", {}))
+
+
 def _locate(path: Path) -> tuple[Path, Path]:
     if path.name == MANIFEST and not path.is_dir():
         manifest = path
@@ -562,6 +662,7 @@ def _parse(root: Path, data: dict[str, Any], problems: list[str]) -> Module | No
     code = tuple(_list_of(data, "code", problems, lambda v, w: _rel_path(v, w, problems)))
     requires = tuple(_list_of(data, "requires", problems, lambda v, w: v if _is_text(v, w, problems) else None))
 
+    python_lock = _parse_lock(data, runtime, problems)
     names: dict[str, str] = {}
 
     def claim(kind: str, key: str) -> bool:
@@ -613,7 +714,7 @@ def _parse(root: Path, data: dict[str, Any], problems: list[str]) -> Module | No
     return Module(
         root=root, name=name, version=version, runtime=runtime, entry=entry, description=description,
         category=category, inputs=inputs, outputs=outputs, settings=settings, metrics=metrics,
-        code=code, requires=requires, resources=resources,
+        code=code, requires=requires, resources=resources, python_lock=python_lock,
     )
 
 
