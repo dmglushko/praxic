@@ -6,11 +6,37 @@ wheel=$(realpath "$1")
 root=$PWD
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
+python -m build --outdir "$work/dist" packages/resident
 python -m build --outdir "$work/dist" packages/cache
 python -m build --outdir "$work/dist" packages/review
 python -m venv "$work/env"
 source "$work/env/bin/activate"
 cd "$work"
+python -m pip install --no-index --no-deps dist/praxic_resident-*.whl
+python -I - <<'PY'
+from importlib.metadata import distribution
+from importlib.util import find_spec
+
+dist = distribution("praxic-resident")
+assert not dist.requires and not dist.entry_points
+for name in ("blake3", "praxic", "praxic_cache", "praxic_review", "PySide6"):
+    assert find_spec(name) is None, name
+
+from praxic_resident import Handle, ResidentSession
+
+assert {str(path) for path in dist.files if path.suffix == ".py"} == {
+    "praxic_resident/__init__.py", "praxic_resident/resident.py", "praxic_resident/memory.py",
+}
+with ResidentSession({"cpu": "1K", "cuda:0": "1K"}) as session:
+    data = bytearray(b"abc")
+    source = session.put(data, nbytes=len)
+    assert isinstance(source, Handle) and session.get(source) is data
+    result = session.call(bytearray.upper, source, nbytes=len)
+    assert session.get(result) == b"ABC"
+    opaque = object()
+    gpu = session.put(opaque, device="cuda:0", nbytes=32)
+    assert session.get(gpu) is opaque and session.usage("cuda:0") == 32
+PY
 python -m pip install dist/praxic_review-*.whl
 python -I "$root/tests/check_review_install.py"
 python - <<'PY'
@@ -51,7 +77,7 @@ from importlib.metadata import version
 import json
 from pathlib import Path
 
-assert version("praxic") == version("praxic-cache") == version("praxic-review")
+assert version("praxic") == version("praxic-cache") == version("praxic-review") == version("praxic-resident")
 first, second = [json.loads(Path(name).read_text()) for name in ("first.json", "second.json")]
 assert first["status"] == "MISS"
 assert second == {**first, "status": "HIT"}

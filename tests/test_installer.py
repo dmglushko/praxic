@@ -19,6 +19,7 @@ spec.loader.exec_module(install)
 @pytest.mark.parametrize(("component", "flags", "label"), [
     ("full", ["--agents", "--dataframe"], "praxic[agents,dataframe]"),
     ("cache", [], "praxic-cache"),
+    ("resident", [], "praxic-resident"),
     ("review", ["--agents"], "praxic-review[agents]"),
 ])
 def test_plan(component, flags, label, tmp_path, capsys):
@@ -30,7 +31,8 @@ def test_plan(component, flags, label, tmp_path, capsys):
 
 
 @pytest.mark.parametrize("component,flag", [("review", "--studio"), ("cache", "--agents"),
-                                            ("review", "--dataframe")])
+                                            ("review", "--dataframe"), ("resident", "--agents"),
+                                            ("resident", "--dataframe"), ("resident", "--studio")])
 def test_invalid_extra(component, flag, tmp_path):
     with pytest.raises(SystemExit, match="2"):
         install.main(["build-kit", "--component", component, flag, "--output", str(tmp_path)])
@@ -47,20 +49,22 @@ def test_existing_destination(tmp_path):
 
 
 @pytest.fixture
-def kit(tmp_path, monkeypatch):
-    folder = tmp_path / "review kit"
+def kit(tmp_path, monkeypatch, request):
+    component = getattr(request, "param", "review")
+    module = f"praxic_{component}"
+    folder = tmp_path / f"{component} kit"
 
     def fake_pip(python, command, *args, cwd=None):
         if command == "wheel":
-            assert Path(args[-1]).name == "review"
-            wheel = Path(args[args.index("--wheel-dir") + 1]) / "praxic_review-1-py3-none-any.whl"
-            info = "praxic_review-1.dist-info/"
+            assert Path(args[-1]).name == component
+            wheel = Path(args[args.index("--wheel-dir") + 1]) / f"{module}-1-py3-none-any.whl"
+            info = f"{module}-1.dist-info/"
             with zipfile.ZipFile(wheel, "w") as archive:
-                archive.writestr("praxic_review/__init__.py", "fixture = True\n")
+                archive.writestr(f"{module}/__init__.py", "fixture = True\n")
                 archive.writestr(info + "WHEEL",
                                  "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
                 archive.writestr(info + "METADATA",
-                                 "Metadata-Version: 2.1\nName: praxic-review\nVersion: 1\n")
+                                 f"Metadata-Version: 2.1\nName: praxic-{component}\nVersion: 1\n")
                 archive.writestr(info + "RECORD", "".join(
                     f"{name},,\n" for name in [*archive.namelist(), info + "RECORD"]
                 ))
@@ -71,10 +75,11 @@ def kit(tmp_path, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(install, "pip", fake_pip)
         patch.setattr(install, "new_python", lambda path: path)
-        install.main(["build-kit", "--component", "review", "--output", str(folder)])
+        install.main(["build-kit", "--component", component, "--output", str(folder)])
     return folder
 
 
+@pytest.mark.parametrize("kit", ["review", "resident"], indirect=True)
 def test_portable_restore(kit, tmp_path, monkeypatch):
     manifest = (kit / "manifest.json").read_text()
     assert str(install.ROOT) not in manifest and str(tmp_path) not in manifest

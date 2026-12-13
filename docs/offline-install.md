@@ -7,15 +7,18 @@ You can run it as an ordinary user without activating an environment.
 
 ## Pick one package
 
-| `--component` | Package and command | Optional flags |
+| `--component` | Package | Optional flags |
 | --- | --- | --- |
 | `full` (default) | `praxic` | `--agents`, `--dataframe`, `--studio` |
 | `cache` | `praxic-cache` | None |
+| `resident` | `praxic-resident` (Python API only) | None |
 | `review` | `praxic-review` | `--agents` |
 
-Full includes the core cache and review functionality. Extras are opt-in.
+Full includes cache, resident and review functionality. Extras are opt-in.
 Agents adds MCP support, dataframe adds pandas and Studio adds PySide6-Essentials
-on releases that declare the Studio extra. Review alone has no runtime dependencies.
+on releases that declare the Studio extra. Resident and base Review use only
+the standard library at runtime. Resident keeps live CPU or GPU objects in one
+process. Your code supplies any GPU library.
 
 Preview a Cache install, then run it. A dry run checks your selection and paths
 without writing files, contacting PyPI or resolving versions.
@@ -29,6 +32,8 @@ python tools/install.py install --component cache --venv .venv-cache
 For a different selection, choose a fresh destination.
 
 ```sh
+python tools/install.py install --component resident --venv .venv-resident
+.venv-resident/bin/python -c "from praxic_resident import ResidentSession"
 python tools/install.py install --component review --agents --venv .venv-review
 python tools/install.py install --agents --dataframe --studio --venv .venv-full
 ```
@@ -42,6 +47,7 @@ On a connected machine matching the target, run one build per selection.
 The same component and extra flags work for both `install` and `build-kit`.
 
 ```sh
+python tools/install.py build-kit --component resident --output resident-kit
 python tools/install.py build-kit --component review --output review-kit
 python tools/install.py build-kit --component full --dataframe --output full-kit
 python full-kit/install.py verify
@@ -62,6 +68,13 @@ python full-kit/install.py verify
 python full-kit/install.py restore --venv .venv-praxic --dry-run
 python full-kit/install.py restore --venv .venv-praxic
 .venv-praxic/bin/praxic --help
+```
+
+For the single-wheel Resident kit, use the Python interpreter in the new environment.
+
+```sh
+python resident-kit/install.py restore --venv .venv-resident
+.venv-resident/bin/python -c "from praxic_resident import ResidentSession"
 ```
 
 You can also use a trusted checkout's `python tools/install.py restore --kit full-kit

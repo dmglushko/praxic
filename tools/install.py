@@ -17,9 +17,9 @@ import venv
 
 SCRIPT = Path(__file__).resolve()
 ROOT = SCRIPT.parent.parent
-MODULES = {"full": "praxic", "cache": "praxic_cache", "review": "praxic_review"}
+MODULES = {"full": "praxic", "cache": "praxic_cache", "review": "praxic_review", "resident": "praxic_resident"}
 EXTRAS = {"agents": "mcp", "dataframe": "pandas", "studio": "PySide6.QtWidgets"}
-SUPPORTED = {"full": set(EXTRAS), "cache": set(), "review": {"agents"}}
+SUPPORTED = {"full": set(EXTRAS), "cache": set(), "review": {"agents"}, "resident": set()}
 WHEEL = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+!-]*\.whl")
 
 
@@ -152,7 +152,10 @@ def restore(kit, data, destination):
     pip(python, "check")
     modules = [MODULES[data["component"]], *(EXTRAS[name] for name in data["extras"])]
     subprocess.run([str(python), "-I", "-c", "import " + ", ".join(modules)], check=True)
-    print(f"Smoke test passed. Commands are in {python.parent}")
+    if data["component"] == "resident":
+        print(f"Smoke test passed. Import praxic_resident with {python}")
+    else:
+        print(f"Smoke test passed. Commands are in {python.parent}")
 
 
 def main(argv=None):
