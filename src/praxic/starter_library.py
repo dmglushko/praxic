@@ -157,7 +157,10 @@ def _read_starter(library, starter, sha256, destination=None) -> dict:
     archive = _entry(library, starter)
     if archive.stem != sha256:
         raise ValueError("starter SHA-256 pin differs from library")
-    target = _local(destination, new=True) if destination is not None else None
+    try:
+        target = _local(destination, new=True) if destination is not None else None
+    except FileNotFoundError as exc:
+        raise ValueError(f"Choose an existing parent directory or create it first: {exc.filename}") from None
     with TemporaryDirectory(dir=target.parent if target else None) as tmp:
         root = Path(tmp) / "project"
         details = _inspect(archive, sha256, root)

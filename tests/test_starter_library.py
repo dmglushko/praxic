@@ -109,6 +109,9 @@ def test_pins_tampering_and_links(source, tmp_path):
     with pytest.raises(ValueError, match="SHA-256"):
         add_starter(library, ID, archive, sha256=wrong)
     add_starter(library, ID, archive, sha256=pin)
+    with pytest.raises(ValueError, match="existing parent directory"):
+        create_project(tmp_path / "missing/project", library=library, starter=ID, sha256=pin)
+    assert not (tmp_path / "missing").exists()
     for extra in ({}, {"sha256": wrong}, {"sha256": pin, "profile": "quick"},
                   {"sha256": pin, "preset": "generic"}, {"sha256": pin.upper()}):
         with pytest.raises(ValueError):

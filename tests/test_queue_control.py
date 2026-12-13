@@ -214,8 +214,14 @@ def test_interrupt_during_launch_tracks_new_session(plan, tmp_path, monkeypatch)
 
     monkeypatch.setattr(queue, "_launch", interrupt)
     out = tmp_path / "out"
-    with pytest.raises(KeyboardInterrupt):
-        run_queue(plan(dict(id="wait")), out)
+    # Non-interactive shells often leave SIGINT ignored in background
+    # commands. Simulate an interactive launch independently of that choice.
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            run_queue(plan(dict(id="wait", timeout_s=5)), out)
+    finally:
+        signal.signal(signal.SIGINT, previous)
     assert children[0].returncode is not None
     assert queue_status(out)["state"] == "interrupted"
 
