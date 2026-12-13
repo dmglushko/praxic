@@ -11,7 +11,7 @@ if not Path("PKG-INFO").is_file():  # source checkout
         "review", "_review_protocol", "review_cli", "comparison", "inspection", "measurements",
         "_format", "_evidence", "verification", "hashing", "agent_server",
         "reproduction", "tables", "uncertainty", "presets", "preset_cli", "study", "study_cli", "study_exchange",
-        "visual_review", "_review_html", "citations", "citation_cli", "study_merge",
+        "visual_review", "_review_html", "citations", "citation_cli", "study_merge", "figures", "figure_cli",
     ))
 
 setup()

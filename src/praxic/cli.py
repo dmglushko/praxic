@@ -63,6 +63,7 @@ _GROUPS = {
         "review": "Compare cost and quality under a budget",
         "uncertainty": "Summarize paired differences across replications",
         "table": "Export or check a CSV with provenance",
+        "figure": "Draw a verified table and trace each point to its source",
         "cite": "Share or check a single saved result",
         "study": "Record research notes and check evidence",
         "preset": "Inspect and copy review templates",

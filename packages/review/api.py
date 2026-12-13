@@ -2,6 +2,7 @@
 
 from .citations import check_citation, cite_result
 from .comparison import compare_runs
+from .figures import check_figure, export_figure
 from .inspection import inspect_run
 from .measurements import audit_measurements
 from .presets import load_preset, preset_catalog, preset_protocol
@@ -17,6 +18,7 @@ from .verification import verify
 
 __all__ = [
     "check_citation", "cite_result", "merge_studies", "preview_study_merge",
+    "check_figure", "export_figure",
     "load_preset", "preset_catalog", "preset_protocol", "write_review_html",
     "inspect_study_pack", "pack_study", "restore_study", "study_inventory",
     "add_study_entry", "create_study", "inspect_study", "study_status",

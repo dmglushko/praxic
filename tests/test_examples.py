@@ -84,3 +84,28 @@ def test_native_sort_example(tmp_path, monkeypatch):
     report = run_experiment(experiment)
     assert report.branches[0].outputs["sorted"].path.read_text() == "alpha\nbeta\n"
     assert run_experiment(experiment).cache_hits == 1
+
+
+def test_smoothing_study(tmp_path):
+    from praxic import check_citation, check_figure, check_table, inspect_study_pack, restore_study, study_status
+
+    root = tmp_path / "signal"
+    subprocess.run([sys.executable, EXAMPLES / "smoothing_study.py", root], check=True,
+                   env={**os.environ, "PRAXIC_NO_CONFIG": "1"}, timeout=30)
+    assert check_table(root / "runs/first", root / "table")["status"] == "verified"
+    assert check_figure(root / "runs/first", root / "table", root / "figure")["status"] == "verified"
+    report = json.loads((root / "runs/point/report.json").read_bytes())
+    assert report["branch_count"] == 1 and report["branches"][0]["index"] == 3
+    assert report["cache_hits"] == 2 and report["cache_misses"] == 0
+    book = root / "study.json"
+    assert study_status(book)["status"] == "current"
+    index = inspect_study_pack(root / "notes.pack")
+    assert [f["path"] for f in index["files"] if f["included"]] == ["median-5.json"]
+    received = tmp_path / "received"
+    restore_study(root / "notes.pack", received)
+    assert {f.name for f in received.iterdir()} == {"study.json", "median-5.json"}
+    assert check_citation(root / "runs/first", received / "median-5.json")["status"] == "verified"
+    assert study_status(received / "study.json")["status"] == "stale"
+    (root / "data/signal.csv").write_bytes(b"edited")
+    assert study_status(book, entry_id="filter")["status"] == "stale"
+    assert study_status(book, entry_id="peak")["status"] == "current"

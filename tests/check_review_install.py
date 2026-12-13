@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from praxic_review import (
-    check_citation, check_table, cite_result, compare_reproduction, compare_runs, export_table,
+    check_citation, check_figure, check_table, cite_result, compare_reproduction, compare_runs, export_table,
     paired_uncertainty, review_methods,
 )
 
@@ -65,6 +65,10 @@ def check(root):
     assert csv.read_bytes().startswith(b"case,seed,method,step,error,calls\r\nsample,1,a,1,0.05,11\r\n")
     assert result["table_sha256"] == sha256(csv.read_bytes()).hexdigest()
     assert check_table(run, table, columns=columns)["status"] == "verified"
+    subprocess.run(["praxic-review", "figure", "export", "run", "table", "figure", "--x", "seed",
+                    "--y", "calls", "--series", "method", "--style", "line"], cwd=root, check=True)
+    assert check_figure(run, table, root / "figure")["status"] == "verified"
+    subprocess.run(["praxic-review", "figure", "check", "run", "table", "figure"], cwd=root, check=True)
 
     if os.name == "nt":
         # A competing empty directory must survive both rename and failure cleanup.
