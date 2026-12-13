@@ -40,6 +40,8 @@ def register(subparsers: Any) -> None:
                                  help="Limit new stage requests (zero permits cache hits only)")
             command.add_argument("--expect-settings", metavar="SHA256",
                                  help="Require the effective settings fingerprint returned by plan --json")
+            command.add_argument("--expect-snapshot", metavar="ID",
+                                 help="Require a reviewed impact snapshot ID and record impact")
             command.add_argument("--record-impact", action="store_true",
                                  help="Check declared files before and after the run and keep a snapshot")
             command.add_argument("--summary-only", action="store_true", help="Omit scalar rows from JSON")
@@ -107,9 +109,10 @@ def dispatch(args: argparse.Namespace) -> int:
                 raise ValueError("Cache must be outside --out")
             with workflow_budget(limit) as control:
                 try:
-                    report = run_workflow(workflow, cache=settings.open_cache(args.cache_dir), out=args.out,
+                    report = run_workflow(workflow, cache_dir=args.cache_dir, out=args.out,
                                           cores=cores, require_cached=args.require_cached, settings=settings,
-                                          record_impact=args.record_impact, select=selection)
+                                          record_impact=args.record_impact, select=selection,
+                                          expected_snapshot=args.expect_snapshot)
                 except RuntimeError:
                     # A parallel consumer may surface a wrapped failure from the producer.
                     if control is None or control.refusal is None:

@@ -40,6 +40,43 @@ still receives an integer. Repeated axes, unknown axes and missing choices
 fail before the workflow opens a cache or creates the output directory.
 Omit selection or pass `None` or `{}` for the usual full plan and run.
 
+## Run against a reviewed snapshot
+
+Create an [impact snapshot](impact.md) and review it before launching.
+Use its top-level `id` (64 lowercase hexadecimal characters). You can also
+reuse the `snapshot_id` from a stable `workflow run --record-impact --json`
+or the `id` in its saved `workflow-snapshot.json`.
+
+```sh
+praxic impact snapshot examples/modules --out reviewed.json --json
+praxic workflow plan examples/modules --select window=5 --json
+# Set SNAPSHOT_ID from the reviewed snapshot and SETTINGS_SHA256 from the plan.
+praxic workflow run examples/modules --select window=5 --out checked \
+  --expect-snapshot "$SNAPSHOT_ID" --expect-settings "$SETTINGS_SHA256"
+```
+
+```python
+import json
+from pathlib import Path
+from praxic import run_workflow
+
+reviewed = json.loads(Path("reviewed.json").read_text())
+report = run_workflow("examples/modules", expected_snapshot=reviewed["id"],
+                      select={"window": "5"}, out="checked-python")
+```
+
+The guard checks the whole workflow, including sweep order, module manifests,
+entry points, declared helpers and external input contents. Moving the project
+intact preserves its ID. Selection and effective settings are separate from
+the snapshot. An invalid or mismatched ID stops the run before Praxic creates
+a cache, output directory or logs, or executes researcher code. In Python,
+pass `cache_dir` to defer opening a custom cache until after this check.
+
+Guarded runs imply `--record-impact`. Praxic checks again after execution and
+saves the snapshot for a stable run. These checks do not freeze files atomically.
+A change reversed between checks can go unnoticed. Keep the files stable and
+review undeclared dependencies and the runtime environment separately.
+
 ## Reading the result
 
 A selected plan retains all original `sweeps` and adds `selection` and
@@ -63,7 +100,7 @@ run can succeed with zero new stage executions. With `cache.mode` set to
 | Successful unrestricted run | `ok` | 0 |
 | Stage budget refused | `budget_exceeded` | 1 |
 | Report with failed branches or detected input drift | `failed` or `changed` | 1 |
-| Invalid selection or settings mismatch | `error` | 2 |
+| Invalid selection, settings mismatch or rejected snapshot | `error` | 2 |
 
 Run JSON uses the same string mapping as the plan. Saved `report.json`
 uses the driver's list format, for example `"selection": {"window": ["5"]}`.

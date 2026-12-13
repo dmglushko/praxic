@@ -303,17 +303,38 @@ def plan_workflow(path: str | Path | Workflow, *, probe_cache: bool = False,
 def run_workflow(path: str | Path | Workflow, *, out: str | Path | None = None,
                  cache: Cache | None = None, cores: int | None = None, require_cached: bool = False,
                  settings: Settings | None = None, record_impact: bool = False,
-                 select: Mapping[str, str] | None = None) -> ExperimentReport:
-    """Execute trusted modules, saving selected branches as partial runs when requested."""
-    w = path if isinstance(path, Workflow) else load_workflow(path)
+                 select: Mapping[str, str] | None = None, expected_snapshot: str | None = None,
+                 cache_dir: str | Path | None = None) -> ExperimentReport:
+    """Execute trusted modules, saving selected branches as partial runs when requested.
+
+    expected_snapshot requires the reviewed impact ID and enables impact recording.
+    Pass cache_dir instead of an open cache to defer cache creation until admission.
+    """
+    if cache is not None and cache_dir is not None:
+        raise WorkflowError("Specify either cache or cache_dir")
+    if expected_snapshot is not None:
+        if type(expected_snapshot) is not str or not re.fullmatch(r"[0-9a-f]{64}", expected_snapshot):
+            raise WorkflowError("Expected snapshot ID must be 64 lowercase hexadecimal characters")
+        record_impact = True
+        # A loaded graph can predate edits to workflow.json. Dict equality ignores axis order.
+        w = load_workflow(path.path if isinstance(path, Workflow) else path)
+        if isinstance(path, Workflow) and (path != w or list(path.sweeps) != list(w.sweeps)):
+            raise WorkflowError("Loaded workflow changed on disk. Review the current snapshot before running.")
+    else:
+        w = path if isinstance(path, Workflow) else load_workflow(path)
     selection = _validate_selection(w, select)
     options = settings.experiment_options() if settings else {}
     if record_impact:
         from .impact import snapshot_workflow
         before = snapshot_workflow(w)
+        if expected_snapshot is not None and before["id"] != expected_snapshot:
+            raise WorkflowError("Workflow snapshot changed. Review the current snapshot before running.")
     budget = settings.cores(cores) if settings else (1 if cores is None else cores)
-    if settings and cache is None:
-        cache = settings.open_cache()
+    if cache is None:
+        if settings:
+            cache = settings.open_cache(cache_dir)
+        elif cache_dir is not None:
+            cache = Cache(cache_dir)
     if settings and settings.get("machine.max_cores") is not None:
         options["_enforce_cores"] = True
     if require_cached:
