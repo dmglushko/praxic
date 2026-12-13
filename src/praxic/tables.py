@@ -25,8 +25,9 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from .comparison import _identity, _number, _report_rows
-from .measurements import _load, _observation
+from ._evidence import complete_report, is_number as _number, load_json, named_outputs
+from .comparison import _identity
+from .measurements import _observation
 
 __all__ = [
     "CHECK_FORMAT",
@@ -113,12 +114,6 @@ def _canonical(value: Any) -> bytes:
 
 
 # ---------------------------------------------------------------------------- derivation
-
-
-def _unwrap(node: Any) -> Any:
-    if isinstance(node, dict) and node.keys() == {"$map"} and isinstance(node["$map"], dict):
-        return node["$map"]
-    return node
 
 
 def _lookup(outputs: dict[str, Any], path: list[str], index: int) -> Any:
@@ -245,22 +240,17 @@ def _derive(raw: bytes, columns: list[dict[str, Any]]) -> tuple[bytes, dict[str,
     """Rederive (CSV bytes, provenance) from report bytes. Raises _Incomplete."""
     digest = sha256(raw).hexdigest()
     try:
-        list(_report_rows(raw))  # existing saved-run validation: version, flags, branches, errors
-        report = _load(raw)      # strict JSON: no duplicate keys, NaN or overflowing numbers
+        report = complete_report(raw)
     except (ValueError, RecursionError) as exc:  # UnicodeDecodeError is a ValueError
         raise _Incomplete(f"report: {exc}") from None
     branches = sorted(((b["index"], b) for b in report["branches"]), key=lambda item: item[0])
-    for index, branch in branches:
-        choices = branch.get("choices")
-        if not isinstance(choices, dict) or not all(isinstance(v, str) for v in choices.values()):
-            raise _Incomplete(f"branch {index} has invalid choice labels")
     calls, claims = _timing_index(branches, digest) if any("stage" in c["source"] for c in columns) else ({}, {})
 
     issues: list[str] = []
     rows: list[dict[str, Any]] = []
     cells_text: list[list[str]] = []
     for row_number, (index, branch) in enumerate(branches):
-        outputs = _unwrap(branch["outputs"])
+        outputs = named_outputs(branch)
         texts, cells = [], []
         for column in columns:
             source = column["source"]
@@ -545,7 +535,7 @@ def check_table(
     provenance = declared = None
     if provenance_raw is not None:
         try:
-            provenance = _load(provenance_raw)
+            provenance = load_json(provenance_raw)
             declared = _stored_columns(provenance)
         except (ValueError, RecursionError, UnicodeDecodeError) as exc:
             issues.append(f"{PROVENANCE_FILE}: {exc}")

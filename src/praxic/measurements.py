@@ -11,12 +11,8 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from .comparison import (
-    REPORT_FORMAT_VERSION,
-    _invalid_constant,
-    _number,
-    _unique_object,
-)
+from ._evidence import is_number as _number, load_json
+from ._format import REPORT_FORMAT_VERSION
 
 __all__ = ["audit_measurements"]
 
@@ -32,18 +28,6 @@ _THREAD_KEYS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "N
 _SLURM_KEYS = ("SLURM_JOB_ID", "SLURM_ARRAY_JOB_ID", "SLURM_ARRAY_TASK_ID", "SLURM_JOB_PARTITION",
                "SLURM_CPUS_PER_TASK", "SLURM_NNODES")
 _KIND = {"MISS": "fresh", "HIT": "cached", "REUSED": "reused"}
-
-
-def _finite_float(token: str) -> float:
-    value = float(token)
-    if not _number(value):
-        raise ValueError(f"invalid JSON number {token}")
-    return value
-
-
-def _load(raw: bytes) -> Any:
-    return json.loads(raw, object_pairs_hook=_unique_object,
-                      parse_constant=_invalid_constant, parse_float=_finite_float)
 
 
 def _dict(value: Any) -> dict[str, Any]:
@@ -189,7 +173,7 @@ def audit_measurements(*runs: str | os.PathLike[str]) -> dict[str, Any]:
             continue
         seen_sha[digest] = position
         try:
-            report = _validate(_load(raw))
+            report = _validate(load_json(raw))
         except (ValueError, RecursionError) as exc:
             issues.append(f"report {position}: {exc}")
             continue

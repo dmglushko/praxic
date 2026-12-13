@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
-import math
 import os
 import re
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from ._evidence import load_json
 from ._format import REPORT_FORMAT_VERSION
 
 __all__ = ["inspect_run"]
@@ -20,20 +19,6 @@ _LIMITATIONS = [
     "Control flow and scalar returns cannot be traced through file content IDs.",
     "Older reports may lack request identities. Missing links can hide downstream calls.",
 ]
-
-
-def _unique(items):
-    obj = dict(items)
-    if len(obj) != len(items):
-        raise ValueError("duplicate key")
-    return obj
-
-
-def _finite(token):
-    number = float(token)
-    if not math.isfinite(number):
-        raise ValueError("nonfinite number")
-    return number
 
 
 def _cid(value):
@@ -230,7 +215,7 @@ def inspect_run(run: str | os.PathLike[str], *, stage: str | None = None) -> dic
         return result
     result["report_sha256"] = sha256(raw).hexdigest()
     try:
-        report = json.loads(raw, object_pairs_hook=_unique, parse_float=_finite, parse_constant=_finite)
+        report = load_json(raw)
     except (ValueError, RecursionError):
         result["issues"].append("invalid report JSON")
         return result

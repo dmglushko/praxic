@@ -97,7 +97,8 @@ def test_stdio(tmp_path):
             await session.initialize()
             tools = (await session.list_tools()).tools
             assert {t.name for t in tools} == {
-                "inspect_run", "compare_runs", "review_methods", "verify", "audit_measurements", "review_protocol"
+                "inspect_run", "compare_runs", "review_methods", "verify", "audit_measurements", "review_protocol",
+                "compare_reproduction", "paired_uncertainty",
             }
             assert all(t.annotations.readOnlyHint for t in tools)
 
@@ -117,6 +118,11 @@ def test_stdio(tmp_path):
             assert review["pairs"][0]["delta"] == -1
             checked = await call("review_protocol", source="table.csv", protocol="review.json")
             assert checked["pairs"] == review["pairs"]
+            matched = await call("compare_reproduction", baseline=".", reproduced="report.json")
+            assert matched["status"] == "match" and matched["changes"] == []
+            result = await call("paired_uncertainty", source="table.csv", protocol="review.json", replicate="case")
+            assert result["groups"][0]["summary"]["mean"] == -1
+            assert result["groups"][0]["summary"]["interval"] is None
             audited = await call("audit_measurements", runs=[".", "report.json"])
             assert audited["counts"]["fresh"] == 0
             assert audited["flags"][0]["kind"] == "duplicate_report"

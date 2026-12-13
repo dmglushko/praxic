@@ -1,18 +1,18 @@
-import csv
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 
-from praxic import review_protocol, verify
+from praxic import paired_uncertainty, review_protocol, verify
+from praxic.cli import main
 
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 REVIEW = EXAMPLES / "replications-review.json"
 
 
-def test_paired_replications(tmp_path):
+def test_paired_replications(tmp_path, capsys):
     def run(directory):
         subprocess.run(
             [sys.executable, EXAMPLES / "replications.py", "--out", directory],
@@ -40,13 +40,34 @@ def test_paired_replications(tmp_path):
     assert [p["direction"] for p in pairs].count("improved") == 7
     assert [p["direction"] for p in pairs].count("regressed") == 5
 
-    # Keep only branch outputs and strip the wide report's column prefix.
-    table = tmp_path / "observations.csv"
-    with (tmp_path / "cold" / "report.csv").open(newline="") as src, table.open("w", newline="") as dst:
-        reader = csv.DictReader(src)
-        columns = [key for key in reader.fieldnames if key.startswith("res.")]
-        writer = csv.writer(dst)
-        writer.writerow([key.removeprefix("res.") for key in columns])
-        for row in reader:
-            writer.writerow([row[key] for key in columns])
-    assert review_protocol(table, REVIEW)["pairs"] == pairs
+    saved = str(tmp_path / "cold")
+    assert main(["compare", saved, str(tmp_path / "warm"), "--all-outputs", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "match"
+    assert main(["compare", saved, saved, "--all-outputs", "--metric", "error", "--json"]) == 2
+    assert json.loads(capsys.readouterr().out)["status"] == "error"
+    columns = str(EXAMPLES / "replications-columns.json")
+    table = tmp_path / "export"
+    args = [saved, str(table), "--columns", columns, "--json"]
+    assert main(["table", "export", *args]) == 0
+    exported = json.loads(capsys.readouterr().out)
+    assert exported["rows"] == 24
+    assert main(["table", "check", *args]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "verified"
+    csv = table / "table.csv"
+    assert review_protocol(csv, REVIEW)["pairs"] == pairs
+    assert main(["uncertainty", str(csv), "--protocol", str(REVIEW), "--replicate", "seed", "--json"]) == 0
+    from_csv = json.loads(capsys.readouterr().out)
+    assert from_csv["review"]["source_sha256"] == exported["table_sha256"]
+    assert from_csv["groups"] == paired_uncertainty(saved, REVIEW, replicate="seed")["groups"]
+    group, = from_csv["groups"]
+    assert group["counts"] == {"improved": 7, "regressed": 5, "unchanged": 0}
+    assert group["summary"]["n"] == 12
+    csv.write_bytes(csv.read_bytes().replace(b"seed-01", b"seed-99"))
+    assert main(["table", "check", *args]) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "mismatch"
+    assert main(["uncertainty", str(csv), "--protocol", str(REVIEW), "--replicate", "seed", "--json"]) == 3
+    assert json.loads(capsys.readouterr().out)["groups"] == []
+    duplicated = tmp_path / "columns.json"
+    duplicated.write_text('{"seed":"seed","seed":"method"}')
+    assert main(["table", "check", saved, str(table), "--columns", str(duplicated), "--json"]) == 2
+    assert "duplicate" in json.loads(capsys.readouterr().out)["error"]

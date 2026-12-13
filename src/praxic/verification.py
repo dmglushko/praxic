@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from ._evidence import unique_object
 from ._format import REPORT_FORMAT_VERSION
 
 __all__ = [
@@ -119,16 +120,9 @@ def verify(report_path: str | os.PathLike[str], protocol_path: str | os.PathLike
 # ---------------------------------------------------------------------------- loading
 
 
-def _unique_keys(items: list[tuple[str, Any]]) -> dict[str, Any]:
-    obj = dict(items)
-    if len(obj) != len(items):
-        raise ValueError("duplicate JSON key")
-    return obj
-
-
 def _load_json(raw: bytes, path: Any, what: str) -> Any:
     try:
-        return json.loads(raw, object_pairs_hook=_unique_keys)
+        return json.loads(raw, object_pairs_hook=unique_object)
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         raise ValueError(f"{what} {path} is not valid JSON: {e}") from None
 

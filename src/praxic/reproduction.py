@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import math
 import os
 from dataclasses import dataclass
 from fractions import Fraction
@@ -12,13 +10,13 @@ from itertools import zip_longest
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from ._format import REPORT_FORMAT_VERSION, _validate_hex64
-from .comparison import _invalid_constant, _number, _unique_object
+from ._evidence import complete_report, is_number as _number
+from ._format import _validate_hex64
 
 __all__ = ["compare_reproduction"]
 
 _Labels = tuple[tuple[str, str], ...]
-_Index = dict[_Labels, dict[str, Any]]
+_Index = dict[_Labels, tuple[dict[str, Any], dict[str, str | None]]]
 
 
 @dataclass(frozen=True)
@@ -81,55 +79,13 @@ def _decode(value: Any) -> Any:
     raise ValueError("unsupported or malformed output tag")
 
 
-def _finite_float(token: str) -> float:
-    number = float(token)
-    if not math.isfinite(number):
-        raise ValueError("non-finite JSON number")
-    return number
-
-
 def _index(raw: bytes) -> _Index:
-    report = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_invalid_constant,
-                        parse_float=_finite_float)
-    if not isinstance(report, dict) or report.get("saved_run") is not True:
-        raise ValueError("expected a saved run")
-    version = report.get("format_version")
-    if type(version) is not int or version != REPORT_FORMAT_VERSION:
-        raise ValueError("unsupported report format_version")
-    if report.get("dry_run") is not False:
-        raise ValueError("dry_run must be false")
-    for flag in ("selection", "branch_limit", "max_branches"):
-        if report.get(flag) is not None:
-            raise ValueError(f"partial run ({flag})")
-    branches = report.get("branches")
-    count = report.get("branch_count")
-    if not isinstance(branches, list) or not branches or type(count) is not int or count != len(branches):
-        raise ValueError("empty or inconsistent branch_count")
-
     rows: _Index = {}
-    seen: set[int] = set()
-    for branch in branches:
-        if not isinstance(branch, dict):
-            raise ValueError("invalid branch record")
-        index = branch.get("index")
-        if type(index) is not int or not 0 <= index < count or index in seen:
-            raise ValueError("missing, invalid or duplicate branch index")
-        seen.add(index)
-        if "error" not in branch or branch["error"] is not None:
-            raise ValueError(f"branch {index} failed or lacks error status")
-        if branch.get("dry_run_stopped") is not None or branch.get("dry_run", False) is not False:
-            raise ValueError(f"branch {index} stopped during dry run")
-        stages = branch.get("stages")
-        if not isinstance(stages, list) or any(
-            not isinstance(s, dict) or s.get("dry_run") is not False
-            or s.get("status") not in ("HIT", "REUSED", "MISS") for s in stages
-        ):
-            raise ValueError(f"branch {index} has invalid or dry-run stages")
-        choices = branch.get("choices")
-        if not isinstance(choices, dict) or not all(
-            isinstance(v, str) and _public_name(k) and _public_name(v) for k, v in choices.items()
-        ):
-            raise ValueError(f"branch {index} needs string choice labels without absolute paths")
+    for branch in complete_report(raw)["branches"]:
+        index = branch["index"]
+        choices = branch["choices"]
+        if not all(_public_name(k) and _public_name(v) for k, v in choices.items()):
+            raise ValueError(f"branch {index} needs choice labels without absolute paths")
         labels = tuple(sorted(choices.items()))
         if labels in rows:
             raise ValueError(f"branch {index} has duplicate choice labels")
@@ -139,7 +95,8 @@ def _index(raw: bytes) -> _Index:
             raise ValueError(f"branch {index}: {exc}") from None
         if not isinstance(outputs, dict) or not outputs:
             raise ValueError(f"branch {index} needs nonempty named outputs")
-        rows[labels] = outputs
+        values = {d["name"]: d["value_digest"] for d in branch.get("decisions") or []}
+        rows[labels] = outputs, values
     return rows
 
 
@@ -158,6 +115,8 @@ def compare_reproduction(
     issues: list[str] = []
     changes: list[dict[str, Any]] = []
     result = {"status": "incomplete", "atol": atol, "rtol": rtol, "changes": changes, "issues": issues}
+    decisions = {"checked": 0, "unchecked": 0, "lost": 0}
+    result["decisions"] = decisions
     runs = []
     for side, source in (("baseline", baseline), ("reproduced", reproduced)):
         result[f"{side}_sha256"] = result[f"{side}_branches"] = None
@@ -216,6 +175,19 @@ def compare_reproduction(
         elif labels not in right:
             change("missing_branch", [])
         else:
-            compare(left[labels], right[labels], [])
+            before, prior = left[labels]
+            after, current = right[labels]
+            # Option order can change between independent runs. Compare the selected
+            # value by choice name, regardless of its position in the option list.
+            for name, _ in labels:
+                if prior.get(name) is None or current.get(name) is None:
+                    decisions["unchecked"] += 1
+                    if prior.get(name) is not None:
+                        decisions["lost"] += 1
+                else:
+                    decisions["checked"] += 1
+                    if prior[name] != current[name]:
+                        change("decision_value", [name])
+            compare(before, after, [])
     result["status"] = "different" if changes else "match"
     return result

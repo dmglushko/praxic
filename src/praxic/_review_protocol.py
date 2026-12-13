@@ -9,7 +9,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from .comparison import _Key, _identity, _invalid_constant, _match_values, _number, _unique_object
+from ._evidence import is_number as _number, load_json
+from .comparison import _Key, _identity, _match_values
 
 PROTOCOL_FORMAT = "praxic-review-protocol"
 PROTOCOL_VERSION = 1
@@ -114,9 +115,7 @@ def _case_key(values: Any, match: list[str], where: str) -> _Key:
 def parse(raw: bytes | Mapping[str, Any]) -> Protocol:
     """Validate a protocol given as JSON bytes or a decoded mapping. Raises ValueError."""
     try:
-        doc = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_invalid_constant) \
-            if isinstance(raw, bytes) else json.loads(json.dumps(dict(raw), allow_nan=False),
-                                                      object_pairs_hook=_unique_object)
+        doc = load_json(raw if isinstance(raw, bytes) else json.dumps(dict(raw), allow_nan=False))
     except (TypeError, ValueError, RecursionError) as exc:
         raise ValueError(f"protocol is not valid JSON: {exc}") from None
     try:

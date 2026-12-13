@@ -25,7 +25,8 @@ from .bundle import list_bundled_names
 from .cache import Cache
 from .driver import RunContext, run_experiment
 from .records import decode
-from .report import REPORT_FORMAT_VERSION, BranchResult, ExperimentReport, StageTrace, decisions_from_json
+from ._evidence import decisions_from_json
+from .report import REPORT_FORMAT_VERSION, BranchResult, ExperimentReport, StageTrace
 
 __all__ = ["SOURCE_BRANCH", "SavedRun", "evaluate", "load_run"]
 

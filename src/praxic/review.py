@@ -11,7 +11,8 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal
 
-from .comparison import _Key, _difference, _identity, _match_values, _number, _report_rows
+from ._evidence import is_number as _number
+from .comparison import _Key, _difference, _identity, _match_values, _report_rows
 from ._review_protocol import Observation, coerce, parse as _parse_protocol, check as _check_protocol
 
 _Row = Mapping[str, Any]

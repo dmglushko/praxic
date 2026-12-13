@@ -10,7 +10,7 @@ from typing import Any
 from . import _replay_linux
 from ._replay_package import _File, _copy_file, _publish, _snapshot, check_replay, pack_replay
 from .bundle import descriptor_object_name, iter_report_artifacts
-from .comparison import _invalid_constant, _number, _unique_object
+from ._evidence import is_number as _number, load_json
 from .hashing import blake3_file
 from .inspection import inspect_run
 from .measurements import audit_measurements
@@ -90,11 +90,13 @@ def _evaluate(source: Path, out: Path, result: dict[str, Any], *, atol: float, r
     result["issues"].extend(comparison["issues"])
     if comparison["status"] == "incomplete":
         return
+    if comparison["decisions"]["lost"]:
+        result["issues"].append("Replay is missing decision evidence recorded by the baseline")
     inspection = inspect_run(report)
     result["issues"].extend(inspection["issues"])
     if inspection["status"] != "complete":
         return
-    payload = json.loads(report.read_bytes(), object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
+    payload = load_json(report.read_bytes())
     result["artifacts_checked"] = _artifacts(source, saved, payload)
     result["measurements"] = _freshness(report, baseline, result["issues"])
     result["verification"] = _checks(report, protocol)

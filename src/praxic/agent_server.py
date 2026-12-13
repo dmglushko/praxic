@@ -8,7 +8,7 @@ import stat
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
-from . import comparison, inspection, measurements, review, verification
+from . import comparison, inspection, measurements, reproduction, review, uncertainty, verification
 
 
 @contextmanager
@@ -87,6 +87,24 @@ def _server(root: int):
         """Check declared cases, units and constraints before comparing observed results."""
         with _evidence(root, source, csv=True) as data, _evidence(root, protocol, protocol=True) as spec:
             return review.review_protocol(data, spec)
+
+    @server.tool(annotations=hints)
+    def compare_reproduction(
+        baseline: str, reproduced: str, atol: float = 0.0, rtol: float = 0.0,
+    ) -> dict[str, Any]:
+        """Compare every recorded output by choice labels without running the experiment."""
+        with _evidence(root, baseline) as left, _evidence(root, reproduced) as right:
+            return reproduction.compare_reproduction(left, right, atol=atol, rtol=rtol)
+
+    @server.tool(annotations=hints)
+    def paired_uncertainty(
+        source: str, protocol: str, replicate: str, confidence: float = 0.95,
+        resamples: int = 10000, seed: int = 0,
+    ) -> dict[str, Any]:
+        """Summarize deltas by declared replicate, assuming independent exchangeable pairs."""
+        with _evidence(root, source, csv=True) as data, _evidence(root, protocol, protocol=True) as spec:
+            return uncertainty.paired_uncertainty(data, spec, replicate=replicate, confidence=confidence,
+                                                  resamples=resamples, seed=seed)
 
     @server.tool(annotations=hints)
     def audit_measurements(runs: list[str]) -> dict[str, Any]:

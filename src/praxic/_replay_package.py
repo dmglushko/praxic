@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, Iterable, Iterator
 
 from ._format import _validate_hex64
-from .comparison import _invalid_constant, _unique_object
+from ._evidence import load_json
 from .reproduction import _index
 from .verification import verify
 
@@ -156,8 +156,7 @@ def _snapshot(directory: Path, snapshot: Path, expected_sha256: str | None) -> d
     digest, _ = _copy_file(directory, "manifest.json", manifest_file, executable=False)
     if expected_sha256 is not None and digest != expected_sha256:
         raise ValueError("Replay manifest does not match the expected SHA-256")
-    manifest = json.loads(manifest_file.read_bytes(), object_pairs_hook=_unique_object,
-                          parse_constant=_invalid_constant)
+    manifest = load_json(manifest_file.read_bytes())
     _validate(manifest)
     for name in ("baseline", "protocol"):
         filename = f"{name}.json"

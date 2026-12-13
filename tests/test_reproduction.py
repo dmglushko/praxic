@@ -185,3 +185,28 @@ def test_nonempty_mapping_can_hold_null(tmp_path):
     a = save(tmp_path / "a", ({}, {"x": None}))
     check(a, a, "match")
     check(a, save(tmp_path / "b", ({}, None)), "incomplete")
+
+
+def test_selected_values_behind_identical_labels(tmp_path):
+    def save_choice(name, value):
+        def pipeline(ctx):
+            compare("density", {"fixed": value})
+            return {"constant": 1}
+
+        return run_experiment(pipeline, cache=Cache(tmp_path / "cache")).save(tmp_path / name)
+
+    first = save_choice("first", 1)
+    other = save_choice("other", 1.0)
+    changed = check(first, other, "different", atol=100)
+    assert changed["decisions"] == {"checked": 1, "unchecked": 0, "lost": 0}
+    assert changed["changes"] == [
+        {"choices": {"density": "fixed"}, "kind": "decision_value", "path": ["density"]},
+    ]
+    doc = json.loads((other / "report.json").read_bytes())
+    doc["branches"][0]["decisions"][0]["label"] = "different"
+    (other / "report.json").write_text(json.dumps(doc))
+    assert "malformed decisions" in check(first, other, "incomplete")["issues"][0]
+    del doc["branches"][0]["decisions"]
+    (other / "report.json").write_text(json.dumps(doc))
+    assert check(first, other, "match")["decisions"] == {"checked": 0, "unchecked": 1, "lost": 1}
+    assert check(other, first, "match")["decisions"] == {"checked": 0, "unchecked": 1, "lost": 0}

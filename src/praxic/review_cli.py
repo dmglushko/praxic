@@ -7,7 +7,8 @@ import json
 import sys
 from pathlib import Path
 
-from .comparison import _invalid_constant, _unique_object, compare_runs
+from ._evidence import load_json
+from .comparison import compare_runs
 from .reproduction import compare_reproduction
 from .tables import check_table, export_table
 from .uncertainty import paired_uncertainty
@@ -89,8 +90,7 @@ def dispatch(args: argparse.Namespace) -> int:
     if args.command == "table":
         columns = None
         if args.columns is not None:
-            columns = json.loads(args.columns.read_bytes(), object_pairs_hook=_unique_object,
-                                 parse_constant=_invalid_constant)
+            columns = load_json(args.columns.read_bytes())
             if not isinstance(columns, dict):
                 raise ValueError("Expected a JSON object declaring the columns")
         action = export_table if args.action == "export" else check_table
@@ -190,6 +190,8 @@ def dispatch(args: argparse.Namespace) -> int:
             print(json.dumps(comparison, indent=2, allow_nan=False))
         else:
             print(comparison["status"].upper())
+            if comparison["decisions"]["unchecked"]:
+                print(f"  {comparison['decisions']['unchecked']} choice value(s) could not be checked")
             for change in comparison["changes"]:
                 print(f"  {change['choices']}  {change['kind']}  {change['path']}")
             for issue in comparison["issues"]:

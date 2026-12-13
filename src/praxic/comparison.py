@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 import os
 from collections.abc import Iterator
@@ -10,27 +9,13 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal
 
-from ._format import REPORT_FORMAT_VERSION, _validate_hex64
+from ._evidence import complete_report, is_number as _number, named_outputs
+from ._format import _validate_hex64
 
 __all__ = ["compare_runs"]
 
 _Key = tuple[tuple[str, Any], ...]
 _Index = dict[_Key, tuple[int, int | float]]
-
-
-def _unique_object(items: list[tuple[str, Any]]) -> dict[str, Any]:
-    obj = dict(items)
-    if len(obj) != len(items):
-        raise ValueError("duplicate JSON key")
-    return obj
-
-
-def _invalid_constant(token: str) -> None:
-    raise ValueError(f"invalid JSON number {token}")
-
-
-def _number(value: Any) -> bool:
-    return type(value) is int or (type(value) is float and math.isfinite(value))
 
 
 def _identity(value: Any, field: str) -> tuple[str, Any]:
@@ -47,53 +32,8 @@ def _identity(value: Any, field: str) -> tuple[str, Any]:
 
 
 def _report_rows(raw: bytes) -> Iterator[tuple[int, dict[str, Any]]]:
-    report = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
-    # Inspect the saved fields directly. load_run supplies defaults for absent
-    # flags and may instantiate registered records that comparison doesn't need.
-    if not isinstance(report, dict) or report.get("saved_run") is not True:
-        raise ValueError("expected a saved run")
-    version = report.get("format_version")
-    if type(version) is not int or version != REPORT_FORMAT_VERSION:
-        raise ValueError("unsupported report format_version")
-    if report.get("dry_run") is not False:
-        raise ValueError("dry_run must be false")
-    for flag in ("selection", "branch_limit", "max_branches"):
-        if report.get(flag) is not None:
-            raise ValueError(f"partial run ({flag})")
-    branches = report.get("branches")
-    count = report.get("branch_count")
-    if not isinstance(branches, list) or not branches or type(count) is not int or count != len(branches):
-        raise ValueError("empty or inconsistent branch_count")
-
-    seen: set[int] = set()
-    for branch in branches:
-        if not isinstance(branch, dict):
-            raise ValueError("invalid branch record")
-        index = branch.get("index")
-        if type(index) is not int or not 0 <= index < count or index in seen:
-            raise ValueError("missing, invalid or duplicate branch index")
-        seen.add(index)
-        if "error" not in branch or branch["error"] is not None:
-            raise ValueError(f"branch {index} failed or lacks error status")
-        if branch.get("dry_run_stopped") is not None or branch.get("dry_run", False) is not False:
-            raise ValueError(f"branch {index} stopped during dry run")
-        stages = branch.get("stages")
-        if not isinstance(stages, list) or any(
-            not isinstance(s, dict) or s.get("dry_run") is not False
-            or s.get("status") not in ("HIT", "REUSED", "MISS")
-            for s in stages
-        ):
-            raise ValueError(f"branch {index} has invalid or dry-run stages")
-
-        outputs = branch.get("outputs")
-        # records.encode escapes output dictionaries containing a '$' key.
-        if isinstance(outputs, dict) and outputs.keys() == {"$map"}:
-            outputs = outputs["$map"]
-        elif isinstance(outputs, dict) and any(k.startswith("$") for k in outputs):
-            raise ValueError(f"branch {index} has invalid tagged outputs")
-        if not isinstance(outputs, dict):
-            raise ValueError(f"branch {index} lacks named outputs")
-        yield index, outputs
+    for branch in complete_report(raw)["branches"]:
+        yield branch["index"], named_outputs(branch)
 
 
 def _index(raw: bytes, match: list[str], metric: str) -> _Index:
