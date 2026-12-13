@@ -61,7 +61,9 @@ from `praxic_review`.
   Use `'.[dataframe]'` for pandas exports, `'.[studio]'` for the
   [desktop editor](settings.md) or `'.[all]'` for all three extras.
   PySide6 needs a working desktop display and system libraries for the Qt
-  platform plugin. On a headless node use `praxic config` instead.
+  platform plugin. On a minimal Ubuntu installation that reports a missing
+  `libEGL.so.1`, install the system package `libegl1`. On a headless node
+  use `praxic config` instead.
 
 ## Cache one command
 
