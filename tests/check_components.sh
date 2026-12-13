@@ -122,7 +122,10 @@ assert Path(second["outputs"]["output"]["path"]).read_text() == "apple\npear\n"
 PY
 python "$root/examples/quadrature.py" --json --out study
 praxic-review review study --protocol "$root/examples/quadrature-review.json"
+praxic new forecast --preset time-series
+(cd forecast && praxic workflow run workflow.json --out run)
 python -m pip uninstall -y praxic
+praxic-review review forecast/run --protocol forecast/review.json --html forecast/review.html
 praxic-review inspect study
 praxic-review cite create study --branch 0 --output absolute_error --out point.json
 praxic-review cite check study point.json

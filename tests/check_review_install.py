@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from praxic_review import (
     check_citation, check_figure, check_table, cite_result, compare_reproduction, compare_runs, export_table,
-    paired_uncertainty, review_methods,
+    paired_uncertainty, preset_catalog, review_methods,
 )
 
 SEEDS = range(1, 6)
@@ -102,10 +102,14 @@ def check(root):
     protocol.write_text(json.dumps(PROTOCOL), encoding="utf-8")
     output = subprocess.check_output(["praxic-review", "review", run, "--protocol", protocol, "--json"], cwd=root)
     assert json.loads(output)["status"] == "comparable"
-    subprocess.run(["praxic-review", "preset", "init", "optimization", "example"], cwd=root, check=True)
-    subprocess.run(["praxic-review", "review", "example/observations.csv", "--protocol", "example/review.json",
-                    "--html", "review.html"], cwd=root, check=True)
-    assert b"color-scheme:only dark" in (root / "review.html").read_bytes()
+    catalog = preset_catalog()
+    assert len(catalog) == 7
+    for slug in catalog:
+        example = root / slug
+        subprocess.run(["praxic-review", "preset", "init", slug, example], cwd=root, check=True)
+        subprocess.run(["praxic-review", "review", example / "observations.csv", "--protocol",
+                        example / "review.json", "--html", example / "review.html"], cwd=root, check=True)
+        assert b"color-scheme:only dark" in (example / "review.html").read_bytes()
 
 
 if __name__ == "__main__":

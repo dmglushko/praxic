@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 from praxic._studio import StudioWindow, apply_style
 from praxic.config import FIELDS, load_config, new_config, read_config, save_config
 from praxic.doctor import diagnose
+from praxic.presets import preset_catalog
 
 
 @pytest.fixture(scope="module")
@@ -84,6 +85,17 @@ def test_dark_no_writes_and_complete_field_access(window, app):
                     assert not field.startswith("machine.")
     assert fields == FIELDS.keys()
     assert not list(Path.cwd().iterdir())
+
+
+def test_preset_settings(window):
+    click(window.navigation["setup"])
+    for slug, preset in preset_catalog().items():
+        choose(window.rows["preset"], slug)
+        for role, metric in preset["metrics"].items():
+            column, unit, _ = window.metric_labels[role]
+            assert (column.text(), unit.text()) == (metric["column"], metric["unit"])
+        click(window.save_button)
+        assert read_config(window.paths["project"])[0]["preset"] == slug
 
 
 def test_settings_edit_cap_provenance_and_keyboard_save(window):
