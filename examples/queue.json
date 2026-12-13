@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "limits": {"cores": 2, "memory_mb": 512},
+  "jobs": [
+    {"id": "quadrature", "script": "quadrature.py", "priority": 1, "memory_mb": 128},
+    {"id": "replications", "script": "replications.py", "memory_mb": 128}
+  ]
+}
