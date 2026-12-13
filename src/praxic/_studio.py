@@ -121,6 +121,7 @@ class StudioWindow(QMainWindow):
             except FileNotFoundError:
                 docs[scope], revisions[scope] = new_config(scope), None
         resolve_config(**docs, env=self.env)
+        self.imported = False
         self.docs, self.revisions = docs, revisions
         self.draft = docs[self.scope]
         self.errors = {}
@@ -275,6 +276,7 @@ class StudioWindow(QMainWindow):
     def change_scope(self, scope):
         if scope != self.scope and self._guard():
             self.scope = scope
+            self.imported = False
             self.draft = self.docs[scope]
             self.errors.clear()
             self._show_page()
@@ -292,6 +294,7 @@ class StudioWindow(QMainWindow):
             btn.setChecked(name == self.page)
 
     def revert(self):
+        self.imported = False
         self.draft = self.docs[self.scope]
         self.errors.clear()
         self._show_page()
@@ -311,12 +314,16 @@ class StudioWindow(QMainWindow):
         if not self.dirty and self.revisions[self.scope] is not None:
             return True
         try:
+            if self.imported:
+                from ._studio_compare import check_revisions
+                check_revisions(self)
             self.revisions[self.scope] = save_config(
                 self.paths[self.scope], self.draft, expected_sha256=self.revisions[self.scope])
         except _ERRORS as exc:
             self._status(str(exc), "error")
             return False
         self.docs[self.scope] = self.draft
+        self.imported = False
         self._status()
         return True
 
@@ -325,9 +332,13 @@ class StudioWindow(QMainWindow):
         if not path:
             return
         try:
-            data, _ = read_config(path, scope="project")
-            if self._guard():
-                self.draft = data
+            from ._studio_compare import ImportForm
+            if self.scope != "project" or not self._guard():
+                return
+            preview = ImportForm(self, path)
+            if preview.exec():
+                self.draft = preview.data
+                self.imported = True
                 self.errors.clear()
                 self.page = "setup"
                 self._show_page()

@@ -9,7 +9,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6.QtWidgets")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
@@ -157,6 +157,7 @@ def test_export_and_import_as_draft(window, tmp_path, monkeypatch):
     assert read_config(exported)[0] == new_config(profile="publication")
     click(window.revert_button)
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(exported), ""))
+    QTimer.singleShot(0, lambda: QApplication.activeModalWidget().submit.click())
     click(window.import_button)
     assert window.dirty and not window.paths["project"].exists()
     assert window.draft == new_config(profile="publication")
@@ -179,3 +180,47 @@ def test_example_to_review(window, tmp_path, monkeypatch):
     assert window.notice.property("severity") == "error"
     assert (dest / "review.html").read_bytes() == raw
     assert window.dirty and not window.paths["project"].exists()
+
+
+def test_settings_preview_machine_limits_and_guarded_save(window, tmp_path, monkeypatch):
+    from praxic._studio_compare import ImportForm
+
+    machine = new_config("machine")
+    machine["machine"] = {"max_cores": 1}
+    save_config(window.paths["machine"], machine)
+    window.reload()
+    proposal = tmp_path / "proposal.json"
+    shared = new_config(profile="publication")
+    shared["execution"] = {"cores": 12}
+    save_config(proposal, shared)
+    preview = ImportForm(window, proposal)
+    preview.show()
+    assert preview.diff["effective"]["execution.cores"]["after"] == 1
+    assert "Requested 12" in preview.note.text() and "execution.cores" in preview.detail.text()
+    assert not window.dirty
+    proposal.write_bytes(proposal.read_bytes() + b"\n")
+    click(preview.submit)
+    assert preview.isVisible() and "changed" in preview.problem.text()
+    click(preview.cancel)
+    assert not window.dirty and not window.paths["project"].exists()
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(proposal), ""))
+    QTimer.singleShot(0, lambda: QApplication.activeModalWidget().submit.click())
+    click(window.import_button)
+    assert window.draft["execution"]["cores"] == 12
+    local = window.paths["machine"]
+    local.write_bytes(local.read_bytes() + b"\n")
+    assert not window.save_changes()
+    assert "Machine settings changed" in window.notice.text()
+    assert not window.paths["project"].exists()
+
+
+def test_preview_does_not_replace_unsaved_edits_on_cancel(window, tmp_path, monkeypatch):
+    proposal = tmp_path / "other.json"
+    save_config(proposal, new_config(profile="publication"))
+    choose(window.rows["profile"], "research")
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Discard)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(proposal), ""))
+    QTimer.singleShot(0, lambda: QApplication.activeModalWidget().cancel.click())
+    click(window.import_button)
+    assert window.dirty and window.draft["profile"] == "research"
+    assert not window.paths["project"].exists()
