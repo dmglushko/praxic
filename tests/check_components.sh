@@ -12,6 +12,7 @@ python -m venv "$work/env"
 source "$work/env/bin/activate"
 cd "$work"
 python -m pip install dist/praxic_review-*.whl
+python -I "$root/tests/check_review_install.py"
 python - <<'PY'
 from importlib.util import find_spec
 from importlib.metadata import requires

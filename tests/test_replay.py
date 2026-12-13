@@ -271,3 +271,55 @@ def test_replay_and_corrupted_artifact(bubblewrap, tmp_path, monkeypatch):
     obj.write_bytes(b"edited")
     damaged = run_replay(package, tmp_path / "damaged")
     assert damaged["status"] == "incomplete" and any("BLAKE3" in msg for msg in damaged["issues"])
+
+
+def test_explicit_roots_can_be_links(tmp_path, project):
+    alias = tmp_path / "alias"
+    alias.symlink_to(project, target_is_directory=True)
+    (project / "latest").symlink_to(project / "baseline", target_is_directory=True)
+    info = pack_replay(alias / "latest", tmp_path / "package", root=alias,
+                       script=alias / "main.py", inputs=[project / "input/n.txt"],
+                       protocol=alias / "checks.json")
+    latest = tmp_path / "latest"
+    latest.symlink_to(tmp_path / "package", target_is_directory=True)
+    assert check_replay(latest) == info
+
+
+def test_replay_raw_file_result(bubblewrap, project, tmp_path):
+    (project / "main.py").write_text(SCRIPT.replace(
+        'return {"value":', 'return {"data": run.raw_file("input/n.txt"), "value":'
+    ))
+    run_experiment(lambda run: {"value": 42, "data": run.raw_file(project / "input/n.txt")},
+                   cache=Cache(tmp_path / "cache")).save(project / "raw")
+    pack_replay(project / "raw", tmp_path / "package", root=project, script="main.py",
+                inputs=["input/n.txt"], protocol=project / "checks.json")
+    alias = tmp_path / "latest"
+    alias.symlink_to(tmp_path / "package", target_is_directory=True)
+    (project / "input/n.txt").write_text("wrong")
+    out = tmp_path / "results"
+    result = run_replay(alias, out)
+    assert result["status"] == "pass", (result["issues"], (out / "stderr.log").read_text())
+    assert result["artifacts_checked"] == 1
+    assert result["verification"]["status"] == "pass"
+    assert len(result["execution"]["praxic_source_sha256"]) == 64
+    assert "praxic" in result["execution"]
+
+
+@pytest.mark.parametrize("path", ["/input/n.txt", "/project/../input/n.txt", "/project/unknown", "/project//etc"])
+def test_raw_file_must_belong_to_snapshot(path, project):
+    from praxic.replay import _artifacts
+    desc = {"path": path, "stage": "input", "location": "external"}
+    payload = {"branches": [{"outputs": {"data": {"$artifact": desc}}}]}
+    with pytest.raises(ValueError):
+        _artifacts(project, project, payload, project)
+
+
+def test_validate_every_input_reference(project):
+    from praxic.hashing import blake3_file
+    from praxic.replay import _artifacts
+    desc = {"path": "/project/input/n.txt", "stage": "input", "location": "external",
+            "content_id": blake3_file(project / "input/n.txt"), "size_bytes": 2}
+    for change in ({"size_bytes": 3}, {"content_id": "0"*64}):
+        payload = {"branches": [{"outputs": [{"$artifact": desc}, {"$artifact": {**desc, **change}}]}]}
+        with pytest.raises(ValueError, match="BLAKE3 or size"):
+            _artifacts(project, project, payload, project)

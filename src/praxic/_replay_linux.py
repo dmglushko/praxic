@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import importlib.metadata
 import math
 import os
 import shutil
@@ -13,6 +15,8 @@ from pathlib import Path
 from typing import Any
 
 import blake3
+
+from ._replay_package import _copy_file
 
 # Set limits after entering the namespace, before importing any experiment code.
 # Using a fresh interpreter avoids preexec_fn in multithreaded callers.
@@ -70,14 +74,14 @@ def _command(work: Path, files: Path, script: str, bounds: dict[str, Any]) -> li
         "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1",
         "HOME": "/scratch", "TMPDIR": "/scratch", "LANG": "C.UTF-8", "TZ": "UTC",
         "PRAXIC_CACHE_DIR": "/scratch/cache", "OMP_NUM_THREADS": "1",
-        "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "MALLOC_ARENA_MAX": "2",
     }
     scratch_size = str(bounds["scratch_mb"] * 1024**2)
     args += [
         "--ro-bind", str(config), "/runtime/pyvenv.cfg",
         "--dir", "/runtime/bin", "--symlink", executable, "/runtime/bin/python",
         "--symlink", "python", "/runtime/bin/python3",
-        "--ro-bind", str(Path(__file__).resolve().parent), "/runtime/packages/praxic",
+        "--ro-bind", str(work / "praxic"), "/runtime/packages/praxic",
         "--ro-bind", str(Path(blake3.__file__).resolve().parent), "/runtime/packages/blake3",
         "--size", scratch_size, "--tmpfs", "/scratch", "--symlink", "scratch", "/tmp",
         "--ro-bind", str(files), "/project", "--chdir", "/project",
@@ -93,9 +97,25 @@ def _command(work: Path, files: Path, script: str, bounds: dict[str, Any]) -> li
     ]
 
 
+def _runtime(work: Path) -> dict[str, str | None]:
+    """Fingerprint exactly the Praxic sources made available to this replay."""
+    package = Path(__file__).resolve().parent
+    digest = hashlib.sha256()
+    for path in sorted(package.rglob("*.py")):
+        name = path.relative_to(package).as_posix()
+        hashed, _ = _copy_file(package, name, work / "praxic" / name, executable=False)
+        digest.update(name.encode("utf-8") + b"\0" + bytes.fromhex(hashed))
+    try:
+        version = importlib.metadata.version("praxic")
+    except importlib.metadata.PackageNotFoundError:
+        version = None
+    return {"praxic": version, "praxic_source_sha256": digest.hexdigest()}
+
+
 def execute(work: Path, files: Path, script: str, bounds: dict[str, Any]) -> dict[str, Any]:
     """Only the disposable result directory is writable on the host."""
     (work / "result").mkdir()
+    runtime = _runtime(work)
     command = _command(work, files, script, bounds)
     started = time.monotonic()
     timed_out = False
@@ -118,4 +138,5 @@ def execute(work: Path, files: Path, script: str, bounds: dict[str, Any]) -> dic
         "isolation": "bubblewrap", "limits": bounds, "returncode": proc.returncode,
         "timed_out": timed_out, "elapsed_s": time.monotonic() - started,
         "python": sys.version.split()[0], "blake3": blake3.__version__,
+        **runtime,
     }

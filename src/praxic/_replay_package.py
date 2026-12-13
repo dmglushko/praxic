@@ -118,12 +118,15 @@ def pack_replay(
     """Snapshot a saved report, independent checks and explicit project files. No code runs."""
     if isinstance(inputs, (str, os.PathLike)):
         raise TypeError("Pass inputs as a sequence of file names")
-    project = Path(root).absolute()
+    supplied_root = Path(root).absolute()
+    project = supplied_root.resolve(strict=True)
 
     def relative(path: _File) -> str:
         value = Path(path)
         if value.is_absolute():
-            value = value.relative_to(project)
+            # Only resolve the root the caller chose. Never follow links in a
+            # file name, even if a link happens to point inside the project.
+            value = value.relative_to(supplied_root if value.is_relative_to(supplied_root) else project)
         return _relative(value.as_posix())
 
     script_name = relative(script)
@@ -135,8 +138,10 @@ def pack_replay(
         report /= "report.json"
     spec = Path(protocol)
     with _publish(Path(destination)) as work:
-        baseline_hash, _ = _copy_file(report.parent, report.name, work / "baseline.json", executable=False)
-        protocol_hash, _ = _copy_file(spec.parent, spec.name, work / "protocol.json", executable=False)
+        baseline_hash, _ = _copy_file(report.parent.resolve(strict=True), report.name,
+                                      work / "baseline.json", executable=False)
+        protocol_hash, _ = _copy_file(spec.parent.resolve(strict=True), spec.name,
+                                      work / "protocol.json", executable=False)
         files = []
         for name in sorted(names):
             digest, executable = _copy_file(project, name, work / "files" / name)
@@ -152,6 +157,7 @@ def pack_replay(
 
 def _snapshot(directory: Path, snapshot: Path, expected_sha256: str | None) -> dict[str, Any]:
     """Check all declared files as they enter a private, initially empty snapshot."""
+    directory = directory.resolve(strict=True)
     manifest_file = snapshot / "manifest.json"
     digest, _ = _copy_file(directory, "manifest.json", manifest_file, executable=False)
     if expected_sha256 is not None and digest != expected_sha256:

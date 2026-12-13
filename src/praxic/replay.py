@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from . import _replay_linux
-from ._replay_package import _File, _copy_file, _publish, _snapshot, check_replay, pack_replay
+from ._replay_package import _File, _copy_file, _publish, _relative, _snapshot, check_replay, pack_replay
 from .bundle import descriptor_object_name, iter_report_artifacts
 from ._evidence import is_number as _number, load_json
 from .hashing import blake3_file
@@ -27,10 +27,28 @@ def _checks(report: Path, protocol: Path) -> dict[str, Any]:
     return checks
 
 
-def _artifacts(source: Path, saved: Path, payload: dict[str, Any]) -> int:
-    """Only import referenced regular objects. Never follow a host path from the child."""
+def _artifacts(source: Path, saved: Path, payload: dict[str, Any], files: Path) -> int:
+    """Verify inputs against the private snapshot, and import referenced regular objects."""
     sizes: dict[str, int] = {}
+    inputs: dict[str, tuple[str, int]] = {}
     for desc in iter_report_artifacts(payload, include="stages"):
+        if desc.get("stage") == "input" and desc.get("location") == "external":
+            path = desc.get("path")
+            if not isinstance(path, str) or not path.startswith("/project/"):
+                raise ValueError("A replay input must be a declared project file")
+            # The snapshot contains only declared regular files. It was mounted
+            # read-only, and the child never saw the parent directory.
+            relative = _relative(path.removeprefix("/project/"))
+            if relative not in inputs:
+                target = files / relative
+                if not target.is_file():
+                    raise ValueError(f"Undeclared replay input: {relative}")
+                inputs[relative] = (blake3_file(target), target.stat().st_size)
+            digest, size = inputs[relative]
+            if (desc.get("content_id") != digest or type(desc.get("size_bytes")) is not int
+                    or desc["size_bytes"] != size):
+                raise ValueError(f"Replayed input failed its BLAKE3 or size check: {relative}")
+            continue
         name = descriptor_object_name(desc)
         if name is None:
             raise ValueError("A replay output does not have a portable artifact descriptor")
@@ -43,7 +61,7 @@ def _artifacts(source: Path, saved: Path, payload: dict[str, Any]) -> int:
             target.chmod(0o400)
         if type(desc.get("size_bytes")) is not int or sizes[name] != desc["size_bytes"]:
             raise ValueError(f"Replayed artifact has inconsistent size: {name}")
-    return len(sizes)
+    return len(sizes) + len(inputs)
 
 
 def _measurement_ids(report: Path) -> set[str]:
@@ -80,7 +98,7 @@ def _freshness(report: Path, baseline: Path, issues: list[str]) -> dict[str, Any
     return {"counts": audit["counts"], "flags": audit["flags"]}
 
 
-def _evaluate(source: Path, out: Path, result: dict[str, Any], *, atol: float, rtol: float) -> None:
+def _evaluate(source: Path, out: Path, result: dict[str, Any], *, files: Path, atol: float, rtol: float) -> None:
     saved = out / "run"
     report = saved / "report.json"
     baseline, protocol = out / "baseline.json", out / "protocol.json"
@@ -97,7 +115,7 @@ def _evaluate(source: Path, out: Path, result: dict[str, Any], *, atol: float, r
     if inspection["status"] != "complete":
         return
     payload = load_json(report.read_bytes())
-    result["artifacts_checked"] = _artifacts(source, saved, payload)
+    result["artifacts_checked"] = _artifacts(source, saved, payload, files)
     result["measurements"] = _freshness(report, baseline, result["issues"])
     result["verification"] = _checks(report, protocol)
     for filename in ("report.csv", "report_long.csv"):
@@ -154,7 +172,7 @@ def run_replay(
             result["issues"].append("Replay process failed. See stderr.log and stdout.log")
         else:
             try:
-                _evaluate(work / "result", out, result, atol=atol, rtol=rtol)
+                _evaluate(work / "result", out, result, files=snapshot / "files", atol=atol, rtol=rtol)
             except (OSError, ValueError, RecursionError) as exc:
                 result["issues"].append(f"Cannot validate replay output: {exc}")
         (out / "evidence.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
