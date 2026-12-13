@@ -8,7 +8,6 @@ import errno
 from enum import Enum
 import fcntl
 import json
-import math
 import os
 import random
 import re
@@ -116,7 +115,7 @@ _LAYOUT_FILE_PREFIXES = (".cache.lock.tmp.", ".cache.lock.stale.", ".cache.lock.
 
 _STAT_HASH_MEMO_MAX = 4096  # file digests remembered per Cache; the oldest unused are dropped
 
-# Quota estimate (`stats/quota.json`): bytes of evictable objects as of the last full scan plus
+# Quota estimate (`stats/quota.json`): bytes of all objects as of the last full scan plus
 # what stores added since. A store skips the scan only while the estimate stays this fraction
 # below the limit, `objects/` looks unchanged since the estimate was written, and neither the
 # store budget nor the time below has run out. Anything else scans, as every store used to.
@@ -1766,31 +1765,49 @@ class Cache:
 
     # ------------------------------------------------------------------ quota
 
-    def _countable_object_bytes(self, name: str) -> int:
-        """Bytes `name` adds to the quota total, counted as `_evict_lru_unlocked` counts them: a
-        cache object that is a regular file without another hard link."""
+    def _object_bytes(self, name: str) -> int:
+        """Include shared objects in the estimate in case a saved run drops its link."""
         if not _OBJECT_NAME_RE.match(name):
             return 0
         try:
             st = (self.objects_dir / name).lstat()
         except OSError:
             return 0
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
+        if not stat.S_ISREG(st.st_mode):
             return 0
         return st.st_size
 
-    def _read_quota_state_unlocked(self) -> dict[str, Any] | None:
-        """The recorded quota estimate, or None if it is missing, damaged or from another version."""
+    @contextlib.contextmanager
+    def _quota_file(self, flags: int) -> Iterator[int]:
+        """Open only a private regular file, even when repairing damaged metadata."""
+        parent = os.open(self.stats_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            fd = os.open(str(self._quota_state_path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            fd = os.open(self._quota_state_path.name, flags | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         0o644, dir_fd=parent)
             try:
-                raw = os.read(fd, 4096)
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                    raise OSError("Expected an unshared quota file")
+                yield fd
             finally:
                 os.close(fd)
+        finally:
+            os.close(parent)
+
+    def _read_quota_state_unlocked(self) -> dict[str, Any] | None:
+        """The recorded quota estimate, or None if missing, damaged or from another version."""
+        try:
+            with self._quota_file(os.O_RDONLY) as fd:
+                size = os.fstat(fd).st_size
+                if not 0 < size <= 4096:
+                    return None
+                raw = os.read(fd, size)
+                if len(raw) != size:
+                    return None
             state = json.loads(raw)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
-        if not isinstance(state, dict) or state.get("v") != _QUOTA_STATE_VERSION:
+        if not isinstance(state, dict) or type(state.get("v")) is not int or state["v"] != _QUOTA_STATE_VERSION:
             return None
         counts = (state.get("bytes"), state.get("objects"), state.get("stores"))
         sig = state.get("dir")
@@ -1798,7 +1815,7 @@ class Cache:
         if not (
             all(type(n) is int and n >= 0 for n in counts)
             and isinstance(sig, list) and len(sig) == 4 and all(type(n) is int for n in sig)
-            and type(scanned_at) in (int, float) and math.isfinite(scanned_at)
+            and type(scanned_at) in (int, float) and 0 <= scanned_at <= 2**63
         ):
             return None
         return state
@@ -1808,7 +1825,6 @@ class Cache:
         stale or damaged record only makes the next store scan."""
         sig = _dir_signature(self.objects_dir)
         if sig is None:
-            self._drop_quota_state_unlocked()
             return
         payload = json.dumps(
             {"v": _QUOTA_STATE_VERSION, "bytes": total, "objects": objects, "stores": stores,
@@ -1817,26 +1833,12 @@ class Cache:
         ).encode("utf-8")
         try:
             self.stats_dir.mkdir(exist_ok=True)
-            # Rewritten in place under the cache lock: an interrupted write leaves invalid JSON.
-            fd = os.open(str(self._quota_state_path),
-                         os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
-            try:
-                view = memoryview(payload)
-                while view:
-                    written = os.write(fd, view)
-                    if written <= 0:
-                        raise OSError(errno.EIO, "short write")
-                    view = view[written:]
-            finally:
-                os.close(fd)
+            with self._quota_file(os.O_WRONLY | os.O_CREAT) as fd:
+                # The cache lock serializes writers. An interrupted write leaves invalid JSON.
+                os.ftruncate(fd, 0)
+                _write_all(fd, payload)
         except OSError:
-            self._drop_quota_state_unlocked()
-
-    def _drop_quota_state_unlocked(self) -> None:
-        try:
-            self._quota_state_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+            pass  # The estimate is optional. Missing or stale state forces a scan.
 
     def _quota_plan_unlocked(self, names: set[str]) -> tuple[dict[str, Any], dict[str, int]] | None:
         """Before a store publishes `names`: the estimate it may extend and the bytes those names
@@ -1851,7 +1853,7 @@ class Cache:
             return None  # a cache kept full scans anyway
         if self.live_pools_unlocked():
             return None  # pool workers publish without the lock
-        return state, {name: self._countable_object_bytes(name) for name in names}
+        return state, {name: self._object_bytes(name) for name in names}
 
     def _enforce_quota_unlocked(
         self,
@@ -1865,14 +1867,14 @@ class Cache:
 
         Growth is counted from each object's own size before and after publication, so an object
         that already existed adds nothing and a shrinking one is never subtracted (the estimate
-        can only run high). Changes it cannot see, such as a saved run deleting its hard link to
-        an object, are picked up by the scan forced after `_QUOTA_RECONCILE_S` seconds or
+        can only run high). A periodic scan reconciles other writers' changes after
+        `_QUOTA_RECONCILE_S` seconds or
         `max(_QUOTA_MIN_STORES_PER_SCAN, objects // 4)` stores, whichever comes first."""
         if plan is not None and not self.live_pools_unlocked():
             state, before = plan
             added_bytes = added_objects = 0
             for name in stored_names:
-                was, now = before.get(name, 0), self._countable_object_bytes(name)
+                was, now = before.get(name, 0), self._object_bytes(name)
                 added_bytes += max(0, now - was)
                 added_objects += bool(now and not was)
             total = state["bytes"] + added_bytes
@@ -1903,33 +1905,41 @@ class Cache:
             return 0  # a live pool reads objects without the lock: never evict under it
         scanned_at = time.time()
         found: list[tuple[float, int, str, Path]] = []
-        total_bytes = 0
+        total_bytes = shared_bytes = shared_objects = 0
+        record = self.lock_mode != LockMode.NONE
         for p in self.objects_dir.iterdir():
             if not _OBJECT_NAME_RE.match(p.name):
                 continue  # not an object the cache wrote: never evicted
             try:
                 st = p.lstat()
             except OSError:
+                record = False
                 continue
             if not stat.S_ISREG(st.st_mode):
                 continue
             # Hard-linked objects shared with saved runs cost no extra disk to keep in the cache,
             # and unlinking them frees 0 bytes while losing cache hits.
             if st.st_nlink > 1:
+                shared_bytes += st.st_size
+                shared_objects += 1
                 continue
             total_bytes += st.st_size
             found.append((st.st_mtime, st.st_size, p.name, p))
-        record = self.lock_mode != LockMode.NONE
+
+        def remember(evicted: int = 0) -> None:
+            if record:
+                self._write_quota_state_unlocked(
+                    total=total_bytes + shared_bytes, objects=len(found) + shared_objects - evicted,
+                    stores=0, scanned_at=scanned_at,
+                )
 
         if total_bytes <= max_bytes:
-            if record:
-                self._write_quota_state_unlocked(total=total_bytes, objects=len(found), stores=0, scanned_at=scanned_at)
+            remember()
             return 0
 
         active_leased, all_readable = self._active_leased_objects()
         if not all_readable:
-            if record:
-                self._write_quota_state_unlocked(total=total_bytes, objects=len(found), stores=0, scanned_at=scanned_at)
+            remember()
             return 0
         protected = set(extra_protected_names) | active_leased
         used = self._pin_times_unlocked()
@@ -1950,10 +1960,7 @@ class Cache:
             total_bytes -= size
             evicted_names.add(obj_name)
 
-        if record:
-            self._write_quota_state_unlocked(
-                total=total_bytes, objects=len(found) - len(evicted_names), stores=0, scanned_at=scanned_at
-            )
+        remember(len(evicted_names))
         if evicted_names:
             self._prune_stale_requests_unlocked(evicted_names)
 

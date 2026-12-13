@@ -186,13 +186,14 @@ A store does not list every object to check the quota. Processes sharing a
 cache keep a byte estimate in `stats/quota.json`, updated under the cache
 lock. A store scans and evicts as before when the estimate is missing or
 damaged, when `objects/` changed without an update to it, when the estimate
-is within 1/16 of the quota and during a live worker pool. Eviction still
-trims to the quota itself. Stores also rescan 60 seconds after the last scan
+is within 1/16 of the quota or when the estimate expires. Live worker pools
+defer eviction. A scan still trims to the quota itself. Stores also rescan 60 seconds after the last scan
 and after a number of stores equal to a quarter of the objects, at least 32.
 
-The estimate can miss two changes: deleting a saved run that shares
-objects, and another program adding an object within the same clock tick as
-a store where directory timestamps are coarse. The cache can then exceed its
+The estimate includes hard-linked objects in case a saved run deletes its
+copy. Only the exact scan decides what to evict. A concurrent writer outside
+the lock can go undetected when directory timestamps are coarse or the
+filesystem caches directory attributes. The cache can then exceed its
 quota until the next periodic scan. Run `praxic cache clean --max-gb` for an
 immediate trim. A cache kept full scans on every store, as before.
 

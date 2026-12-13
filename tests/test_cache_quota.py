@@ -126,9 +126,7 @@ def test_a_missing_or_damaged_estimate_falls_back_to_a_scan(tmp_path: Path, scan
         assert _state(cache)["bytes"] == _countable_bytes(cache) <= 1000
 
 
-def test_an_understated_estimate_is_corrected_by_the_periodic_scan(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scans: list[int]
-) -> None:
+def test_deleting_a_saved_run_keeps_the_estimate_conservative(tmp_path: Path, scans: list[int]) -> None:
     cache = Cache(tmp_path / "c", max_bytes=1000)
     saved = tmp_path / "saved"
     saved.mkdir()
@@ -136,17 +134,46 @@ def test_an_understated_estimate_is_corrected_by_the_periodic_scan(
         obj = _put(cache, f"k{i}", 100)
         os.link(obj, saved / obj.name)  # a saved run shares the object: not counted
     assert _state(cache)["bytes"] == 800  # linking later leaves the estimate high, the safe side
-    cache.evict_lru(max_bytes=1000)  # a scan makes it exact
-    assert _state(cache)["bytes"] == 0
+    assert cache.evict_lru(max_bytes=0) == 0  # shares are never evicted
+    assert _state(cache)["bytes"] == 800
     # Deleting the saved run makes 800 bytes countable without touching `objects/`.
     for p in saved.iterdir():
         p.unlink()
     _put(cache, "x", 100)  # within the reconcile window this store trusts the estimate
     assert _countable_bytes(cache) == 900
-    monkeypatch.setattr(cache_mod, "_QUOTA_RECONCILE_S", 0.0)
     before = len(scans)
     _put(cache, "y", 150)
     assert len(scans) == before + 1
+    assert _countable_bytes(cache) <= 1000
+
+
+def test_age_forces_a_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scans: list[int]) -> None:
+    cache = Cache(tmp_path / "c", max_bytes=1000)
+    _put(cache, "x", 10)
+    monkeypatch.setattr(cache_mod, "_QUOTA_RECONCILE_S", 0.0)
+    _put(cache, "y", 10)
+    assert len(scans) == 2
+
+
+@pytest.mark.parametrize("kind", ["hardlink", "symlink", "directory-link", "fifo"])
+def test_estimate_never_writes_through_links_or_pipes(tmp_path: Path, kind: str) -> None:
+    cache = Cache(tmp_path / "c", max_bytes=1000)
+    foreign = tmp_path / "quota.json"
+    foreign.write_text("outside")
+    state = cache.stats_dir / "quota.json"
+    if kind == "directory-link":
+        cache.stats_dir.symlink_to(tmp_path, target_is_directory=True)
+    else:
+        cache.stats_dir.mkdir(exist_ok=True)
+        if kind == "hardlink":
+            os.link(foreign, state)
+        elif kind == "symlink":
+            state.symlink_to(foreign)
+        else:
+            os.mkfifo(state)
+    _put(cache, "x", 800)
+    _put(cache, "y", 600)
+    assert foreign.read_text() == "outside"
     assert _countable_bytes(cache) <= 1000
 
 
