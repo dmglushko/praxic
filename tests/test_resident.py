@@ -575,3 +575,145 @@ def test_keyword_order_is_visible_to_a_resident_step():
         second = session.call(values, settings={"b": 2, "a": 1}, key="order", nbytes=len)
         assert session.get(first) == [1, 2]
         assert session.get(second) == [2, 1]
+
+
+def test_in_place_growth_refused_even_with_a_single_handle():
+    with ResidentSession({"cpu": 4}) as s:
+        h = s.put(bytearray(1), nbytes=len)
+        with pytest.raises(ResidentBudgetError):
+            s.call(lambda b: (b.extend(bytes(10)), b)[1], h, nbytes=len)
+        assert not h.alive
+        assert s.usage() == s.summary()["values"] == 0
+        assert s.peak() == s.refusals == 1
+
+
+def test_resize_updates_one_charge_and_evicts_only_as_needed():
+    def resize(b, size):
+        b[:] = bytes(size)
+        return b
+
+    with ResidentSession({"cpu": 10}) as s:
+        root = s.put(bytearray(2), nbytes=len)
+        alias = s.put(s.get(root))
+        s.release(s.call(bytearray, 3, nbytes=len, key="other"))
+        grown = s.call(resize, alias, 6)
+        assert s.usage() == s.peak() == 9 and s.evictions == 0
+        larger = s.call(resize, grown, 10, nbytes=len)
+        assert s.usage() == s.peak() == root.nbytes == 10 and s.evictions == 1
+        smaller = s.call(resize, larger, 0, nbytes=0)
+        assert s.usage() == root.nbytes == 0 and s.peak() == 10
+        assert all(h.nbytes == 0 for h in (alias, grown, larger, smaller))
+        resized = s.call(resize, smaller, 3, nbytes=3)
+        s.release(root)
+        assert s.usage() == 3 and len(s.get(resized)) == 3
+        for handle in (alias, grown, larger, smaller, resized):
+            s.release(handle)
+        assert s.usage() == 0
+
+
+def test_reported_resize_reclaims_stale_dependencies_before_budget_check():
+    def resize(b, size):
+        b.nbytes = size
+        return b
+
+    with ResidentSession({"cpu": 24}) as s:
+        root = s.call(Buf, [1], key="make")
+        s.release(s.call(add, root, root, key="double", pin=True))
+        alias = s.call(resize, root, 24)
+        assert s.summary()["cached"] == s.evictions == 0
+        assert s.usage() == root.nbytes == s.peak() == 24
+        s.release(s.call(resize, alias, 8))
+        assert s.usage() == root.nbytes == 8
+        s.call(add, alias, root, key="double")
+        assert s.misses == 3 and s.hits == 0
+
+
+def test_refused_resize_stales_all_aliases_but_preserves_unrelated_cache():
+    with ResidentSession({"cpu": 12}) as s:
+        root = s.call(bytearray, 1, key="source", nbytes=len)
+        hit = s.call(bytearray, 1, key="source")
+        alias = s.put(s.get(root))
+        pending = s.put(s.get(root))
+        old = s.call(bytearray, alias, key="copy", nbytes=len)
+        s.release(s.call(bytearray, root, key="released", nbytes=len, pin=True))
+        other = s.call(bytearray, 2, key="other", nbytes=len)
+        saved = s.get(other)
+        s.release(other)
+        live = s.put(bytearray(3), nbytes=len)
+        del pending
+        with pytest.raises(ResidentBudgetError):
+            s.call(lambda b: (b.extend(bytes(9)), b)[1], alias)
+        for h in (root, hit, alias):
+            assert not h.alive
+            with pytest.raises(StaleHandleError):
+                s.get(h)
+        assert len(s.get(old)) == 1 and len(s.get(live)) == 3
+        assert s.summary()["cached"] == 1 and s.summary()["values"] == 3
+        assert s.refusals == 1 and s.evictions == 0 and s.usage() == 6
+        assert s.get(s.call(bytearray, 2, key="other")) is saved
+        assert len(s.get(s.call(bytearray, 1, key="source", nbytes=len))) == 1
+
+
+def test_invalid_in_place_size_cannot_leave_a_stale_charge():
+    with ResidentSession() as s:
+        root = s.put(Buf([1]))
+        ref = weakref.ref(s.get(root))
+        s.release(s.call(add, root, root, key="add"))
+        with pytest.raises(ResidentError, match="less than") as error:
+            s.call(lambda b: (setattr(b, "nbytes", 16), b)[1], root, nbytes=8)
+        gc.collect()
+        assert error.value and ref() is None
+        assert not root.alive and s.summary()["cached"] == s.usage() == 0
+
+
+@pytest.mark.parametrize("cleanup", ["release", "invalidate", "evict"])
+def test_deep_cached_chain_cleanup(cleanup):
+    depth = 3000
+    with ResidentSession({"cpu": depth + 1}) as s:
+        root = previous = s.call(bytearray, 1, key="root", nbytes=len)
+        for _ in range(depth):
+            current = s.call(bytearray, previous, key="step", nbytes=len)
+            if previous is not root or cleanup == "evict":
+                s.release(previous)
+            previous = current
+        s.release(previous)
+        if cleanup == "release":
+            assert s.invalidate("root") == 1
+            s.release(root)
+        elif cleanup == "invalidate":
+            s.release(root)
+            assert s.invalidate() == depth + 1
+        else:
+            s.release(s.put(bytearray(depth + 1), nbytes=len))
+        assert s.usage() == s.summary()["values"] == s.summary()["cached"] == 0
+        assert s.peak() == s.misses == depth + 1
+        assert s.evictions == (1 if cleanup == "evict" else 0)
+
+
+def test_sizing_failure_after_mutation_drops_aliases_and_propagates():
+    def failed_size(value):
+        raise KeyError("size")
+
+    with ResidentSession() as s:
+        root = s.put(bytearray(1), nbytes=len)
+        alias = s.put(s.get(root))
+        with pytest.raises(KeyError, match="size"):
+            s.call(lambda b: (b.extend(bytes(3)), b)[1], alias, nbytes=failed_size)
+        assert not root.alive and not alias.alive
+        assert s.usage() == s.summary()["values"] == 0
+
+
+def test_reput_resized_object_retains_live_intermediate_and_its_cache():
+    with ResidentSession({"cpu": 8}) as s:
+        value = bytearray(1)
+        root = s.put(value, nbytes=len)
+        intermediate = s.call(bytearray, root, key="copy", nbytes=len)
+        s.release(s.call(bytearray, intermediate, key="next", nbytes=len))
+        value.extend(bytes(3))
+        alias = s.put(value)
+        assert root.nbytes == 4 and alias.nbytes == 0 and s.usage() == 6
+        assert s.summary()["cached"] == 1
+        s.release(s.call(bytearray, intermediate, key="next", nbytes=len))
+        assert s.hits == 1
+        s.release(intermediate)
+        assert s.usage() == 4 and s.summary()["cached"] == 0

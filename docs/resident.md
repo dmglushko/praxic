@@ -92,8 +92,28 @@ When a call returns an object the session already holds (an in-place step
 such as `x.mul_(2)` in PyTorch), the object is charged once and its new
 handle reports `nbytes == 0`. The session treats that object as changed:
 results cached from its old contents are dropped and are never hit again.
-A change the session cannot see, such as a callable that mutates an input
-but returns something else, must be declared with `session.invalidate(handle)`.
+
+When the same object comes back from a call or is put again, its original
+entry takes the updated charge. Pass the new total with `nbytes=`, or use
+a sizing function such as `nbytes=len`. The session remembers that function
+until you supply a different size declaration. Without a sizing function or
+a new declaration, it reads `.nbytes` again. If the object has no integer
+`.nbytes` either, the previous charge stands. Supply a fresh size for such
+objects whenever they resize.
+
+Growth needs room only for the increase after stale results are dropped.
+Shrinking returns room immediately. If a returned object no longer fits or
+cannot be measured safely, the session cannot undo the mutation. It drops
+the object, stales **all** its handles and removes cached results that
+depend on it. Separately held results remain usable. Refused growth does
+not count toward the peak.
+
+The session cannot detect changes made through `get`, by a callable that
+raises, or by one that returns a different object. Call
+`session.invalidate(handle)` to prevent stale hits after these changes.
+Invalidation alone does not remeasure memory. If the size changed, also
+put the object again with its current size. Distinct objects that share
+underlying storage, such as array views, are charged separately.
 
 ## Memory, release and eviction
 
@@ -118,8 +138,10 @@ the refused value. It does not spill to host memory or disk.
 
 When `call` is given an integer `nbytes`, the budget is checked before the
 function runs, so an oversized step is refused before it allocates anything.
-Otherwise the size is known only after the function returns, the allocation
-has already happened, and the refusal comes after it.
+This check reserves room for a separate result even when the function would
+return an input. Use a sizing function or `.nbytes` for in-place steps near
+the limit. In those cases the size is known only after the function returns.
+The allocation has already happened by the time the session can refuse it.
 
 ## Devices
 

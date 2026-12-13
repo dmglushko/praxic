@@ -134,6 +134,7 @@ class _Entry:
 
     __slots__ = (
         "base",
+        "consumers",
         "dependents",
         "device",
         "holds",
@@ -143,6 +144,7 @@ class _Entry:
         "nbytes",
         "pinned",
         "serial",
+        "sizer",
         "value",
         "version",
     )
@@ -156,7 +158,9 @@ class _Entry:
         self.holds = 0  # live handles
         self.dependents = 0  # alias entries sharing this object
         self.index_key: tuple | None = None
-        self.inputs: tuple[tuple[int, int], ...] = ()
+        self.inputs: tuple[int, ...] = ()
+        self.consumers: dict[int, None] = {}  # cached results indexed by this root
+        self.sizer: Callable[[Any], int] | None = None
         self.pinned = False
         self.version = 0
         self.label = label
@@ -524,11 +528,12 @@ class ResidentSession:
         self._handles.add(handle)
         return handle
 
-    def _measure(self, value: Any, nbytes: int | Callable[[Any], int] | None, what: str) -> int:
+    def _measure(self, value: Any, nbytes: int | Callable[[Any], int] | None, what: str,
+                 fallback: int | None = None) -> int:
         declared = nbytes(value) if callable(nbytes) else nbytes
         reported = getattr(value, "nbytes", None)
         if isinstance(reported, bool) or not isinstance(reported, int):
-            reported = None
+            reported = fallback if nbytes is None else None
         size = reported if declared is None else declared
         if size is None:
             raise ResidentError(f"{what}: its size is unknown; pass nbytes= (it has no integer .nbytes)")
@@ -541,54 +546,100 @@ class ResidentSession:
     def _admit(self, box: list, device: str, nbytes, index_key, inputs, *, modifies: bool,
                pin: bool = False, what: str = "value", label: str | None = None) -> Handle:
         value = box.pop()
+        existing = self._by_object.get(id(value))
+        if existing is not None:
+            # Protect even a released cached root while invalidating and making room.
+            existing.holds += 1
+            self._lru.pop(existing.serial, None)
         try:
             if self.device_of is not None:
                 actual = self.device_of(value)
                 if actual is not None and _device_label(actual) != device:
                     raise WrongDeviceError(f"{what} is on {_device_label(actual)}, but the call declared {device}")
-            existing = self._by_object.get(id(value))
             if existing is not None:
-                # The same object is already held (an in-place step, or a value put twice): share it,
-                # charge nothing more, and treat it as changed if a call returned it.
                 if existing.device != device:
                     raise WrongDeviceError(f"{what} is already held on {existing.device}, not {device}")
-                entry = _Entry(next(self._serials), value, device, 0, existing, label)
-                existing.dependents += 1
-                self._lru.pop(existing.serial, None)
-                self._entries[entry.serial] = entry
-                handle = self._issue(entry)
-                if modifies:
+                if nbytes is None:
+                    nbytes = existing.sizer
+                size = self._measure(value, nbytes, what, existing.nbytes)
+                delta = size - existing.nbytes
+                if modifies or delta:
                     self._modified(existing)
                     self._unindex(existing)
-                return handle
+                if delta > 0:
+                    self._ensure_room(device, delta, what=what, resizing=True)
+                existing.nbytes = size
+                existing.sizer = nbytes if callable(nbytes) else None
+                self._charge(device, delta)
+                entry = _Entry(next(self._serials), value, device, 0, existing, label)
+                existing.dependents += 1
+                self._entries[entry.serial] = entry
+                return self._issue(entry)
             size = self._measure(value, nbytes, what)
             self._ensure_room(device, size, what=what)
-        except ResidentError as exc:
-            self.refusals += 1
-            del value  # keep no reference to a refused value, not even through this traceback
-            raise exc.with_traceback(None)
+        except BaseException as exc:
+            if existing is not None and (modifies or not isinstance(exc, WrongDeviceError)):
+                # The mutation cannot be undone. No alias can safely retain the old charge.
+                self._discard(existing)
+            del value
+            if isinstance(exc, ResidentError):
+                self.refusals += 1
+                raise exc.with_traceback(None)
+            raise
+        finally:
+            if existing is not None:
+                self._unhold(existing)
         entry = _Entry(next(self._serials), value, device, size, None, label)
+        entry.sizer = nbytes if callable(nbytes) else None
         del value
         self._entries[entry.serial] = entry
         self._by_object[id(entry.value)] = entry
-        used = self._used.get(device, 0) + size
-        self._used[device] = used
-        self._peak[device] = max(self._peak.get(device, 0), used)
+        self._charge(device, size)
         if index_key is not None:
             entry.index_key = index_key
-            entry.inputs = tuple((e.root.serial, e.root.version) for e in inputs if e is not None)
+            entry.inputs = tuple(e.root.serial for e in inputs if e is not None)
+            for serial in entry.inputs:
+                self._entries[serial].consumers[entry.serial] = None
             entry.pinned = pin
             self._index[index_key] = entry
         handle = self._issue(entry)
         self._trim()
         return handle
 
-    def _ensure_room(self, device: str, size: int, *, what: str) -> None:
+    def _discard(self, root: _Entry) -> None:
+        self._unindex(root)
+        for handle in list(self._handles):
+            if handle._entry is not None and handle._entry.root is root:
+                self.release(handle)
+        self._collect()
+
+    def _charge(self, device: str, delta: int) -> None:
+        used = self._used.get(device, 0) + delta
+        self._used[device] = used
+        self._peak[device] = max(self._peak.get(device, 0), used)
+
+    def _ensure_room(self, device: str, size: int, *, what: str, resizing: bool = False) -> None:
         budget = None if self._budgets is None else self._budgets[device]
         if budget is None:
             return
         if size > budget:
             raise ResidentBudgetError(f"{what} needs {_size(size)}, more than the whole {device} budget of {_size(budget)}")
+        if resizing and self._used[device] + size > budget:
+            # Avoid evicting unrelated values for a resize that cannot succeed.
+            # Evicting a cache input can also orphan pinned or cross-device results.
+            needed = self._used[device] + size - budget
+            pending = [e for e in self._lru.values() if e.device == device and e.nbytes]
+            seen = set()
+            while pending and needed > 0:
+                entry = pending.pop()
+                if entry.serial in seen or entry.holds or entry.dependents:
+                    continue
+                seen.add(entry.serial)
+                if entry.device == device:
+                    needed -= entry.nbytes
+                pending.extend(self._entries[serial] for serial in entry.consumers)
+            if needed > 0:
+                raise ResidentBudgetError(f"{what} cannot grow by {_size(size)} within the {device} budget of {_size(budget)}")
         while self._used.get(device, 0) + size > budget:
             victim = next((e for e in self._lru.values() if e.device == device and e.nbytes > 0), None)
             if victim is None:
@@ -612,49 +663,54 @@ class ResidentSession:
     def _unhold(self, entry: _Entry) -> None:
         entry.holds -= 1
         self._settle(entry)
+        self._trim()
 
     def _settle(self, entry: _Entry) -> None:
-        if entry.serial not in self._entries:
-            return
-        if entry.evictable():
-            self._lru[entry.serial] = entry
-            self._lru.move_to_end(entry.serial)
-            self._trim()
-        else:
-            self._lru.pop(entry.serial, None)
-            if not entry.retained():
-                self._free(entry)
+        # A freed input can orphan an arbitrarily deep chain of cached results.
+        pending = [entry]
+        while pending:
+            current = pending.pop()
+            if current.evictable():
+                self._lru[current.serial] = current
+                self._lru.move_to_end(current.serial)
+                continue
+            self._lru.pop(current.serial, None)
+            if current.retained():
+                continue
+            del self._entries[current.serial]
+            if current.base is not None:
+                current.base.dependents -= 1
+                pending.append(current.base)
+                current.base = None
+            else:
+                del self._by_object[id(current.value)]
+                self._used[current.device] -= current.nbytes
+                for serial in list(current.consumers):
+                    other = self._entries[serial]
+                    self._unlink(other)
+                    pending.append(other)
+            current.value = None
+            current.sizer = None
+
+    def _unlink(self, entry: _Entry) -> None:
+        if entry.index_key is not None:
+            del self._index[entry.index_key]
+            entry.index_key = None
+            for serial in entry.inputs:
+                root = self._entries.get(serial)
+                if root is not None:
+                    root.consumers.pop(entry.serial, None)
+            entry.inputs = ()
 
     def _unindex(self, entry: _Entry) -> None:
         if entry.index_key is not None:
-            self._index.pop(entry.index_key, None)
-            entry.index_key = None
-        self._settle(entry)
+            self._unlink(entry)
+            self._settle(entry)
 
     def _modified(self, root: _Entry) -> int:
-        """`root`'s object changed in place: results cached from its old contents can never be hit
-        again, so drop them."""
-        stale = (root.serial, root.version)
+        """Forget results computed from the old contents of this object."""
         root.version += 1
-        doomed = [e for e in self._index.values() if stale in e.inputs]
+        doomed = [self._entries[serial] for serial in root.consumers]
         for entry in doomed:
             self._unindex(entry)
         return len(doomed)
-
-    def _free(self, entry: _Entry) -> None:
-        self._entries.pop(entry.serial, None)
-        self._lru.pop(entry.serial, None)
-        if entry.base is not None:
-            base = entry.base
-            entry.base = None
-            entry.value = None
-            base.dependents -= 1
-            self._settle(base)
-            return
-        self._by_object.pop(id(entry.value), None)
-        self._used[entry.device] -= entry.nbytes
-        entry.value = None
-        # Results computed from this entry can never be looked up again.
-        doomed = [e for e in self._index.values() if any(s == entry.serial for s, _ in e.inputs)]
-        for other in doomed:
-            self._unindex(other)
