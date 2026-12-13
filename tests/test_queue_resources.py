@@ -261,6 +261,68 @@ def test_pool_shortage_changes_do_not_grow_history(monkeypatch, plans, tmp_path)
     assert [event["state"] for event in status["events"]] == ["pending", "running", "succeeded"]
 
 
+def test_planning_binds_pool_but_never_creates_it(tmp_path, plans, monkeypatch):
+    from praxic import QueueDraft, pool_status as public_status
+
+    path = plans("first")
+    monkeypatch.chdir(tmp_path)
+    base = plan_queue(path)
+    pool = tmp_path / "shared pool"
+    different = tmp_path / "different"
+    preview = cli("plan", path, "--resource-pool", "shared pool")
+    assert public_status is pool_status
+    assert "resource_pool" not in base and preview["resource_pool"] == str(pool)
+    assert preview["cpu_ids"] == sorted(os.sched_getaffinity(0))[:1]
+    assert preview == QueueDraft.open(path).validate(resource_pool=pool) == plan_queue(path, resource_pool=pool)
+    assert base["fingerprint"] == preview["fingerprint"]
+    assert base["confirmation_sha256"] != preview["confirmation_sha256"]
+    out = tmp_path / "out"
+    for chosen in (different, None):
+        with pytest.raises(ValueError, match="confirmation"):
+            run_queue(path, out, resource_pool=chosen, expected_plan=preview["confirmation_sha256"])
+    assert not pool.exists() and not different.exists() and not out.exists()
+
+
+def test_machine_pool_is_local_and_changes_invalidate_confirmation(tmp_path, plans, monkeypatch):
+    from praxic import load_config, new_config, save_config
+
+    path = plans("first")
+    (tmp_path / "job.py").write_text("pass")
+    machine = tmp_path / "local-settings.json"
+    monkeypatch.delenv("PRAXIC_NO_CONFIG")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    initial = plan_queue(path)
+    revision = save_config(machine, {**new_config("machine"), "machine": {"resource_pool": "~/pool"}})
+    monkeypatch.setenv("PRAXIC_MACHINE_CONFIG", str(machine))
+    planned = plan_queue(path)
+    assert planned["resource_pool"] == str(tmp_path / "pool")
+    assert planned["fingerprint"] == initial["fingerprint"]
+    assert "machine" not in load_config().portable()
+    assert "resource_pool" not in json.loads(path.read_bytes())
+    new = tmp_path / "other"
+    save_config(machine, {**new_config("machine"), "machine": {"resource_pool": str(new)}},
+                expected_sha256=revision)
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="confirmation"):
+        run_queue(path, out, expected_plan=planned["confirmation_sha256"])
+    assert not new.exists() and not out.exists()
+    result = run_queue(path, out, resource_pool=tmp_path / "pool", expected_plan=planned["confirmation_sha256"])
+    assert result["state"] == "succeeded" and not new.exists()
+    assert result["resource_pool"] == planned["resource_pool"]
+    assert run_queue(path, tmp_path / "again", resume_from=out)["resource_pool"] == str(new)
+
+
+def test_portable_documents_cannot_select_a_pool(tmp_path, plans):
+    from praxic import new_config, validate_config
+
+    path = plans("first")
+    path.write_text(json.dumps({**json.loads(path.read_bytes()), "resource_pool": "/foreign"}))
+    with pytest.raises(ValueError, match="unknown fields"):
+        plan_queue(path)
+    with pytest.raises(ValueError, match="Machine settings"):
+        validate_config({**new_config(), "machine": {"resource_pool": "/foreign"}})
+
+
 def test_confirmation_resume_and_mismatch(start, plans, tmp_path):
     pool = tmp_path / "pool"
     path = plans("first")
@@ -276,7 +338,7 @@ def test_confirmation_resume_and_mismatch(start, plans, tmp_path):
         assert "capacity mismatch" in error["error"]
         assert not (tmp_path / "bad").exists()
     result = run_queue(path, tmp_path / "next", resume_from=out, resource_pool=pool,
-                       expected_plan=plan_queue(path)["confirmation_sha256"])
+                       expected_plan=plan_queue(path, resource_pool=pool)["confirmation_sha256"])
     assert result["jobs"][0]["reason"] == "reused previous success"
     assert not pool_status(pool)["allocations"]
 

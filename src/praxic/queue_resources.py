@@ -55,8 +55,14 @@ def _locked(directory, mode, *, create=False):
         os.close(fd)
 
 
-def _path(path):
-    directory = Path(path).absolute()
+def pool_path(path: str | Path) -> Path:
+    """Normalize a local pool path without opening or creating any directories."""
+    if not os.fspath(path).strip() or any(ord(char) < 32 for char in os.fspath(path)):
+        raise ValueError("use a nonempty resource pool path without control characters")
+    try:
+        directory = Path(path).expanduser().absolute()
+    except RuntimeError as exc:
+        raise ValueError(f"unknown home directory in resource pool path: {path}") from exc
     if ".." in directory.parts or directory.parent == directory:
         raise ValueError("use a dedicated resource pool path without '..'")
     # pathlib preserves a leading //, which on Linux aliases /.
@@ -166,7 +172,7 @@ def _snapshot(fd, token, capacity):
 
 def open_pool(path, capacity, *, exclude=()):
     """Initialize an empty directory or validate every existing record before use."""
-    directory = _path(path)
+    directory = pool_path(path)
     if not _valid_capacity(capacity):
         raise ValueError("invalid resource pool capacity")
     for location in exclude:
@@ -216,7 +222,7 @@ def _shortage(free, job):
 
 def pool_status(path):
     """Inspect an initialized pool without creating or changing any files."""
-    directory = _path(path)
+    directory = pool_path(path)
     with _locked(directory, fcntl.LOCK_SH) as fd:
         token, capacity = _metadata(fd)
         free, allocations, _ = _snapshot(fd, token, capacity)

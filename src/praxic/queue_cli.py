@@ -25,8 +25,8 @@ def register(subparsers) -> None:
         action.add_argument("--json", action="store_true", help="Print machine-readable output")
     for action in (plan, run):
         action.add_argument("plan", type=Path)
+        action.add_argument("--resource-pool", metavar="DIR", help="Share local reservations across queues")
     run.add_argument("--out", type=Path, required=True, metavar="NEW_DIR")
-    run.add_argument("--resource-pool", type=Path, metavar="DIR", help="Share local reservations across queues")
     run.add_argument("--expect-plan", metavar="SHA256", help="Require confirmation_sha256 from queue plan --json")
     run.add_argument("--resume-from", type=Path, metavar="PREVIOUS_DIR")
     for action in (status, resources, *controls):
@@ -36,7 +36,7 @@ def register(subparsers) -> None:
 def dispatch(args: argparse.Namespace) -> int:
     try:
         if args.queue_cmd == "plan":
-            data = plan_queue(args.plan)
+            data = plan_queue(args.plan, resource_pool=args.resource_pool)
         elif args.queue_cmd == "run":
             data = run_queue(args.plan, args.out, resume_from=args.resume_from, expected_plan=args.expect_plan,
                              resource_pool=args.resource_pool)
@@ -62,6 +62,9 @@ def dispatch(args: argparse.Namespace) -> int:
             limits = data["limits"]
             print(f"Queue {data.get('state', 'plan')}  {limits['cores']} cores  "
                   f"{limits['memory_mb']} MiB  GPUs {limits['gpu_ids']}")
+            if "resource_pool" in data:
+                cpus = f"  CPUs {data['cpu_ids']}" if "cpu_ids" in data else ""
+                print(f"Resource pool {data['resource_pool']}{cpus}")
             for job in data["jobs"]:
                 kind = "workflow" if "workflow" in job else "script"
                 reason = f"  {job['reason']}" if "reason" in job else ""
@@ -69,7 +72,7 @@ def dispatch(args: argparse.Namespace) -> int:
                       f"{job['cores']} cores  {job['memory_mb']} MiB  {job['gpus']} GPUs  "
                       f"{kind} {job[kind]}{reason}")
         return int(args.queue_cmd == "run" and data["state"] != "succeeded")
-    except (ValueError, OSError, KeyError, TypeError) as exc:
+    except (ValueError, OSError, KeyError, TypeError, RecursionError) as exc:
         if args.json:
             print(json.dumps({"error": str(exc)}))
         else:

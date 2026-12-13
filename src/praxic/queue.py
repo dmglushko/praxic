@@ -27,7 +27,7 @@ from .config import load_config
 from .driver import _sigterm_as_exit
 from .engine import detect_gpus
 from .memory import MemoryProbe
-from .queue_resources import available, open_pool, reserve
+from .queue_resources import available, open_pool, pool_path, reserve
 from .workflow import load_workflow
 
 _JOB_DEFAULTS = dict(cores=1, memory_mb=0, gpus=0, retries=0, priority=0)
@@ -168,13 +168,14 @@ def _plan_target(job, base, digest):
 
 
 def plan_queue(plan: str | Path, *, cores: int | None = None, memory_mb: int | None = None,
-               gpu_ids: Sequence[str | int] | None = None) -> dict[str, Any]:
-    """Validate a version 1 plan without importing or executing job code."""
+               gpu_ids: Sequence[str | int] | None = None,
+               resource_pool: str | Path | None = None) -> dict[str, Any]:
+    """Validate jobs and preview local resources without executing code or opening the pool."""
     path = Path(plan).absolute()
-    return _plan_queue(path, load_json(path.read_bytes()), load_config(), cores, memory_mb, gpu_ids)
+    return _plan_queue(path, load_json(path.read_bytes()), load_config(), cores, memory_mb, gpu_ids, resource_pool)
 
 
-def _plan_queue(path, raw, settings, cores=None, memory_mb=None, gpu_ids=None):
+def _plan_queue(path, raw, settings, cores=None, memory_mb=None, gpu_ids=None, resource_pool=None):
     """Expand a private copy of the queue document into a runnable plan."""
     _fields(raw, ("version", "limits", "jobs"), "plan")
     if _integer(raw.get("version"), "version") != 1:
@@ -217,9 +218,19 @@ def _plan_queue(path, raw, settings, cores=None, memory_mb=None, gpu_ids=None):
         TopologicalSorter(graph).prepare()
     except CycleError as exc:
         raise ValueError(f"dependency cycle: {exc.args[1]}") from exc
+    cpus = sorted(os.sched_getaffinity(0))[:limits["cores"]]
     result = dict(version=1, plan=str(path), fingerprint=digest.hexdigest(),
-                  configuration_sha256=configuration, limits=limits, jobs=jobs)
-    # Resume tolerates allocation changes. Explicit confirmation covers the entire preview.
+                  configuration_sha256=configuration, limits=limits, cpu_ids=cpus, jobs=jobs)
+    if resource_pool is None:
+        resource_pool = settings.get("machine.resource_pool")
+    return _confirm_resources(result, resource_pool)
+
+
+def _confirm_resources(plan, resource_pool):
+    """Bind the effective pool to a preview without re-reading its inputs or changing resume identity."""
+    result = {k: v for k, v in plan.items() if k not in ("resource_pool", "confirmation_sha256")}
+    if resource_pool is not None:
+        result["resource_pool"] = str(pool_path(resource_pool))
     preview = json.dumps(result, sort_keys=True, allow_nan=False, separators=(",", ":"))
     result["confirmation_sha256"] = hashlib.sha256(preview.encode()).hexdigest()
     return result
@@ -430,12 +441,13 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
               resume_from: str | Path | None = None, expected_plan: str | None = None,
               resource_pool: str | Path | None = None) -> dict[str, Any]:
     """Run a trusted plan in a new directory, optionally reusing previous successes."""
-    status = plan_queue(plan, cores=cores, memory_mb=memory_mb, gpu_ids=gpu_ids)
+    status = plan_queue(plan, cores=cores, memory_mb=memory_mb, gpu_ids=gpu_ids, resource_pool=resource_pool)
     if expected_plan is not None and expected_plan != status["confirmation_sha256"]:
         raise ValueError("queue plan changed since confirmation, review the plan again")
     root = Path(out).absolute()
     limits = status["limits"]
-    cpus = sorted(os.sched_getaffinity(0))[:limits["cores"]]
+    cpus = status["cpu_ids"]
+    resource_pool = status.get("resource_pool")
     jobs = {j["id"]: j for j in status["jobs"]}
     order = sorted(jobs.values(), key=lambda j: -j["priority"])
     active: dict[str, _Running] = {}
@@ -469,7 +481,6 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
         if resume_from is not None:
             exclude.append(Path(resume_from))
         pool = open_pool(resource_pool, capacity, exclude=exclude)
-        status["resource_pool"] = str(pool.path)
     root.mkdir(parents=True, exist_ok=False)
 
     last_save = 0.0

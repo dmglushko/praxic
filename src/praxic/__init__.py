@@ -57,6 +57,7 @@ _EXPORTS = {
     ),
     "presets": ("load_preset", "preset_catalog", "preset_protocol"),
     "queue_draft": ("QueueDraft",),
+    "queue_resources": ("pool_status",),
     "queue": ("plan_queue", "queue_status", "request_queue_control", "run_queue"),
     "resident_graph": ("ResidentGraph", "ResidentRun"),
     "resident_stream": ("ResidentStream",),

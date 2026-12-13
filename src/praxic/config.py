@@ -80,6 +80,7 @@ FIELDS = {
     "machine.max_cores": Field("Local CPU ceiling"),
     "machine.memory_mb": Field("Host memory ceiling", unit="MiB"),
     "machine.gpu_ids": Field("Queue GPU IDs", "devices"),
+    "machine.resource_pool": Field("Shared queue pool", "path"),
     "machine.gpu_memory_mb": Field("Device memory ceiling", unit="MiB"),
     "machine.cache_dir": Field("Cache directory", "path"),
     "machine.cache_max_gb": Field("Cache capacity", "number", minimum=0, unit="GiB"),
@@ -302,7 +303,10 @@ class Settings:
 
     def fingerprint(self) -> str:
         """Hash effective values for confirming a plan without recording machine paths."""
-        raw = json.dumps(self.values, sort_keys=True, allow_nan=False, separators=(",", ":"))
+        # Queue confirmations bind this runtime path separately. It has no bearing
+        # on scientific requests, resume, or other kinds of launch.
+        values = {k: v for k, v in self.values.items() if k != "machine.resource_pool"}
+        raw = json.dumps(values, sort_keys=True, allow_nan=False, separators=(",", ":"))
         return hashlib.sha256(raw.encode()).hexdigest()
 
     def describe(self) -> dict:

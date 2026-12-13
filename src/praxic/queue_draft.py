@@ -96,13 +96,13 @@ class QueueDraft:
         else:
             self.data.pop("limits", None)
 
-    def validate(self) -> dict[str, Any]:
-        """Plan an independent JSON snapshot without creating a file."""
-        return self._plan(json.dumps(self.data, allow_nan=False))
+    def validate(self, *, resource_pool: str | Path | None = None) -> dict[str, Any]:
+        """Preview this draft with local resources without creating any files."""
+        return self._plan(json.dumps(self.data, allow_nan=False), resource_pool)
 
-    def _plan(self, raw):
+    def _plan(self, raw, resource_pool=None):
         settings = load_config(directory=self.path.parent if self._project_directory else None)
-        return _plan_queue(self.path, load_json(raw), settings)
+        return _plan_queue(self.path, load_json(raw), settings, resource_pool=resource_pool)
 
     def save(self) -> Path:
         """Validate and atomically publish, serializing cooperating writers."""

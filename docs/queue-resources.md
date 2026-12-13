@@ -5,17 +5,30 @@ host. Give each run a new output directory and use the same dedicated private
 pool directory for every participating queue.
 
 ```sh
+praxic queue plan first.json --resource-pool pools/local --json
 praxic queue run first.json --out results/first --resource-pool pools/local
 praxic queue run second.json --out results/second --resource-pool pools/local
 praxic queue resources pools/local --json
 ```
 
-In Python, pass `resource_pool="pools/local"` to `praxic.queue.run_queue`.
-Use `praxic.queue_resources.pool_status("pools/local")` for the same snapshot
-as the inspection command. Without a pool, each queue schedules independently.
-The explicit path is a runtime choice and does not change planning,
-confirmation hashes or resume fingerprints. Pass it again when resuming.
-Participating queues include the absolute `resource_pool` path in their status.
+In Python, pass `resource_pool="pools/local"` to `plan_queue`, `run_queue` or
+`QueueDraft.validate`. Use `praxic.pool_status("pools/local")` for the
+same snapshot as the inspection command.
+
+For a machine default, set an absolute path or a path starting with `~/`.
+
+```sh
+praxic config set machine.resource_pool "$HOME/.local/share/praxic/pools/local" --scope machine
+```
+
+A command argument overrides the default. Without either, queues schedule
+independently. Portable project settings and queue files cannot select a pool.
+
+Planning shows the pool's absolute path, CPU IDs, memory and GPU limits
+without opening or creating a pool. Use the same pool for `queue plan` and
+`queue run --expect-plan`. Changing it invalidates confirmation but preserves
+the resume fingerprint. When resuming with an explicit override, pass it
+again. The queue status records the path used for that run.
 
 ## Choose a directory
 

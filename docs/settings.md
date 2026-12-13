@@ -148,6 +148,7 @@ Only the machine file can include a `machine` section.
 | `max_cores` | CPU ceiling for local stages, queues and replay. Child affinity applies to tracked launches where available. |
 | `memory_mb`, `gpu_memory_mb` | The first limits queue reservations and resident host memory. The second limits resident memory per GPU. These do not enforce an operating system memory quota. |
 | `gpu_ids` | JSON array of allowed queue IDs within the current allocation, for example `[0,1]`. Use `[]` to disable. |
+| `resource_pool` | Optional [local queue pool](queue-resources.md) for shared CPU, GPU and memory reservations. Omit for independent queues. |
 | `cache_dir`, `cache_max_gb`, `lock_mode` | Local cache path, quota in GiB and `flock`, `lockfile` or `none`. Use `none` only with exclusive access. An inherited workstation lock preference gives way to `lockfile` in Slurm jobs. |
 | `slurm_cache_dir`, `account`, `partition` | Shared cluster cache path and site-specific submission details. Rendering never submits work. |
 
