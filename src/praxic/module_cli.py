@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from ._cli_parser import ArgumentParser
 from .config import load_config
 from .modules import (
     Module,
@@ -49,7 +50,7 @@ def register(sub: Any) -> None:
     run_p.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="Setting value")
     run_p.add_argument("--copy-to", type=Path, default=None, metavar="DIR",
                        help="Also copy each output to DIR/<name><ext> (never overwrites)")
-    run_p.add_argument("--cache-dir", default=None, help="Cache directory (default: PRAXIC_CACHE_DIR or .praxic_cache)")
+    run_p.add_argument("--cache-dir", "--cache", default=None, help="Cache directory (default: PRAXIC_CACHE_DIR or .praxic_cache)")
     mode = run_p.add_mutually_exclusive_group()
     mode.add_argument("--refresh", action="store_true", help="Run again and replace the cached result")
     mode.add_argument("--require-cached", action="store_true", help="Fail instead of running on a cache miss")
@@ -82,7 +83,7 @@ def dispatch(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="praxic")
+    parser = ArgumentParser(prog="praxic")
     register(parser.add_subparsers(dest="command", required=True))
     return dispatch(parser.parse_args(argv))
 

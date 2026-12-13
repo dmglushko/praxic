@@ -27,7 +27,7 @@ def register(subparsers: Any) -> None:
         command.add_argument("path", type=Path, help="Workflow JSON file or directory containing workflow.json")
         command.add_argument("--json", action="store_true", help="Print machine-readable JSON")
         if name != "validate":
-            command.add_argument("--cache-dir", type=Path, help="Cache for execution or probing")
+            command.add_argument("--cache-dir", "--cache", type=Path, help="Cache for execution or probing")
             command.add_argument("--select", action="append", metavar="AXIS=LABEL",
                                  help="Inspect a partial run, repeat once per sweep axis")
         if name == "plan":

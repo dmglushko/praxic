@@ -44,6 +44,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from ._cli_parser import ArgumentParser
 from .bundle import BUNDLE_INCLUDES, format_bytes
 from .cache import Cache
 from .config import load_config
@@ -91,9 +92,11 @@ def _selection(pairs: Sequence[tuple[str, str]] | None) -> dict[str, list[str]]:
 
 
 def _build_parser(prog: str | None) -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog=prog, description="Run this experiment (see praxic.experiment_cli).")
+    parser = ArgumentParser(prog=prog, description="Run this experiment (see praxic.experiment_cli).")
     mode = parser.add_mutually_exclusive_group()
     parser.add_argument("--config", type=Path, help="Override the project settings file")
+    parser.add_argument("--cache-dir", "--cache", type=Path, metavar="DIR",
+                        help="Override the default cache directory for a local experiment")
     parser.add_argument("--json", action="store_true", help="print a JSON plan (--count) or local execution summary")
     parser.add_argument("--max-branches", type=int, help="cap a local run or count and mark the evidence partial")
     mode.add_argument("--count", action="store_true", help="dry run: report branch count and stage runs needed")
@@ -294,6 +297,14 @@ def experiment_main(
         if key in run_kwargs:
             raise TypeError(f"experiment_main sets {key!r} from the command line; don't pass it")
     args = _build_parser(prog).parse_args(argv)
+
+    def usage_error(message: str) -> int:
+        if args.json:
+            print(json.dumps({"status": "error", "error": message}))
+        else:
+            print(message, file=sys.stderr)
+        return EXIT_USAGE
+
     pool_modes = [flag for flag, on in (
         ("--pool-plan", args.pool_plan), ("--pool-worker", args.pool_worker), ("--pool-collect", args.pool_collect),
         ("--pool-resume", args.pool_resume), ("--pool-status", args.pool_status),
@@ -325,13 +336,13 @@ def experiment_main(
             return EXIT_USAGE
     args.settings = config
     lazy_on = defaults.lazy if args.lazy is None else bool(args.lazy)
+    if args.cache_dir is not None and (cache is not None or cache_type is not Cache or pool_modes or args.show_settings):
+        return usage_error("--cache-dir requires a local experiment using the default cache")
     if args.json and (pool_modes or args.show_settings or args.collect):
-        print("--json is for local plans and runs", file=sys.stderr)
-        return EXIT_USAGE
+        return usage_error("--json is for local plans and runs")
     if args.max_branches is not None:
         if args.max_branches < 1 or pool_modes or args.show_settings or args.collect or args.warmup:
-            print("--max-branches needs a positive limit with a plain run or --count", file=sys.stderr)
-            return EXIT_USAGE
+            return usage_error("--max-branches needs a positive limit with a plain run or --count")
         run_kwargs["max_branches"] = args.max_branches
     if args.cores is not None:
         cluster = [flag for flag, on in (
@@ -343,26 +354,25 @@ def experiment_main(
         elif not cluster and args.cores > 1 and os.environ.get("SLURM_JOB_ID") and args.cores > _job_cpus():
             cluster = [f"more cores than this Slurm job has ({_job_cpus()}; use pool mode to run on more)"]
         if cluster:
-            print(f"--cores is for a plain run; it doesn't go with {', '.join(cluster)}", file=sys.stderr)
-            return EXIT_USAGE
+            return usage_error(f"--cores is for a plain run; it doesn't go with {', '.join(cluster)}")
     pool_only = [flag for flag, on in (
         ("--workers", args.workers), ("--worker-cpus", args.worker_cpus), ("--worker-mem", args.worker_mem),
         ("--idle-exit", args.idle_exit), ("--continue-on-error", args.continue_on_error or None),
     ) if on is not None and on is not False]
     if pool_only and not args.pool_plan and not (args.show_settings and pool_only == ["--workers"]):
-        print(f"{', '.join(pool_only)} go with --pool-plan", file=sys.stderr)
-        return EXIT_USAGE
+        return usage_error(f"{', '.join(pool_only)} go with --pool-plan")
     if (args.worker_class or args.time_limit) and not args.pool_worker:
-        print("--worker-class and --time-limit go with --pool-worker", file=sys.stderr)
-        return EXIT_USAGE
+        return usage_error("--worker-class and --time-limit go with --pool-worker")
     if args.force and not args.pool_resume:
-        print("--force goes with --pool-resume", file=sys.stderr)
-        return EXIT_USAGE
+        return usage_error("--force goes with --pool-resume")
     if args.show_settings:
         return _show_settings(args, defaults, lazy_on)
     if cache is None:
         try:
-            cache = config.open_cache() if cache_type is Cache and config is not None else cache_type()
+            if (args.cache_dir is not None and args.out is not None
+                    and args.cache_dir.resolve().is_relative_to(args.out.resolve())):
+                return usage_error("--cache-dir must be outside --out")
+            cache = config.open_cache(args.cache_dir) if cache_type is Cache and config is not None else cache_type()
         except (OSError, ValueError, RuntimeError) as exc:
             if args.json:
                 print(json.dumps({"status": "error", "error": str(exc)}))
@@ -379,8 +389,7 @@ def experiment_main(
         run_kwargs["select"] = selection
 
     if args.resources is not None:
-        print("--resources goes with --show-settings (the script's resources= apply to a run)", file=sys.stderr)
-        return EXIT_USAGE
+        return usage_error("--resources goes with --show-settings (the script's resources= apply to a run)")
 
     try:
         return _local_command(pipeline_fn, args, defaults, cache, run_kwargs, selection, lazy_on, plan_env)

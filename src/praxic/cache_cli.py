@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from ._cli_parser import ArgumentParser, check_version, version_text
 from . import catalog_cli, conformance_cli, exchange_cli, module_cli
 from ._format import format_bytes as _format_bytes
 from .cache import Artifact, Cache
@@ -21,7 +22,7 @@ def register(sub, cache_type: type[Cache] = Cache) -> None:
     exchange_cli.register(sub)
     module_cli.register(sub)
     cache_p = sub.add_parser("cache", help="Inspect or clean the stage cache")
-    cache_p.add_argument("--cache-dir", default=None, help=f"Cache directory (default: {cache_type.env_prefix}DIR or {cache_type.default_root})")
+    cache_p.add_argument("--cache-dir", "--cache", default=None, help=f"Cache directory (default: {cache_type.env_prefix}DIR or {cache_type.default_root})")
     cache_p.add_argument(
         "--lock-mode",
         default=None,
@@ -41,7 +42,7 @@ def register(sub, cache_type: type[Cache] = Cache) -> None:
     inspect_p.add_argument("prefix", nargs="?", default="", help="Optional request_key or content_id hex prefix")
 
     for action in (cache_status, clean_p, inspect_p):
-        action.add_argument("--cache-dir", default=argparse.SUPPRESS, help="Cache directory")
+        action.add_argument("--cache-dir", "--cache", default=argparse.SUPPRESS, help="Cache directory")
 
     hash_p = sub.add_parser("hash", help="Compute BLAKE3 hex digest of one or more files")
     hash_p.add_argument("files", nargs="+", type=Path, help="Files to hash")
@@ -53,7 +54,7 @@ def register(sub, cache_type: type[Cache] = Cache) -> None:
     exec_p.add_argument("--setting", action="append", default=[], metavar="NAME=VALUE", help="Literal string passed as --NAME VALUE")
     exec_p.add_argument("--output", action="append", default=[], metavar="NAME=.EXT", help="Named output (default: out=.bin)")
     exec_p.add_argument("--env", action="append", default=[], metavar="KEY=VALUE", help="Explicit environment override")
-    exec_p.add_argument("--cache-dir", default=None)
+    exec_p.add_argument("--cache-dir", "--cache", default=None)
     mode = exec_p.add_mutually_exclusive_group()
     mode.add_argument("--refresh", action="store_true")
     mode.add_argument("--require-cached", action="store_true")
@@ -180,7 +181,10 @@ def dispatch(args: argparse.Namespace, cache_type: type[Cache] = Cache) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="praxic-cache")
+    prog = "praxic-cache"
+    check_version(argv, prog, prog)
+    parser = ArgumentParser(prog=prog)
+    parser.add_argument("--version", action="version", version=version_text(prog, prog))
     from . import config_cli
 
     commands = parser.add_subparsers(dest="command", required=True)

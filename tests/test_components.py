@@ -216,6 +216,19 @@ for script, target in scripts.items():
     except SystemExit as exc:
         if exc.code not in (0, None):
             raise
+    command = {"praxic-review": "review", "praxic-cache": "exec"}.get(script)
+    if command:
+        sys.argv = [script, command, "--json"]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                main()
+            except SystemExit as exc:
+                assert exc.code == 2
+            else:
+                raise AssertionError("missing argument accepted")
+        error = json.loads(out.getvalue())
+        assert error["status"] == "error" and error["error"] and not err.getvalue()
 needs = {}
 for module in modules:
     try:

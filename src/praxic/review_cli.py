@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from ._cli_parser import ArgumentParser, check_version, version_text
 from . import citation_cli, figure_cli, preset_cli, study_cli
 from ._evidence import load_json
 from .comparison import compare_runs
@@ -261,7 +262,10 @@ def dispatch(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="praxic-review")
+    prog = "praxic-review"
+    check_version(argv, prog, prog)
+    parser = ArgumentParser(prog=prog)
+    parser.add_argument("--version", action="version", version=version_text(prog, prog))
     register(parser.add_subparsers(dest="command", required=True))
     args = parser.parse_args(argv)
     try:

@@ -6,42 +6,32 @@ import argparse
 import json
 import sys
 from difflib import get_close_matches
-from importlib import metadata
 from pathlib import Path
 
-from . import (
-    _replay_cli,
-    approvals_cli,
-    cache_cli,
-    config_cli,
-    doctor_cli,
-    impact_cli,
-    launch_cli,
-    project_cli,
-    queue_cli,
-    review_cli,
-    slurm_cli,
-    slurm_workflow_cli,
-    starter_cli,
-    workflow_cli,
-    workspace_cli,
-)
+from ._cli_parser import ArgumentParser, check_version, version_text
 from .bundle import bundle_saved_run, format_bytes, saved_run_status
 from .cache import Cache
 from .explain import explain
 
-_COMMANDS = {
-    "approval": approvals_cli,
-    "cluster": slurm_workflow_cli,
-    "doctor": doctor_cli,
-    "impact": impact_cli,
-    "new": starter_cli,
-    "project": project_cli,
-    "queue": queue_cli,
-    "slurm": slurm_cli,
-    "workflow": workflow_cli,
-    "workspace": workspace_cli,
-}
+
+def _commands():
+    from . import (
+        approvals_cli, doctor_cli, impact_cli, project_cli, queue_cli, slurm_cli,
+        slurm_workflow_cli, starter_cli, workflow_cli, workspace_cli,
+    )
+
+    return {
+        "approval": approvals_cli,
+        "cluster": slurm_workflow_cli,
+        "doctor": doctor_cli,
+        "impact": impact_cli,
+        "new": starter_cli,
+        "project": project_cli,
+        "queue": queue_cli,
+        "slurm": slurm_cli,
+        "workflow": workflow_cli,
+        "workspace": workspace_cli,
+    }
 
 
 def _format_bytes(num: int) -> str:
@@ -116,7 +106,7 @@ Examples:
 Use %(prog)s COMMAND --help for details."""
 
 
-class _Parser(launch_cli.ArgumentParser):
+class _Parser(ArgumentParser):
     commands: dict[str, argparse.ArgumentParser]
 
     def parse_known_args(self, args=None, namespace=None):
@@ -132,18 +122,16 @@ class _Parser(launch_cli.ArgumentParser):
 
 
 def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> argparse.ArgumentParser:
+    from . import _replay_cli, cache_cli, config_cli, launch_cli, review_cli, starter_cli
+
     parser = _Parser(
         prog=prog, usage="%(prog)s [-h] [--version] COMMAND ...",
         description="Build, run and review computational experiments.",
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=_guide(),
     )
-    try:
-        version = metadata.version("praxic")
-    except metadata.PackageNotFoundError:
-        version = "unknown"
-    parser.add_argument("--version", action="version", version=f"%(prog)s {version}")
+    parser.add_argument("--version", action="version", version=version_text(prog, "praxic"))
     sub = parser.add_subparsers(prog=prog, dest="command", required=True, metavar="COMMAND",
-                                parser_class=launch_cli.ArgumentParser, help=argparse.SUPPRESS)
+                                parser_class=ArgumentParser, help=argparse.SUPPRESS)
     parser.commands = sub.choices
 
     cache_cli.register(sub, cache_type)
@@ -151,7 +139,7 @@ def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> ar
     _replay_cli.register(sub)
     config_cli.register(sub)
     starter_cli.register_library(sub)
-    for command in _COMMANDS.values():
+    for command in _commands().values():
         command.register(sub)
 
     explain_p = sub.add_parser("explain", help="Explain cache decisions from a saved report")
@@ -164,7 +152,7 @@ def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> ar
 
 
 def _saved_runs(prog: str) -> argparse.ArgumentParser:
-    parser = launch_cli.ArgumentParser(prog=f"{prog} run")
+    parser = ArgumentParser(prog=f"{prog} run")
     parser.set_defaults(command="run")
     run_sub = parser.add_subparsers(dest="run_cmd", required=True)
 
@@ -175,18 +163,19 @@ def _saved_runs(prog: str) -> argparse.ArgumentParser:
     bundle_p.add_argument("directory", type=Path, help="Saved run directory (or path to report.json)")
     bundle_p.add_argument("--link-only", action="store_true", help="Only hard-link; do not copy across filesystems")
     bundle_p.add_argument("--stages", action="store_true", help="Also bundle intermediate stage outputs (not just final outputs)")
-    bundle_p.add_argument("--cache-dir", default=None, help="Override cache directory for finding unbundled objects")
+    bundle_p.add_argument("--cache-dir", "--cache", default=None, help="Override cache directory for finding unbundled objects")
 
     status_p = run_sub.add_parser("status", help="Report whether a saved run's artifacts are bundled, in cache only, or missing")
     status_p.add_argument("directory", type=Path, help="Saved run directory (or path to report.json)")
     status_p.add_argument("--verify", action="store_true", help="Verify BLAKE3 digests of all present artifacts")
     status_p.add_argument("--stages", action="store_true", help="Also check intermediate stage outputs")
-    status_p.add_argument("--cache-dir", default=None, help="Override cache directory for finding unbundled objects")
+    status_p.add_argument("--cache-dir", "--cache", default=None, help="Override cache directory for finding unbundled objects")
 
     return parser
 
 
 def main(argv: list[str] | None = None, *, cache_type: type[Cache] = Cache, prog: str = "praxic") -> int:
+    check_version(argv, prog, "praxic")
     parser = build_parser(cache_type=cache_type, prog=prog)
     args = parser.parse_args(argv)
 
@@ -201,6 +190,8 @@ def main(argv: list[str] | None = None, *, cache_type: type[Cache] = Cache, prog
 
 
 def _dispatch(args: argparse.Namespace, cache_type: type[Cache]) -> int:
+    from . import _replay_cli, cache_cli, config_cli, launch_cli, review_cli, starter_cli
+
     if args.command == "plan" or (args.command == "run" and hasattr(args, "script")):
         return launch_cli.dispatch(args)
     if args.command in {"config", "configure"}:
@@ -210,8 +201,9 @@ def _dispatch(args: argparse.Namespace, cache_type: type[Cache]) -> int:
         args.preset = load_config().get("preset")
     if args.command == "starter":
         return starter_cli.dispatch_library(args)
-    if args.command in _COMMANDS:
-        return _COMMANDS[args.command].dispatch(args)
+    commands = _commands()
+    if args.command in commands:
+        return commands[args.command].dispatch(args)
     if args.command == "replay":
         return _replay_cli.dispatch(args)
     if args.command == "explain":
