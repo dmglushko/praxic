@@ -1,6 +1,6 @@
 """Bundling saved-run artifacts into `<run_dir>/objects/<content_id><ext>` via hard links or copies.
 
-One mechanism solves both local cache eviction (#1) and cluster `/scratch` purges (#4):
+Bundles survive local eviction and cluster scratch purges.
 - Same filesystem: `os.link` creates a zero-copy hard link. `cache clean --all` only unlinks the
   cache's name; deleting the run folder (`rm -rf results/old_run`) releases the inode automatically.
 - Different filesystem (`EXDEV`/`EPERM`): copy from a single open file descriptor and verify BLAKE3.
@@ -110,14 +110,16 @@ def iter_report_artifacts(payload: Mapping[str, Any], *, include: str = "outputs
 
 def descriptor_object_name(desc: Mapping[str, Any]) -> str | None:
     """Return `<content_id><ext>` for a cache/ephemeral artifact descriptor, or None for external files."""
-    obj = desc.get("object")
-    if isinstance(obj, str) and obj and "/" not in obj and "\\" not in obj and not obj.startswith("."):
-        return obj
     if desc.get("location") == "external" or desc.get("stage") == "input":
         return None
     cid = desc.get("content_id")
     if not _validate_hex64(cid):
         return None
+    obj = desc.get("object")
+    if obj is not None:
+        if not isinstance(obj, str) or not obj.startswith(cid) or not _SAFE_EXT_RE.fullmatch(obj[64:]) or ".." in obj:
+            raise ValueError(f"Invalid object name for {cid}")
+        return obj
     ext = desc.get("ext")
     if not isinstance(ext, str) or not _SAFE_EXT_RE.match(ext) or ".." in ext:
         suffix = Path(str(desc.get("path", ""))).suffix
@@ -291,7 +293,7 @@ def materialize_ephemeral_artifacts(
     allow_missing: bool = False,
 ) -> int:
     """Materialize ephemeral artifacts into `<run_dir>/objects/` before committing `report.json`."""
-    bundle_objects_dir = run_dir / "objects"
+    bundle_objects_dir = _bundle_directory(run_dir)
     seen: dict[str, dict[str, Any]] = {}
     for desc in iter_report_artifacts(payload, include=include):
         if not _descriptor_is_ephemeral(desc, cache_root):
@@ -347,7 +349,7 @@ def bundle_report_objects(
     if mode == "none":
         return BundleSummary()
 
-    bundle_objects_dir = run_dir / "objects"
+    bundle_objects_dir = _bundle_directory(run_dir)
     cache_objects_dir = cache.objects_dir if cache is not None else (cache_root / "objects" if cache_root else None)
 
     unique: dict[str, dict[str, Any]] = {}
@@ -436,30 +438,28 @@ def bundle_report_objects(
     )
 
 
-def prune_unreferenced_objects(run_dir: Path, referenced: set[str]) -> int:
-    """Delete files in `<run_dir>/objects/` not listed in `referenced` (including stray `.tmp-*`)."""
-    objects_dir = run_dir / "objects"
-    if not objects_dir.is_dir():
-        return 0
-    removed = 0
-    for p in list(objects_dir.iterdir()):
-        if not p.is_file():
-            continue
-        if p.name.startswith(".") or p.name not in referenced:
-            p.unlink(missing_ok=True)
-            removed += 1
-    try:
-        objects_dir.rmdir()  # remove if empty
-    except OSError:
-        pass
-    return removed
+def _bundle_directory(run_dir: Path) -> Path:
+    objects = run_dir / "objects"
+    if objects.is_symlink():
+        raise ValueError(f"Refusing a symlinked bundle directory at {objects}")
+    return objects
+
+
+def prune_replaced_objects(run_dir: Path, previous: set[str], current: set[str]) -> None:
+    """Retire only content-addressed artifacts owned by the report we just replaced."""
+    objects = _bundle_directory(run_dir)
+    for name in previous - current:
+        if _validate_hex64(name[:64]) and _SAFE_EXT_RE.fullmatch(name[64:]) and ".." not in name:
+            path = objects / name
+            if not path.is_symlink() and path.is_file():
+                path.unlink(missing_ok=True)
 
 
 def _load_saved_payload(directory: str | os.PathLike[str]) -> tuple[Path, dict[str, Any]]:
     path = Path(directory)
     report_json = path / "report.json" if path.is_dir() else path
     payload = json.loads(report_json.read_text(encoding="utf-8"))
-    if payload.get("saved_run") is not True or not isinstance(payload.get("format_version"), int):
+    if not isinstance(payload, dict) or payload.get("saved_run") is not True or type(payload.get("format_version")) is not int:
         raise ValueError(f"{report_json} is not a saved run (use ExperimentReport.save, not save_json)")
     return report_json.parent, payload
 
@@ -473,9 +473,8 @@ def bundle_saved_run(
 ) -> BundleSummary:
     """Idempotently bundle a previously saved run's artifacts into `<dir>/objects/`."""
     validate_bundle_options(mode, include)
-    run_dir, payload = _load_saved_payload(directory)
-    saved_root = payload.get("cache_root")
-    cache_root = Path(cache_dir).resolve() if cache_dir is not None else (Path(saved_root) if saved_root else None)
+    path = Path(directory)
+    run_dir = path if path.is_dir() else path.parent
     with (run_dir / ".report.lock").open("a") as lock_fp:
         try:
             fcntl.flock(lock_fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -483,8 +482,10 @@ def bundle_saved_run(
             raise RuntimeError(f"Another process is modifying the saved run at {run_dir}") from None
         except OSError:
             pass
+        _, payload = _load_saved_payload(directory)
+        saved_root = payload.get("cache_root")
+        cache_root = Path(cache_dir).resolve() if cache_dir is not None else (Path(saved_root) if saved_root else None)
         summary = bundle_report_objects(payload, run_dir, mode=mode, include=include, cache_root=cache_root)
-        prune_unreferenced_objects(run_dir, collect_referenced_objects(payload))
     return summary
 
 
@@ -513,7 +514,7 @@ def report_artifact_status(
     saved_root = payload.get("cache_root")
     cache_root = Path(cache_dir).resolve() if cache_dir is not None else (Path(saved_root) if saved_root else None)
     cache_objects_dir = cache_root / "objects" if cache_root is not None else None
-    bundle_objects_dir = run_dir / "objects"
+    bundle_objects_dir = _bundle_directory(run_dir)
     bundled_names = list_bundled_names(bundle_objects_dir)
 
     unique: dict[str, dict[str, Any]] = {}

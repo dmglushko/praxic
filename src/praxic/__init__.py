@@ -39,6 +39,7 @@ from .python_stages import PythonStage, load_value, python_stage
 from .results import SOURCE_BRANCH, SavedRun, evaluate, load_run
 from .hashing import blake3_bytes, blake3_file, blake3_json, blake3_version
 from .benchmark import Measurement, measure, summarize_numbers
+from .verification import verify
 from .stages import Stage, StageCall, resolve_binary, shared_library_deps
 
 __all__ = [
@@ -97,4 +98,5 @@ __all__ = [
     "summarize_numbers",
     "UnresolvedRecord",
     "Unserializable",
+    "verify",
 ]

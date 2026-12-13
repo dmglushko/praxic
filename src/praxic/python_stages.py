@@ -633,8 +633,5 @@ def python_stage(
 
 def load_value(artifact: Artifact) -> Any:
     """Read the JSON value a value stage returned."""
-    if artifact.content_id.startswith("dryrun:"):
-        raise ValueError(
-            f"{artifact.stage} output is a dry-run placeholder; check `run.dry_run` before reading its value"
-        )
+    # Reading an unresolved path signals partial discovery, just like a file stage.
     return json.loads(artifact.path.read_text(encoding="utf-8"))

@@ -1,0 +1,37 @@
+{
+  "format": "praxic-verification-protocol",
+  "version": 1,
+  "name": "example-accuracy",
+  "description": "Accuracy and iteration bounds for a parameter sweep, plus one timing claim.",
+  "checks": [
+    {
+      "name": "l2_error_at_most_1e-6",
+      "output": "l2_error",
+      "op": "<=",
+      "value": 1e-6
+    },
+    {
+      "name": "cg_iterations_at_most_500",
+      "description": "Only branches that used the iterative solver.",
+      "output": "iterations",
+      "where": {"solver": "cg"},
+      "op": "<=",
+      "value": 500
+    },
+    {
+      "name": "mass_conserved",
+      "output": ["diagnostics", "total_mass"],
+      "op": "within",
+      "value": 1.0,
+      "tolerance": 1e-9
+    },
+    {
+      "name": "solve_under_2s",
+      "description": "A timing claim: needs a run where the solve stage actually executed.",
+      "stage": "solve",
+      "metric": "time_s",
+      "op": "<=",
+      "value": 2.0
+    }
+  ]
+}

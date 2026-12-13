@@ -10,7 +10,7 @@ and then accepts:
     python3 sweep.py                       # run every branch here
     python3 sweep.py --cores 8 [--lazy]    # in parallel, at most 8 cores busy (see run_experiment(cores=))
     python3 sweep.py --count               # dry run: how many branches, how many stage runs needed
-                                           # (with PRAXIC_UI_PLAN=FILE also a JSON plan, see plan_preview.py)
+                                           # (with PRAXIC_PLAN_JSON=FILE also a JSON plan, see plan_preview.py)
     python3 sweep.py --warmup              # run only the first branch (fills shared early steps)
     python3 sweep.py --collect --out DIR   # gather the cached results of every branch into one saved run
 
@@ -34,7 +34,7 @@ resolved resources and worker count without running anything.
 from __future__ import annotations
 
 import argparse
-import contextlib
+import json
 import os
 import sys
 import warnings
@@ -91,6 +91,7 @@ def _selection(pairs: Sequence[tuple[str, str]] | None) -> dict[str, list[str]]:
 def _build_parser(prog: str | None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=prog, description="Run this experiment (see praxic.experiment_cli).")
     mode = parser.add_mutually_exclusive_group()
+    parser.add_argument("--json", action="store_true", help="with --count, print a JSON plan")
     mode.add_argument("--count", action="store_true", help="dry run: report branch count and stage runs needed")
     mode.add_argument("--warmup", action="store_true", help="run only the first branch, to fill shared early steps")
     mode.add_argument("--collect", action="store_true", help="gather the cached results of every branch and save them")
@@ -289,6 +290,9 @@ def experiment_main(
         if key in run_kwargs:
             raise TypeError(f"experiment_main sets {key!r} from the command line; don't pass it")
     args = _build_parser(prog).parse_args(argv)
+    if args.json and not args.count:
+        print("--json requires --count", file=sys.stderr)
+        return EXIT_USAGE
     lazy_on = defaults.lazy if args.lazy is None else bool(args.lazy)
     pool_modes = [flag for flag, on in (
         ("--pool-plan", args.pool_plan), ("--pool-worker", args.pool_worker), ("--pool-collect", args.pool_collect),
@@ -344,10 +348,21 @@ def experiment_main(
                 Path(plan_path).unlink(missing_ok=True)
             except OSError:
                 pass
-        with observe_stage_calls() if plan_path is not None else contextlib.nullcontext({}) as calls:
+        with observe_stage_calls() as calls:
             report = run_experiment(pipeline_fn, cache=cache, dry_run=True, probe_cache=True, **run_kwargs)
-        if plan_path is not None:
-            _write_count_plan(plan_path, report, cache, calls, defaults, plan_env)
+        if plan_path is not None or args.json:
+            plan = build_plan(
+                report, cache=cache, calls=calls, resources=defaults.resources,
+                stage_resources=defaults.stage_resources, exclusive_stages=defaults.exclusive_stages,
+            )
+            if plan_path is not None:
+                try:
+                    write_plan(plan_path, plan)
+                except (OSError, ValueError, TypeError) as exc:
+                    print(f"warning: could not write the {plan_env} plan to {plan_path}: {exc}", file=sys.stderr)
+            if args.json:
+                print(json.dumps(plan, indent=2, allow_nan=False))
+                return EXIT_OK
         print(
             f"{report.cache_misses} stage runs needed, {report.cache_hits} already cached, "
             f"{report.reused} shared between branches"
@@ -466,25 +481,6 @@ def _finish(report: ExperimentReport, label: str, args: argparse.Namespace, sele
                 )
                 bundle_failed = True
     return EXIT_BRANCH_FAILED if (bundle_failed or any(not b.ok for b in report.branches)) else EXIT_OK
-
-
-def _write_count_plan(
-    path: str, report: ExperimentReport, cache: Cache, calls: Mapping[str, Any], defaults: _Defaults, plan_env: str
-) -> None:
-    """Write the structured `--count` plan for `PRAXIC_UI_PLAN` (see `plan_preview`); a failure
-    to write it is reported on stderr and leaves the count's own output and exit code alone."""
-    try:
-        plan = build_plan(
-            report,
-            cache=cache,
-            calls=calls,
-            resources=defaults.resources,
-            stage_resources=defaults.stage_resources,
-            exclusive_stages=defaults.exclusive_stages,
-        )
-        write_plan(path, plan)
-    except (OSError, ValueError, TypeError) as exc:
-        print(f"warning: could not write the {plan_env} plan to {path}: {exc}", file=sys.stderr)
 
 
 def _cli_resources(args: argparse.Namespace, defaults: _Defaults) -> dict[str, Any]:

@@ -1865,6 +1865,7 @@ def _run_dataflow(
     continue_on_error: bool,
     sched: _Scheduler,
     selection: Mapping[str, Sequence[str]] | None,
+    max_branches: int | None,
 ) -> list[BranchResult]:
     """Run planned branches in threads under the engine's core budget (a parallel local run).
 
@@ -1903,6 +1904,8 @@ def _run_dataflow(
     try:
         with dispatch:
             while not sched.cancelled:
+                if max_branches is not None and len(threads) >= max_branches:
+                    break
                 if live - sched.idle < sched.cores and live < _MAX_BRANCH_THREADS:
                     item = queue.pop()
                     if item is not None:
@@ -2094,7 +2097,7 @@ def run_experiment(
                 queue = _BranchQueue(selected)
                 try:
                     results = _run_dataflow(pipeline_fn, queue, **common, sched=state.scheduler,  # type: ignore[arg-type]
-                                            selection=selection)
+                                            selection=selection, max_branches=max_branches)
                 finally:
                     state.scheduler.engine.shutdown()
                 branches = _order_branches(results, all_paths, queue.dynamic > 0)
@@ -2137,4 +2140,5 @@ def run_experiment(
         dry_run=dry_run,
         cache_root=cache.root,
         selection=selection or None,
+        branch_limit=max_branches,
     )

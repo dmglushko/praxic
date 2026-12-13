@@ -20,7 +20,8 @@ from .bundle import (
     collect_referenced_objects,
     format_bytes,
     materialize_ephemeral_artifacts,
-    prune_unreferenced_objects,
+    _load_saved_payload,
+    prune_replaced_objects,
     validate_bundle_options,
 )
 from .cache import Artifact
@@ -328,6 +329,7 @@ class ExperimentReport:
     dry_run: bool = False
     cache_root: Path | None = None
     selection: dict[str, list[str]] | None = None
+    branch_limit: int | None = None
     _from_saved: bool = field(default=False, init=False, repr=False, compare=False)
     _last_bundle_summary: BundleSummary | None = field(default=None, init=False, repr=False, compare=False)
 
@@ -387,6 +389,8 @@ class ExperimentReport:
             "warnings": self.warnings,
             "cache_root": str(self.cache_root) if self.cache_root is not None else None,
         }
+        if self.branch_limit is not None:
+            payload["branch_limit"] = self.branch_limit
         if self.selection:
             payload["selection"] = self.selection
         branches_out: list[dict[str, Any]] = []
@@ -493,6 +497,17 @@ class ExperimentReport:
             if report_json.exists() and not overwrite:
                 raise FileExistsError(f"{report_json} already exists; pass overwrite=True to replace it")
 
+            previous: set[str] = set()
+            if report_json.exists():
+                _, prior = _load_saved_payload(report_json)
+                previous = collect_referenced_objects(prior)
+            else:
+                for name in ("report.csv", "report_long.csv"):
+                    if (out_dir / name).exists():
+                        raise FileExistsError(f"Refusing to overwrite an unrelated file at {out_dir / name}")
+            if (out_dir / ".lock_mode").exists():
+                raise ValueError("Save the report in a separate directory from the cache")
+
             # 1. Materialize ephemeral outputs before removing the old report.json so a failure
             #    leaves any existing report intact and a committed report never points at ephemeral/.
             materialize_ephemeral_artifacts(
@@ -535,8 +550,8 @@ class ExperimentReport:
             )
             self._last_bundle_summary = summary
 
-            # 5. Prune files in objects/ not referenced by the newly committed report.
-            prune_unreferenced_objects(out_dir, collect_referenced_objects(payload))
+            if previous:
+                prune_replaced_objects(out_dir, previous, collect_referenced_objects(payload))
 
         if bundle == "link" and summary.left_in_cache > 0:
             where = str(self.cache_root) if self.cache_root is not None else "cache"

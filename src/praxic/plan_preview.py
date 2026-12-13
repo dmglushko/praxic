@@ -1,6 +1,6 @@
 """A structured preview of what an experiment would run, built from its `--count` dry run.
 
-`experiment_main` writes it when the `PRAXIC_UI_PLAN` environment variable names a file and the
+`experiment_main` writes it when the `PRAXIC_PLAN_JSON` environment variable names a file and the
 script runs with `--count`; the CLI's printed lines stay as they are. Everything comes from the
 dry run itself (a cache probe that changes nothing) and from the cache's recorded stage history.
 Nothing runs, and no cache entry, lease or job is created.
@@ -47,7 +47,7 @@ from .report import ExperimentReport
 
 __all__ = ["PLAN_ENV", "CallInfo", "build_plan", "observe_stage_calls", "write_plan"]
 
-PLAN_ENV = "PRAXIC_UI_PLAN"
+PLAN_ENV = "PRAXIC_PLAN_JSON"
 """Environment variable: with `--count`, write the structured plan JSON to this path."""
 
 

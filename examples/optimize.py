@@ -58,16 +58,14 @@ def tour(inputs, *, start, method):
 
 def experiment(run):
     times = travel_times(run, stops=100, seed=42)
-    # Counting needs the choice labels, but the matrix may not exist yet.
-    starts = {"central": 0, "remote": 1}
-    if not times.content_id.startswith("dryrun:"):
-        totals = list(map(sum, load_value(times)))
-        starts = {"central": totals.index(min(totals)), "remote": totals.index(max(totals))}
+    # A cold --count stops at this read. Execution discovers the branches below.
+    totals = list(map(sum, load_value(times)))
+    starts = {"central": totals.index(min(totals)), "remote": totals.index(max(totals))}
     start = compare("start", starts)
     method = compare("method", ["greedy", "2-opt"])
     result = tour(run, inputs={"times": times}, start=start, method=method)
     if not run.dry_run:
-        return load_value(result)
+        return {"matrix": times, "start": start, "method": method, **load_value(result)}
 
 
 if __name__ == "__main__":

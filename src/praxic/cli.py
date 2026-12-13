@@ -10,6 +10,7 @@ from pathlib import Path
 from .bundle import bundle_saved_run, format_bytes, saved_run_status
 from .cache import Cache
 from .hashing import blake3_file, blake3_version
+from .verification import verify
 
 
 def _format_bytes(num: int) -> str:
@@ -61,6 +62,11 @@ def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> ar
     status_p.add_argument("--stages", action="store_true", help="Also check intermediate stage outputs")
     status_p.add_argument("--cache-dir", default=None, help="Override cache directory for finding unbundled objects")
 
+    verify_p = sub.add_parser("verify", help="Apply a JSON protocol to a saved experiment")
+    verify_p.add_argument("run", type=Path, help="Run directory or report.json")
+    verify_p.add_argument("protocol", type=Path, help="JSON file of numeric checks")
+    verify_p.add_argument("--json", action="store_true", help="Emit machine-readable evidence")
+
     hash_p = sub.add_parser("hash", help="Compute BLAKE3 hex digest of one or more files")
     hash_p.add_argument("files", nargs="+", type=Path, help="Files to hash")
 
@@ -70,6 +76,31 @@ def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> ar
 def main(argv: list[str] | None = None, *, cache_type: type[Cache] = Cache, prog: str = "praxic") -> int:
     parser = build_parser(cache_type=cache_type, prog=prog)
     args = parser.parse_args(argv)
+
+    if args.command == "verify":
+        try:
+            evidence = verify(args.run, args.protocol)
+        except (OSError, ValueError) as exc:
+            if args.json:
+                print(json.dumps({"status": "error", "error": str(exc)}))
+            else:
+                print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(evidence, indent=2, allow_nan=False))
+        else:
+            print(evidence["status"].upper())
+            for reason in evidence["reasons"]:
+                print(f"  {reason}")
+            for check in evidence["checks"]:
+                print(f"  {check['status']:10} {check['name']}")
+                for reason in check["reasons"]:
+                    print(f"    {reason}")
+                for row in check["branches"]:
+                    if row["status"] != "pass":
+                        detail = row["reason"] or f"measured {row['measured']}, expected {check['op']} {check['value']}"
+                        print(f"    branch {row['index']}: {detail}")
+        return {"pass": 0, "fail": 1, "incomplete": 3}[evidence["status"]]
 
     if args.command == "hash":
         for path in args.files:

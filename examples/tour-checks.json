@@ -1,0 +1,9 @@
+{
+  "format": "praxic-verification-protocol",
+  "version": 1,
+  "name": "island-tours",
+  "checks": [
+    {"name": "central start saves over 10%", "where": {"start": "central", "method": "2-opt"}, "output": "savings_pct", "op": ">", "value": 10},
+    {"name": "remote start saves over 10%", "where": {"start": "remote", "method": "2-opt"}, "output": "savings_pct", "op": ">", "value": 10}
+  ]
+}

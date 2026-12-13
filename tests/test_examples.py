@@ -22,18 +22,25 @@ def run_twice(tmp_path, script, branches):
         invoke("--out", directory)
         return json.loads((directory / "report.json").read_text())
 
-    assert f"branches: {branches}" in invoke("--count").splitlines()
+    cold = json.loads(invoke("--count", "--json"))
+    assert cold["partial"] is (script == "optimize.py")
+    assert cold["new"] == (1 if cold["partial"] else 8)
     first = save(tmp_path / "first")
+    assert f"branches: {branches}" in invoke("--count").splitlines()
     second = save(tmp_path / "second")
     assert first["branch_count"] == second["branch_count"] == branches
     assert second["cache_misses"] == 0
     assert second["cache_hits"] >= first["cache_misses"]
-    assert [b["outputs"] for b in first["branches"]] == [b["outputs"] for b in second["branches"]]
+    def scalars(report):
+        return [{k: v for k, v in b["outputs"].items() if k != "matrix"} for b in report["branches"]]
+    assert scalars(first) == scalars(second)
     return first
 
 
 def test_optimize(tmp_path):
     report = run_twice(tmp_path, "optimize.py", 4)
+    from praxic import verify
+    assert verify(tmp_path / "first", EXAMPLES / "tour-checks.json")["status"] == "pass"
     assert report["cache_misses"] == 5  # One matrix and four tours.
     branches = report["branches"]
     assert len({b["stages"][0]["request_key"] for b in branches}) == 1
