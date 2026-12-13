@@ -1,9 +1,12 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from importlib.util import find_spec
 import json
 from pathlib import Path
 import sys
+import threading
+import time
 
 import pytest
 
@@ -94,7 +97,7 @@ def test_crash_and_changed_policy(config, monkeypatch):
 
     def crash(script, **kwargs):
         assert kwargs == dict(cores=1, timeout=10, max_new_stage_executions=1,
-                              out=root / "run-1", cache=root / "cache", use_config=False)
+                              out=root / "run-1", cache=root / "cache", use_config=False, cancelled=None)
         raise KeyboardInterrupt
 
     monkeypatch.setattr(launch, "run_script", crash)
@@ -180,6 +183,134 @@ def test_failed_attempt_is_spent(config, key, limit, status):
     with open_jobs(*config) as jobs:
         assert jobs.request("execute_job", "demo", "once") == result
         assert jobs.request("execute_job", "demo", "again")["status"] == "limit_reached"
+
+
+@pytest.mark.parametrize("action", ["plan_job", "execute_job"])
+def test_cancel_active_script(config, tmp_path, action):
+    manifest, _ = config
+    script = tmp_path / "demo.py"
+    marker = tmp_path / "pid"
+    # Block inside the planning interpreter or a separately tracked parallel stage.
+    script.write_text('''
+import os, signal, sys, time
+from pathlib import Path
+from praxic import experiment_main, python_stage
+
+def block():
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    Path(__file__).with_name("pid").write_text(str(os.getpid()))
+    time.sleep(20)
+
+@python_stage
+def seed(inputs):
+    block()
+
+def experiment(run):
+    return seed(run)
+
+if __name__ == "__main__":
+    assert sys.flags.safe_path
+    if "--count" in sys.argv:
+        block()
+    raise SystemExit(experiment_main(experiment))
+''')
+    doc = json.loads(manifest.read_text())
+    doc["jobs"]["demo"].update(cores=2, sha256=hashlib.sha256(script.read_bytes()).hexdigest())
+    manifest.write_text(json.dumps(doc))
+    cancelled = threading.Event()
+    with job_server.open_jobs(*config) as jobs, ThreadPoolExecutor(1) as pool:
+        future = pool.submit(jobs.request, action, "demo", "once", cancelled=cancelled)
+        try:
+            deadline = time.monotonic() + 8
+            while not marker.exists() and not future.done() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert marker.exists()
+        finally:
+            cancelled.set()
+        assert future.result(timeout=3) == {"status": "cancelled"}
+        stat = Path(f"/proc/{int(marker.read_text())}/stat")
+        # A killed grandchild may briefly remain a zombie until reaped by init.
+        deadline = time.monotonic() + 1
+        while stat.exists():
+            try:
+                if stat.read_text().split()[2] in ("Z", "X"):
+                    break
+            except FileNotFoundError:
+                break
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+    with job_server.open_jobs(*config) as jobs:
+        assert jobs.request(action, "demo", "once") == {"status": "cancelled"}
+        assert jobs.request(action, "demo", "again") == {"status": "limit_reached"}
+        other = "plan_job" if action == "execute_job" else "execute_job"
+        assert jobs.request(other, "demo", "once") == {"status": "request_conflict"}
+
+
+@pytest.mark.parametrize("action", ["plan_job", "execute_job"])
+def test_cancel_before_script_spawn(config, tmp_path, action):
+    cancelled = threading.Event()
+    cancelled.set()
+    with job_server.open_jobs(*config) as jobs:
+        assert jobs.request(action, "demo", "once", cancelled=cancelled) == {"status": "cancelled"}
+        assert jobs.request(action, "demo", "once") == {"status": "cancelled"}
+        assert jobs.request(action, "demo", "again") == {"status": "limit_reached"}
+    assert not (tmp_path / "calls").exists()
+
+
+def test_unknown_cleanup_blocks_new_jobs(config, monkeypatch):
+    cancelled = threading.Event()
+
+    class Process:
+        returncode = None
+
+        def __init__(self, *args, **kwargs):
+            cancelled.set()
+
+    def failed_stop(proc, directory):
+        raise OSError("cleanup failed")
+
+    monkeypatch.setattr(launch.subprocess, "Popen", Process)
+    monkeypatch.setattr(launch, "_stop", failed_stop)
+    with job_server.open_jobs(*config) as jobs:
+        with pytest.raises(RuntimeError, match="cleanup"):
+            jobs.request("plan_job", "demo", "once", cancelled=cancelled)
+        assert jobs.request("plan_job", "demo", "once") == {"status": "unresolved"}
+        assert jobs.request("execute_job", "demo", "another") == {"status": "unresolved"}
+
+
+def test_repeated_cancellation_holds_lock_until_recorded(config, monkeypatch):
+    pytest.importorskip("anyio")
+    started, stopping, release = threading.Event(), threading.Event(), threading.Event()
+
+    def plan(script, *, cancelled, **options):
+        started.set()
+        assert cancelled.wait(5)
+        stopping.set()
+        assert release.wait(5)
+        return {"status": "cancelled", "error": "private diagnostics", "script": str(script)}
+
+    monkeypatch.setattr(launch, "plan_script", plan)
+
+    async def exercise(jobs):
+        lock = asyncio.Lock()
+        args = {"job": "demo", "request_id": "once"}
+        task = asyncio.create_task(job_server._call(jobs, lock, "plan_job", args))
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            task.cancel()
+            assert await asyncio.to_thread(stopping.wait, 3)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+            assert await job_server._call(jobs, lock, "list_jobs", {}) == {"status": "busy"}
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert await job_server._call(jobs, lock, "plan_job", args) == {"status": "cancelled"}
+
+    with job_server.open_jobs(*config) as jobs:
+        asyncio.run(exercise(jobs))
 
 
 def test_required_flags_and_optional_sdk(config, monkeypatch, capsys):

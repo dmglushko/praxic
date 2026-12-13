@@ -161,6 +161,13 @@ Reservations commit before launch. Timeouts, failures and cancellations cost
 an attempt. Runs use fresh `run-N` directories numbered across all requests,
 including plans. Existing directories are never reused.
 
+Cancelling an active MCP request stops a script plan, script run or workflow
+run. The server signals the launch process group and stops tracked parallel
+stage groups. Other calls return `busy` until cleanup and ledger recording
+finish. Retry with the same ID to read the saved `cancelled` status or the
+result if the job finished first. Already written files and cache entries
+can remain. Code that starts an untracked session can escape cleanup.
+
 Preserve the complete root across restarts. A new empty root grants a fresh
 budget. If a reservation has no recorded outcome, `unresolved` blocks new
 launches. A child may still be running. Stop the service, check processes

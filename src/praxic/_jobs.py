@@ -78,7 +78,7 @@ def open_jobs(manifest: Path, root: Path):
 
 def _summary(result):
     status = result.get("status")
-    if status not in ("complete", "partial", "planned", "failed", "timeout", "budget_exceeded"):
+    if status not in ("complete", "partial", "planned", "failed", "timeout", "cancelled", "budget_exceeded"):
         status = "error"
     counts = {key: result[key] for key in ("branches", "new", "cached", "shared", "executed",
                                           "reused", "new_stage_executions")
@@ -124,7 +124,7 @@ class Jobs:
                 for name, job in self.jobs.items()
             ]}
 
-    def request(self, action, job, request_id):
+    def request(self, action, job, request_id, *, cancelled=None):
         if (action not in _LIMIT or not isinstance(job, str) or job not in self.jobs
                 or not isinstance(request_id, str) or not re.fullmatch(IDENTIFIER, request_id)):
             return {"status": "invalid_request"}
@@ -146,27 +146,37 @@ class Jobs:
                 if used >= spec[_LIMIT[action]]:
                     return {"status": "limit_reached"}
                 try:
-                    _check_files(self.project, spec)
+                    perform = self._prepare(action, spec, cancelled)
                 except (ValueError, OSError, RuntimeError):
                     return {"status": "pin_mismatch"}
                 number = db.execute("INSERT INTO requests(token, job, action) VALUES (?, ?, ?)",
                                     (request_id, job, action)).lastrowid
 
-            script = self.project / spec["script"]
-            options = {"cache": self.root / "cache", "timeout": spec["timeout"], "use_config": False}
             try:
-                if action == "plan_job":
-                    result = _summary(launch.plan_script(script, **options))
-                else:
-                    out = self.root / f"run-{number}"
-                    result = _summary(launch.run_script(
-                        script, out=out, cores=spec["cores"],
-                        max_new_stage_executions=spec["max_new_stage_executions"], **options))
-                    if (result["status"] in ("complete", "partial", "failed")
-                            and (out / "report.json").is_file()):
-                        result["report"] = f"{out.name}/report.json"
+                result = perform(number)
             except (OSError, ValueError, OverflowError):
                 result = {"status": "error"}
             with db:
                 db.execute("UPDATE requests SET result = ? WHERE id = ?", (json.dumps(result), number))
             return result
+
+    def _prepare(self, action, spec, cancelled):
+        """Check pins inside the reservation transaction, defer launch until commit."""
+        _check_files(self.project, spec)
+        script = self.project / spec["script"]
+
+        def perform(number):
+            options = {"cache": self.root / "cache", "timeout": spec["timeout"], "use_config": False,
+                       "cancelled": cancelled}
+            if action == "plan_job":
+                return _summary(launch.plan_script(script, **options))
+            out = self.root / f"run-{number}"
+            result = _summary(launch.run_script(
+                script, out=out, cores=spec["cores"],
+                max_new_stage_executions=spec["max_new_stage_executions"], **options))
+            if (result["status"] in ("complete", "partial", "failed")
+                    and (out / "report.json").is_file()):
+                result["report"] = f"{out.name}/report.json"
+            return result
+
+        return perform

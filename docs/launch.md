@@ -79,3 +79,8 @@ raise `ValueError`. Filesystem and process startup errors can raise `OSError`.
 A successful run includes the saved report path, branch count and executed,
 cached and reused request counts. With a budget, `new_stage_executions` reports
 reservations when the script returned control to the launcher.
+
+Both functions accept a `threading.Event` as the optional `cancelled` argument.
+Set the event to prevent a pending launch or stop a running script with the
+same process group cleanup used for timeouts. A cancelled call returns
+`ok=False` and `status="cancelled"`.

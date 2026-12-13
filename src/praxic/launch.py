@@ -11,6 +11,8 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -30,21 +32,23 @@ _BUDGET_NOTE = "Counts new stage requests. Warmups and repeats can start multipl
 def plan_script(
     script: _Path, *, cache: _Path | None = None, select: _Select | None = None,
     max_branches: int | None = None, timeout: float | None = None, use_config: bool = True,
+    cancelled: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Run a trusted script's --count. The discovered work is an estimate, possibly partial."""
-    return _launch(script, None, cache, select, max_branches, timeout, None, None, use_config)
+    return _launch(script, None, cache, select, max_branches, timeout, None, None, use_config, cancelled)
 
 
 def run_script(
     script: _Path, *, out: _Path, cache: _Path | None = None, select: _Select | None = None,
     max_branches: int | None = None, timeout: float | None = None, cores: int | None = None,
     max_new_stage_executions: int | None = None, use_config: bool = True,
+    cancelled: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Run a trusted local experiment once. The request budget includes failed starts."""
     if out is None or os.path.lexists(out):
         raise ValueError(f"--out must be a new directory: {out}")
     return _launch(script, Path(out).resolve(), cache, select, max_branches, timeout,
-                   cores, max_new_stage_executions, use_config)
+                   cores, max_new_stage_executions, use_config, cancelled)
 
 
 def _selectors(select: _Select | None) -> list[str]:
@@ -77,17 +81,48 @@ def _child() -> None:
 def _stop(proc: subprocess.Popen[bytes], directory: Path) -> None:
     # Some parallel stages run in dedicated sessions. Also kill the original
     # group after its leader exits, since a grandchild may ignore SIGTERM.
-    groups = {proc.pid}
-    groups.update(int(p.name[6:]) for p in directory.glob("group-*"))
+    groups = {int(p.name[6:]) for p in directory.glob("group-*")}
     with contextlib.suppress(ProcessLookupError):
         os.killpg(proc.pid, signal.SIGTERM)
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        proc.wait(timeout=0.5)
+    # Keep the leader's PID reserved until the last signal to its group.
+    deadline = time.monotonic() + 0.5
+    while time.monotonic() < deadline:
+        if os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+            break
+        time.sleep(0.01)
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait()
+    # The leader can register another stage during graceful shutdown.
     groups.update(int(p.name[6:]) for p in directory.glob("group-*"))
     for group in groups:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(group, signal.SIGKILL)
-    proc.wait()
+
+
+def _wait(proc: subprocess.Popen[bytes], directory: Path, timeout: float | None,
+          cancelled: threading.Event | None) -> str | None:
+    """Return only after the child exits or its process groups have been stopped."""
+    try:
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while cancelled is None or not cancelled.is_set():
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if cancelled is not None:
+                remaining = 0.1 if remaining is None else min(0.1, remaining)
+            try:
+                proc.wait(timeout=remaining)
+                return None
+            except subprocess.TimeoutExpired:
+                if deadline is not None and time.monotonic() >= deadline:
+                    return "timeout"
+        return "cancelled"
+    finally:
+        if proc.returncode is None:
+            try:
+                _stop(proc, directory)
+            except (OSError, ValueError, OverflowError) as exc:
+                # Unknown child state must leave the ledger reservation unresolved.
+                raise RuntimeError("Could not confirm process group cleanup") from exc
 
 
 def _summary(stdout: BinaryIO) -> dict[str, Any]:
@@ -120,6 +155,7 @@ def _summary(stdout: BinaryIO) -> dict[str, Any]:
 def _launch(
     script: _Path, out: Path | None, cache: _Path | None, select: _Select | None,
     max_branches: int | None, timeout: float | None, cores: int | None, limit: int | None, use_config: bool,
+    cancelled: threading.Event | None,
 ) -> dict[str, Any]:
     path = Path(script).absolute()
     if not path.is_file():
@@ -158,18 +194,17 @@ def _launch(
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
         directory = Path(tmp)
         bootstrap = "import sys; sys.path.insert(0, sys.argv.pop(1)); from praxic.launch import _child; _child()"
-        command = [sys.executable, "-c", bootstrap, str(Path(__file__).resolve().parents[1]),
+        command = [sys.executable, "-P", "-c", bootstrap, str(Path(__file__).resolve().parents[1]),
                    tmp, "" if limit is None else str(limit), root, *args]
+        if cancelled is not None and cancelled.is_set():
+            return dict(result, status="cancelled", error="Script cancelled")
         proc = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
                                 start_new_session=True)
-        try:
-            proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            _stop(proc, directory)
+        reason = _wait(proc, directory, timeout, cancelled)
+        if reason == "cancelled":
+            return dict(result, status=reason, error="Script cancelled")
+        if reason == "timeout":
             return dict(result, status="timeout", error=f"Script timed out after {timeout:g} seconds")
-        except BaseException:
-            _stop(proc, directory)
-            raise
         data = _summary(stdout)
         result["returncode"] = proc.returncode
         if limit is not None and (directory / "used").exists():

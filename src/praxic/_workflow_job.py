@@ -1,17 +1,15 @@
 """Approved workflow jobs on the script server's locked reservation ledger."""
 
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 import fcntl
 import json
 import math
 import os
 from pathlib import Path
 import re
-import sqlite3
 import subprocess
 import sys
 import tempfile
-import time
 
 from . import _jobs, launch
 from .project import _file, _local
@@ -101,45 +99,17 @@ class Jobs(_jobs.Jobs):
             row["kind"] = "workflow" if "workflow" in self.jobs[row["job"]] else "script"
         return result
 
-    def request(self, action, job, request_id, *, cancelled=None):
-        if not isinstance(job, str) or "workflow" not in self.jobs.get(job, {}):
-            return super().request(action, job, request_id)
-        if (action not in _jobs._LIMIT or not isinstance(request_id, str)
-                or not re.fullmatch(_jobs.IDENTIFIER, request_id)):
-            return {"status": "invalid_request"}
-        spec = self.jobs[job]
-        with closing(sqlite3.connect(self.uri, uri=True)) as db:
-            with db:
-                db.execute("BEGIN IMMEDIATE")
-                prior = db.execute("SELECT job, action, result FROM requests WHERE token = ?",
-                                   (request_id,)).fetchone()
-                if prior:
-                    if prior[:2] != (job, action):
-                        return {"status": "request_conflict"}
-                    return json.loads(prior[2]) if prior[2] else {"status": "unresolved"}
-                if db.execute("SELECT 1 FROM requests WHERE result IS NULL").fetchone():
-                    return {"status": "unresolved"}
-                used, = db.execute("SELECT count(*) FROM requests WHERE job = ? AND action = ?",
-                                   (job, action)).fetchone()
-                if used >= spec[_jobs._LIMIT[action]]:
-                    return {"status": "limit_reached"}
-                try:
-                    workflow = _check_workflow(self.project, spec, self.manifest, self.root)
-                except (ValueError, OSError, RuntimeError):
-                    return {"status": "pin_mismatch"}
-                number = db.execute("INSERT INTO requests(token, job, action) VALUES (?, ?, ?)",
-                                    (request_id, job, action)).lastrowid
+    def _prepare(self, action, spec, cancelled):
+        if "workflow" not in spec:
+            return super()._prepare(action, spec, cancelled)
+        workflow = _check_workflow(self.project, spec, self.manifest, self.root)
 
+        def perform(number):
             if action == "plan_job":
-                result = {"status": "planned", "branches": workflow.branches, "nodes": len(workflow.nodes)}
-            else:
-                try:
-                    result = _run(workflow.path, spec, self.root / f"run-{number}", cancelled)
-                except (OSError, ValueError, OverflowError):
-                    result = {"status": "error"}
-            with db:
-                db.execute("UPDATE requests SET result = ? WHERE id = ?", (json.dumps(result), number))
-            return result
+                return {"status": "planned", "branches": workflow.branches, "nodes": len(workflow.nodes)}
+            return _run(workflow.path, spec, self.root / f"run-{number}", cancelled)
+
+        return perform
 
 
 def _child():
@@ -161,7 +131,7 @@ def _run(path, spec, out, cancelled):
     bootstrap = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
                  "from praxic._workflow_job import _child; _child()")
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as stdout:
-        command = [sys.executable, "-c", bootstrap, str(Path(__file__).resolve().parents[1]), tmp,
+        command = [sys.executable, "-P", "-c", bootstrap, str(Path(__file__).resolve().parents[1]), tmp,
                    "workflow", "run", str(path), "--json", "--summary-only", "--out", str(out),
                    "--cache-dir", str(cache), "--cores", str(spec["cores"]),
                    "--max-new-stage-executions", str(spec["max_new_stage_executions"])]
@@ -169,23 +139,9 @@ def _run(path, spec, out, cancelled):
             return {"status": "cancelled"}
         proc = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=stdout,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
-        try:
-            deadline = time.monotonic() + spec["timeout"]
-            while True:
-                if cancelled is not None and cancelled.is_set():
-                    launch._stop(proc, Path(tmp))
-                    return {"status": "cancelled"}
-                remaining = deadline - time.monotonic()
-                try:
-                    proc.wait(timeout=min(remaining, 0.1))
-                    break
-                except subprocess.TimeoutExpired:
-                    if time.monotonic() >= deadline:
-                        launch._stop(proc, Path(tmp))
-                        return {"status": "timeout"}
-        except BaseException:
-            launch._stop(proc, Path(tmp))
-            raise
+        reason = launch._wait(proc, Path(tmp), spec["timeout"], cancelled)
+        if reason is not None:
+            return {"status": reason}
         stdout.seek(0)
         data = json.load(stdout)
     if not isinstance(data, dict) or data.get("out") != str(out):

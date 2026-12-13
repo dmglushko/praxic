@@ -2,12 +2,44 @@
 
 import argparse
 import asyncio
+from contextlib import suppress
 from pathlib import Path
 import sqlite3
 import threading
 
 from ._jobs import IDENTIFIER
 from ._workflow_job import open_jobs
+
+
+async def _call(jobs, lock, name, arguments):
+    from anyio import CancelScope
+
+    if lock.locked():
+        return {"status": "busy"}
+    async with lock:
+        cancelled = threading.Event()
+
+        def work():
+            try:
+                if name == "list_jobs":
+                    return jobs.discover()
+                return jobs.request(name, cancelled=cancelled, **arguments)
+            except Exception:
+                # Do not forward SDK exception details, paths or experiment diagnostics.
+                return {"status": "service_error"}
+
+        worker = asyncio.get_running_loop().run_in_executor(None, work)
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            cancelled.set()
+            # MCP cancels an AnyIO scope. Also tolerate repeated Task.cancel()
+            # while the thread stops process groups and commits the result.
+            with CancelScope(shield=True):
+                while not worker.done():
+                    with suppress(asyncio.CancelledError):
+                        await asyncio.shield(worker)
+            raise
 
 
 async def _serve(jobs):
@@ -41,21 +73,7 @@ async def _serve(jobs):
     async def call(name, arguments):
         if name not in descriptions:
             return {"status": "invalid_request"}
-        if lock.locked():
-            return {"status": "busy"}
-        async with lock:
-            try:
-                if name == "list_jobs":
-                    return await asyncio.to_thread(jobs.discover)
-                cancelled = threading.Event()
-                try:
-                    return await asyncio.to_thread(jobs.request, name, cancelled=cancelled, **arguments)
-                except asyncio.CancelledError:
-                    cancelled.set()
-                    raise
-            except Exception:
-                # Do not forward SDK exception details, paths or experiment diagnostics.
-                return {"status": "service_error"}
+        return await _call(jobs, lock, name, arguments)
 
     async with stdio_server() as (read, write):
         await server.run(read, write, server.create_initialization_options())
