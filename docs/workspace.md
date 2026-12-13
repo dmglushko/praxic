@@ -23,9 +23,28 @@ while an editor loads them or follows references.
   writes no plan and starts no work.
 - Select a figure, table or citation and choose **Show source run** to find
   the first indexed report with the recorded SHA-256. A figure can also
-  locate its source table. These links survive a move or rename. Use
-  [figure checks](figures.md), [table checks](tables.md) or
-  [citation checks](citations.md) to verify the evidence itself.
+  locate its source table. These links survive a move or rename.
+
+## Check a result
+
+With the matching sources in the scan, choose **Check figure**, **Check
+table** or **Check citation**. The browser reads the indexed documents again.
+For an export it reads only the adjacent `table.csv` or `figure.svg` files
+(up to 16 MiB each). If a document has changed, refresh the workspace.
+A missing link can mean the source changed, was excluded by a limit, or
+is outside this folder. The check names the exact sources used.
+
+A figure appears only if it matches the output rederived from the report
+and table. Use the arrow keys to select a point, or click repeatedly to
+cycle overlapping points. In a table, select a cell to see the recorded
+value. **Open branch** shows the original row in the saved `report.json`.
+A renamed column still leads to the corresponding output. Citations show
+the source coverage, including selections and limits.
+
+These checks verify the recorded transformation or citation. They do not
+read referenced artifacts, execute modules or assess scientific validity.
+See [figure checks](figures.md), [table checks](tables.md) and
+[citation checks](citations.md) for the corresponding CLI operations.
 
 ## Headless listing
 

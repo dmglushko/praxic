@@ -844,9 +844,35 @@ def check_figure(
     raises ValueError.
     """
     expected = _normalize(declaration) if declaration is not None else None
+    issues: list[str] = []
+
+    def read(path: Path, what: str) -> bytes | None:
+        try:
+            return _read_regular(path)
+        except OSError as exc:
+            issues.append(f"cannot read {what}: {exc.strerror or exc}")
+            return None
+
+    report_file = _report_file(run)
+    folder = _table_dir(table_dir)
+    if not isinstance(destination, (str, os.PathLike)):
+        raise TypeError("destination must be a path")
+    target = Path(destination)
+    return _check_figure_bytes(
+        read(report_file, "report"),
+        read(folder / TABLE_FILE, f"table {TABLE_FILE}"),
+        read(folder / TABLE_PROVENANCE_FILE, f"table {TABLE_PROVENANCE_FILE}"),
+        read(target / FIGURE_FILE, FIGURE_FILE),
+        read(target / PROVENANCE_FILE, f"figure {PROVENANCE_FILE}"),
+        expected=expected, read_issues=issues,
+    )
+
+
+def _check_figure_bytes(raw, table, table_provenance_raw, figure, provenance_raw, *, expected=None, read_issues=()):
+    """Rederive a figure from one set of captured files without touching the filesystem."""
     result: dict[str, Any] = {
         "format": CHECK_FORMAT, "version": RESULT_VERSION, "status": "incomplete",
-        "mismatches": [], "issues": [],
+        "mismatches": [], "issues": list(read_issues),
         "source_sha256": None, "table_sha256": None, "table_provenance_sha256": None,
         "figure_sha256": None, "provenance_sha256": None,
         "claimed": {"source_sha256": None, "table_sha256": None, "table_provenance_sha256": None,
@@ -855,26 +881,11 @@ def check_figure(
     }
     mismatches, issues = result["mismatches"], result["issues"]
 
-    def read(path: Path, what: str, key: str) -> bytes | None:
-        try:
-            data = _read_regular(path)
-        except OSError as exc:
-            issues.append(f"cannot read {what}: {exc.strerror or exc}")
-            return None
-        result[key] = sha256(data).hexdigest()
-        return data
-
-    report_file = _report_file(run)
-    folder = _table_dir(table_dir)
-    if not isinstance(destination, (str, os.PathLike)):
-        raise TypeError("destination must be a path")
-    target = Path(destination)
-    raw = read(report_file, "report", "source_sha256")
-    table = read(folder / TABLE_FILE, f"table {TABLE_FILE}", "table_sha256")
-    table_provenance_raw = read(folder / TABLE_PROVENANCE_FILE, f"table {TABLE_PROVENANCE_FILE}",
-                                "table_provenance_sha256")
-    figure = read(target / FIGURE_FILE, FIGURE_FILE, "figure_sha256")
-    provenance_raw = read(target / PROVENANCE_FILE, f"figure {PROVENANCE_FILE}", "provenance_sha256")
+    for key, data in (("source_sha256", raw), ("table_sha256", table),
+                      ("table_provenance_sha256", table_provenance_raw),
+                      ("figure_sha256", figure), ("provenance_sha256", provenance_raw)):
+        if data is not None:
+            result[key] = sha256(data).hexdigest()
 
     provenance = stored = None
     if provenance_raw is not None:

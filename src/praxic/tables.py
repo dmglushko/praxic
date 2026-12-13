@@ -513,14 +513,7 @@ def check_table(
     (something could not be read or rederived). Invalid `columns` raise ValueError.
     """
     expected = _normalize(columns) if columns is not None else None
-    result: dict[str, Any] = {
-        "format": CHECK_FORMAT, "version": RESULT_VERSION, "status": "incomplete",
-        "mismatches": [], "issues": [],
-        "source_sha256": None, "table_sha256": None, "provenance_sha256": None,
-        "claimed": {"source_sha256": None, "table_sha256": None, "declaration_sha256": None},
-        "declaration_sha256": None, "rows": None,
-    }
-    mismatches, issues = result["mismatches"], result["issues"]
+    issues: list[str] = []
 
     def read(path: Path, what: str) -> bytes | None:
         try:
@@ -536,6 +529,20 @@ def check_table(
     raw = read(report_file, "report")
     table = read(folder / TABLE_FILE, TABLE_FILE)
     provenance_raw = read(folder / PROVENANCE_FILE, PROVENANCE_FILE)
+    return _check_table_bytes(raw, table, provenance_raw, expected=expected, read_issues=issues)
+
+
+def _check_table_bytes(raw, table, provenance_raw, *, expected=None, read_issues=()):
+    """Check the supplied bytes without reopening files, including in the workspace browser."""
+    result: dict[str, Any] = {
+        "format": CHECK_FORMAT, "version": RESULT_VERSION, "status": "incomplete",
+        "mismatches": [], "issues": list(read_issues),
+        "source_sha256": None, "table_sha256": None, "provenance_sha256": None,
+        "claimed": {"source_sha256": None, "table_sha256": None, "declaration_sha256": None},
+        "declaration_sha256": None, "rows": None,
+    }
+    mismatches, issues = result["mismatches"], result["issues"]
+
     if raw is not None:
         result["source_sha256"] = sha256(raw).hexdigest()
     if table is not None:

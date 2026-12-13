@@ -16,9 +16,9 @@ __all__ = ["check_citation", "cite_result"]
 _Object = dict[str, Any]
 
 
-def _read(path: Path) -> tuple[bytes, _Object]:
+def _read(path: Path | bytes) -> tuple[bytes, _Object]:
     try:
-        raw = path.read_bytes()
+        raw = path if isinstance(path, bytes) else path.read_bytes()
         data = load_json(raw.decode("utf-8"))
     except (OSError, ValueError, RecursionError):
         raise ValueError("Cannot read strict UTF-8 JSON evidence") from None
@@ -114,13 +114,20 @@ def _result(value: Any) -> _Object:
 
 def cite_result(run: str | Path, *, branch: int, output: str | list[str | int] | tuple[str | int, ...]) -> _Object:
     """Cite a saved branch index and literal field or sequence of path components."""
+    return _cite(run, branch=branch, output=output)
+
+
+def _cite(run: str | Path | bytes, *, branch: int, output: str | list | tuple) -> _Object:
     if type(branch) is not int or branch < 0:
         raise ValueError("Expected a nonnegative branch index")
     parts = [output] if isinstance(output, str) else output
     if not isinstance(parts, (list, tuple)) or not parts:
         raise ValueError("Expected a nonempty output path")
-    path = Path(run)
-    raw, report = _read(path / "report.json" if path.is_dir() else path)
+    if isinstance(run, bytes):
+        raw, report = _read(run)
+    else:
+        path = Path(run)
+        raw, report = _read(path / "report.json" if path.is_dir() else path)
     coverage = _coverage(report)
     row = next((b for b in report["branches"] if b["index"] == branch), None)
     if row is None:
@@ -136,6 +143,10 @@ def cite_result(run: str | Path, *, branch: int, output: str | list[str | int] |
 
 def check_citation(run: str | Path, citation: str | Path | _Object) -> _Object:
     """Reconstruct a citation from one read of the report. Never resolve artifacts."""
+    return _check_citation(run, citation)
+
+
+def _check_citation(run: str | Path | bytes, citation: str | Path | _Object) -> _Object:
     try:
         if isinstance(citation, (str, Path)):
             _, citation = _read(Path(citation))
@@ -147,7 +158,7 @@ def check_citation(run: str | Path, citation: str | Path | _Object) -> _Object:
                 or not isinstance(citation.get("result"), dict)
                 or not isinstance(citation.get("coverage"), str)):
             raise ValueError("Invalid citation")
-        expected = cite_result(run, branch=citation["branch"], output=citation["output"])
+        expected = _cite(run, branch=citation["branch"], output=citation["output"])
         # JSON spelling distinguishes true, 1, 1.0 and signed zero unlike Python equality.
         matches = json.dumps(expected, sort_keys=True) == json.dumps(citation, sort_keys=True, allow_nan=False)
     except (KeyError, ValueError, TypeError, RecursionError, OverflowError):

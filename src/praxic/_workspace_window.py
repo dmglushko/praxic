@@ -373,6 +373,8 @@ class WorkspaceWindow(QMainWindow):
         page = QWidget()
         page.setObjectName("description")
         card = layout(page, margins=(0, 5, 6, 8), gap=10)
+        self.sources = {}
+        self.check_action = None
         self.open_button.setVisible(bool(doc))
         self.raw_button.hide()
         self.queue_button.hide()
@@ -401,7 +403,7 @@ class WorkspaceWindow(QMainWindow):
                 card.addLayout(row)
             card.addWidget(divider())
             self._links(doc, card)
-            action = _action(doc)
+            action = self.check_action or _action(doc)
             self.open_button.setText(action or "View JSON")
             self.open_button.setAccessibleName(self.open_button.text())
             self.raw_button.setVisible(bool(action))
@@ -421,14 +423,18 @@ class WorkspaceWindow(QMainWindow):
                 continue
             matches = [d for d in self.index["items"] if d["kind"] == kind and d["sha256"] == doc[key]]
             if not matches:
-                card.addWidget(text(f"No matching {name} in this scan.", "muted", wrap=True))
+                card.addWidget(text(f"No matching {name}. It may have changed or be outside this scan.",
+                                    "muted", wrap=True))
                 continue
+            self.sources[kind] = matches[0]
             link = button(f" Show {name}", image="right", role="link",
                           action=lambda checked=False, item=matches[0]: self.reveal(item))
             link.setToolTip(matches[0]["path"])
             card.addWidget(link)
-        if "report_sha256" in doc:
-            card.addWidget(text("A matching digest locates the source. It does not verify the result.",
+        if "run" in self.sources and (doc["kind"] != "figure-provenance" or "table-provenance" in self.sources):
+            kind = doc["kind"].split("-")[0]
+            self.check_action = f"Check {kind}…"
+            card.addWidget(text(f"Check the {kind} against the saved evidence before relying on it.",
                                 "caption", wrap=True))
 
     def reveal(self, item):
@@ -440,9 +446,17 @@ class WorkspaceWindow(QMainWindow):
         doc = self.current()
         if not doc:
             return
-        if not _action(doc):
+        if not self.check_action and not _action(doc):
             return self.show_json()
         try:
+            if self.check_action:
+                from ._workspace_evidence import EvidenceForm
+
+                form = EvidenceForm(self, doc, self.sources)
+                try:
+                    return form.exec()
+                finally:
+                    form.deleteLater()
             path = self.root / doc["path"]
             kind = doc["kind"]
             if kind == "queue-status" and doc.get("queue_fingerprint"):

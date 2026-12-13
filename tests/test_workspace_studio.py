@@ -7,17 +7,20 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6.QtWidgets")
-from PySide6.QtCore import QEvent, QThreadPool, QTimer
+from PySide6.QtCore import QEvent, QThreadPool, QTimer, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPlainTextEdit, QPushButton
 
-from praxic import Cache, cite_result, cli, create_project, create_study, run_workflow, studio
+from praxic import (
+    Cache, cite_result, cli, create_project, create_study, export_figure, export_table, run_workflow, studio,
+)
 from praxic._module_window import ModuleWindow
 from praxic._queue_window import QueueWindow
 from praxic._studio import StudioWindow, apply_style
 from praxic._study_window import StudyWindow
 from praxic._workflow_results import ResultsForm
 from praxic._workflow_window import WorkflowWindow
+from praxic._workspace_evidence import EvidenceForm
 from praxic._workspace_window import WorkspaceWindow, _GROUP
 from praxic.workspace import KINDS
 
@@ -68,6 +71,9 @@ def dialog(action, inspect):
 
     def interact():
         modal = QApplication.activeModalWidget()
+        if type(modal).__name__ == "_Wait":
+            QTimer.singleShot(30, interact)
+            return
         try:
             inspect(modal)
         except Exception as exc:
@@ -208,7 +214,13 @@ def test_reveal_exact_report_and_inert_json(root, app):
         raw = modal.findChild(QPlainTextEdit)
         assert raw.isReadOnly() and json.loads(raw.toPlainText()) == citation
 
-    dialog(browser.open_selected, read)
+    dialog(browser.raw_button.click, read)
+
+    def check(modal):
+        assert isinstance(modal, EvidenceForm) and modal.result["status"] == "verified"
+        assert modal.branch == 1 and modal.output == "mae"
+
+    dialog(browser.open_selected, check)
     link, = [b for b in browser.inspector.widget().findChildren(QPushButton) if "source run" in b.text()]
     link.click()
     assert browser.current()["path"] == "demand/run/report.json"
@@ -223,6 +235,93 @@ def test_reveal_exact_report_and_inert_json(root, app):
     browser.refresh()
     select(browser, "citation")
     assert not browser.inspector.widget().findChildren(QPushButton)
+
+
+@pytest.fixture
+def plotted(root):
+    out = root / "demand/run"
+    run_workflow(root / "demand", out=out, cache=Cache(root.parent / "cache"))
+    table, figure = root / "values", root / "plot"
+    assert export_table(out, table, columns={"count": "terms", "error": "mae"})["status"] == "exported"
+    assert export_figure(out, table, figure, x="count", y="error")["status"] == "exported"
+    return out, table, figure
+
+
+def test_checked_table_and_figure_open_the_actual_output_branch(root, plotted):
+    before = {p: p.stat().st_mtime_ns for p in root.rglob("*")}
+    browser = WorkspaceWindow(root)
+    browser.show()
+    select(browser, "table-provenance")
+    assert browser.open_button.text() == "Check table…"
+
+    def result(form):
+        assert isinstance(form, ResultsForm)
+        index = form.table.currentIndex()
+        assert form.table.model().names[index.column()] == "mae"
+        assert form.table.model().rows[index.row()][0] == 2
+
+    def table(form):
+        assert isinstance(form, EvidenceForm) and form.result["status"] == "verified"
+        form.table.setCurrentIndex(form.table.model().index(2, 2))
+        assert form.branch == 2 and form.output == "mae"
+        assert "error =" in form.point.text()
+        dialog(form.open_branch.click, result)
+
+    dialog(browser.open_selected, table)
+    select(browser, "figure-provenance")
+
+    def figure(form):
+        assert form.result["status"] == "verified"
+        QTest.keyClick(form.canvas, Qt.Key.Key_Home)
+        for _ in range(2):
+            QTest.keyClick(form.canvas, Qt.Key.Key_Right)
+        assert form.canvas.current_branch == form.branch == 2
+        dialog(lambda: QTest.keyClick(form.canvas, Qt.Key.Key_Return), result)
+
+    dialog(browser.open_selected, figure)
+    assert {p: p.stat().st_mtime_ns for p in root.rglob("*")} == before
+
+
+def test_changed_companions_are_never_rendered(root, plotted, monkeypatch):
+    from praxic._figure_view import FigureView
+
+    monkeypatch.setattr(FigureView, "set_figure", lambda *a: pytest.fail("unverified image reached Qt"))
+    _, table, figure = plotted
+    browser = WorkspaceWindow(root)
+    browser.show()
+    select(browser, "figure-provenance")
+    svg = figure / "figure.svg"
+    original = svg.read_bytes()
+    svg.write_text("<svg/>")
+
+    def mismatch(modal):
+        assert modal.result["status"] == "mismatch"
+        assert not hasattr(modal, "canvas") and not hasattr(modal, "open_branch")
+
+    dialog(browser.open_selected, mismatch)
+    svg.write_bytes(original)
+    csv = table / "table.csv"
+    csv.write_bytes(csv.read_bytes() + b"\n")
+    dialog(browser.open_selected, mismatch)
+    select(browser, "table-provenance")
+    dialog(browser.open_selected, mismatch)
+    csv.symlink_to(csv.rename(root / "outside.csv"))
+    assert browser.open_selected() is None and browser.notice.property("severity") == "error"
+
+
+def test_recheck_before_opening_a_verified_branch(root, plotted):
+    out, _, _ = plotted
+    browser = WorkspaceWindow(root)
+    browser.show()
+    select(browser, "table-provenance")
+
+    def replace(form):
+        report = out / "report.json"
+        report.write_bytes(report.read_bytes() + b"\n")
+        form.open_branch.click()
+        assert "changed" in form.problem.text() and form.problem.isVisible()
+
+    dialog(browser.open_selected, replace)
 
 
 def test_limits_errors_and_changing_root(browser, root, monkeypatch):
