@@ -1,0 +1,219 @@
+"""Use the real dark workspace and its normal editor and queue routes."""
+
+import json
+import os
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+pytest.importorskip("PySide6.QtWidgets")
+from PySide6.QtCore import QEvent, QThreadPool, QTimer
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPlainTextEdit, QPushButton
+
+from praxic import Cache, cite_result, cli, create_project, create_study, run_workflow, studio
+from praxic._module_window import ModuleWindow
+from praxic._queue_window import QueueWindow
+from praxic._studio import StudioWindow, apply_style
+from praxic._study_window import StudyWindow
+from praxic._workflow_results import ResultsForm
+from praxic._workflow_window import WorkflowWindow
+from praxic._workspace_window import WorkspaceWindow, _GROUP
+from praxic.workspace import KINDS
+
+
+@pytest.fixture(scope="module")
+def app():
+    obj = QApplication.instance() or QApplication(["praxic-studio"])
+    apply_style(obj)
+    return obj
+
+
+@pytest.fixture
+def root(tmp_path, app, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "lab"
+    root.mkdir()
+    create_project(root / "demand", preset="time-series")
+    create_study(root / "notes.json", "Forecast validation")
+    plan = {"version": 1, "jobs": [{"id": "test", "workflow": "demand"}]}
+    (root / "queue.json").write_text(json.dumps(plan))
+    yield root
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Discard)
+    for window in app.topLevelWidgets():
+        if isinstance(window, (StudioWindow, WorkspaceWindow, WorkflowWindow, QueueWindow, ModuleWindow, StudyWindow)):
+            window.close()
+            window.deleteLater()
+    assert QThreadPool.globalInstance().waitForDone(5000)
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+
+
+@pytest.fixture
+def browser(root, app):
+    window = WorkspaceWindow(root)
+    window.show()
+    app.processEvents()
+    return window
+
+
+def select(browser, kind):
+    browser.reveal(next(d for d in browser.index["items"] if d["kind"] == kind))
+    QApplication.processEvents()
+    assert browser.current()["kind"] == kind
+
+
+def dialog(action, inspect):
+    failures = []
+
+    def interact():
+        modal = QApplication.activeModalWidget()
+        try:
+            inspect(modal)
+        except Exception as exc:
+            failures.append(exc)
+        finally:
+            if modal:
+                modal.accept()
+
+    QTimer.singleShot(0, interact)
+    action()
+    if failures:
+        raise failures[0]
+
+
+def test_browsing_is_passive_and_filterable(root, app):
+    marker = root / "executed"
+    (root / "demand/experiment/experiment.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+    files = sorted(root.rglob("*"))
+    browser = WorkspaceWindow(root)
+    browser.resize(902, 550)
+    browser.show()
+    app.processEvents()
+    assert set(_GROUP) == set(KINDS)
+    assert browser.grab().toImage().pixelColor(1, 1).lightness() < 45
+    assert browser.current()["kind"] == "workflow"
+    for i in range(len(browser.filters.buttons())):
+        browser.filters.button(i).click()
+        app.processEvents()
+        assert browser.group == i
+        assert browser.inspector.horizontalScrollBar().maximum() == 0
+    browser.filters.button(0).click()
+    QTest.keyClicks(browser.search, "validation")
+    assert [doc["path"] for doc in browser.model.rows] == ["notes.json"]
+    QTest.keyClicks(browser.search, "unknown")
+    assert browser.current() is None and browser.empty.isVisible() and browser.open_button.isHidden()
+    browser.search.clear()
+    select(browser, "workflow")
+    editor = browser.open_selected()
+    assert isinstance(editor, WorkflowWindow) and editor.draft.validate().branches == 4
+    assert sorted(root.rglob("*")) == files
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("kind,editor", [
+    ("workflow", WorkflowWindow), ("module", ModuleWindow), ("study", StudyWindow),
+    ("queue-plan", QueueWindow), ("config", StudioWindow),
+])
+def test_open_existing(browser, root, kind, editor):
+    select(browser, kind)
+    other = browser.open_selected()
+    assert isinstance(other, editor), browser.notice.text()
+    assert other.isVisible()
+    if kind == "config":
+        assert other.paths["project"] == root / "demand/praxic.json"
+        assert other.draft["preset"] == "time-series"
+    browser.close()
+    assert other.isVisible()
+
+
+def test_create_unsaved_queue_from_workflow(browser, root, monkeypatch):
+    target = root / "demand/batch.json"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(target), ""))
+    other = browser.queue_workflow()
+    assert isinstance(other, QueueWindow) and other.draft.dirty and other.process is None
+    assert other.draft.data["jobs"] == [{"id": "demand", "workflow": "workflow.json"}]
+    assert not target.exists() and not (target.parent / ".praxic_cache").exists()
+    assert other.save()
+    assert other.draft.validate()["jobs"][0]["id"] == "demand"
+    assert browser.queue_workflow() is None
+    assert "already exists" in browser.notice.text()
+    browser.reload.click()
+    assert "demand/batch.json" in {doc["path"] for doc in browser.index["items"]}
+
+
+def test_changed_document_requires_refresh(browser, root, monkeypatch):
+    target = root / "demand/workflow.json"
+    target.write_bytes(target.read_bytes() + b"\n")
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(root / "new.json"), ""))
+    for action in (browser.open_selected, browser.show_json, browser.queue_workflow):
+        assert action() is None
+        assert "changed" in browser.notice.text()
+    browser.reload.click()
+    assert browser.current()["kind"] == "workflow"
+    assert isinstance(browser.open_selected(), WorkflowWindow)
+    target.symlink_to(target.rename(root / "outside.json"))
+    assert browser.open_selected() is None
+    assert browser.notice.property("severity") == "error"
+
+
+def test_reveal_exact_report_and_inert_json(root, app):
+    out = root / "demand/run"
+    run_workflow(root / "demand", out=out, cache=Cache(root.parent / "cache"))
+    citation = cite_result(out, branch=1, output="mae")
+    (root / "point.json").write_text(json.dumps(citation))
+    browser = WorkspaceWindow(root)
+    browser.show()
+    select(browser, "citation")
+
+    def read(modal):
+        raw = modal.findChild(QPlainTextEdit)
+        assert raw.isReadOnly() and json.loads(raw.toPlainText()) == citation
+
+    dialog(browser.open_selected, read)
+    link, = [b for b in browser.inspector.widget().findChildren(QPushButton) if "source run" in b.text()]
+    link.click()
+    assert browser.current()["path"] == "demand/run/report.json"
+
+    def view(modal):
+        assert isinstance(modal, ResultsForm)
+        assert modal.summary["status"] == "complete"
+        assert modal.rerun.isHidden()
+
+    dialog(browser.open_selected, view)
+    (out / "report.json").write_bytes((out / "report.json").read_bytes() + b"\n")
+    browser.refresh()
+    select(browser, "citation")
+    assert not browser.inspector.widget().findChildren(QPushButton)
+
+
+def test_limits_errors_and_changing_root(browser, root, monkeypatch):
+    (root / "bad.json").write_text("PRIVATE")
+    with (root / "huge.json").open("wb") as stream:
+        stream.truncate(3 << 20)
+    browser.refresh()
+    assert browser.index["truncated"] and browser.notice.property("severity") == "warn"
+
+    def details(modal):
+        lines = modal.findChild(QPlainTextEdit).toPlainText()
+        assert "huge.json" in lines and "bad.json" in lines and "PRIVATE" not in lines
+
+    dialog(browser.details.click, details)
+    browser.refresh(root=root / "missing")
+    assert browser.root == root and browser.notice.property("severity") == "error"
+    browser.search.setText("missing")
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(root / "demand"))
+    browser.browse()
+    assert browser.root == root / "demand" and not browser.search.text()
+    assert browser.current()["path"] == "workflow.json"
+
+
+def test_entry_points(browser, app, root, monkeypatch):
+    monkeypatch.setattr(studio, "open_studio", lambda **options: options)
+    assert cli.main(["configure", "--workspace", str(root)]) == {"workspace": str(root)}
+    assert studio.main(["--workspace", str(root)])["workspace"] == str(root)
+    settings = StudioWindow()
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **kw: str(root))
+    assert isinstance(settings.open_workspace(), WorkspaceWindow)
+    menu = settings.workflows_button.menu()
+    assert "Browse workspace…" in [item.text() for item in menu.actions()]

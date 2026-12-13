@@ -12,6 +12,7 @@ from .config import SCOPES
 def studio_arguments(parser) -> None:
     options = parser.add_mutually_exclusive_group()
     options.add_argument("--scope", choices=SCOPES, default="project")
+    options.add_argument("--workspace", metavar="DIR", help="Browse local projects, studies, queues and evidence")
     options.add_argument("--workflow", metavar="PATH", help="Edit a workflow JSON file or project directory")
     options.add_argument("--module", metavar="PATH", help="Edit a module directory or module.json")
     options.add_argument("--study", metavar="FILE", help="Open a local research notebook")
@@ -22,7 +23,7 @@ def studio_arguments(parser) -> None:
     options.add_argument("--blank", metavar="DIR", help="Start a blank workflow in an existing folder")
 
 
-def open_studio(*, scope: str = "project", workflow=None, blank=None, queue=None, study=None,
+def open_studio(*, scope: str = "project", workspace=None, workflow=None, blank=None, queue=None, study=None,
                 new_queue=None, monitor=None, module=None, new_module=None) -> int:
     try:
         from ._studio import run
@@ -34,7 +35,7 @@ def open_studio(*, scope: str = "project", workflow=None, blank=None, queue=None
     if not any(os.environ.get(key) for key in ("DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM")):
         raise RuntimeError("No desktop display found. Use 'praxic config' for headless setup.")
     return run(scope, workflow=workflow, blank=blank, queue=queue, new_queue=new_queue, monitor=monitor,
-               module=module, new_module=new_module, study=study)
+               module=module, new_module=new_module, study=study, workspace=workspace)
 
 
 def main(argv: list[str] | None = None) -> int:

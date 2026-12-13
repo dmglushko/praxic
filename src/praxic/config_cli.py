@@ -73,6 +73,8 @@ def register(sub, *, desktop=True) -> None:
 def dispatch(args: argparse.Namespace) -> int:
     if args.command == "configure":
         from .studio import open_studio
+        if args.workspace:
+            return open_studio(workspace=args.workspace)
         if args.study:
             return open_studio(study=args.study)
         if args.module or args.new_module:

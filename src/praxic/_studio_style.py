@@ -19,6 +19,10 @@ PANEL = "#171d21"
 RAISED = "#1d252a"
 
 _SYMBOLS = {
+    "workspace": "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+    "notebook": "M6 3h13v18H6zM3 7h5M3 12h5M3 17h5M11 8h5M11 12h4",
+    "queue": "M3 5h2v2H3zM3 11h2v2H3zM3 17h2v2H3zM9 6h12M9 12h9M9 18h6",
+    "search": "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6",
     "workflow": "M3 9h6v6H3zM15 3h6v6h-6zM15 15h6v6h-6zM9 12h3M12 6v12M12 6h3M12 18h3",
     "minus": "M5 12h14",
     "fit": "M3 9V3h6M15 3h6v6M3 15v6h6M15 21h6v-6",

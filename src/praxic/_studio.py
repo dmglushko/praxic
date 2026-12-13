@@ -170,6 +170,8 @@ class StudioWindow(QMainWindow):
         self.export_button.setToolTip("Save the current portable choices without machine-specific settings")
         self.workflows_button = button(" Workflows", image="workflow")
         menu = QMenu(self.workflows_button)
+        menu.addAction("Browse workspace…", self.open_workspace)
+        menu.addSeparator()
         menu.addAction("New from preset…", self.new_project)
         menu.addAction("Starter library…", self.open_library)
         menu.addSeparator()
@@ -188,6 +190,7 @@ class StudioWindow(QMainWindow):
         self.workflows_button.setMenu(menu)
         self.workflows_button.setToolTip("Create a project or open a workflow (Ctrl+O)")
         QShortcut(QKeySequence.StandardKey.Open, self, activated=self.open_workflow)
+        QShortcut(QKeySequence("Ctrl+Shift+O"), self, activated=self.open_workspace)
         QShortcut(QKeySequence.StandardKey.New, self, activated=self.new_project)
         bar.addWidget(self.workflows_button)
         bar.addWidget(self.import_button)
@@ -569,6 +572,16 @@ class StudioWindow(QMainWindow):
         except _ERRORS as exc:
             self._status(str(exc), "error")
 
+    def open_workspace(self):
+        from ._workspace_window import WorkspaceWindow
+        root = QFileDialog.getExistingDirectory(self, "Browse workspace", str(self.paths["project"].parent),
+                                                options=_FD | QFileDialog.Option.DontResolveSymlinks)
+        if root:
+            try:
+                return show_window(WorkspaceWindow(root))
+            except _ERRORS as exc:
+                self._status(str(exc), "error")
+
     def open_study(self, kind):
         from ._study_window import open_study
         try:
@@ -898,10 +911,13 @@ def show_window(window):
 
 
 def run(scope, *, workflow=None, blank=None, queue=None, new_queue=None, monitor=None,
-        module=None, new_module=None, study=None):
+        module=None, new_module=None, study=None, workspace=None):
     app = QApplication.instance() or QApplication(["praxic-studio"])
     apply_style(app)
-    if study:
+    if workspace:
+        from ._workspace_window import WorkspaceWindow
+        window = WorkspaceWindow(workspace)
+    elif study:
         from ._study_window import StudyWindow
         window = StudyWindow.from_path(study)
     elif module or new_module:
@@ -917,4 +933,9 @@ def run(scope, *, workflow=None, blank=None, queue=None, new_queue=None, monitor
     else:
         window = StudioWindow(scope)
     show_window(window)
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        # A window can close while its hardware probe is still running.
+        # Finish that work before Python tears down Qt and the signal objects.
+        QThreadPool.globalInstance().waitForDone()

@@ -1,8 +1,37 @@
 # Browse a workspace
 
+`praxic-studio --workspace DIR` opens a folder of projects, queues, notebooks
+and saved results in the dark desktop browser. In Settings, choose
+**Workflows → Browse workspace** or press Ctrl+Shift+O. Use Ctrl+F to search
+names, document types and paths, Ctrl+O to change folders and F5 to rescan.
+**Scan details** shows limits, skipped files and warnings.
+
+Selecting a row only shows counts from that scan. **View JSON** opens the
+selected file as plain text, limited to 131,072 characters. The browser
+refuses changed or linked files when reopening them. Refresh to see a new
+revision. Keep the tree stable while working. The check cannot freeze files
+while an editor loads them or follows references.
+
+- Open workflows, modules, project settings, studies and queue plans in their
+  usual editors. A queue's `status.json` opens its monitor. A saved run's
+  `report.json` opens its result table. Editing a workflow can read its
+  referenced files. Launching a job is a separate action for trusted code.
+- Select a workflow and choose **New queue from workflow**. Pick a new plan
+  filename, usually next to the workflow. Review each job and its resources
+  in the [queue editor](queue-studio.md), then save. Creating the draft
+  writes no plan and starts no work.
+- Select a figure, table or citation and choose **Show source run** to find
+  the first indexed report with the recorded SHA-256. A figure can also
+  locate its source table. These links survive a move or rename. Use
+  [figure checks](figures.md), [table checks](tables.md) or
+  [citation checks](citations.md) to verify the evidence itself.
+
+## Headless listing
+
 ```sh
 praxic workspace list examples
 praxic workspace list examples --kind workflow --json
+praxic workspace list examples --max-depth 3 --max-files 100
 ```
 
 The Linux/WSL scanner reads local UTF-8 JSON files with a case-insensitive
@@ -12,7 +41,7 @@ runs jobs. A match is a discovery hint. Use the relevant Praxic command to
 validate the document before relying on it.
 
 ```python
-from praxic.workspace import scan_workspace
+from praxic import scan_workspace
 
 index = scan_workspace("examples", max_files=1000, max_depth=8)
 for item in index["items"]:
@@ -28,7 +57,10 @@ The Python dictionary and CLI JSON have the same fields. The CLI applies
 
 * `items` is sorted by `path`, a slash-separated relative path to the specific
   JSON file. Each item also has a `kind`, a plain-text `title` of at most 96
-  characters, and a `summary` mapping fixed names to integer counts. Titles
+  characters, a `sha256` digest of the bytes read and a `summary` mapping
+  fixed names to integer counts. Citations, figure and table manifests can
+  include `report_sha256`. Figures can also include `table_provenance_sha256`.
+  These claims come from the document and are unchecked. Titles
   come from selected name or title fields, the file stem or the directory
   containing a conventional filename. Treat all paths and titles as untrusted
   text and escape them when rendering HTML.
@@ -63,6 +95,7 @@ The Python dictionary and CLI JSON have the same fields. The CLI applies
 | queue-plan | jobs |
 | queue-status | jobs, events |
 | table-provenance | rows, columns |
+| figure-provenance | points, series |
 
 ## Traversal
 
