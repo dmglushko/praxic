@@ -436,7 +436,7 @@ def run_cached(
         if request.resolved.has_placeholder:
             raise ValueError("A dry-run placeholder cannot be used as an input")
         if policy.reads:
-            hit = cache.lookup(request.key, expected_outputs=stage.output_specs, lease=lease)
+            hit = stage._lookup(cache, request.key, request.settings, lease=lease)
             if hit is not None:
                 return _single_or_dict(hit)
         if require_cached:

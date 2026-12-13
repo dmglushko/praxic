@@ -1038,7 +1038,7 @@ class PoolCoordinator:
         able_here = w.can_ever_run(slot)
         while True:
             self._check_branch()
-            arts = self._wait(tid, stage, request_key, mode)
+            arts = self._wait(tid, stage, request_key, settings)
             if arts is not None:
                 return arts
             with w.state.lock:
@@ -1064,7 +1064,7 @@ class PoolCoordinator:
             w.emit("task_claimed", tid=tid, k=k, stage=stage.name)
             if mode.reads:
                 try:
-                    hit = w.cache.lookup(request_key, expected_outputs=stage.output_specs)
+                    hit = stage._lookup(w.cache, request_key, settings)
                 except BaseException:
                     w.emit("task_released", tid=tid, k=k)
                     raise
@@ -1135,7 +1135,8 @@ class PoolCoordinator:
         if cur is not None and cur in w.superseded_branches:
             raise _BranchSuperseded()
 
-    def _wait(self, tid: str, stage: Any, request_key: str, mode: Any) -> dict[str, Artifact] | None:
+    def _wait(self, tid: str, stage: Any, request_key: str,
+              settings: dict[str, Any]) -> dict[str, Artifact] | None:
         """Wait while a live worker owns the task. Returns its artifacts once done, or None when
         this worker should claim it (unclaimed, released, or its owner is dead)."""
         w = self.w
@@ -1148,7 +1149,7 @@ class PoolCoordinator:
                     owner = t.owner if t is not None else None
                     error, kind = (t.error, t.kind) if t is not None else (None, None)
                 if status == "done":
-                    hit = w.cache.lookup(request_key, expected_outputs=stage.output_specs)
+                    hit = stage._lookup(w.cache, request_key, settings)
                     if hit is not None:
                         return {k: dataclasses.replace(a, cached=False) for k, a in hit.items()}
                     with w.state.lock:  # its objects are gone: run it again

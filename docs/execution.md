@@ -137,9 +137,12 @@ spelling, including inside a list or dictionary. Other requests keep their
 keys. The on-disk record format stays at version 2. A record with a wrong
 version or mismatched request key counts as a miss, even if its output
 hashes are valid. Start a fresh pool with the same version on every worker.
-If an older run may have used a stale external handle or a subclass that
-rendered differently from its plain JSON value, refresh the affected
-stages or use a fresh cache. The old records cannot reveal that mistake.
+For local `Stage.from_cli` entries Praxic also compares the setting flags
+with the recorded command. This detects a 0.8 string-backed enum or float
+subclass stored under its plain value. A cache exchange omits commands, and
+Praxic cannot reconstruct flags for a custom command builder. Refresh
+affected stages before exporting or use a fresh cache if such a mix-up
+is possible. The same applies to stale external handles used by older runs.
 
 ## Which Python helpers affect reuse?
 

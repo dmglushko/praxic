@@ -1079,10 +1079,7 @@ class RunContext:
         if mode.reads and not self._skip_cache_lookup and not resolved.has_placeholder and not prefer_fresh:
             hit = self._earlier_hit(request_key)
             if hit is None:
-                if self._probe_cache:
-                    hit = self.cache.probe(request_key, expected_outputs=stage.output_specs)
-                else:
-                    hit = self.cache.lookup(request_key, expected_outputs=stage.output_specs, lease=self._lease)
+                hit = stage._lookup(self.cache, request_key, settings_dict, lease=self._lease, probe=self._probe_cache)
                 if hit is not None:
                     with self._state.lock:
                         self._state.hits.setdefault(request_key, hit)

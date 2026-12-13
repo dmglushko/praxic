@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .cache import Artifact, Cache, CacheMode, _validate_ext, file_signature, normalize_cache_mode
+from .cache import Artifact, Cache, CacheLease, CacheMode, _validate_ext, file_signature, normalize_cache_mode
 from .hashing import blake3_json
 
 _LDD_LINE_RE = re.compile(r"^\s*(\S+)\s+=>\s+(\S+)\s+\(0x[0-9a-fA-F]+\)\s*$")
@@ -223,6 +223,41 @@ class StageCall:
     config_path: Path | None = None
 
 
+@dataclass(frozen=True)
+class _SettingFlags:
+    flags: dict[str, str]
+    trailing: int
+
+    def pairs(self, settings: Mapping[str, Any]) -> list[tuple[str, str]]:
+        args = []
+        for name, flag in self.flags.items():
+            value = settings.get(name)
+            if value is not None:
+                args.append((flag, str(value).lower() if isinstance(value, bool) else str(value)))
+        return args
+
+    def matches(self, settings: Mapping[str, Any], command: Any) -> bool:
+        # Older keys could alias an enum and its underlying string. Read
+        # only the settings block so a matching extra/input flag cannot
+        # mask different arguments. Neither executable nor paths must match.
+        expected = self.pairs(settings)
+        if not expected:
+            return True
+        if not isinstance(command, list):
+            return False
+        end = len(command) - self.trailing
+        start = end - 2 * len(expected)
+        if start < 1:
+            return False
+        block = command[start:end]
+        if not all(isinstance(arg, str) for arg in block):
+            return False
+        actual = list(zip(block[::2], block[1::2]))
+        if len(set(self.flags.values())) != len(self.flags) or "" in self.flags.values():
+            return actual == expected
+        return sorted(actual) == sorted(expected)
+
+
 @dataclass
 class Stage:
     """Describes a cacheable pipeline stage backed by a CLI binary or script."""
@@ -239,6 +274,7 @@ class Stage:
     track_shared_libs: bool = True
     hash_executable: bool = True
     normalize_settings: bool = False
+    _setting_flags: _SettingFlags | None = field(default=None, repr=False, compare=False, kw_only=True)
 
     def __post_init__(self) -> None:
         self.default_cache = normalize_cache_mode(self.default_cache)
@@ -248,6 +284,17 @@ class Stage:
             _validate_ext(ext)
 
     resolve_binary = staticmethod(resolve_binary)
+
+    def _lookup(self, cache: Cache, key: str, settings: Mapping[str, Any], *,
+                lease: CacheLease | None = None, probe: bool = False) -> dict[str, Artifact] | None:
+        hit = (cache.probe(key, expected_outputs=self.output_specs) if probe else
+               cache.lookup(key, expected_outputs=self.output_specs, lease=lease))
+        if hit and self._setting_flags:
+            execution = next(iter(hit.values())).execution
+            # A portable exchange deliberately omits the original command.
+            if not execution.get("imported") and not self._setting_flags.matches(settings, execution.get("command")):
+                return None
+        return hit
 
     @classmethod
     def from_cli(
@@ -289,6 +336,8 @@ class Stage:
         out_specs = dict(output_specs) if output_specs is not None else {"out": ".bin"}
         out_flags = dict(output_flags) if output_flags is not None else {k: f"--{k}" for k in out_specs}
         static_args = list(extra_args)
+        flags = _SettingFlags(set_map, sum(1 + bool(flag) for flag in out_flags.values())
+                              + (2 if info_flag is not None else 0))
 
         def build_cmd(call: StageCall) -> list[str]:
             cmd = [str(call.executable), *static_args]
@@ -306,14 +355,8 @@ class Stage:
                     raise RuntimeError(f"Stage '{name}' expects a config_path for {config_flag}")
                 cmd.extend([config_flag, str(call.config_path)])
 
-            for set_name, flag in set_map.items():
-                if set_name not in call.settings or call.settings[set_name] is None:
-                    continue
-                v = call.settings[set_name]
-                if isinstance(v, bool):
-                    cmd.extend([flag, "true" if v else "false"])
-                else:
-                    cmd.extend([flag, str(v)])
+            for pair in flags.pairs(call.settings):
+                cmd.extend(pair)
 
             for out_name, flag in out_flags.items():
                 if flag:
@@ -354,6 +397,7 @@ class Stage:
             uses_config_file=config_flag is not None,
             track_shared_libs=track_shared_libs,
             normalize_settings=normalize_settings,
+            _setting_flags=flags if set_map else None,
             build_command=build_cmd,
         )
 
