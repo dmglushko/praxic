@@ -119,6 +119,23 @@ first, second = [json.loads(Path(name).read_text()) for name in ("first.json", "
 assert first["status"] == "MISS"
 assert second == {**first, "status": "HIT"}
 assert Path(second["outputs"]["output"]["path"]).read_text() == "apple\npear\n"
+
+import praxic
+import praxic_cache
+
+for local, other in ((praxic, praxic_cache), (praxic_cache, praxic)):
+    cache = local.Cache("shared")
+    stage = local.Stage.from_cli("copy", binary="cp", input_flags={"source": ""}, output_flags={"out": ""})
+    handle = other.Cache("shared").raw_file("fruit.txt")
+    try:
+        cache.run(stage, inputs={"source": handle})
+    except TypeError as exc:
+        assert "artifact.path" in str(exc) and local.__name__ + ".cache.Artifact" in str(exc)
+    else:
+        raise AssertionError("foreign Artifact accepted without an explicit file handoff")
+    result = cache.run(stage, inputs={"source": handle.path})
+    assert result.path.read_bytes() == handle.path.read_bytes()
+    assert result.cached == (local is praxic_cache)
 PY
 python "$root/examples/quadrature.py" --json --out study
 praxic-review review study --protocol "$root/examples/quadrature-review.json"

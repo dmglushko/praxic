@@ -15,7 +15,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install build pytest
+      - run: python -m pip install build pytest setuptools wheel ruff
+      - run: ruff check --select F src tests tools packages --exclude _src --exclude build
       - name: Enable the isolated replay tests where namespaces are available
         run: |
           if ! command -v bwrap >/dev/null; then
@@ -23,16 +24,19 @@ jobs:
             sudo apt-get install -y --no-install-recommends bubblewrap
           fi
       - run: python -m build
-      - name: Install the wheel with the optional MCP server
+      - name: Install the wheel with the optional MCP server and dataframes
         run: |
           wheel=$(realpath dist/*.whl)
-          python -m pip install "${wheel}[agents]"
+          python -m pip install "${wheel}[agents,dataframe]"
+          python -m pip check
       - name: Test the wheel using the source archive
+        env:
+          PRAXIC_TEST_REPLAY: ${{ vars.PRAXIC_TEST_REPLAY }}
         run: |
           wheel=$(realpath dist/*.whl)
           tar xzf dist/*.tar.gz -C "$RUNNER_TEMP"
           cd "$RUNNER_TEMP"/praxic-*/
-          python -m pytest -q
+          python -m pytest -q -rs
           bash tests/check_components.sh "$wheel"
 
   studio:
@@ -51,6 +55,10 @@ jobs:
       - run: python -m pip install pytest '.[studio]'
       - run: python -m pip check
       - run: python -c "from PySide6.QtWidgets import QApplication; print(QApplication([]).platformName())"
-      - run: python -m pytest -q tests/test_studio.py tests/test_config.py tests/test_workflow_graph.py tests/test_workflow_studio.py tests/test_queue_studio.py tests/test_module_forms.py tests/test_module_studio.py tests/test_study_studio.py tests/test_study_share.py tests/test_figure_view.py
+      - name: Test all Qt views and settings
+        run: |
+          mapfile -t qt_tests < <(grep -l 'importorskip.*PySide6' tests/test_*.py)
+          test "${#qt_tests[@]}" -gt 0
+          python -m pytest -q -rs tests/test_config.py "${qt_tests[@]}"
       - name: Test setup choices and offline restore
         run: PRAXIC_TEST_INSTALLER_GUI=1 xvfb-run -a python -m pytest -q tests/test_installer.py

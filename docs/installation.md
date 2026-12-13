@@ -114,6 +114,8 @@ with `run.run_stage` in an experiment. Keep the same cache directory (set
 declarations, inputs, settings and environment share cached results. Changing
 slot names or parameter types can change a request even when two commands
 look alike. Use a single package's classes within a Python program.
+If you have an `Artifact` from the other package, pass `artifact.path` as
+the input. The receiving package hashes the current file at that path.
 
 The review tools take a saved report or CSV from disk. You can transfer it
 to a separate environment without transferring your executable or cache.

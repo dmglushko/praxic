@@ -150,6 +150,16 @@ def _is_cache_object_path(cache: Cache, path: Path) -> bool:
     return path.parent == cache.objects_dir and _OBJECT_NAME_RE.fullmatch(path.name) is not None
 
 
+def _input_error(key: str, value: Any) -> TypeError:
+    cls = type(value)
+    if cls.__name__ == "Artifact" and cls.__module__ in {"praxic.cache", "praxic_cache.cache"}:
+        return TypeError(
+            f"Input '{key}' is a {cls.__module__}.Artifact. Use {Artifact.__module__}.Artifact "
+            "with this runner or pass artifact.path to read the current file."
+        )
+    return TypeError(f"Unsupported input type for '{key}': {cls.__name__}")
+
+
 def _resolve_inputs(cache: Cache, lease: CacheLease, inputs: Mapping[str, InputValue]) -> _ResolvedInputs:
     artifacts: dict[str, Artifact | list[Artifact]] = {}
     spec: dict[str, Any] = {}
@@ -179,7 +189,7 @@ def _resolve_inputs(cache: Cache, lease: CacheLease, inputs: Mapping[str, InputV
         elif isinstance(value, (str, os.PathLike)):
             art, sig = cache._raw_file(value, key)
         else:
-            raise TypeError(f"Unsupported input type for '{key}': {type(value).__name__}")
+            raise _input_error(key, value)
         if signatures.setdefault(art.path, sig) != sig:
             raise RuntimeError(f"File '{art.path}' changed while resolving inputs")
         return art
@@ -196,7 +206,7 @@ def _resolve_inputs(cache: Cache, lease: CacheLease, inputs: Mapping[str, InputV
             artifacts[key] = arts
             spec[key] = [a.content_id for a in arts]
         else:
-            raise TypeError(f"Unsupported input type for '{key}': {type(raw_val).__name__}")
+            raise _input_error(key, raw_val)
     return _ResolvedInputs(artifacts, spec, signatures, has_placeholder)
 
 
