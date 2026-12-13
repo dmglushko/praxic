@@ -153,7 +153,7 @@ class Jobs:
                                     (request_id, job, action)).lastrowid
 
             script = self.project / spec["script"]
-            options = {"cache": self.root / "cache", "timeout": spec["timeout"]}
+            options = {"cache": self.root / "cache", "timeout": spec["timeout"], "use_config": False}
             try:
                 if action == "plan_job":
                     result = _summary(launch.plan_script(script, **options))

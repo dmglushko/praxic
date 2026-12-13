@@ -5,6 +5,7 @@ import json
 
 from ._format import format_bytes
 from .doctor import diagnose
+from .config import load_config
 
 
 def register(subparsers) -> None:
@@ -18,7 +19,7 @@ def _size(value: int | None) -> str:
 
 
 def dispatch(args: argparse.Namespace) -> int:
-    report = diagnose(cache_dir=args.cache_dir)
+    report = diagnose(cache_dir=load_config().cache_path(args.cache_dir))
     if args.json:
         print(json.dumps(report, indent=2, allow_nan=False))
         return 0

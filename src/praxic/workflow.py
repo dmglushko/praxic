@@ -11,6 +11,7 @@ from typing import Any
 
 from ._evidence import is_number, load_json
 from .cache import Cache
+from .config import Settings
 from .driver import Compare, RunContext, run_experiment
 from .modules import Module, compatible, load_module
 from .plan_preview import build_plan, observe_stage_calls
@@ -231,7 +232,7 @@ def validate_workflow(path: str | Path) -> list[str]:
 
 
 def plan_workflow(path: str | Path | Workflow, *, probe_cache: bool = False,
-                  cache: Cache | None = None) -> dict[str, Any]:
+                  cache: Cache | None = None, settings: Settings | None = None) -> dict[str, Any]:
     """Describe the graph without expanding sweeps. Optionally probe Python stages."""
     w = path if isinstance(path, Workflow) else load_workflow(path)
     plan = {
@@ -244,18 +245,33 @@ def plan_workflow(path: str | Path | Workflow, *, probe_cache: bool = False,
     if probe_cache:
         if any(m.runtime != "python" for m in w.modules.values()):
             raise WorkflowError("cache probing is limited to Python modules to avoid executable dependency scans")
-        cache = cache if cache is not None else Cache()
+        if cache is None:
+            cache = settings.open_cache() if settings else Cache()
+        options = settings.experiment_options() if settings else {}
+        options.pop("lazy", None)
         with observe_stage_calls() as calls:
-            report = run_experiment(w, cache=cache, dry_run=True, probe_cache=True)
+            report = run_experiment(w, cache=cache, dry_run=True, probe_cache=True, **options)
         plan["cache"] = build_plan(report, cache=cache, calls=calls)
     return plan
 
 
 def run_workflow(path: str | Path | Workflow, *, out: str | Path | None = None,
-                 cache: Cache | None = None, cores: int = 1, require_cached: bool = False) -> ExperimentReport:
+                 cache: Cache | None = None, cores: int | None = None, require_cached: bool = False,
+                 settings: Settings | None = None) -> ExperimentReport:
     """Execute trusted modules, optionally saving a complete run with bundled final artifacts."""
     w = path if isinstance(path, Workflow) else load_workflow(path)
-    report = run_experiment(w, cache=cache, cores=cores, require_cached=require_cached)
+    options = settings.experiment_options() if settings else {}
+    budget = settings.cores(cores) if settings else (1 if cores is None else cores)
+    if settings and cache is None:
+        cache = settings.open_cache()
+    if require_cached:
+        options["cache_mode"] = "use"
+    report = run_experiment(w, cache=cache, cores=budget, require_cached=require_cached, **options)
+    bundle = settings.get("cache.bundle", "outputs") if settings else "outputs"
+    if settings and cache is not None:
+        report.configuration = settings.experiment_record(
+            options, cores=budget, bundle=bundle, verify_hashes=cache.verify_hashes)
     if out is not None:
-        report.save(out, bundle="link_or_copy")
+        report.save(out, bundle="link" if bundle == "link" else "link_or_copy",
+                    include="stages" if bundle == "stages" else "outputs")
     return report

@@ -339,6 +339,7 @@ class ExperimentReport:
     cache_root: Path | None = None
     selection: dict[str, list[str]] | None = None
     branch_limit: int | None = None
+    configuration: dict[str, Any] | None = None
     _from_saved: bool = field(default=False, init=False, repr=False, compare=False)
     _last_bundle_summary: BundleSummary | None = field(default=None, init=False, repr=False, compare=False)
 
@@ -398,6 +399,8 @@ class ExperimentReport:
             "warnings": self.warnings,
             "cache_root": str(self.cache_root) if self.cache_root is not None else None,
         }
+        if self.configuration is not None:
+            payload["configuration"] = self.configuration
         if self.branch_limit is not None:
             payload["branch_limit"] = self.branch_limit
         if self.selection:

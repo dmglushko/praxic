@@ -4,6 +4,8 @@ import argparse
 import json
 from pathlib import Path
 
+from .config import load_config
+
 
 def register(sub) -> None:
     replay = sub.add_parser("replay", help="Package and reproduce a trusted experiment in Linux namespaces")
@@ -21,10 +23,10 @@ def register(sub) -> None:
         action.add_argument("package", type=Path)
         action.add_argument("--expect-sha256", help="Expected SHA-256 of manifest.json from a trusted source")
     run.add_argument("--out", type=Path, required=True, help="New directory for evidence, logs and reproduced run")
-    run.add_argument("--timeout", type=float, default=120, help="Wall time limit in seconds (default 120)")
-    run.add_argument("--memory-mb", type=int, default=1024, help="Address space per process in MiB")
-    run.add_argument("--scratch-mb", type=int, default=512, help="Scratch filesystem and individual file limit in MiB")
-    run.add_argument("--cores", type=int, default=1, help="CPU affinity and local runner core budget")
+    run.add_argument("--timeout", type=float, help="Wall time limit in seconds (default 120)")
+    run.add_argument("--memory-mb", type=int, help="Address space per process in MiB")
+    run.add_argument("--scratch-mb", type=int, help="Scratch filesystem and individual file limit in MiB")
+    run.add_argument("--cores", type=int, help="CPU affinity and local runner core budget")
     run.add_argument("--atol", type=float, default=0, help="Absolute tolerance for output comparison")
     run.add_argument("--rtol", type=float, default=0, help="Relative tolerance for output comparison")
     for action in (pack, check, run):
@@ -40,9 +42,14 @@ def dispatch(args: argparse.Namespace) -> int:
     elif args.action == "check":
         result = check_replay(args.package, expected_sha256=args.expect_sha256)
     else:
-        result = run_replay(args.package, args.out, expected_sha256=args.expect_sha256,
-                            timeout_s=args.timeout, memory_mb=args.memory_mb, scratch_mb=args.scratch_mb,
-                            cores=args.cores, atol=args.atol, rtol=args.rtol)
+        settings = load_config()
+        result = run_replay(
+            args.package, args.out, expected_sha256=args.expect_sha256,
+            timeout_s=args.timeout if args.timeout is not None else settings.get("replay.timeout_s"),
+            memory_mb=args.memory_mb if args.memory_mb is not None else settings.get("replay.memory_mb"),
+            scratch_mb=args.scratch_mb if args.scratch_mb is not None else settings.get("replay.scratch_mb"),
+            cores=settings.cores(args.cores, replay=True), atol=args.atol, rtol=args.rtol,
+        )
     if args.json:
         print(json.dumps(result, indent=2, allow_nan=False))
     elif args.action == "run":

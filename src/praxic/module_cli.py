@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .cache import Cache
+from .config import load_config
 from .modules import (
     Module,
     ModuleError,
@@ -170,9 +170,10 @@ def _run(args: argparse.Namespace) -> int:
         problems = [*exc.problems, *problems]
     if problems:
         raise ModuleError(problems, where=module.label)
-    cache = Cache(args.cache_dir) if args.cache_dir else Cache()
-    outputs = run_module(module, inputs, settings, cache=cache,
-                         mode="refresh" if args.refresh else None, require_cached=args.require_cached)
+    config = load_config()
+    cache = config.open_cache(args.cache_dir)
+    mode = "refresh" if args.refresh else "use" if args.require_cached else config.get("cache.mode")
+    outputs = run_module(module, inputs, settings, cache=cache, mode=mode, require_cached=args.require_cached)
     copies = _copy_outputs(module, outputs, args.copy_to) if args.copy_to is not None else {}
     metrics = module.metrics_of(outputs) if module.metrics else {}
     data = {

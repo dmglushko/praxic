@@ -7,6 +7,7 @@ import json
 import sys
 from collections.abc import Sequence
 
+from .config import load_config
 from .launch import plan_script, run_script
 
 
@@ -31,6 +32,14 @@ def main(argv: Sequence[str]) -> int:
     as_json = options.pop("json")
     plan = options.pop("command") == "plan"
     try:
+        settings = load_config()
+        if options["timeout"] is None:
+            options["timeout"] = settings.get("launch.timeout_s")
+        if not plan:
+            if options["max_new_stage_executions"] is None:
+                options["max_new_stage_executions"] = settings.get("launch.max_new_stage_executions")
+            if options["cores"] is not None:
+                settings.cores(options["cores"])
         result = (plan_script if plan else run_script)(**options)
     except (OSError, ValueError) as exc:
         result = {"ok": False, "status": "error", "error": str(exc)}

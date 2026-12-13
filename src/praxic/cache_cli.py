@@ -10,6 +10,7 @@ from pathlib import Path
 from . import catalog_cli, exchange_cli, module_cli
 from ._format import format_bytes as _format_bytes
 from .cache import Artifact, Cache
+from .config import load_config
 from .hashing import blake3_file, blake3_version
 from .stages import Stage
 
@@ -84,9 +85,16 @@ def _exec(args: argparse.Namespace, cache_type: type[Cache]) -> int:
         Path(args.executable).name, binary=args.executable, input_flags=flags,
         setting_flags={k: f"--{k}" for k in settings}, output_specs=outputs,
     )
-    cache = (cache_type.open_existing(args.cache_dir) if args.require_cached else cache_type(args.cache_dir))
+    if cache_type is Cache:
+        config = load_config()
+        cache = config.open_cache(args.cache_dir, existing=args.require_cached)
+        mode = config.get("cache.mode", "use")
+    else:
+        cache = cache_type.open_existing(args.cache_dir) if args.require_cached else cache_type(args.cache_dir)
+        mode = "use"
     result = cache.run(stage, inputs=inputs, settings=settings, env=_entries(args.env),
-                       mode="refresh" if args.refresh else "use", require_cached=args.require_cached)
+                       mode="refresh" if args.refresh else "use" if args.require_cached else mode,
+                       require_cached=args.require_cached)
     files = {"out": result} if isinstance(result, Artifact) else result
     first = next(iter(files.values()))
     status = "HIT" if first.cached else "MISS"
@@ -118,7 +126,10 @@ def dispatch(args: argparse.Namespace, cache_type: type[Cache] = Cache) -> int:
         return 0
 
     if args.command == "cache":
-        cache = cache_type.open_existing(args.cache_dir, lock_mode=args.lock_mode)
+        if cache_type is Cache:
+            cache = load_config().open_cache(args.cache_dir, existing=True, lock_mode=args.lock_mode)
+        else:
+            cache = cache_type.open_existing(args.cache_dir, lock_mode=args.lock_mode)
         if args.cache_cmd == "status":
             st = cache.stats()
             own_count = st.object_count - st.shared_count

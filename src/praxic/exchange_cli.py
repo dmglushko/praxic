@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from .config import load_config
 from .exchange import export_exchange, import_exchange, verify_exchange
 
 
@@ -32,11 +33,12 @@ def register(subparsers) -> None:
 def dispatch(args: argparse.Namespace) -> int:
     try:
         if args.exchange_cmd == "export":
-            result = export_exchange(args.cache_dir, args.directory, args.key or (), all_requests=args.all)
+            cache = load_config().open_cache(args.cache_dir, existing=True)
+            result = export_exchange(cache, args.directory, args.key or (), all_requests=args.all)
         elif args.exchange_cmd == "verify":
             result = verify_exchange(args.directory)
         else:
-            result = import_exchange(args.cache_dir, args.directory)
+            result = import_exchange(load_config().cache_path(args.cache_dir), args.directory)
     except (OSError, ValueError, RuntimeError) as exc:
         if args.json:
             print(json.dumps({"error": str(exc)}))

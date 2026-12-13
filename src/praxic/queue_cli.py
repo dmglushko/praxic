@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 
+from .config import load_config
 from .queue import plan_queue, queue_status, run_queue
 
 
@@ -26,9 +27,9 @@ def register(subparsers) -> None:
 def dispatch(args: argparse.Namespace) -> int:
     try:
         if args.queue_cmd == "plan":
-            data = plan_queue(args.plan)
+            data = plan_queue(args.plan, **load_config().queue_limits())
         elif args.queue_cmd == "run":
-            data = run_queue(args.plan, args.out, resume_from=args.resume_from)
+            data = run_queue(args.plan, args.out, resume_from=args.resume_from, **load_config().queue_limits())
         else:
             data = queue_status(args.directory)
         if args.json:

@@ -94,7 +94,7 @@ def test_crash_and_changed_policy(config, monkeypatch):
 
     def crash(script, **kwargs):
         assert kwargs == dict(cores=1, timeout=10, max_new_stage_executions=1,
-                              out=root / "run-1", cache=root / "cache")
+                              out=root / "run-1", cache=root / "cache", use_config=False)
         raise KeyboardInterrupt
 
     monkeypatch.setattr(launch, "run_script", crash)

@@ -29,22 +29,22 @@ _BUDGET_NOTE = "Counts new stage requests. Warmups and repeats can start multipl
 
 def plan_script(
     script: _Path, *, cache: _Path | None = None, select: _Select | None = None,
-    max_branches: int | None = None, timeout: float | None = None,
+    max_branches: int | None = None, timeout: float | None = None, use_config: bool = True,
 ) -> dict[str, Any]:
     """Run a trusted script's --count. The discovered work is an estimate, possibly partial."""
-    return _launch(script, None, cache, select, max_branches, timeout, None, None)
+    return _launch(script, None, cache, select, max_branches, timeout, None, None, use_config)
 
 
 def run_script(
     script: _Path, *, out: _Path, cache: _Path | None = None, select: _Select | None = None,
     max_branches: int | None = None, timeout: float | None = None, cores: int | None = None,
-    max_new_stage_executions: int | None = None,
+    max_new_stage_executions: int | None = None, use_config: bool = True,
 ) -> dict[str, Any]:
     """Run a trusted local experiment once. The request budget includes failed starts."""
     if out is None or os.path.lexists(out):
         raise ValueError(f"--out must be a new directory: {out}")
     return _launch(script, Path(out).resolve(), cache, select, max_branches, timeout,
-                   cores, max_new_stage_executions)
+                   cores, max_new_stage_executions, use_config)
 
 
 def _selectors(select: _Select | None) -> list[str]:
@@ -119,7 +119,7 @@ def _summary(stdout: BinaryIO) -> dict[str, Any]:
 
 def _launch(
     script: _Path, out: Path | None, cache: _Path | None, select: _Select | None,
-    max_branches: int | None, timeout: float | None, cores: int | None, limit: int | None,
+    max_branches: int | None, timeout: float | None, cores: int | None, limit: int | None, use_config: bool,
 ) -> dict[str, Any]:
     path = Path(script).absolute()
     if not path.is_file():
@@ -138,6 +138,10 @@ def _launch(
     if cores is not None:
         args.extend(["--cores", str(cores)])
     env = os.environ.copy()
+    if not use_config:
+        env["PRAXIC_NO_CONFIG"] = "1"
+        for key in ("PRAXIC_PROFILE", "PRAXIC_CORES", "PRAXIC_MACHINE_CONFIG", "PRAXIC_CONFIG"):
+            env.pop(key, None)
     env.pop(PLAN_ENV, None)
     env.pop(CHILD_ENV, None)
     root = str(Path(cache).resolve()) if cache is not None else ""

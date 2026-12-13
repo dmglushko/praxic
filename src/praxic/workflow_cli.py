@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .cache import Cache
+from .config import load_config
 from .workflow import load_workflow, plan_workflow, run_workflow
 
 
@@ -29,7 +29,7 @@ def register(subparsers: Any) -> None:
             command.add_argument("--probe-cache", action="store_true", help="Probe Python stages in a dry run")
         if name == "run":
             command.add_argument("-o", "--out", type=Path, required=True, help="New saved run directory")
-            command.add_argument("--cores", type=int, default=1, help="Local core budget")
+            command.add_argument("--cores", type=int, help="Local core budget")
             command.add_argument("--require-cached", action="store_true", help="Fail on a cache miss")
 
 
@@ -41,8 +41,11 @@ def dispatch(args: argparse.Namespace) -> int:
             data = {"status": "ok", "nodes": len(workflow.nodes), "branches": workflow.branches}
             lines = [f"Valid workflow ({summary})"]
         elif args.workflow_cmd == "plan":
-            data = plan_workflow(workflow, probe_cache=args.probe_cache,
-                                 cache=Cache(args.cache_dir) if args.probe_cache else None)
+            settings = load_config()
+            data = plan_workflow(workflow, probe_cache=args.probe_cache, settings=settings,
+                                 cache=settings.open_cache(args.cache_dir) if args.probe_cache else None)
+            data["cores"] = settings.cores()
+            data["max_branches"] = settings.get("execution.max_branches")
             lines = [summary, "Order: " + " -> ".join(workflow.order)]
             for name, spec in workflow.inputs.items():
                 lines.append(f"  inputs.{name} = {spec['path']} ({spec['type']})")
@@ -58,15 +61,19 @@ def dispatch(args: argparse.Namespace) -> int:
                 lines.append(f"{probe['cached']} cached, {probe['new']} new, {probe['shared']} shared")
                 lines.extend(probe["warnings"])
         else:
-            report = run_workflow(workflow, cache=Cache(args.cache_dir), out=args.out,
-                                  cores=args.cores, require_cached=args.require_cached)
-            data = {"status": "ok", "out": str(args.out), "branches": len(report.branches),
+            settings = load_config()
+            cores = settings.cores(args.cores)
+            report = run_workflow(workflow, cache=settings.open_cache(args.cache_dir), out=args.out,
+                                  cores=cores, require_cached=args.require_cached, settings=settings)
+            status = "failed" if any(not b.ok for b in report.branches) else (
+                "partial" if report.branch_limit is not None else "ok")
+            data = {"status": status, "out": str(args.out), "branches": len(report.branches),
                     "cache_hits": report.cache_hits, "cache_misses": report.cache_misses,
                     "reused": report.reused, "rows": [b.scalars for b in report.branches]}
             lines = ["  ".join(f"{k}={v}" for k, v in row.items()) for row in data["rows"]]
             lines.append(f"Saved {args.out} ({report.cache_hits} cache hits, {report.cache_misses} stages run)")
         print(json.dumps(data, indent=2, allow_nan=False) if args.json else "\n".join(lines))
-        return 0
+        return 1 if data.get("status") == "failed" else 0
     except (OSError, ValueError, RuntimeError) as exc:
         if args.json:
             print(json.dumps({"status": "error", "error": str(exc)}))

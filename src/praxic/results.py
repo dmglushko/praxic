@@ -202,6 +202,7 @@ def load_run(directory: str | os.PathLike[str], *, cache: Cache | None = None) -
         cache_root=cache_root,
         selection=payload.get("selection") or None,
         branch_limit=payload.get("branch_limit"),
+        configuration=payload.get("configuration"),
     )
     report._from_saved = True
     return SavedRun(path=report_json.parent, report=report, source_revision=revision)

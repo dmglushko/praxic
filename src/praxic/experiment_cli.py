@@ -40,12 +40,13 @@ import os
 import sys
 import warnings
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from .bundle import BUNDLE_INCLUDES, format_bytes
 from .cache import Cache
+from .config import load_config
 from .driver import (
     CacheMissError,
     RunContext,
@@ -92,6 +93,7 @@ def _selection(pairs: Sequence[tuple[str, str]] | None) -> dict[str, list[str]]:
 def _build_parser(prog: str | None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=prog, description="Run this experiment (see praxic.experiment_cli).")
     mode = parser.add_mutually_exclusive_group()
+    parser.add_argument("--config", type=Path, help="Override the project settings file")
     parser.add_argument("--json", action="store_true", help="print a JSON plan (--count) or local execution summary")
     parser.add_argument("--max-branches", type=int, help="cap a local run or count and mark the evidence partial")
     mode.add_argument("--count", action="store_true", help="dry run: report branch count and stage runs needed")
@@ -124,7 +126,7 @@ def _build_parser(prog: str | None) -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--lazy",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=None,
         help="run every branch inside run.lazy(): independent stage calls of one branch run side by side "
         "[the script's lazy=, else off]",
@@ -292,11 +294,37 @@ def experiment_main(
         if key in run_kwargs:
             raise TypeError(f"experiment_main sets {key!r} from the command line; don't pass it")
     args = _build_parser(prog).parse_args(argv)
-    lazy_on = defaults.lazy if args.lazy is None else bool(args.lazy)
     pool_modes = [flag for flag, on in (
         ("--pool-plan", args.pool_plan), ("--pool-worker", args.pool_worker), ("--pool-collect", args.pool_collect),
         ("--pool-resume", args.pool_resume), ("--pool-status", args.pool_status),
     ) if on]
+    # Applications with their own cache namespace retain their original
+    # defaults unless they explicitly opt in with --config.
+    cache_type = run_kwargs.get("context_type", RunContext).cache_type
+    config = None
+    if args.config is not None or (cache_type is Cache and (cache is None or type(cache) is Cache)):
+        try:
+            config = load_config(project=args.config)
+            if args.cores is not None:
+                config.cores(args.cores)
+            if not (pool_modes or args.show_settings or args.collect):
+                options = config.experiment_options()
+                defaults = replace(defaults, cores=config.cores(fallback=defaults.cores),
+                                   lazy=options.pop("lazy", defaults.lazy))
+                limit = options.pop("max_branches", None)
+                if args.max_branches is None and not args.warmup:
+                    args.max_branches = limit
+                run_kwargs.update(options)
+                if args.bundle is None and config.get("cache.bundle") in ("outputs", "stages"):
+                    args.bundle = config.get("cache.bundle")
+        except (ValueError, OSError) as exc:
+            if args.json:
+                print(json.dumps({"status": "error", "error": str(exc)}))
+            else:
+                print(f"Configuration error: {exc}", file=sys.stderr)
+            return EXIT_USAGE
+    args.settings = config
+    lazy_on = defaults.lazy if args.lazy is None else bool(args.lazy)
     if args.json and (pool_modes or args.show_settings or args.collect):
         print("--json is for local plans and runs", file=sys.stderr)
         return EXIT_USAGE
@@ -333,7 +361,14 @@ def experiment_main(
     if args.show_settings:
         return _show_settings(args, defaults, lazy_on)
     if cache is None:
-        cache = run_kwargs.get("context_type", RunContext).cache_type()
+        try:
+            cache = config.open_cache() if cache_type is Cache and config is not None else cache_type()
+        except (OSError, ValueError, RuntimeError) as exc:
+            if args.json:
+                print(json.dumps({"status": "error", "error": str(exc)}))
+            else:
+                print(f"Cannot open cache: {exc}", file=sys.stderr)
+            return EXIT_USAGE
     if pool_modes:
         return _pool_command(pipeline_fn, args, defaults, cache, run_kwargs, lazy_on, resume_hint)
     if args.collect and args.out is None:
@@ -430,6 +465,13 @@ def _local_command(
         )
         report = run_local(**run_kwargs)
         label = "run"
+    if args.settings is not None:
+        report.configuration = args.settings.experiment_record(
+            run_kwargs, cores=run_kwargs.get("cores", 1), bundle=args.bundle or "link",
+            verify_hashes=cache.verify_hashes,
+        )
+        if args.warmup:
+            report.configuration["execution"]["max_branches"] = 1
     return _finish(report, label, args, selection)
 
 

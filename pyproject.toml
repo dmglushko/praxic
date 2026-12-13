@@ -24,11 +24,14 @@ Repository = "https://github.com/dmglushko/praxic"
 [project.scripts]
 praxic = "praxic.cli:main"
 praxic-mcp = "praxic.agent_server:main"
+praxic-jobs-mcp = "praxic.job_server:main"
+praxic-studio = "praxic.studio:main"
 
 [project.optional-dependencies]
 dataframe = ["pandas>=2"]
 agents = ["mcp>=1.30,<2"]
-all = ["pandas>=2", "mcp>=1.30,<2"]
+studio = ["PySide6-Essentials>=6.8,<7"]
+all = ["pandas>=2", "mcp>=1.30,<2", "PySide6-Essentials>=6.8,<7"]
 test = ["pytest>=8"]
 
 [tool.setuptools.packages.find]

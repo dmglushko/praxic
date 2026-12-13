@@ -21,9 +21,10 @@ def register(subparsers) -> None:
         ("validate", "Check a preset and its synthetic observations"),
     ):
         action = actions.add_parser(name, help=help_text)
-        if name != "list":
+        if name not in ("list", "init"):
             action.add_argument("preset", help="Built-in name or local JSON path")
         if name == "init":
+            action.add_argument("preset", nargs="?", help="Preset or file (default: project preset or generic)")
             action.add_argument("directory", type=Path, help="New directory to create")
         action.add_argument("--json", action="store_true", help="Emit JSON")
 
@@ -68,7 +69,7 @@ def dispatch(args: argparse.Namespace) -> int:
                 print(f"{slug:24} {doc['title']}")
             return 0
     else:
-        doc = load_preset(args.preset)
+        doc = load_preset(args.preset or "generic")
         if args.action == "init":
             _init(args.directory, doc)
             result = {"status": "created", "directory": str(args.directory), "synthetic": True}

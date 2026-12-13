@@ -10,10 +10,13 @@ from pathlib import Path
 from .bundle import bundle_saved_run, format_bytes, saved_run_status
 from .cache import Cache
 from .explain import explain
-from . import _replay_cli, cache_cli, doctor_cli, queue_cli, review_cli, slurm_cli, workflow_cli
+from . import (
+    _replay_cli, cache_cli, config_cli, doctor_cli, project_cli, queue_cli, review_cli, slurm_cli, workflow_cli,
+)
 
 _COMMANDS = {
     "doctor": doctor_cli,
+    "project": project_cli,
     "queue": queue_cli,
     "slurm": slurm_cli,
     "workflow": workflow_cli,
@@ -34,6 +37,7 @@ def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> ar
     cache_cli.register(sub, cache_type)
     review_cli.register(sub)
     _replay_cli.register(sub)
+    config_cli.register(sub)
     for command in _COMMANDS.values():
         command.register(sub)
 
@@ -86,6 +90,11 @@ def main(argv: list[str] | None = None, *, cache_type: type[Cache] = Cache, prog
 
 
 def _dispatch(args: argparse.Namespace, cache_type: type[Cache]) -> int:
+    if args.command in {"config", "configure"}:
+        return config_cli.dispatch(args)
+    if args.command == "preset" and args.action == "init" and args.preset is None:
+        from .config import load_config
+        args.preset = load_config().get("preset")
     if args.command in _COMMANDS:
         return _COMMANDS[args.command].dispatch(args)
     if args.command == "replay":
