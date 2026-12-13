@@ -152,6 +152,13 @@ referenced module's manifest, entry point and declared code files. Changing
 one tracked file invalidates resume for the entire plan. The runner rechecks
 job files and settings before each launch and after a zero exit.
 
+A workflow child also checks the confirmed settings and [impact
+snapshot](impact.md) before execution. Its saved run includes
+`workflow-snapshot.json` alongside the report. Compare it with the current
+workflow later to see which calculations a change could affect. A missing,
+damaged or mismatched snapshot prevents reuse. Workflow jobs from older
+queues without this evidence run once again when resumed.
+
 Successful jobs retain their original output paths when their output directory
 exists, their report digest still matches and all prerequisites can be reused.
 Keep those directories intact. Other jobs start fresh with their full retry

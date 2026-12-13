@@ -26,6 +26,7 @@ from .cache import Cache
 from .config import load_config
 from .driver import _sigterm_as_exit
 from .engine import detect_gpus
+from .impact import _read as _read_snapshot, _snapshot_workflow
 from .memory import MemoryProbe
 from .queue_resources import available, open_pool, pool_path, reserve
 from .workflow import load_workflow
@@ -88,8 +89,9 @@ def _limits(limits, cores, memory_mb, gpu_ids, machine):
     return dict(cores=cpu_count, memory_mb=mb or 0, gpu_ids=visible or [])
 
 
-def _report_digest(output: str, *, require_complete: bool = False) -> str | None:
+def _report_digest(output: str, *, snapshot_id: str | None = None) -> str | None:
     report = Path(output) / "report.json"
+    require_complete = snapshot_id is not None
     if not report.is_file() or report.is_symlink():
         if require_complete:
             raise ValueError("missing workflow report")
@@ -102,13 +104,18 @@ def _report_digest(output: str, *, require_complete: bool = False) -> str | None
             payload = json.loads(raw)
             require_complete = isinstance(payload, dict) and payload.get("saved_run") is True
     if require_complete:
-        complete_report(raw)
+        payload = complete_report(raw)
+        if snapshot_id is not None:
+            snapshot = report.with_name("workflow-snapshot.json")
+            if (payload.get("workflow_evidence") != {"status": "stable", "snapshot_id": snapshot_id}
+                    or snapshot.is_symlink() or _read_snapshot(snapshot)["id"] != snapshot_id):
+                raise ValueError("workflow snapshot does not match the confirmed plan")
     return hashlib.sha256(raw).hexdigest()
 
 
 def _reusable_report(old, job):
     try:
-        return old.get("report_sha256") == _report_digest(old["output"], require_complete="workflow" in job)
+        return old.get("report_sha256") == _report_digest(old["output"], snapshot_id=job.get("snapshot_id"))
     except (OSError, ValueError, RecursionError):
         return False
 
@@ -120,16 +127,19 @@ def _file_digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def _workflow_files(workflow):
+    files = {workflow.path}
+    for module in workflow.modules.values():
+        files.update(module.root / name for name in module.files)
+    files.update(workflow.path.parent / spec["path"] for spec in workflow.inputs.values())
+    return {str(path): _file_digest(path) for path in sorted(files)}
+
+
 def _declared_files(job, base):
     """Rediscover workflow members on every check, including redirected module roots."""
     if "workflow" in job:
-        workflow = load_workflow(job["workflow"])
-        files = {workflow.path}
-        for module in workflow.modules.values():
-            files.update(module.root / name for name in module.files)
-        files.update(workflow.path.parent / spec["path"] for spec in workflow.inputs.values())
-    else:
-        files = {base / name for name in job.get("inputs", [])}
+        return _workflow_files(load_workflow(job["workflow"]))
+    files = {base / name for name in job.get("inputs", [])}
     return {str(path): _file_digest(path) for path in sorted(files)}
 
 
@@ -152,6 +162,7 @@ def _plan_target(job, base, digest):
         # Keep the fingerprint of legacy script-only plans unchanged.
         digest.update(str(target).encode())
         digest.update(bytes.fromhex(job["script_sha256"]))
+        files = _declared_files(job, base)
     else:
         if "inputs" in job:
             raise ValueError(f"{name}: declare workflow inputs in the workflow itself")
@@ -162,7 +173,10 @@ def _plan_target(job, base, digest):
         if not target.is_dir() and (target.suffix.lower() != ".json" or not target.is_file()):
             raise ValueError(f"{name}: expected workflow JSON file or directory at {target}")
         job["workflow"] = str(target)
-    if files := _declared_files(job, base):
+        graph = load_workflow(target)
+        files = _workflow_files(graph)
+        job["snapshot_id"] = _snapshot_workflow(graph, lambda path: files[str(path)])["id"]
+    if files:
         job["files_sha256"] = files
         digest.update(json.dumps(files, sort_keys=True).encode())
 
@@ -195,6 +209,8 @@ def _plan_queue(path, raw, settings, cores=None, memory_mb=None, gpu_ids=None, r
         if not isinstance(name, str) or not re.fullmatch(r"[\w-][\w.-]*", name) or name in graph:
             raise ValueError(f"invalid or duplicate job id {name!r}")
         _plan_target(job, path.parent, digest)
+        if "workflow" in job:
+            job["configuration_sha256"] = configuration
         deps = job.setdefault("depends_on", [])
         if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
             raise ValueError(f"{name}: expected a depends_on list of ids")
@@ -345,8 +361,11 @@ def _launch(job, directory, lease=None):
     job["output"] = str(directory / "run")
     job["stdout"] = str(directory / "stdout.log")
     job["stderr"] = str(directory / "stderr.log")
-    command = (["-P", "-m", "praxic", "workflow", "run", job["workflow"]]
-               if "workflow" in job else [job["script"]])
+    if "workflow" in job:
+        command = ["-P", "-m", "praxic", "workflow", "run", job["workflow"],
+                   "--expect-snapshot", job["snapshot_id"], "--expect-settings", job["configuration_sha256"]]
+    else:
+        command = [job["script"]]
     argv = ["taskset", "--cpu-list", ",".join(map(str, job["cpu_ids"])),
             sys.executable, *command, "--cores", str(job["cores"]), "--out", job["output"], "--json"]
     env = dict(os.environ, CUDA_VISIBLE_DEVICES=",".join(job["gpu_ids"]))
@@ -567,7 +586,7 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
                 change(job, "failed", reason)
             else:
                 try:
-                    report = _report_digest(job["output"], require_complete="workflow" in job)
+                    report = _report_digest(job["output"], snapshot_id=job.get("snapshot_id"))
                 except (ValueError, OSError, RecursionError) as exc:
                     failure(job, f"invalid saved run: {exc}")
                     continue

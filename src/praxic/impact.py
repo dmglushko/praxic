@@ -7,7 +7,7 @@ import json
 import math
 import re
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from graphlib import TopologicalSorter
 from pathlib import Path
 from typing import Any
@@ -44,7 +44,7 @@ def _metric_ref(ref: str) -> str:
     return f"{name}.{_metric(key)}"
 
 
-def _node(workflow: Workflow, name: str) -> dict:
+def _node(workflow: Workflow, name: str, file_digest: Callable[[Path], str]) -> dict:
     module = workflow.modules[name]
     manifest = (module.root / MANIFEST).read_bytes()
     if hashlib.sha256(manifest).hexdigest() != module.manifest_sha256:
@@ -73,8 +73,8 @@ def _node(workflow: Workflow, name: str) -> dict:
     return {
         "manifest": module.manifest_sha256,
         "contract": _digest(contract),
-        "entry": _digest([module.entry, _file(module.root / module.entry)]),
-        "code": [_digest([rel, _file(module.root / rel)]) for rel in module.code],
+        "entry": _digest([module.entry, file_digest(module.root / module.entry)]),
+        "code": [_digest([rel, file_digest(module.root / rel)]) for rel in module.code],
         "settings": {k: _digest(v) for k, v in settings.items() if k not in axes},
         "axes": axes,
         "inputs": {k: {"type": p.type, "multiple": p.multiple, "optional": p.optional}
@@ -87,6 +87,11 @@ def _node(workflow: Workflow, name: str) -> dict:
 
 def snapshot_workflow(path: str | Path | Workflow) -> dict[str, Any]:
     """Fingerprint a v1 workflow and only its declared files, without running it."""
+    return _snapshot_workflow(path, _file)
+
+
+def _snapshot_workflow(path: str | Path | Workflow, file_digest: Callable[[Path], str]) -> dict[str, Any]:
+    """Reuse the queue planner's SHA-256 digests for large declared inputs."""
     try:
         file = path.path if isinstance(path, Workflow) else Path(path)
         if file.is_dir():
@@ -98,10 +103,10 @@ def snapshot_workflow(path: str | Path | Workflow) -> dict[str, Any]:
         data = {
             "praxic_impact_snapshot": 1,
             "branches": workflow.branches,
-            "inputs": {k: {"type": v["type"], "sha256": _file(root / v["path"]),
+            "inputs": {k: {"type": v["type"], "sha256": file_digest(root / v["path"]),
                            **({"contract": _digest(v["contract"])} if "contract" in v else {})}
                        for k, v in workflow.inputs.items()},
-            "nodes": {name: _node(workflow, name) for name in sorted(workflow.nodes)},
+            "nodes": {name: _node(workflow, name, file_digest) for name in sorted(workflow.nodes)},
             "edges": sorted(workflow.edges, key=lambda edge: edge["to"]),
             "sweep_order": list(workflow.sweeps),
             "sweeps": {k: {"count": len(v), "sha256": _digest(v)} for k, v in workflow.sweeps.items()},

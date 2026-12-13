@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from praxic import load_run, queue_cli
+from praxic import compare_workflow, load_run, queue_cli, snapshot_workflow
 from praxic.queue import plan_queue, queue_status, run_queue
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -60,6 +60,34 @@ def test_plan_is_passive_and_validates_graph(plan, tmp_path):
     graph.write_text(graph.read_text().replace("smooth.smoothed", "smooth.unknown"))
     with pytest.raises(ValueError, match="unknown"):
         plan_queue(path)
+
+
+def test_queue_run_preserves_the_confirmed_workflow_for_later_comparison(plan, tmp_path):
+    path = plan(dict(id="graph", workflow="modules"))
+    expected = snapshot_workflow(tmp_path / "modules")["id"]
+    preview = plan_queue(path)
+    assert preview["jobs"][0]["snapshot_id"] == expected
+    out = tmp_path / "out"
+    job = run_queue(path, out, expected_plan=preview["confirmation_sha256"])["jobs"][0]
+    assert job["state"] == "succeeded"
+    run = Path(job["output"])
+    assert load_run(run).report.workflow_evidence == {"status": "stable", "snapshot_id": expected}
+    snapshot = run / "workflow-snapshot.json"
+    assert json.loads(snapshot.read_bytes())["id"] == expected
+    (tmp_path / "modules/data/signal.csv").write_text("new input")
+    assert compare_workflow(tmp_path / "modules", snapshot)["changes"]["inputs"]
+
+
+def test_resume_requires_intact_workflow_snapshot(plan, tmp_path):
+    path = plan(dict(id="graph", workflow="modules"))
+    out = tmp_path / "first"
+    job = run_queue(path, out)["jobs"][0]
+    snapshot = Path(job["output"]) / "workflow-snapshot.json"
+    payload = json.loads(snapshot.read_bytes())
+    payload["branches"] += 1
+    snapshot.write_text(json.dumps(payload))
+    again = run_queue(path, tmp_path / "again", resume_from=out)["jobs"][0]
+    assert again["state"] == "succeeded" and again["attempts"] == 1
 
 
 def test_mixed_queue_and_resume(plan, tmp_path, capsys):
