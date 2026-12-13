@@ -2029,8 +2029,9 @@ def run_experiment(
     A stage request executed once in this call is reused by every later branch that makes the
     same request, even under `refresh`/`off`.
     `select={"mesh": "fine"}` (or `{"mesh": ["coarse", "fine"]}`) keeps only the branches whose
-    choice has one of those labels; several names must all match. Branch indices stay those of
-    the full experiment.
+    choice has one of those labels. Several names must all match. Branches known at discovery
+    keep their original indices. Later choices can be renumbered when selection skips paths,
+    so use explicit choice labels or output values to match across runs.
     Pass `require_cached=True` to raise `CacheMissError` instead of executing any stage on miss.
     Pass `probe_cache=True` with `dry_run=True` to count cache hits without updating the cache.
     `force_cache_mode` overrides every cache mode, per-call ones included (the collect job uses

@@ -505,7 +505,7 @@ def _job_cpus() -> int:
 
 
 def _show_settings(args: argparse.Namespace, defaults: _Defaults, lazy_on: bool) -> int:
-    """Print the resolved execution settings for `a submission script`, without creating a cache or
+    """Print the resolved execution settings for a submission script, without creating a cache or
     running the pipeline. Only `--resources`, `--workers` and `--lazy` may be combined with it."""
     from .pool import parse_worker_class
     from .resources import DEFAULT_RESOURCES, merge_resources

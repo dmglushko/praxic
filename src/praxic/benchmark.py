@@ -69,9 +69,10 @@ def measure(
     def run_once(phase: str) -> ExecutionResult:
         nonlocal reference_ids
         # A previous repeat must never supply a missing result to a later one.
-        for path in outputs.values():
-            path.unlink(missing_ok=True)
-        info_path.unlink(missing_ok=True)
+        if reference_ids is not None:
+            for path in outputs.values():
+                path.unlink(missing_ok=True)
+            info_path.unlink(missing_ok=True)
         result = executor.run(request)
         if result.exit_code != 0:
             detail = result.stderr.strip() or result.stdout.strip()

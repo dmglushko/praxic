@@ -601,6 +601,7 @@ class Cache:
 
     env_prefix = "PRAXIC_CACHE_"
     default_root = ".praxic_cache"
+    default_extension = ".bin"
 
     def __init__(
         self,
@@ -1084,8 +1085,9 @@ class Cache:
         path.mkdir(parents=True, exist_ok=False)
         return path
 
-    @staticmethod
+    @classmethod
     def compute_request_key(
+        cls,
         stage_name: str,
         code_hash: str,
         inputs: dict[str, Any],
@@ -1106,13 +1108,15 @@ class Cache:
             "code_hash": code_hash,
             "inputs": inputs,
             "settings": normalize_integral_floats(settings) if normalize_settings else settings,
-            "output_specs": dict(output_specs) if output_specs is not None else {"out": ".h5"},
+            "output_specs": dict(output_specs) if output_specs is not None else {"out": cls.default_extension},
         }
         if env:
             payload["env"] = dict(env)
         return blake3_json(payload)
 
     def _request_path(self, request_key: str) -> Path:
+        if not isinstance(request_key, str) or not _REQUEST_NAME_RE.fullmatch(f"{request_key}.json"):
+            raise ValueError(f"Invalid request key: {request_key!r}")
         return self.requests_dir / f"{request_key}.json"
 
     def _object_path(self, content_id: str, ext: str) -> Path:
@@ -1156,6 +1160,8 @@ class Cache:
                 all_readable = False
 
         for lease_path in list(self.leases_dir.glob("*.lease")):
+            if not _OWNED_ENTRY_RE.fullmatch(lease_path.stem) or not _is_regular_file(lease_path):
+                continue
             try:
                 fp = open(lease_path, "r+", encoding="utf-8")
             except OSError:
@@ -1569,6 +1575,7 @@ class Cache:
 
         Pool mode publishes without the lock (the protocol is safe without it) and never evicts.
         `history` (e.g. `{"in_bytes": ...}`) adds a row to the stage's memory/time history."""
+        self._request_path(request_key)  # Validate the key before moving any outputs.
         # Hash outputs before acquiring the cache lock so slow disk reads don't stall other processes.
         hashed_outputs: dict[str, tuple[Path, str, str]] = {}
         for out_name, (tmp_path, ext) in temp_outputs.items():
@@ -1716,7 +1723,22 @@ class Cache:
         """Request records the cache may delete: regular files named `<request_key>.json`."""
         if not self.requests_dir.is_dir():
             return []
-        return [p for p in self.requests_dir.iterdir() if _REQUEST_NAME_RE.match(p.name) and _is_regular_file(p)]
+        records = []
+        for p in self.requests_dir.iterdir():
+            if not _REQUEST_NAME_RE.fullmatch(p.name) or not _is_regular_file(p):
+                continue
+            if not _validate_hex64(p.stem):
+                # Callers can store short keys. Require a matching record before
+                # deleting one, since ordinary JSON files have the same names.
+                try:
+                    record = json.loads(p.read_bytes())
+                except (OSError, ValueError):
+                    continue
+                if not (isinstance(record, dict) and record.get("v") == 2
+                        and record.get("request_key") == p.stem and "outputs" in record):
+                    continue
+            records.append(p)
+        return records
 
     def _prune_stale_requests_unlocked(self, missing_object_names: set[str] | None = None) -> int:
         """Delete request records that are corrupt or point at a missing object. A record that
@@ -1846,6 +1868,15 @@ class Cache:
                 continue
             p.unlink(missing_ok=True)
             removed += 1
+        # Pool workers rename a damaged record while other processes may still read it.
+        for p in self.requests_dir.glob("*.json.stale-*"):
+            if re.fullmatch(r"[0-9a-f]{64}\.json\.stale-[0-9a-f]{12}", p.name) and _is_regular_file(p):
+                try:
+                    if now - p.stat().st_mtime >= 3600:
+                        p.unlink()
+                        removed += 1
+                except FileNotFoundError:
+                    pass
         return removed
 
     def _clean_ephemeral_unlocked(
@@ -1945,6 +1976,8 @@ class Cache:
             if pool.name in live or pool.name.startswith(".") or pool.is_symlink() or not pool.is_dir():
                 continue
             complete = pool / "control" / "complete"
+            if not (_is_regular_file(pool / "manifest.json") or _is_regular_file(complete)):
+                continue
             try:
                 latest = _entry_latest_mtime(pool)
             except OSError:
@@ -1979,7 +2012,7 @@ class Cache:
             removed_pools = self._gc_pools_unlocked(live_pools)
             protected, live_owners, all_readable = self._active_leases_unlocked()
             for stray in self.leases_dir.glob("*.pins"):  # pin logs whose lease is gone
-                if not stray.with_suffix(".lease").exists():
+                if _OWNED_ENTRY_RE.fullmatch(stray.stem) and not stray.with_suffix(".lease").exists():
                     try:
                         if time.time() - stray.stat().st_mtime >= self.lock_stale_s:
                             stray.unlink(missing_ok=True)

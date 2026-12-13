@@ -253,35 +253,21 @@ def _materialize_one(
 @contextlib.contextmanager
 def _optional_cache_lease(cache_root: Path | None, cache: Cache | None) -> Iterator[Any]:
     """Acquire a lease when a writable cache exists; degrade gracefully on read-only/foreign roots."""
-    if cache is not None:
+    if cache is None and (cache_root is None or not (cache_root / "objects").is_dir()):
+        yield None
+        return
+    with contextlib.ExitStack() as stack:
         try:
-            with cache.lease() as lease:
-                yield lease
-            return
+            opened = cache if cache is not None else Cache.open_existing(cache_root)
+            lease = stack.enter_context(opened.lease())
         except OSError as exc:
             if exc.errno not in _READONLY_ERRNOS:
                 raise
-            warnings.warn(
-                f"Cache at {cache.root} is not writable for leasing ({exc}); bundling without a lease",
-                stacklevel=3,
-            )
-            yield None
-            return
-    if cache_root is None or not (cache_root / "objects").is_dir():
-        yield None
-        return
-    try:
-        opened = Cache(cache_root)
-        with opened.lease() as lease:
-            yield lease
-    except OSError as exc:
-        if exc.errno not in _READONLY_ERRNOS:
-            raise
-        warnings.warn(
-            f"Cache at {cache_root} is not writable for leasing ({exc}); bundling without a lease",
-            stacklevel=3,
-        )
-        yield None
+            root = cache.root if cache is not None else cache_root
+            warnings.warn(f"Cache at {root} is not writable for leasing ({exc}), bundling without a lease",
+                          stacklevel=3)
+            lease = None
+        yield lease
 
 
 def materialize_ephemeral_artifacts(

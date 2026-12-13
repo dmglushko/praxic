@@ -166,7 +166,7 @@ def _dispatch(args: argparse.Namespace, cache_type: type[Cache]) -> int:
         return 0
 
     if args.command == "cache":
-        cache = cache_type(root=args.cache_dir, lock_mode=args.lock_mode)
+        cache = cache_type.open_existing(args.cache_dir, lock_mode=args.lock_mode)
         if args.cache_cmd == "status":
             st = cache.stats()
             own_count = st.object_count - st.shared_count

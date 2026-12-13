@@ -223,6 +223,7 @@ def test_clean_all_spares_foreign_entries(tmp_path):
         cache.tmp_dir / "keep.txt",
         cache.ephemeral_dir / "notes",
         cache.objects_dir / "README",
+        cache.requests_dir / "notes.json",
         cache.requests_dir / "my notes.json",  # not a valid request key
         cache.requests_dir / ".hidden.tmp",
     ]
@@ -299,8 +300,9 @@ def test_undecodable_request_record_is_a_miss_and_pruned(tmp_path):
     assert cache.lookup("k1") is None
     assert not record.exists()
 
-    store(cache, "k2", "more", tmp_path)
-    (cache.requests_dir / "k2.json").write_bytes(b"\xff")
+    key = "a" * 64
+    store(cache, key, "more", tmp_path)
+    (cache.requests_dir / f"{key}.json").write_bytes(b"\xff")
     assert cache.clean()["removed_requests"] == 1
 
 
@@ -317,3 +319,38 @@ def test_unreadable_request_record_is_kept(tmp_path):
     finally:
         record.chmod(0o644)
     assert cache.lookup("k1") is not None
+
+
+@pytest.mark.parametrize("operation", ["status", "clean", "inspect"])
+def test_cache_command_does_not_create_directory(tmp_path, operation, capsys):
+    from praxic.cli import main
+
+    root = tmp_path / "typo"
+    assert main(["cache", operation, "--cache-dir", str(root)]) == 2
+    assert "No cache" in capsys.readouterr().err
+    assert not root.exists()
+
+
+def test_clean_leaves_unrelated_files_in_layout_directories(tmp_path):
+    root = tmp_path / "ambiguous"
+    for folder in ("tmp", "objects", "requests", "leases", "pools/work"):
+        (root / folder).mkdir(parents=True)
+    files = [root / name for name in ("tmp/notes", "objects/model.bin", "requests/a.json",
+                                       "leases/work.pins", "leases/work.lease", "pools/work/data")]
+    for path in files:
+        path.write_text("data")
+        os.utime(path, (1, 1))
+    os.utime(root / "pools/work", (1, 1))
+    cache = Cache.open_existing(root)
+    cache.clean()
+    cache.clean(all_entries=True)
+    assert all(path.read_text() == "data" for path in files)
+
+
+def test_request_key_is_a_single_token(tmp_path):
+    cache = Cache(tmp_path / "c")
+    with pytest.raises(ValueError, match="Invalid request key"):
+        cache.lookup("a/b")
+    assert cache.compute_request_key("s", "v", {}, {}) == cache.compute_request_key(
+        "s", "v", {}, {}, {"out": ".bin"}
+    )
