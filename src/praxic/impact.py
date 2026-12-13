@@ -258,8 +258,10 @@ def _axis_users(data):
 
 
 def compare_workflow(path: str | Path, snapshot: Mapping | str | Path, *,
-                     workspace: str | Path | None = None) -> dict[str, Any]:
+                     workspace: str | Path | None = None, max_files: int | None = None) -> dict[str, Any]:
     """Compare both graphs, optionally tracing recorded evidence in a bounded workspace scan."""
+    if max_files is not None and workspace is None:
+        raise ValueError("A workspace is required to set the file limit.")
     old = _read(snapshot)
     new = snapshot_workflow(path)
     changes = {key: _changed(old[key], new[key]) for key in ("inputs", "sweeps", "labels", *_RESULTS)}
@@ -332,5 +334,6 @@ def compare_workflow(path: str | Path, snapshot: Mapping | str | Path, *,
         from .workspace import _resolve_root, _scan_resolved
 
         root = _resolve_root(workspace)
-        report["workspace"] = trace(report, root, _scan_resolved(root))
+        index = _scan_resolved(root) if max_files is None else _scan_resolved(root, max_files=max_files)
+        report["workspace"] = trace(report, root, index)
     return report

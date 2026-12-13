@@ -19,6 +19,7 @@ def register(subparsers: Any) -> None:
         command.add_argument("--json", action="store_true", help="Print machine-readable JSON")
     save.add_argument("--out", "-o", type=Path, required=True, help="New snapshot file")
     check.add_argument("snapshot", type=Path, help="Previous snapshot file")
+    check.add_argument("--max-files", type=int, help="Workspace JSON file limit (default 1000, maximum 20000)")
     check.add_argument("--workspace", type=Path, metavar="DIR",
                        help="Find saved results, exports and study entries that may need review")
 
@@ -61,7 +62,7 @@ def dispatch(args: argparse.Namespace) -> int:
                 stream.write(json.dumps(data, indent=2, allow_nan=False) + "\n")
             summary = f"Saved snapshot {data['id']} ({len(data['nodes'])} nodes, {data['branches']} branches)"
         else:
-            data = compare_workflow(args.workflow, args.snapshot, workspace=args.workspace)
+            data = compare_workflow(args.workflow, args.snapshot, workspace=args.workspace, max_files=args.max_files)
             summary = _summary(data)
     except (OSError, ValueError) as exc:
         if isinstance(exc, FileExistsError):

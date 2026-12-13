@@ -216,3 +216,44 @@ def test_trace_warns_about_partial_notebooks_only(lab):
     for version, scope in ((1, "excerpt"), (2.0, "excerpt"), (2, "complete")):
         write(book, {**data, "format_version": version, "scope": scope})
         assert not any(i["kind"] == "study" for i in scan_workspace(lab)["items"])
+
+
+def test_run_companions_are_only_hints_and_never_opened(lab):
+    from praxic.bundle import descriptor_object_name
+
+    run = lab / "original/report.json"
+    outputs = read(run)["branches"][0]["outputs"]
+    book = lab / "study.json"
+    for alias in ("errors", "smoothed"):
+        filename = descriptor_object_name(outputs[alias]["$artifact"])
+        add_study_entry(book, alias, "observation", alias, files=[("other", f"original/objects/{filename}")])
+        (lab / "original/objects" / filename).unlink()
+    add_study_entry(book, "summary", "claim", "Saved summary", files=[("other", "original/report_long.csv")])
+    (lab / "original/report_long.csv").unlink()
+    change(lab)
+    result = check(lab)
+    rows = result["review"]
+    hints = [row for row in rows if row.get("path_only")]
+    assert {row["entry_id"] for row in hints} == {"errors", "summary"}
+    for row in hints:
+        source, = row["path_only"]
+        assert rows[source]["path"] == "original/report.json"
+        assert "(path only)" in impact.describe(row, rows)[2]
+    assert [d["code"] for d in result["diagnostics"]] == ["path_only"]
+
+
+def test_scan_limit_warns_once_per_missing_source_and_can_be_raised(lab, capsys):
+    change(lab)
+    for i in range(12):
+        shutil.copyfile(lab / "score.json", lab / f"0-{i}.json")
+    parser = argparse.ArgumentParser()
+    register(parser.add_subparsers())
+    args = ["impact", "check", str(lab), str(lab / SNAPSHOT), "--max-files"]
+    assert dispatch(parser.parse_args([*args, "10", "--json"])) == 2
+    assert "workspace" in json.loads(capsys.readouterr().out)["error"]
+    args.extend(["10", "--workspace", str(lab), "--json"])
+    assert dispatch(parser.parse_args(args)) == 0
+    data = json.loads(capsys.readouterr().out)["workspace"]
+    assert data["truncated"]
+    assert sorted(d["code"] for d in data["diagnostics"]) == ["max_files", "missing_report", "no_matching_run"]
+    assert compare_workflow(lab, lab / SNAPSHOT, workspace=lab, max_files=20000)["workspace"] == check(lab)

@@ -430,3 +430,31 @@ def test_run_uses_matching_snapshot_and_detects_replaced_report(root):
     (snapshot.parent / "report.json").write_text("{}")
     form.submit.click()
     assert "changed after scanning" in form.problem.text()
+
+
+def test_expand_json_budget_and_keep_it_for_refresh(root):
+    browser = WorkspaceWindow(root)
+    browser._scan(root, max_files=1)
+    assert browser.index["truncated"]
+
+    def expand(modal):
+        action, = [b for b in modal.findChildren(QPushButton) if "Scan up to" in b.text()]
+        action.click()
+
+    failures = []
+
+    def choose():
+        try:
+            expand(QApplication.activeModalWidget())
+        except Exception as error:
+            failures.append(error)
+            QApplication.activeModalWidget().reject()
+
+    QTimer.singleShot(0, choose)
+    browser.scan_details()
+    assert not failures
+    assert browser.index["limits"]["max_files"] == 20000 and not browser.index["truncated"]
+    browser.refresh()
+    assert browser.index["limits"]["max_files"] == 20000
+    browser.refresh(root=root / "demand")
+    assert browser.index["limits"]["max_files"] == 1000

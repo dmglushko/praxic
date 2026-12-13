@@ -285,8 +285,11 @@ class WorkspaceWindow(QMainWindow):
         except ERRORS as exc:
             self._message(str(exc), "error")
 
-    def _scan(self, root):
-        data = perform(self, "Finding Praxic documents…", lambda: _scan_resolved(root))
+    def _scan(self, root, *, max_files=None):
+        if max_files is None and self.index and self.root == root:
+            max_files = self.index["limits"]["max_files"]
+        data = perform(self, "Finding Praxic documents…",
+                       lambda: _scan_resolved(root) if max_files is None else _scan_resolved(root, max_files=max_files))
         new_root = self.root != root
         self.root, self.index = root, data
         self.folder.setText(root.name or str(root))
@@ -335,7 +338,15 @@ class WorkspaceWindow(QMainWindow):
         listing.setAccessibleName("Scan warnings")
         listing.setReadOnly(True)
         dialog.body.addWidget(listing, 1)
-        dialog.exec()
+        if data["scanned"] == limits["max_files"] < limits["total_entries"] and data["truncated"]:
+            expand = button(f"Scan up to {limits['total_entries']:,} files", action=lambda: dialog.done(2))
+            dialog.actions.insertWidget(0, expand)
+        if dialog.exec() == 2:
+            try:
+                self._scan(self.root, max_files=limits["total_entries"])
+            except ERRORS as exc:
+                self._message(str(exc), "error")
+        dialog.deleteLater()
 
     def set_group(self, group):
         self.group = group

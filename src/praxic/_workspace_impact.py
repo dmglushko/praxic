@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ._evidence import check_saved_report, coverage_flags, load_json, workflow_issue
 from ._format import _validate_hex64
+from .bundle import _walk_artifacts, descriptor_object_name
 from .figures import _stored_declaration
 from .hashing import blake3_bytes
 from .study import _validate as _validate_study
@@ -36,6 +37,8 @@ class _Trace:
         self.reports_seen = set()
         self.verification_ids = {}
         self.tables = {}
+        self.companions = {}  # Lexical hints only. Never open paths from a study or a run.
+        self.missing_sources = set()
 
         old, changes, affected = report["original"], report["changes"], report["affected"]
         self.snapshot = old["id"]
@@ -82,6 +85,28 @@ class _Trace:
             self.files.setdefault(item["sha256"], number)
         return number
 
+    def companion_names(self, item, doc, *, evaluation=False):
+        if Path(item["path"]).name != "report.json" or not self.items["study"]:
+            return set()
+        names = {"report.csv", "report_long.csv"}
+        for branch in doc["branches"]:
+            outputs = branch.get("outputs")
+            if not isinstance(outputs, dict):
+                continue
+            for alias, value in outputs.items():
+                if evaluation or self.rows_changed or alias in self.outputs:
+                    for desc in _walk_artifacts(value):
+                        if name := descriptor_object_name(desc):
+                            names.add("objects/" + name)
+        return names
+
+    def link_run(self, item, kind, names, via=()):
+        row = self.add(item, kind, via)
+        self.runs.setdefault(item["sha256"], row)
+        folder = Path(item["path"]).parent
+        for name in names:
+            self.companions[folder / name] = row
+
     def reports(self):
         # A derived report can sort before its source. Index the source
         # digests first, including ancestry when an intermediate run is absent.
@@ -96,21 +121,23 @@ class _Trace:
             self.reports_seen.add(key)
             self.verification_ids[blake3_bytes(raw)] = key
             if item.get("snapshot_id") == self.snapshot:
-                row = self.add(item, "run")
-                self.runs.setdefault(key, row)
+                self.link_run(item, "run", self.companion_names(item, doc))
             elif "evaluation_sources" in doc:
-                evaluations.append((item, [s["report_sha256"] for s in doc["evaluation_sources"]]))
+                sources = [s["report_sha256"] for s in doc["evaluation_sources"]]
+                evaluations.append((item, sources, self.companion_names(item, doc, evaluation=True)))
             elif "legacy evaluation" in flags:
                 self.issue(item, "legacy_evaluation", "The evaluation has no recorded source digests.")
 
         self.documents("run", run)
+        if not self.runs:
+            self.issue({"path": "."}, "no_matching_run",
+                       "No saved run in this scan records this snapshot. Use --record-impact for future runs.")
         # Each evaluation appends one source. Prefer the nearest known
         # predecessor, even if the notebook was moved without every run.
-        for item, sources in sorted(evaluations, key=lambda pair: len(pair[1])):
+        for item, sources, names in sorted(evaluations, key=lambda pair: len(pair[1])):
             parent = next((self.runs[k] for k in reversed(sources) if k in self.runs), None)
             if parent is not None:
-                row = self.add(item, "evaluation", [parent])
-                self.runs.setdefault(item["sha256"], row)
+                self.link_run(item, "evaluation", names, [parent])
             if any(k not in self.reports_seen for k in sources):
                 self.issue(item, "missing_report", "Some evaluation sources are missing from this scan.")
 
@@ -133,7 +160,8 @@ class _Trace:
     def source_run(self, item, digest):
         if not _validate_hex64(digest):
             raise ValueError
-        if digest not in self.reports_seen:
+        if digest not in self.reports_seen and digest not in self.missing_sources:
+            self.missing_sources.add(digest)
             self.issue(item, "missing_report", "Source report changed, was skipped or is outside this scan.")
         return self.runs.get(digest)
 
@@ -191,14 +219,28 @@ class _Trace:
             self.issue(item, "excerpt", "Study excerpt. Incoming observations or contradictions may be missing.")
         entries = {entry["id"]: entry for entry in doc["entries"]}
         linked = {}
+        folder = Path(item["path"]).parent
+        warned = False
         for key in order:
             entry = entries[key]
             digests = {f["sha256"] for f in entry["files"]}
             inputs = sorted({self.inputs[d] for d in digests if d in self.inputs})
             via = {self.files[d] for d in digests if d in self.files}
             via.update(linked[dep] for dep in entry["depends_on"] if dep in linked)
+            # A report has BLAKE3 output IDs and no digests for its two CSVs.
+            # A study stores SHA-256. Flag exact sibling names for manual review
+            # without equating those paths with a verified content match.
+            possible = {row for f in entry["files"]
+                        if (row := self.companions.get(folder / f["path"])) is not None} - via
+            extra = {}
+            if possible:
+                extra["path_only"] = sorted(possible)
+                via.update(possible)
+                if not warned:
+                    self.issue(item, "path_only", "Some notes match a run output by path only. Check the cited files.")
+                    warned = True
             if inputs or via:
-                linked[key] = self.add(item, entry["kind"], sorted(via), entry_id=key, inputs=inputs)
+                linked[key] = self.add(item, entry["kind"], sorted(via), entry_id=key, inputs=inputs, **extra)
 
     def collect(self):
         try:
@@ -227,7 +269,8 @@ def describe(row, review):
     reasons = ["Input " + name for name in row.get("inputs", [])]
     for i in row["via"]:
         parent = review[i]
-        reasons.append(parent.get("entry_id") or f"{parent['kind'].capitalize()} {i + 1}")
+        label = parent.get("entry_id") or f"{parent['kind'].capitalize()} {i + 1}"
+        reasons.append(label + (" (path only)" if i in row.get("path_only", ()) else ""))
     return row["kind"].capitalize(), target, ", ".join(reasons) or "Workflow snapshot"
 
 
