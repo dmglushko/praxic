@@ -109,6 +109,8 @@ def dispatch(args: argparse.Namespace) -> int:
         elif action == "export":
             data = load_config().portable()
         elif action == "import":
+            if target.exists() and args.path.samefile(target):
+                raise ValueError("Choose a proposal file separate from the active project configuration")
             if args.expect_diff is not None:
                 if not args.replace:
                     raise ValueError("--expect-diff requires --replace")

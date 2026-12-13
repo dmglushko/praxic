@@ -143,3 +143,14 @@ def test_project_changed_between_confirmation_and_save(capsys, monkeypatch):
     monkeypatch.setattr(config_cli, "save_config", concurrent_save)
     cli(capsys, "import", "--replace", "--expect-diff", token, code=2)
     assert read_config(config_path())[0] == concurrent
+
+
+def test_same_file_import_preserves_exact_bytes(workspace, capsys):
+    active = config_path()
+    raw = json.dumps(new_config(profile="research"), separators=(",", ":")).encode()
+    active.write_bytes(raw)
+    assert main(["config", "diff", str(active), "--json"]) == 0
+    token = json.loads(capsys.readouterr().out)["diff_sha256"]
+    assert main(["config", "import", str(active), "--replace", "--expect-diff", token, "--json"]) == 2
+    assert "separate" in json.loads(capsys.readouterr().out)["error"]
+    assert active.read_bytes() == raw

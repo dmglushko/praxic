@@ -194,3 +194,26 @@ def test_no_overwrites_or_links(lab, tmp_path):
     with pytest.raises(ModuleError):
         pack_catalog(catalog, lock, tmp_path / "other.zip")
     assert not (tmp_path / "other.zip").exists()
+
+
+def test_replacement_during_unpack_uses_reviewed_bytes(lab, tmp_path, monkeypatch):
+    catalog, lock, archive = lab
+    original = pack_catalog(*lab)
+    other = tmp_path / "new.zip"
+    other_lock = tmp_path / "other.lock"
+    add_module(catalog, EXAMPLES / "score")
+    lock_modules(catalog, ["score@1.0.0"], other_lock)
+    replacement = pack_catalog(catalog, other_lock, other)
+    assert replacement["sha256"] != original["sha256"]
+    snapshot = catalog_exchange._snapshot_pack
+
+    def sync(path, *args, **kwargs):
+        pin = snapshot(path, *args, **kwargs)
+        os.replace(other, archive)
+        return pin
+
+    monkeypatch.setattr(catalog_exchange, "_snapshot_pack", sync)
+    out = tmp_path / "receiver"
+    assert unpack_catalog(archive, out, sha256=original["sha256"]) == original
+    assert (out / SMOOTH).is_file()
+    assert (out / LOCK).read_bytes() == lock.read_bytes()

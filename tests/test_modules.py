@@ -569,3 +569,21 @@ def test_cli_end_to_end(tmp_path, capsys):
     edit_manifest(root, outputs={})
     code, out, _ = cli("module", "validate", str(root), "--json", capsys=capsys)
     assert code == 1 and json.loads(out)["status"] == "invalid"
+
+
+def test_synced_archive_cannot_change_pinned_install(starter, tmp_path, monkeypatch):
+    from praxic import modules
+
+    archive = tmp_path / "checked.zip"
+    pin = pack_module(starter.root, archive)["sha256"]
+    first = (starter.root / starter.entry).read_bytes()
+    snapshot = modules._snapshot_pack
+
+    def sync(path, *args, **kwargs):
+        receipt = snapshot(path, *args, **kwargs)
+        path.write_bytes(b"replaced after hashing")
+        return receipt
+
+    monkeypatch.setattr(modules, "_snapshot_pack", sync)
+    module = install_module(archive, tmp_path / "copy", sha256=pin)
+    assert (module.root / module.entry).read_bytes() == first

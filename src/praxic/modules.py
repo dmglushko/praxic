@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import ctypes
 import difflib
 import hashlib
 import json
@@ -647,10 +648,12 @@ def inspect_module(path: str | os.PathLike[str]) -> dict[str, Any]:
     if not _is_archive(p):
         return load_module(p).to_dict()
     with tempfile.TemporaryDirectory(prefix="praxic-module-") as tmp:
-        description = install_module(p, Path(tmp) / "module").to_dict()
+        snapshot = Path(tmp) / "archive.zip"
+        digest = _snapshot_pack(p, snapshot)
+        description = _install_snapshot(snapshot, Path(tmp) / "module", MAX_PACK_BYTES).to_dict()
     description["root"] = None
     description["archive"] = str(p.resolve())
-    description["archive_sha256"] = _sha256_file(p)
+    description["archive_sha256"] = digest
     return description
 
 
@@ -1197,6 +1200,34 @@ def _zip_write(zf: zipfile.ZipFile, name: str, data: bytes, executable: bool) ->
     zf.writestr(info, data)
 
 
+def _publish(source: Path, target: Path) -> None:
+    # Linux RENAME_NOREPLACE also protects an empty directory created during restore.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if not hasattr(libc, "renameat2"):
+        raise ModuleError("atomic restore requires Linux renameat2")
+    at_fdcwd, rename_noreplace = -100, 1
+    if libc.renameat2(at_fdcwd, os.fsencode(source), at_fdcwd, os.fsencode(target), rename_noreplace):
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), target)
+
+
+def _snapshot_pack(source: Path, snapshot: Path, *, limit: int = MAX_PACK_BYTES + (16 << 20)) -> str:
+    """Pin one private copy, even if a sync client replaces the original during verification."""
+    digest = hashlib.sha256()
+    if source.is_symlink():
+        raise ModuleError(f"{source} must be a regular archive without symlinks")
+    fd = os.open(source, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as src, snapshot.open("xb") as dst:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ModuleError(f"{source} must be a regular archive")
+        while chunk := src.read(1 << 20):
+            if dst.tell() + len(chunk) > limit:
+                raise ModuleError(f"oversized archive {source}")
+            digest.update(chunk)
+            dst.write(chunk)
+    return digest.hexdigest()
+
+
 def install_module(
     archive: str | os.PathLike[str],
     destination: str | os.PathLike[str],
@@ -1217,10 +1248,15 @@ def install_module(
         raise ModuleError(f"{dest.parent} does not exist; create the parent folder first")
     if not source.is_file():
         raise ModuleError(f"{source} is not a file")
-    if sha256 is not None:
-        actual = _sha256_file(source)
-        if actual != sha256.strip().lower():
-            raise ModuleError(f"{source} has SHA-256 {actual}, expected {sha256}; the archive is not the one you meant")
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        snapshot = Path(tmp) / "archive.zip"
+        actual = _snapshot_pack(source, snapshot, limit=max_bytes + (16 << 20))
+        if sha256 is not None and actual != sha256.strip().lower():
+            raise ModuleError(f"{source} has SHA-256 {actual}, expected {sha256}")
+        return _install_snapshot(snapshot, dest, max_bytes)
+
+
+def _install_snapshot(source: Path, dest: Path, max_bytes: int) -> Module:
     index, blobs = _read_pack(source, max_bytes)
     staging = Path(tempfile.mkdtemp(prefix=f".{dest.name}.installing-", dir=dest.parent))
     try:
@@ -1238,7 +1274,7 @@ def install_module(
             raise ModuleError(f"pack files do not match the manifest (extra: {extra or 'none'}, missing: {missing or 'none'})")
         if os.path.lexists(dest):
             raise ModuleError(f"{dest} appeared while installing; nothing was overwritten")
-        os.rename(staging, dest)
+        _publish(staging, dest)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise

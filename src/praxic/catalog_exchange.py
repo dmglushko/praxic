@@ -22,7 +22,7 @@ from .catalog import (
     _regular,
     _unpack,
 )
-from .modules import MAX_PACK_BYTES, ModuleError, _sha256_file
+from .modules import MAX_PACK_BYTES, ModuleError, _sha256_file, _snapshot_pack
 
 __all__ = ["pack_catalog", "inspect_catalog_pack", "unpack_catalog"]
 
@@ -82,12 +82,13 @@ def _stage(archive: _Path, root: Path, expected: str | None = None) -> _Record:
     size = _regular(source).st_size
     if size > MAX_PACK_BYTES + _MAX_LOCK_BYTES:
         raise ModuleError("oversized catalog pack")
-    digest = _sha256_file(source)
+    snapshot = root.parent / "handoff.zip"
+    digest = _snapshot_pack(source, snapshot, limit=MAX_PACK_BYTES + _MAX_LOCK_BYTES)
     if expected is not None and digest != expected:
         raise ModuleError("catalog pack SHA-256 mismatch")
     (root / "catalog").mkdir(parents=True)
     try:
-        with source.open("rb") as stream, zipfile.ZipFile(stream) as pack:
+        with snapshot.open("rb") as stream, zipfile.ZipFile(stream) as pack:
             infos = pack.infolist()
             names = set(pack.namelist())
             if len(names) != len(infos) or _LOCK not in names:

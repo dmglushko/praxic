@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ctypes
 import hashlib
 import json
 import os
@@ -30,7 +29,9 @@ from .modules import (
     _no_duplicate_keys,
     _sha256_file,
     compatible,
-    install_module,
+    _install_snapshot,
+    _publish,
+    _snapshot_pack,
     load_module,
     pack_module,
 )
@@ -100,9 +101,15 @@ def _check_files(files: Any, manifest: str) -> None:
 
 def _unpack(archive: Path, dest: Path, expected: str | None = None) -> tuple[Module, _Record]:
     _regular(archive)
-    digest = _sha256_file(archive)
-    if expected is not None and digest != expected:
-        raise ModuleError(f"archive SHA-256 mismatch for {archive.name}")
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        snapshot = Path(tmp) / archive.name
+        digest = _snapshot_pack(archive, snapshot)
+        if expected is not None and digest != expected:
+            raise ModuleError(f"archive SHA-256 mismatch for {archive.name}")
+        return _unpack_snapshot(snapshot, dest, digest)
+
+
+def _unpack_snapshot(archive: Path, dest: Path, digest: str) -> tuple[Module, _Record]:
     try:
         with zipfile.ZipFile(archive) as pack:
             if sum(i.file_size for i in pack.infolist()) > MAX_PACK_BYTES:
@@ -118,7 +125,7 @@ def _unpack(archive: Path, dest: Path, expected: str | None = None) -> tuple[Mod
         if (manifest.get("name"), manifest.get("version")) != (index["name"], index["version"]):
             raise ModuleError(f"pack identity disagrees with manifest for {key}")
         _check_files(index["files"], hashlib.sha256(raw).hexdigest())
-        module = install_module(archive, dest, sha256=digest)
+        module = _install_snapshot(archive, dest, MAX_PACK_BYTES)
     except (zipfile.BadZipFile, KeyError, RuntimeError, zlib.error, OverflowError, RecursionError) as exc:
         raise ModuleError(f"invalid pack {archive}: {exc}") from exc
     pin = {"name": module.name, "version": module.version, "archive_sha256": digest,
@@ -229,17 +236,6 @@ def _read_lock(path: _Path) -> _Record:
         _check_files(pin["files"], pin["manifest_sha256"])
         pin["files"].sort(key=lambda f: f["path"])
     return lock
-
-
-def _publish(source: Path, target: Path) -> None:
-    # Linux RENAME_NOREPLACE also protects an empty directory created during restore.
-    libc = ctypes.CDLL(None, use_errno=True)
-    if not hasattr(libc, "renameat2"):
-        raise ModuleError("atomic restore requires Linux renameat2")
-    at_fdcwd, rename_noreplace = -100, 1
-    if libc.renameat2(at_fdcwd, os.fsencode(source), at_fdcwd, os.fsencode(target), rename_noreplace):
-        err = ctypes.get_errno()
-        raise OSError(err, os.strerror(err), target)
 
 
 def restore_modules(catalog: _Path, lockfile: _Path, destination: _Path) -> _Record:
