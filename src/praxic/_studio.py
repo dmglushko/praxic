@@ -164,6 +164,10 @@ class StudioWindow(QMainWindow):
         menu = QMenu(self.workflows_button)
         menu.addAction("New from preset…", self.new_project)
         menu.addAction("Starter library…", self.open_library)
+        menu.addSeparator()
+        menu.addAction("New module…", lambda: self.open_module(True))
+        menu.addAction("Open module…", lambda: self.open_module(False))
+        menu.addSeparator()
         menu.addAction("Open workflow…", self.open_workflow)
         menu.addAction("Restore project…", self.restore_project)
         menu.addAction("Start blank workflow…", self.blank_workflow)
@@ -551,6 +555,13 @@ class StudioWindow(QMainWindow):
         except _ERRORS as exc:
             self._status(str(exc), "error")
 
+    def open_module(self, new):
+        from ._module_window import open_module
+        try:
+            open_module(self, new)
+        except _ERRORS as exc:
+            self._status(str(exc), "error")
+
     def open_library(self):
         from ._studio_library import LibraryForm
         path = QFileDialog.getExistingDirectory(self, "Choose an offline starter library",
@@ -865,10 +876,13 @@ def show_window(window):
     return window
 
 
-def run(scope, *, workflow=None, blank=None, queue=None, new_queue=None, monitor=None):
+def run(scope, *, workflow=None, blank=None, queue=None, new_queue=None, monitor=None, module=None, new_module=None):
     app = QApplication.instance() or QApplication(["praxic-studio"])
     apply_style(app)
-    if queue or new_queue or monitor:
+    if module or new_module:
+        from ._module_window import ModuleWindow
+        window = ModuleWindow.from_path(module or new_module, new=bool(new_module))
+    elif queue or new_queue or monitor:
         from ._queue_window import QueueWindow
         window = QueueWindow.from_path(queue or new_queue or monitor,
                                        kind="open" if queue else "new" if new_queue else "monitor")

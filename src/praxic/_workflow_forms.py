@@ -53,7 +53,7 @@ class Form(QDialog):
         self.problem = text("", "invalid", wrap=True)
         self.problem.hide()
         box.addWidget(self.problem)
-        actions = layout(horizontal=True, gap=8)
+        self.actions = actions = layout(horizontal=True, gap=8)
         actions.addStretch()
         self.cancel = button("Cancel", role="quiet", action=self.reject)
         actions.addWidget(self.cancel)

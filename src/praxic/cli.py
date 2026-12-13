@@ -255,7 +255,11 @@ def _dispatch(args: argparse.Namespace, cache_type: type[Cache]) -> int:
                 print(f"Corrupted objects: {', '.join(st.corrupted[:10])}", file=sys.stderr)
             return 1 if (st.missing or st.corrupted) else 0
 
-    if args.command in ("hash", "cache", "exec", "exchange", "module", "catalog", "conformance"):
+    if args.command == "conformance":
+        from .driver import _sigterm_as_exit
+        with _sigterm_as_exit():
+            return cache_cli.dispatch(args, cache_type)
+    if args.command in ("hash", "cache", "exec", "exchange", "module", "catalog"):
         return cache_cli.dispatch(args, cache_type)
     return review_cli.dispatch(args)
 

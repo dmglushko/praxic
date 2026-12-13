@@ -1163,7 +1163,8 @@ def write_column(path, header, values):
 # ---------------------------------------------------------------------------- packs
 
 
-def pack_module(path: str | os.PathLike[str], archive: str | os.PathLike[str] | None = None) -> dict[str, Any]:
+def pack_module(path: str | os.PathLike[str], archive: str | os.PathLike[str] | None = None, *,
+                expected_files: list[dict] | None = None) -> dict[str, Any]:
     """Write the module's declared files to a new zip archive with a SHA-256 index.
 
     The archive is byte-for-byte reproducible (sorted entries, fixed timestamps) and holds only
@@ -1175,6 +1176,8 @@ def pack_module(path: str | os.PathLike[str], archive: str | os.PathLike[str] | 
     if os.path.lexists(target):
         raise ModuleError(f"{target} already exists; choose another archive name or remove it first")
     records = sorted((_file_record(module.root, rel) for rel in module.files), key=lambda r: r["path"])
+    if expected_files is not None and records != sorted(expected_files, key=lambda item: item["path"]):
+        raise ModuleError("Module files changed since the preview. Review the inventory again.")
     index = {"praxic_module_pack": PACK_FORMAT, "name": module.name, "version": module.version, "files": records}
     fh = open(target, "xb")  # noqa: SIM115  refuses to overwrite, even a file created since the check
     try:

@@ -218,7 +218,7 @@ class Runner(QProcess):
                 data = json.loads(self.stdout)
                 if not isinstance(data, dict) or not isinstance(data.get("status"), str):
                     raise ValueError
-                if code and data["status"] in ("ok", "partial"):
+                if code and data["status"] in ("ok", "partial", "passed"):
                     raise ValueError
             except ValueError:
                 message = self.stderr.decode("utf-8", "replace").strip()[-1600:]
