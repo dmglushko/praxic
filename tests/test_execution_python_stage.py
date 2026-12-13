@@ -1,0 +1,222 @@
+"""`@python_stage`: a plain Python function run as a cached stage in its own process, its code
+hash (the package's source files), value and file outputs, and dry-run behavior."""
+
+from __future__ import annotations
+
+import importlib
+import sys
+import textwrap
+import uuid
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures"))
+
+from praxic import Cache, DryRunPlaceholderError, RunContext, compare, load_value, run_experiment
+from stagekit import StageKit, setup_kit, statuses
+
+
+@pytest.fixture
+def kit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> StageKit:
+    return setup_kit(tmp_path, monkeypatch)
+
+STAGES_SOURCE = """
+from pathlib import Path
+
+from praxic import python_stage
+
+CALLS = Path({calls!r})
+
+
+def _note(name):
+    with CALLS.open("a") as fh:
+        fh.write(name + "\\n")
+
+
+@python_stage
+def count_words(inputs, *, scale, info):
+    _note("count_words")
+    words = inputs["text"].read_text().split()
+    info["words"] = len(words)
+    return {{"words": len(words) * scale}}
+
+
+@python_stage
+def echo(inputs, *, value=1):
+    _note("echo")
+    return [value, type(value).__name__]
+
+
+@python_stage(outputs={{"table": ".csv", "total": ".txt"}})
+def tabulate(inputs, outputs, *, rows):
+    _note("tabulate")
+    outputs["table"].write_text("".join(f"{{i}},{{i * i}}\\n" for i in range(rows)))
+    outputs["total"].write_text(str(sum(i * i for i in range(rows))))
+
+
+@python_stage
+def broken(inputs):
+    return float("nan")
+"""
+
+
+class Package:
+    def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.name = f"praxic_pstest_{uuid.uuid4().hex[:8]}"
+        self.dir = root / "src" / self.name
+        self.dir.mkdir(parents=True)
+        self.calls = root / "calls.log"
+        (self.dir / "__init__.py").write_text("")
+        (self.dir / "stages.py").write_text(textwrap.dedent(STAGES_SOURCE.format(calls=str(self.calls))))
+        (self.dir / "helpers.py").write_text("VALUE = 1\n")
+        monkeypatch.syspath_prepend(str(root / "src"))
+        importlib.invalidate_caches()
+        self.mod: ModuleType = importlib.import_module(f"{self.name}.stages")
+
+    def calls_of(self, name: str) -> int:
+        if not self.calls.exists():
+            return 0
+        return self.calls.read_text().splitlines().count(name)
+
+    def unload(self) -> None:
+        for mod in [m for m in sys.modules if m == self.name or m.startswith(self.name + ".")]:
+            del sys.modules[mod]
+
+
+@pytest.fixture
+def pkg(kit: StageKit, monkeypatch: pytest.MonkeyPatch):
+    package = Package(kit.root, monkeypatch)
+    yield package
+    package.unload()
+
+
+def test_value_stage_is_cached_and_reports_info(kit: StageKit, pkg: Package) -> None:
+    cache = Cache(kit.root / "cache")
+    text = kit.root / "text.txt"
+    text.write_text("one two three")
+
+    def pipe(run: RunContext) -> dict[str, object]:
+        art = pkg.mod.count_words(run, inputs={"text": text}, scale=2)
+        return {"value": load_value(art), "art": art}
+
+    first = run_experiment(pipe, cache=cache)
+    branch = first.branches[0]
+    assert branch.ok, branch.error
+    assert branch["value"] == {"words": 6}
+    assert branch.stages[0].status == "MISS"
+    assert branch.stages[0].info["words"] == 3
+    assert isinstance(branch.stages[0].info["time"], float)
+    assert branch["art"].path.suffix == ".json"
+
+    second = run_experiment(pipe, cache=cache)
+    assert statuses(second) == [["HIT"]]
+    assert second.branches[0]["value"] == {"words": 6}
+    assert pkg.calls_of("count_words") == 1
+
+    text.write_text("one two")  # input contents are part of the key
+    assert run_experiment(pipe, cache=cache).branches[0]["value"] == {"words": 4}
+    assert pkg.calls_of("count_words") == 2
+
+
+def test_settings_types_and_package_sources_select_the_entry(kit: StageKit, pkg: Package) -> None:
+    cache = Cache(kit.root / "cache")
+
+    def value(v):
+        report = run_experiment(lambda run: {"v": load_value(pkg.mod.echo(run, value=v))}, cache=cache)
+        return report.branches[0]["v"], report.branches[0].stages[0].status
+
+    assert value(1) == ([1, "int"], "MISS")
+    assert value(1) == ([1, "int"], "HIT")
+    assert value(1.0) == ([1.0, "float"], "MISS")  # a function can tell 1 from 1.0
+    # Any source file of the function's package is part of its code hash.
+    (pkg.dir / "helpers.py").write_text("VALUE = 2\n")
+    assert value(1) == ([1, "int"], "MISS")
+    assert value(1) == ([1, "int"], "HIT")
+    assert pkg.calls_of("echo") == 3
+
+
+def test_file_stage_writes_every_declared_output(kit: StageKit, pkg: Package) -> None:
+    cache = Cache(kit.root / "cache")
+
+    def pipe(run: RunContext) -> dict[str, object]:
+        rows = compare("rows", [3, 4])
+        return {"files": pkg.mod.tabulate(run, rows=rows)}
+
+    report = run_experiment(pipe, cache=cache)
+    assert all(b.ok for b in report.branches), [b.error for b in report.branches]
+    files = report.branches[1]["files"]
+    assert set(files) == {"table", "total"}
+    assert files["table"].path.read_text().splitlines() == ["0,0", "1,1", "2,4", "3,9"]
+    assert files["total"].path.read_text() == "14"
+    assert files["table"].path.parent == cache.objects_dir
+    assert statuses(run_experiment(pipe, cache=cache)) == [["HIT"], ["HIT"]]
+    assert pkg.calls_of("tabulate") == 2
+
+
+def test_invalid_values_fail_and_are_not_stored(kit: StageKit, pkg: Package) -> None:
+    cache = Cache(kit.root / "cache")
+    report = run_experiment(lambda run: pkg.mod.broken(run), cache=cache, continue_on_error=True)
+    assert not report.branches[0].ok
+    assert cache.stats().request_count == 0
+
+
+def test_settings_are_checked_before_anything_runs(kit: StageKit, pkg: Package) -> None:
+    cache = Cache(kit.root / "cache")
+    with pytest.raises(TypeError):
+        run_experiment(lambda run: pkg.mod.echo(run, nope=1), cache=cache)
+    with pytest.raises(TypeError):
+        run_experiment(lambda run: pkg.mod.echo(run, value=kit.root), cache=cache)  # a path is not a setting
+    assert pkg.calls_of("echo") == 0
+
+
+def test_dry_run_value_is_a_placeholder(kit: StageKit, pkg: Package) -> None:
+    cache = Cache(kit.root / "cache")
+
+    def guarded(run: RunContext) -> dict[str, object]:
+        art = pkg.mod.echo(run, value=3)
+        return {"v": None if run.dry_run else load_value(art)}
+
+    dry = run_experiment(guarded, cache=cache, dry_run=True)
+    assert statuses(dry) == [["WOULD_RUN"]] and dry.branches[0]["v"] is None
+    assert pkg.calls_of("echo") == 0
+
+    # Reading the value without the guard stops the dry-run branch cleanly at that read.
+    unguarded = run_experiment(lambda run: {"v": load_value(pkg.mod.echo(run, value=3))}, cache=cache,
+                               dry_run=True)
+    assert unguarded.branches[0].ok
+    assert "echo" in unguarded.branches[0].dry_run_stopped
+    raised: list[BaseException] = []
+
+    def capture(run: RunContext) -> None:
+        try:
+            load_value(pkg.mod.echo(run, value=3))
+        except BaseException as exc:  # noqa: BLE001
+            raised.append(exc)
+
+    run_experiment(capture, cache=cache, dry_run=True)
+    assert len(raised) == 1 and isinstance(raised[0], DryRunPlaceholderError)
+    assert pkg.calls_of("echo") == 0
+
+    run_experiment(guarded, cache=cache)
+    assert statuses(run_experiment(guarded, cache=cache, dry_run=True)) == [["HIT"]]
+
+
+def test_choices_driven_by_a_stage_value(kit: StageKit, pkg: Package) -> None:
+    """A value stage decides how many options a later `compare()` has; a parallel run finds
+    them while running (its planning dry run stops at the value read)."""
+
+    def pipe(run: RunContext) -> dict[str, object]:
+        n = load_value(pkg.mod.echo(run, value=3))[0]
+        rows = compare("rows", list(range(1, n + 1)))
+        return {"total": pkg.mod.tabulate(run, rows=rows)["total"]}
+
+    seq = run_experiment(pipe, cache=Cache(kit.root / "seq"))
+    par = run_experiment(pipe, cache=Cache(kit.root / "par"), cores=2)
+    for report in (seq, par):
+        assert [(b.index, b.choice_labels) for b in report.branches] == [
+            (0, {"rows": "1"}), (1, {"rows": "2"}), (2, {"rows": "3"})]
+        assert [b["total"].path.read_text() for b in report.branches] == ["0", "1", "5"]
+    dry = run_experiment(pipe, cache=Cache(kit.root / "dry"), dry_run=True)
+    assert len(dry.branches) == 1 and dry.branches[0].dry_run_stopped
