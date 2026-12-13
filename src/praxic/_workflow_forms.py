@@ -85,6 +85,9 @@ class Form(QDialog):
             return
         self.accept()
 
+    def commit(self):
+        """Read-only dialogs only need to close."""
+
 
 class AddFile(Form):
     def __init__(self, owner, *, module):

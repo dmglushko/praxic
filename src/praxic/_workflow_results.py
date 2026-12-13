@@ -117,7 +117,7 @@ def review_file(path):
 
 
 class ResultsForm(Form):
-    def __init__(self, owner, directory):
+    def __init__(self, owner, directory, *, workflow=None):
         super().__init__(owner, f"Saved results   /   {directory.name}", "Close")
         self.directory = directory
         self.cancel.hide()
@@ -150,7 +150,10 @@ class ResultsForm(Form):
         self.protocol = QLineEdit()
         self.protocol.setPlaceholderText("Select review.json")
         self.protocol.setAccessibleName("Review protocol")
-        source = review_file(owner.draft.path)
+        if workflow is None:
+            workflow = owner.draft.path
+        self.root = workflow.parent if workflow else directory
+        source = review_file(workflow) if workflow else None
         if source:
             self.protocol.setText(str(source))
         self.protocol.textChanged.connect(self._reset)
@@ -179,7 +182,7 @@ class ResultsForm(Form):
         self.problem.hide()
 
     def browse(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Choose review protocol", str(self.owner.draft.root),
+        path, _ = QFileDialog.getOpenFileName(self, "Choose review protocol", str(self.root),
                                                "Protocol (*.json)", options=FD)
         if path:
             self.protocol.setText(path)
@@ -197,7 +200,7 @@ class ResultsForm(Form):
             current = (self.directory / "report.json").read_bytes()
             if hashlib.sha256(current).hexdigest() != self.summary["report_sha256"]:
                 raise ValueError("The report has changed. Open the saved run again.")
-            protocol = self.owner.draft.root / self.protocol.text()
+            protocol = self.root / self.protocol.text()
             self.review = perform(self, "Preparing offline review…",
                                   lambda: write_review_html(self.directory, protocol, target))
             if self.review["source_sha256"] != self.summary["report_sha256"]:

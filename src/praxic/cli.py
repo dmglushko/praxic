@@ -41,6 +41,7 @@ _GROUPS = {
     },
     "Build and share workflows": {
         "new": "Create a runnable scientific project",
+        "starter": "Share working starters in a local library",
         "module": "Create, check and run researcher modules",
         "workflow": "Validate, plan or run a graph of modules",
         "catalog": "Share and pin module packs offline",
@@ -126,6 +127,7 @@ def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> ar
     review_cli.register(sub)
     _replay_cli.register(sub)
     config_cli.register(sub)
+    starter_cli.register_library(sub)
     for command in _COMMANDS.values():
         command.register(sub)
 
@@ -183,6 +185,8 @@ def _dispatch(args: argparse.Namespace, cache_type: type[Cache]) -> int:
     if args.command == "preset" and args.action == "init" and args.preset is None:
         from .config import load_config
         args.preset = load_config().get("preset")
+    if args.command == "starter":
+        return starter_cli.dispatch_library(args)
     if args.command in _COMMANDS:
         return _COMMANDS[args.command].dispatch(args)
     if args.command == "replay":

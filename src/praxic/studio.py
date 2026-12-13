@@ -13,10 +13,14 @@ def studio_arguments(parser) -> None:
     options = parser.add_mutually_exclusive_group()
     options.add_argument("--scope", choices=SCOPES, default="project")
     options.add_argument("--workflow", metavar="PATH", help="Edit a workflow JSON file or project directory")
+    options.add_argument("--queue", metavar="PLAN", help="Edit a local queue plan")
+    options.add_argument("--new-queue", metavar="PLAN", help="Start a new queue plan")
+    options.add_argument("--monitor", metavar="DIR", help="Open a running or saved queue")
     options.add_argument("--blank", metavar="DIR", help="Start a blank workflow in an existing folder")
 
 
-def open_studio(*, scope: str = "project", workflow=None, blank=None) -> int:
+def open_studio(*, scope: str = "project", workflow=None, blank=None, queue=None,
+                new_queue=None, monitor=None) -> int:
     try:
         from ._studio import run
     except ImportError as exc:
@@ -26,7 +30,7 @@ def open_studio(*, scope: str = "project", workflow=None, blank=None) -> int:
         ) from exc
     if not any(os.environ.get(key) for key in ("DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM")):
         raise RuntimeError("No desktop display found. Use 'praxic config' for headless setup.")
-    return run(scope, workflow=workflow, blank=blank)
+    return run(scope, workflow=workflow, blank=blank, queue=queue, new_queue=new_queue, monitor=monitor)
 
 
 def main(argv: list[str] | None = None) -> int:

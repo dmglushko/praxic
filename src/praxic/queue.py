@@ -18,6 +18,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from ._evidence import complete_report, load_json
@@ -325,6 +326,17 @@ def _launch(job, directory):
     return _Running(proc, time.monotonic() + job.get("timeout_s", math.inf))
 
 
+def _publish_state(path: Path, content: str) -> None:
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
+        tmp = Path(file.name)
+        try:
+            file.write(content)
+            file.flush()
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
 def queue_status(directory: str | Path) -> dict[str, Any]:
     """Read an atomic status snapshot, including all attempt events."""
     status = json.loads((Path(directory) / "status.json").read_text(encoding="utf-8"))
@@ -369,9 +381,7 @@ def request_queue_control(directory: str | Path, action: str) -> dict[str, Any]:
         if current == "cancel" and action != "cancel":
             raise ValueError("queue cancellation already requested")
         if current != action:
-            tmp = root / ".control.tmp"
-            tmp.write_text(action, encoding="ascii")
-            tmp.replace(root / ".control")
+            _publish_state(root / ".control", action)
         return dict(action=action, accepted=True, state=state)
 
 
@@ -412,9 +422,7 @@ def run_queue(plan: str | Path, out: str | Path, *, cores: int | None = None,
     root.mkdir(parents=True, exist_ok=False)
 
     def save():
-        tmp = root / ".status.tmp"
-        tmp.write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(root / "status.json")
+        _publish_state(root / "status.json", json.dumps(status, indent=2) + "\n")
 
     def record(job, state, reason):
         job.update(state=state, reason=reason)

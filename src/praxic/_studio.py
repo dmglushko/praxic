@@ -165,6 +165,9 @@ class StudioWindow(QMainWindow):
         menu.addAction("Open workflow…", self.open_workflow)
         menu.addAction("Restore project…", self.restore_project)
         menu.addAction("Start blank workflow…", self.blank_workflow)
+        menu.addSeparator()
+        for key, title in (("new", "New queue…"), ("open", "Open queue…"), ("monitor", "Monitor queue…")):
+            menu.addAction(title, lambda checked=False, k=key: self.open_queue(k))
         self.workflows_button.setMenu(menu)
         self.workflows_button.setToolTip("Create a project or open a workflow (Ctrl+O)")
         QShortcut(QKeySequence.StandardKey.Open, self, activated=self.open_workflow)
@@ -536,6 +539,13 @@ class StudioWindow(QMainWindow):
         except _ERRORS as exc:
             self._status(str(exc), "error")
 
+    def open_queue(self, kind):
+        from ._queue_window import open_queue
+        try:
+            open_queue(self, kind)
+        except _ERRORS as exc:
+            self._status(str(exc), "error")
+
     def restore_project(self):
         from ._workflow_handoff import RestoreForm
         path, _ = QFileDialog.getOpenFileName(self, "Inspect a project archive", str(self.paths["project"].parent),
@@ -831,10 +841,14 @@ def show_window(window):
     return window
 
 
-def run(scope, *, workflow=None, blank=None):
+def run(scope, *, workflow=None, blank=None, queue=None, new_queue=None, monitor=None):
     app = QApplication.instance() or QApplication(["praxic-studio"])
     apply_style(app)
-    if workflow or blank:
+    if queue or new_queue or monitor:
+        from ._queue_window import QueueWindow
+        window = QueueWindow.from_path(queue or new_queue or monitor,
+                                       kind="open" if queue else "new" if new_queue else "monitor")
+    elif workflow or blank:
         from ._workflow_window import WorkflowWindow
         window = WorkflowWindow.from_path(workflow or blank, blank=bool(blank))
     else:

@@ -33,6 +33,7 @@ _EXPORTS = {
     "catalog": ("add_module", "list_modules", "lock_modules", "restore_modules", "verify_modules"),
     "authoring": ("WorkflowDraft",),
     "starters": ("create_project",),
+    "starter_library": ("add_starter", "list_starters", "show_starter", "verify_starter"),
     "workflow": ("Workflow", "WorkflowError", "load_workflow", "validate_workflow", "plan_workflow", "run_workflow"),
     "config": ("Settings", "config_path", "load_config", "new_config", "read_config",
                "resolve_config", "save_config", "validate_config"),
@@ -42,12 +43,12 @@ _EXPORTS = {
     "impact": ("snapshot_workflow", "compare_workflow"),
     "launch": ("plan_script", "run_script"),
     "modules": (
-        "Module", "ModuleError", "check_connection", "check_module_env", "compatible", "init_module", "inspect_module",
+        "Module", "ModuleError", "check_connection", "check_module_env", "compatible", "port_mismatch", "init_module", "inspect_module",
         "install_module", "load_module", "pack_module", "run_module", "validate_module",
     ),
     "presets": ("load_preset", "preset_catalog", "preset_protocol"),
     "queue_draft": ("QueueDraft",),
-    "queue": ("plan_queue", "queue_status", "run_queue"),
+    "queue": ("plan_queue", "queue_status", "request_queue_control", "run_queue"),
     "resident_graph": ("ResidentGraph", "ResidentRun"),
     "resident": (
         "Handle", "ResidentBudgetError", "ResidentError", "ResidentSession", "StaleHandleError", "WrongDeviceError",
