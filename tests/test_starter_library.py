@@ -1,6 +1,5 @@
 """Contribute, relocate, inspect and run real offline starters."""
 
-import argparse
 import hashlib
 import json
 import math
@@ -16,7 +15,6 @@ from praxic.cli import main
 from praxic.config import new_config
 from praxic.presets import preset_protocol
 from praxic.project import pack_project
-from praxic.starter_cli import dispatch, dispatch_library, register, register_library
 from praxic.starter_library import add_starter, list_starters, show_starter, verify_starter
 from praxic.starters import create_project
 
@@ -49,14 +47,8 @@ def test_handoff(source, tmp_path, monkeypatch, capsys):
             monkeypatch.delenv(key)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     monkeypatch.setenv("PRAXIC_CACHE_DIR", str(tmp_path / "cache"))
-    parser = argparse.ArgumentParser()
-    commands = parser.add_subparsers(dest="command")
-    register(commands)
-    register_library(commands)
-
     def invoke(*args):
-        parsed = parser.parse_args([*args, "--json"])
-        assert (dispatch if parsed.command == "new" else dispatch_library)(parsed) == 0
+        assert main([*args, "--json"]) == 0
         return json.loads(capsys.readouterr().out)
 
     (source / "rates.json").write_text('{"slow": 0.5, "fast": 2.0}')

@@ -458,3 +458,70 @@ def test_heavy_work_keeps_event_loop_responsive(app):
         assert pulses
     finally:
         timer.stop()
+
+
+def test_input_properties_reject_incompatible_connected_edit(workspace):
+    path = workspace / "smooth/module.json"
+    contract = {"shape": [None, 3], "unit": "m/s", "dtype": "float64", "frame": "lab"}
+    module = json.loads(path.read_text())
+    module["inputs"]["signal"]["contract"] = contract
+    path.write_text(json.dumps(module))
+    workflow = workspace / "workflow.json"
+    declaration = json.loads(workflow.read_text())
+    declaration["inputs"]["signal"]["contract"] = {**contract, "shape": [60, 3]}
+    workflow.write_text(json.dumps(declaration))
+    editor = WorkflowWindow.from_path(workspace)
+    editor.show()
+    editor.select("inputs.signal")
+
+    def change(form):
+        assert form.properties["shape"].text() == "60, 3"
+        form.properties["shape"].setText("60, 2")
+        form.submit.click()
+        assert "shape" in form.problem.text() and not editor.dirty
+        form.properties["shape"].setText("?, 3")
+        form.properties["unit"].setText("km/h")
+        form.submit.click()
+        assert "unit" in form.problem.text() and not editor.dirty
+        form.properties["unit"].setText("m/s")
+        form.submit.click()
+
+    modal(editor.inspector.controls["edit_input"], AddFile, change)
+    assert editor.dirty and editor.save()
+    assert WorkflowDraft.open(workspace).data["inputs"]["signal"]["contract"] == contract
+    editor.select("smooth")
+    assert editor.inspector.controls["port", "signal"].findData("inputs.clean") < 0
+
+
+def test_starter_add_library_pin_and_create_from_studio(tmp_path):
+    from praxic._studio_library import AddStarter, LibraryForm
+    from praxic._workflow_handoff import PackForm
+
+    root, library = tmp_path / "source", tmp_path / "library"
+    create_project(root, preset="numerical-simulation")
+    editor = WorkflowWindow.from_path(root)
+    pack = PackForm(editor)
+    for control in pack.options.values():
+        choose(control, True)
+    pack.submit.click()
+    assert pack.output().is_file(), pack.problem.text()
+    library.mkdir()
+    dialog = LibraryForm(editor, library)
+    assert not dialog.submit.isEnabled()
+    add = AddStarter(dialog, pack.output(), library)
+    add.starter.setText("dynamics@2.0.1")
+    add.submit.click()
+    assert add.receipt["sha256"] == add.pin, add.problem.text()
+    dialog.reload()
+    dialog.show()
+    assert dialog.starters.currentData() == "dynamics@2.0.1"
+    dialog.expected.setText("f" * 64)
+    dialog.submit.click()
+    assert dialog.isVisible() and not dialog.output().exists()
+    dialog.local.click()
+    dialog.submit.click()
+    assert not dialog.isVisible(), dialog.problem.text()
+    assert WorkflowDraft.open(dialog.project).validate().branches == 4
+    assert (dialog.project / "data.json").read_bytes() == (root / "data.json").read_bytes()
+    assert not (dialog.project / ".praxic_cache").exists()
+    editor.close()

@@ -184,13 +184,13 @@ class WorkflowWindow(QMainWindow):
     def _capture(self):
         return deepcopy(self.draft.data), dict(self.draft.modules), self.selected
 
-    def modify(self, method, *args, select=None):
+    def modify(self, method, *args, select=None, **options):
         """Apply one edit, retaining the file revision independently of undo history."""
         if self.runner:
             raise WorkflowError("Wait for this run to finish before editing.")
         previous = self._capture()
         before = self._identity()
-        getattr(self.draft, method)(*args)
+        getattr(self.draft, method)(*args, **options)
         if self._identity() != before:
             self.history.append(previous)
             del self.history[:-64]

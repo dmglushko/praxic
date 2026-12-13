@@ -71,11 +71,26 @@ class WorkflowDraft:
                   contract: dict[str, Any] | None = None) -> None:
         if name in self.data.get("inputs", {}):
             raise WorkflowError(f"input {name!r} already exists")
+        self._write_input(name, path, kind, contract)
+
+    def update_input(self, name: str, path: str | Path, kind: str, *,
+                     contract: dict[str, Any] | None = None) -> None:
+        """Replace an existing declaration if all connected ports still accept it."""
+        if name not in self.data.get("inputs", {}):
+            raise WorkflowError(f"unknown input {name!r}")
+        self._write_input(name, path, kind, contract)
+
+    def _write_input(self, name, path, kind, contract):
         with _diagnose(name):
             spec: dict[str, Any] = {"path": self._local(path).relative_to(self.root).as_posix(), "type": kind}
             if contract is not None:
                 spec["contract"] = copy.deepcopy(contract)
             _external_inputs(self.root, {"inputs": {name: spec}})
+            for ref, node, key in self._edges():
+                if ref == f"inputs.{name}":
+                    reason = port_mismatch(spec, self.modules[node].inputs[key])
+                    if reason is not None:
+                        raise WorkflowError(f"{node}.{key}: {reason}")
         self.data.setdefault("inputs", {})[name] = spec
 
     def add_node(self, name: str, path: str | Path) -> None:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from PySide6.QtWidgets import QDialog, QFileDialog, QLineEdit, QPlainTextEdit, QWidget
+from PySide6.QtWidgets import QDialog, QFileDialog, QGridLayout, QLineEdit, QPlainTextEdit, QWidget
 
 from ._studio_widgets import Picker, button, layout, text
 
@@ -89,9 +89,24 @@ class Form(QDialog):
         """Read-only dialogs only need to close."""
 
 
+def shape_text(values):
+    return ", ".join("?" if v is None else str(v) for v in values) if values else "[]"
+
+
+def contract_text(spec):
+    if not spec:
+        return ""
+    return "  ·  ".join(
+        ("shape " + shape_text(value) if key == "shape" else "frame " + value if key == "frame" else value)
+        for key, value in spec.items()
+    )
+
+
 class AddFile(Form):
-    def __init__(self, owner, *, module):
-        super().__init__(owner, "Add module" if module else "Add input file", "Add")
+    def __init__(self, owner, *, module, existing=None):
+        title = "Add module" if module else "Edit input file" if existing else "Add input file"
+        super().__init__(owner, title, "Apply" if existing else "Add")
+        self.existing = existing
         self.module = module
         self.path = QLineEdit()
         self.path.setPlaceholderText("module.json" if module else "data/observations.csv")
@@ -113,7 +128,54 @@ class AddFile(Form):
             self.kind = choice([(k, k) for k in sorted(kinds | {"file"})])
             self.kind.setEditable(True)
             self.field("File type", self.kind, "Choose a port type or enter your own, e.g. table/csv.")
+            self._contract_fields()
+            if existing:
+                spec = owner.draft.data["inputs"][existing]
+                self.path.setText(spec["path"])
+                self.name.setText(existing)
+                self.name.setReadOnly(True)
+                self.kind.setEditText(spec["type"])
+                for key, value in spec.get("contract", {}).items():
+                    self.properties[key].setText(shape_text(value) if key == "shape" else value)
         self.path.setFocus()
+
+    def _contract_fields(self):
+        self.body.addWidget(text("Declared file properties", "label"))
+        self.body.addWidget(text("Optional. These describe the file. Praxic checks the declaration only.",
+                                 "caption", wrap=True))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(7)
+        self.properties = {}
+        for i, (key, name, hint) in enumerate((
+            ("unit", "Unit", "m/s"), ("dtype", "Data type", "float64"),
+            ("shape", "Shape", "60, 3"), ("frame", "Coordinate frame", "lab"),
+        )):
+            field = QLineEdit()
+            field.setAccessibleName(name)
+            field.setPlaceholderText(hint)
+            row, col = divmod(i, 2)
+            label = text(name, "caption")
+            label.setBuddy(field)
+            grid.addWidget(label, 2 * row, col)
+            grid.addWidget(field, 2 * row + 1, col)
+            self.properties[key] = field
+        self.body.addLayout(grid)
+        self.body.addWidget(text("For shape, separate sizes with commas. Use ? for an unknown size or [] for a scalar.",
+                                 "caption", wrap=True))
+
+    def _contract(self):
+        values = {k: v.text().strip() for k, v in self.properties.items() if v.text().strip()}
+        if "shape" in values:
+            raw = values["shape"]
+            if raw == "[]":
+                values["shape"] = []
+            else:
+                try:
+                    values["shape"] = [None if value.strip() == "?" else int(value) for value in raw.split(",")]
+                except ValueError:
+                    raise ValueError("Shape needs positive sizes, ? or [].") from None
+        return values or None
 
     def choose_file(self):
         root = self.owner.draft.root
@@ -136,7 +198,8 @@ class AddFile(Form):
         if self.module:
             self.owner.modify("add_node", name, value, select=name)
         else:
-            self.owner.modify("add_input", name, value, self.kind.currentText().strip(), select=f"inputs.{name}")
+            self.owner.modify("update_input" if self.existing else "add_input", name, value,
+                              self.kind.currentText().strip(), contract=self._contract(), select=f"inputs.{name}")
 
 
 class ChooseResult(Form):

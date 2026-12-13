@@ -11,6 +11,7 @@ from ._studio_task import perform
 from ._studio_widgets import button, layout, text
 from ._workflow_forms import ERRORS, FD, Form, choice, count_text
 from ._workflow_results import _table, review_file
+from .config import read_config
 from .project import inspect_project, pack_project, project_inventory, restore_project
 
 
@@ -72,6 +73,14 @@ class PackForm(_Handoff):
         self.root = owner.draft.root
         self.protocol_path = review_file(self.workflow)
         self.settings_path = self.root / "praxic.json"
+        self.preset = None
+        if (self.root / "preset.json").is_file():
+            self.preset = self.root / "preset.json"
+        elif self.settings_path.is_file():
+            try:
+                self.preset = read_config(self.settings_path, scope="project")[0].get("preset")
+            except ERRORS:
+                pass  # An invalid optional settings file must not prevent sharing the code.
         self.body.addWidget(text(
             "The workflow, module code, input names and hashes always travel. Check for private details before sharing.",
             "warning", wrap=True))
@@ -79,6 +88,7 @@ class PackForm(_Handoff):
         row = layout(horizontal=True, gap=12)
         for key, title, path in (("include_inputs", "Raw inputs", self.root if owner.draft.data.get("inputs") else None),
                                  ("protocol", "Review protocol", self.protocol_path),
+                                 ("preset", "Preset", self.preset),
                                  ("settings", "Project settings", self.settings_path if self.settings_path.is_file() else None)):
             block = layout(gap=5)
             block.addWidget(text(title, "label"))
@@ -96,6 +106,7 @@ class PackForm(_Handoff):
 
     def arguments(self):
         return {"include_inputs": self.options["include_inputs"].currentData(),
+                "preset": self.preset if self.options["preset"].currentData() else None,
                 "settings": self.settings_path if self.options["settings"].currentData() else None,
                 "protocol": self.protocol_path if self.options["protocol"].currentData() else None}
 

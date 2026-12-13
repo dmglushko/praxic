@@ -162,6 +162,7 @@ class StudioWindow(QMainWindow):
         self.workflows_button = button(" Workflows", image="workflow")
         menu = QMenu(self.workflows_button)
         menu.addAction("New from preset…", self.new_project)
+        menu.addAction("Starter library…", self.open_library)
         menu.addAction("Open workflow…", self.open_workflow)
         menu.addAction("Restore project…", self.restore_project)
         menu.addAction("Start blank workflow…", self.blank_workflow)
@@ -538,6 +539,18 @@ class StudioWindow(QMainWindow):
             return show_window(WorkflowWindow.from_path(path, blank=blank))
         except _ERRORS as exc:
             self._status(str(exc), "error")
+
+    def open_library(self):
+        from ._studio_library import LibraryForm
+        path = QFileDialog.getExistingDirectory(self, "Choose an offline starter library",
+                                                  str(self.paths["project"].parent), options=_FD)
+        if path:
+            try:
+                dialog = LibraryForm(self, path)
+                if dialog.exec():
+                    self._open_editor(dialog.project)
+            except _ERRORS as exc:
+                self._status(str(exc), "error")
 
     def open_queue(self, kind):
         from ._queue_window import open_queue

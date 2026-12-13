@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QFrame, QScrollArea, QSizePolicy, QWidget
 
 from ._studio_style import ACCENT, BLUE
 from ._studio_widgets import Picker, button, divider, layout, symbol, text
-from ._workflow_forms import ChooseResult, LabelForm, SettingForm, choice, compact
+from ._workflow_forms import AddFile, ChooseResult, LabelForm, SettingForm, choice, compact, contract_text
 
 
 def tool(image, title, action):
@@ -124,9 +124,14 @@ class Inspector(QFrame):
         row = layout(horizontal=True, gap=8)
         row.addWidget(symbol("file", BLUE))
         row.addWidget(field_text(name, "section"), 1)
+        edit = tool("edit", "Edit file and properties", lambda: AddFile(self.owner, module=False, existing=name).exec())
+        row.addWidget(edit)
+        self.controls["edit_input"] = edit
         self.body.addLayout(row)
         self.body.addWidget(field_text(data["path"], "mono"))
         self._row("Declared type", data["type"])
+        if data.get("contract"):
+            self._row("File properties", contract_text(data["contract"]))
         uses = []
         for node, spec in self.data["nodes"].items():
             for port, refs in spec.get("inputs", {}).items():
@@ -190,6 +195,8 @@ class Inspector(QFrame):
                 add = tool("plus", f"Record {key}", lambda _, s=section, r=ref: ChooseResult(self.owner, s, r).exec())
                 self.controls["record", ref] = add
                 detail = field.type if section == "artifacts" else "  ·  ".join(filter(None, (field.unit, field.direction)))
+                if section == "artifacts" and field.contract:
+                    detail += "  ·  " + contract_text(field.contract)
                 self._row(key, detail, add)
                 for alias, selected in self.data.get(section, {}).items():
                     if selected != ref:
@@ -217,6 +224,8 @@ class Inspector(QFrame):
         row.addWidget(field_text(key), 2)
         row.addWidget(field_text(caption, "caption"), 3)
         self.body.addLayout(row)
+        if port.contract:
+            self.body.addWidget(field_text(contract_text(port.contract), "caption"))
         if port.multiple and bound:
             for i, ref in enumerate(bound if isinstance(bound, list) else [bound]):
                 drop = tool("close", f"Disconnect {ref} from {key}",
