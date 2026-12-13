@@ -463,7 +463,8 @@ def _differences(stored: Any, derived: Any, where: str, out: list[str], limit: i
     elif isinstance(stored, list) and isinstance(derived, list) and len(stored) == len(derived):
         for i, (a, b) in enumerate(zip(stored, derived)):
             _differences(a, b, f"{where}[{i}]", out, limit)
-    elif type(stored) is not type(derived) or stored != derived:
+    elif (type(stored) is not type(derived) or stored != derived
+          or type(stored) is float and stored.hex() != derived.hex()):
         out.append(f"{where} differs from the rederived value")
 
 

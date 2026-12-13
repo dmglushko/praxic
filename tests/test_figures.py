@@ -638,3 +638,49 @@ def test_combined_plot_no_partial_output_on_failure(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="no space"):
         plot_results(run, tmp_path / "plot", x="x", y="y")
     assert list(tmp_path.iterdir()) == [run]
+
+
+@pytest.mark.parametrize("scale", ["linear", "log"])
+@pytest.mark.parametrize("n", [10**18, 10**40, 10**43 + 77])
+def test_adjacent_large_integers_remain_distinct(tmp_path, scale, n):
+    run, table = synthetic(tmp_path, [{"x": n, "y": 2}, {"x": n + 1, "y": 1}])
+    result = exported(run, table, tmp_path / "figure", x="x", y="y", x_scale=scale)
+    a, b = result["points"]
+    assert a["position"]["x"] + 450 < b["position"]["x"]
+    axis = result["figure"]["axes"]["x"]
+    assert len({t["label"] for t in axis["ticks"]}) == len(axis["ticks"]) >= 2
+    assert "offsets" in axis["note"]
+    desc = ET.fromstring((tmp_path / "figure/figure.svg").read_bytes()).find(f"{SVG}desc").text
+    assert f"{n} to {n + 1}" in desc
+
+
+def test_unrenderable_resolution_explicitly_refused(tmp_path):
+    run, table = synthetic(tmp_path, [{"x": v, "y": 1} for v in (10**400, 10**400 + 1)])
+    for scale in ("linear", "log"):
+        outcome = export_figure(run, table, tmp_path / "figure", x="x", y="y", x_scale=scale)
+        assert outcome["status"] == "incomplete" and "rescale" in outcome["issues"][0]
+        assert not (tmp_path / "figure").exists()
+
+
+def test_zero_endpoint_does_not_inflate_precision(tmp_path):
+    run, table = synthetic(tmp_path, [{"x": 0, "y": -5e-324}, {"x": 5e-324, "y": 0}])
+    exported(run, table, tmp_path / "figure", x="x", y="y")
+
+
+def test_ambiguous_series_legend_and_tooltips(tmp_path):
+    rows = [{"a": "A, B", "b": "C", "x": 1, "y": 1}, {"a": "A", "b": "B, C", "x": 1, "y": 2}]
+    rows.extend({"a": "left" * 13 + end, "b": "D", "x": 2, "y": 3} for end in "xy")
+    run, table = synthetic(tmp_path, rows)
+    exported(run, table, tmp_path / "fig", x="x", y="y", series=["a", "b"])
+    legend = ET.fromstring((tmp_path / "fig/figure.svg").read_bytes()).find(".//*[@id='legend']")
+    assert len({element.text for element in legend.iter(f"{SVG}title")}) == 4
+    assert len({element.text for element in legend.iter(f"{SVG}text")}) == 5
+
+
+def test_negative_zero_cannot_be_changed_in_provenance(tmp_path):
+    run, table = synthetic(tmp_path, [{"x": -0.0, "y": 1}, {"x": 1.0, "y": 2}])
+    destination = tmp_path / "fig"
+    data = exported(run, table, destination, x="x", y="y")
+    data["points"][0]["x"]["value"] = 0.0
+    (destination / PROVENANCE_FILE).write_text(json.dumps(data))
+    assert check_figure(run, table, destination)["status"] == "mismatch"

@@ -17,11 +17,12 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import os
 import re
 from collections.abc import Mapping, Sequence
 from itertools import pairwise
-from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_EVEN, Context, Decimal, localcontext
+from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_EVEN, Context, Decimal, DecimalException, localcontext
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -208,10 +209,6 @@ def _number(cell: dict[str, Any], text: str, column: str, where: str, scale: str
     return number
 
 
-def _log10(value: Decimal) -> Decimal:
-    return _CTX.log10(value)  # correctly rounded, so identical on every platform
-
-
 def _nice(raw: Decimal) -> Decimal:
     """The smallest 1, 2 or 5 times a power of ten that is at least `raw` (> 0)."""
     exponent = raw.adjusted()
@@ -241,15 +238,15 @@ def _label(value: Decimal, resolution: int) -> str:
     return text.replace("-", "−")
 
 
-def _plain(value: Decimal) -> str:
-    value = value.normalize(_CTX)
+def _plain(value: Decimal, context=_CTX) -> str:
+    value = value.normalize(context)
     if -7 < value.adjusted() < 16:
         return format(value, "f").replace("-", "−")
     return format(value, "e").replace("-", "−")
 
 
 def _linear_ticks(lo: Decimal, hi: Decimal, count: int = 5) -> tuple[list[Decimal], Decimal]:
-    with localcontext(_CTX):
+    with localcontext():
         step = _nice((hi - lo) / count)
         first = (lo / step).to_integral_value(rounding=ROUND_CEILING)
         ticks = []
@@ -260,11 +257,42 @@ def _linear_ticks(lo: Decimal, hi: Decimal, count: int = 5) -> tuple[list[Decima
     return ticks, step
 
 
+def _tick_labels(values, step, column, context):
+    """Keep distinct numeric ticks readable, also on a short interval of a log axis."""
+    resolution = step.adjusted()
+    texts = [_label(t, resolution) for t in values]
+    if len(values) < 2:
+        raise _Incomplete(f"{column}: too few distinct ticks. Rescale the data.")
+    if ((len(set(texts)) != len(texts) or max(map(len, texts)) > 10)
+            and (values[0] > 0 or values[-1] < 0)):
+        ref = values[0]
+        offsets = ["+" + _label(t - ref, resolution) for t in values]
+        if len(set(offsets)) == len(offsets) and (
+                len(set(texts)) != len(texts) or max(map(len, offsets)) < max(map(len, texts))):
+            reference = _plain(ref, context)
+            if len(reference) > 85:
+                raise _Incomplete(f"{column}: tick reference too long. Rescale the data.")
+            return offsets, f"{_clip(column, 26)} tick labels are offsets from {reference}."
+    if len(set(texts)) != len(texts):
+        raise _Incomplete(f"{column}: ambiguous tick labels. Rescale the data.")
+    return texts, None
+
+
 def _axis(values: list[Decimal], scale: str, column: str) -> dict[str, Any]:
-    """Domain (in plotted coordinates), ticks and minor ticks for one axis."""
-    with localcontext(_CTX):
-        coords = [_log10(v) for v in values] if scale == "log" else list(values)
+    """Resolve narrow intervals before padding or taking logarithms."""
+    with localcontext(_CTX) as context:
+        low_value, high_value = min(values), max(values)
+        if low_value != high_value:
+            magnitude = max(v.adjusted() for v in (low_value, high_value) if v)
+            # Retain guard digits beyond the common prefix of the endpoints.
+            precision = magnitude - (high_value - low_value).adjusted() + 18
+            if precision > 128:
+                raise _Incomplete(f"{column}: the range is too narrow. Subtract a reference or rescale the data.")
+            context.prec = max(context.prec, precision)
+        coords = [context.log10(v) for v in values] if scale == "log" else list(values)
         lo, hi = min(coords), max(coords)
+        if lo == hi and low_value != high_value:
+            raise _Incomplete(f"{column}: distinct endpoints cannot be resolved. Rescale the data.")
         if lo == hi:
             # One distinct value: centre it on a symmetric span that is clearly labeled.
             half = Decimal("0.5") if scale == "log" else (abs(lo) / 10 if lo else Decimal(1))
@@ -277,15 +305,7 @@ def _axis(values: list[Decimal], scale: str, column: str) -> dict[str, Any]:
         note = None
         if scale == "linear":
             values_t, step = _linear_ticks(lo, hi)
-            resolution = step.adjusted()
-            texts = [_label(t, resolution) for t in values_t]
-            if max(len(t) for t in texts) > 10 and len(values_t) > 1 and (lo > 0 or hi < 0):
-                ref = values_t[0]
-                offsets = [_label(t - ref, resolution) for t in values_t]
-                offsets = ["+" + t if t != "0" else "+0" for t in offsets]
-                if max(len(t) for t in offsets) < max(len(t) for t in texts):
-                    texts = offsets
-                    note = f"{column} tick labels are offsets from {_plain(ref)}."
+            texts, note = _tick_labels(values_t, step, column, context)
             ticks = [(t, t, text) for t, text in zip(values_t, texts)]
         else:
             first = int(lo.to_integral_value(rounding=ROUND_CEILING))
@@ -297,21 +317,23 @@ def _axis(values: list[Decimal], scale: str, column: str) -> dict[str, Any]:
                     stride = int(_nice(Decimal(stride + 1)))
                 ticks = [(Decimal(k), Decimal(1).scaleb(k), f"10{_sup(k)}") for k in decades if k % stride == 0]
                 if stride == 1 and len(decades) <= 12:
-                    marks = [_log10(Decimal(m)) for m in range(2, 10)]
+                    marks = [context.log10(Decimal(m)) for m in range(2, 10)]
                     for k in range(first - 1, last + 1):
                         minor.extend(k + m for m in marks if lo <= k + m <= hi)
             else:
                 for k in range(first - 2, last + 2):
                     for m in (1, 2, 5):
                         value = Decimal(m).scaleb(k)
-                        coord = _log10(value)
+                        coord = context.log10(value)
                         if lo <= coord <= hi:
                             ticks.append((coord, value, _label(value, k)))
                 if len(ticks) < 3:
-                    low, high = _CTX.power(10, lo), _CTX.power(10, hi)
+                    low, high = context.power(10, lo), context.power(10, hi)
                     values_t, step = _linear_ticks(low, high)
-                    ticks = [(_log10(t), t, _label(t, step.adjusted())) for t in values_t if t > 0]
-    return {"scale": scale, "lo": lo, "hi": hi, "ticks": ticks, "minor": minor, "note": note}
+                    texts, note = _tick_labels(values_t, step, column, context)
+                    ticks = [(context.log10(t), t, label) for t, label in zip(values_t, texts) if t > 0]
+    return {"scale": scale, "lo": lo, "hi": hi, "ticks": ticks, "minor": minor, "note": note,
+            "coordinates": coords}
 
 
 def _place(coord: Decimal, lo: Decimal, hi: Decimal, start: int, end: int) -> Decimal:
@@ -415,6 +437,8 @@ def _figure(declaration: dict[str, Any], table: bytes, table_sha: str, table_pro
         issues.append(f"series {', '.join(map(repr, series_names))} split the rows into {len(keys)} groups;"
                       f" a readable legend holds at most {MAX_SERIES}")
     labels = [", ".join(key) if key else "all rows" for key in keys]
+    if len({_display(_clip(label, 22)) for label in labels}) != len(labels):
+        labels = [f"{i + 1}. {json.dumps(key, ensure_ascii=False)}" for i, key in enumerate(keys)]
     if declaration["style"] == "line" and not issues:
         for series, label in enumerate(labels):
             members = sorted((p for p in points if p["series"] == series), key=lambda p: (p["_x"], p["row"]))
@@ -428,17 +452,14 @@ def _figure(declaration: dict[str, Any], table: bytes, table_sha: str, table_pro
     if issues:
         raise _Incomplete(*_cap(issues))
 
-    x_axis = _axis([p["_x"] for p in points], declaration["x_scale"], declaration["x_label"] or x_name)
-    y_axis = _axis([p["_y"] for p in points], declaration["y_scale"], declaration["y_label"] or y_name)
+    try:
+        x_axis = _axis([p["_x"] for p in points], declaration["x_scale"], declaration["x_label"] or x_name)
+        y_axis = _axis([p["_y"] for p in points], declaration["y_scale"], declaration["y_label"] or y_name)
+    except DecimalException:
+        raise _Incomplete("Axis precision exceeded. Subtract a reference or rescale the data.") from None
     y_texts = [text for _, _, text in y_axis["ticks"]]
     left = int(min(max(72, 52 + max(_width(t) for t in y_texts)), 180))
     right, top, bottom = _PLOT_RIGHT, _TOP, _PLOT_BOTTOM
-
-    def xy(point: dict[str, Any]) -> tuple[Decimal, Decimal]:
-        cx = point["_x"] if x_axis["scale"] == "linear" else _log10(point["_x"])
-        cy = point["_y"] if y_axis["scale"] == "linear" else _log10(point["_y"])
-        return (_place(cx, x_axis["lo"], x_axis["hi"], left, right),
-                _place(cy, y_axis["lo"], y_axis["hi"], bottom, top))
 
     # Drop every second x tick until the estimated labels no longer overlap.
     x_ticks = [(_place(c, x_axis["lo"], x_axis["hi"], left, right), v, t) for c, v, t in x_axis["ticks"]]
@@ -450,8 +471,9 @@ def _figure(declaration: dict[str, Any], table: bytes, table_sha: str, table_pro
     x_minor = [_place(c, x_axis["lo"], x_axis["hi"], left, right) for c in x_axis["minor"]]
     y_minor = [_place(c, y_axis["lo"], y_axis["hi"], bottom, top) for c in y_axis["minor"]]
 
-    for point in points:
-        point["_pos"] = xy(point)
+    for point, cx, cy in zip(points, x_axis["coordinates"], y_axis["coordinates"]):
+        point["_pos"] = (_place(cx, x_axis["lo"], x_axis["hi"], left, right),
+                         _place(cy, y_axis["lo"], y_axis["hi"], bottom, top))
     coincident: dict[tuple[Decimal, Decimal], list[int]] = {}
     for number, point in enumerate(points):
         coincident.setdefault((point["_x"], point["_y"]), []).append(number)
@@ -489,12 +511,15 @@ def _figure(declaration: dict[str, Any], table: bytes, table_sha: str, table_pro
         return f'<circle r="4.6" {paint}/>' if shape is None else f'<path d="{shape}" {paint}/>'
 
     report_sha = table_provenance["source"]["sha256"]
-    x_range = (min(p["_x"] for p in points), max(p["_x"] for p in points))
-    y_range = (min(p["_y"] for p in points), max(p["_y"] for p in points))
+    def extent(axis):
+        ordered = lambda point: point["_" + axis]
+        return (min(points, key=ordered)[axis]["text"], max(points, key=ordered)[axis]["text"])
+
+    x_range, y_range = extent("x"), extent("y")
     counted = f"{len(points)} point" + ("" if len(points) == 1 else "s")
     desc = (f"{declaration['style'].capitalize()} plot of {y_name} against {x_name}: {counted}"
-            f" in {len(labels)} series, one per table row. {x_name} spans {_plain(x_range[0])} to"
-            f" {_plain(x_range[1])}; {y_name} spans {_plain(y_range[0])} to {_plain(y_range[1])}."
+            f" in {len(labels)} series, one per table row. {x_name} spans {x_range[0]} to"
+            f" {x_range[1]}; {y_name} spans {y_range[0]} to {y_range[1]}."
             f" Table SHA-256 {table_sha}; report SHA-256 {report_sha}.")
 
     svg = [

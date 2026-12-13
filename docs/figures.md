@@ -155,9 +155,11 @@ SHA-256 of its canonical JSON (sorted keys, no whitespace, UTF-8).
 - At most 12 series and 10,000 points. Issue lists are capped at 25 entries
   plus a count of the rest.
 
-Integers of any size and floats are placed with exact decimal arithmetic,
-so values near the float limits, subnormal values and integers beyond the
-float range get correct positions and ticks. A column with a single
+Plotting retains the original numeric cell text. Axis calculations use
+decimal arithmetic and increase precision when the endpoints are close.
+If an interval requires over 128 digits of working precision or the
+offset reference is too long to print, export returns `incomplete`. Subtract
+a documented reference in the source analysis in that case. A column with a single
 distinct value is centred on a symmetric labeled span. When tick labels
 would need many digits to differ (for example values near 1,000,000 that
 differ by 0.000001), they show offsets from a stated reference and a note
@@ -302,10 +304,11 @@ nothing. It compares:
   or `source_sha256` somewhere the other party cannot change.
 - **The report is trusted as written.** The figure inherits every limit
   listed for [tables](tables.md#identity-and-its-limits).
-- **Bytes, not pixels, are checked.** The SVG names common fonts but embeds
+- **Verification compares file bytes and provenance.** The SVG names common fonts but embeds
   none, so different viewers may render text slightly differently. Layout
-  uses a fixed estimate of text width; very long labels are shortened with
-  an ellipsis in the drawing and kept whole in tooltips and provenance.
+  uses a fixed estimate of text width. Very long labels are shortened with
+  an ellipsis in the drawing and kept whole in tooltips and provenance. Colliding
+  legend labels receive distinct series numbers.
 - **Positions are deterministic.** Coordinates are computed with decimal
   arithmetic, including correctly rounded logarithms, so the same table and
   declaration give the same bytes on every platform and Python version that
