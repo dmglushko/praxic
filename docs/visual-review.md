@@ -10,7 +10,8 @@ praxic review runs/integrals --protocol examples/quadrature-review.json --html i
 
 Open `integrals.html` directly in a modern browser with JavaScript enabled.
 No server, internet connection or plotting package is needed. The file is a
-snapshot. To review changed inputs, export to a new filename.
+snapshot. To review changed inputs, export to a new filename. The review
+uses a dark theme even when your system prefers light mode.
 
 The Python API returns the same dictionary as [`review_protocol`](review-protocol.md).
 
@@ -43,10 +44,14 @@ raises `FileExistsError`. Invalid protocols and unreadable inputs raise errors.
    shows the review columns from the saved branch or CSV record. CSV
    indices start at zero after the header and count records, including
    records for other methods. Excluded rows appear in the table with the
-   failed constraint names and stay off the chart.
+   failed constraint names and stay off the chart. On phones, each row
+   stacks its values under the method and source link.
+   Use Tab to reach a point, then Enter or Space to inspect it. Choose
+   **Back to observation** to return focus to the point or table link.
 4. Filter cases to **Regressions** or **Unmet bounds**. An unmet bound
    leaves at least one method without a selection and the case without a
-   delta. An **incomplete** review shows diagnostic issues and suppresses
+   delta. If there are no matches, choose **Show all cases**.
+   An **incomplete** review shows diagnostic issues and suppresses
    all comparisons, including any otherwise usable cases.
 5. Open **Provenance** for the input hashes and available check results.
    The exporter verifies the source hash before adding the series. If the

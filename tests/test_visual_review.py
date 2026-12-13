@@ -122,3 +122,18 @@ def test_changed_source_never_mixes_versions(tmp_path, source, monkeypatch):
     with pytest.raises(ValueError, match="source changed"):
         write_review_html(source, PROTOCOL, dest)
     assert not dest.exists()
+
+
+def test_dark_shell_and_script_policy(tmp_path, source):
+    from base64 import b64encode
+    from hashlib import sha256
+
+    export(tmp_path, source, PROTOCOL)
+    html = (tmp_path / "review.html").read_text()
+    head, body = html.split("</head>")
+    assert '<meta name="color-scheme" content="dark">' in head
+    assert "color-scheme:only dark" in head and "prefers-color-scheme" not in head
+    assert "--paper:#101417" in head and "background:var(--paper)" in head
+    script = body.split("<script>")[1].split("</script>")[0]
+    digest = b64encode(sha256(script.encode()).digest()).decode()
+    assert f"script-src 'sha256-{digest}'" in head

@@ -5,15 +5,14 @@ from hashlib import sha256
 
 HEAD = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
+<meta name="color-scheme" content="dark">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-SCRIPT_HASH'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Praxic review</title>
 <style>
-:root{color-scheme:light dark;--paper:#f5f6f4;--panel:white;--ink:#172629;--muted:#546469;
---line:#dce2df;--a:#325fb7;--b:#007561;--warm:#aa4514;--tint:#e7f3ef;--grid:#e8ecea}
-@media(prefers-color-scheme:dark){
-:root{--paper:#12191b;--panel:#192225;--ink:#ebf1ef;--muted:#afc0c1;--line:#374549;
---a:#90b7ff;--b:#67ddc2;--warm:#ffab79;--tint:#213d37;--grid:#303e41}}
+:root{color-scheme:only dark;--paper:#101417;--panel:#171d21;--raised:#1d252a;--line:#2c373e;
+--ink:#eef3f6;--muted:#a4b3bd;--b:#61dfc2;--a:#89afff;--warm:#f8b475;
+background:var(--paper);accent-color:var(--b)}
 *{box-sizing:border-box}
 body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 system-ui,sans-serif;
 font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
@@ -22,57 +21,102 @@ header,.bar,.legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 header{border-bottom:1px solid var(--line);padding:16px 0}
 header strong{font-size:19px;letter-spacing:-.7px}header span,.muted,small{color:var(--muted)}
 header button{margin-left:auto}
-h1,h2,p{margin:0}h1{font-size:clamp(25px,3vw,38px);letter-spacing:-.04em;line-height:1.2}
+#toggle:after{content:"";display:inline-block;width:6px;height:6px;margin:0 3px 3px 12px;
+border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+#toggle[aria-expanded=true]:after{transform:rotate(225deg);margin-bottom:0}
+h1,h2,p{margin:0}h1{font-size:2rem;letter-spacing:-.04em;line-height:1.2}
 h2{font-size:18px;letter-spacing:-.02em}
 #intro{margin:26px 0 22px}#intro p{margin-top:7px}
 #status{font-size:12px;text-transform:uppercase;letter-spacing:.07em;font-weight:650}
 .eyebrow,th{font-size:13px;font-weight:650}
-#status{border:1px solid currentColor;padding:3px 8px;border-radius:4px}
-#workspace:not([hidden]){display:grid;grid-template-columns:minmax(255px,25%) minmax(0,1fr);gap:18px;align-items:start}
+#status{background:var(--raised);padding:5px 10px;border-radius:5px}
+#workspace:not([hidden]){display:grid;grid-template-columns:minmax(240px,23%) minmax(0,1fr);gap:18px;align-items:start}
 section,aside{background:var(--panel);border:1px solid var(--line);border-radius:10px;min-width:0}
-section{padding:20px}section+section,#issues,#audit{margin-bottom:16px}
+section{padding:20px}#issues,#audit{margin-bottom:16px}
 #chart{margin-bottom:16px}
 .bar{justify-content:space-between}
-button,select{cursor:pointer;background:var(--panel);color:inherit;border:1px solid var(--line);
+button,select{cursor:pointer;background:var(--raised);color:inherit;border:1px solid var(--line);
 border-radius:6px;padding:7px 10px;font:inherit;font-size:14px;max-width:100%}
-button:hover,select:hover{border-color:var(--b)}
+button:hover,select:hover,header button[aria-expanded=true]{border-color:var(--b)}
+option{background:var(--raised);color:var(--ink)}
+label:not([hidden]){display:flex;gap:8px;align-items:center;font-size:14px;cursor:pointer;min-height:36px}
+input{margin:0;width:16px;height:16px;cursor:pointer}
+label:has(:disabled),input:disabled{color:var(--muted);cursor:default}
+#empty p{margin:6px 0 16px}
+#label,#list b{white-space:pre-wrap}
+#list button:hover{background:var(--raised)}
 :focus-visible{outline:3px solid var(--a);outline-offset:2px}
 aside .bar{padding:16px}aside select{width:100%}
-#list{max-height:65vh;overflow:auto;padding:3px}
-#list button{display:block;width:100%;text-align:left;padding:14px;border:0;border-top:1px solid var(--line);
+#list{max-height:65vh;overflow:auto;border-radius:0 0 9px 9px}
+#list button{display:block;width:100%;background:var(--panel);text-align:left;padding:14px;border:0;border-top:1px solid var(--line);
 border-radius:0;border-left:3px solid transparent}
 #list button:focus-visible{outline-offset:-3px}
-#list button:hover,#list [aria-pressed=true]{background:var(--tint)}
+#list [aria-pressed=true],tr.chosen{background:color-mix(in srgb,var(--b) 9%,var(--panel))}
 #list [aria-pressed=true]{border-left-color:var(--b)}
 #list .bar{padding:5px 0 0;font-size:13px}
-#list b{white-space:pre-wrap}
+#list b{font-size:15px}
 .improved,.comparable,.candidate{color:var(--b)}
 .regressed,.unmet,.incomplete{color:var(--warm)}
 .baseline{color:var(--a)}
-.legend{margin:14px 0 18px;font-size:14px;gap:8px 20px}
+.legend{padding:12px 0 16px;margin-bottom:10px;border-bottom:1px solid var(--line);font-size:14px;gap:8px 22px}
+.legend span{display:flex;align-items:center;gap:7px}
+.legend span:before{content:"";width:20px;border-top:2px dashed;flex:none}
 .legend b{white-space:pre-wrap}
 #plot{width:100%;height:300px;display:block;color:var(--muted);font:12px system-ui}
-#plot text{fill:currentColor}#plot .grid{stroke:var(--grid)}
+#plot text{fill:currentColor}#plot .grid{stroke:var(--line)}
 #plot .bound{stroke:var(--warm);stroke-dasharray:6 4;stroke-width:1.6}
-#plot .point{cursor:pointer}#plot .point:hover,#plot .point:focus{stroke-width:4}
+#plot .point{cursor:pointer}#plot .point:hover,#plot .point:focus-visible{stroke:var(--ink);stroke-width:2.5}
 #x{text-align:center}
 .eyebrow,th{color:var(--muted)}
 #result{font-weight:600}
+#result:first-letter,#list .bar span:first-child:first-letter{text-transform:uppercase}
 #note{margin-top:12px;font-size:13px}
-.scroll{overflow:auto;margin-top:12px}
+.scroll{overflow:auto;margin-top:14px;border:1px solid var(--line);border-radius:7px}
 table{width:100%;border-collapse:collapse;font-size:14px}
-th,td{text-align:right;padding:10px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
-th:first-child,td:first-child,td:last-child{text-align:left}
-td:first-child{white-space:pre;min-width:110px}
-tr.chosen{background:var(--tint)}tr.inspected{outline:2px solid var(--a);outline-offset:-2px}
-td button{font:inherit;text-decoration:underline;text-underline-offset:3px;padding:4px;border:0;background:none}
+th,td{text-align:right;padding:6px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{background:var(--raised);padding-block:10px}
+th:first-child,td:first-child,th:nth-last-child(-n+2),td:nth-last-child(-n+2){text-align:left}
+tbody tr:last-child td{border-bottom:0}
+td:nth-last-child(2){color:var(--muted)}
+.chosen td:nth-last-child(2){color:var(--ink);font-weight:600}
+tbody tr:hover{background:var(--raised)}
+td:first-child{white-space:pre-wrap;min-width:110px;max-width:22rem}
+th{white-space:normal;min-width:6rem;max-width:18rem}
+tr.inspected{outline:2px solid var(--a);outline-offset:-2px}
+td button{font:inherit;text-decoration:underline;text-underline-offset:3px;padding:6px 4px;border:0;background:none;color:var(--a)}
+td button:hover,summary:hover{color:var(--b)}
 pre,code{font:13px/1.6 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
-pre{background:var(--paper);padding:14px}#audit p,#detail{margin-top:12px}
-summary{cursor:pointer;margin-top:10px}
+pre{background:var(--paper);padding:14px;border-radius:6px}#audit p,#detail{margin-top:12px}
+summary{cursor:pointer}#audit details{margin-top:16px}
+#detail{scroll-margin:20px}#detail:focus-visible{outline-offset:6px}
+#issues ul{padding-left:22px;margin-bottom:0}
+#issues li+li{margin-top:6px}
 @media(max-width:800px){
 #workspace:not([hidden]){display:block}aside{margin-bottom:12px}#list{max-height:175px}
+h1{font-size:1.55rem}
 section{padding:14px}header{gap:7px;font-size:13px}#plot{height:250px}
-#intro{margin:18px 0}#list button{padding:10px}.legend{gap:6px 12px}}
+#intro{margin:18px 0}#list button{padding:10px}.legend{gap:6px 12px}
+button,select,label{min-height:42px}
+aside .bar{padding:12px}aside select{width:auto}
+#chart>.bar{gap:6px}
+#intro .bar{gap:8px}
+#intro p,#hint{font-size:14px}}
+@media(max-width:600px){
+.legend{align-items:flex-start;flex-direction:column}
+#intro .bar{align-items:flex-start;flex-direction:column-reverse}
+#chart>.bar:first-child{display:block}
+#result{display:block;margin-top:4px}
+thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+table,tbody{display:block}
+tbody tr{display:grid;grid-template-columns:1fr auto;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line)}
+tbody tr:last-child{border:0}
+td{border:0;padding:2px 0;white-space:normal;min-width:0}
+td:first-child{min-width:0;max-width:none;font-weight:600}
+td:last-child{grid-area:1/2;text-align:right}
+td:not(:first-child,:last-child){grid-column:1/-1;display:flex;justify-content:space-between;gap:12px}
+td[data-field]:before{content:attr(data-field);color:var(--muted);text-align:left}
+td:nth-last-child(2){margin:4px 0 6px}
+.scroll{overflow:visible}}
 </style></head>
 <body><main>
 <header><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
@@ -93,7 +137,8 @@ section{padding:14px}header{gap:7px;font-size:13px}#plot{height:250px}
 <option value="unchanged">Unchanged</option></select></div>
 <div id="list"></div></aside>
 <div style="min-width:0">
-<section id="empty" hidden>No cases match this filter.</section>
+<section id="empty" hidden><h2>No matching cases</h2>
+<p class="muted">No cases match this filter.</p><button id="reset">Show all cases</button></section>
 <div id="case">
 <section id="chart">
 <div class="bar" aria-live="polite"><h2 id="label"></h2><span id="result"></span></div>
@@ -107,7 +152,7 @@ section{padding:14px}header{gap:7px;font-size:13px}#plot{height:250px}
 <div class="scroll" tabindex="0" role="region" aria-label="Observation table">
 <table aria-label="Observed data for the current case"><thead><tr id="columns"></tr></thead>
 <tbody id="rows"></tbody></table></div>
-<div id="detail" hidden tabindex="-1"><h2 id="rowTitle"></h2><pre id="raw"></pre></div>
+<div id="detail" hidden tabindex="-1"><div class="bar"><h2 id="rowTitle"></h2><button id="back">Back to observation</button></div><pre id="raw"></pre></div>
 </section></div></div></div></main>
 <script type="application/json" id="data">"""
 
@@ -163,7 +208,11 @@ const delta = c => c.delta === null ? 'Bound unmet' :
   (c.delta.startsWith('-') || c.direction === 'unchanged' ? '' : '+') + c.delta + ' ' + units[metric];
 const column = role => units[role] && units[role] !== r[role] ? r[role] + ' (' + units[role] + ')' : r[role];
 
-function inspect(p) {
+function inspect(p, origin) {
+  $('back').onclick = () => {
+    const source = $('row-' + p.index).querySelector('button');
+    (origin.isConnected ? origin : source).focus();
+  };
   $('detail').hidden = false;
   $('rowTitle').textContent = indexName + ' ' + p.index + ' · Review fields';
   $('raw').textContent = p.row;
@@ -191,14 +240,17 @@ function show(c) {
       const row = add($('rows'),'tr','',p.selected ? 'chosen' : '');
       row.id = 'row-' + p.index;
       add(row,'td',text,role);
-      for (const field of ['progress','cost','quality']) add(row,'td',p[field]);
+      for (const field of ['progress','cost','quality']) {
+        add(row,'td',p[field]).dataset.field = r[field];
+      }
       add(row,'td',p.selected ? 'Selected' : p.excluded ? 'Excluded · ' + p.failures.join(', ') : 'Observed');
       const button = add(add(row,'td',''),'button',indexName + ' ' + p.index);
-      button.onclick = () => inspect(p);
+      button.onclick = () => inspect(p,button);
     }
   }
-  add($('legend'),'span','┄ ' + rule,'unmet');
+  add($('legend'),'span',rule,'unmet');
   const qualities = all(c).filter(p => !p.excluded).map(p => Number(p.quality));
+  $('log').parentElement.hidden = !qualities.length;
   if (target) qualities.push(Number(bound));
   const positive = qualities.every(v => v>0);
   $('log').disabled = !positive;
@@ -277,10 +329,13 @@ function draw() {
   plot.replaceChildren();
   const shown = all(active).filter(p => !p.excluded);
   const w = plot.clientWidth, h = plot.clientHeight;
-  const left = 78, right = w-32, top = 14, bottom = h-30;
+  const right = w-24, top = 18, bottom = h-32;
   const xs = shown.map(p => p.cost), ys = shown.map(p => p.quality);
   (target ? ys : xs).push(bound);
-  const x = scale(xs,left,right,false), y = scale(ys,bottom,top,$('log').checked);
+  const y = scale(ys,bottom,top,$('log').checked);
+  const labels = (y?.ticks ?? []).map(v => svg('text',{'text-anchor':'end'},tick(v)));
+  const left = Math.max(32,...labels.map(label => label.getComputedTextLength()+12));
+  const x = scale(xs,left,right,false);
   if (!shown.length || !x || !y) {
     $('note').textContent = shown.length ? 'Outside chart precision or range. See exact values below.' : 'All observations excluded.';
     plot.style.display = 'none';
@@ -288,18 +343,32 @@ function draw() {
   }
   $('note').textContent = 'Rings mark selected observations. Lines follow ' + r.progress +
     ' order. Select a point or ' + indexName.toLowerCase() + ' to inspect its fields.' +
+    ($('log').disabled ? ' Log scale requires positive quality values and a positive target when present.' : '') +
     (shown.length < all(active).length ? ' Excluded rows appear only in the table.' : '');
-  const tick = n => String(Number(Number(n).toPrecision(4)));
-  for (const v of y.ticks) {
+  function tick(value) {
+    const n = Number(value);
+    return n && (Math.abs(n) <= 0.001 || Math.abs(n) >= 1e5)
+      ? Number(n.toPrecision(3)).toExponential().replace('e+','e')
+      : String(Number(n.toPrecision(4)));
+  }
+  for (const [i,v] of y.ticks.entries()) {
     const py = y.at(v);
     svg('line',{x1:left,x2:right,y1:py,y2:py,class:'grid'});
-    svg('text',{x:left-10,y:py+4,'text-anchor':'end'},tick(v));
+    labels[i].setAttribute('x',left-10);
+    labels[i].setAttribute('y',py+4);
   }
-  for (const [i,v] of x.ticks.entries()) {
-    if (w<480 && i%2) continue;
+  let lastRight = 0;
+  for (const v of x.ticks) {
     const px = x.at(v);
     svg('line',{x1:px,x2:px,y1:top,y2:bottom,class:'grid'});
-    svg('text',{x:px,y:bottom+22,'text-anchor':'middle'},tick(v));
+    const label = svg('text',{x:px,y:bottom+22,'text-anchor':'middle'},tick(v));
+    const width = label.getComputedTextLength();
+    const center = Math.min(px,w-width/2-2);
+    if (center-width/2 < lastRight) label.remove();
+    else {
+      label.setAttribute('x',center);
+      lastRight = center+width/2+8;
+    }
   }
   const limit = target ? y.at(bound) : x.at(bound);
   svg('line',target ? {x1:left,x2:right,y1:limit,y2:limit,class:'bound'}
@@ -318,9 +387,9 @@ function draw() {
       const tooltip = document.createElementNS(plot.namespaceURI,'title');
       tooltip.textContent = title;
       node.append(tooltip);
-      node.onclick = () => inspect(p);
+      node.onclick = () => inspect(p,node);
       node.onkeydown = e => {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inspect(p); }
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inspect(p,node); }
       };
     }
   }
@@ -333,6 +402,11 @@ if (cases.length) {
   $('hint').textContent = 'Progress · ' + column('progress');
   for (const heading of [r.method,r.progress,r.cost,r.quality,'Status','Source']) add($('columns'),'th',heading);
   $('filter').onchange = filter;
+  $('reset').onclick = () => {
+    $('filter').value = '';
+    filter();
+    $('filter').focus();
+  };
   $('log').onchange = draw;
   window.addEventListener('resize',draw);
   filter();
