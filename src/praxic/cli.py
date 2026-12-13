@@ -12,11 +12,19 @@ from .cache import Cache
 from .hashing import blake3_file, blake3_version
 from .comparison import compare_runs
 from .explain import explain
+from .review import review_methods
 from .verification import verify
 
 
 def _format_bytes(num: int) -> str:
     return format_bytes(num)
+
+
+def _numeric_bound(value: str) -> int | float:
+    try:
+        return int(value)
+    except ValueError:
+        return float(value)
 
 
 def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> argparse.ArgumentParser:
@@ -61,6 +69,21 @@ def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> ar
     compare_p.add_argument("--match", nargs="+", required=True, help="Outputs that must match")
     compare_p.add_argument("--better", choices=("lower", "higher"), required=True)
     compare_p.add_argument("--json", action="store_true")
+
+    review_p = sub.add_parser("review", help="Compare observed cost at a target quality or quality under a budget")
+    review_p.add_argument("source", type=Path, help="Saved run or CSV file")
+    review_p.add_argument("--match", nargs="+", required=True, help="Columns identifying the case and replicate")
+    review_p.add_argument("--method", default="method", help="Method column (default: method)")
+    review_p.add_argument("--baseline", required=True, help="Baseline method name")
+    review_p.add_argument("--candidate", required=True, help="Candidate method name")
+    review_p.add_argument("--progress", required=True, help="Numeric observation coordinate, such as iterations")
+    review_p.add_argument("--quality", required=True, help="Quality column")
+    review_p.add_argument("--better", choices=("lower", "higher"), required=True, help="Preferred quality direction")
+    review_p.add_argument("--cost", required=True, help="Nonnegative cost column")
+    bound = review_p.add_mutually_exclusive_group(required=True)
+    bound.add_argument("--target", type=_numeric_bound, help="Quality threshold for comparing cost")
+    bound.add_argument("--budget", type=_numeric_bound, help="Cost limit for comparing quality")
+    review_p.add_argument("--json", action="store_true")
 
     run_p = sub.add_parser("run", help="Inspect or bundle artifacts of a saved experiment run")
     run_sub = run_p.add_subparsers(dest="run_cmd", required=True)
@@ -127,6 +150,24 @@ def _dispatch(args: argparse.Namespace, cache_type: type[Cache]) -> int:
                         outputs = "identical" if old["same_outputs"] else "changed"
                         print(f"         Request changes: {detail}. Outputs: {outputs}.")
         return 0
+
+    if args.command == "review":
+        result = review_methods(
+            args.source, match=args.match, method=args.method, baseline=args.baseline, candidate=args.candidate,
+            progress=args.progress, quality=args.quality, cost=args.cost, better=args.better,
+            target=args.target, budget=args.budget,
+        )
+        if args.json:
+            print(json.dumps(result, indent=2, allow_nan=False))
+        else:
+            print(f"{result['status'].upper()}  {args.baseline} -> {args.candidate}  {result['metric']}")
+            for issue in result["issues"]:
+                print(f"  {issue}")
+            for pair in result["pairs"]:
+                field = "cost" if args.target is not None else "quality"
+                values = [pair[k][field] if pair[k] else "unmet" for k in ("baseline", "candidate")]
+                print(f"  {pair['match']}  {values[0]} -> {values[1]}  {pair['direction'] or ''}".rstrip())
+        return {"comparable": 0, "unmet": 1, "incomplete": 3}[result["status"]]
 
     if args.command == "compare":
         comparison = compare_runs(args.baseline, args.candidate, metric=args.metric,

@@ -42,6 +42,7 @@ from .hashing import blake3_bytes, blake3_file, blake3_json, blake3_version
 from .benchmark import Measurement, measure, summarize_numbers
 from .comparison import compare_runs
 from .explain import explain
+from .review import review_methods
 from .verification import verify
 from .stages import Stage, StageCall, resolve_binary, shared_library_deps
 
@@ -63,6 +64,7 @@ __all__ = [
     "Compare",
     "compare",
     "compare_runs",
+    "review_methods",
     "explain",
     "detect_cpu_model",
     "DryRunPlaceholderError",

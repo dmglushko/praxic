@@ -56,6 +56,23 @@ python examples/simulate.py --out runs/birthdays
 praxic verify runs/birthdays examples/birthday-checks.json
 ```
 
+## Compare methods at the same accuracy
+
+The [integration example](examples/quadrature.py) compares midpoint and
+Simpson quadrature. For each function, find the least expensive observed
+setting that met the error target.
+
+```sh
+python examples/quadrature.py --out runs/integrals
+praxic review runs/integrals --match case --baseline midpoint --candidate simpson \
+  --progress panels --quality absolute_error --better lower --cost evaluations --target 0.001
+```
+
+Use `--budget 17` in place of `--target 0.001` to ask which method reached
+the lowest error with at most 17 function evaluations.
+[Review](docs/review.md) also works with ordinary CSV files or Python
+records, so you can use it with data from other tools.
+
 ## Write an experiment
 
 Save this as `squares.py` and run `python squares.py --out runs/squares`.

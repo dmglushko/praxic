@@ -1,6 +1,6 @@
 # Praxic examples
 
-With Praxic installed, run these from the repository root. Both scripts use
+With Praxic installed, run these from the repository root. All three scripts use
 only Praxic and the Python standard library.
 
 ```sh
@@ -35,3 +35,10 @@ On a cold cache the tour plan is partial because the starting points depend
 on the matrix. Use `--count --json` to see which requests the planner can
 resolve. After the run, check both starting points with
 `praxic verify runs/tours examples/tour-checks.json`.
+
+## Numerical integration
+
+Run `python examples/quadrature.py --out runs/integrals` to compare midpoint
+and Simpson integration on two functions with known integrals. Follow the
+[review guide](../docs/review.md) to measure cost at a fixed accuracy or
+compare errors with a fixed number of function evaluations.

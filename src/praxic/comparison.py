@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from collections.abc import Iterator
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal
@@ -46,7 +47,8 @@ def _identity(value: Any, field: str) -> tuple[str, Any]:
     raise ValueError(f"{field} must be a scalar or artifact with a valid content ID")
 
 
-def _index(report: Any, match: list[str], metric: str) -> _Index:
+def _report_rows(raw: bytes) -> Iterator[tuple[int, dict[str, Any]]]:
+    report = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
     # Inspect the saved fields directly. load_run supplies defaults for absent
     # flags and may instantiate registered records that comparison doesn't need.
     if not isinstance(report, dict) or report.get("saved_run") is not True:
@@ -64,7 +66,6 @@ def _index(report: Any, match: list[str], metric: str) -> _Index:
     if not isinstance(branches, list) or not branches or type(count) is not int or count != len(branches):
         raise ValueError("empty or inconsistent branch_count")
 
-    rows: _Index = {}
     seen: set[int] = set()
     for branch in branches:
         if not isinstance(branch, dict):
@@ -93,6 +94,12 @@ def _index(report: Any, match: list[str], metric: str) -> _Index:
             raise ValueError(f"branch {index} has invalid tagged outputs")
         if not isinstance(outputs, dict):
             raise ValueError(f"branch {index} lacks named outputs")
+        yield index, outputs
+
+
+def _index(raw: bytes, match: list[str], metric: str) -> _Index:
+    rows: _Index = {}
+    for index, outputs in _report_rows(raw):
         key = tuple(_identity(outputs.get(k), f"branch {index} output {k!r}") for k in match)
         if key in rows:
             raise ValueError(f"ambiguous match for branches {rows[key][0]} and {index}")
@@ -101,6 +108,24 @@ def _index(report: Any, match: list[str], metric: str) -> _Index:
             raise ValueError(f"branch {index} needs finite numeric output {metric!r}")
         rows[key] = index, value
     return rows
+
+
+def _match_values(match: list[str], key: _Key) -> dict[str, Any]:
+    return {k: {"content_id": v} if kind == "artifact" else v
+            for k, (kind, v) in zip(match, key)}
+
+
+def _difference(before: int | float, after: int | float, better: str) -> dict[str, Any]:
+    try:
+        delta = after - before
+    except OverflowError:
+        delta = math.inf
+    if not _number(delta) or (delta == 0 and before != after):
+        raise ValueError("unrepresentable delta")
+    direction = "unchanged"
+    if before != after:
+        direction = "improved" if (after < before) == (better == "lower") else "regressed"
+    return {"delta": delta, "direction": direction}
 
 
 def compare_runs(
@@ -136,8 +161,7 @@ def compare_runs(
             path = Path(source)
             raw = (path / "report.json" if path.is_dir() else path).read_bytes()
             result[f"{side}_sha256"] = sha256(raw).hexdigest()
-            report = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
-            return _index(report, match, metric)
+            return _index(raw, match, metric)
         except (OSError, ValueError, RecursionError) as exc:
             issues.append(f"{side}: {exc}")
             return {}
@@ -155,20 +179,14 @@ def compare_runs(
     for key, (i, before) in left.items():
         j, after = right[key]
         try:
-            delta = after - before
-        except OverflowError:
-            delta = math.inf
-        if not _number(delta) or (delta == 0 and before != after):
-            issues.append(f"unrepresentable delta for baseline branch {i}")
+            difference = _difference(before, after, better)
+        except ValueError as exc:
+            issues.append(f"{exc} for baseline branch {i}")
             return result
-        direction = "unchanged"
-        if before != after:
-            direction = "improved" if (after < before) == (better == "lower") else "regressed"
         pairs.append({
             "baseline_index": i, "candidate_index": j,
-            "match": {k: {"content_id": v} if kind == "artifact" else v
-                      for k, (kind, v) in zip(match, key)},
-            "baseline": before, "candidate": after, "delta": delta, "direction": direction,
+            "match": _match_values(match, key),
+            "baseline": before, "candidate": after, **difference,
         })
     result.update(status="comparable", pairs=pairs)
     return result

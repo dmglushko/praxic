@@ -4,24 +4,26 @@ Praxic should help someone answer three questions about a change to a
 computational method. Did it solve the same problem, did it meet the
 accuracy requirement, and what did it cost?
 
-## Available in the first extraction
+## Available now
 
 - The installable runner supports command-line and Python stages,
   content-addressed artifacts, choices after reading results, parallel
   execution and an experimental worker pool.
 - The [examples](../examples/README.md) exercise a deterministic optimization
-  and a replicated simulation. They share the same runner and report format.
+  problem, a replicated simulation and a numerical integration study.
+  They share the same runner and report format.
+- [Review](review.md) compares cost at a common quality target or quality
+  under a cost budget. It accepts saved runs, CSV files and Python records.
 - Plans, cache explanations, paired comparisons and threshold checks have
   JSON output. Saved runs can retain the underlying artifacts. Legacy
   reports may lack branch limits or the inputs needed to explain a change.
 
 ## Next steps
 
-1. **Make comparisons harder to misuse.** Declare the case, method,
-   progress coordinate, accuracy target and cost explicitly. Compare cost
-   at matched quality and quality at matched cost. Start with a fixture
-   where a faster candidate skips a case and a second where only the
-   reference data changes. Both should explain why a claim is unsupported.
+1. **Declare the expected experiments.** Add a versioned list of required
+   cases, a reference digest, metric units and admissibility constraints to
+   the comparison protocol. Detect when both methods omit the same case,
+   or when names stay the same but data or units have changed.
 2. **Separate computation from measurement.** Keep reusable answers and
    fresh measurements separately. Record the machine, software environment,
    resource allocation, repeat policy and uncertainty for each observation.
