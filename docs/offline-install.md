@@ -39,13 +39,17 @@ requires a new review. The equivalent terminal flag is
 | `full` (default) | `praxic` | `--agents`, `--dataframe`, `--studio` |
 | `cache` | `praxic-cache` | None |
 | `resident` | `praxic-resident` (Python API only) | None |
-| `review` | `praxic-review` | `--agents` |
+| `review` | `praxic-review` | `--verify`, `--agents` |
 
 Full includes cache, resident and review functionality. On the command line, extras are opt-in.
 Agents adds MCP support, dataframe adds pandas and Studio adds PySide6-Essentials
 for the full package. Resident and base Review use only
 the standard library at runtime. Resident keeps live CPU or GPU objects in one
 process. Your code supplies any GPU library.
+
+For Review, select **Evidence verification** or pass `--verify` to check BLAKE3
+evidence without installing MCP. Review's **Agent tools** already include
+verification. The separate `verify` command checks the integrity of a kit.
 
 Preview a Cache install, then run it. A dry run checks your selection and paths
 without writing files, contacting PyPI or resolving versions.
@@ -76,6 +80,7 @@ The same component and extra flags work for both `install` and `build-kit`.
 ```sh
 python tools/install.py build-kit --component resident --output resident-kit
 python tools/install.py build-kit --component review --output review-kit
+python tools/install.py build-kit --component review --verify --output review-verify-kit
 python tools/install.py build-kit --component full --dataframe --output full-kit
 python full-kit/install.py verify
 ```
@@ -114,6 +119,43 @@ Even a restore dry run reads and verifies the kit.
 Kit and venv destinations must be absent or empty. Choose a new directory after
 a failed attempt. The installer leaves partial output for inspection and never
 updates an existing environment.
+
+## Replace the Praxic wheel offline
+
+Use `refresh` from a trusted current checkout on a machine matching the kit.
+It works with format 1 kits from Praxic 0.8.0, including kits without a setup
+window. It keeps the component, extras and dependency wheels. To change the
+selection or supply new dependencies, build a fresh kit online.
+
+Authenticate both the old kit and the local replacement wheel independently.
+Run `verify` and compare the printed manifest SHA-256 with your trusted record.
+Use that same digest for the preview and the actual refresh. For example, for
+a Review wheel rebuilt at the same version, set `PIN` to the reviewed digest.
+
+```sh
+python -I tools/install.py verify --kit review-verify-kit
+PIN='replace-with-reviewed-manifest-sha256'
+python -I tools/install.py refresh --kit review-verify-kit --expect-manifest "$PIN" \
+  --wheel dist/praxic_review-0.8.0-py3-none-any.whl --output refreshed-kit --dry-run
+python -I tools/install.py refresh --kit review-verify-kit --expect-manifest "$PIN" \
+  --wheel dist/praxic_review-0.8.0-py3-none-any.whl --output refreshed-kit
+python -I tools/install.py verify --kit refreshed-kit
+```
+
+Choose a **new** directory outside the old kit, with an existing parent.
+Even an empty output directory is refused. Both runs print the replacement
+wheel's SHA-256 and recheck all copied wheels in private temporary storage.
+The pin covers the old manifest only. Keep the replacement wheel in a trusted
+location between runs. The preview removes the temporary copies on exit.
+
+Refresh reads wheel metadata without installing or importing the payloads.
+It uses the packaging library bundled with Python's `ensurepip` wheel, so no
+installed pip or network access is needed. It checks Python and platform tags,
+dependency versions, environment markers and required extras for every wheel.
+Direct references and multiple versions of one project are refused. The new
+kit includes the current installer and setup window. Save its new manifest
+digest and test a restore in a fresh environment before transferring it.
+Keep the old kit for rollback.
 
 ## Reproducibility and trust
 

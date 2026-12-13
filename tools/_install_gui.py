@@ -28,6 +28,7 @@ ADDONS = {
     "studio": ("Studio", "Visual workflows, settings and queues"),
     "agents": ("Agent tools", "Optional MCP connections"),
     "dataframe": ("Data frames", "Analyze results with pandas"),
+    "verify": ("Evidence verification", "Check BLAKE3 hashes in Review"),
 }
 ACTIONS = {"install": "Install here", "build-kit": "Build offline kit", "restore": "Use offline kit"}
 CONFIRM = {"install": "Install", "build-kit": "Build kit", "restore": "Install offline"}
@@ -188,12 +189,12 @@ class Setup:
                                  cursor="hand2", command=self._note)
             box.pack(anchor="w")
             desc = _label(right, help_text, size=13, fg=SOFT)
-            desc.pack(anchor="w", padx=(24, 0), pady=(0, 10))
+            desc.pack(anchor="w", padx=(24, 0), pady=(0, 6))
             self.checks[key] = box, desc
         self.about = _label(right, "", size=13, fg=SOFT, wraplength=300)
-        self.about.pack(anchor="w", pady=(7, 0))
+        self.about.pack(anchor="w", pady=(4, 0))
         self.package = _label(right, "", size=13, bold=True, fg=MINT, wraplength=304)
-        self.package.pack(anchor="w", pady=(12, 0))
+        self.package.pack(anchor="w", pady=(8, 0))
 
     def _kit_panel(self, middle):
         _label(middle, "Restore a verified selection", size=20, bold=True).pack(anchor="w", pady=(6, 8))
@@ -253,7 +254,7 @@ class Setup:
                 "full": "Includes Cache, Resident and Review. Studio needs a Linux or WSL desktop.",
                 "resident": "Uses the Python standard library. Bring your own GPU library for device arrays.",
                 "cache": "Includes module checks and offline catalogs. Requires the blake3 package.",
-                "review": "The base package uses the Python standard library. Add agent tools for read-only MCP.",
+                "review": "Base Review uses the standard library. Agent tools also include verification.",
             }[component])
         self._note()
 
