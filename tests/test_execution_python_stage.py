@@ -4,6 +4,9 @@ hash (the package's source files), value and file outputs, and dry-run behavior.
 from __future__ import annotations
 
 import importlib
+import os
+import py_compile
+import subprocess
 import sys
 import textwrap
 import uuid
@@ -14,8 +17,17 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures"))
 
-from praxic import Cache, DryRunPlaceholderError, RunContext, compare, load_value, run_experiment
-from stagekit import StageKit, setup_kit, statuses
+from stagekit import StageKit, child_env, setup_kit, statuses
+
+from praxic import (
+    Cache,
+    CacheMissError,
+    DryRunPlaceholderError,
+    RunContext,
+    compare,
+    load_value,
+    run_experiment,
+)
 
 
 @pytest.fixture
@@ -135,6 +147,132 @@ def test_settings_types_and_package_sources_select_the_entry(kit: StageKit, pkg:
     assert value(1) == ([1, "int"], "MISS")
     assert value(1) == ([1, "int"], "HIT")
     assert pkg.calls_of("echo") == 3
+
+
+@pytest.mark.parametrize("as_script", [False, True])
+def test_sibling_helper_edits_across_processes(kit: StageKit, as_script: bool) -> None:
+    project = kit.root / "project"
+    project.mkdir()
+    stage = """\
+from helper import scale
+from praxic import python_stage
+
+@python_stage
+def compute(inputs, *, n):
+    return scale(n)
+"""
+    if not as_script:
+        (project / "stages_mod.py").write_text(stage)
+        stage = "from stages_mod import compute\n"
+    script = project / "experiment.py"
+    script.write_text(stage + """
+if __name__ == "__main__":
+    from praxic import Cache, load_value, run_experiment
+
+    report = run_experiment(lambda run: {"answer": load_value(compute(run, n=3))}, cache=Cache("cache"))
+    branch = report.branches[0]
+    print(branch.stages[0].status, branch["answer"])
+""")
+    helper = project / "helper.py"
+    helper.write_text("def scale(x): return x * 2\n")
+    # Leave a valid-looking timestamp-based pyc, even with PYTHONDONTWRITEBYTECODE.
+    py_compile.compile(str(helper), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+    original = helper.stat()
+
+    def invoke() -> str:
+        return subprocess.check_output(
+            [sys.executable, script], cwd=kit.root, env=child_env(PRAXIC_NO_CONFIG="1"), text=True, timeout=30
+        ).strip()
+
+    assert invoke() == "MISS 6"
+    (project / "unrelated.py").write_text("raise AssertionError()\n")
+    assert invoke() == "HIT 6"
+    helper.write_text("def scale(x): return x * 4\n")
+    os.utime(helper, ns=(original.st_atime_ns, original.st_mtime_ns))
+    assert invoke() == "MISS 12"
+    assert invoke() == "HIT 12"
+    helper.write_text("def scale(x): return x * 100\n")
+    assert invoke() == "MISS 300"
+
+
+def test_transitive_imports_are_discovered_without_running_them(kit: StageKit, pkg: Package) -> None:
+    # This second package is beside the stage's package, outside its whole-package hash.
+    tools = pkg.dir.parent / "local_tools"
+    tools.mkdir()
+    marker = kit.root / "imported"
+    init = tools / "__init__.py"
+    init.write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\n")
+    ops = tools / "ops"
+    ops.mkdir()
+    (ops / "__init__.py").write_text("from .calc import scale\n")
+    (ops / "calc.py").write_text("from .. import constants\ndef scale(x): return x * constants.factor\n")
+    constants = tools / "constants.py"
+    constants.write_text("import local_tools.ops\nfactor = 2\n")  # cycle
+    (pkg.dir / "lazy.py").write_text("""\
+from praxic import python_stage
+
+@python_stage
+def compute(inputs):
+    import local_tools.ops as ops
+    return ops.scale(3)
+""")
+    compute = importlib.import_module(f"{pkg.name}.lazy").compute
+    cache = Cache(kit.root / "cache")
+
+    def pipe(run):
+        return {"result": compute(run)}
+
+    assert statuses(run_experiment(pipe, cache=cache, dry_run=True)) == [["WOULD_RUN"]]
+    with pytest.raises(CacheMissError):
+        run_experiment(pipe, cache=cache, require_cached=True)
+    assert not marker.exists()
+    first = run_experiment(pipe, cache=cache)
+    assert marker.exists()
+    assert load_value(first.branches[0]["result"]) == 6
+    marker.unlink()
+    assert statuses(run_experiment(pipe, cache=cache, require_cached=True)) == [["HIT"]]
+    assert not marker.exists()
+    constants.write_text("import local_tools.ops\nfactor = 4\n")
+    assert statuses(run_experiment(pipe, cache=cache, dry_run=True)) == [["WOULD_RUN"]]
+    assert not marker.exists()
+    second = run_experiment(pipe, cache=cache)
+    assert statuses(second) == [["MISS"]]
+    assert load_value(second.branches[0]["result"]) == 12
+    init.write_text("raise RuntimeError('must not import during discovery')\n")
+    with pytest.raises(CacheMissError):
+        run_experiment(pipe, cache=cache, require_cached=True)
+
+
+def test_symlink_import_needs_explicit_tracking(kit: StageKit, pkg: Package) -> None:
+    helpers = kit.root / "external"
+    helpers.mkdir()
+    (helpers / "__init__.py").write_text("")
+    helper = helpers / "helper.py"
+    helper.write_text("answer = 123\n")
+    (pkg.dir.parent / "linked").symlink_to(helpers, target_is_directory=True)
+    (pkg.dir / "linked_stage.py").write_text(f"""\
+from praxic import python_stage
+
+def compute(inputs):
+    from linked.helper import answer
+    return answer
+
+auto = python_stage(compute)
+explicit = python_stage(compute, hash_package=False, code_files=[{str(helpers)!r}])
+""")
+    mod = importlib.import_module(f"{pkg.name}.linked_stage")
+    cache = Cache(kit.root / "cache")
+    with pytest.raises(ValueError, match="symlink.*code_files"):
+        run_experiment(lambda run: mod.auto(run), cache=cache, dry_run=True)
+
+    def pipe(run):
+        return {"value": load_value(mod.explicit(run))}
+
+    assert run_experiment(pipe, cache=cache).branches[0]["value"] == 123
+    (pkg.dir / "unrelated.py").write_text("x = 1\n")
+    assert statuses(run_experiment(pipe, cache=cache)) == [["HIT"]]
+    helper.write_text("answer = 456\n")
+    assert run_experiment(pipe, cache=cache).branches[0]["value"] == 456
 
 
 def test_file_stage_writes_every_declared_output(kit: StageKit, pkg: Package) -> None:

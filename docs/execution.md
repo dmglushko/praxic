@@ -97,6 +97,41 @@ Native library tracking uses `ldd` and `readelf`. It excludes base system
 libraries and normally follows direct dependencies only. With no
 `readelf`, the fallback may include transitive dependencies.
 
+## Which Python helpers affect reuse?
+
+For a local `@python_stage`, Praxic hashes the defining module or script and
+the Python sources in its top-level package. It also reads ordinary `import`
+and `from` statements and follows them through local `.py` files, including
+package initializers. For example, if `stages_mod.py` imports `scale` with
+`from helper import scale`, editing the neighboring `helper.py` changes the
+request. The stage child's normal Python source loader bypasses cached
+bytecode for tracked files, even when size and timestamp still match.
+Python stage requests from before this change need to be computed once
+with the new cache keys.
+
+Discovery searches under the directory the child puts first on its import
+path. That is the script or module directory, or the parent of the top-level
+package. The driver parses sources without importing the helpers. It checks
+imports inside functions and conditional branches, so even unused imports
+can affect reuse. Normal top-level code still runs when the experiment
+itself loads, using the driver's own import and bytecode rules. Keep the
+source tree stable during an experiment.
+
+Declare dynamic imports, files on other search paths and other code the
+scan cannot see with `code_files`. For example, use
+`@python_stage(code_files=[Path(__file__).with_name("plugins")])` to track
+the Python files in a plugin directory. Use `packages` for installed
+distribution versions and pass data files as inputs. Discovery does not
+emulate custom import hooks, changes to `sys.path` or the full search
+order across namespace packages. Installed stages need explicit helper
+dependencies too.
+
+Automatic import discovery rejects symlinks on the local paths it checks.
+Use real source paths, or set `hash_package=False` and list **all** helper
+sources in `code_files`. This disables both import discovery and the
+whole-package hash. Directory declarations skip dot directories,
+`__pycache__` and nested directory symlinks. List external targets explicitly.
+
 ## Worker pools (experimental)
 
 Pool workers share a cache and a filesystem supporting atomic hard links.

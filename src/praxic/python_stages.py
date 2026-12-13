@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import ast
 import functools
 import inspect
 import json
 import os
 import site
+import stat
 import subprocess
 import sys
 import sysconfig
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 from .cache import Artifact, CacheMode, _validate_ext, normalize_cache_mode
 from .hashing import blake3_json, canonical_json
@@ -269,6 +271,73 @@ def _package_files(directory: Path) -> list[Path]:
     return sorted(files, key=lambda p: p.relative_to(directory).as_posix())
 
 
+def _imports(source: Path, root: Path) -> Iterator[tuple[str, ...]]:
+    """Possible module names, including conditional and function-local imports."""
+    package = source.parent.relative_to(root).parts
+    tree = ast.parse(source.read_bytes(), filename=str(source))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield tuple(alias.name.split("."))
+        elif isinstance(node, ast.ImportFrom):
+            if node.level > len(package):
+                continue  # relative import beyond the top-level package
+            base = package[: len(package) + 1 - node.level] if node.level else ()
+            if node.module:
+                base += tuple(node.module.split("."))
+            # A name may be an attribute or a submodule. Check the latter too.
+            for alias in node.names:
+                yield base if alias.name == "*" else (*base, alias.name)
+
+
+def _source_mode(path: Path) -> int:
+    """Distinguish a missing candidate from an unreadable one and never descend a link."""
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return 0
+    if stat.S_ISLNK(mode):
+        raise ValueError(
+            f"python_stage cannot discover imports through symlink {path}; "
+            "use real files or hash_package=False and declare all helpers with code_files"
+        )
+    return mode
+
+
+def _module_sources(root: Path, parts: tuple[str, ...]) -> Iterator[Path]:
+    """Look only under the directory prepended to the child's sys.path. Using
+    importlib.util.find_spec here could execute package initializers during planning."""
+    directory = root
+    for part in parts:
+        child = directory / part
+        init = child / "__init__.py"
+        module = directory / f"{part}.py"
+        is_dir = stat.S_ISDIR(_source_mode(child))
+        if is_dir and stat.S_ISREG(_source_mode(init)):
+            yield init
+        elif stat.S_ISREG(_source_mode(module)):
+            yield module
+            return
+        elif not is_dir:
+            return
+        directory = child  # regular package or local portion of a namespace package
+
+
+def _local_sources(source: Path, root: Path) -> set[Path]:
+    """Follow static imports transitively, reading current source even if the driver
+    imported a stale .pyc. Importing the stage module also runs its package initializers."""
+    pending = [source, *_module_sources(root, source.parent.relative_to(root).parts)]
+    seen: set[Path] = set()
+    while pending:
+        path = pending.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        for parts in _imports(path, root):
+            pending.extend(_module_sources(root, parts))
+    return seen
+
+
 class _Target:
     """Where the stage function lives, how the child process imports it, and which source files
     decide its cache entries."""
@@ -485,6 +554,10 @@ class PythonStage:
 
     def _code_files(self) -> list[tuple[Path, str]]:
         files = self.target.code_files()
+        root = self.target.root
+        if self.hash_package and root is not None and not self.target.installed:
+            helpers = _local_sources(self.target.file, root).difference(p for p, _ in files)
+            files.extend((p, p.relative_to(root).as_posix()) for p in sorted(helpers))
         for p in self.code_file_paths:
             if p.is_dir():
                 files.extend((f, f"<code_files>/{p.name}/{f.relative_to(p).as_posix()}") for f in _package_files(p))
@@ -508,7 +581,7 @@ class PythonStage:
         code_files = self._code_files()
         vi = probe["version_info"]
         version_parts: dict[str, Any] = {
-            "v": 1,
+            "v": 2,  # pre-discovery entries may have used a helper that has since disappeared
             "target": target.label if target.kind == "module" else f"<script>:{target.qualname}",
             "mode": self.mode,
             "takes_info": self.takes_info,
@@ -608,10 +681,11 @@ def python_stage(
 
     The function runs in its own Python process (`python_executable`, default this one). Its
     cache entry depends on the input contents, the settings (`1` and `1.0` differ), the source
-    files (the function's whole package, `hash_package=False` for just its module file; the
-    whole script for a function in the experiment script), `code_files` (files, or every `*.py`
-    under a directory), `version`, the Python version, and the versions of the distributions in
-    `packages`. Anything else it reads is not tracked.
+    module or script, `version`, the Python version, and the versions of the distributions in
+    `packages`. By default local stages also track the Python sources in their top-level
+    package and follow ordinary import statements under the child's local import root.
+    `hash_package=False` disables both. Declare other dependencies (including dynamic imports
+    and helpers on other search paths) with `code_files` (files, or `*.py` under a directory).
     """
 
     def wrap(f: Callable[..., Any]) -> PythonStage:
