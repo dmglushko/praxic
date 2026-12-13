@@ -189,6 +189,9 @@ assert not Path("baseline/report.json").exists()
 assert not Path({str(project)!r}).exists()
 assert not Path("/scratch/cache").exists()
 assert "SAMPLE_PRIVATE_SETTING" not in os.environ
+assert os.environ.get("LD_LIBRARY_PATH") in (None, "/opt/python/lib")
+if Path("/opt/python/bin/python").exists():
+    assert os.environ["LD_LIBRARY_PATH"] == "/opt/python/lib"
 assert len(os.sched_getaffinity(0)) == 1
 assert resource.getrlimit(resource.RLIMIT_AS)[0] <= 256 * 1024**2
 try:
