@@ -585,3 +585,56 @@ def test_runs_with_only_the_standard_library(tmp_path):
     assert out.returncode == 0, out.stderr
     loaded = json.loads(out.stdout)
     assert all(name == "probe" or name.startswith("probe.") for name in loaded), loaded
+
+
+def test_plot_pairs_fresh_table_with_figure_atomically(tmp_path):
+    from praxic import plot_results, check_table, check_figure, review_cli
+
+    run = save(tmp_path / "run", [{"x": 1, "y": 2, "method": "A", "other": 5},
+                                 {"x": 2, "y": 3, "method": "A", "other": 7}])
+    target = tmp_path / "plot"
+    result = plot_results(run, target, x="x", y="y", series="method", style="line")
+    assert result["status"] == "exported" and result["points"] == 2
+    assert (target / "table/table.csv").read_bytes().startswith(b"x,y,method\r\n")
+    assert check_table(run, target / "table")["status"] == "verified"
+    assert check_figure(run, target / "table", target / "figure")["status"] == "verified"
+    with pytest.raises(FileExistsError):
+        plot_results(run, target, x="x", y="y")
+    with pytest.raises(ValueError, match="report changed"):
+        plot_results(run, tmp_path / "stale", expected_report="0" * 64, x="x", y="y")
+    assert not (tmp_path / "stale").exists()
+    second = tmp_path / "second"
+    assert review_cli.main(["figure", "export", str(run), str(second), "--x", "x", "--y", "y",
+                            "--style", "line", "--series", "method"]) == 0
+    assert review_cli.main(["figure", "check", str(run), str(second)]) == 0
+    for name in ("figure/figure.svg", "table/table.csv", "figure/provenance.json", "table/provenance.json"):
+        assert (second / name).read_bytes() == (target / name).read_bytes()
+    (second / "table/table.csv").write_bytes(b"edited")
+    assert review_cli.main(["figure", "check", str(run), str(second)]) == 1
+
+
+def test_plot_mixed_types_with_equal_series_labels_are_ambiguous(tmp_path):
+    from praxic import plot_results
+
+    run = save(tmp_path / "run", [{"x": 1, "y": 2, "m": "1"}, {"x": 2, "y": 3, "m": 1}])
+    target = tmp_path / "plot"
+    result = plot_results(run, target, x="x", y="y", series="m")
+    assert result["status"] == "incomplete" and "different typed series" in result["issues"][0]
+    assert not target.exists()
+
+
+def test_combined_plot_no_partial_output_on_failure(tmp_path, monkeypatch):
+    from praxic import plot_results, tables
+
+    run = save(tmp_path / "run", [{"x": 0, "y": 2}])
+    real_open = tables.os.open
+
+    def fail(path, *args, **kwargs):
+        if str(path).endswith("figure/figure.svg"):
+            raise OSError("no space")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(tables.os, "open", fail)
+    with pytest.raises(OSError, match="no space"):
+        plot_results(run, tmp_path / "plot", x="x", y="y")
+    assert list(tmp_path.iterdir()) == [run]

@@ -678,3 +678,62 @@ def test_short_screen_run_budget_help_never_overlaps_the_field(editor, app):
     assert form.scroll.verticalScrollBar().maximum() > 0
     assert form.submit.isVisible()
     form.reject()
+
+
+def test_plot_round_trip_to_original_cell_and_save(editor, workspace, monkeypatch):
+    from praxic import check_figure
+    from praxic._workflow_plot import PlotForm
+
+    assert submit_run(editor, 12)["status"] == "ok"
+    # Table provenance is sorted by branch index, unlike this report's stored order.
+    report = editor.last_run / "report.json"
+    data = json.loads(report.read_bytes())
+    data["branches"].reverse()
+    report.write_text(json.dumps(data))
+    form = _point_form(editor)
+    target = workspace / "plot"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(target), ""))
+
+    def export(plot):
+        assert plot.branch == 3 and plot.canvas.current_branch == 3
+        assert plot.x.currentData() == "window" and plot.y.currentData() == "rmse"
+        assert "method = median" in plot.point.text()
+        plot.x.setCurrentIndex(plot.x.findData("rmse"))
+        assert not plot.submit.isEnabled() and not plot.save.isEnabled() and plot.metadata is None
+        plot.redraw.click()
+        assert "different" in plot.problem.text()
+        plot.x.setCurrentIndex(plot.x.findData("window"))
+        plot.title.setText("Signal")
+        plot.style.setCurrentIndex(plot.style.findData("line"))
+        plot.redraw.click()
+        plot.save.click()
+        assert plot.destination == target
+        assert check_figure(editor.last_run, target / "table", target / "figure")["status"] == "verified"
+        QTest.keyClick(plot.canvas, Qt.Key.Key_Left)
+        assert plot.branch == 2 and "method = mean" in plot.point.text()
+        QTest.keyClick(plot.canvas, Qt.Key.Key_Return)
+        assert not plot.isVisible()
+
+    modal(form.plot, PlotForm, export)
+    index = form.table.currentIndex()
+    assert form.table.model().rows[index.row()][0] == 2
+    assert "rmse" in form.detail.text() and form.rerun.isEnabled()
+    form.reject()
+
+
+def test_plot_rechecks_source_before_export(editor, workspace, monkeypatch):
+    from praxic._workflow_plot import PlotForm
+
+    submit_run(editor, 12)
+    form = _point_form(editor)
+    plot = PlotForm(form)
+    target = workspace / "figure"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(target), ""))
+    with (editor.last_run / "report.json").open("a") as source:
+        source.write("\n")
+    plot.publish()
+    assert not target.exists() and "changed" in plot.problem.text()
+    plot.refresh()
+    assert not plot.metadata and not plot.save.isEnabled()
+    plot.reject()
+    form.reject()

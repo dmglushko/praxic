@@ -398,23 +398,32 @@ def _publish(target: Path, files: dict[str, bytes]) -> None:
         os.mkdir(claim)
     staging: Path | None = None
     written: list[Path] = []
+    folders: list[Path] = []
     try:
         staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.", dir=target.parent))
         for name, data in files.items():
+            relative = Path(name)
+            if relative.anchor or ".." in relative.parts or len(relative.parts) not in (1, 2):
+                raise ValueError("Invalid publication path")
             path = staging / name
+            if path.parent != staging and path.parent not in folders:
+                path.parent.mkdir()
+                folders.append(path.parent)
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
             written.append(path)
             with os.fdopen(fd, "wb") as fp:
                 fp.write(data)
                 fp.flush()
                 os.fsync(fp.fileno())
+        for folder in folders:
+            _fsync_dir(folder)
         if claim is not None:
             os.chmod(staging, stat.S_IMODE(os.stat(claim).st_mode))  # mkdir applied the umask
         os.rename(staging, target)
     except BaseException:
         for path in written:
             path.unlink(missing_ok=True)
-        for folder in (staging, claim):
+        for folder in (*folders, staging, claim):
             try:
                 if folder is not None:
                     os.rmdir(folder)  # never recursive: fails unless the directory is empty

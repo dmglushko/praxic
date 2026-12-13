@@ -165,6 +165,8 @@ class ResultsForm(Form):
         super().__init__(owner, f"Saved results   /   {directory.name}", "Close")
         self.directory = directory
         self.cancel.hide()
+        self.plot = button(" Figure…", image="review", action=self.open_plot)
+        self.actions.insertWidget(0, self.plot)
         self.resize(min(owner.width() - 60, 1100), min(owner.height() - 30, 660))
         self.review = None
         self.destination = None
@@ -186,6 +188,8 @@ class ResultsForm(Form):
             f"{counts['reused']} shared   ·   {count_text(self.summary['warning_count'] or 0, 'warning')}",
             "muted", wrap=True))
         if self.summary["issues"]:
+            self.plot.setEnabled(False)
+            self.plot.setToolTip("Figures need a complete run.")
             issues = self.summary["issues"]
             if issues == ["partial run (selection)"]:
                 message = "Selected points only. Branch numbers refer to the full run."
@@ -251,6 +255,15 @@ class ResultsForm(Form):
         self.note.setEnabled(self.cite.isEnabled())
         self.rerun.setEnabled(bool(self.choices.get(branch)))
         self.detail.setText(f"{self.table.model().names[index.column()]}   ·   {index.data(Qt.ItemDataRole.UserRole)}"[:512])
+
+    def open_plot(self):
+        from ._workflow_plot import PlotForm
+        self.problem.hide()
+        try:
+            PlotForm(self).exec()
+        except ERRORS as exc:
+            self.problem.setText(str(exc))
+            self.problem.show()
 
     def check_report(self):
         if hashlib.sha256((self.directory / "report.json").read_bytes()).hexdigest() != self.summary["report_sha256"]:

@@ -31,7 +31,7 @@ _EXPORTS = {
     ),
     "comparison": ("compare_runs",),
     "citations": ("cite_result", "check_citation"),
-    "figures": ("export_figure", "check_figure"),
+    "figures": ("export_figure", "check_figure", "plot_results"),
     "catalog": ("add_module", "list_modules", "lock_modules", "restore_modules", "verify_modules"),
     "catalog_exchange": ("pack_catalog", "inspect_catalog_pack", "unpack_catalog"),
     "approvals": ("preview_approval", "prepare_approval", "check_approval"),

@@ -35,6 +35,7 @@ from .tables import (
     _derive,
     _differences,
     _Incomplete,
+    _normalize as _columns,
     _publish,
     _read_regular,
     _report_file,
@@ -50,6 +51,7 @@ __all__ = [
     "TRANSFORMATION",
     "check_figure",
     "export_figure",
+    "plot_results",
 ]
 
 PROVENANCE_FORMAT = "praxic-figure-provenance"
@@ -379,19 +381,27 @@ def _figure(declaration: dict[str, Any], table: bytes, table_sha: str, table_pro
         raise _Incomplete(*issues)
     xi, yi = columns.index(x_name), columns.index(y_name)
     si = [columns.index(s) for s in series_names]
-    texts = list(csv.reader(io.StringIO(table.decode("utf-8"), newline="")))[1:]
+    try:
+        texts = list(csv.reader(io.StringIO(table.decode("utf-8"), newline="")))[1:]
+    except csv.Error as exc:
+        raise _Incomplete(f"Cannot read table cells: {exc}") from None
     rows = table_provenance["rows"]
     if len(rows) > MAX_POINTS:
         raise _Incomplete(f"the table has {len(rows)} rows; a figure draws at most {MAX_POINTS} points")
 
     points: list[dict[str, Any]] = []
     keys: dict[tuple[str, ...], int] = {}
+    types = {}
     for row in rows:
         cells, text = row["cells"], texts[row["row"]]
         where = f"row {row['row']} (branch {row['branch']})"
         x = _number(cells[xi], text[xi], x_name, where, declaration["x_scale"], issues)
         y = _number(cells[yi], text[yi], y_name, where, declaration["y_scale"], issues)
         key = tuple(text[i] for i in si)
+        identity = tuple((cells[i]["kind"], cells[i].get("type")) for i in si)
+        if types.setdefault(key, identity) != identity:
+            issues.append(f"{where}: different typed series values have the same CSV text. "
+                          "Choose an unambiguous series column.")
         series = keys.setdefault(key, len(keys))
         if x is None or y is None:
             continue
@@ -651,6 +661,46 @@ def _table_dir(table_dir: Any) -> Path:
     if not isinstance(table_dir, (str, os.PathLike)):
         raise TypeError("table_dir must be a path")
     return Path(table_dir)
+
+
+def _plot(raw: bytes, declaration: dict[str, Any]) -> tuple[dict[str, bytes], dict]:
+    """Derive both outputs from the report bytes in memory, including the preview in Studio."""
+    spec = _normalize(declaration)
+    names = (spec["x"], spec["y"], *spec["series"])
+    table, metadata = _derive(raw, _columns({name: name for name in names}))
+    trace = _serialize(metadata)
+    svg, details = _figure(spec, table, sha256(table).hexdigest(), metadata, sha256(trace).hexdigest())
+    return {
+        "table/table.csv": table, "table/provenance.json": trace,
+        "figure/figure.svg": svg, "figure/provenance.json": _serialize(details),
+    }, details
+
+
+def plot_results(run: str | os.PathLike[str], destination: str | os.PathLike[str], *,
+                 x: str, y: str, expected_report: str | None = None, **options) -> dict[str, Any]:
+    """Publish a table and figure together using named report outputs as columns.
+
+    Plot options match export_figure. Pass expected_report to require a specific
+    SHA-256 digest of report.json. The two subdirectories work with check_figure.
+    """
+    report_file = _report_file(run)
+    target = _destination(destination, report_file.parent)
+    raw = _read_regular(report_file)
+    digest = sha256(raw).hexdigest()
+    if expected_report is not None and digest != expected_report:
+        raise ValueError("The report changed. Review the saved results again.")
+    result = {"format": "praxic-result-plot", "version": 1, "source_sha256": digest,
+              "mismatches": [], "issues": [], "status": "incomplete"}
+    try:
+        files, details = _plot(raw, {"x": x, "y": y, **options})
+    except _Incomplete as exc:
+        result["issues"] = _cap(list(exc.args))
+        return result
+    _publish(target, files)
+    return {**result, "status": "exported", "destination": str(target),
+            "figure_sha256": details["figure"]["sha256"], "table_sha256": details["table"]["sha256"],
+            "declaration_sha256": details["transformation"]["declaration_sha256"],
+            "points": len(details["points"]), "series": len(details["figure"]["series"])}
 
 
 def export_figure(
