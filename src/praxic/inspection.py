@@ -146,7 +146,8 @@ def _summarize(report, result):
             issues.append("invalid or duplicate branch index")
             continue
         seen.add(index)
-        if index >= len(branches):
+        # A selection keeps the original branch indices, including legitimate gaps.
+        if index >= len(branches) and not report.get("selection"):
             issues.append("noncontiguous branch indices")
         if "error" not in branch or (branch["error"] is not None and not isinstance(branch["error"], str)):
             issues.append(f"branch {index} lacks error status")

@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
-    QFileDialog, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QScrollArea, QWidget,
+    QFileDialog, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
 )
 
 from . import study_exchange as exchange
@@ -72,15 +72,7 @@ class _ShareForm(Form):
     def __init__(self, owner, title, action, advice):
         super().__init__(owner, title, action)
         self.destination = self.result_data = self.preview = None
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        page = QWidget()
-        page.setObjectName("page")
-        self.layout().removeItem(self.body)
-        page.setLayout(self.body)
-        self.body.setContentsMargins(2, 2, 10, 2)
-        self.scroll.setWidget(page)
-        self.layout().insertWidget(1, self.scroll, 1)
+        self.scroll_body()
         self.body.addWidget(text(advice, "warning", wrap=True))
         self.summary = text("", "emphasis", wrap=True)
         self.review = QPlainTextEdit()

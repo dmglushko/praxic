@@ -664,3 +664,17 @@ def test_no_launch_after_edit_during_point_confirmation(editor, workspace):
     wait_for(lambda: editor.runner is None)
     assert editor.result["status"] == "error" and "snapshot" in editor.result["error"].lower()
     assert not editor.run_directory.exists()
+
+
+def test_short_screen_run_budget_help_never_overlaps_the_field(editor, app):
+    from PySide6.QtWidgets import QLabel
+    form = RunForm(editor, editor.draft.validate())
+    form.resize(520, 425)
+    form.show()
+    app.processEvents()
+    help_text = next(item for item in form.limit.parentWidget().findChildren(QLabel)
+                     if "cache hits only" in item.text())
+    assert help_text.y() > form.limit.geometry().bottom()
+    assert form.scroll.verticalScrollBar().maximum() > 0
+    assert form.submit.isVisible()
+    form.reject()

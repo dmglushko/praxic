@@ -151,3 +151,11 @@ def test_path_like_choice_labels_are_withheld(tmp_path):
     data["branches"][0]["choices"] = {"file": "/SECRET", "case": "one"}
     result = inspect(tmp_path, data)
     assert result["branches"][0]["choices"] == {"file": None, "case": "one"}
+
+
+def test_selected_rows_keep_their_full_indices(tmp_path):
+    data = report()
+    data["branches"][1]["index"] = 17
+    assert "noncontiguous branch indices" in inspect(tmp_path, data)["issues"]
+    data["selection"] = {"case": ["one", "two"]}
+    assert inspect(tmp_path, data)["issues"] == ["partial run (selection)"]

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QFileDialog, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QScrollArea, QWidget,
+    QFileDialog, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
 )
 
 from ._studio_task import perform
@@ -60,15 +60,7 @@ class NoteForm(Form):
         self.initial = statement
         screen = self.screen().availableGeometry()
         self.resize(min(710, screen.width() - 34), min(700, screen.height() - 66))
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        page = QWidget()
-        page.setObjectName("page")
-        self.layout().removeItem(self.body)
-        page.setLayout(self.body)
-        self.body.setContentsMargins(2, 1, 10, 2)
-        scroll.setWidget(page)
-        self.layout().insertWidget(1, scroll, 1)
+        self.scroll_body()
         identity = layout(horizontal=True, gap=10)
         identity.addWidget(text("Type", "label"))
         self.kind = choice([(name.capitalize(), name) for name in KINDS], kind)

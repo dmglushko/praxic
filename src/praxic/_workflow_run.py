@@ -73,7 +73,9 @@ class RunForm(Form):
         self.select = select
         self.snapshot_id = snapshot_id
         self.settings = settings = settings_for(owner.draft.root)
-        self.resize(540, 0)
+        self.scroll_body()
+        screen = self.screen().availableGeometry()
+        self.resize(min(610, screen.width() - 40), min(635 if select else 590, screen.height() - 68))
         branches = workflow.branches
         cap = settings.get("execution.max_branches")
         if select:
@@ -91,7 +93,7 @@ class RunForm(Form):
             f"{scheduled:,} of {count_text(branches, 'branch', 'es')}  ·  {count_text(len(workflow.nodes), 'module')}  ·  "
             f"{count_text(settings.get('execution.repeats', 1), 'repeat')}  ·  "
             f"{count_text(settings.get('execution.warmup', 0), 'warmup')}  ·  "
-            f"Cache {settings.get('cache.mode') or 'as configured by stage'}",
+            f"Cache {settings.get('cache.mode') or 'per stage'}",
             "muted", wrap=True))
         modules = ", ".join(f"{name} ({spec.runtime})" for name, spec in workflow.modules.items())
         self.body.addWidget(text("Runs with your account permissions. Review the code first.", "warning", wrap=True))
@@ -111,7 +113,7 @@ class RunForm(Form):
         self.field("CPU cores", self.cores)
         self.limit = QLineEdit(str(settings.get("launch.max_new_stage_executions", count)))
         self.field("Maximum new stage requests", self.limit,
-                   "Zero permits cached work only. Warmups and repeats count as one request together.")
+                   "Zero allows cache hits only. Repeats and warmups share one request.")
         self.command = QLineEdit()
         self.command.setReadOnly(True)
         self.field("Equivalent command", self.command)

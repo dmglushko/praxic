@@ -123,7 +123,8 @@ class CitationForm(Form):
 
     def __init__(self, owner, branch, output):
         super().__init__(owner, "Cite a saved result", "Save citation")
-        self.resize(586, 570)
+        screen = self.screen().availableGeometry()
+        self.resize(min(728, screen.width() - 48), min(680, screen.height() - 70))
         self.item = item = perform(owner, "Checking the selected observation…",
                                    lambda: cite_result(owner.directory, branch=branch, output=output))
         if item["report_sha256"] != owner.summary["report_sha256"]:
@@ -185,8 +186,12 @@ class ResultsForm(Form):
             f"{counts['reused']} shared   ·   {count_text(self.summary['warning_count'] or 0, 'warning')}",
             "muted", wrap=True))
         if self.summary["issues"]:
-            self.body.addWidget(text("Incomplete evidence. " + "  ·  ".join(self.summary["issues"][:3]),
-                                     "warning", wrap=True))
+            issues = self.summary["issues"]
+            if issues == ["partial run (selection)"]:
+                message = "Selected points only. Branch numbers refer to the full run."
+            else:
+                message = "Incomplete evidence. " + "  ·  ".join(issues[:3])
+            self.body.addWidget(text(message, "warning", wrap=True))
         self.table = _table(names, rows, "Recorded branch outputs", self)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
         self.body.addWidget(self.table, 1)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from PySide6.QtWidgets import QDialog, QFileDialog, QGridLayout, QLineEdit, QPlainTextEdit, QWidget
+from PySide6.QtWidgets import QDialog, QFileDialog, QGridLayout, QLineEdit, QPlainTextEdit, QScrollArea, QWidget
 
 from ._studio_widgets import Picker, button, layout, text
 
@@ -61,6 +61,18 @@ class Form(QDialog):
         self.submit.setDefault(True)
         actions.addWidget(self.submit)
         box.addLayout(actions)
+
+    def scroll_body(self):
+        """Scroll long forms while keeping the title, error and actions visible."""
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        page = QWidget()
+        page.setObjectName("page")
+        self.layout().removeItem(self.body)
+        page.setLayout(self.body)
+        self.body.setContentsMargins(2, 1, 10, 2)
+        self.scroll.setWidget(page)
+        self.layout().insertWidget(1, self.scroll, 1)
 
     def field(self, title, control, help_text=""):
         frame = QWidget()
