@@ -11,6 +11,10 @@ praxic new study --preset signal-processing
 praxic-studio --workflow study
 ```
 
+Press **F11** to enter or leave full screen. Studio sizes the main window
+to the available desktop. On WSLg it tries XWayland first to avoid stale
+menu images. Set `QT_QPA_PLATFORM=wayland` to select native Wayland.
+
 You can also open `praxic configure`, choose a profile and scientific preset
 and use **New project**. This creates a [starter](starters.md) with the
 chosen preset and profile in a new directory. It leaves the original

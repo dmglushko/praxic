@@ -347,9 +347,30 @@ def open_setup(kit):
     ui["run"](SCRIPT, SUPPORTED, kit=kit, bundled=bundled)
 
 
+def install_user(dry_run):
+    """Expose just the launcher on PATH. The tool environment remains private."""
+    target = Path.home() / ".local/share/praxic/cli"
+    command = Path.home() / ".local/bin/praxic"
+    if command.exists() or command.is_symlink():
+        raise ValueError(f"{command} already exists. Use praxic update for an installed CLI.")
+    check_destination(target)
+    print(f"Install {ROOT} into {target} and link {command}")
+    if dry_run:
+        return
+    python = new_python(target)
+    pip(python, "install", str(ROOT))
+    pip(python, "check")
+    command.parent.mkdir(parents=True, exist_ok=True)
+    command.symlink_to(python.parent / "praxic")
+    if str(command.parent) not in os.get_exec_path():
+        print(f"Add {command.parent} to PATH to use praxic from any directory.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+    user = commands.add_parser("user", help="install the CLI and web Studio once for this Linux or WSL user")
+    user.add_argument("--dry-run", action="store_true", help="show the destination without writing")
     window = commands.add_parser("gui", help="open the graphical installer (requires Python with Tk)")
     window.add_argument("--kit", type=Path, help="start with an offline kit")
     for action, help_text in [
@@ -379,6 +400,8 @@ def main(argv=None):
             cmd.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
+        if args.action == "user":
+            return install_user(args.dry_run)
         if args.action == "gui":
             return open_setup(args.kit)
         if args.action == "refresh":

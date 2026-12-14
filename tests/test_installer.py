@@ -487,3 +487,18 @@ def test_refresh_and_restore_review_verify_only(kit, tmp_path):
     assert not marker.exists()
     install.main(["restore", "--kit", str(output), "--venv", str(tmp_path / "venv")])
     assert marker.exists()
+
+
+def test_user_install_links_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    install.main(["user", "--dry-run"])
+    assert not list(tmp_path.iterdir())
+    target = tmp_path / ".local/share/praxic/cli/bin"
+    calls = []
+    monkeypatch.setattr(install, "new_python", lambda path: path / "bin/python")
+    monkeypatch.setattr(install, "pip", lambda *args: calls.append(args))
+    install.main(["user"])
+    assert (tmp_path / ".local/bin/praxic").readlink() == target / "praxic"
+    assert calls == [(target / "python", "install", str(install.ROOT)), (target / "python", "check")]
+    with pytest.raises(SystemExit):
+        install.main(["user"])

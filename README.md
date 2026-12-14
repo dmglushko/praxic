@@ -9,6 +9,9 @@ Suppose you rebuild a data generator. Praxic reruns it because the executable
 changed. If the generated dataset has the same bytes, an expensive analysis
 that reads it can still use its cached result.
 
+Read [the architecture](docs/architecture.md) to follow one experiment and
+[the decision log](docs/decisions.md) for trade-offs and open alternatives.
+
 The [platform roadmap](docs/roadmap.md) covers researcher-written modules,
 scientific presets, Studio, shared studies, GPU execution, scheduling,
 agent tools and executable publications.
@@ -26,6 +29,11 @@ agent tools and executable publications.
 - **Building an experiment?** Use the full runner for Python stages,
   [typed modules](docs/modules.md), adaptive branching and parallel work.
   Use [Studio](docs/workflow-studio.md) to edit, run and share a workflow visually.
+
+For [local web Studio](docs/web-studio.md), run `python3 tools/install.py user`
+once from a checkout on Linux or WSL. In a trusted project, run `praxic init`
+to create its runtime and `praxic studio` to open it. To inspect saved results
+with no setup in the project, run `praxic studio DIR` directly.
 
 From a checkout, run `python tools/install.py gui` for the
 [setup window](docs/offline-install.md). Choose just the component you

@@ -22,7 +22,7 @@ classifiers = [
 Repository = "https://github.com/dmglushko/praxic"
 
 [project.scripts]
-praxic = "praxic.cli:main"
+praxic = "praxic.project_runtime:launch"
 praxic-mcp = "praxic.agent_server:main"
 praxic-jobs-mcp = "praxic.job_server:main"
 praxic-studio = "praxic.studio:main"
@@ -39,3 +39,6 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+praxic = ["web/*.html", "web/*.css", "web/*.js"]

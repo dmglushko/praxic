@@ -17,14 +17,18 @@ from .explain import explain
 
 def _commands():
     from . import (
-        approvals_cli, doctor_cli, impact_cli, project_cli, queue_cli, slurm_cli,
-        slurm_workflow_cli, starter_cli, workflow_cli, workspace_cli,
+        approvals_cli, doctor_cli, impact_cli, project_cli, project_runtime, queue_cli, slurm_cli,
+        slurm_workflow_cli, starter_cli, update_cli, web_studio, workflow_cli, workspace_cli,
     )
 
     return {
         "approval": approvals_cli,
         "cluster": slurm_workflow_cli,
         "doctor": doctor_cli,
+        "install": update_cli,
+        "init": project_runtime,
+        "studio": web_studio,
+        "update": update_cli,
         "impact": impact_cli,
         "new": starter_cli,
         "project": project_cli,
@@ -83,6 +87,10 @@ _GROUPS = {
         "hash": "Compute BLAKE3 file digests",
     },
     "Set up Praxic": {
+        "init": "Bind a trusted project to an isolated runtime",
+        "studio": "Open local web Studio",
+        "install": "Create a project environment with Praxic",
+        "update": "Update this environment from GitHub main",
         "doctor": "Check installation, hardware and cache access",
         "config": "Inspect, edit and share settings",
         "configure": "Edit settings or a workflow in Studio",
@@ -140,7 +148,7 @@ def build_parser(*, cache_type: type[Cache] = Cache, prog: str = "praxic") -> ar
     _replay_cli.register(sub)
     config_cli.register(sub)
     starter_cli.register_library(sub)
-    for command in _commands().values():
+    for command in dict.fromkeys(_commands().values()):
         command.register(sub)
 
     explain_p = sub.add_parser("explain", help="Explain cache decisions from a saved report")

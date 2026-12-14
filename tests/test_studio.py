@@ -268,3 +268,14 @@ def test_closing_settings_during_probe_drops_late_result(app, tmp_path, monkeypa
         assert QThreadPool.globalInstance().waitForDone(5000)
     app.processEvents()
     assert seen == []
+
+
+def test_wslg_prefers_xwayland_unless_overridden(monkeypatch):
+    from praxic._studio import _studio_args
+
+    monkeypatch.setattr(Path, "is_dir", lambda path: str(path) == "/mnt/wslg")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
+    assert _studio_args() == ["praxic-studio", "-platform", "xcb;wayland"]
+    monkeypatch.setenv("QT_QPA_PLATFORM", "wayland")
+    assert _studio_args() == ["praxic-studio"]

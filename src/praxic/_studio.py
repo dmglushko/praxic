@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from threading import Event
 
-from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, Signal
+from PySide6.QtCore import QEvent, QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QFileDialog, QFrame, QHeaderView, QLineEdit, QMainWindow,
@@ -898,6 +898,37 @@ class StudioWindow(QMainWindow):
             self._status(str(exc), "error")
 
 
+class _WindowEvents(QObject):
+    """Keep the previous frame until WSLg finishes positioning a resized window."""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.resume = QTimer(self, singleShot=True)
+        self.resume.timeout.connect(lambda: window.setUpdatesEnabled(True))
+        window.installEventFilter(self)
+
+    def eventFilter(self, window, event):
+        if event.type() == QEvent.Type.WindowStateChange and window.updatesEnabled():
+            if (window.windowState() | event.oldState()) & (
+                    Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen):
+                window.setUpdatesEnabled(False)
+                # Fallback for compositors that send no move or resize.
+                self.resume.start(100)
+        elif self.resume.isActive() and event.type() in (QEvent.Type.Move, QEvent.Type.Resize):
+            self.resume.start(16)
+        return False
+
+
+def _studio_args():
+    # WSLg can leave a closed Wayland popup visible on the Windows desktop.
+    # Prefer XWayland there, respecting explicit Qt platform selections.
+    args = ["praxic-studio"]
+    if (Path("/mnt/wslg").is_dir() and os.environ.get("DISPLAY")
+            and not os.environ.get("QT_QPA_PLATFORM")):
+        args.extend(["-platform", "xcb;wayland"])
+    return args
+
+
 _windows = set()
 
 
@@ -906,13 +937,26 @@ def show_window(window):
     window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     _windows.add(window)
     window.destroyed.connect(lambda: _windows.discard(window))
+    area = window.screen().availableSize()
+    window.resize(min(round(area.width() * 0.85), 1920),
+                  min(round(area.height() * 0.85), 1200))
+    if Path("/mnt/wslg").is_dir():
+        window._window_events = _WindowEvents(window)
+
+    def toggle_full_screen():
+        if window.isFullScreen():
+            window.setWindowState(window.windowState() & ~Qt.WindowState.WindowFullScreen)
+        else:
+            window.showFullScreen()
+
+    QShortcut(QKeySequence("F11"), window, activated=toggle_full_screen)
     window.show()
     return window
 
 
 def run(scope, *, workflow=None, blank=None, queue=None, new_queue=None, monitor=None,
         module=None, new_module=None, study=None, workspace=None):
-    app = QApplication.instance() or QApplication(["praxic-studio"])
+    app = QApplication.instance() or QApplication(_studio_args())
     apply_style(app)
     if workspace:
         from ._workspace_window import WorkspaceWindow

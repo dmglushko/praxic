@@ -22,6 +22,8 @@ to see its arguments. You can also use `python -m praxic`.
 | Export or check [tables](tables.md), [figures](figures.md) and [citations](citations.md) | `table`, `figure`, `cite` |
 | [Keep research notes](studies.md) or [copy review templates](presets.md) | `study`, `preset` |
 | [Find local documents](workspace.md), manage the cache, [transfer entries](cache-exchange.md) or hash files | `workspace`, `cache`, `exchange`, `hash` |
+| [Bind a project runtime and open web Studio](web-studio.md) | `init`, `studio` |
+| [Install in a new environment or update the current one](installation.md#install-in-another-project-or-update) | `install`, `update` |
 | [Check the installation](doctor.md) or [edit settings](settings.md) in the terminal or Studio | `doctor`, `config`, `configure` |
 
 ## Try a workflow

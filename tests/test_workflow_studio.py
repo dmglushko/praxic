@@ -737,3 +737,29 @@ def test_plot_rechecks_source_before_export(editor, workspace, monkeypatch):
     assert not plot.metadata and not plot.save.isEnabled()
     plot.reject()
     form.reject()
+
+
+def test_inspector_popup_reopens_and_full_screen_restores(workspace, app):
+    from praxic._studio import show_window
+
+    window = show_window(WorkflowWindow.from_path(workspace))
+    window.activateWindow()
+    app.processEvents()
+    original = window.size()
+    picker = window.inspector.picker
+    for row in (3, 0):
+        picker.showPopup()
+        app.processEvents()
+        view = picker.view()
+        assert view.isVisible()
+        index = view.model().index(row, 0)
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=view.visualRect(index).center())
+        app.processEvents()
+        assert not view.isVisible()
+        assert picker.currentIndex() == row
+    window.activateWindow()
+    app.processEvents()
+    QTest.keyClick(window, Qt.Key.Key_F11)
+    wait_for(window.isFullScreen)
+    QTest.keyClick(window, Qt.Key.Key_F11)
+    wait_for(lambda: not window.isFullScreen() and window.size() == original)

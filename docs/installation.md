@@ -24,6 +24,44 @@ For the [graphical component chooser](offline-install.md), run
 [installer guide](offline-install.md) covers offline kits and verification.
 Run `praxic doctor` to check the installation and available hardware.
 
+## Install once per user
+
+For the CLI and [web Studio](web-studio.md) on Linux or WSL, run
+`python3 tools/install.py user` from the checkout. Use `praxic init`
+in a new project or bind an existing runtime with `praxic init --python PATH`.
+The web UI needs no extras. The `studio` extra installs the separate Qt UI.
+
+## Install in another project or update
+
+If you already have the full Praxic CLI on Linux or WSL, run these commands
+from the new project directory. Git and internet access are required.
+
+```sh
+praxic install --studio
+source .venv/bin/activate
+praxic doctor
+```
+
+This creates a new `.venv`. Use `--venv PATH` for another location.
+Omit `--studio` for the basic runner. Both commands accept `--studio`,
+`--agents`, `--dataframe` and `--all`.
+
+To update, activate the project's environment and run
+
+```sh
+praxic update
+```
+
+This follows GitHub `main`, even if the current install was pinned to an
+older commit. It prints the installed commit and leaves project files and
+lockfiles alone. Installed extras stay in place. Pass their flags again
+to resolve any new optional requirements. For an editable installation,
+update the source checkout with Git.
+
+If this is your first install or your CLI predates these commands, activate
+a virtual environment and run `python -m pip install --upgrade '.[studio]'`
+from a current Praxic checkout, or use the GitHub instructions below.
+
 ## Install from GitHub
 
 Create an environment with `python3 -m venv .venv` and activate it with
