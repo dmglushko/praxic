@@ -40,7 +40,7 @@ function applyProject(data) {
   project = data;
   document.title = data.project + ' · Praxic Studio';
   $('name').textContent = data.project;
-  $('runtime').textContent = data.python;
+  $('runtime').textContent = data.python.split('/').slice(-3).join('/');
   $('runtime').title = data.python;
 }
 async function openDocument(name, path) {
@@ -124,13 +124,18 @@ function workflowGraph(inputs, nodes) {
     if (parents.size === before) throw Error('Cannot resolve workflow connections.');
   }
   const columns = [];
+  const marked = new Set(picking ? pathNames() : [selected]);
+  const pair = project.workflow.comparison;
   for (const [name, level] of levels) {
     const input = name.startsWith('inputs.');
     const note = input ? project.workflow.inputs[name.slice(7)].path :
       project.modules?.[name]?.label || project.workflow.nodes[name].module;
-    (columns[level] ??= []).push(`<button class="node ${name === selected ? 'selected' : ''}"
-      data-key="${esc(name)}" title="${esc(name+' · '+note)}" aria-pressed="${name===selected}">
-      <small>${input ? 'Input' : 'Module'}</small><div>${esc(name)}</div><span>${esc(note)}</span></button>`);
+    const side = pair?.paths.findIndex(p=>p.stages.includes(name) || p.check===name) ?? -1;
+    const label = input ? 'Input' : pair?.paths[side]?.check === name ? 'Check' :
+      project.modules?.[name]?.operation || 'Stage';
+    (columns[level] ??= []).push(`<button class="node ${marked.has(name) ? 'selected' : ''}"
+      data-key="${esc(name)}" title="${esc(name+' · '+note)}" aria-pressed="${marked.has(name)}">
+      <small>${side<0?'':(side?'B':'A')+' · '}${esc(label)}</small><div>${esc(name)}</div><span>${esc(note)}</span></button>`);
   }
   const graph = $('graph');
   graph.innerHTML = '<div class="levels">' + columns.map(cards =>
@@ -155,7 +160,7 @@ function workflowGraph(inputs, nodes) {
       path = `M${x} ${y} C${x+48} ${y} ${x+8} ${lane} ${x+56} ${lane} H${end-56}
         C${end-8} ${lane} ${end-48} ${dest} ${end} ${dest}`;
     }
-    return `<g class="${from===selected || to===selected ? 'linked' : ''}">
+    return `<g class="${marked.has(from) || marked.has(to) ? 'linked' : ''}">
       <title>${esc(ref+' → '+to+'.'+port)}</title><path d="${path}"/>
       <circle cx="${x}" cy="${y}" r="4"/><circle cx="${end}" cy="${dest}" r="4"/></g>`;
   });
@@ -168,65 +173,55 @@ function experiment() {
   fieldChanged = false;
   const w = project.workflow;
   if (!w) {
-    $('main').innerHTML = `<h1>Experiments</h1><section><h2>Python scripts</h2>
-      <p>Run these with the project’s own tools. Open Review to inspect saved results.</p>
-      ${project.scripts.map(s => '<pre>experiments/' + esc(s) + '</pre>').join('')}
-      <p>No workflow.json found. Start with an input file or a module in this directory.</p>
-      <button id="blankFlow" class="primary">Start blank workflow</button></section>`;
+    $('main').innerHTML = `<h1>Experiment</h1><section class="start-graph">
+      <h2>Bring a working method into this project</h2>
+      <p>Start with a command, Python function or C++ library in the project folder. Review its inputs, settings and results before adding a stage.</p>
+      <div class="actions"><button id="importFirst" class="primary">Import method</button>
+      <button id="blankFlow">Start blank workflow</button></div></section>
+      ${project.scripts.length ? '<section><h2>Python scripts</h2><p>Run these with the project’s own tools. Open Review to inspect saved results.</p>'+
+        project.scripts.map(s => '<pre>experiments/' + esc(s) + '</pre>').join('')+'</section>':''}`;
     bind('blankFlow', () => { project.workflow = {praxic_workflow:1,nodes:{}}; experiment(); });
+    bind('importFirst', importMethod);
     return;
   }
   const nodes = entries(w.nodes), inputs = entries(w.inputs);
   const items = [...inputs.map(([k,v]) => ['inputs.'+k,v]), ...nodes];
-  if (!items.some(([k]) => k === selected)) selected = nodes[0]?.[0];
+  if (!items.some(([k]) => k === selected)) selected = nodes[0]?.[0] || items[0]?.[0];
   const count = Object.values(w.sweeps || {}).reduce((n,a) => n*a.length,1);
   const module = project.modules?.[selected];
-  const ports = entries(w.nodes[selected]?.inputs);
   const position = $('graph')?.parentElement.scrollLeft || 0;
-  $('main').innerHTML = `<div class="bar"><div><h1>Workflow</h1>
-    <span>${inputs.length} inputs · ${nodes.length} modules · ${count} branches</span></div>
-    <div class="actions"><button id="source">Edit JSON</button><button id="plan">Plan</button>
+  const launch = ['runName','cores','budget'].map(id=>[id,$(id)?.value || '']);
+  $('main').innerHTML = `<div class="bar graph-heading"><div><h1>Workflow</h1>
+    <span>${inputs.length} ${inputs.length===1?'input':'inputs'} · ${nodes.length} ${nodes.length===1?'stage':'stages'} · ${count} ${count===1?'branch':'branches'}</span></div>
+    <div class="actions"><button id="publish">Save graph</button><button id="plan">Plan</button>
     <button class="primary" id="run">▶ &nbsp; Run locally</button></div></div>
-    <div class="grid"><div><section class="flow"><div id="graph"></div></section>
-    <section><h2>Connections</h2><div class="scroll"><table><thead><tr><th>Source</th><th>Destination</th></tr></thead><tbody>
+    <div class="grid"><div>
+    <section class="flow"><div id="graph"></div></section>
+    ${w.comparison ? ruleSummary(w.comparison) : ''}
+    <section class="connections"><h2>Connections</h2><div class="scroll"><table><thead><tr><th>Source</th><th>Destination</th></tr></thead><tbody>
     ${nodes.flatMap(([k,v]) => entries(v.inputs).map(([port,src]) =>
       `<tr><td>${esc(src)}</td><td>→ &nbsp; ${esc(k+'.'+port)}</td></tr>`)).join('')}</tbody></table></div></section>
-    </div><aside><h3>Inspector</h3><h2>${esc(selected)}</h2>
-    ${module?.description ? '<p>'+esc(module.description)+'</p>' : ''}
-    ${pairs(Object.fromEntries(entries(items.find(([k]) => k===selected)?.[1]).filter(([k]) => !['settings','inputs'].includes(k))))}
-    <div id="nodeSettings"></div><h3>Reported metrics</h3>${pairs(w.metrics)}</aside></div>`;
-  workflowGraph(inputs, nodes);
+    </div><aside class="stage-inspector">
+    ${picking ? '<h3>Selection</h3><h2>'+pathNames().length+' stages</h2><p>Click stages to add or remove them. Include conversions in the path.</p>' :
+      selected ? '<h3>'+(module?'Stage':'Input')+'</h3><h2>'+esc(selected)+'</h2>' : '<h2>Build your workflow</h2><p>Import a method or add an existing module to start.</p>'}
+    ${module && !picking ? '<p>'+esc(module.description)+'</p><small class="implementation">Implementation · '+esc(w.nodes[selected].module)+'</small>' : ''}
+    ${selected && !module && !picking ? pairs(w.inputs[selected.slice(7)]) : ''}
+    <div id="nodeSettings"></div>
+    <div class="stage-actions"></div></aside></div>
+    <details id="runOptions"><summary>Run options and advanced editing</summary><div class="actions">
+    <label>Run folder<input id="runName" placeholder="Auto"></label>
+    <label>Cores<input id="cores" type="number" min="1" placeholder="Auto"></label>
+    <label>New stages<input id="budget" type="number" min="0" placeholder="Default"></label>
+    <button id="source">Edit JSON</button><button id="outputs">Results & labels</button>
+    <button id="approval">Prepare agent job</button></div></details>`;
+  for (const [id,value] of launch) $(id).value=value;
+  if (launch.some(([,v])=>v)) $('runOptions').open=true;
   workflowTools();
+  workflowGraph(inputs, nodes);
   $('graph').parentElement.scrollLeft = position;
-  document.querySelectorAll('.node').forEach(b => b.onclick = () => {
-    if (fieldChanged && !confirm('Discard unsaved settings?')) return;
-    dirty = draftChanged; selected = b.dataset.key; experiment();
-  });
-  const settings = entries(w.nodes[selected]?.settings);
-  if (settings.length || ports.length) {
-    const sources = ports.map(([key,ref],i) => {
-      if (Array.isArray(ref)) return pairs({[key]:ref});
-      const choices = [...new Set([ref, ...(module?.sources?.[key] || [])])];
-      return `<label>${esc(key)}<select id="port${i}">${options(choices,ref)}</select></label>`;
-    });
-    $('nodeSettings').innerHTML = (ports.length ? '<h3>Input connections</h3>' + sources.join('') : '') +
-      (settings.length ? '<h3>Settings</h3>' : '') + settings.map(([k,v],i) =>
-      `<label>${esc(k)} ${v?.sweep ? '· sweep' : ''}<input id="field${i}" value="${esc(JSON.stringify(v?.sweep ? w.sweeps[v.sweep] : v))}"></label>`).join('') +
-      '<button id="save">Save settings</button>';
-    $('nodeSettings').oninput = () => fieldChanged = dirty = true;
-    bind('save', async () => {
-      const copy = structuredClone(w);
-      ports.forEach(([key,ref],i) => {
-        if (!Array.isArray(ref)) copy.nodes[selected].inputs[key] = $('port'+i).value;
-      });
-      settings.forEach(([k,v],i) => {
-        const value = JSON.parse($('field'+i).value);
-        if (v?.sweep) copy.sweeps[v.sweep] = value;
-        else copy.nodes[selected].settings[k] = value;
-      });
-      await save(copy);
-    });
-  }
+  document.querySelectorAll('.node').forEach(b=>b.onclick=e=>chooseStage(b.dataset.key,e.shiftKey));
+  if (module && !picking) stageInspector(w,module);
+  if (w.comparison) bind('editRule', editRule);
   bind('source', () => {
     if (fieldChanged) throw Error('Save settings before opening the source.');
     $('main').innerHTML = '<div class="bar"><h1>workflow.json</h1><div class="actions"><button id="cancel">Cancel</button><button class="primary" id="save">Validate and save</button></div></div><textarea aria-label="Workflow JSON" id="editor" spellcheck="false"></textarea>';
@@ -261,10 +256,11 @@ async function execute(action, args = {}) {
     if (limit) args['max-new-stage-executions'] = limit;
     if (cores) args.cores = cores;
     args['expect-settings'] = plan.settings_sha256;
+    args['expect-snapshot'] ??= plan.snapshot_id;
     if (directory !== root || tab !== 'experiment' && tab !== 'review') return;
     if (!confirm('Execute trusted code in '+project.project+'?\n'+plan.order.join(' → ')+
-      '\n'+(args.select ? 'One selected point' : plan.branches+' branches')+
-      ' · '+(cores || plan.cores)+' cores · '+(limit || 'configured')+' new stage budget')) return;
+      '\n'+(args.select ? 'One selected point' : plan.branches+(plan.branches===1?' branch':' branches'))+
+      ' · '+(cores || plan.cores)+(Number(cores || plan.cores)===1?' core · ':' cores · ')+(limit || 'configured')+' new stage budget')) return;
     runningDirectory = root;
     runningFile = workflowFile;
     $('job').hidden = false;
@@ -343,7 +339,7 @@ function renderReview() {
     <div class="fields"><label>Saved run<select id="reports">${options(project.reports,report)}</select></label>
     <label>Metric<select id="metric">${options(metrics,metric)}</select></label>
     <label>Filter ${noun}<input type="search" id="search" placeholder="Search values" value="${esc(search)}"></label></div></div>
-    <div class="grid"><div><section><div class="bar"><h2 id="measure"></h2><div class="actions">
+    <div id="scorecard" hidden></div><div class="grid"><div><section><div class="bar"><h2 id="measure"></h2><div class="actions">
     ${evidence.cycles ? '<button id="switchRows">'+(cycles?'Branches':'Cycles')+'</button>' : ''}
     ${checks ? '<button id="checks">'+checks.length+' checks · '+notices+' non-pass</button>' : ''}
     </div></div><div id="chart"></div></section>
@@ -397,6 +393,7 @@ function highlight() {
   $('inspector').innerHTML = row ? `<h3>Branch inspector</h3><h2>Branch ${esc(row.branch ?? branch)}</h2>
     <em>${esc(metric)} &nbsp; ${esc(row[metric])}</em>${pairs(row)}` : 'No branch selected';
   if (row && !evidence.cycles) reviewTools(row);
+  displayScores(row);
 }
 for (const button of document.querySelectorAll('nav button')) bind(button.id, () => openTab(button.id));
 bind('stopRun', () => api('stop', {_directory:runningDirectory,_workflow:runningFile}));

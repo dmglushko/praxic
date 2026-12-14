@@ -52,6 +52,7 @@ argument selects its `workflow.json`.
 | `labels` | Constant scalar columns for every branch, such as a dataset name. |
 | `artifacts` | Map final artifact names to `node.output`. |
 | `metrics` | Map scalar column names to `node.metric`. Selected metrics must be declared in the manifest and emitted as finite numbers in the module's info JSON. |
+| `comparison` | Optional [paired comparison](#paired-comparison) over two connected paths. |
 
 Every node runs in dependency order, including nodes with no selected output.
 Cycles are errors. Types follow the [module](modules.md) rules. For example,
@@ -60,6 +61,41 @@ Sweeps expand as a Cartesian product in declaration order. Reusing the same
 sweep ties settings to the same choice. With no sweeps there is one branch.
 Each branch returns its choices, labels, artifacts and metrics under distinct
 names so saved rows work with the [review tools](review.md).
+
+## Paired comparison
+
+[Studio](workflow-studio.md#compare-or-replace-a-path) writes this
+optional object. Older readers reject workflows that contain it. These
+are the fields in the [solver example](../examples/imports).
+
+```json
+{
+  "operation": "solve",
+  "inputs": ["inputs.system"],
+  "paths": [
+    {"stages": ["jacobi"], "result": "jacobi.solution", "check": "check_a", "score": "score_a"},
+    {"stages": ["relax"], "result": "relax.solution", "check": "check_b", "score": "score_b"}
+  ],
+  "port": "solution",
+  "metric": "residual",
+  "relation": "<=",
+  "threshold": 0.000001
+}
+```
+
+Each path has one result with matching type and contract. The two
+disjoint stage sets must consume exactly the listed external references.
+All selected stages must contribute to their result. Each checker
+receives its result through `port`. The checker module, fixed settings
+and other input bindings must match. Shared sources and reference data
+must be upstream of both checks and independent of both paths.
+Each `score` is a workflow metric alias for that checker's `metric`.
+
+The saved report carries the rule. Use `--record-impact` to preserve the
+matching [snapshot](impact.md) for Studio. Studio evaluates the recorded
+finite number against `threshold` with `<=` or `>=` per branch. A failed
+criterion is a scientific finding, distinct from an execution error.
+No statistical ranking or timing equivalence follows from these checks.
 
 ## Planning and execution
 

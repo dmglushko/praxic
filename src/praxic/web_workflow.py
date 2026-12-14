@@ -3,6 +3,7 @@ from dataclasses import asdict
 import hashlib
 
 from ._evidence import load_json, workflow_issue
+from .modules import MANIFEST
 from .approvals import prepare_approval, preview_approval
 from .authoring import WorkflowDraft
 from .citations import cite_result
@@ -11,11 +12,17 @@ from .visual_review import write_review_html
 from .workflow import plan_workflow
 
 
+def operation(module):
+    value = load_json((module.root / MANIFEST).read_bytes()).get("x-operation")
+    return value if isinstance(value, str) else ""
+
+
 def describe(draft):
     return {
-        node: dict(description=m.description, label=m.label,
+        node: dict(description=m.description, label=m.label, operation=operation(m),
                    sources={key: draft.sources(node, key) for key in m.inputs},
                    ports={key: port.to_dict() for key, port in m.inputs.items()},
+                   output_ports={key: port.to_dict() for key, port in m.outputs.items()},
                    settings={key: asdict(value) for key, value in m.settings.items()},
                    metrics=list(m.metrics), outputs=list(m.outputs))
         for node, m in draft.modules.items()
@@ -46,6 +53,12 @@ def edit(project, body):
     for section in ("metrics", "artifacts"):
         for name, ref in data.get(section, {}).items():
             draft.select(section, name, ref)
+    # Axis order determines branch numbers. Editing a node must not reorder axes.
+    if "sweeps" in draft.data:
+        axes = draft.data["sweeps"]
+        draft.data["sweeps"] = {name: axes[name] for name in data["sweeps"] if name in axes}
+    if "comparison" in data:
+        draft.data["comparison"] = data["comparison"]
     return {"workflow": draft.data, "modules": describe(draft)}
 
 

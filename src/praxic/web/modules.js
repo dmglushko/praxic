@@ -46,7 +46,8 @@ function moduleChooser() {
       'Enter a module folder or its module.json, relative to the project.'} Nothing runs.</p>
     <label>Module folder<input id="mPath" value="${esc(project.target || moduleLast)}" placeholder="modules/my-filter"></label>
     <div class="actions">${create ? '<button class="primary" id="mCreate">Create module</button><button id="mOpen">Open existing</button>' :
-      '<button class="primary" id="mOpen">Open module</button><button id="mCreate">Create new</button>'}</div></section>`;
+      '<button class="primary" id="mOpen">Open module</button><button id="mCreate">Create new</button>'}<button id="mImport">Import method</button></div></section>`;
+  bind('mImport', importMethod);
   bind('mOpen', () => moduleOpen($('mPath').value.trim() || '.'));
   bind('mCreate', async () => {
     const path = $('mPath').value.trim();

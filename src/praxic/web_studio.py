@@ -23,7 +23,10 @@ _ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascr
 
 
 _VIEWS = ("settings", "workspace", "queue", "modules", "study")
-for _name in (*_VIEWS, "workflow"):
+_EXPERIMENT_TOOLS = ("imports", "composites", "library", "methods")
+for _name in _EXPERIMENT_TOOLS:
+    _ASSETS[f"/{_name}.css"] = (f"{_name}.css", "text/css")
+for _name in (*_VIEWS, "workflow", "paired", *_EXPERIMENT_TOOLS):
     _ASSETS[f"/{_name}.js"] = (f"{_name}.js", "text/javascript")
 
 
@@ -101,7 +104,7 @@ class Project:
                                                         target=filename))
                 return self.children[key].request(action, body)
         prefix = action.partition("-")[0]
-        if prefix in _VIEWS:
+        if prefix in _VIEWS or prefix in _EXPERIMENT_TOOLS:
             return importlib.import_module(f".web_{prefix}", __package__).request(self, action, body)
         if action == "stop":
             process = self.process
@@ -123,7 +126,13 @@ class Project:
             result = read_report(path)
             report = path.with_name("report.json")
             if report.is_file() and report.resolve() == report:
-                result["sha256"] = hashlib.sha256(report.read_bytes()).hexdigest()
+                raw = report.read_bytes()
+                result["sha256"] = hashlib.sha256(raw).hexdigest()
+                if b'"comparison"' in raw:
+                    try:
+                        result["comparison"] = "comparison" in json.loads(raw)
+                    except (ValueError, RecursionError):
+                        pass
             return result
         if not self.lock.acquire(blocking=False):
             raise ValueError("Another project action is in progress")
@@ -133,7 +142,7 @@ class Project:
                 draft.path = self.workflow
             else:
                 draft = WorkflowDraft.open(self.workflow)
-            if draft.path.exists() and revision(draft) != body.get("revision"):
+            if draft.path.exists() and (draft._revision is None or revision(draft) != body.get("revision")):
                 raise ValueError("Workflow changed. Reload before continuing.")
             if action == "save":
                 if not isinstance(body.get("workflow"), dict):
@@ -143,6 +152,8 @@ class Project:
                 return self.state()
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             if action == "plan":
+                from .impact import snapshot_workflow
+                snapshot = snapshot_workflow(self.workflow)
                 args = ["workflow", "plan", str(self.workflow)]
             elif action == "run":
                 out = body.get("out") or f"run-{stamp}"
@@ -180,7 +191,10 @@ class Project:
                     self.process = None
             if process.returncode:
                 raise ValueError(stderr or stdout or f"Stopped (exit {process.returncode})")
-            return json.loads(stdout)
+            result = json.loads(stdout)
+            if action == "plan":
+                result["snapshot_id"] = snapshot["id"]
+            return result
         finally:
             self.lock.release()
 
@@ -232,7 +246,7 @@ def read_report(path):
 
 
 def revision(draft):
-    return hashlib.sha256(json.dumps(draft.data, ensure_ascii=False).encode()).hexdigest()
+    return hashlib.sha256(draft._revision).hexdigest()
 
 
 class Handler(BaseHTTPRequestHandler):

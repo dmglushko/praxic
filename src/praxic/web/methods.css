@@ -1,0 +1,70 @@
+.graph-heading h1 {display:inline;margin-right:16px}
+.graph-heading, .graph-heading .actions, .stage-inspector .actions {gap:8px}
+.graph-heading button, .stage-inspector button, .method-panel button, .pair-rule button {font-size:13px;padding:7px 12px}
+#flowTools #undo {margin-left:auto}
+#flowTools [aria-pressed=true], #importMethod {color:var(--mint);border-color:#40816f}
+.stage-inspector h3 {margin-top:16px;margin-bottom:6px}
+.stage-inspector > h3:first-child {margin:0 0 6px}
+.stage-inspector .stage-actions {margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
+.stage-inspector .stage-actions:not(:has(button:not([hidden]))) {display:none}
+.stage-inspector input,.stage-inspector select,.method-panel input,.method-panel select {padding:7px 10px}
+.stage-inspector .report-choice {margin:4px 0;color:inherit}
+.report-choice input,.path-pick input {accent-color:var(--mint);vertical-align:-1px}
+#nodeSettings .actions {margin-top:14px}
+.connections,.stage-inspector,.pair-rule,.paired {padding:17px 20px}
+.connections tr,.paired tr {cursor:auto}
+.connections h2 {margin-bottom:6px}
+.start-graph p {max-width:68ch;margin-bottom:18px}
+#runOptions input {width:130px}
+#runOptions .actions {align-items:end}
+#runOptions label {margin-bottom:0}
+#graph .node small {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#graph .levels {gap:72px}
+#graph .stack {width:176px}
+#graph .node {padding:12px 16px}
+#graph .node.selected {background:#19302f}
+#graph .node:hover {background:#23353b}
+#graph .node.selected:hover {background:#24403d}
+.method-panel {color:inherit;width:min(760px,96vw);max-height:92dvh;overflow:hidden;padding:0}
+.method-panel form {margin:0;display:flex;flex-direction:column;max-height:calc(92dvh - 2px)}
+.method-panel h2,.method-panel footer {padding:16px 24px;margin:0}
+.method-panel footer {border-top:1px solid var(--line);justify-content:flex-end}
+.method-panel button {float:none}
+.method-panel h2 {border-bottom:1px solid var(--line)}
+.method-panel .method-body {overflow:auto;padding:16px 24px;overscroll-behavior:contain}
+.method-panel input:not([type=checkbox]),.method-panel select {width:100%;background:var(--bg)}
+.method-panel h3 {margin:14px 0 6px}
+.method-panel label {margin:7px 0}
+.method-panel [role=alert]:empty {display:none}
+.method-panel [role=alert] {margin:0;padding:10px 24px;color:#ffbbb6;background:#422629;max-height:24dvh;overflow:auto;overflow-wrap:anywhere}
+.method-panel p {font-size:13px;margin:8px 0}
+.pair-cols {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 22px;overflow-wrap:anywhere}
+.pair-cols .path-list {font-weight:600}
+.pair-cols .private-settings code {display:block;color:#bbcddd;font-size:12px}
+.path-pick,.pair-rule {display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}
+.path-pick {padding:7px 0;border-block:1px solid var(--line)}
+.path-pick label {color:inherit;cursor:pointer;margin:0;overflow-wrap:anywhere}
+.pair-rule {justify-content:space-between}
+.pair-rule h2,.paired h2 {margin:0}
+.pair-rule div,.paired small {overflow-wrap:anywhere}
+.paired .bar {margin-bottom:6px}
+.paired details {margin-bottom:0}
+.paired .accepted {color:var(--mint);font-weight:600}
+.paired .outside {color:#ffb5a9;font-weight:600}
+#scorecard {margin-bottom:18px}
+@media (max-width:900px) {
+  .grid:has(.stage-inspector), #scorecard + .grid {grid-template-columns:minmax(0,1fr)}
+}
+@media (max-width:650px) {
+  .pair-cols {grid-template-columns:minmax(0,1fr)}
+  .method-panel h2,.method-panel footer,.method-panel .method-body {padding:12px 16px}
+  .graph-heading h1 {display:block}
+  #flowTools #undo {margin-left:0}
+  .stage-inspector {max-height:none}
+}
+.setting-row button {float:right;font-size:12px;background:none;border:0;color:var(--blue);padding:0 4px}
+.setting-row button:hover {text-decoration:underline}
+.setting-row label {clear:none}
+.setting-row input,.setting-row select {clear:both}
+.method-panel textarea {height:118px;margin-top:5px}
+.method-panel input[type=checkbox] {accent-color:var(--mint)}

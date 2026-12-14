@@ -36,7 +36,7 @@ names the Poisson document that records it.
 | Compare reviews requires unique equal choice tuples, marks interpolation, refuses ambiguous pairs | `review_workspace.md` | Snapshot comparison | Missing |
 | Formulas use raw values, are local to a review and never change saved checks | `review_science.md` | Missing | Missing |
 | Accuracy target separates Measured from Estimated cost and names failed, missing and unreached rows | `review_science.md` | Missing | Missing |
-| A cache hit is not a new timing sample | Runner | Documented, shown | Counts shown, not flagged per value |
+| A cache hit is not a new timing sample | Runner | Documented, shown | Counts shown. Paired workflows mark each reused stage and withhold fresh timing |
 | Joined lines (Line follows a setting) replace branches consistently in charts, fits, pins and tables | `review_views.md` | Missing | Missing |
 | Encodings (split, colour, dash, marker) with capped proposals and swap on conflict | `review_architecture.md` | Basic plot | Missing |
 | Per-folder view settings, section order and hidden sections survive reload | `review_architecture.md`, `review_workspace.md` | Missing | Missing |
@@ -52,8 +52,10 @@ names the Poisson document that records it.
   and 721 checks in the original AMR review. A browser trial followed a
   warning to a matching branch. Full side-by-side parity is still untested.
 - **Review views.** Bar chart, table, simple filter and inspector are
-  available. Compare, formulas, accuracy targets, findings and offline
-  export still need the original application.
+  available. [Compare paths](workflow-studio.md#compare-or-replace-a-path)
+  checks two paths within one Praxic workflow. Comparing two existing
+  Poisson reviews, formulas, accuracy targets, findings and offline
+  Poisson export still need the original application.
 - **Editing.** The graph edits ports, scientific contracts, modules and
   sweeps. Per-document undo and redo are local to the browser session.
   Independent tabs detect conflicting workflow saves.

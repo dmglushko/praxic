@@ -1,0 +1,105 @@
+#methodImport {
+  width:min(1060px,96vw);
+  max-width:96vw;
+  max-height:94dvh;
+  padding:0;
+  color:#eaf1f5;
+  overflow:hidden;
+}
+#methodImport form {display:flex;flex-direction:column;max-height:calc(94dvh - 2px);margin:0}
+#methodImport button {float:none;padding:7px 13px}
+#methodImport button:active {filter:brightness(.9)}
+#methodImport .mi-head,#methodImport .mi-foot,#methodImport .mi-split {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:10px;
+}
+#methodImport .mi-head,#methodImport .mi-foot {padding:15px 24px}
+#methodImport .mi-head {border-bottom:1px solid var(--line);justify-content:space-between}
+#miTitle {margin:0;font-size:19px;outline:none}
+#methodImport ol {list-style:none;padding:0;margin:0;display:flex;gap:12px;font-size:13px;color:var(--muted)}
+#methodImport li+li:before {content:'›';margin-right:12px;color:var(--muted)}
+#methodImport [aria-current=step] {color:var(--mint);font-weight:600}
+#methodImport .mi-body {overflow:auto;padding:16px 24px;overscroll-behavior:contain;overflow-wrap:anywhere}
+#methodImport h3 {margin:14px 0 6px}
+#methodImport .mi-foot {border-top:1px solid var(--line);justify-content:flex-end}
+#methodImport [data-action=cancel] {margin-right:auto}
+#methodImport [role=alert]:not(:empty) {
+  padding:10px 24px;
+  max-height:24dvh;
+  background:#422629;
+  color:#ffbbb6;
+  white-space:pre-wrap;
+  overflow:auto;
+}
+#methodImport p {margin:6px 0 0;font-size:13px}
+#methodImport code {color:#d8e6f4}
+#methodImport .mi-note {border-top:1px solid var(--line);padding-top:14px}
+#methodImport .mi-warning {color:#edce95}
+#methodImport .mi-kinds {display:flex;gap:6px;flex-wrap:wrap;margin-bottom:18px}
+#methodImport [aria-pressed=true] {background:#20433f;border-color:#509e8d;color:#94f1d8}
+#methodImport label {margin:0;min-width:0}
+#methodImport .mi-fields {
+  display:flex;
+  align-items:flex-end;
+  gap:10px;
+  min-width:0;
+}
+#methodImport .mi-fields label {flex:1}
+#methodImport .mi-fields+label,#methodImport .mi-fields+.mi-fields,
+#methodImport p+.mi-fields,#methodImport details>label {margin-top:12px}
+#methodImport input,#methodImport textarea,#methodImport select {
+  display:block;
+  width:100%;
+  margin:4px 0 0;
+  background:var(--bg);
+  border-color:#465860;
+  padding:7px 9px;
+  color:#eaf1f5;
+  font:13px/1.5 ui-monospace,monospace;
+}
+#methodImport select {font-family:inherit;padding-left:6px}
+#methodImport textarea {height:86px;resize:vertical}
+#methodImport [name=command] {font-size:14px;height:104px}
+#methodImport ::placeholder {color:#899ba8;opacity:1}
+#methodImport details {margin:12px 0}
+#methodImport details:last-child {margin-bottom:0}
+#methodImport .mi-call {background:var(--bg);padding:10px 14px;border-radius:6px;margin:6px 0}
+#methodImport .mi-rows {margin-top:12px}
+#methodImport .mi-row {
+  display:grid;
+  grid-template-columns: minmax(110px,1.1fr) 142px minmax(0,4fr);
+  gap:12px;
+  padding:6px 0;
+  align-items:end;
+  border-top:1px solid var(--line);
+}
+#methodImport .mi-row code {color:var(--blue);padding-bottom:7px}
+#methodImport .mi-row label {font-size:12px}
+#methodImport .mi-row select {font-size:13px}
+#methodImport .mi-row .mi-fields {align-items:center}
+#methodImport .mi-row .mi-fields span {padding-bottom:7px;color:var(--muted)}
+#methodImport .mi-row .mi-fields label:nth-child(2) {flex:1.5}
+#methodImport .mi-row .mi-fields label:has(select) {min-width:134px}
+#methodImport .mi-split {margin:8px 0;justify-content:space-between;border-top:1px solid var(--line);padding-top:8px}
+#methodImport .mi-split h3 {margin:0}
+#methodImport .mi-split button,#methodImport .mi-results button {font-size:13px}
+#methodImport dl {display:grid;grid-template-columns:auto 1fr;gap:6px 20px;margin:16px 0}
+#methodImport dt {text-transform:capitalize;margin:0;font-size:14px}
+#methodImport dd {margin:0}
+@media (max-width:980px) {
+  #methodImport .mi-row {grid-template-columns:1fr 1fr}
+  #methodImport .mi-row .mi-fields {grid-column:1/-1}
+  #methodImport .mi-fields {flex-wrap:wrap}
+  #methodImport .mi-fields label {flex-basis:135px}
+  #methodImport .mi-row .mi-fields label:nth-child(2) {flex-basis:135px}
+}
+@media (max-width:560px) {
+  #methodImport .mi-body,#methodImport .mi-head,#methodImport .mi-foot {padding:12px}
+  #methodImport .mi-head,#methodImport .mi-foot {gap:6px}
+  #methodImport button {padding:7px 9px;font-size:13px}
+  #methodImport ol {gap:6px;font-size:12px}
+  #methodImport li+li:before {margin-right:6px}
+  #methodImport .mi-row {gap:6px}
+}

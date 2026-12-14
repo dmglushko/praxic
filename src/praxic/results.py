@@ -228,6 +228,7 @@ def load_run(directory: str | os.PathLike[str], *, cache: Cache | None = None) -
         branch_limit=limit if limit is not None else payload.get("max_branches"),
         configuration=payload.get("configuration"),
         workflow_evidence=payload.get("workflow_evidence"),
+        comparison=payload.get("comparison"),
         evaluation_sources=payload.get("evaluation_sources"),
     )
     report._from_saved = True

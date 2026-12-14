@@ -53,11 +53,12 @@ The URL grants access to the project and the ability to execute its code.
 The server binds to 127.0.0.1 and requires a session token and same-origin
 requests. Do not publish it through a public proxy.
 
-- **Experiment** displays the connections in `workflow.json`. Select a
-  module to change a single-source port, setting or sweep. Values use
-  JSON syntax. A shared sweep affects all consumers. Edit JSON gives
-  access to the full file. Saving validates the workflow and rejects
-  stale revisions. Plan inspects the saved workflow. Run locally executes
+- **Experiment** imports [existing methods](import-methods.md) and
+  displays the connections in `workflow.json`. Select a stage to edit
+  connections and vary settings, or [compare paths](workflow-studio.md#compare-or-replace-a-path)
+  against an independent check. A shared sweep affects all consumers.
+  Edit JSON gives access to the full file. Saving validates the workflow and rejects
+  stale revisions. Plan inspects the applied draft or saved workflow. Run locally executes
   trusted modules after confirmation and saves a new run directory.
   The request waits for completion. Closing the page does not stop work.
 - **Review** reads saved runs one directory below the project, `runs` or
@@ -66,6 +67,8 @@ requests. Do not publish it through a public proxy.
   each file to 16 MB. Choose a metric, filter rows and click a bar or
   table row to inspect raw values. Checks link to a branch only when
   their space-separated `key=value` scope identifies exactly one row.
+  For a [paired workflow](workflows.md#paired-comparison), the selected
+  branch shows both decisions, stage settings, costs and cache use.
 - **Slurm** writes a job array with the project interpreter and absolute
   paths. Render on the shared filesystem where it will run. Review the
   manifest, budget and script before submission. No scheduler is contacted.
@@ -102,3 +105,6 @@ if needed.
 ```sh
 PRAXIC_TEST_BROWSER=1 python -m pytest -q tests/test_web_studio.py
 ```
+
+The [solver walkthrough](../examples/imports/) includes prerequisites
+and commands for the import, composition and comparison tests.

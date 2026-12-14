@@ -109,6 +109,7 @@ class Workflow:
     labels: dict[str, Any]
     artifacts: dict[str, str]
     metrics: dict[str, str]
+    comparison: dict[str, Any] | None = None
 
     @property
     def branches(self) -> int:
@@ -166,7 +167,7 @@ def _check_sweep(key: str, values: Any) -> None:
 
 def _parse(path: Path, data: Any) -> Workflow:
     data = _object(data, "workflow", "praxic_workflow",
-                   "inputs", "nodes", "sweeps", "labels", "artifacts", "metrics")
+                   "inputs", "nodes", "sweeps", "labels", "artifacts", "metrics", "comparison")
     version = data.get("praxic_workflow")
     if type(version) is not int or version != 1:
         raise WorkflowError("expected praxic_workflow version 1")
@@ -232,7 +233,12 @@ def _parse(path: Path, data: Any) -> Workflow:
                     raise WorkflowError(f"labels.{alias}: expected a scalar")
             else:
                 _source(value, modules, metric=section is metrics)
-    return Workflow(path, inputs, modules, nodes, order, edges, sweeps, labels, artifacts, metrics)
+    workflow = Workflow(path, inputs, modules, nodes, order, edges, sweeps, labels, artifacts, metrics,
+                        data.get("comparison"))
+    if "comparison" in data:
+        from .workflow_comparison import validate_pair
+        validate_pair(workflow, data["comparison"])
+    return workflow
 
 
 def load_workflow(path: str | Path) -> Workflow:
@@ -284,6 +290,8 @@ def plan_workflow(path: str | Path | Workflow, *, probe_cache: bool = False,
         "nodes": {n: {**w.nodes[n], "version": w.modules[n].version,
                       "resources": w.modules[n].resources} for n in w.order},
     }
+    if w.comparison:
+        plan["comparison"] = w.comparison
     if selection:
         plan.update(selection=selection, total_branches=w.branches,
                     branches=math.prod(len(values) for axis, values in w.sweeps.items() if axis not in selection))
@@ -340,6 +348,7 @@ def run_workflow(path: str | Path | Workflow, *, out: str | Path | None = None,
     if require_cached:
         options["cache_mode"] = "use"
     report = run_experiment(w, cache=cache, cores=budget, select=selection, require_cached=require_cached, **options)
+    report.comparison = w.comparison
     bundle = settings.get("cache.bundle", "outputs") if settings else "outputs"
     if settings and cache is not None:
         report.configuration = settings.experiment_record(

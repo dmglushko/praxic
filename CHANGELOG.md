@@ -2,6 +2,11 @@
 
 ## 0.9.0.dev1 (local development, unreleased)
 
+- [Import existing programs](docs/import-methods.md) into Studio, reuse
+  [graph selections](docs/composites.md) and compare implementations with
+  [an independent check](examples/imports/). The optional Eigen adapter
+  compiles a reviewed C++ header. Paired workflows and their snapshots
+  require a reader that understands the optional `comparison` field.
 - [Browse a workspace](docs/workspace.md) in Studio or list local documents
   with `praxic workspace list`. In Studio, draft a queue from a workflow,
   monitor jobs and trace checked figures, tables and citations to saved branches.

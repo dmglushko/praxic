@@ -80,6 +80,23 @@ if the project-directory boundary, browser support or accessibility blocks
 a demonstrated workflow. The separate Poisson application remains the
 reference for domain-specific features.
 
+## D9. Expand graph templates and save comparison boundaries
+
+The [solver rehearsal](../examples/imports/) exposed two different
+stopping criteria with the same numeric value. A shared tolerance
+would have hidden the difference. Use two ordinary checker stages with
+shared reference bindings and a separate recorded acceptance rule.
+The [signal example](composites.md) also needs the individual stages
+to remain visible when a change invalidates only one pass. Expand
+templates into a finite graph at insertion. A captured command sequence
+can instead use one scratch directory and one cache entry.
+
+Expansion keeps the existing runner, cost traces and artifact identities.
+An insertion has no live link to later template edits. File boundaries
+also limit resident execution. Revisit nested runtime calls when a
+demonstrated workload needs live updates or resident objects between
+stages. Neither alternative has a comparative trial here.
+
 ## Considered, with no recorded comparative trial
 
 - **Build on an existing workflow engine.** The original discussion

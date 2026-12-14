@@ -16,6 +16,12 @@ tab can also open a module folder or create a new one. Enter paths relative
 to the project. Studio refuses paths outside the project folder and paths
 through symbolic links.
 
+Choose **Import method** in the module chooser to bring in a
+[working command or callable](import-methods.md) or an
+[Eigen solver](library-adapter.md). Use **Experiment** to add an
+import directly to a workflow. Imported code is copied into a new
+module. Reimport a changed implementation under a new name.
+
 ## Try an existing method
 
 For a working example with tests, copy the contribution from a source

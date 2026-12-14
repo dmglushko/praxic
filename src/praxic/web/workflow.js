@@ -1,18 +1,21 @@
 'use strict';
 const past = [], future = [];
 let draftChanged = false, fieldChanged = false;
-function resetHistory() { past.length = future.length = 0; draftChanged = false; }
+function resetHistory() { clearSelection(); past.length = future.length = 0; draftChanged = false; }
 function remember(previous) {
   past.push(structuredClone(previous));
   if (past.length > 50) past.shift();
   future.length = 0;
 }
 async function stage(workflow, node, from, to) {
+  const current = project, before = project.workflow;
   const checked = await api('flow-edit', {workflow});
+  if (project !== current || before !== project.workflow || tab !== 'experiment') throw Error('The active graph changed. Try again.');
+  clearSelection();
   if (from) {
     to.push(project.workflow);
     from.pop();
-  } else remember(project.workflow);
+  } else remember(before || {praxic_workflow:1,nodes:{}});
   Object.assign(project, checked);
   selected = node;
   draftChanged = dirty = true;
@@ -46,16 +49,52 @@ function formDialog(title, fields, submit, callback, preview='') {
   };
   dialog.showModal();
 }
+let graphEvents;
 function workflowTools() {
+  graphEvents?.abort();
+  graphEvents = new AbortController();
   const w = project.workflow;
+  const names = pathNames(), active = names.length > 0;
   $('main').querySelector('.bar').insertAdjacentHTML('afterend',`<div id="flowTools">
-    <button id="addInput">+ Input</button><button id="addNode">+ Module</button>
-    <button id="properties">Edit selection</button><button id="outputs">Results & labels</button>
-    <button id="undo" ${past.length?'':'disabled'}>Undo</button><button id="redo" ${future.length?'':'disabled'}>Redo</button>
-    <button id="publish">Save graph</button><button id="approval">Prepare agent job</button>
-    <label>Run folder<input id="runName" placeholder="Auto"></label>
-    <label>Cores<input id="cores" type="number" min="1" placeholder="Auto"></label>
-    <label>New stages<input id="budget" type="number" min="0" placeholder="Default"></label></div>`);
+    <button id="importMethod">Import method</button><button id="addInput">+ Input</button>
+    <button id="addNode">+ Module</button><button id="insertGroup">+ Composite</button>
+    <button id="selectMany" aria-pressed="${picking}">${picking?'Done selecting':'Select stages'}</button>
+    <button id="comparePaths" ${active && !w.comparison?'':'disabled'}>Compare paths</button>
+    <button id="undo" ${past.length?'':'disabled'}>Undo</button><button id="redo" ${future.length?'':'disabled'}>Redo</button></div>`);
+  document.querySelector('.stage-actions').innerHTML = `<div class="actions">
+    <button id="properties" ${selected && !picking?'':'hidden'}>${w.nodes[selected]?'Advanced edit':'Edit input'}</button>
+    <button id="duplicate" ${active?'':'hidden'}>Duplicate</button>
+    <button id="replacePath" ${active?'':'hidden'}>Replace</button>
+    <button id="saveGroup" ${active?'':'hidden'}>Save composite</button>
+    <button id="removeStages" ${active?'':'hidden'}>Remove</button></div>`;
+  bind('importMethod',importMethod);
+  bind('selectMany',selectStages);
+  bind('insertGroup',insertComposite);
+  bind('saveGroup',()=>captureComposite(names));
+  bind('duplicate',duplicateStages);
+  bind('comparePaths',()=>pathDialog(false));
+  bind('replacePath',()=>pathDialog(true));
+  bind('removeStages',()=>{
+    const next = copy();
+    for (const name of names) {
+      delete next.nodes[name];
+      for (const group of ['artifacts','metrics']) {
+        for (const [alias,ref] of entries(next[group])) if (ref.startsWith(name+'.')) delete next[group][alias];
+      }
+    }
+    if (w.comparison?.paths.some(p=>names.includes(p.check) || p.stages.some(n=>names.includes(n)))) {
+      throw Error('Remove the comparison rule before removing its stages.');
+    }
+    if (!confirm('Remove '+names.join(', ')+' and their reported results from the draft? Module files stay in the project.')) return;
+    return stage(next);
+  });
+  // Keep pending inspector edits visible until explicitly applied or discarded.
+  $('main').addEventListener('click', e=>{
+    if (fieldChanged && e.target.closest('#flowTools button, .stage-actions button, #outputs, #editRule, .setting-row button')) {
+      e.stopPropagation();
+      status('Apply your settings before changing the graph.',true);
+    }
+  },{capture:true,signal:graphEvents.signal});
   const copy = () => structuredClone(w);
   bind('undo', () => stage(past.at(-1),selected,past,future));
   bind('redo', () => stage(future.at(-1),selected,future,past));
@@ -65,7 +104,7 @@ function workflowTools() {
     const input = w.inputs?.[key];
     formDialog(key ? 'Edit input' : 'Add input',[
       ...(!key ? [['name','Name']] : []),['path','File relative to the project',input?.path],
-      ['type','Declared type',input?.type],['contract','Scientific contract (JSON or null)',input?.contract || null,'json']
+      ['type','Declared type',input?.type || 'file'],['contract','Scientific contract (JSON or null)',input?.contract || null,'json']
     ],'Apply',data=>{
       const next = copy(), name = key || data.name;
       next.inputs ??= {};
@@ -76,14 +115,7 @@ function workflowTools() {
       return stage(next,'inputs.'+name);
     });
   }
-  bind('addNode', () => formDialog('Add module', [
-    ['name','Node name'],['module','Module directory or module.json relative to the project']
-  ],'Add',data=>{
-    const next = copy();
-    if (data.name in next.nodes) throw Error('Name already in use');
-    next.nodes[data.name] = {module:data.module};
-    return stage(next,data.name);
-  }));
+  bind('addNode',addMethod);
   bind('properties', () => {
     if (!selected) throw Error('Select an input or a module.');
     if (selected.startsWith('inputs.')) return inputForm(selected.slice(7));
@@ -146,7 +178,7 @@ document.addEventListener('keydown', e => {
   if (!e.ctrlKey && !e.metaKey) return;
   if (e.key.toLowerCase()==='s') {
     e.preventDefault();
-    ($('save') || $('publish'))?.click();
+    ($('publish') || $('save'))?.click();
   }
   if (e.key.toLowerCase()==='z' && !e.target.matches('input,textarea')) {
     e.preventDefault(); $(e.shiftKey?'redo':'undo')?.click();

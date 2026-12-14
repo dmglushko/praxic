@@ -48,6 +48,7 @@ The top-level object contains exactly these fields.
 | `nodes` | Node name to the record described below |
 | `edges` | Array of objects with `from`, `to`, `type` and `accepts`, ordered by destination and then binding order |
 | `artifacts`, `metrics` | Selected alias to `node.key` |
+| `comparison` | Optional SHA-256 of the paired comparison declaration, present only for paired workflows |
 
 Node records contain the manifest byte digest (`manifest`), calculation declaration
 digest (`contract`), entry digest (`entry`) and ordered helper digest list (`code`).
@@ -76,7 +77,9 @@ Hashes of small choice sets or settings can be guessed. Treat snapshots accordin
 `praxic_impact` is integer 1 and `potential_only` is true. `original` and
 `current` are complete snapshots. `changed` indicates unequal identities.
 `changes` lists changed names under `inputs`, `sweeps`, `labels`, `artifacts`,
-`metrics`, `manifests`, `axis_bindings` and `sweep_order`.
+`metrics`, `manifests`, `axis_bindings` and `sweep_order`. If either graph
+has a paired comparison, `changes.comparison` records whether its rule or
+boundary changed. Changing only a threshold leaves stage requests alone.
 
 `direct` maps nodes to causes such as `added`, `removed`, `entry`, `code`,
 `contract`, `bindings`, `inputs.signal`, `setting.window` or `sweep.window`.

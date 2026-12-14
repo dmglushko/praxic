@@ -114,6 +114,8 @@ def _snapshot_workflow(path: str | Path | Workflow, file_digest: Callable[[Path]
             "artifacts": workflow.artifacts,
             "metrics": {k: _metric_ref(v) for k, v in workflow.metrics.items()},
         }
+        if workflow.comparison:
+            data["comparison"] = _digest(workflow.comparison)
         data["id"] = _digest(data)
         _validate(data)
         return data
@@ -150,7 +152,11 @@ def _port(nodes, ref, section):
 
 
 def _validate(data):
-    _fields(data, "praxic_impact_snapshot id branches inputs nodes edges sweeps sweep_order labels artifacts metrics")
+    fields = "praxic_impact_snapshot id branches inputs nodes edges sweeps sweep_order labels artifacts metrics"
+    if "comparison" in data:
+        _match(data["comparison"], _HASH)
+        fields += " comparison"
+    _fields(data, fields)
     _require(type(data["praxic_impact_snapshot"]) is int and data["praxic_impact_snapshot"] == 1)
     _require(data["id"] == _digest({k: v for k, v in data.items() if k != "id"}))
     for _, item in _names(data["inputs"]):
@@ -265,6 +271,8 @@ def compare_workflow(path: str | Path, snapshot: Mapping | str | Path, *,
     old = _read(snapshot)
     new = snapshot_workflow(path)
     changes = {key: _changed(old[key], new[key]) for key in ("inputs", "sweeps", "labels", *_RESULTS)}
+    if "comparison" in old or "comparison" in new:
+        changes["comparison"] = old.get("comparison") != new.get("comparison")
     changes["axis_bindings"] = []
     # Truncation by branch count makes axis order observable even with equal choices.
     earlier = [k for k in old["sweep_order"] if k in new["sweeps"]]

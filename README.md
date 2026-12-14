@@ -81,6 +81,10 @@ and local CPU, GPU and cache limits in **Machine**. Use **Workspace** to
 [browse a workspace](docs/workspace.md), open a starter library or
 [manage a local queue](docs/queue-studio.md).
 
+Already have a working method? [Import a command or Python function](docs/import-methods.md),
+[combine stages](docs/composites.md) and [compare two solvers on the same system](examples/imports/)
+without editing manifests.
+
 ![Praxic Studio editing a signal-processing workflow](docs/images/workflow.png)
 
 For headless use, run the same operations

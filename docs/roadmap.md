@@ -106,20 +106,22 @@ Modules can require exact installed versions of Python distributions.
 data types and coordinate frames on connections before execution.
 The [module editor](module-studio.md) edits the manifest and declared
 source files. [Conformance suites](conformance.md) check fresh results
-against reference bytes and numerical criteria.
+against reference bytes and numerical criteria. Studio can now
+[import commands and functions](import-methods.md), compile one supported
+[Eigen signature](library-adapter.md), insert [reusable subgraphs](composites.md)
+and [compare paths](workflow-studio.md#compare-or-replace-a-path).
 
 **Planned.**
 
 - Check file payloads against declarations with domain readers, add
   explicit unit conversions and track coordinate transformations.
   Show data loss and precision changes before accepting an adapter.
-- Make the common path work with ordinary executables and Python functions.
-  Add adapters for notebooks, compiled libraries, containers and services.
+- Add adapters for notebooks, more compiled libraries, containers and services.
   Give C, C++, Fortran, Julia, R and other languages the same file and
   metadata contracts. Keep argument conversion and input validation in one
   place. Show a generated invocation before running it.
 - Extend declarative workflows with conditional stages, feedback loops,
-  checkpoints and reusable subworkflows. Keep arbitrary Python
+  and checkpoints. Keep arbitrary Python
   available for decisions that depend on a value discovered at run time.
 - Extend fixture and benchmark coverage across community modules. Compare a replacement against its
   predecessor without rewriting the surrounding workflow.

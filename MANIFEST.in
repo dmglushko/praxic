@@ -1,5 +1,5 @@
 include CHANGELOG.md CONTRIBUTING.md tools/install.py tools/_install_gui.py
-recursive-include examples *.py *.json *.md *.csv
+recursive-include examples *.py *.json *.md *.csv *.hpp *.cpp
 recursive-include docs *.md *.png
 recursive-include tests *.py *.c *.sh
 include packages/_component.py packages/README.md

@@ -31,7 +31,8 @@ praxic-studio = "praxic.studio:main"
 dataframe = ["pandas>=2"]
 agents = ["mcp>=1.30,<2"]
 studio = []
-all = ["pandas>=2", "mcp>=1.30,<2"]
+imports = ["PyYAML>=6,<7", "tomli-w>=1,<2"]
+all = ["pandas>=2", "mcp>=1.30,<2", "PyYAML>=6,<7", "tomli-w>=1,<2"]
 test = ["pytest>=8"]
 
 [tool.setuptools.packages.find]
