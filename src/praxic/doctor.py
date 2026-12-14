@@ -9,7 +9,6 @@ import shutil
 import stat
 import subprocess
 from importlib import metadata, util
-from importlib.machinery import PathFinder
 from pathlib import Path
 
 from .engine import detect_gpus
@@ -24,10 +23,6 @@ def _package(distribution: str, module: str) -> dict:
         version = None
     try:
         spec = util.find_spec(module)
-        if module == "PySide6" and spec is not None:
-            # find_spec("PySide6.QtWidgets") would import the parent.
-            paths = spec.submodule_search_locations
-            spec = PathFinder.find_spec("PySide6.QtWidgets", paths) if paths else None
         launchable = spec is not None
     except (ImportError, OSError, ValueError):
         launchable = False
@@ -132,7 +127,7 @@ def diagnose(*, cache_dir: str | os.PathLike | None = None) -> dict:
     return {
         "python": platform.python_version(),
         "packages": {name: _package(name, module) for name, module in (
-            ("praxic", "praxic"), ("PySide6-Essentials", "PySide6"), ("mcp", "mcp"),
+            ("praxic", "praxic"), ("mcp", "mcp"),
             ("blake3", "blake3"), ("pandas", "pandas"),
         )},
         "cpu": {"count": _usable_cpu_count()},

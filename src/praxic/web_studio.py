@@ -2,8 +2,11 @@
 import csv
 from datetime import datetime
 import hashlib
+import importlib
+import signal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import secrets
 import shutil
@@ -19,21 +22,38 @@ _ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascr
            "/style.css": ("style.css", "text/css")}
 
 
+_VIEWS = ("settings", "workspace", "queue", "modules", "study")
+for _name in (*_VIEWS, "workflow"):
+    _ASSETS[f"/{_name}.js"] = (f"{_name}.js", "text/javascript")
+
+
 def register(sub):
     p = sub.add_parser("studio", help="Open a trusted local project in a browser")
     p.add_argument("directory", nargs="?", type=Path, default=Path.cwd())
+    p.add_argument("--view", choices=(*_VIEWS, "experiment", "review", "cluster"))
     p.add_argument("--port", type=int, default=0)
     p.add_argument("--no-browser", action="store_true")
     p.add_argument("--python", type=Path, help="Override the project runtime for this session")
 
 
 class Project:
-    def __init__(self, root, python=None):
+    def __init__(self, root, python=None, *, view=None, target="", scope="project",
+                 create=False, monitor=False):
         self.root = root.resolve(strict=True)
         if not self.root.is_dir():
             raise ValueError("Choose a project directory")
         self.python = python.absolute() if python else interpreter(self.root) or Path(sys.executable)
         self.lock = threading.Lock()
+        self.process = None
+        self.options = dict(view=view, target=target, scope=scope, create=create, monitor=monitor)
+        self.workflow = self.root / (target if view == "experiment" and target else "workflow.json")
+        self.children = {}
+
+    def local(self, relative):
+        path = self.root / relative
+        if not path.resolve().is_relative_to(self.root) or path.resolve() != path:
+            raise ValueError("Choose a path inside the project without symbolic links")
+        return path
 
     def reports(self):
         files = {}
@@ -47,32 +67,73 @@ class Project:
     def state(self):
         data = {"project": self.root.name, "python": str(self.python), "reports": list(self.reports()),
                 "scripts": sorted(p.name for p in (self.root / "experiments").glob("*.py"))}
-        if (self.root / "workflow.json").exists():
+        data.update(self.options)
+        if self.workflow.exists():
             try:
-                draft = WorkflowDraft.open(self.root)
+                draft = WorkflowDraft.open(self.workflow)
                 data.update(workflow=draft.data, revision=revision(draft))
-                data["modules"] = {
-                    node: {"description": module.description, "label": module.label,
-                           "sources": {port: draft.sources(node, port) for port in module.inputs}}
-                    for node, module in draft.modules.items()
-                }
+                from .web_workflow import describe
+                data["modules"] = describe(draft)
             except (ValueError, OSError, RuntimeError) as exc:
                 data["warning"] = str(exc)
         return data
 
     def request(self, action, body):
+        # A workspace may contain several projects. Keep each tab's selection
+        # on the client so opening another tab cannot retarget an active job.
+        directory = body.pop("_directory", "")
+        filename = body.pop("_workflow", "")
+        if filename and (not isinstance(filename, str) or Path(filename).name != filename
+                         or not filename.endswith(".json")):
+            raise ValueError("Choose a workflow JSON filename")
+        if directory or filename:
+            root = self.local(directory)
+            if root != self.root or filename:
+                key = (root, filename)
+                if key not in self.children:
+                    if filename:
+                        path = self.local(root / filename)
+                        if not path.is_file():
+                            raise ValueError("Workflow not found")
+                        WorkflowDraft.open(path)
+                    self.children.setdefault(key, Project(root, interpreter(root) or self.python,
+                                                        view="experiment" if filename else None,
+                                                        target=filename))
+                return self.children[key].request(action, body)
+        prefix = action.partition("-")[0]
+        if prefix in _VIEWS:
+            return importlib.import_module(f".web_{prefix}", __package__).request(self, action, body)
+        if action == "stop":
+            process = self.process
+            if process and process.poll() is None:
+                os_kill(process, signal.SIGTERM)
+                threading.Thread(target=force_stop, args=(process,), daemon=True).start()
+            return {"stopping": bool(process)}
+        if action == "running":
+            return {"running": self.process is not None}
+        if action.startswith("flow-"):
+            from .web_workflow import request
+            return request(self, action, body)
         if action == "state":
             return self.state()
         if action == "report":
             path = self.reports().get(body.get("name"))
             if not path:
                 raise ValueError("Report not found")
-            return read_report(path)
+            result = read_report(path)
+            report = path.with_name("report.json")
+            if report.is_file() and report.resolve() == report:
+                result["sha256"] = hashlib.sha256(report.read_bytes()).hexdigest()
+            return result
         if not self.lock.acquire(blocking=False):
             raise ValueError("Another project action is in progress")
         try:
-            draft = WorkflowDraft.open(self.root)
-            if revision(draft) != body.get("revision"):
+            if not self.workflow.exists() and action == "save" and body.get("revision") is None:
+                draft = WorkflowDraft(self.root)
+                draft.path = self.workflow
+            else:
+                draft = WorkflowDraft.open(self.workflow)
+            if draft.path.exists() and revision(draft) != body.get("revision"):
                 raise ValueError("Workflow changed. Reload before continuing.")
             if action == "save":
                 if not isinstance(body.get("workflow"), dict):
@@ -82,23 +143,60 @@ class Project:
                 return self.state()
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             if action == "plan":
-                args = ["workflow", "plan", "."]
+                args = ["workflow", "plan", str(self.workflow)]
             elif action == "run":
-                args = ["workflow", "run", ".", "--out", f"run-{stamp}", "--summary-only"]
+                out = body.get("out") or f"run-{stamp}"
+                if Path(out).name != out or out in ("", ".", ".."):
+                    raise ValueError("Choose a new run directory name in this project")
+                self.local(out)
+                args = ["workflow", "run", str(self.workflow), "--out", out,
+                        "--record-impact", "--summary-only"]
+                for key in ("cores", "max-new-stage-executions", "expect-settings", "expect-snapshot"):
+                    if body.get(key) is not None:
+                        args.append(f"--{key}={body[key]}")
+                for axis, value in body.get("select", {}).items():
+                    args.append(f"--select={axis}={value}")
             elif action == "render":
-                args = ["cluster", "render", ".", "--out", f"array-{stamp}"]
+                args = ["cluster", "render", str(self.workflow), "--out", f"array-{stamp}"]
                 for key in ("cpus", "gpus", "mem", "time", "max-concurrent", "max-new-stage-executions"):
                     if body.get(key):
                         args.append(f"--{key}={body[key]}")
             else:
                 raise ValueError("Unknown action")
-            result = subprocess.run([str(self.python), "-I", "-m", "praxic", *args, "--json"],
-                                    cwd=self.root, text=True, capture_output=True)
-            if result.returncode:
-                raise ValueError(result.stderr or result.stdout or f"Exit {result.returncode}")
-            return json.loads(result.stdout)
+            from .config import _directory_env, load_config
+            timeout = load_config(directory=self.root).get("launch.timeout_s") if action == "run" else None
+            with subprocess.Popen([str(self.python), "-I", "-m", "praxic", *args, "--json"],
+                                  cwd=self.root, text=True, stdin=subprocess.DEVNULL,
+                                  env=_directory_env(self.root), start_new_session=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+                self.process = process
+                try:
+                    stdout, stderr = process.communicate(timeout=timeout or None)
+                except subprocess.TimeoutExpired:
+                    os_kill(process, signal.SIGKILL)
+                    process.communicate()
+                    raise ValueError("Workflow time limit reached")
+                finally:
+                    self.process = None
+            if process.returncode:
+                raise ValueError(stderr or stdout or f"Stopped (exit {process.returncode})")
+            return json.loads(stdout)
         finally:
             self.lock.release()
+
+
+def os_kill(process, sig):
+    try:
+        os.killpg(process.pid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def force_stop(process):
+    try:
+        process.wait(timeout=4)
+    except subprocess.TimeoutExpired:
+        os_kill(process, signal.SIGKILL)
 
 
 def read_report(path):
@@ -171,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise ValueError("Expected an object")
             result = self.server.project.request(self.path.removeprefix("/api/"), body)
-        except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError, StopIteration, OverflowError) as exc:
             return self.reply(400, {"error": str(exc)})
         self.reply(200, result)
 
@@ -198,12 +296,16 @@ def open_browser(url):
 
 
 def dispatch(args):
-    if not 0 <= args.port <= 65535:
+    return serve(Project(args.directory, args.python, view=args.view), args.port, args.no_browser)
+
+
+def serve(project, port, no_browser):
+    if not 0 <= port <= 65535:
         raise ValueError("Invalid port")
-    with server(Project(args.directory, args.python), args.port) as httpd:
+    with server(project, port) as httpd:
         url = f"http://{httpd.host}/#{httpd.token}"
         print(f"Private Studio session {url}\nPress Ctrl+C to stop.", flush=True)
-        if not args.no_browser:
+        if not no_browser:
             threading.Thread(target=open_browser, args=(url,), daemon=True).start()
         try:
             httpd.serve_forever()

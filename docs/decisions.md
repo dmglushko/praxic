@@ -68,6 +68,18 @@ maintenance work. Keep both existing editors until the [migration checks](studio
 cover the workflows they own. Revisit the frontend stack if the graph or
 review interactions outgrow the current dependency-free implementation.
 
+## D8. Retire the separate Qt Studio
+
+The web application now routes the previous editor commands to browser
+views and uses the headless configuration, authoring, study and queue
+APIs. A Chromium run edited settings, executed six workflow branches,
+generated a citation and reran one point using cached requests. Maintaining
+another renderer duplicated state and required native libraries on WSL.
+Keep the command aliases and file formats. Revisit the browser approach
+if the project-directory boundary, browser support or accessibility blocks
+a demonstrated workflow. The separate Poisson application remains the
+reference for domain-specific features.
+
 ## Considered, with no recorded comparative trial
 
 - **Build on an existing workflow engine.** The original discussion

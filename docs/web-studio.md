@@ -42,7 +42,7 @@ environment can supply a different `praxic` earlier on PATH.
 `praxic update` follows GitHub main for the CLI installation you invoked.
 It does not upgrade other bound environments. For an unpublished checkout
 build, wait until main includes those changes before using the updater.
-The Qt editor still uses its own interpreter.
+All Studio entry points open the browser application.
 
 ## Work in the browser
 
@@ -76,9 +76,20 @@ To keep the browser on a workstation, use `praxic studio --no-browser --port 876
 on a host where local servers are allowed. Forward that port with
 `ssh -L 8765:127.0.0.1:8765 HOST` and open the printed URL locally.
 
-The [Qt editors](workflow-studio.md) remain available for module authoring,
-queues and studies. The [migration checklist](studio-migration.md) tracks
-features still specific to the original experiment builder.
+## Views and shortcuts
+
+Use `praxic configure` for [Settings](settings.md), including diagnostics,
+machine defaults, profiles and project overrides. `praxic-studio` opens
+the same application. Existing shortcuts such as `--module DIR`,
+`--study FILE`, `--queue FILE`, `--monitor DIR`, `--workspace DIR`,
+`--workflow PATH` and `--blank DIR` select the corresponding view.
+
+The navigation bar also opens the [workspace browser](workspace.md),
+[module editor](module-studio.md), [queue monitor](queue-studio.md) and
+[research notebook](study-studio.md). Use `praxic studio DIR --view settings`
+to choose a starting view without changing directory. The [migration
+checklist](studio-migration.md) tracks capabilities specific to the
+separate Poisson application.
 
 ## Exercise the interface
 

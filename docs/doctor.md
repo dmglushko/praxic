@@ -25,7 +25,7 @@ print(report["cpu"]["count"], report["memory"]["effective_bytes"])
 
 - `python` is the interpreter version. Each entry in `packages` has a
   distribution version and a `launchable` flag. This flag checks module
-  discovery, including QtWidgets for PySide6-Essentials. Native libraries,
+  discovery. Native libraries,
   display access and successful startup remain untested. A source checkout
   can be discoverable without installed version metadata.
 - `cpu.count` follows process affinity and falls back to the system CPU count.

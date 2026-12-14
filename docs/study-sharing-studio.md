@@ -1,10 +1,10 @@
-# Share a study in Studio
+# Share a study in web Studio
 
-Studio works with local files. The sharing dialogs never import or run
-attached code. Use a new destination in an existing folder for each operation.
-You can type a path, use Tab to move between controls and press Alt+P to
-preview again. Relative destinations are resolved beside the open notebook,
-or beside the selected archive when restoring.
+Open the [Study tab](study-studio.md). Sharing works on local files and
+never executes attached code. Enter paths relative to the project that
+Studio opened. Choose new destinations inside that project under existing
+folders. The browser does not upload files from your workstation to a
+remote server.
 
 ## Pack a study
 
@@ -20,26 +20,27 @@ check cannot establish that all observations are present. Older notebooks
 may lack scope information. See [study exchange](study-exchange.md) for
 version compatibility and other selections.
 
-Even with every checkbox clear,
-the archive includes the title, notes, links, evidence paths, sizes, recorded
-and observed hashes, and source status. Check these for sensitive information.
+Even with every checkbox clear, the archive includes the title, notes,
+links, evidence paths, sizes, recorded and observed hashes and source
+status. Check **Full preview** for sensitive information.
 
-Select an evidence path and press Space to include its current bytes.
-Missing files cannot be included. Review the contents of selected files
-separately, especially reports that may contain private paths. Choose
-**Preview** after changing the selection. Check the included and omitted
-paths and the byte total, then choose **Save archive**.
+Check each evidence path to include its current bytes. Missing files cannot
+be included. Review the selected files separately, especially reports that
+may contain private paths. Choose **Preview** after changing the selection
+or destination. Check the included and omitted paths and the byte total,
+then choose **Save archive**.
 
 Studio checks even omitted evidence again when saving. If evidence changes,
 preview again. If the open notebook has changed on disk, reload it first.
 
 ## Restore an archive
 
-Review the archive path, notes, file list and source status. Verification
-checks integrity. Confirm the sender separately. Choose **Parent folder**
-or enter the full path of a new directory outside application and Python
-search paths. **Restore** writes included files and then `study.json`.
-Leave room for a temporary copy of the archive during verification.
+Choose **Restore archive** and enter the archive and a new folder. Choose
+**Preview** and review the notes, file list and source status. Verification
+checks integrity. Confirm the sender separately. Keep untrusted files
+outside application and Python search paths. **Restore** writes included
+files and then `study.json`. Leave room for a temporary copy of the archive
+during verification.
 
 Source status describes the sender's files at packing time. Omitted files
 will be missing locally. A changed file can still be stale after restore
@@ -47,10 +48,11 @@ because the note keeps its original snapshot.
 
 ## Merge two notebooks
 
-Choose a second notebook, restoring it first if you received an archive.
-Review the IDs unique to each notebook and the identical entries that will
-appear once. Conflicts block saving. Resolve them with the author and preview
-again. Changes to either notebook invalidate the preview.
+Choose **Merge** and enter a second notebook, restoring it first if you
+received an archive. Choose **Preview** and expand **Full preview** to
+review the IDs unique to each notebook and the identical entries that will
+appear once. Conflicts block saving. Resolve them with the author and
+preview again. Changes to either notebook invalidate the preview.
 
 **Save merged study** creates a new notebook and leaves both inputs untouched.
 Evidence stays where it was. Studio checks relative paths beside the new

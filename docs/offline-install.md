@@ -42,8 +42,8 @@ requires a new review. The equivalent terminal flag is
 | `review` | `praxic-review` | `--verify`, `--agents` |
 
 Full includes cache, resident and review functionality. On the command line, extras are opt-in.
-Agents adds MCP support, dataframe adds pandas and Studio adds PySide6-Essentials
-for the full package. Resident and base Review use only
+Agents adds MCP support and dataframe adds pandas. The full package includes
+web Studio. The Studio checkbox makes the installer offer to open it. Resident and base Review use only
 the standard library at runtime. Resident keeps live CPU or GPU objects in one
 process. Your code supplies any GPU library.
 

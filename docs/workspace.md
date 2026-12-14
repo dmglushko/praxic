@@ -1,29 +1,35 @@
 # Browse a workspace
 
-`praxic-studio --workspace DIR` opens a folder of projects, queues, notebooks
-and saved results in the dark desktop browser. In Settings, choose
-**Workflows → Browse workspace** or press Ctrl+Shift+O. Use Ctrl+F to search
-names, document types and paths, Ctrl+O to change folders and F5 to rescan.
-**Scan details** shows limits, skipped files and warnings.
+`praxic-studio --workspace DIR` opens the local web workspace. You can
+also run `praxic studio DIR` and select **Workspace**. Search by name,
+document type or path. **Scan details** shows skipped files, limits and
+warnings. Change the maximum depth or file count there to expand the
+scan. **Refresh** scans the same folder again.
 
-Selecting a row only shows counts from that scan. **View JSON** opens the
-selected file as plain text, limited to 131,072 characters. The browser
-refuses changed or linked files when reopening them. The live queue monitor
-can open the latest status if the queue fingerprint still matches. Refresh
-to see a new revision of any other document. Keep the tree stable while working. The check cannot freeze files
-while an editor loads them or follows references.
+Selecting a row shows counts from that scan. **View JSON** opens plain
+text, limited to 131,072 characters. Studio rechecks the digest of the
+document before opening it. Keep the tree stable while working. A check
+cannot freeze a document while its editor reads referenced files.
 
-- Open workflows, modules, project settings, studies and queue plans in their
-  usual editors. A queue's `status.json` opens its monitor. A saved run's
-  `report.json` opens its result table. Editing a workflow can read its
-  referenced files. Launching a job is a separate action for trusted code.
-- Select a workflow and choose **New queue from workflow**. Pick a new plan
-  filename, usually next to the workflow. Review each job and its resources
-  in the [queue editor](queue-studio.md), then save. Creating the draft
-  writes no plan and starts no work.
+- Choose **Open** on a workflow, module, study, queue or saved run to
+  visit the corresponding view. Return to **Workspace** for the full tree.
+  Launching a job is a separate action for trusted code.
 - Select a figure, table or citation and choose **Show source run** to find
-  the first indexed report with the recorded SHA-256. A figure can also
-  locate its source table. These links survive a move or rename.
+  an indexed report with the recorded SHA-256. A figure can also locate
+  its source table. These links survive a move or rename.
+
+## Share a workflow or restore a copy
+
+Select a workflow, choose **Share project** and optionally include
+settings, a review protocol or a preset from the scan. Raw inputs stay out
+unless you check **Include raw inputs**. Review the file inventory and hashes
+before creating a new local archive. No files are sent over the network.
+
+Choose **Restore project** and enter an archive path relative to the
+workspace. Inspect its inventory and supply local paths for omitted inputs.
+Studio verifies the archive and input hashes before creating a new directory.
+A matching hash does not authenticate the publisher. Review the code before
+running it. See [project handoffs](project-handoff.md) for the CLI.
 
 ## Follow a change to the affected notes
 
@@ -34,12 +40,10 @@ the folder holds multiple projects. **Compare** reads the current
 workflow's declared files and checks them against the snapshot.
 It starts no jobs. See the [worked example](impact.md#find-the-results-and-claims-to-review).
 
-Select a review row and choose **Open selected** to check an export,
-inspect a run or jump to the exact note. A suggestion to review a claim
-does not determine its validity. Read **View warnings** for unmatched
-sources, possible matches by path and incomplete notebooks. After hitting
-the JSON file limit, use **Scan details** to expand the scan for this
-folder. Refresh keeps the larger limit until you change folders.
+Choose a review target to locate its document in the workspace.
+A suggestion to review a claim does not determine its validity.
+**Changes and warnings** lists unmatched sources, possible matches by
+path and incomplete notebooks.
 
 ## Check a result
 
@@ -50,12 +54,14 @@ For an export it reads only the adjacent `table.csv` or `figure.svg` files
 A missing link can mean the source changed, was excluded by a limit, or
 is outside this folder. The check names the exact sources used.
 
-A figure appears only if it matches the output rederived from the report
-and table. Use the arrow keys to select a point, or click repeatedly to
-cycle overlapping points. In a table, select a cell to see the recorded
-value. **Open branch** shows the original row in the saved `report.json`.
-A renamed column still leads to the corresponding output. Citations show
-the source coverage, including selections and limits.
+After a successful figure check, Studio draws the verified positions and
+axis ticks from the provenance. It never embeds the project's SVG. Click
+a point again to cycle overlapping branches, or focus the chart and use
+arrow keys. Press Enter to open the selected source branch.
+
+You can also select a branch number beside a figure point,
+table row or citation to inspect the saved source branch. **Inspect verified
+values** shows the recorded cells, point coordinates or citation details.
 
 These checks verify the recorded transformation or citation. They do not
 read referenced artifacts, execute modules or assess scientific validity.

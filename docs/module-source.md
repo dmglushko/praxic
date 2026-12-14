@@ -24,7 +24,7 @@ operation imports or runs the program.
 The manifest and selected source each have a 2 MiB limit in bytes. Sources
 must be UTF-8 without mixed line endings, bare CR, extra leading BOM, binary
 controls other than tab and LF, Unicode line and paragraph separators, or
-Qt frame markers U+FDD0 and U+FDD1. Assign LF text to the buffer. Invalid
+the reserved markers U+FDD0 and U+FDD1. Assign LF text to the buffer. Invalid
 edits and conflicts raise `ModuleError` on save and retain the buffer.
 
 Use local Linux filesystems with ordinary Unix permissions. The source and

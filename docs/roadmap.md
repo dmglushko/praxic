@@ -39,7 +39,7 @@ replicated simulation.
 Review for [presets](presets.md), or Cache for [cache exchange](cache-exchange.md)
 and module commands. The [installer](offline-install.md) prepares offline
 kits and refreshes them with a pinned replacement wheel. Component tests
-check imports and install the wheels in isolated environments. The [desktop application](settings.md) is optional. Moving to the
+check imports and install the wheels in isolated environments. The [browser interface](settings.md) is optional. Moving to the
 full runner preserves cache, report and protocol files.
 
 **Planned.** Maintain one set of versioned contracts for artifacts, stage
@@ -369,7 +369,7 @@ interesting region of a plot can propose a finer study there.
 
 **Acceptance test.** Add a method, connect it, run a small case, change
 one implementation and see the exact effect on a saved comparison.
-A colleague can reproduce the workflow without installing Studio.
+A colleague can reproduce the workflow without opening a browser.
 
 ## 11. CLI, MCP and AI-assisted research
 

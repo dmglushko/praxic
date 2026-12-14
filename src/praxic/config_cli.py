@@ -73,17 +73,7 @@ def register(sub, *, desktop=True) -> None:
 def dispatch(args: argparse.Namespace) -> int:
     if args.command == "configure":
         from .studio import open_studio
-        if args.workspace:
-            return open_studio(workspace=args.workspace)
-        if args.study:
-            return open_studio(study=args.study)
-        if args.module or args.new_module:
-            return open_studio(module=args.module, new_module=args.new_module)
-        if args.queue or args.new_queue or args.monitor:
-            return open_studio(queue=args.queue, new_queue=args.new_queue, monitor=args.monitor)
-        if args.workflow or args.blank:
-            return open_studio(workflow=args.workflow, blank=args.blank)
-        return open_studio(scope=args.scope)
+        return open_studio(**{key: value for key, value in vars(args).items() if key != "command"})
     action = args.action
     if action == "profiles":
         result = {k: dict(title=t, description=d, settings=s) for k, (t, d, s) in PROFILES.items()}

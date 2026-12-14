@@ -26,8 +26,6 @@ proposed values. Select an affected row to see its declaration and limiting
 source. In this example a project requests 12 cores on a machine that allows
 four. Studio retains the portable request and shows the effective value.
 
-![A settings import with the CPU ceiling applied](images/configuration.png)
-
 Choose **Use as draft**, then save or revert. If the machine or project file
 changes after the preview, reload it and compare again. The active project
 cannot serve as its own import source.

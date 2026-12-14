@@ -171,3 +171,33 @@ def test_browser_workflow_and_review(studio):
             expect(page.locator("#details")).to_contain_text('"tasks": 4')
         finally:
             browser.close()
+
+
+@pytest.mark.skipif(not os.environ.get("PRAXIC_TEST_BROWSER"), reason="requires Playwright and Chromium")
+def test_browser_settings_and_navigation(studio):
+    from playwright.sync_api import expect, sync_playwright
+
+    root, httpd, _ = studio
+    httpd.project.options["view"] = "settings"
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
+        try:
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.goto(f"http://{httpd.host}/#{httpd.token}")
+            page.click('[data-page="execution"]')
+            page.fill('[data-key="execution.cores"]', "2")
+            page.click("#sxSave")
+            expect(page.locator("#sxSave")).to_be_disabled()
+            assert json.loads((root / "praxic.json").read_text())["execution"]["cores"] == 2
+            page.click("#sxMachine")
+            expect(page.locator("#sxMachine")).to_have_attribute("aria-pressed", "true")
+            for tab, selector in (("workspace", "#wsList"), ("modules", "#mOpen"),
+                                  ("queue", "#q-add"), ("study", "main h1"),
+                                  ("experiment", "#graph"), ("settings", "#sxSave")):
+                page.click("#" + tab)
+                expect(page.locator(selector).first).to_be_visible()
+            assert not errors
+        finally:
+            browser.close()

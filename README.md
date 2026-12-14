@@ -69,7 +69,7 @@ On Linux or WSL, use Python 3.11 or newer in a virtual environment.
 This example needs no checkout, compiler or workflow code.
 
 ```sh
-python -m pip install 'praxic[studio] @ git+https://github.com/dmglushko/praxic.git'
+python -m pip install 'praxic @ git+https://github.com/dmglushko/praxic.git'
 praxic configure
 ```
 
@@ -77,13 +77,13 @@ Select a profile and preset, then choose **New project**. Work in a
 [visual editor](docs/workflow-studio.md) with typed connections, parameter
 sweeps and a review of the proposed work before it runs. The
 [settings window](docs/settings.md) keeps shared defaults in **Project**
-and local CPU, GPU and cache limits in **Machine**. Use **Workflows** to
+and local CPU, GPU and cache limits in **Machine**. Use **Workspace** to
 [browse a workspace](docs/workspace.md), open a starter library or
 [manage a local queue](docs/queue-studio.md).
 
 ![Praxic Studio editing a signal-processing workflow](docs/images/workflow.png)
 
-For a headless installation, omit `[studio]` and run the same operations
+For headless use, run the same operations
 from a terminal in a fresh directory.
 
 ```sh
@@ -260,8 +260,6 @@ and dependent claim. Select the claim to open that note in Studio.
 praxic impact check signal signal/runs/first/workflow-snapshot.json --workspace signal
 praxic-studio --workspace signal
 ```
-
-![Studio tracing a reference edit to a claim](docs/images/workspace-impact.png)
 
 ## Write an experiment
 

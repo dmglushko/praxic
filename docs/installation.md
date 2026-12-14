@@ -12,7 +12,7 @@ Review package can also analyze files on Windows and macOS. Isolated
 | [Keep CPU and GPU objects in memory](resident-graph.md) | `python -m pip install ./packages/resident` | `praxic_resident` | Python only |
 | Cache a command-line program | `python -m pip install ./packages/cache` | `praxic_cache` | `praxic-cache` |
 | Run experiments and use all the above APIs | `python -m pip install .` | `praxic` | `praxic` |
-| [Edit and run projects on a desktop](workflow-studio.md) | `python -m pip install '.[studio]'` | `praxic` | `praxic configure` |
+| [Edit and run projects in a browser](workflow-studio.md) | `python -m pip install '.'` | `praxic` | `praxic configure` |
 
 The runner and cache depend on `blake3`. The full package includes the same
 source modules as the smaller distributions under its own name. You can
@@ -29,7 +29,7 @@ Run `praxic doctor` to check the installation and available hardware.
 For the CLI and [web Studio](web-studio.md) on Linux or WSL, run
 `python3 tools/install.py user` from the checkout. Use `praxic init`
 in a new project or bind an existing runtime with `praxic init --python PATH`.
-The web UI needs no extras. The `studio` extra installs the separate Qt UI.
+Studio is included. The old `studio` extra remains an empty compatibility alias.
 
 ## Install in another project or update
 
@@ -37,13 +37,13 @@ If you already have the full Praxic CLI on Linux or WSL, run these commands
 from the new project directory. Git and internet access are required.
 
 ```sh
-praxic install --studio
+praxic install
 source .venv/bin/activate
 praxic doctor
 ```
 
 This creates a new `.venv`. Use `--venv PATH` for another location.
-Omit `--studio` for the basic runner. Both commands accept `--studio`,
+Both installation commands accept
 `--agents`, `--dataframe` and `--all`.
 
 To update, activate the project's environment and run
@@ -59,7 +59,7 @@ to resolve any new optional requirements. For an editable installation,
 update the source checkout with Git.
 
 If this is your first install or your CLI predates these commands, activate
-a virtual environment and run `python -m pip install --upgrade '.[studio]'`
+a virtual environment and run `python -m pip install --upgrade '.'`
 from a current Praxic checkout, or use the GitHub instructions below.
 
 ## Install from GitHub
@@ -97,12 +97,9 @@ from `praxic_review`.
   [read-only MCP tools](agents.md). The command is `praxic-review-mcp`.
 - With the full package, verification is included. Use `'.[agents]'` for
   `praxic-mcp` and the separate [approved jobs service](agent-jobs.md).
-  Use `'.[dataframe]'` for pandas exports, `'.[studio]'` for the
-  [desktop editor](settings.md) or `'.[all]'` for all three extras.
-  PySide6 needs a working desktop display and system libraries for the Qt
-  platform plugin. On a minimal Ubuntu installation that reports a missing
-  `libEGL.so.1`, install the system package `libegl1`. On a headless node
-  use `praxic config` instead.
+  Use `'.[dataframe]'` for pandas exports or `'.[all]'` for both extras.
+  Run `praxic configure` to open [Settings](settings.md) in a browser or
+  `praxic config` for the terminal.
 
 ## Cache one command
 

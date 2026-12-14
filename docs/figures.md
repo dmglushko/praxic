@@ -35,18 +35,18 @@ labels, so read them before sharing. A colleague can run
 
 ## Explore in Studio
 
-Open the workflow, choose **Open saved run** and select a numeric cell
-under **Results**. Choose **Figure**, set the axes and group columns and
-press **Update plot**. Only complete results can be plotted.
+Open a saved run in **Review**. Select **Export plot** and enter the
+output names for the axes and optional grouping. Select scatter or
+line, choose linear or log scales and supply a new directory. Export
+checks the reviewed report digest and publishes the table, SVG and
+provenance together.
 
-![Selecting the five-sample median on the smoothing plot](images/figure.png)
+Open **Workspace**, select the figure provenance and check the evidence.
+Studio draws verified points and axes from the checked record. Use arrow
+keys to select points, click again to cycle through overlapping points
+and press Enter to inspect the source branch.
 
-Click a marker or use the arrow keys to see its exact values. If points
-overlap, click again to cycle through them. Press Enter or **Go to result**
-to select the original cell. From there you can [cite the result](citations.md)
-or [rerun the point](workflow-selection.md). **Save table and figure**
-publishes the plotted bytes in a fresh directory after checking the source
-report. Units are supplied by the author.
+![Inspecting verified points in Workspace](images/figure.png)
 
 ## Use an existing verified table
 

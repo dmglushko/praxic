@@ -20,7 +20,7 @@ SCRIPT = Path(__file__).resolve()
 GUI = SCRIPT.with_name("_install_gui.py")
 ROOT = SCRIPT.parent.parent
 MODULES = {"full": "praxic", "cache": "praxic_cache", "review": "praxic_review", "resident": "praxic_resident"}
-EXTRAS = {"agents": "mcp", "dataframe": "pandas", "studio": "PySide6.QtWidgets", "verify": "blake3"}
+EXTRAS = {"agents": "mcp", "dataframe": "pandas", "studio": "praxic.web_studio", "verify": "blake3"}
 SUPPORTED = {"full": {"agents", "dataframe", "studio"}, "cache": set(),
              "review": {"agents", "verify"}, "resident": set()}
 WHEEL = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+!-]*\.whl")

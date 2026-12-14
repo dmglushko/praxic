@@ -25,7 +25,7 @@ PACKAGES = {
     "resident": ("Resident", "Keep CPU and GPU data in one Python process."),
 }
 ADDONS = {
-    "studio": ("Studio", "Visual workflows, settings and queues"),
+    "studio": ("Studio", "Browser workflows, settings and queues"),
     "agents": ("Agent tools", "Optional MCP connections"),
     "dataframe": ("Data frames", "Analyze results with pandas"),
     "verify": ("Evidence verification", "Check BLAKE3 hashes in Review"),
@@ -251,7 +251,7 @@ class Setup:
                 if not enabled:
                     self.extras[key].set(False)
             self.about.configure(text={
-                "full": "Includes Cache, Resident and Review. Studio needs a Linux or WSL desktop.",
+                "full": "Includes Cache, Resident and Review. Web Studio opens in your browser.",
                 "resident": "Uses the Python standard library. Bring your own GPU library for device arrays.",
                 "cache": "Includes module checks and offline catalogs. Requires the blake3 package.",
                 "review": "Base Review uses the standard library. Agent tools also include verification.",

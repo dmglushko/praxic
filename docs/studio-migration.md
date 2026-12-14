@@ -2,9 +2,9 @@
 
 The Poisson experiment builder (`poisson/python/poisson_ui/web`) holds
 the history of fixes to Review, tab handling, saving and conflict detection.
-Praxic has two Studio interfaces, the Qt desktop (`praxic-studio`, see
-[workflow Studio](workflow-studio.md)) and a small loopback web page
-(`praxic studio DIR`, `src/praxic/web_studio.py`). Use this checklist
+Praxic Studio is now a local browser application. Both `praxic studio DIR`
+and the earlier `praxic-studio` command use it. The Qt column records the
+retired implementation for comparison. Use this checklist
 to keep the old lessons while moving. Nothing here requires changing
 the Poisson repository.
 
@@ -42,9 +42,9 @@ names the Poisson document that records it.
 | Per-folder view settings, section order and hidden sections survive reload | `review_architecture.md`, `review_workspace.md` | Missing | Missing |
 | Script-declared views keep a stable `id`; only user differences override new defaults | `review_workspace.md` | Missing | Missing |
 | Offscreen sections draw lazily; scroll bookmark survives late loads | `review_workspace.md` | Not applicable | Single table |
-| Drafts, undo history and scroll per tab; dirty close asks Save, Discard, Cancel | `architecture.md` | Undo per window | One unsaved flag and a browser prompt |
+| Drafts, undo history and scroll per tab; dirty close asks Save, Discard, Cancel | `architecture.md` | Undo per window | Graph undo and redo, browser discard prompt |
 | Other windows get Reload or Keep mine after a save | `architecture.md` | F5 reload | Missing |
-| Export embeds complete data for offline review | `review_workspace.md` | Create HTML, never replaces | Missing |
+| Export embeds complete data for offline review | `review_workspace.md` | Create HTML, never replaces | Protocol HTML export for Praxic runs |
 
 ## Parity gaps in the web Studio
 
@@ -54,12 +54,12 @@ names the Poisson document that records it.
 - **Review views.** Bar chart, table, simple filter and inspector are
   available. Compare, formulas, accuracy targets, findings and offline
   export still need the original application.
-- **Editing.** The graph supports compatible single-source ports and JSON
-  settings. Use raw workflow JSON for structural changes. Undo and
-  multi-tab drafts remain open.
-- **Run feedback.** Run blocks the request until the subprocess exits.
-  There is no progress, Stop, request budget or input change check like
-  the Qt run dialog.
+- **Editing.** The graph edits ports, scientific contracts, modules and
+  sweeps. Per-document undo and redo are local to the browser session.
+  Independent tabs detect conflicting workflow saves.
+- **Run feedback.** Local workflow runs support a stage budget, Stop,
+  effective settings checks and before/after evidence. The page shows a
+  running indicator. It has no live per-stage progress feed.
 - **Python experiments.** Scripts under `experiments/` are listed only.
 - **Untested.** Large reports near the 16 MB limit, a second browser
   tab saving concurrently, and a run that outlives the page have no

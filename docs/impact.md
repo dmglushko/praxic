@@ -131,8 +131,6 @@ and the claim that relies on them. Open the claim and choose **Check
 evidence**. The saved plot can still match its original report while a
 reference dataset has changed.
 
-![Studio tracing a changed reference to the filter claim](images/workspace-impact.png)
-
 In Python, pass `workspace=directory` to `compare_workflow`. With a workspace,
 the comparison includes a bounded [document scan](workspace.md). It reads
 the selected workflow's declared files and indexed JSON documents. It never

@@ -17,10 +17,11 @@ function status(text = '', error = false) {
   $('notice').textContent = text;
   $('notice').className = error ? 'error' : '';
 }
+let directory = '', runningDirectory = '', workflowFile = '', runningFile = '';
 async function api(action, body = {}) {
   const res = await fetch('/api/' + action, {method:'POST',
     headers:{'X-Praxic':token, 'Content-Type':'application/json'},
-    body:JSON.stringify({revision:project?.revision, ...body})});
+    body:JSON.stringify({_directory:directory, _workflow:workflowFile, revision:project?.revision, ...body})});
   const data = await res.json();
   if (!res.ok) throw Error(data.error);
   return data;
@@ -35,15 +36,75 @@ function inspect(title, data) {
   $('details').textContent = json(data);
   $('modal').showModal();
 }
-async function openTab(name) {
-  if (dirty && !confirm('Discard unsaved workflow changes?')) return;
+function applyProject(data) {
+  project = data;
+  document.title = data.project + ' · Praxic Studio';
+  $('name').textContent = data.project;
+  $('runtime').textContent = data.python;
+  $('runtime').title = data.python;
+}
+async function openDocument(name, path) {
+  if (dirty && !confirm('Discard unsaved changes?')) return;
+  dirty = false;
+  const parts = path.split('/');
+  const file = parts.pop();
+  if (name === 'experiment' || name === 'review') {
+    const run = name === 'review' ? parts.pop() : '';
+    const folder = run && ['runs','results'].includes(parts.at(-1)) ? parts.pop() : '';
+    const next = parts.join('/');
+    const filename = name === 'experiment' && file !== 'workflow.json' ? file : '';
+    const state = await api('state', {_directory:next, _workflow:filename});
+    workflowFile = filename;
+    directory = next;
+    applyProject(state);
+    if (run) report = [folder,run].filter(Boolean).join('/');
+    selected = null;
+    resetHistory();
+  } else {
+    project.monitor = name === 'queue' && file === 'status.json';
+    project.target = name === 'modules' || project.monitor ? parts.join('/') || '.' : path;
+    project.create = false;
+  }
+  return openTab(name, true);
+}
+async function openTab(name, preserveTarget=false) {
+  if (dirty && !confirm('Discard unsaved changes?')) return;
+  if (draftChanged && tab === 'experiment') {
+    applyProject(await api('state'));
+    resetHistory();
+  }
+  if (name === 'workspace' && (directory || workflowFile)) {
+    applyProject(await api('state', {_directory:'',_workflow:''}));
+    directory = workflowFile = '';
+    selected = null;
+    resetHistory();
+  }
+  if (!preserveTarget && name !== project.view) {
+    project.target = '';
+    project.create = project.monitor = false;
+  }
+  project.view = name;
   dirty = false;
   tab = name;
   status(project.warning);
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.id === tab));
+  if (tab === 'settings') await settingsView();
+  if (tab === 'modules') { mod = null; await modulesView(); }
+  if (tab === 'queue') await queueView();
+  if (tab === 'workspace') {
+    await workspaceView();
+    if ($('wsRestore')) {
+      $('wsRestore').insertAdjacentHTML('beforebegin','<button id="library">Starter library</button>');
+      bind('library',starterLibrary);
+    }
+  }
+  if (tab === 'study') await studyView();
   if (tab === 'experiment') experiment();
   if (tab === 'cluster') cluster();
-  if (tab === 'review') await review();
+  if (tab === 'review') {
+    project.reports = (await api('state')).reports;
+    await review();
+  }
 }
 window.onbeforeunload = e => { if (dirty) { e.preventDefault(); e.returnValue = true; } };
 function workflowGraph(inputs, nodes) {
@@ -104,12 +165,15 @@ function workflowGraph(inputs, nodes) {
 }
 
 function experiment() {
+  fieldChanged = false;
   const w = project.workflow;
   if (!w) {
     $('main').innerHTML = `<h1>Experiments</h1><section><h2>Python scripts</h2>
       <p>Run these with the project’s own tools. Open Review to inspect saved results.</p>
       ${project.scripts.map(s => '<pre>experiments/' + esc(s) + '</pre>').join('')}
-      <p>No workflow.json found. Open a workflow project to edit a graph.</p></section>`;
+      <p>No workflow.json found. Start with an input file or a module in this directory.</p>
+      <button id="blankFlow" class="primary">Start blank workflow</button></section>`;
+    bind('blankFlow', () => { project.workflow = {praxic_workflow:1,nodes:{}}; experiment(); });
     return;
   }
   const nodes = entries(w.nodes), inputs = entries(w.inputs);
@@ -130,12 +194,13 @@ function experiment() {
     </div><aside><h3>Inspector</h3><h2>${esc(selected)}</h2>
     ${module?.description ? '<p>'+esc(module.description)+'</p>' : ''}
     ${pairs(Object.fromEntries(entries(items.find(([k]) => k===selected)?.[1]).filter(([k]) => !['settings','inputs'].includes(k))))}
-    <div id="settings"></div><h3>Reported metrics</h3>${pairs(w.metrics)}</aside></div>`;
+    <div id="nodeSettings"></div><h3>Reported metrics</h3>${pairs(w.metrics)}</aside></div>`;
   workflowGraph(inputs, nodes);
+  workflowTools();
   $('graph').parentElement.scrollLeft = position;
   document.querySelectorAll('.node').forEach(b => b.onclick = () => {
-    if (dirty && !confirm('Discard unsaved settings?')) return;
-    dirty = false; selected = b.dataset.key; experiment();
+    if (fieldChanged && !confirm('Discard unsaved settings?')) return;
+    dirty = draftChanged; selected = b.dataset.key; experiment();
   });
   const settings = entries(w.nodes[selected]?.settings);
   if (settings.length || ports.length) {
@@ -144,11 +209,11 @@ function experiment() {
       const choices = [...new Set([ref, ...(module?.sources?.[key] || [])])];
       return `<label>${esc(key)}<select id="port${i}">${options(choices,ref)}</select></label>`;
     });
-    $('settings').innerHTML = (ports.length ? '<h3>Input connections</h3>' + sources.join('') : '') +
+    $('nodeSettings').innerHTML = (ports.length ? '<h3>Input connections</h3>' + sources.join('') : '') +
       (settings.length ? '<h3>Settings</h3>' : '') + settings.map(([k,v],i) =>
       `<label>${esc(k)} ${v?.sweep ? '· sweep' : ''}<input id="field${i}" value="${esc(JSON.stringify(v?.sweep ? w.sweeps[v.sweep] : v))}"></label>`).join('') +
       '<button id="save">Save settings</button>';
-    $('settings').oninput = () => dirty = true;
+    $('nodeSettings').oninput = () => fieldChanged = dirty = true;
     bind('save', async () => {
       const copy = structuredClone(w);
       ports.forEach(([key,ref],i) => {
@@ -163,31 +228,63 @@ function experiment() {
     });
   }
   bind('source', () => {
-    if (dirty) throw Error('Save settings before opening the source.');
+    if (fieldChanged) throw Error('Save settings before opening the source.');
     $('main').innerHTML = '<div class="bar"><h1>workflow.json</h1><div class="actions"><button id="cancel">Cancel</button><button class="primary" id="save">Validate and save</button></div></div><textarea aria-label="Workflow JSON" id="editor" spellcheck="false"></textarea>';
     $('editor').value = json(w);
     $('editor').oninput = () => dirty = true;
     bind('cancel', () => openTab('experiment'));
     bind('save', () => save(JSON.parse($('editor').value)));
   });
-  bind('plan', () => execute('plan'));
+  bind('plan', async () => {
+    if (fieldChanged) throw Error('Apply your settings before planning.');
+    if (draftChanged) inspect('Draft plan', await api('flow-plan',{workflow:w}));
+    else await execute('plan');
+  });
   bind('run', () => execute('run'));
 }
 async function save(workflow) {
-  project = await api('save',{workflow});
+  const previous = project.workflow;
+  applyProject(await api('save',{workflow}));
+  if (previous && json(previous)!==json(workflow)) remember(previous);
+  draftChanged = false;
   dirty = false; experiment(); status('Workflow validated and saved.');
 }
 async function execute(action, args = {}) {
   if (dirty) throw Error('Save your changes first.');
-  if (action === 'run' && !confirm('Execute trusted module code locally and save a new run?')) return;
+  const root = directory;
+  if (action === 'run') {
+    const plan = await api('plan');
+    const limit = $('budget')?.value;
+    const out = $('runName')?.value.trim();
+    if (out) args.out = out;
+    const cores = $('cores')?.value;
+    if (limit) args['max-new-stage-executions'] = limit;
+    if (cores) args.cores = cores;
+    args['expect-settings'] = plan.settings_sha256;
+    if (directory !== root || tab !== 'experiment' && tab !== 'review') return;
+    if (!confirm('Execute trusted code in '+project.project+'?\n'+plan.order.join(' → ')+
+      '\n'+(args.select ? 'One selected point' : plan.branches+' branches')+
+      ' · '+(cores || plan.cores)+' cores · '+(limit || 'configured')+' new stage budget')) return;
+    runningDirectory = root;
+    runningFile = workflowFile;
+    $('job').hidden = false;
+  }
   status({plan:'Planning…',run:'Running workflow…',render:'Preparing Slurm files…'}[action]);
-  const result = await api(action,args);
+  let result;
+  try { result = await api(action,args); }
+  finally { if (action === 'run') $('job').hidden = true; }
+  if (root !== directory) return;
   status();
   if (action !== 'run') return inspect(action === 'plan' ? 'Execution plan' : 'Slurm files prepared · not submitted',result);
-  project = await api('state');
+  if (dirty || !['experiment','review'].includes(tab)) {
+    project.reports = (await api('state')).reports;
+    status('Run saved in '+result.out);
+    return;
+  }
+  applyProject(await api('state'));
   report = result.out;
   await openTab('review');
-  status(`Saved ${result.branches} branches in ${result.out} · ${result.cache_hits} cache hits · ${result.cache_misses} misses`);
+  status(`Saved ${result.branches} ${result.branches===1?'branch':'branches'} in ${result.out} · ${result.cache_hits} cache hits · ${result.cache_misses} misses`);
 }
 function cluster() {
   $('main').innerHTML = `<h1>Slurm array</h1><section><h2>Prepare a job</h2>
@@ -299,12 +396,15 @@ function highlight() {
   $('inspector').scrollTop = 0;
   $('inspector').innerHTML = row ? `<h3>Branch inspector</h3><h2>Branch ${esc(row.branch ?? branch)}</h2>
     <em>${esc(metric)} &nbsp; ${esc(row[metric])}</em>${pairs(row)}` : 'No branch selected';
+  if (row && !evidence.cycles) reviewTools(row);
 }
-for (const name of ['experiment','review','cluster']) bind(name, () => openTab(name));
-api('state').then(data => {
-  project = data;
-  document.title = data.project + ' · Praxic Studio';
-  $('name').textContent = data.project;
-  $('runtime').textContent = data.python;
-  return openTab(!data.workflow && data.reports.length ? 'review' : 'experiment');
-}).catch(e => status(e.message,true));
+for (const button of document.querySelectorAll('nav button')) bind(button.id, () => openTab(button.id));
+bind('stopRun', () => api('stop', {_directory:runningDirectory,_workflow:runningFile}));
+window.addEventListener('DOMContentLoaded', async () => {
+  try {
+    const data = await api('state');
+    applyProject(data);
+    await openTab(data.view || (!data.workflow && data.reports.length ? 'review' : 'experiment'), true);
+    $('job').hidden = !(await api('running')).running;
+  } catch (e) { status(e.message,true); }
+});

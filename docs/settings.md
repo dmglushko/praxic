@@ -1,39 +1,55 @@
 # Configure Praxic
 
-Run `praxic configure` in your project to open Studio. The optional desktop
-window and the CLI edit the same versioned JSON files. You can also use
-Praxic without creating any settings files.
+Open the **Settings** tab in [web Studio](web-studio.md), or run
+`praxic configure` in your project to open Studio on that tab. Add
+`--scope machine` to start with machine settings. Studio and the CLI edit
+the same versioned JSON files. You can also use Praxic without creating
+any settings files.
 
-![Project overview in the dark settings window, with a signal-processing preset and sample hardware](images/studio.png)
+![Studio project and machine settings](images/studio.png)
 
-## Start on a desktop
+## Edit settings in Studio
 
-Install the [Studio extra](installation.md) on Linux or WSL with a graphical
-desktop. Open `praxic-studio` or `praxic configure`. No browser or server is
-required to edit settings. Opening the window checks local hardware and
-installation details. Saving is explicit. The **Workflows** menu opens
-[starter libraries](starter-library.md) and [local queues](queue-studio.md).
+Studio serves the opened directory on 127.0.0.1 and needs no Qt. Settings
+reads both files each time the tab opens and checks this machine with the
+project's own Python, as `praxic doctor --json` does. If that runtime
+cannot run Praxic, the diagnostics show Studio's runtime and say so.
+Nothing is written until you save.
 
 1. Choose **Project** for settings to share. Select a profile and a
-   scientific preset. The table shows the corresponding starting metrics.
-2. Choose **New project** to open a [runnable starter](workflow-studio.md)
-   in the visual editor. Choose **Sample CSV** for synthetic observations and a protocol
-   to a new folder. **Review** can turn them into an [offline page](visual-review.md).
-   The preset supplies an example. It does not choose thresholds or change
-   a protocol for existing results.
+   scientific preset. **Overview** shows the preset's starting metrics.
+2. Under **Start from this preset**, name a new folder inside the project.
+   **New project** writes a [runnable starter](workflow-studio.md) with
+   the selected preset and profile. Select **Open workflow** or run `praxic studio FOLDER`.
+   **Sample CSV** writes synthetic observations and a protocol, then opens
+   **Review** with their paths filled in. Review writes a new
+   [offline page](visual-review.md). The preset supplies an example. It
+   does not choose thresholds or change a protocol for existing results.
 3. Choose **Machine** for local limits, cache paths, GPU IDs and Slurm
-   account information. This scope also sets defaults for new projects.
-4. Open **Effective settings** to filter all resolved values and their
+   account information. This scope also sets defaults for new projects,
+   so its pages preview what a project without its own file would get.
+4. Each field shows the value it would inherit. Its note says when a
+   machine ceiling or an environment variable changes the result.
+   Invalid text is marked on the field and blocks saving.
+5. Open **Effective settings** to filter all resolved values and their
    sources. To clear a single override, use the reset arrow on its row.
-5. Save with **Ctrl+S**. **Revert** discards edits in this scope. **F5**
-   reloads both files. If the file changed on disk, reload it before saving.
+6. Save with **Ctrl+S** or **Save changes**. **Revert** discards edits in
+   this scope. **Reload** reads both files again. If a file changed on
+   disk since Studio read it, saving is refused until you reload.
 
-**Export settings** writes a new portable file using the current draft.
-**Import** shows [the changes](config-compare.md) before loading a
-project file. The preview resolves both sets of values on the same machine.
-Select a row to see a requested value that exceeds local limits. **Use as draft**
-leaves the project file untouched until you save.
-A machine file cannot be imported as a project.
+**Export** writes a new portable file inside the project from the current
+draft. **Import** takes a file inside the project and shows
+[the changes](config-compare.md) before loading it. The preview resolves
+both sets of values on the same machine. Select a row to see a requested
+value that exceeds local limits. **Use as draft** leaves the project file
+untouched until you save. Saving an imported draft is refused if either
+settings file changed after the preview. A machine file cannot be
+imported as a project.
+
+Paths you type in Settings must stay inside the opened directory. Studio
+refuses symbolic links, existing destinations and a `PRAXIC_CONFIG` that
+points outside the project. The machine file in your configuration
+directory is the only file written elsewhere.
 
 ## Set up the same study from a terminal
 

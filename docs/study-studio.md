@@ -1,13 +1,16 @@
-# Trace observations in Studio
+# Trace observations in web Studio
 
-Start with the included signal-processing example from a source checkout.
-Choose a new directory. You need the full runner to execute the example
-and the [Studio extra](installation.md) to use the desktop window.
+Run the signal-processing example from a source checkout. Choose a new
+directory. The example uses the full runner. [Web Studio](web-studio.md)
+ships with it.
 
 ```sh
 python examples/smoothing_study.py signal
-praxic-studio --study signal/study.json
+praxic studio signal --view study
 ```
+
+You can also open a specific notebook with
+`praxic-studio --study signal/study.json`.
 
 The example compares mean and median filters on the same samples. It
 runs six branches, saves the outputs, draws a figure and checks a
@@ -15,19 +18,18 @@ runs six branches, saves the outputs, draws a figure and checks a
 and requires both stages to come from cache. The two runs have separate
 reports. The citation refers to branch 3 of the original report.
 
-![A median-filter observation, its links and the files behind it](images/study.png)
-
 ## Follow the evidence
 
 1. Choose **Check evidence**. Select **median-5** and follow **Contradicts**
    to the original hypothesis. A contradiction stays visible even when
    all the files match their recorded digests.
-2. Double-click a related note or press Enter. Use Alt+Left to return.
-   Search by ID, text or evidence path with Ctrl+F. Choose **Stale notes**
-   to find notes affected by changed files.
-3. Choose **Studies**, then **Check citation**. Select `median-5.json`
-   and `runs/first/report.json`. Checking the shorter `runs/point/report.json`
-   instead will find a different source digest, even when the value agrees.
+2. Follow the links in either direction and use **Back to previous note**.
+   Search by ID, text or evidence path, or filter by note kind. After a
+   check, **Stale notes** shows notes affected by changed files.
+3. Choose **Check citation**. Enter `median-5.json` and
+   `runs/first/report.json`, then choose **Verify**. Checking the shorter
+   `runs/point/report.json` instead will find a different source digest,
+   even when the value agrees.
 4. In a disposable copy, change `data/signal.csv` and check evidence again.
    The observation and its dependent claim are stale. A note that merely
    mentions the hypothesis in a support or contradiction link does not
@@ -40,31 +42,34 @@ original bytes. Append a new note to describe a new outcome.
 
 ## Write a note
 
-Start a study from the settings window under **Workflows**, or from
-**Studies** in any notebook. Choose a new JSON file in your project root.
-Use **Add note** or Ctrl+N for a question, hypothesis, observation or
-claim. Choose an ID that will still make sense to a collaborator.
+In **Study**, enter a project-relative notebook path and choose **Open**.
+If no notebook exists, give it a title and choose **Create study**. To
+start a separate notebook, choose **New study** and a new filename.
 
-Use **Link** to record support, contradiction or dependence on earlier
-notes. Only dependence propagates staleness. To attach a saved run, select
-**Run report** and choose its `report.json`. All files must be below
-the notebook's folder. Studio records their relative paths and hashes.
+Choose **Add note** and give the entry a durable ID, kind and statement.
+Use the link lists to record support, contradiction or dependence on earlier
+notes. Only dependence propagates staleness. For a saved run, select
+`run` and enter the path to its `report.json`. All attachments must live
+under the notebook's own folder. **Attach** records the relative path and
+hash for review before you choose **Append note**. Run reports may contain
+private machine details.
 
 If the notebook changes while you write, **Reload and keep draft** retains
-your text, links and file hashes. Review the refreshed targets, remove any
-flagged links and choose a new ID if needed. Adding a link again confirms
-the current version of its target. A changed file must be reviewed and
-attached again before it can replace the original selection.
+your text and file hashes. It clears links to changed or missing notes.
+Review the refreshed targets, link them again as needed and choose a new ID
+if yours is already taken. Remove and attach any changed file again after
+reviewing its new contents.
 
-You can also open a saved workflow's **Results**, select a metric, and
-choose **Add to study**. Review the proposed wording and attachment before
-appending. The note records the selected output and branch, including
-partial coverage. The attached report may contain private machine details.
+To save an observation directly from a Praxic run, open **Review**,
+select a branch and metric, then choose **Add note**. Studio proposes
+the branch and value and checks the report against the version you
+reviewed. Check the wording and attachment before appending. The saved
+report contains the run's coverage and may include private paths.
 
 ## Work with a colleague
 
-Use **Share** to preview a [study archive](study-sharing-studio.md). The
-default includes metadata and no evidence files. The example's
+Use **Pack study** to preview a [study archive](study-sharing-studio.md).
+The default includes metadata and no evidence files. The example's
 `notes.pack` includes the citation alone. A recipient can restore the
 notes, read them without executing any modules and see which evidence is
 missing. Give the original report only to approved readers. Use

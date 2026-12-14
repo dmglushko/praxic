@@ -1,11 +1,8 @@
-# Run a batch of experiments in Studio
+# Run a batch of experiments in web Studio
 
-Studio and the [queue CLI](queue.md) share a plan, status file and controls.
-The desktop window needs the [Studio extra](installation.md) and a Linux or
-WSL desktop with `taskset`. Opening a plan reads declarations. Starting a
-queue executes the selected code with your account permissions.
-
-![Six examples in a local queue, with two jobs using three cores and 3072 MiB](images/queue.png)
+The Queue tab and the [queue CLI](queue.md) share their plan format,
+status files and controls. Use Linux or WSL with `taskset`. Opening a
+plan only reads it. Running jobs executes trusted code as your user.
 
 ## Try two workflows
 
@@ -17,70 +14,71 @@ praxic new replication --preset stochastic-simulation
 praxic-studio --new-queue batch.json
 ```
 
-1. Choose **Add job**, keep **Workflow**, set the target to `reference`
-   and the job ID to `baseline`. Reserve 256 MiB and one core.
+1. In **New job**, enter `baseline` for Job ID and `reference` for Target.
+   Keep Workflow selected. Reserve 256 MiB and one core. Scroll down in
+   the editor and click **Apply job**.
 2. Add another workflow named `repeat` targeting `replication`. Enter
-   `baseline` under **After jobs**. This dependency controls execution
-   order. Each project reads its own declared inputs.
-3. Choose **Capacity**. Set a ceiling of one core and 512 MiB. Enter `[]`
-   to keep GPUs hidden, then apply. Leave a field blank to inherit it.
-4. Save the file. **Plan** checks dependencies, capacity and declared files
-   without importing any job's code. Review the resolved paths. Studio uses
-   the plan's directory as the working directory for settings and launches.
-5. Choose **Run queue** and enter `queues/first` as the new output directory.
-   Review the targets and equivalent terminal command. Confirm only if
-   you trust the scripts, modules and inputs.
+   `baseline` under **After jobs** and click **Apply job**. Dependencies
+   set execution order. Each project reads its own declared inputs.
+3. Under **Capacity**, set a ceiling of one core and 512 MiB. Enter `[]`
+   for GPU IDs to hide GPUs. Leave limits blank to inherit local settings.
+4. Choose **Save plan**. Set a new output directory such as `queues/first`.
+   **Plan** checks dependencies, capacity and declared files without
+   importing job code. Review the resolved paths and command.
+5. Choose **Run queue** and confirm the jobs, reservations, paths and
+   command. Studio repeats the plan check before launching and the runner
+   checks the approved digest before executing.
 
-You can also open an existing plan through **Workflows** in `praxic configure`,
-or by running `praxic-studio --queue batch.json`. Saving refuses to replace
-a plan edited on disk since you opened it. An edit that leaves all fields
-unchanged preserves the original resume fingerprint.
+Use **Open** for a plan relative to the Studio directory or run
+`praxic-studio --queue batch.json`. Select a job ID to edit or remove
+that job. Saving refuses stale edits. **New** starts a fresh plan at the
+entered path and refuses to replace an existing file.
+
+Studio runs the queue CLI with the selected project interpreter and the
+plan's parent directory as its working directory. Targets, script inputs,
+new output and pool paths are relative to the plan. Monitor and resume
+paths are relative to the Studio project. Keep the plan and all its
+targets, resource pools and outputs within that project. To work across
+projects, open their common parent with `praxic studio DIR`.
 
 ## Coordinate two queues
 
-Choose the same **Shared resource pool** directory in both launch dialogs
-to reserve disjoint cores and GPUs and share a memory budget. Give both
-queues the same effective capacity. Each job can request a different share.
-Use a dedicated local directory separate from the project cache, output
-and resume folders. See [pool requirements](queue-resources.md) before use.
+Choose the same **Shared pool** directory in both launch forms to reserve
+disjoint cores and GPUs and share a memory budget. Use the same effective
+capacity in both plans. Each job can request a different share. Use a
+dedicated local directory separate from the cache, output and resume
+folders. See [pool requirements](queue-resources.md) before use.
 
-Set a default in **Machine** under **Execution**. A launch override stays
-local to that run and does not change the portable plan. The preview
-includes the exact CPU IDs, GPU IDs and pool path. Confirm again if any
-of these change.
+A pool override applies to one launch. The preview includes CPU IDs,
+GPU IDs and pool path. Confirm again if any of these change. In the
+monitor, **Shared pool** asks before opening a pool recorded in a status
+file and shows a snapshot of allocations and remaining resources.
 
 ## Watch a run
 
-Keep the launching window open. The process runs in the foreground. To
-watch the same queue from a second window, including one started at the
-command line, use the directory that holds its status file.
+The monitor opens after launch. To reconnect, enter the queue output
+directory in the editor and choose **Monitor**, or run
 
 ```sh
 praxic-studio --monitor queues/first
 ```
 
-Select a row to see its dependencies, resource request and assigned
-devices. Capacity bars show reservations. Memory reservations guide
-admission and cannot stop a job from allocating more RAM. **View log**
-opens recent stdout or stderr for the selected attempt. **Results**
-opens a local saved report when the attempt has produced one.
+The monitor refreshes while the queue is active. Select a job ID for
+dependencies, resource requests, assigned devices, up to 64 KiB of
+recent stdout or stderr, and saved results when available. Reservations
+guide admission and cannot prevent a job from exceeding its memory
+budget. **Events** lists attempts. For a shared run, the reservation
+bars show this queue only.
 
-In a shared run, the main bars show only this queue. Choose **Shared pool**
-to see all active reservations and the remaining resources. The view
-updates while open. Hover over a queue name for its full output path.
-When opening a monitor from disk, check the displayed directory before
-choosing **Inspect pool**. Opening the monitor alone never reads that path.
-
-- **Pause** stops new admissions. Active jobs can complete or time out.
+- **Pause** stops new admissions. Active jobs can finish or time out.
 - **Continue** permits admissions again, subject to resource limits.
-- **Cancel queue** asks the runner to terminate active processes and
-  cancel pending work. A request can take time to reach the runner.
-- After the run ends, use **Resume** in the launching window to check
-  previous successes and rerun missing work in a new directory. Keep
-  previous outputs. The new status can refer back to them.
+- **Cancel queue** asks the runner to stop active and pending jobs.
+  Closing a browser tab does not cancel a run.
+- After completion, **Resume** in the launching view selects the previous
+  directory and suggests a fresh output directory. In a separate session,
+  reopen the plan, set **Resume from project directory** to the previous
+  output, and choose a new destination. Keep the previous outputs intact.
 
-The runner rechecks the approved plan, file digests and effective
-configuration before starting. Keep files stable during the run. A changed
-input detected before admission fails the job without charging an attempt.
-The [resume rules](queue.md) explain what happens after a change. For
-programmatic editing and confirmation, see [QueueDraft](queue-authoring.md).
+A changed input detected before admission fails the job without charging
+an attempt. The [resume rules](queue.md) explain what happens after a
+change. For programmatic editing, see [QueueDraft](queue-authoring.md).
