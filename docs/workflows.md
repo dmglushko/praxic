@@ -98,7 +98,8 @@ check the final claim, `evidence trace CLAIM_ID` to follow its inputs and
 Within a study, the content key covers argv, executable path, target and
 digest, fixed environment, conditions, code and input paths and bytes,
 timeout, output limit and declared outputs. Identical bytes under the same
-paths can match across artifact IDs. A hit verifies the producer and bytes,
+paths can match across artifact IDs. A hit checks the producer's archived
+code, inputs and output bytes,
 records the original execution and creates no attempt or new timing.
 Use [benchmark trials](comparisons.md) for fresh timings.
 

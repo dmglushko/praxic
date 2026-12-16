@@ -134,10 +134,16 @@ def _verify(source, study, request_id, execution_id, artifacts):
     outputs = execution.get("outputs")
     _check(isinstance(outputs, dict), "producer execution recorded no outputs")
     try:
-        declared = identity(request)["outputs"]
+        pinned = identity(request)
+        # A named hit may point to different inputs than the current request.
+        # Check the producer's archive even when its output still exists.
+        for sha in dict.fromkeys(entry["blob"] for entry in pinned["code"] + pinned["inputs"]):
+            source.blob(sha)
     except Error as exc:
         raise Error("corrupt", f"producer request {request_id}: {exc}") from None
-    _check(sorted(outputs) == declared, "producer outputs differ from its declared outputs")
+    _check(
+        sorted(outputs) == pinned["outputs"], "producer outputs differ from its declared outputs"
+    )
     expected = {name: execution.get(name + "_blob") for name in STREAMS}
     _check(not set(expected) & set(outputs), "an output uses a reserved stream name")
     expected.update(outputs)

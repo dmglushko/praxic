@@ -225,6 +225,19 @@ class FlowCacheTest(unittest.TestCase):
         forged = {**match, "binding": {**binding, "execution": "0" * 64}}
         self.assert_error("record_mismatch", flow_cache.hit, self.store, second, forged)
 
+    def test_named_hit_needs_the_original_code_and_inputs(self):
+        producer = self.request("original", cache_name="saved")
+        self.bind(producer)
+        current = self.fields("new", cache_name="saved", code=[], inputs=[])
+        for field in ("code", "inputs"):
+            with self.subTest(field=field):
+                sha = producer[field][0]["blob"]
+                data = self.store.blob(sha)
+                self.path("blobs", sha).unlink()
+                self.assert_error("corrupt", flow_cache.lookup, self.view(), current)
+                self.store.put_blob(data)
+        self.assertEqual(flow_cache.lookup(self.view(), current)["drift"], ["code", "inputs"])
+
     # Refresh and heads ---------------------------------------------------------
 
     def test_refresh_supersedes_and_replay_does_not_rebind(self):
