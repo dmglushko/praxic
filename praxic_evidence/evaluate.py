@@ -3,8 +3,8 @@
 from functools import lru_cache
 from pathlib import Path
 
-from . import __version__, rules
-from .records import ALL, BOUND, EQUALS, require, typed
+from . import __version__, comparison, rules
+from .records import ALL, BOUND, EQUALS, SPEEDUP, require, typed
 from .store import Error, canonical, digest
 
 
@@ -17,6 +17,7 @@ def checker():
         "version": __version__,
         "digest": digest(canonical(modules)),
         "rules_digest": modules["rules.py"],
+        "comparison_digest": modules["comparison.py"],
     }
 
 
@@ -84,6 +85,9 @@ class Evaluator:
         return result
 
     def _evaluate(self, claim):
+        if claim["predicate"] == SPEEDUP:
+            result = comparison.evaluate(self.view, claim)
+            return review(self.view, result, *sorted(self.view.dependencies[claim["id"]]))
         if claim["predicate"] == ALL:
             requirements = claim["requirements"]
             require(

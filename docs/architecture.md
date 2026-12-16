@@ -29,7 +29,7 @@ Two executions can have identical output bytes and different IDs.
 A request without a submission token always starts new work. Resubmitting the
 same token and request returns the first execution. A different request with
 the same token is rejected. An unfinished attempt under that token is reported
-as interrupted on resubmission. Never assume a process that outlived its
+as `unknown_outcome` on resubmission. Never assume a process that outlived its
 recorder has stopped. Inspect the machine before intentionally retrying it.
 
 The recorder executes trusted programs with no shell or stdin. The child
@@ -42,8 +42,7 @@ declared runtime path can change. There is no execution sandbox for `run`.
 Code and input capture accepts up to 1,024 files, 64 MiB apiece and 256 MiB
 combined. An import accepts one file up to 64 MiB. The recorder keeps at most
 16 MiB from each output stream, counts the rest, and rejects truncated or
-unsuccessful output as measurement evidence. A timeout is a wall-clock limit,
-not a storage or memory quota.
+unsuccessful output as measurement evidence. A timeout limits wall-clock time only.
 
 ## What follows
 
@@ -72,7 +71,7 @@ the applicable reference bound. The arithmetic uses exact integers. A bound
 larger than the limit leaves the question open. It does not show the actual
 error exceeded the limit.
 
-The checker scans all visible audits by reference subject, case and inclusive
+The checker scans all visible audits by estimate or reference subject, case and inclusive
 effective dates, independent of links chosen by contributors. Matching
 corrections can only widen a bound. The largest applicable bound wins.
 A tighter certificate needs a separate argument. An uncertain scope, unit

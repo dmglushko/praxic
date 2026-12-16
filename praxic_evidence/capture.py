@@ -36,7 +36,16 @@ from pathlib import Path
 
 from .store import Error, Store, canonical, digest
 
-__all__ = ["ENVIRONMENT", "STREAMS", "import_file", "read_artifact", "run"]
+__all__ = [
+    "ENVIRONMENT",
+    "PINNED",
+    "STREAMS",
+    "import_file",
+    "pinned_equal",
+    "prepare",
+    "read_artifact",
+    "run",
+]
 
 MAX_FILE_BYTES = 64 << 20  # one code, input or imported file
 MAX_TOTAL_FILE_BYTES = 256 << 20  # all code and input files of one request
@@ -51,9 +60,63 @@ POLL_SECONDS = 0.05
 
 ENVIRONMENT = {"LC_ALL": "C", "PATH": "/usr/bin:/bin"}
 STREAMS = ("stdout", "stderr")
+# Request fields fixed by what runs; ``token``, ``nonce``, ``retry_of`` and ``trial`` vary.
+PINNED = (
+    "argv",
+    "cwd",
+    "executable",
+    "executable_target",
+    "executable_digest",
+    "environment",
+    "code",
+    "inputs",
+    "conditions",
+    "timeout_ms",
+    "output_limit",
+)
 
 
 # --- Public API ---------------------------------------------------------------
+
+
+def prepare(
+    store: Store,
+    argv: list[str],
+    *,
+    cwd: Path,
+    code=(),
+    inputs=(),
+    conditions=None,
+    timeout=None,
+) -> dict:
+    """Validate a command and return its ``PINNED`` request fields.
+
+    Hashes the executable and stores the code and input files as blobs, so
+    two preparations are equal exactly when the same bytes would run the same
+    way. Nothing else is written.
+    """
+    cwd = _directory(cwd)
+    argv = _argv(argv)
+    executable = os.path.join(cwd, argv[0])
+    target, executable_digest = _executable(executable)
+    files = _read_files(cwd, code, inputs)
+    if conditions is not None:
+        if not isinstance(conditions, dict):
+            raise Error("invalid_argument", "conditions must be a JSON object or None")
+        canonical(conditions)
+    return {
+        "argv": argv,
+        "cwd": cwd,
+        "executable": executable,
+        "executable_target": target,
+        "executable_digest": executable_digest,
+        "environment": dict(ENVIRONMENT),
+        "code": [{"path": p, "blob": store.put_blob(d)} for p, d in files["code"]],
+        "inputs": [{"path": p, "blob": store.put_blob(d)} for p, d in files["inputs"]],
+        "conditions": conditions,
+        "timeout_ms": _timeout(timeout),
+        "output_limit": MAX_OUTPUT_BYTES,
+    }
 
 
 def run(
@@ -68,6 +131,8 @@ def run(
     token=None,
     retry_of=None,
     timeout=None,
+    trial=None,
+    expected=None,
 ) -> dict:
     """Run ``argv`` once and record it. Return the run result described in ``_result``.
 
@@ -75,43 +140,66 @@ def run(
     a submission: the same token and request return the recorded result
     (``duplicate`` true) without running again, and the same token with a
     different request raises ``token_conflict``. A submission whose earlier
-    attempt never recorded an outcome is closed as ``interrupted`` rather than
+    attempt never recorded an outcome is marked ``unknown_outcome`` rather than
     run again. ``retry_of`` names an earlier execution this one deliberately
     repeats.
+
+    ``trial`` (a JSON object naming ``target`` and optional ``approval``
+    records) is stored in the request, which then cites those records as
+    parents. ``expected`` holds ``PINNED`` fields the prepared request must
+    equal exactly; otherwise ``target_changed`` is raised before anything is
+    recorded. Without these arguments the request is unchanged.
     """
-    cwd = _directory(cwd)
-    argv = _argv(argv)
-    executable = os.path.join(cwd, argv[0])
-    target, executable_digest = _executable(executable)
-    files = _read_files(cwd, code, inputs)
-    if conditions is not None:
-        if not isinstance(conditions, dict):
-            raise Error("invalid_argument", "conditions must be a JSON object or None")
-        canonical(conditions)
+    fields = prepare(
+        store, argv, cwd=cwd, code=code, inputs=inputs, conditions=conditions, timeout=timeout
+    )
+    if expected is not None and not pinned_equal(fields, expected):
+        changed = [k for k in PINNED if _differs(fields, expected, k)]
+        raise Error(
+            "target_changed", f"command differs from its pinned target: {', '.join(changed)}"
+        )
     if retry_of is not None:
         _expect(store, retry_of, "execution")
     token_digest = _token(token)
-    fields = {
-        "argv": argv,
-        "cwd": cwd,
-        "executable": executable,
-        "executable_target": target,
-        "executable_digest": executable_digest,
-        "environment": dict(ENVIRONMENT),
-        "code": [{"path": p, "blob": store.put_blob(d)} for p, d in files["code"]],
-        "inputs": [{"path": p, "blob": store.put_blob(d)} for p, d in files["inputs"]],
-        "conditions": conditions,
-        "timeout_ms": _timeout(timeout),
-        "output_limit": MAX_OUTPUT_BYTES,
-        "token": token_digest,
-        "retry_of": retry_of,
-        "nonce": None if token is not None else secrets.token_hex(16),
-    }
+    fields.update(
+        token=token_digest,
+        retry_of=retry_of,
+        nonce=None if token is not None else secrets.token_hex(16),
+    )
     parents = [retry_of] if retry_of is not None else []
+    if trial is not None:
+        if not isinstance(trial, dict) or not isinstance(trial.get("target"), str):
+            raise Error("invalid_argument", "trial must be a JSON object naming a target")
+        canonical(trial)
+        fields["trial"] = trial
+        parents += [trial["target"]] + ([trial["approval"]] if trial.get("approval") else [])
     if token_digest is None:
         return _execute(store, study, store.add("request", study, fields, parents=parents))
     with store.lock("token:" + token_digest):
         return _submit(store, study, fields, parents, token_digest)
+
+
+def pinned_equal(request: dict, expected: dict) -> bool:
+    """Return whether both dicts hold every ``PINNED`` field with canonically equal values."""
+    if not isinstance(request, dict) or not isinstance(expected, dict):
+        return False
+    if any(k not in request or k not in expected for k in PINNED):
+        return False
+    try:
+        return canonical({k: request[k] for k in PINNED}) == canonical(
+            {k: expected[k] for k in PINNED}
+        )
+    except Error:
+        return False
+
+
+def _differs(fields, expected, key):
+    if not isinstance(expected, dict):
+        return True
+    try:
+        return key not in expected or canonical(fields[key]) != canonical(expected[key])
+    except Error:
+        return True
 
 
 def import_file(store: Store, study: str, path: Path) -> dict:
@@ -209,8 +297,8 @@ def _submit(store, study, fields, parents, token_digest):
             study,
             request,
             attempts[0],
-            "interrupted",
-            error="attempt has no recorded outcome; the recorder stopped during the run",
+            "unknown_outcome",
+            error="The recorder stopped. Check for a surviving child before an explicit retry.",
         )
     else:
         return _execute(store, study, request)
@@ -357,6 +445,7 @@ def _artifacts(store, study, execution, existing):
 def _result(request, execution, artifacts, *, duplicate):
     return {
         "request": request["id"],
+        "attempt": execution["attempt"],
         "execution": execution["id"],
         "stdout": artifacts["stdout"],
         "stderr": artifacts["stderr"],

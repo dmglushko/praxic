@@ -150,7 +150,7 @@ class CaptureTest(unittest.TestCase):
             "token_conflict", self.python, "pass", token="t", conditions={"seed": True}
         )
 
-    def test_crash_after_launch_is_closed_as_interrupted(self):
+    def test_crash_after_launch_has_unknown_outcome(self):
         source = "open('count', 'a').write('x')"
         real_add = self.store.add
 
@@ -164,7 +164,8 @@ class CaptureTest(unittest.TestCase):
         self.assertEqual(self.kinds(), ["attempt", "request"])
         result = self.python(source, token="t2")
         self.assertEqual(
-            (result["status"], result["duplicate"], result["stdout"]), ("interrupted", True, None)
+            (result["status"], result["duplicate"], result["stdout"]),
+            ("unknown_outcome", True, None),
         )
         self.assertEqual((self.root / "count").read_text(), "x")
         self.assertEqual(self.python(source, token="t2")["execution"], result["execution"])

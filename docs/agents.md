@@ -31,9 +31,9 @@ The original verdict and its inventory are accessible using `show "$before"`.
 
 ## Command reference
 
-All operations emit JSON by default. `--json` selects compact JSON.
+Use `brief CLAIM [--at VERDICT]` for a short text summary. Other commands emit JSON by default. `--json` selects compact JSON.
 Successful inspection exits 0 even for a negative or unresolved result.
-Read `status` and `issues`. A recorded unsuccessful run exits 1 with
+Read `status` and `issues`. A recorded unsuccessful run or trial exits 1 with
 the execution result on stdout. Invalid requests exit 2 with a JSON
 diagnostic on stderr. Use `COMMAND --help` for the argument list.
 
@@ -72,6 +72,12 @@ studies. Omitting the case or dates extends coverage to all cases or times.
 An audit of the estimate calls its use in an accuracy argument into question.
 An exact equality describes the bytes observed, irrespective of calibration.
 
+## Compare repeated trials
+
+See [process comparisons](comparisons.md) for `target`, `approve`, `trial`,
+`reuse`, `exclude`, `inventory` and `compare`. Trials execute trusted plans.
+The `fresh` scope has stricter requirements than `recorded`.
+
 ## Reading an answer
 
 - `supported` means at least one sufficient argument or the direct predicate
@@ -81,7 +87,7 @@ An exact equality describes the bytes observed, irrespective of calibration.
 - `unknown` means evidence is unavailable, corrupt, unverified or challenged.
   Inspect the relevant record IDs. Restore the original bytes or supply a
   separate justification. Never replace existing evidence in place.
-- `refuted` means a direct test such as exact equality is false.
+- `refuted` means a direct test such as exact equality or a fully observed timing threshold is false.
 
 An unreadable metadata file could be an unlinked audit. It blocks a positive
 verdict. A corrupt data blob affects only arguments that read that blob.

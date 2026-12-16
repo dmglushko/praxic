@@ -40,6 +40,7 @@ command name.
 
 ## Read the record
 
+- [Compare repeated solver runs and audit timing reuse](docs/comparisons.md)
 - [Agent commands and examples](docs/agents.md)
 - [Data model, checks and trust assumptions](docs/architecture.md)
 - [Milestones](docs/roadmap.md) and [design decisions](docs/decisions.md)

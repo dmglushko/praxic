@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, capture, measurements, records
+from . import __version__, benchmark, brief, capture, measurements, records, targets
 from .evaluate import Evaluator
 from .graph import View
 from .store import Error, Store, canonical, parse
@@ -82,12 +82,50 @@ def parser():
         p.add_argument(field)
         p.add_argument("--reason", required=True)
 
+    p = command("target", "Pin a comparison plan and the programs it declares")
+    p.add_argument("plan", type=Path)
+    p.add_argument("--supersedes")
+    p = command("approve", "Record local approval of an immutable target and the visible snapshot")
+    p.add_argument("target")
+    p.add_argument("--reason", required=True)
+    for name in ("trial", "reuse"):
+        p = command(
+            name,
+            "Run one trusted pinned command"
+            if name == "trial"
+            else "Record explicit reuse of a previous output",
+        )
+        p.add_argument("target")
+        p.add_argument("--method", choices=benchmark.METHODS, required=True)
+        p.add_argument("--case", required=True)
+        p.add_argument("--rep", type=int, required=True)
+        p.add_argument("--approval")
+        if name == "trial":
+            p.add_argument("--token")
+            p.add_argument("--retry-of")
+        else:
+            p.add_argument("--artifact", required=True)
+            p.add_argument("--reason", required=True)
+    p = command("exclude", "Account for a failed execution and its successful retry")
+    p.add_argument("execution")
+    p.add_argument("--replacement", required=True)
+    p.add_argument("--reason", required=True)
+    p = command("inventory", "Pin a separate list of expected attempts and reuses")
+    p.add_argument("target")
+    p.add_argument("file", type=Path)
+    p.add_argument("--source", required=True)
+    p = command("compare", "Claim a fixed ratio of sums of process elapsed times")
+    p.add_argument("target")
+    p.add_argument("--approval")
+    p.add_argument("--inventory")
+    p.add_argument("--scope", choices=("recorded", "fresh"), default="fresh")
     p = command("list", "Find records in all studies")
     p.add_argument("--kind")
     p.add_argument("--in-study")
     command("show", "Show one record as saved").add_argument("key")
     for name, purpose in (
         ("use", "Assess a claim"),
+        ("brief", "Summarize a claim and next checks"),
         ("save", "Save an immutable assessment"),
         ("impact", "Find downstream claims"),
         ("trace", "Trace a claim to its sources"),
@@ -101,6 +139,13 @@ def parser():
 
 
 WRITES = {
+    "target": targets.target,
+    "approve": targets.approve,
+    "trial": targets.trial,
+    "reuse": benchmark.reuse,
+    "exclude": benchmark.exclude,
+    "inventory": benchmark.inventory,
+    "compare": benchmark.compare,
     "run": capture.run,
     "import": capture.import_file,
     "measure": measurements.measure,
@@ -167,7 +212,15 @@ def dispatch(store, study, command, **args):
         return evaluator.impact(key, before)
     if command == "save":
         return evaluator.save(key)
-    return evaluator.use(key)
+    assessment = evaluator.use(key)
+    if command == "brief":
+        return {
+            "text": brief.render(assessment),
+            "id": key,
+            "status": assessment["status"],
+            "snapshot": view.snapshot,
+        }
+    return assessment
 
 
 def main(argv=None):
@@ -176,11 +229,13 @@ def main(argv=None):
         compact = args.pop("json")
         command = args["command"]
         result = dispatch(Store(args.pop("root")), **args)
-        if compact:
+        if command == "brief" and not compact:
+            print(result["text"])
+        elif compact:
             print(canonical(result).decode("utf-8"))
         else:
             print(json.dumps(result, indent=2, ensure_ascii=False))
-        return int(command == "run" and result["status"] != "succeeded")
+        return int(command in ("run", "trial") and result["status"] != "succeeded")
     except (Error, OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
         code = (
             exc.code

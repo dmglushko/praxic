@@ -101,7 +101,7 @@ stages. Neither alternative has a comparative trial here.
 
 ## D10. Start the new design with a local recorder and evidence checker
 
-**Stage 1 implemented.** Build separately from the
+**Stages 1 and 2 implemented.** Build separately from the
 existing application. An external agent chooses experiments. Start with
 an isolated Python 3.11+ standard-library CLI, immutable JSON records,
 SHA-256 blobs and an in-memory index. Keep submission retries distinct
@@ -121,6 +121,21 @@ order to snapshot and approval IDs. Independent coverage remains unknown
 without an external inventory or witness. Defer scheduling and automatic
 dispute resolution. Revisit them if measured coordination costs or a
 case requiring resolution of nested objections justify the added scope.
+
+## D11. Count original executions and separate chronology from coverage
+
+**Adopted.** A replayed timing can be linked after approval even though its
+source predates the target. During review a single run could also fill
+multiple repetitions. Each comparison now follows the timing to its original
+execution, counts it at most once and checks the approval against that
+origin. Reuse remains useful for checking the output bytes. See
+[comparison controls](../tests/test_ratio.py) and [approval, retry and
+coverage tests](../tests/test_reconciliation.py).
+
+The first version only compares process elapsed time. It does not infer a
+distribution of future runtimes. Excluding a timeout may remove the slowest
+case and therefore prevents a fresh comparison. Revisit this rule for a
+specific analysis that models censored measurements.
 
 ## Considered, with no recorded comparative trial
 

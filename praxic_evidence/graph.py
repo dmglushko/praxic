@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 
-from .records import BOUND, applies, check_scope, require, typed
+from .records import BOUND, SPEEDUP, applies, check_scope, require, typed
 from .store import Error, canonical, digest
 
 
@@ -14,6 +14,21 @@ def check_index_fields(row):
         "disposition": ("objection",),
     }.get(row["kind"], ()):
         require(row.get(field) in row["parents"], f"Missing {field} link", "corrupt")
+    if row["kind"] in {"request", "reuse"} and row.get("trial") is not None:
+        trial = row["trial"]
+        require(trial["target"] in row["parents"], "Invalid trial target", "corrupt")
+        require(
+            isinstance(trial["case"], str)
+            and isinstance(trial["method"], str)
+            and type(trial["rep"]) is int
+            and "approval" in trial,
+            "Invalid trial selection",
+            "corrupt",
+        )
+    if row["kind"] in {"attempt", "execution"}:
+        require(row.get("request") in row["parents"], "Missing request link", "corrupt")
+    if row["kind"] == "exclusion" or (row["kind"] == "claim" and row.get("predicate") == SPEEDUP):
+        require(row["target"] in row["parents"], "Missing target link", "corrupt")
     if row["kind"] == "audit":
         check_scope(row)
     if row["kind"] == "measurement":
@@ -23,6 +38,34 @@ def check_index_fields(row):
         require(row["reference"] in row["parents"], "Invalid reference link", "corrupt")
     if row["kind"] == "claim" and row.get("predicate") == BOUND:
         require(row.get("measurement") in row["parents"], "Invalid measurement link", "corrupt")
+
+
+def streams(view):
+    """Include *all* requests, attempts and uses in the target, even unlinked failures."""
+    per_target = defaultdict(set)
+    requests = {}
+    for kind in ("request", "reuse"):
+        for row in view.by_kind[kind]:
+            info = row.get("trial")
+            if info:
+                per_target[info["target"]].add(row["id"])
+                if kind == "request":
+                    requests[row["id"]] = info["target"]
+    for kind in ("attempt", "execution"):
+        for row in view.by_kind[kind]:
+            if row["request"] in requests:
+                per_target[requests[row["request"]]].add(row["id"])
+    for row in view.by_kind["exclusion"]:
+        per_target[row["target"]].add(row["id"])
+    return per_target
+
+
+def link(view):
+    events = streams(view)
+    for claim in view.by_kind["claim"]:
+        if claim.get("predicate") == SPEEDUP:
+            view.dependencies[claim["id"]].update(events[claim["target"]])
+    return events
 
 
 class View:
@@ -87,6 +130,7 @@ class View:
                 self.dependencies[row["objection"]].add(key)
             else:
                 direct.update(row["parents"])
+        self.streams = link(self)
         for child, parents in self.dependencies.items():
             for parent in parents:
                 self.consumers[parent].add(child)

@@ -4,6 +4,7 @@ from datetime import date
 
 from .store import Error
 
+SPEEDUP = "ratio-of-sums/v1"
 BOUND = "absolute-error/v1"
 TRIANGLE = "triangle/v1"
 ALL = "all/v1"
