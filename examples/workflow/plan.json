@@ -1,0 +1,22 @@
+{
+  "max_steps": 2,
+  "wall_seconds": 30,
+  "steps": [
+    {
+      "name": "first",
+      "argv": ["/usr/bin/python3", "-B", "cool.py", "1"],
+      "code": ["cool.py"],
+      "files": ["state.json"],
+      "outputs": ["next.json"],
+      "cache": "use"
+    },
+    {
+      "name": "second",
+      "argv": ["/usr/bin/python3", "-B", "cool.py", "1"],
+      "code": ["cool.py"],
+      "inputs": {"state.json": {"step": "first", "output": "next.json"}},
+      "outputs": ["next.json"],
+      "cache": "use"
+    }
+  ]
+}

@@ -28,6 +28,11 @@ def check_index_fields(row):
         )
     if row["kind"] in {"attempt", "execution"}:
         require(row.get("request") in row["parents"], "Missing request link", "corrupt")
+    if row["kind"] == "cache_binding" and row.get("supersedes") is not None:
+        require(row["supersedes"] in row["parents"], "Missing binding link", "corrupt")
+    if row["kind"] == "request" and row.get("workflow") is not None:
+        require(row["workflow"] in row["parents"], "Missing workflow link", "corrupt")
+        require(nonempty(row.get("step")), "Missing workflow step", "corrupt")
     if row["kind"] == "exclusion" or (row["kind"] == "claim" and row.get("predicate") == SPEEDUP):
         require(row["target"] in row["parents"], "Missing target link", "corrupt")
     if row["kind"] == "audit":
@@ -75,6 +80,7 @@ class View:
     def __init__(self, store, at=None):
         self.store = store
         self.records = {}
+        self.verdict_ids = set()
         self.errors = {}
         self.by_kind = defaultdict(list)
         self.arguments = defaultdict(list)
@@ -101,6 +107,7 @@ class View:
                 continue
             kind = row["kind"]
             if kind == "verdict":
+                self.verdict_ids.add(key)
                 continue
             self.records[key] = row
             self.by_kind[kind].append(row)
@@ -134,6 +141,9 @@ class View:
                 self.dependencies[row["target"]].add(key)
             elif row["kind"] == "disposition":
                 self.dependencies[row["objection"]].add(key)
+            elif row["kind"] == "cache_binding":
+                # The previous value of a name did not produce the new bytes.
+                direct.update(set(row["parents"]) - {row.get("supersedes")})
             else:
                 direct.update(row["parents"])
         self.streams = link(self)
@@ -147,6 +157,17 @@ class View:
         if key not in self.records:
             raise Error("not_found", f"Record {key} unavailable in snapshot {self.snapshot}")
         return self.records[key]
+
+    def require_complete(self):
+        """Block launches that could duplicate missing work or reuse an older binding."""
+        require(not self.errors, f"Unreadable records: {', '.join(sorted(self.errors))}", "corrupt")
+        for row in self.records.values():
+            for parent in row["parents"]:
+                require(
+                    parent in self.records or parent in self.verdict_ids,
+                    f"Record {row['id']} cites missing {parent}",
+                    "corrupt",
+                )
 
     def blob(self, key):
         return self.store.blob(key)

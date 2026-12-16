@@ -221,12 +221,14 @@ def import_file(store: Store, study: str, path: Path) -> dict:
     )
 
 
-def read_artifact(store: Store, artifact: dict) -> bytes:
+def read_artifact(store: Store, artifact: dict, *, diagnostic: bool = False) -> bytes:
     """Return an artifact's bytes after checking that it can serve as evidence.
 
     The record must match the store, a captured artifact must be the complete
     output of a succeeded execution that recorded the same blob, and the blob
-    must match its hash.
+    must match its hash. Diagnostic reads additionally permit the recorded
+    portion of stdout or stderr from a failed or truncated process. Evidence
+    extractors always use the stricter default.
     """
     if not isinstance(artifact, dict):
         raise Error("invalid_record", "artifact must be a record dict")
@@ -234,30 +236,56 @@ def read_artifact(store: Store, artifact: dict) -> bytes:
     if record != artifact:
         raise Error("record_mismatch", f"artifact differs from stored record {record['id']}")
     origin, stream = record.get("origin"), record.get("stream")
+    if diagnostic and (origin != "captured" or stream not in STREAMS):
+        raise Error("invalid_record", "Diagnostic reads require captured stdout or stderr")
     if origin == "imported":
         if record.get("execution") is not None or stream is not None:
             raise Error("invalid_record", "imported artifact must not cite an execution or stream")
+    elif origin == "reused":
+        hit = _expect(store, record.get("hit"), "cache_hit")
+        original = _expect(store, record.get("original"), "artifact")
+        binding = _expect(store, hit["binding"], "cache_binding")
+        name = original["source"] if stream == "file" else stream
+        if (
+            original["origin"] != "captured"
+            or original["id"] not in record["parents"]
+            or hit["id"] not in record["parents"]
+            or original["execution"] != hit["execution"]
+            or hit["execution"] != binding["execution"]
+            or hit["artifacts"] != binding["artifacts"]
+            or hit["artifacts"].get(name) != original["id"]
+            or any(record.get(k) != original[k] for k in ("blob", "execution", "stream", "source"))
+        ):
+            raise Error("invalid_record", "Reused artifact does not match its producer")
+        _expect(store, hit["request"], "request")
+        return read_artifact(store, original)
     elif origin == "captured":
-        if stream not in STREAMS:
+        if stream not in (*STREAMS, "file"):
             raise Error("invalid_record", f"captured artifact has invalid stream: {stream!r}")
         execution = _expect(store, record.get("execution"), "execution")
-        if execution["id"] not in record["parents"] or execution.get(
-            stream + "_blob"
-        ) != record.get("blob"):
+        expected = (
+            execution.get("outputs", {}).get(record["source"])
+            if stream == "file"
+            else execution.get(stream + "_blob")
+        )
+        if execution["id"] not in record["parents"] or expected != record.get("blob"):
             raise Error("invalid_record", "captured artifact does not match its execution's output")
         attempt = _expect(store, execution.get("attempt"), "attempt")
         _expect(store, execution.get("request"), "request")
         if attempt.get("request") != execution.get("request"):
             raise Error("invalid_record", "execution attempt belongs to a different request")
+        if diagnostic:
+            if record.get("truncated") is not execution.get(stream + "_truncated"):
+                raise Error("invalid_record", "Inconsistent stream truncation flag")
+            return store.blob(record["blob"])
         if execution.get("status") != "succeeded":
             raise Error(
                 "unsuccessful_execution",
                 f"execution {execution['id']} ended with status {execution.get('status')!r}",
             )
-        if (
-            execution.get(stream + "_truncated") is not False
-            or record.get("truncated") is not False
-        ):
+        if (stream != "file" and execution.get(stream + "_truncated") is not False) or record.get(
+            "truncated"
+        ) is not False:
             raise Error(
                 "truncated_output", f"{stream} of execution {execution['id']} was truncated"
             )
@@ -272,6 +300,9 @@ def read_artifact(store: Store, artifact: dict) -> bytes:
 def _submit(store, study, fields, parents, token_digest):
     """Under the token lock: reuse, close or start the token's single request."""
     records = [store.get(i) for i in store.ids()]
+    ids = {row["id"] for row in records}
+    if any(key not in ids for row in records for key in row["parents"]):
+        raise Error("corrupt", "Missing record could hide a previous submission")
     claimed = [r for r in records if r["kind"] == "request" and r.get("token") == token_digest]
     if not claimed:
         return _execute(store, study, store.add("request", study, fields, parents=parents))

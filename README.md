@@ -5,8 +5,13 @@ An external agent chooses what to run. Another agent can ask which assumptions a
 finding depends on, which conclusions a correction affects, and which of them
 still have independent support.
 
-This is the new local evidence CLI. The previous Studio and workflow
-implementation is preserved at [dc6cbc8](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9).
+Run a local workflow from an ordered JSON plan or choose each step in Python.
+Each step can run fresh, reuse verified files or look up a named result.
+Praxic connects each output to its producer and flags changes behind a
+reused name on dependent claims. See the [two-step and adaptive examples](examples/workflow/README.md).
+
+The previous Studio and workflow implementation is preserved on the local
+branch `dm/pre-ai-first` at [dc6cbc8](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9).
 The two data formats are separate.
 
 ## Try it
@@ -40,6 +45,7 @@ command name.
 
 ## Read the record
 
+- [Plan, run, cache and resume a workflow](docs/workflows.md)
 - [Compare repeated solver runs and audit timing reuse](docs/comparisons.md)
 - [Agent commands and examples](docs/agents.md)
 - [Verify a calibrated bound with optional Lean](docs/formal.md)

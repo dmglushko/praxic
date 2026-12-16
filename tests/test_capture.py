@@ -138,6 +138,13 @@ class CaptureTest(unittest.TestCase):
         self.assertNotEqual(first["execution"], second["execution"])
         self.assertEqual((self.root / "count").read_text(), "xx")
 
+    def test_partial_export_cannot_make_a_token_launch_twice(self):
+        source = "open('count', 'a').write('x')"
+        result = self.python(source, token="submitted")
+        (self.store.path / "records" / (result["request"] + ".json")).unlink()
+        self.assert_error("corrupt", self.python, source, token="submitted")
+        self.assertEqual((self.root / "count").read_text(), "x")
+
     def test_require_explicit_interpreter(self):
         self.write("script", "#!/usr/bin/env python3\n", mode=0o755)
         self.assert_error(

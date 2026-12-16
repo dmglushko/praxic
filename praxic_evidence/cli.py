@@ -1,11 +1,22 @@
 """One local command line. Only explicit writes create records."""
 
 import argparse
+import base64
 import json
 import sys
 from pathlib import Path
 
-from . import __version__, benchmark, brief, capture, formal, measurements, records, targets
+from . import (
+    __version__,
+    benchmark,
+    brief,
+    capture,
+    formal,
+    measurements,
+    records,
+    targets,
+    workflow,
+)
 from .evaluate import Evaluator
 from .graph import View
 from .store import Error, Store, canonical, parse
@@ -30,6 +41,17 @@ def parser():
         return commands.add_parser(name, help=help_text, description=help_text)
 
     command("init", "Create the local evidence store")
+    flows = command("flow", "Plan, run or resume a local workflow").add_subparsers(
+        dest="action", required=True
+    )
+    for action, purpose in (
+        ("plan", "Inspect known cache matches without writes"),
+        ("run", "Run trusted steps or resume the same ID"),
+    ):
+        p = flows.add_parser(action, help=purpose)
+        p.add_argument("plan", type=Path)
+        p.add_argument("--run-id", required=action == "run")
+    flows.add_parser("status", help="Inspect a recorded workflow").add_argument("run_id")
     p = command("run", "Capture an explicit command. Use -- /path/to/program ARG ...")
     p.add_argument("--cwd", type=Path, default=Path.cwd())
     p.add_argument("--code", action="append", default=[])
@@ -134,6 +156,9 @@ def parser():
     p.add_argument("--kind")
     p.add_argument("--in-study")
     command("show", "Show one record as saved").add_argument("key")
+    p = command("read", "Stream verified artifact bytes to stdout, or Base64 with --json")
+    p.add_argument("key")
+    p.add_argument("--diagnostic", action="store_true", help="Allow failed or partial stream logs")
     for name, purpose in (
         ("use", "Assess a claim"),
         ("brief", "Summarize a claim and next checks"),
@@ -173,6 +198,9 @@ WRITES = {
 
 
 def dispatch(store, study, command, **args):
+    if command == "flow":
+        action = {"plan": workflow.plan, "run": workflow.run, "status": workflow.status}
+        return action[args.pop("action")](store, study, **args)
     if command == "init":
         store.root.mkdir(parents=True, exist_ok=True)
         store.init()
@@ -208,12 +236,29 @@ def dispatch(store, study, command, **args):
                         "subject",
                         "status",
                         "text",
+                        "run_id",
+                        "step",
+                        "cache_name",
+                        "scope",
                     )
                     if k in row
                 }
             )
         return {"records": results}
     key = args["key"]
+    if command == "read":
+        record = store.get(key)
+        data = capture.read_artifact(store, record, diagnostic=args["diagnostic"])
+        return {
+            "id": key,
+            "blob": record["blob"],
+            "origin": record["origin"],
+            "execution": record["execution"],
+            "stream": record["stream"],
+            "truncated": record["truncated"],
+            "diagnostic": args["diagnostic"],
+            "data": data,
+        }
     if command == "lean-inputs":
         return formal.inputs(store, key)
     if command == "show":
@@ -244,6 +289,11 @@ def main(argv=None):
         compact = args.pop("json")
         command = args["command"]
         result = dispatch(Store(args.pop("root")), **args)
+        if command == "read":
+            if not compact:
+                sys.stdout.buffer.write(result["data"])
+                return 0
+            result["base64"] = base64.b64encode(result.pop("data")).decode("ascii")
         if command == "brief" and not compact:
             print(result["text"])
         elif compact:
@@ -252,6 +302,8 @@ def main(argv=None):
             print(json.dumps(result, indent=2, ensure_ascii=False))
         if command == "verify-lean":
             return int(result["status"] != "accepted")
+        if command == "flow" and args["action"] == "run":
+            return int(result["status"] != "succeeded")
         return int(command in ("run", "trial") and result["status"] != "succeeded")
     except (Error, OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
         code = (

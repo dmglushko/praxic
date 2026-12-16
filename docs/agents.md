@@ -31,9 +31,11 @@ The original verdict and its inventory are accessible using `show "$before"`.
 
 ## Command reference
 
-Use `brief CLAIM [--at VERDICT]` for a short text summary. Other commands emit JSON by default. `--json` selects compact JSON.
+Use `brief CLAIM [--at VERDICT]` for a short text summary. `read ARTIFACT` emits
+the raw bytes. Other commands emit JSON by default. `--json` selects compact
+JSON and encodes artifact bytes as Base64.
 Successful inspection exits 0 even for a negative or unresolved result.
-Read `status` and `issues`. A recorded unsuccessful run or trial exits 1 with
+Read `status` and `issues`. An unsuccessful `run`, `trial` or `flow run` exits 1 with
 the execution result on stdout. Invalid requests exit 2 with a JSON
 diagnostic on stderr. Use `COMMAND --help` for the argument list.
 
@@ -52,6 +54,8 @@ diagnostic on stderr. Use `COMMAND --help` for the argument list.
 | Record a trusted resolution | `dispose OBJECTION --reason TEXT` |
 | Explicitly save an evaluation | `save CLAIM [--at VERDICT]` |
 | Inspect the catalog | `list [--kind KIND] [--in-study NAME]`, `show ID` |
+| Retrieve verified bytes | `read ARTIFACT`, `read ARTIFACT --diagnostic` for failed or partial process logs |
+| Preview, run or resume a workflow | `flow plan PLAN [--run-id NAME]`, `flow run PLAN --run-id NAME`, `flow status NAME` |
 | Recheck using the current checker | `use CLAIM [--at VERDICT]` |
 | Follow dependencies | `trace ID [--at VERDICT]`, `impact ID [--at VERDICT] [--since VERDICT]` |
 
@@ -71,6 +75,19 @@ Assumptions and audits accept optional `--case`, `--since` and `--until`
 studies. Omitting the case or dates extends coverage to all cases or times.
 An audit of the estimate calls its use in an accuracy argument into question.
 An exact equality describes the bytes observed, irrespective of calibration.
+
+## Continue an experiment
+
+Start with `list --kind workflow_run` to find the study and run ID. Pass
+`--study NAME` before `flow status RUN_ID`. A [local workflow](workflows.md)
+can use earlier files or measurements and record why it chose the next step.
+Use the same run ID to resume. Use a new ID for a separate experiment.
+Inspect `cached` and `drift` before relying on reused outputs.
+
+Use `list --kind verdict` to find historical checks. `show VERDICT` returns the
+saved assessment. `brief CLAIM --at VERDICT` rechecks that inventory against
+the files available now. A missing blob can change the answer even if the
+inventory digest is unchanged.
 
 ## Compare repeated trials
 

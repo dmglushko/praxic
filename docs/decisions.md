@@ -101,7 +101,7 @@ stages. Neither alternative has a comparative trial here.
 
 ## D10. Start the new design with a local recorder and evidence checker
 
-**Stages 1 and 2 implemented.** Build separately from the
+**Adopted.** Build separately from the
 existing application. An external agent chooses experiments. Start with
 an isolated Python 3.11+ standard-library CLI, immutable JSON records,
 SHA-256 blobs and an in-memory index. Keep submission retries distinct
@@ -115,10 +115,11 @@ correction even if the author omitted the objection link. Preserve prior
 assessments, independent support and unrelated results. Validate blobs
 per query so one corrupt file cannot disable all inspection.
 
-Next test benchmark coverage and explicit reuse, then add an optional
-Lean verifier before the new design's first release. Tie local approval
+The [benchmark](comparisons.md) and [optional Lean verifier](formal.md)
+share the store. Tie local approval
 order to snapshot and approval IDs. Independent coverage remains unknown
-without an external inventory or witness. Defer scheduling and automatic
+without an external inventory or witness. See [D13](#d13-keep-workflow-resume-separate-from-result-reuse)
+for local execution. Defer remote scheduling and automatic
 dispute resolution. Revisit them if measured coordination costs or a
 case requiring resolution of nested objections justify the added scope.
 
@@ -150,6 +151,27 @@ The [controls](../tests/test_formal.py) reject swapped IDs with equal values
 and preserve a successful deduction when later evidence stops supporting
 one case. Ordinary integer checks remain usable without Lean. Revisit the
 current one-rule integration when a second inference warrants formalization.
+
+## D13. Keep workflow resume separate from result reuse
+
+**Adopted.** The cooling example chooses the next interval from a reading.
+Use [ordered local steps and ordinary Python](workflows.md) for such choices.
+A run ID and step name identify a submission. Reuse requires an explicit
+policy on a different submission. A content key covers declared inputs,
+runtime and output contract. A study-scoped name can deliberately return
+older results. [Tests](../tests/test_workflow.py) change an input and show
+the difference on a downstream claim, including after a second cache hit.
+
+In a crash test the child process survived the foreground recorder. Calling
+that outcome interrupted could invite a duplicate launch. Use a worker that
+can publish its own outcome and [test both deaths](../tests/test_flow_recovery.py).
+Resume can submit a request that never reached an attempt. Never automatically
+repeat an attempt whose outcome is unknown. A local store cannot detect every
+deletion. Check a separate inventory for claims that require completeness.
+
+This trades concurrent scheduling for a smaller recovery protocol. Revisit
+external schedulers or additional cache policies when a real study needs
+parallel jobs, remote data or a dependency the current key cannot express.
 
 ## Considered, with no recorded comparative trial
 

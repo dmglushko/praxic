@@ -26,7 +26,8 @@ exit code or signal, and captured streams. Artifacts link streams to that
 execution. Imported files are separate artifacts with a declared origin.
 Two executions can have identical output bytes and different IDs.
 
-A request without a submission token always starts new work. Resubmitting the
+For foreground `run` and `trial`, a request without a submission token always
+starts new work. Resubmitting the
 same token and request returns the first execution. A different request with
 the same token is rejected. An unfinished attempt under that token is reported
 as `unknown_outcome` on resubmission. Never assume a process that outlived its
@@ -43,6 +44,24 @@ Code and input capture accepts up to 1,024 files, 64 MiB apiece and 256 MiB
 combined. An import accepts one file up to 64 MiB. The recorder keeps at most
 16 MiB from each output stream, counts the rest, and rejects truncated or
 unsuccessful output as measurement evidence. A timeout limits wall-clock time only.
+
+## Local workflow
+
+The [workflow controller](workflows.md) serializes steps within a study.
+A run ID identifies a particular plan or adaptive session. A step name
+selects one request inside it. Each attempt is recorded before its worker
+starts and the worker records the execution independently of the controller.
+A step result links that execution to the captured files and streams. A
+controller can finish publication after a crash. Budget checks count launches
+and elapsed command time, including failures.
+
+An optional cache binding connects a content key or a study-local name to
+a successful execution. A hit links the new request to that binding and
+the original artifacts. Reused files carry both links. Replacing a binding
+preserves the old one for audit without treating it as an input of the new
+computation. A result reused by name can be valid evidence of a past value
+even when the new inputs differ. The checker lists such differences on
+downstream claims. Reuse creates no fresh execution or timing.
 
 ## What follows
 

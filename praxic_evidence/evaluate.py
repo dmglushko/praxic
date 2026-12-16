@@ -74,6 +74,18 @@ class Evaluator:
         )
         result.setdefault("coverage", "unknown")
         result.setdefault("arguments", [])
+        if self.view.by_kind["cache_hit"]:
+            sources = set(self.view.walk(key)["records"])
+            result["cache_drift"] = [
+                {
+                    "hit": row["id"],
+                    "name": row["cache_name"],
+                    "fields": row["drift"],
+                    "execution": row["execution"],
+                }
+                for row in self.view.by_kind["cache_hit"]
+                if row["id"] in sources and row["drift"]
+            ]
         if self.view.errors:
             result["unreadable_records"] = sorted(self.view.errors)
             if result["status"] == "supported":

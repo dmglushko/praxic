@@ -139,5 +139,11 @@ def render(assessment: dict) -> str:
         lines.append(f"Requirement {child['id']} is {child['status']}")
         lines.extend(_issues(child["issues"]))
     lines.extend(_issues(result["issues"]))
+    for hit in result.get("cache_drift", []):
+        lines.append(
+            f"Named cache {hit['name']} reused execution {hit['execution']} "
+            f"despite changes to {', '.join(hit['fields'])}. "
+            "Only the original output was observed."
+        )
     lines.append(_next(result))
     return "\n".join(map(_line, lines))
