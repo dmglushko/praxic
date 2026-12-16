@@ -1,40 +1,96 @@
 # How an experiment becomes evidence
 
-Suppose a mesh generator feeds an assembler, and two solvers consume the
-same assembled system. The application knows how to read the mesh and
-evaluate the solution. Praxic can share the work and record the results
-without knowing what a finite element is.
+## Storage and identity
 
-| Step | What crosses the boundary | What to inspect |
-| --- | --- | --- |
-| Define work | A command or Python stage declares its inputs, settings, code dependencies and outputs. A reusable module describes its interface in a manifest. | [Modules](modules.md), [port contracts](port-contracts.md) |
-| Choose work | Python can branch after reading an output. A saved workflow connects modules through named ports. | [Planning](execution.md), [choices](choices.md), [workflows](workflows.md) |
-| Execute | A request key identifies reusable work. File content identifies the result passed downstream. | [Cache](../packages/cache), [inspection](inspection.md) |
-| Save | A report records branches, stage calls and returned values. Files referenced by the report can have a separate lifetime. | [Saved runs](inspection.md), [moving a study](study-exchange.md) |
-| Evaluate | Review pairs observations under declared conditions. Verification checks thresholds. Replay executes trusted work again. | [Review](review.md), [verification](verification.md), [replay](replay.md) |
+A project contains a `.praxic/` directory. Each record is one immutable
+`records/<sha256>.json` file. The digest covers the exact canonical UTF-8 bytes
+with sorted keys, compact separators and no embedded ID. Every record carries
+schema version 1, kind, study and sorted parent IDs. The CLI adds the ID on
+read. Blobs are the original bytes at `blobs/<sha256>`. Numbers in records
+and extracted JSON documents are integers. Duplicate keys are errors.
 
-## Follow one change
+Publication uses temporary files, fsync and hard links on one local filesystem.
+Advisory locks serialize submissions with the same token. The store assumes a
+working local POSIX filesystem. Each command builds its own view in memory.
+Read operations never repair files, run the project or require a database.
+Share a complete project by copying its store while no writer is active.
+Anyone able to replace the entire store can rewrite history. File digests check
+consistency relative to known IDs. Keep independent copies of important IDs.
 
-Change only the second solver's tolerance. The mesh and matrix requests
-stay the same. The second solver gets a new request. If its result file
-is byte-identical, a downstream stage keyed only on that file and its
-own unchanged dependencies can hit. A stage that also reads the changed
-tolerance must declare it separately.
+## What ran
 
-Now change the reference data used to score the solutions. The solutions
-may still be reusable. The scores and conclusions need another look.
-[Impact checks](impact.md) use a prior workflow snapshot to identify
-affected steps. A saved report alone cannot reconstruct every undeclared
-dependency or guarantee that its files are still available.
+A request names an explicit executable, command arguments, working directory,
+fixed environment, declared conditions and snapshots of code and inputs.
+An attempt exists before launch. The execution records status, elapsed time,
+exit code or signal, and captured streams. Artifacts link streams to that
+execution. Imported files are separate artifacts with a declared origin.
+Two executions can have identical output bytes and different IDs.
 
-## Other ways in
+A request without a submission token always starts new work. Resubmitting the
+same token and request returns the first execution. A different request with
+the same token is rejected. An unfinished attempt under that token is reported
+as interrupted on resubmission. Never assume a process that outlived its
+recorder has stopped. Inspect the machine before intentionally retrying it.
 
-- A CSV can enter directly at Review. It supplies observations, with no
-  automatic history of how they were produced.
-- [Resident](resident.md) keeps intermediate objects in a running process.
-  Plan explicitly which results need to survive that process.
-- [Studio](workflow-studio.md), the [CLI](commands.md) and
-  [agent tools](agents.md) expose different parts of this flow. A domain
-  application can keep its own editor, module formats and validation suite
-  while importing the runner. Sharing a runtime does not make manifests
-  or user interfaces interchangeable.
+The recorder executes trusted programs with no shell or stdin. The child
+receives only `LC_ALL=C` and `PATH=/usr/bin:/bin`. Arguments, conditions and
+captured content can still contain secrets. Files are read before launch.
+The recorder cannot establish which files the program used, detect changes
+between reading and execution, or capture all environment dependencies. A
+declared runtime path can change. There is no execution sandbox for `run`.
+
+Code and input capture accepts up to 1,024 files, 64 MiB apiece and 256 MiB
+combined. An import accepts one file up to 64 MiB. The recorder keeps at most
+16 MiB from each output stream, counts the rest, and rejects truncated or
+unsuccessful output as measurement evidence. A timeout is a wall-clock limit,
+not a storage or memory quota.
+
+## What follows
+
+A measurement names a subject, case, date, unit and artifact selection. The
+built-in JSON Pointer extractor reads the actual integer both when recording
+and when evaluating. A value with no extractor is a declaration. It cannot
+establish an independently extracted observation. Subject labels, dates,
+units, the physical meaning of a pointer and imported data remain trusted.
+
+A claim specifies a predicate and its operands. A separate justification
+binds a reference observation and a scoped assumption to an absolute error
+claim. Multiple sufficient arguments can coexist. An exact equality can
+check a recorded integer directly. A conjunction requires every named claim
+and can draw from multiple studies.
+
+For the bounded-reference rule the estimate and reference share the same
+case, unit and date. The user supplies a bound on the reference's error.
+The triangle inequality gives
+
+$$
+|x-t| \le |x-r| + |r-t| \le |x-r| + b.
+$$
+
+Here $x$ is the estimate, $r$ the reference, $t$ the unknown truth and $b$
+the applicable reference bound. The arithmetic uses exact integers. A bound
+larger than the limit leaves the question open. It does not show the actual
+error exceeded the limit.
+
+The checker scans all visible audits by reference subject, case and inclusive
+effective dates, independent of links chosen by contributors. Matching
+corrections can only widen a bound. The largest applicable bound wins.
+A tighter certificate needs a separate argument. An uncertain scope, unit
+mismatch or unresolved challenge blocks that route. A reasoned disposition
+is an explicit trusted decision. A nested objection alone never clears a
+challenge. No automatic dispute solver is included.
+
+## Reassessment
+
+A view fixes the sorted inventory of visible evidence records, excluding
+saved verdicts. Its snapshot ID is the digest of that inventory. A verdict
+stores the actual inventory and assessment, including checker identity.
+`show` retrieves that record. `use --at` applies today's installed checker to
+the saved inventory and rechecks available bytes. A missing blob can block
+that recheck while leaving the historical verdict readable.
+
+In the dependency graph a claim depends on its justifications. Each
+justification depends on the evidence, premises and applicable audits.
+`trace` follows prerequisites. `impact` follows consumers and reports affected
+claims even if another argument keeps their status unchanged. An incomplete
+export can omit entire paths. Coverage of unobserved work is unknown.

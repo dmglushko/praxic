@@ -1,4 +1,4 @@
-name: Test distribution
+name: Evidence
 on: [push, pull_request]
 permissions:
   contents: read
@@ -7,51 +7,14 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
-      fail-fast: false
       matrix:
-        python: ['3.11', '3.14']
+        python: ['3.11', '3.12', '3.14']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install build pytest setuptools wheel ruff
-      - run: ruff check --select F src tests tools packages --exclude _src --exclude build
-      - name: Enable the isolated replay tests where namespaces are available
-        run: |
-          if ! command -v bwrap >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends bubblewrap
-          fi
-      - run: python -m build
-      - name: Install the wheel with the optional MCP server and dataframes
-        run: |
-          wheel=$(realpath dist/*.whl)
-          python -m pip install "${wheel}[agents,dataframe,imports]"
-          python -m pip check
-      - name: Test the wheel using the source archive
-        env:
-          PRAXIC_TEST_REPLAY: ${{ vars.PRAXIC_TEST_REPLAY }}
-        run: |
-          wheel=$(realpath dist/*.whl)
-          tar xzf dist/*.tar.gz -C "$RUNNER_TEMP"
-          cd "$RUNNER_TEMP"/praxic-*/
-          python -m pytest -q -rs
-          bash tests/check_components.sh "$wheel"
-
-  studio:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.14'
-      - run: python -m pip install pytest playwright ".[imports]"
-      - run: python -m playwright install --with-deps chromium
-      - run: python -m pip check
-      - run: sudo apt-get install -y --no-install-recommends libeigen3-dev nlohmann-json3-dev
-      - name: Exercise browser Studio with Chromium
-        run: PRAXIC_TEST_BROWSER=1 python -m pytest -q -rs tests/test_config.py tests/test_web_*.py tests/test_composites.py tests/test_library_adapter.py
-      - run: sudo apt-get install -y --no-install-recommends libtk8.6 xvfb xauth
-      - name: Test setup choices and offline restore
-        run: PRAXIC_TEST_INSTALLER_GUI=1 xvfb-run -a python -m pytest -q tests/test_installer.py
+      - run: python -m pip install . ruff
+      - run: ruff check praxic_evidence tests examples
+      - run: python -B -m unittest discover -s tests
+      - run: cd "$RUNNER_TEMP" && praxic --version

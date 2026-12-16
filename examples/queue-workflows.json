@@ -1,8 +1,0 @@
-{
-  "version": 1,
-  "limits": {"cores": 2, "memory_mb": 768},
-  "jobs": [
-    {"id": "series", "workflow": "modules", "memory_mb": 512},
-    {"id": "quadrature", "script": "quadrature.py", "depends_on": ["series"], "memory_mb": 128}
-  ]
-}

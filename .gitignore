@@ -11,3 +11,5 @@ runs/
 packages/*/_src/
 packages/*/LICENSE
 packages/*/VERSION
+
+.praxic/

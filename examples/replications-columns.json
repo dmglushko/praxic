@@ -1,8 +1,0 @@
-{
-  "case": "case",
-  "seed": "seed",
-  "method": "method",
-  "samples": "samples",
-  "evaluations": "evaluations",
-  "absolute_error": "absolute_error"
-}

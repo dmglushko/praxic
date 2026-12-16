@@ -1,0 +1,264 @@
+import os
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from praxic_evidence.store import Error, Store, canonical, digest, parse
+
+EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+
+class CanonicalTest(unittest.TestCase):
+    def test_sorted_compact_utf8(self):
+        self.assertEqual(
+            canonical({"b": [1, True, None], "a": "é"}), '{"a":"é","b":[1,true,null]}'.encode()
+        )
+
+    def test_rejects_unsupported_values(self):
+        for value in (1.5, {"a": 0.0}, {1: "x"}, (1, 2), {"a": {1, 2}}, b"x", "\ud800"):
+            with self.subTest(value=value), self.assertRaises(Error) as ctx:
+                canonical(value)
+            self.assertEqual(ctx.exception.code, "invalid_value")
+
+    def test_parse_round_trip(self):
+        value = {"z": [1, {"y": None}], "a": -7}
+        self.assertEqual(parse(canonical(value)), value)
+        self.assertEqual(parse('{"a": 1}'), {"a": 1})
+
+    def test_parse_rejects(self):
+        cases = [
+            b'{"a":1,"a":2}',
+            b'{"a":1.0}',
+            b"1e3",
+            b"NaN",
+            b"[Infinity]",
+            b"\xff",
+            b"",
+            b"{",
+            b"[] []",
+            "﻿{}".encode(),
+        ]
+        for data in cases:
+            with self.subTest(data=data), self.assertRaises(Error) as ctx:
+                parse(data)
+            self.assertEqual(ctx.exception.code, "invalid_json")
+        with self.assertRaises(Error):
+            parse(None)
+
+    def test_digest_and_error_shape(self):
+        self.assertEqual(digest(b""), EMPTY)
+        error = Error("some_code", "readable message")
+        self.assertIsInstance(error, ValueError)
+        self.assertEqual((error.code, str(error)), ("some_code", "readable message"))
+        with self.assertRaises(Error):
+            digest("text")
+
+
+class StoreTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.store = Store(self.root)
+        self.store.init()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def code(self, call, *args, **kwargs):
+        with self.assertRaises(Error) as ctx:
+            call(*args, **kwargs)
+        return ctx.exception.code
+
+    def test_uninitialized_store_is_never_written(self):
+        with tempfile.TemporaryDirectory() as other:
+            store = Store(other)
+            self.assertEqual(self.code(store.ids), "not_initialized")
+            self.assertEqual(self.code(store.get, EMPTY), "not_initialized")
+            self.assertEqual(self.code(store.blob, EMPTY), "not_initialized")
+            self.assertEqual(self.code(store.put_blob, b"x"), "not_initialized")
+            self.assertEqual(self.code(store.add, "note", "s", {}), "not_initialized")
+            with self.assertRaises(Error) as ctx, store.lock("k"):
+                pass
+            self.assertEqual(ctx.exception.code, "not_initialized")
+            self.assertEqual(os.listdir(other), [])
+        self.assertEqual(self.code(Store(self.root / "missing").init), "not_found")
+
+    def test_init_is_idempotent(self):
+        self.store.init()
+        self.assertEqual(
+            sorted(os.listdir(self.root / ".praxic")), ["blobs", "locks", "records", "tmp"]
+        )
+        self.assertEqual(self.store.ids(), [])
+
+    def test_blob_round_trip_and_corruption(self):
+        blob_id = self.store.put_blob(b"hello")
+        self.assertEqual(blob_id, digest(b"hello"))
+        self.assertEqual(self.store.put_blob(bytearray(b"hello")), blob_id)
+        self.assertEqual(self.store.blob(blob_id), b"hello")
+        path = self.root / ".praxic" / "blobs" / blob_id
+        os.chmod(path, 0o644)
+        path.write_bytes(b"jello")
+        self.assertEqual(self.code(self.store.blob, blob_id), "corrupt")
+        self.assertEqual(self.code(self.store.put_blob, b"hello"), "corrupt")
+        self.assertEqual(self.code(self.store.blob, digest(b"absent")), "not_found")
+        self.assertEqual(self.code(self.store.blob, "ABC"), "invalid_id")
+        self.assertEqual(self.code(self.store.put_blob, "text"), "invalid_value")
+
+    def test_add_and_get(self):
+        first = self.store.add("note", "s1", {"text": "a"})
+        record = self.store.add(
+            "claim", "s1", {"text": "b", "nested": {"k": [1]}}, parents=[first["id"], first["id"]]
+        )
+        expected = {
+            "schema": 1,
+            "kind": "claim",
+            "study": "s1",
+            "parents": [first["id"]],
+            "text": "b",
+            "nested": {"k": [1]},
+        }
+        record_id = record.pop("id")
+        self.assertEqual(record, expected)
+        self.assertEqual(record_id, digest(canonical(expected)))
+        self.assertEqual(self.store.get(record_id), dict(expected, id=record_id))
+        stored = (self.root / ".praxic" / "records" / f"{record_id}.json").read_bytes()
+        self.assertEqual(stored, canonical(expected))
+        self.assertEqual(self.store.ids(), sorted([first["id"], record_id]))
+        again = self.store.add(
+            "claim", "s1", {"nested": {"k": [1]}, "text": "b"}, parents=(first["id"],)
+        )
+        self.assertEqual(again["id"], record_id)
+        self.assertEqual(len(self.store.ids()), 2)
+        self.assertEqual(os.listdir(self.root / ".praxic" / "tmp"), [])
+
+    def test_parents_sorted_and_must_exist(self):
+        a = self.store.add("note", "s", {"n": 1})["id"]
+        b = self.store.add("note", "s", {"n": 2})["id"]
+        child = self.store.add("note", "s", {}, parents={b, a})
+        self.assertEqual(child["parents"], sorted([a, b]))
+        self.assertEqual(
+            self.code(self.store.add, "note", "s", {}, parents=[digest(b"x")]), "missing_parent"
+        )
+        self.assertEqual(
+            self.code(self.store.add, "note", "s", {}, parents=["nothex"]), "invalid_id"
+        )
+        self.assertEqual(self.code(self.store.add, "note", "s", {}, parents=a), "invalid_record")
+        blob_id = self.store.put_blob(b"data")
+        self.assertEqual(
+            self.code(self.store.add, "note", "s", {}, parents=[blob_id]), "missing_parent"
+        )
+
+    def test_add_rejects_invalid_input(self):
+        for name in ("id", "schema", "kind", "study", "parents"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    self.code(self.store.add, "note", "s", {name: 1}), "invalid_record"
+                )
+        self.assertEqual(self.code(self.store.add, "", "s", {}), "invalid_record")
+        self.assertEqual(self.code(self.store.add, "note", None, {}), "invalid_record")
+        self.assertEqual(self.code(self.store.add, "note", "s", []), "invalid_record")
+        self.assertEqual(self.code(self.store.add, "note", "s", {"x": 0.5}), "invalid_value")
+        self.assertEqual(self.store.ids(), [])
+
+    def test_get_rejects_tampered_records(self):
+        def plant(value: object | bytes) -> str:
+            data = value if isinstance(value, bytes) else canonical(value)
+            record_id = digest(data)
+            (self.root / ".praxic" / "records" / f"{record_id}.json").write_bytes(data)
+            return record_id
+
+        good = {"schema": 1, "kind": "note", "study": "s", "parents": []}
+        zero, one = "0" * 64, "1" * 64
+        bad = [
+            b'{"kind":"note", "parents":[],"schema":1,"study":"s"}',
+            b'{"kind":"note","kind":"x","parents":[],"schema":1,"study":"s"}',
+            b'{"kind":"note","parents":[],"schema":1.0,"study":"s"}',
+            [1],
+            dict(good, schema=2),
+            dict(good, schema=True),
+            dict(good, kind=""),
+            dict(good, id=zero),
+            dict(good, parents=[one, zero]),
+            dict(good, parents=[zero, zero]),
+            dict(good, parents="x"),
+            {k: v for k, v in good.items() if k != "study"},
+        ]
+        for value in bad:
+            with self.subTest(value=value):
+                self.assertEqual(self.code(self.store.get, plant(value)), "corrupt")
+        record_id = self.store.add("note", "s", {"text": "x"})["id"]
+        path = self.root / ".praxic" / "records" / f"{record_id}.json"
+        os.chmod(path, 0o644)
+        path.write_bytes(path.read_bytes().replace(b'"x"', b'"y"'))
+        self.assertEqual(self.code(self.store.get, record_id), "corrupt")
+        self.assertEqual(self.code(self.store.get, digest(b"none")), "not_found")
+        self.assertEqual(self.code(self.store.get, record_id.upper()), "invalid_id")
+
+    def test_ids_ignores_unrelated_names(self):
+        records = self.root / ".praxic" / "records"
+        (records / "notes.txt").write_text("x")
+        (records / f"{'A' * 64}.json").write_text("x")
+        (records / f"{'a' * 64}.json.tmp").write_text("x")
+        self.assertEqual(self.store.ids(), [])
+
+    def test_symbolic_links_are_rejected(self):
+        outside = self.root / "outside"
+        outside.write_bytes(b"secret")
+        blob_id = digest(b"secret")
+        os.symlink(outside, self.root / ".praxic" / "blobs" / blob_id)
+        self.assertEqual(self.code(self.store.blob, blob_id), "unsafe_path")
+        self.assertEqual(self.code(self.store.put_blob, b"secret"), "unsafe_path")
+
+        other = Path(tempfile.mkdtemp(dir=self.root))
+        os.symlink(self.root / ".praxic", other / ".praxic")
+        linked = Store(other)
+        self.assertEqual(self.code(linked.ids), "unsafe_path")
+        self.assertEqual(self.code(linked.init), "unsafe_path")
+
+        os.rename(self.root / ".praxic" / "records", self.root / "records-real")
+        os.symlink(self.root / "records-real", self.root / ".praxic" / "records")
+        self.assertEqual(self.code(self.store.ids), "unsafe_path")
+        self.assertEqual(self.code(self.store.add, "note", "s", {}), "unsafe_path")
+
+    def test_special_files_are_rejected(self):
+        fifo = self.root / ".praxic" / "blobs" / digest(b"fifo")
+        os.mkfifo(fifo)
+        self.assertEqual(self.code(self.store.blob, fifo.name), "unsafe_path")
+
+    def test_lock_excludes_and_forbids_nesting(self):
+        events = []
+        entered = threading.Event()
+
+        def worker():
+            with Store(self.root).lock("token"):
+                events.append("worker")
+
+        with self.store.lock("token"):
+            thread = threading.Thread(target=worker)
+            thread.start()
+            time.sleep(0.05)
+            events.append("main")
+            with self.assertRaises(Error) as ctx, self.store.lock("other"):
+                pass
+            self.assertEqual(ctx.exception.code, "nested_lock")
+        thread.join(2)
+        self.assertEqual(events, ["main", "worker"])
+
+        def other_key():
+            with Store(self.root).lock("different"):
+                entered.set()
+
+        with self.store.lock("token"):
+            thread = threading.Thread(target=other_key)
+            thread.start()
+            self.assertTrue(entered.wait(2))
+            thread.join(2)
+        with self.store.lock("token"):
+            pass
+        self.assertEqual(self.code(lambda: self.store.lock("").__enter__()), "invalid_value")
+
+
+if __name__ == "__main__":
+    unittest.main()

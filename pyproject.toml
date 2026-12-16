@@ -3,43 +3,20 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "praxic"
-version = "0.9.0.dev1"
-description = "Content-addressed stages and adaptive experiments for computational research"
-readme = "README.md"
+name = "praxic-evidence"
+version = "0.1.0"
+description = "Capture computational evidence and check scoped research claims"
 requires-python = ">=3.11"
+readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-dependencies = ["blake3>=1.0,<2"]
-classifiers = [
-    "Development Status :: 3 - Alpha",
-    "Operating System :: POSIX :: Linux",
-    "Programming Language :: Python :: 3",
-    "Topic :: Scientific/Engineering",
-]
-
-[project.urls]
-Repository = "https://github.com/dmglushko/praxic"
+classifiers = ["Operating System :: POSIX :: Linux"]
 
 [project.scripts]
-praxic = "praxic.project_runtime:launch"
-praxic-mcp = "praxic.agent_server:main"
-praxic-jobs-mcp = "praxic.job_server:main"
-praxic-studio = "praxic.studio:main"
+praxic = "praxic_evidence.cli:main"
 
-[project.optional-dependencies]
-dataframe = ["pandas>=2"]
-agents = ["mcp>=1.30,<2"]
-studio = []
-imports = ["PyYAML>=6,<7", "tomli-w>=1,<2"]
-all = ["pandas>=2", "mcp>=1.30,<2", "PyYAML>=6,<7", "tomli-w>=1,<2"]
-test = ["pytest>=8"]
+[tool.setuptools]
+packages = ["praxic_evidence"]
 
-[tool.setuptools.packages.find]
-where = ["src"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-
-[tool.setuptools.package-data]
-praxic = ["web/*.html", "web/*.css", "web/*.js"]
+[tool.ruff]
+line-length = 100
