@@ -53,6 +53,7 @@ command name.
 - [Verify a calibrated bound with optional Lean](docs/formal.md)
 - [Data model, checks and trust assumptions](docs/architecture.md)
 - [Milestones](docs/roadmap.md) and [design decisions](docs/decisions.md)
+- [What a new agent recovered from the records alone](docs/verification.md)
 - [Test and contribution guide](CONTRIBUTING.md)
 
 A result marked `supported` is conditional on the stated evidence and

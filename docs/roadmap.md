@@ -9,10 +9,11 @@
 4. **Local workflows.** Run ordered [plans and Python loops](workflows.md).
    Stage files, record adaptive choices, opt into content or named reuse,
    enforce launch and time limits and resume interrupted work.
-5. **Handoff.** Ask a new agent to reassess the projects using the records
-   alone. Check which conclusions survive and which work needs repeating.
+5. **Handoff.** A new agent reassessed the projects from the records alone
+   and identified the missing evidence, the surviving claims and the work
+   that needed repeating. See the [handoff and release checks](verification.md).
 
-The first four milestones are available. Remote scheduling, GPU placement,
+All five milestones passed local checks. Remote scheduling, GPU placement,
 MCP, a graphical interface, a new argument language and automatic resolution
 of nested disputes remain outside this release. Consider them when a real
 study shows where the local workflow falls short.
