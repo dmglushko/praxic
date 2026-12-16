@@ -173,6 +173,21 @@ This trades concurrent scheduling for a smaller recovery protocol. Revisit
 external schedulers or additional cache policies when a real study needs
 parallel jobs, remote data or a dependency the current key cannot express.
 
+## D14. Report missing files separately from missing records
+
+**Adopted.** A reviewer identified a missing reference file even though
+`impact` reported a complete graph. The original project and the copy with
+one blob removed had identical record inventories. Report `missing_blobs`
+separately and include the evidence of alternative arguments on affected
+claims. Keep file presence distinct from a successful integrity check.
+
+Two requests can use the same generator. Allow a [digest lookup](agents.md#find-the-studies-behind-a-file-version)
+to find all references, including in another study. Keep the specific request
+ID on each match. [Calibration tests](../tests/test_calibration.py) change
+the working script, retrieve the original version and follow its claims.
+Lookups scan the visible inventory. Revisit indexing when the cost of a
+scan limits a real study.
+
 ## Considered, with no recorded comparative trial
 
 - **Require a separate language for research arguments.** Leave this

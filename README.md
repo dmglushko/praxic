@@ -28,7 +28,7 @@ evidence() { python3 -m praxic_evidence --root "$work/project" "$@"; }
 evidence use "$(key A)" --at "$(key intermediate)"
 evidence use "$(key A)"
 evidence impact "$(key correction)" --since "$(key original)"
-evidence trace "$(key decision)"
+evidence trace "$(key decision)" --files
 ```
 
 The example runs a generator, captures its output and imports two simulated
@@ -36,6 +36,8 @@ references. The error limit is 3 units. A correction raises the first bound for
 case A from 3 to 4, so that argument can no longer establish the claim. A
 second reference gives a bound of 2. The downstream decision regains support
 without repeating the experiment. Case B stays supported throughout.
+To find all the studies that used that version of the generator, take its
+code digest from the trace and run `evidence impact --digest DIGEST`.
 
 For a separate installation use `python3 -m venv /path/to/venv` and
 `/path/to/venv/bin/python -m pip install .`. The console command is

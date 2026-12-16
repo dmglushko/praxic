@@ -313,6 +313,19 @@ class Store:
             raise Error("corrupt", f"blob content does not match its id: {id}")
         return data
 
+    def blob_present(self, id: str) -> bool:
+        """Check for a regular file without reading its contents or following links."""
+        _check_id(id)
+        folder = self._dir("blobs")
+        try:
+            return stat.S_ISREG(os.stat(id, dir_fd=folder, follow_symlinks=False).st_mode)
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise _os_error(exc, self.path / "blobs" / id) from None
+        finally:
+            os.close(folder)
+
     # Records ------------------------------------------------------------
 
     def add(self, kind: str, study: str, fields: dict, *, parents=()) -> dict:

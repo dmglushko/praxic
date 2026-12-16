@@ -54,10 +54,10 @@ diagnostic on stderr. Use `COMMAND --help` for the argument list.
 | Record a trusted resolution | `dispose OBJECTION --reason TEXT` |
 | Explicitly save an evaluation | `save CLAIM [--at VERDICT]` |
 | Inspect the catalog | `list [--kind KIND] [--in-study NAME]`, `show ID` |
-| Retrieve verified bytes | `read ARTIFACT`, `read ARTIFACT --diagnostic` for failed or partial process logs |
+| Retrieve verified bytes | `read ARTIFACT`, `read ARTIFACT --diagnostic` for failed or partial process logs, `read --blob DIGEST` for stored bytes alone |
 | Preview, run or resume a workflow | `flow plan PLAN [--run-id NAME]`, `flow run PLAN --run-id NAME`, `flow status NAME` |
 | Recheck using the current checker | `use CLAIM [--at VERDICT]` |
-| Follow dependencies | `trace ID [--at VERDICT]`, `impact ID [--at VERDICT] [--since VERDICT]` |
+| Follow dependencies | `trace ID [--files] [--at VERDICT]`, `impact ID [--at VERDICT] [--since VERDICT]`, `impact --digest DIGEST` |
 
 Repeat `--code`, `--input` or `--about` once per item. File paths for
 `run` resolve relative to the child's working directory. Supply the actual
@@ -88,6 +88,24 @@ Use `list --kind verdict` to find historical checks. `show VERDICT` returns the
 saved assessment. `brief CLAIM --at VERDICT` rechecks that inventory against
 the files available now. A missing blob can change the answer even if the
 inventory digest is unchanged.
+
+## Find the studies behind a file version
+
+1. Run `trace CLAIM --files` and select the entry by role and path.
+   The `record` field identifies the request, target or artifact declaring it.
+2. Use `read --blob DIGEST` to retrieve archived code or data. This checks
+   the bytes against the digest only. Use `read ARTIFACT` to check origin
+   and execution success as well. Executables are recorded by digest only.
+3. Use `impact --digest DIGEST` to find all references to those bytes, even
+   under other names or in other studies. Add `--at VERDICT` to restrict the
+   search to a historical inventory. A reference can be a planned invocation
+   or a cache request. Check the execution ID to see what actually ran.
+
+`missing` lists absent record IDs. `missing_blobs` lists absent stored files
+on the paths inspected, including premises of affected claims. A file marked
+`present` still needs its hash checked. `use` checks the evidence required
+by the predicate. A missing script might prevent replay while leaving an
+exact observation of the original output supported.
 
 ## Compare repeated trials
 

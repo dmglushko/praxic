@@ -12,6 +12,7 @@ from . import (
     brief,
     capture,
     formal,
+    lineage,
     measurements,
     records,
     targets,
@@ -158,7 +159,15 @@ def parser():
     command("show", "Show one record as saved").add_argument("key")
     p = command("read", "Stream verified artifact bytes to stdout, or Base64 with --json")
     p.add_argument("key")
-    p.add_argument("--diagnostic", action="store_true", help="Allow failed or partial stream logs")
+    modes = p.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--diagnostic", action="store_true", help="Allow failed or partial stream logs"
+    )
+    modes.add_argument(
+        "--blob",
+        action="store_true",
+        help="Read stored bytes by digest only, without an artifact check",
+    )
     for name, purpose in (
         ("use", "Assess a claim"),
         ("brief", "Summarize a claim and next checks"),
@@ -171,6 +180,17 @@ def parser():
         p.add_argument("--at", help="Evaluate against a saved verdict's inventory")
         if name == "impact":
             p.add_argument("--since", help="Compare against a saved verdict's inventory")
+            p.add_argument(
+                "--digest",
+                action="store_true",
+                help="Find all references to this exact file digest",
+            )
+        if name == "trace":
+            p.add_argument(
+                "--files",
+                action="store_true",
+                help="Include paths, digests and availability of stored files",
+            )
     return app
 
 
@@ -224,6 +244,21 @@ def dispatch(store, study, command, **args):
                 continue
             if args["in_study"] and row["study"] != args["in_study"]:
                 continue
+            if row["kind"] == "verdict":
+                assessment = row.get("assessment")
+                if (
+                    not isinstance(assessment, dict)
+                    or not {"id", "status", "snapshot", "visible_records"} <= assessment.keys()
+                ):
+                    results.append({"id": key, "error": "corrupt"})
+                    continue
+                row = {
+                    **row,
+                    "claim": assessment["id"],
+                    "status": assessment["status"],
+                    "snapshot": assessment["snapshot"],
+                    "visible_records": assessment["visible_records"],
+                }
             results.append(
                 {
                     k: row[k]
@@ -240,6 +275,9 @@ def dispatch(store, study, command, **args):
                         "step",
                         "cache_name",
                         "scope",
+                        "claim",
+                        "snapshot",
+                        "visible_records",
                     )
                     if k in row
                 }
@@ -247,6 +285,8 @@ def dispatch(store, study, command, **args):
         return {"records": results}
     key = args["key"]
     if command == "read":
+        if args["blob"]:
+            return {"blob": key, "data": store.blob(key)}
         record = store.get(key)
         data = capture.read_artifact(store, record, diagnostic=args["diagnostic"])
         return {
@@ -265,11 +305,11 @@ def dispatch(store, study, command, **args):
         return store.get(key)
     view = View(store, args["at"])
     if command == "trace":
-        return view.walk(key)
+        return lineage.describe(view, view.walk(key), files=args["files"])
     evaluator = Evaluator(view)
     if command == "impact":
         before = Evaluator(View(store, args["since"])) if args["since"] else None
-        return evaluator.impact(key, before)
+        return evaluator.impact(key, before, by_digest=args["digest"])
     if command == "save":
         return evaluator.save(key)
     assessment = evaluator.use(key)

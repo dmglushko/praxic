@@ -112,3 +112,9 @@ justification depends on the evidence, premises and applicable audits.
 `trace` follows prerequisites. `impact` follows consumers and reports affected
 claims even if another argument keeps their status unchanged. An incomplete
 export can omit entire paths. Coverage of unobserved work is unknown.
+
+The [file queries](agents.md#find-the-studies-behind-a-file-version) keep
+file digests distinct from record IDs. Looking up a digest starts at every
+visible record that declares those bytes. It can therefore span distinct
+executions and studies. A quick presence check reports missing files
+separately from absent metadata. Only reading the bytes verifies their hash.

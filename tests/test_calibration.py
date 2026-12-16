@@ -1,5 +1,6 @@
 """Exercise the runnable example and its public JSON interface in fresh processes."""
 
+import base64
 import json
 import shutil
 import subprocess
@@ -128,6 +129,52 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(
             {row["id"]: row["status"] for row in affected},
             {ids["A"]: "supported", ids["decision"]: "supported"},
+        )
+
+    def test_follow_exact_code_version_to_every_study_after_source_change(self):
+        ids = self.ids
+        script = self.root / "generator.py"
+        original = script.read_bytes()
+        script.write_text("raise SystemExit('changed')\n")
+        before = files(self.root)
+        trace = self.cli("trace", ids["decision"], "--files")
+        (code,) = [f for f in trace["files"] if f["role"] == "code"]
+        self.assertEqual(code["storage"], "present")
+        self.assertEqual(code["record"], ids["request"])
+        (executable,) = [f for f in trace["files"] if f["role"] == "executable"]
+        self.assertEqual(executable["storage"], "digest_only")
+        self.assertEqual(
+            base64.b64decode(self.cli("read", "--blob", code["digest"])["base64"]), original
+        )
+        impact = self.cli("impact", "--digest", code["digest"])
+        self.assertEqual([m["record"] for m in impact["matches"]], [ids["request"]])
+        self.assertEqual(
+            {row["id"] for row in impact["claims"]},
+            {ids["decision"], ids["A"], ids["B"], ids["count"]},
+        )
+        self.assertEqual(impact["missing_blobs"], [])
+        self.assertEqual(files(self.root), before)
+
+    def test_saved_verdict_list_and_missing_blob_are_distinct_from_missing_records(self):
+        ids = self.ids
+        saved = self.cli("list", "--kind", "verdict")["records"]
+        final = next(row for row in saved if row["id"] == ids["final"])
+        self.assertEqual((final["claim"], final["status"]), (ids["decision"], "supported"))
+        sha = self.cli("show", ids["alternate_artifact"])["blob"]
+        (self.root / ".praxic" / "blobs" / sha).unlink()
+        trace = self.cli("trace", ids["decision"], "--files")
+        self.assertEqual(trace["missing"], [])
+        self.assertEqual(trace["missing_blobs"], [sha])
+        self.assertEqual(
+            [r["record"] for r in trace["files"] if r["storage"] == "missing"],
+            [ids["alternate_artifact"]],
+        )
+        self.assertEqual(self.cli("impact", ids["correction"])["missing_blobs"], [sha])
+        self.assertEqual(self.cli("impact", "--digest", sha)["missing_blobs"], [sha])
+        self.assertEqual(self.cli("trace", ids["B"])["missing_blobs"], [])
+        self.assertIn("not_found", self.cli("read", "--blob", sha, reject=True))
+        self.assertIn(
+            "not_found", self.cli("impact", "--digest", sha, "--at", ids["original"], reject=True)
         )
 
     def test_future_only_correction_leaves_past_measurements_alone(self):

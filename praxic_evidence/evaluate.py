@@ -3,7 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from . import __version__, comparison, formal, rules
+from . import __version__, comparison, formal, lineage, rules
 from .records import ALL, BOUND, EQUALS, FORMAL, SPEEDUP, require, typed
 from .store import Error, canonical, digest
 
@@ -179,8 +179,8 @@ class Evaluator:
             *result.get("audits", ()),
         )
 
-    def impact(self, key, before=None):
-        trace = self.view.walk(key, forward=True)
+    def impact(self, key, before=None, *, by_digest=False):
+        trace = self.view.walk(key, forward=True, by_digest=by_digest)
         claims = []
         for record_id in trace["records"]:
             if self.view.records.get(record_id, {}).get("kind") != "claim":
@@ -200,7 +200,7 @@ class Evaluator:
                     previous_supports=old.get("supports", []),
                 )
             claims.append(change)
-        return {**trace, "claims": claims}
+        return lineage.describe(self.view, {**trace, "claims": claims})
 
     def save(self, key):
         assessment = self.use(key)

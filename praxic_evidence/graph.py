@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 
+from . import lineage
 from .records import BOUND, SPEEDUP, applies, check_scope, nonempty, require, typed
 from .store import Error, canonical, digest
 
@@ -193,11 +194,17 @@ class View:
                 )
         return result
 
-    def walk(self, key, *, forward=False):
-        if key not in self.errors:
-            self.get(key)
+    def walk(self, key, *, forward=False, by_digest=False):
+        if by_digest:
+            matches = [f for f in lineage.references(self, self.records) if f["digest"] == key]
+            require(matches, f"No file references for digest {key}", "not_found")
+            roots = sorted({f["record"] for f in matches})
+        else:
+            if key not in self.errors:
+                self.get(key)
+            roots = [key]
         graph = self.consumers if forward else self.dependencies
-        todo, seen, edges = [key], set(), []
+        todo, seen, edges = roots, set(), []
         while todo:
             current = todo.pop()
             if current in seen:
@@ -209,6 +216,7 @@ class View:
         return {
             "snapshot": self.snapshot,
             "root": key,
+            **({"matches": matches} if by_digest else {}),
             "records": sorted(seen),
             "edges": edges,
             "missing": sorted(seen - self.records.keys()),
