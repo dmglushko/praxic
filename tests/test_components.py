@@ -25,6 +25,7 @@ COMPONENTS = ("cache", "resident", "review")
 
 # Relative imports that leave a component, with the reason the component never reaches them.
 OUTSIDE = {
+    ("cache", "modules", "linked"): "linked project definitions require full Praxic; standalone packs run in Cache",
     ("cache", "config_cli", "studio"): "only register(desktop=True) imports it; praxic-cache passes desktop=False",
 }
 # Review reads recorded data. It must not start processes or open the desktop editor.
@@ -206,7 +207,14 @@ class Block:
 
 sys.meta_path.insert(0, Block())
 sys.path.insert(0, src)
-importlib.import_module(package)
+component = importlib.import_module(package)
+if package == "praxic_cache":
+    try:
+        component.load_module("modules/local.module.json")
+    except component.ModuleError as exc:
+        assert "full Praxic" in str(exc)
+    else:
+        raise AssertionError("Cache unexpectedly loaded a project link")
 for script, target in scripts.items():
     module, _, function = target.partition(":")
     main = getattr(importlib.import_module(module), function)

@@ -1,5 +1,7 @@
 # Researcher modules
 
+For existing programs, [link project sources and infer workflow connections](linked-workflows.md).
+
 Use [Studio](module-studio.md) to edit the interface and source, or use the
 [manifest editor API](module-authoring.md). Publish [reference checks](conformance.md)
 so colleagues can test their installation independently.
@@ -69,7 +71,7 @@ hand with the same flags while you develop it.
 | `metrics` | Name to `{"label", "unit", "direction", "description"}`. `direction` is `minimize`, `maximize` or omitted. |
 | `resources` | Any of `cpus`, `mem`, `mem_per_cpu`, `time`, `gpus`, `isolate`, as for `run_stage(resources=)`. |
 
-Input, output and setting names share one namespace and use `a-z`, `0-9`
+By default input, output and setting names share one namespace and use `a-z`, `0-9`
 and `_`. The name `info` is reserved. Keys starting with `x-` are ignored,
 so tools can keep their own data in the manifest. Unknown keys are errors,
 with a suggestion when the name looks like a typo.
@@ -114,7 +116,9 @@ All `requires` text remains advisory, even entries containing `==`.
 
 ## How the program is called
 
-Every input, setting and output `x` arrives as `--x VALUE`. An input marked
+By default each input, setting and output `x` arrives as `--x VALUE`.
+Linked adapters use `qualified_flags: true`, which allows the same local name
+in separate groups and passes `--input.x`, `--setting.x` and `--output.x`. An input marked
 `multiple` repeats its flag. A setting left at `null` is omitted. Booleans
 arrive as `true` or `false`. Outputs are paths the program must write. When
 the manifest declares metrics, the program also gets `--info PATH` and

@@ -271,10 +271,10 @@ def _package_files(directory: Path) -> list[Path]:
     return sorted(files, key=lambda p: p.relative_to(directory).as_posix())
 
 
-def _imports(source: Path, root: Path) -> Iterator[tuple[str, ...]]:
+def _imports(source: Path, root: Path, *, data: bytes | None = None) -> Iterator[tuple[str, ...]]:
     """Possible module names, including conditional and function-local imports."""
     package = source.parent.relative_to(root).parts
-    tree = ast.parse(source.read_bytes(), filename=str(source))
+    tree = ast.parse(source.read_bytes() if data is None else data, filename=str(source))
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:

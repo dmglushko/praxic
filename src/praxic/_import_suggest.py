@@ -124,7 +124,7 @@ def parsed(value):
     return value
 
 
-def cli_rows(files, commands, config):
+def cli_rows(files, commands, config, *, previous=None):
     outputs = set()
     rows = []
     programs_info = list(programs(files, commands))
@@ -153,11 +153,15 @@ def cli_rows(files, commands, config):
                     role = "config"
                 elif kind in ("o", "out", "output", "solution", "result", "save", "dest", "output-file"):
                     role = "output"
-                elif kind in ("input", "system", "input-file") or files.exists(token):
+                elif (kind in ("input", "system", "input-file") or files.exists(token)
+                      or previous is not None and (token.removeprefix("./") in previous
+                                                   or kind == "i" and isinstance(scalar, str))):
                     role = "input"
                 elif not isinstance(scalar, str):
                     role, value = "setting", scalar
                 elif Path(token).suffix.lower() in (".json", ".txt", ".csv", ".dat", ".npy", ".bin"):
+                    role = "output"
+                elif previous is not None and Path(token).suffix.lower() in (".msh", ".vtk", ".vtu"):
                     role = "output"
                 if role == "output":
                     outputs.add(token)
@@ -199,14 +203,14 @@ def python_rows(files, sig, args, config):
         yield item
 
 
-def suggest(files, body):
+def suggest(files, body, *, previous=None):
     kind = body["kind"]
     config = relative(body["config"]) if body.get("config") else ""
     commands, functions = [], []
     source = function = display = ""
     if kind == "cli":
         commands = [shlex.split(line) for line in body["command"].splitlines() if line.strip()]
-        rows, config, name = cli_rows(files, commands, config)
+        rows, config, name = cli_rows(files, commands, config, previous=previous)
     elif kind == "python":
         source = relative(body["source"])
         example = body.get("example", "").strip()

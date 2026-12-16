@@ -55,6 +55,8 @@ def _node(workflow: Workflow, name: str, file_digest: Callable[[Path], str]) -> 
 
     # Exclude prose, display metadata and scheduling hints from the calculation.
     contract = {k: spec[k] for k in ("name", "version", "runtime", "requires") if k in spec}
+    if module.qualified_flags:
+        contract["qualified_flags"] = True
     if module.python_lock:
         contract["python_lock"] = dict(module.python_lock)
     for section in ("inputs", "outputs", "settings"):
@@ -71,6 +73,7 @@ def _node(workflow: Workflow, name: str, file_digest: Callable[[Path], str]) -> 
         k: workflow.sweeps[axes[k]][0] if k in axes else v for k, v in given.items()
     })
     return {
+        **({"qualified_flags": True} if module.qualified_flags else {}),
         "manifest": module.manifest_sha256,
         "contract": _digest(contract),
         "entry": _digest([module.entry, file_digest(module.root / module.entry)]),
@@ -182,7 +185,9 @@ def _validate(data):
     used = set()
     for name, node in _names(nodes):
         graph.add(name)
-        _fields(node, "manifest contract entry code settings axes inputs outputs metrics bindings")
+        fields = "manifest contract entry code settings axes inputs outputs metrics bindings"
+        qualified = isinstance(node, dict) and node.get("qualified_flags") is True
+        _fields(node, fields + (" qualified_flags" if qualified else ""))
         for field in ("manifest", "contract", "entry"):
             _match(node[field], _HASH)
         _require(type(node["code"]) is list and type(node["metrics"]) is list)
@@ -199,7 +204,9 @@ def _validate(data):
             _match(axis)
             used.add(axis)
         flags = [key for field in ("settings", "axes", "inputs", "outputs") for key in node[field]]
-        _require(len(flags) == len(set(flags)) and "info" not in flags)
+        _require("info" not in flags and not node["settings"].keys() & node["axes"].keys())
+        if not qualified:
+            _require(len(flags) == len(set(flags)))
         bindings = node["bindings"]
         _require(type(bindings) is dict and bindings.keys() <= node["inputs"].keys())
         for key, port in _names(node["inputs"]):

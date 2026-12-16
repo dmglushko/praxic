@@ -16,7 +16,7 @@ from typing import Any
 from ._evidence import load_json
 from .modules import Module, load_module, port_mismatch
 from .workflow import (
-    Workflow, WorkflowError, _check_sweep, _connection, _external_inputs, _object, _parse, _relative, _source,
+    Workflow, WorkflowError, _check_sweep, _connection, _external_inputs, _module_file, _object, _parse, _relative, _source,
 )
 
 
@@ -99,7 +99,7 @@ class WorkflowDraft:
             raise WorkflowError(f"node {name!r} reserved or already exists")
         with _diagnose(name):
             file = self._local(path)
-            module = load_module(file)
+            module = load_module(_module_file(self.root, file))
         self.data["nodes"][name] = {"module": file.relative_to(self.root).as_posix()}
         self.modules[name] = module
 
@@ -174,6 +174,32 @@ class WorkflowDraft:
         target = self._field(node, "inputs", port)
         current = self.data["nodes"][node].get("inputs", {}).get(port, [])
         self.bind(node, port, [*_refs(current), source] if target.multiple else source)
+
+    def splice(self, consumer: str, port: str, via: str, inlet: str, outlet: str,
+               *, index: int | None = None) -> None:
+        """Insert an existing draft node on exactly one edge or list entry."""
+        self._field(consumer, "inputs", port)
+        self._field(via, "inputs", inlet)
+        self._field(via, "outputs", outlet)
+        if inlet in self.data["nodes"][via].get("inputs", {}):
+            raise WorkflowError(f"{via}.{inlet} is already connected")
+        trial = copy.copy(self)
+        trial.data = copy.deepcopy(self.data)
+        old = trial.data["nodes"][consumer].get("inputs", {}).get(port)
+        replacement = f"{via}.{outlet}"
+        if isinstance(old, list):
+            if type(index) is not int or not 0 <= index < len(old):
+                raise WorkflowError("select one valid input list index")
+            source = old[index]
+            replacement = [*old[:index], replacement, *old[index + 1:]]
+        elif old is None or index is not None:
+            raise WorkflowError("select a connected scalar edge without an index")
+        else:
+            source = old
+        trial.bind(via, inlet, source)
+        trial.bind(consumer, port, replacement)
+        trial.validate()
+        self.data = trial.data
 
     def disconnect(self, node: str, port: str, source: str | None = None) -> None:
         self._field(node, "inputs", port)

@@ -19,6 +19,24 @@ from .workflow import _validate_selection, load_workflow, plan_workflow, run_wor
 def register(subparsers: Any) -> None:
     parser = subparsers.add_parser("workflow", help="Validate, plan or run a graph of researcher modules")
     commands = parser.add_subparsers(dest="workflow_cmd", required=True)
+    split = commands.add_parser("split", help="Draft separate linked steps from one command per line")
+    split.add_argument("path", type=Path, help="Text file with example commands")
+    split.add_argument("--ordered", action="store_true", help="Examples run in order in the project root")
+    split.add_argument("--in-place", action="append", default=[], metavar="STEP.PORT")
+    suggest = commands.add_parser("suggest", help="Review a recipe or confirm its connections")
+    suggest.add_argument("path", type=Path, help="Reviewed recipe JSON")
+    suggest.add_argument("--accept", metavar="DIGEST", help="Publish new modules and workflow.json")
+    for command in (split, suggest):
+        command.add_argument("--root", type=Path, default=Path.cwd(), help="Project root (default cwd)")
+    splice = commands.add_parser("splice", help="Insert a new node on a selected edge")
+    splice.add_argument("path", type=Path)
+    splice.add_argument("target", metavar="CONSUMER.PORT")
+    splice.add_argument("node")
+    splice.add_argument("module")
+    splice.add_argument("inlet")
+    splice.add_argument("outlet")
+    splice.add_argument("--index", type=int)
+    splice.add_argument("--save", action="store_true", help="Apply the explicit edit (default preview)")
     for name, help_text in (
         ("validate", "Check the graph and files without running modules"),
         ("plan", "Show connections, resources and sweep size"),
@@ -38,6 +56,8 @@ def register(subparsers: Any) -> None:
         if name == "run":
             command.add_argument("-o", "--out", type=Path, required=True, help="New saved run directory")
             command.add_argument("--cores", type=int, help="Local core budget")
+            command.add_argument("--keep-modules", action="store_true",
+                                 help="Include linked source files and binaries in the saved run")
             command.add_argument("--require-cached", action="store_true", help="Fail on a cache miss")
             command.add_argument("--max-new-stage-executions", type=int,
                                  help="Limit new stage requests (zero permits cache hits only)")
@@ -77,7 +97,35 @@ def _ignored_config(workflow_file: Path, config: Path | None) -> str | None:
             "Review the file before selecting it with --config FILE.")
 
 
+def _author(args):
+    from ._evidence import load_json
+    from .authoring import WorkflowDraft
+    from .linking import apply_links, review_import, split_commands
+
+    if args.workflow_cmd == "split":
+        return split_commands(args.root, args.path.read_text(), ordered=args.ordered, in_place=args.in_place)
+    if args.workflow_cmd == "suggest":
+        recipe = load_json(args.path.read_bytes())
+        if args.accept is not None:
+            return {"saved": str(apply_links(args.root, recipe, args.accept))}
+        return review_import(args.root, recipe)
+    draft = WorkflowDraft.open(args.path)
+    consumer, port = args.target.split(".")
+    draft.add_node(args.node, args.module)
+    draft.splice(consumer, port, args.node, args.inlet, args.outlet, index=args.index)
+    if args.save:
+        draft.save()
+    return draft.data
+
+
 def dispatch(args: argparse.Namespace) -> int:
+    if args.workflow_cmd in ("split", "suggest", "splice"):
+        try:
+            print(json.dumps(_author(args), allow_nan=False, indent=2))
+            return 0
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, IndexError, AttributeError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     effective = {}
     try:
         workflow = load_workflow(args.path)
@@ -136,7 +184,7 @@ def dispatch(args: argparse.Namespace) -> int:
                     report = run_workflow(workflow, cache_dir=args.cache_dir, out=args.out,
                                           cores=cores, require_cached=args.require_cached, settings=settings,
                                           record_impact=args.record_impact, select=selection,
-                                          expected_snapshot=args.expect_snapshot)
+                                          expected_snapshot=args.expect_snapshot, keep_modules=args.keep_modules)
                 except RuntimeError:
                     # A parallel consumer may surface a wrapped failure from the producer.
                     if control is None or control.refusal is None:

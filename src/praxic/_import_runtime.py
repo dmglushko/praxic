@@ -60,6 +60,9 @@ def invoke(plan, root, values, stdout):
 
 
 def run(plan, root, flags):
+    def flag(role, name):
+        return flags[f"{role}.{name}" if plan.get("qualified") else name]
+
     config = plan["config"]
     if config:
         template = read_config(root / config, (root / config).read_text(encoding="utf-8"))
@@ -69,14 +72,16 @@ def run(plan, root, flags):
         if role == "default":
             continue
         if role == "setting":
-            value = flags[name] if row["type"] == "str" else json.loads(flags[name])
+            value = flag(role, name) if row["type"] == "str" else json.loads(flag(role, name))
         elif role == "input":
             if row["decode"] == "json":
-                value = json.loads(flags[name].read_bytes(), object_pairs_hook=unique)
+                value = json.loads(flag(role, name).read_bytes(), object_pairs_hook=unique)
             else:
                 value = ".inputs/" + name + row["ext"]
                 Path(".inputs").mkdir(exist_ok=True)
-                shutil.copyfile(flags[name], value)
+                shutil.copyfile(flag(role, name), value)
+                if row.get("in_place"):
+                    outputs[name] = Path(value)
         elif role == "output":
             Path(value).parent.mkdir(parents=True, exist_ok=True)
             outputs[name] = Path(value)
@@ -105,7 +110,7 @@ def run(plan, root, flags):
         os.chdir(work)
         if mode == "stdout":
             stdout.seek(0)
-            with flags[name].open("wb") as stream:
+            with flag("output", name).open("wb") as stream:
                 shutil.copyfileobj(stdout, stream)
         if plan["commands"] and (mode == "metric" or any(m["source"] == "stdout" for m in plan["metrics"])):
             stdout.seek(0)
@@ -113,11 +118,11 @@ def run(plan, root, flags):
     for port, path in outputs.items():
         if path.resolve() != Path.cwd() / path or not path.is_file():
             raise ValueError(f"Expected a regular output file in the work directory: {path}")
-        shutil.copyfile(path, flags[port])
+        shutil.copyfile(path, flag("output", port))
     if mode in ("return", "metric"):
         if mode == "metric":
             result = metric(result, "")
-        flags[name].write_text(json.dumps(result, allow_nan=False), encoding="utf-8")
+        flag("output", name).write_text(json.dumps(result, allow_nan=False), encoding="utf-8")
     info = {}
     if mode == "metric":
         info[name] = result
@@ -126,7 +131,7 @@ def run(plan, root, flags):
         if source in ("return", "stdout"):
             data = result
         else:
-            data = json.loads(flags[source].read_bytes(), object_pairs_hook=unique)
+            data = json.loads(flag("output", source).read_bytes(), object_pairs_hook=unique)
         info[item["name"]] = metric(data, item["key"])
     if info:
         flags["info"].write_text(json.dumps(info, allow_nan=False), encoding="utf-8")
@@ -137,7 +142,8 @@ def main():
     plan = json.loads((directory / "mapping.json").read_bytes())
     # v1 passes flag/value pairs, including literal values beginning with '-'.
     flags = dict(zip((key[2:] for key in sys.argv[1::2]), sys.argv[2::2], strict=True))
-    for name in flags.keys() - set(plan["settings"]):
+    settings = {f"setting.{n}" if plan.get("qualified") else n for n in plan["settings"]}
+    for name in flags.keys() - settings:
         flags[name] = Path(flags[name]).absolute()
     original = Path.cwd()
     with tempfile.TemporaryDirectory() as work:

@@ -86,7 +86,7 @@ _PART_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]*$")
 _RESERVED = frozenset({"info"})
 _TOP_KEYS = frozenset({
     "praxic_module", "name", "version", "category", "description", "runtime", "entry", "code",
-    "requires", "python_lock", "inputs", "outputs", "settings", "metrics", "resources",
+    "requires", "python_lock", "qualified_flags", "inputs", "outputs", "settings", "metrics", "resources",
 })
 _INPUT_KEYS = frozenset({"type", "description", "optional", "multiple", "contract"})
 _OUTPUT_KEYS = frozenset({"type", "ext", "description", "contract"})
@@ -242,7 +242,15 @@ def _validate_contract(value: Any, where: str) -> None:
         raise ModuleError(f"{where}.contract must be a nonempty object")
     for key, item in value.items():
         field_name = f"{where}.contract.{key}"
-        if key == "shape":
+        if key == "properties":
+            if not isinstance(item, dict) or not item:
+                raise ModuleError(f"{field_name} must be a nonempty object")
+            for prop, val in item.items():
+                if not isinstance(prop, str) or not re.fullmatch(r"[a-z][a-z0-9_]*(?:[.][a-z][a-z0-9_]*)*", prop):
+                    raise ModuleError(f"invalid property name {prop!r}")
+                if type(val) not in (str, int, bool):
+                    raise ModuleError(f"{field_name}.{prop} requires text, integer or boolean")
+        elif key == "shape":
             if not isinstance(item, list):
                 raise ModuleError(f"{field_name} must be an array of dimensions")
             for axis, size in enumerate(item):
@@ -252,7 +260,7 @@ def _validate_contract(value: Any, where: str) -> None:
             if not isinstance(item, str) or not item or not item.isprintable() or item.strip() != item:
                 raise ModuleError(f"{field_name} must be nonempty printable text without surrounding whitespace")
         else:
-            raise ModuleError(_unknown(f"{where}.contract field", key, ("unit", "dtype", "shape", "frame")))
+            raise ModuleError(_unknown(f"{where}.contract field", key, ("unit", "dtype", "shape", "frame", "properties")))
 
 
 def port_mismatch(source: Port | Mapping[str, Any], target: Port) -> str | None:
@@ -265,7 +273,12 @@ def port_mismatch(source: Port | Mapping[str, Any], target: Port) -> str | None:
         if not offered or key not in offered:
             return f"expected contract.{key} {expected!r}, source does not declare it"
         actual = offered[key]
-        if key == "shape":
+        if key == "properties":
+            for prop, value in expected.items():
+                given = actual.get(prop)
+                if type(given) is not type(value) or given != value:
+                    return f"expected contract.properties.{prop} {value!r}, got {given!r}"
+        elif key == "shape":
             if len(expected) != len(actual):
                 return f"expected contract.shape {expected}, got {actual}"
             for axis, (size, given) in enumerate(zip(expected, actual)):
@@ -390,6 +403,9 @@ class Module:
     resources: Mapping[str, Any] = field(default_factory=dict)
     manifest_sha256: str = ""
     python_lock: Mapping[str, str] = field(default_factory=dict)
+    qualified_flags: bool = False
+    _inventory: list[dict] | None = field(default=None, repr=False, compare=False)
+    _snapshot: tempfile.TemporaryDirectory | None = field(default=None, repr=False, compare=False)
 
     @property
     def files(self) -> tuple[str, ...]:
@@ -448,7 +464,8 @@ class Module:
     def stage(self, name: str | None = None) -> Stage:
         """Build the cached `Stage` for this module (named after the module unless `name` is given).
 
-        Each input, setting and output `x` is passed as `--x VALUE`; a module with metrics also
+        By default input, setting and output `x` use `--x VALUE`. Qualified flags include the
+        group, e.g. `--input.x` or `--output.x`. A module with metrics also
         gets `--info PATH`. The code hash covers the entry and code files by content (not path),
         so the same module installed in another folder shares cache entries."""
         stage_name = name or self.name
@@ -464,9 +481,9 @@ class Module:
             spec["python"] = f"{sys.implementation.name}-{sys.version_info[0]}.{sys.version_info[1]}"
         version = f"module:{self.name}@{self.version}:{blake3_json(spec)[:16]}"
         options: dict[str, Any] = {
-            "input_flags": {n: f"--{n}" for n in self.inputs},
-            "setting_flags": {n: f"--{n}" for n in self.settings},
-            "output_flags": {n: f"--{n}" for n in self.outputs},
+            "input_flags": {n: f"--input.{n}" if self.qualified_flags else f"--{n}" for n in self.inputs},
+            "setting_flags": {n: f"--setting.{n}" if self.qualified_flags else f"--{n}" for n in self.settings},
+            "output_flags": {n: f"--output.{n}" if self.qualified_flags else f"--{n}" for n in self.outputs},
             "output_specs": {n: p.ext for n, p in self.outputs.items()},
             "info_flag": "--info" if self.metrics else None,
             "version": version,
@@ -480,7 +497,10 @@ class Module:
             pins = dict(self.python_lock)
             inner = stage.build_command
 
-            def build_command(call: StageCall) -> list[str]:
+            # Keep a linked snapshot alive even if the caller only retains the stage.
+            snapshot = self._snapshot
+
+            def build_command(call: StageCall, _keep=snapshot) -> list[str]:
                 if pins:
                     assert call.executable is not None
                     _require_pins(call.executable, pins, stage_name)
@@ -604,6 +624,11 @@ def run_module(
 
 def load_module(path: str | os.PathLike[str]) -> Module:
     """Read and validate a module folder (or its `module.json`). Raises `ModuleError`."""
+    if Path(path).name.endswith(".module.json") and not Path(path).is_dir():
+        if __package__ == "praxic_cache":
+            raise ModuleError("Use full Praxic to load a linked definition or export a standalone pack")
+        from .linked import load_linked
+        return load_linked(Path(path))
     root, manifest_path = _locate(Path(path))
     raw = _read_regular(manifest_path, what="manifest")
     return _validate_manifest(root, manifest_path, raw)[1]
@@ -731,6 +756,9 @@ def _parse(root: Path, data: dict[str, Any], problems: list[str]) -> Module | No
     requires = tuple(_list_of(data, "requires", problems, lambda v, w: v if _is_text(v, w, problems) else None))
 
     python_lock = _parse_lock(data, runtime, problems)
+    qualified = data.get("qualified_flags", False)
+    if type(qualified) is not bool:
+        problems.append("qualified_flags must be boolean")
     names: dict[str, str] = {}
 
     def claim(kind: str, key: str) -> bool:
@@ -740,7 +768,7 @@ def _parse(root: Path, data: dict[str, Any], problems: list[str]) -> Module | No
         if key in _RESERVED:
             problems.append(f"{kind} name {key!r} is reserved")
             return False
-        if key in names:
+        if key in names and not qualified:
             problems.append(f"{kind} name {key!r} is already used by {names[key]} '{key}'; names share one --flag namespace")
             return False
         names[key] = kind
@@ -781,7 +809,7 @@ def _parse(root: Path, data: dict[str, Any], problems: list[str]) -> Module | No
         return None
     return Module(
         root=root, name=name, version=version, runtime=runtime, entry=entry, description=description,
-        category=category, inputs=inputs, outputs=outputs, settings=settings, metrics=metrics,
+        category=category, inputs=inputs, outputs=outputs, settings=settings, metrics=metrics, qualified_flags=qualified,
         code=code, requires=requires, resources=resources, python_lock=python_lock,
     )
 

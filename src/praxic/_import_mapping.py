@@ -110,7 +110,7 @@ def _results(plan, outputs, metrics):
         _declare(metrics, item["name"], label=item["name"])
 
 
-def compile_mapping(files, plan):
+def compile_mapping(files, plan, *, linked=False):
     if not _NAME_RE.fullmatch(plan["operation"]):
         raise ValueError("Use a lowercase operation identifier such as solve")
     if not all(isinstance(plan[key], list) for key in ("code", "rows", "metrics")):
@@ -127,6 +127,10 @@ def compile_mapping(files, plan):
         target, role, name, value = row["target"], row["role"], row["name"], row["value"]
         if isinstance(value, (list, dict)) or isinstance(value, str) and "\x00" in value:
             raise ValueError(f"Expected a scalar value for {row['key']}")
+        if row.get("in_place"):
+            if not linked or role != "input" or row["decode"] != "path" or row["in_place"] is not True:
+                raise ValueError("in_place requires a linked file path input")
+            _declare(outputs, name, type=row["format"], ext=row["ext"])
         if role == "setting":
             if value is None:
                 raise ValueError("Settings need a non-null default")

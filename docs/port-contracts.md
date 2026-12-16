@@ -41,6 +41,12 @@ Omit `contract` for type-only matching on an input. Where present it must be a n
 | `dtype` | Data type including precision | `"float64"` |
 | `shape` | Ordered array dimensions | `[60, 3]` |
 | `frame` | Coordinate frame identifier | `"lab"` |
+| `properties` | Required subset of domain properties | `{"mesh.dimension": 3, "mesh.element": "tet"}` |
+
+Properties form a nonempty object. Use lowercase identifiers separated by dots.
+Values are strings, integers or booleans. Each required value must match the
+source in both type and value. For example, `true` differs from `1`. Extra
+source properties are allowed. The producer must declare every required key.
 
 Text values must be nonempty and printable without surrounding whitespace. They are case-sensitive labels. Agree on spellings with collaborators. For example, `m/s` and `km/h` differ, as do `float64` and `double`. Praxic has no registry of units, types or frames.
 

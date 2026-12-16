@@ -6,6 +6,7 @@ import json
 import math
 import re
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
@@ -45,6 +46,14 @@ def _relative(root: Path, value: Any, where: str) -> Path:
     if not path.resolve().is_relative_to(root):
         raise WorkflowError(f"{where}: path escapes workflow directory")
     return path
+
+
+def _module_file(root: Path, file: Path) -> Path:
+    # A linked definition resolves sources from its grandparent. Never let a graph
+    # inside a modules/ folder reach files above its own project.
+    if file.name.endswith(".module.json") and not file.is_dir() and file.parent != root / "modules":
+        raise WorkflowError("linked definitions must be in the workflow's modules/ directory")
+    return file
 
 
 def _source(ref: Any, modules: dict[str, Module], *, metric: bool = False) -> tuple[str, str]:
@@ -165,7 +174,7 @@ def _check_sweep(key: str, values: Any) -> None:
     Compare(values, name=key)
 
 
-def _parse(path: Path, data: Any) -> Workflow:
+def _parse(path: Path, data: Any, *, prepared: dict[str, Module] | None = None) -> Workflow:
     data = _object(data, "workflow", "praxic_workflow",
                    "inputs", "nodes", "sweeps", "labels", "artifacts", "metrics", "comparison")
     version = data.get("praxic_workflow")
@@ -176,9 +185,16 @@ def _parse(path: Path, data: Any) -> Workflow:
     if not nodes or "inputs" in nodes:
         raise WorkflowError("provide at least one node; 'inputs' is reserved")
     modules = {}
+    loaded = {}
     for name, node in nodes.items():
         _object(node, name, "module", "inputs", "settings")
-        modules[name] = load_module(_relative(path.parent, node.get("module"), name))
+        file = _module_file(path.parent, _relative(path.parent, node.get("module"), name))
+        if prepared is not None:
+            modules[name] = prepared[name]
+        else:
+            if file not in loaded:
+                loaded[file] = load_module(file)
+            modules[name] = loaded[file]
 
     sweeps = _object(data.get("sweeps", {}), "sweeps")
     for key, values in sweeps.items():
@@ -312,12 +328,15 @@ def run_workflow(path: str | Path | Workflow, *, out: str | Path | None = None,
                  cache: Cache | None = None, cores: int | None = None, require_cached: bool = False,
                  settings: Settings | None = None, record_impact: bool = False,
                  select: Mapping[str, str] | None = None, expected_snapshot: str | None = None,
-                 cache_dir: str | Path | None = None) -> ExperimentReport:
+                 cache_dir: str | Path | None = None, keep_modules: bool = False) -> ExperimentReport:
     """Execute trusted modules, saving selected branches as partial runs when requested.
 
+    keep_modules saves standalone packs of planned linked modules alongside the report.
     expected_snapshot requires the reviewed impact ID and enables impact recording.
     Pass cache_dir instead of an open cache to defer cache creation until admission.
     """
+    if keep_modules and out is None:
+        raise WorkflowError("keep_modules requires an output directory (out)")
     if cache is not None and cache_dir is not None:
         raise WorkflowError("Specify either cache or cache_dir")
     if expected_snapshot is not None:
@@ -326,8 +345,14 @@ def run_workflow(path: str | Path | Workflow, *, out: str | Path | None = None,
         record_impact = True
         # A loaded graph can predate edits to workflow.json. Dict equality ignores axis order.
         w = load_workflow(path.path if isinstance(path, Workflow) else path)
-        if isinstance(path, Workflow) and (path != w or list(path.sweeps) != list(w.sweeps)):
-            raise WorkflowError("Loaded workflow changed on disk. Review the current snapshot before running.")
+        if isinstance(path, Workflow):
+            # Private staging directories differ on every load. Compare their contents below.
+            original = replace(path, modules={
+                n: replace(m, root=w.modules[n].root) if m._snapshot and n in w.modules else m
+                for n, m in path.modules.items()
+            })
+            if original != w or list(path.sweeps) != list(w.sweeps):
+                raise WorkflowError("Loaded workflow changed on disk. Review the current snapshot before running.")
     else:
         w = path if isinstance(path, Workflow) else load_workflow(path)
     selection = _validate_selection(w, select)
@@ -347,30 +372,35 @@ def run_workflow(path: str | Path | Workflow, *, out: str | Path | None = None,
         options["_enforce_cores"] = True
     if require_cached:
         options["cache_mode"] = "use"
-    report = run_experiment(w, cache=cache, cores=budget, select=selection, require_cached=require_cached, **options)
-    report.comparison = w.comparison
-    bundle = settings.get("cache.bundle", "outputs") if settings else "outputs"
-    if settings and cache is not None:
-        report.configuration = settings.experiment_record(
-            options, cores=budget, bundle=bundle, verify_hashes=cache.verify_hashes)
-    if record_impact:
-        try:
-            stable = snapshot_workflow(w.path) == before
-        except ValueError:
-            stable = False
-        if stable:
-            report.workflow_evidence = {"status": "stable", "snapshot_id": before["id"]}
-        else:
-            report.workflow_evidence = {"status": "changed"}
-            # Older consumers also reject these branches. Keep their recorded
-            # measurements and results for diagnostics, including in the CSV.
-            report.branches = [
-                replace(b, error=WORKFLOW_DRIFT + (f" {b.error}" if b.error else "")) for b in report.branches
-            ]
-    if out is not None:
-        report.save(out, allow_partial=bool(selection), bundle="link" if bundle == "link" else "link_or_copy",
-                    include="stages" if bundle == "stages" else "outputs")
-        if record_impact and stable:
-            with (Path(out) / "workflow-snapshot.json").open("x", encoding="utf-8") as file:
-                file.write(json.dumps(before, indent=2, allow_nan=False) + "\n")
+    packs = nullcontext()
+    if keep_modules:
+        from .linked import keep_linked_modules
+        packs = keep_linked_modules(w.modules, Path(out))
+    with packs:
+        report = run_experiment(w, cache=cache, cores=budget, select=selection, require_cached=require_cached, **options)
+        report.comparison = w.comparison
+        bundle = settings.get("cache.bundle", "outputs") if settings else "outputs"
+        if settings and cache is not None:
+            report.configuration = settings.experiment_record(
+                options, cores=budget, bundle=bundle, verify_hashes=cache.verify_hashes)
+        if record_impact:
+            try:
+                stable = snapshot_workflow(w.path) == before
+            except ValueError:
+                stable = False
+            if stable:
+                report.workflow_evidence = {"status": "stable", "snapshot_id": before["id"]}
+            else:
+                report.workflow_evidence = {"status": "changed"}
+                # Older consumers also reject these branches. Keep their recorded
+                # measurements and results for diagnostics, including in the CSV.
+                report.branches = [
+                    replace(b, error=WORKFLOW_DRIFT + (f" {b.error}" if b.error else "")) for b in report.branches
+                ]
+        if out is not None:
+            report.save(out, allow_partial=bool(selection), bundle="link" if bundle == "link" else "link_or_copy",
+                        include="stages" if bundle == "stages" else "outputs")
+            if record_impact and stable:
+                with (Path(out) / "workflow-snapshot.json").open("x", encoding="utf-8") as file:
+                    file.write(json.dumps(before, indent=2, allow_nan=False) + "\n")
     return report

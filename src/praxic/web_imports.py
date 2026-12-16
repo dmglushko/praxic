@@ -7,64 +7,17 @@ import hmac
 import json
 import os
 import secrets
-import stat
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from ._files import directory, read_file
-from ._import_mapping import compile_mapping, invocation, runtime_plan
+from ._files import directory
+from ._import_mapping import compile_mapping, invocation
 from ._import_suggest import WARNINGS, relative, suggest
-from .modules import MAX_PACK_BYTES, _path_problem, _publish, load_module
+from ._import_files import _Files, _json, _write, build_files
+from .modules import _publish
 
 _KEY = secrets.token_bytes(32)
-
-
-class _Files:
-    """Read each dependency once per request, below the pinned project directory."""
-
-    def __init__(self, fd):
-        self.fd = fd
-        self.blobs = {}
-        self.examples = {}
-        self.remaining = MAX_PACK_BYTES
-
-    def exists(self, path):
-        try:
-            path = relative(path)
-        except ValueError:
-            return False
-        try:
-            with read_file(self.fd, path):
-                return True
-        except (FileNotFoundError, NotADirectoryError):
-            return False
-
-    def example(self, path):
-        with read_file(self.fd, path) as stream:
-            self.examples[path] = hashlib.file_digest(stream, "sha256").hexdigest()
-
-    def add(self, path, *, executable=False):
-        path = relative(path)
-        if problem := _path_problem(path):
-            raise ValueError(f"Code and template path {path!r} {problem}")
-        dest = "snapshot/" + path
-        if dest not in self.blobs:
-            with read_file(self.fd, path) as stream:
-                mode = os.fstat(stream.fileno()).st_mode
-                data = stream.read(self.remaining + 1)
-            self.remaining -= len(data)
-            if self.remaining < 0:
-                raise ValueError("Source snapshot exceeds the module pack size limit")
-            self.blobs[dest] = data, bool(mode & stat.S_IXUSR)
-        data, can_execute = self.blobs[dest]
-        if executable and not can_execute:
-            raise ValueError(f"{path} must be executable. For Python scripts use python script.py.")
-        return data
-
-
-def _json(data):
-    return (json.dumps(data, indent=2, allow_nan=False) + "\n").encode()
 
 
 def _review(files, root, draft):
@@ -78,15 +31,8 @@ def _review(files, root, draft):
     if os.path.lexists(destination):
         raise ValueError(f"{path} already exists. Choose a new folder.")
     manifest, examples = compile_mapping(files, plan)
-    blobs = files.blobs
-    entry = Path(__file__).with_name("_import_runtime.py").read_bytes()
-    blobs["adapter.py"] = entry, False
-    blobs["_import_config.py"] = Path(__file__).with_name("_import_config.py").read_bytes(), False
-    blobs["mapping.json"] = _json(runtime_plan(plan)), False
-    manifest["code"] = [name for name in blobs if name != "adapter.py"]
-    blobs["module.json"] = _json(manifest), False
-    if sum(len(data) for data, _ in blobs.values()) > MAX_PACK_BYTES:
-        raise ValueError("Imported files exceed the module pack size limit")
+    blobs = build_files(files, manifest, plan)
+    entry = blobs["adapter.py"][0]
     records = [dict(path=name, sha256=hashlib.sha256(data).hexdigest(), size=len(data), executable=exe)
                for name, (data, exe) in blobs.items()]
     digest = _json([str(root), draft, records, files.examples])
@@ -117,17 +63,6 @@ def _parent(root_fd, path):
         yield Path(f"/proc/self/fd/{fd}")
     finally:
         os.close(fd)
-
-
-def _write(blobs, staging):
-    for name, (data, executable) in blobs.items():
-        path = staging / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("xb") as stream:
-            stream.write(data)
-        if name.startswith("snapshot/"):
-            path.chmod(0o555 if executable else 0o444)
-    load_module(staging)
 
 
 def _create(project, files, review, token):
