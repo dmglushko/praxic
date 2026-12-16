@@ -137,6 +137,20 @@ distribution of future runtimes. Excluding a timeout may remove the slowest
 case and therefore prevents a fresh comparison. Revisit this rule for a
 specific analysis that models censored measurements.
 
+## D12. Check a conditional theorem separately from its application
+
+**Adopted.** A proof of a weaker statement is of little use to a reviewer.
+A correct theorem applied to an invented observation is equally misleading.
+Seal a separate [Lean target](formal.md), including exact evidence IDs and
+a case mapping, then run the comparator explicitly. Each proof check has a
+permanent result. Current application still depends on the referenced
+artifacts and effective assumptions.
+
+The [controls](../tests/test_formal.py) reject swapped IDs with equal values
+and preserve a successful deduction when later evidence stops supporting
+one case. Ordinary integer checks remain usable without Lean. Revisit the
+current one-rule integration when a second inference warrants formalization.
+
 ## Considered, with no recorded comparative trial
 
 - **Require a separate language for research arguments.** Leave this

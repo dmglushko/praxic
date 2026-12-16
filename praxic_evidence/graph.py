@@ -2,16 +2,17 @@
 
 from collections import defaultdict
 
-from .records import BOUND, SPEEDUP, applies, check_scope, require, typed
+from .records import BOUND, SPEEDUP, applies, check_scope, nonempty, require, typed
 from .store import Error, canonical, digest
 
 
 def check_index_fields(row):
     """Malformed index keys must not silently hide an audit or disable traversal."""
     for field in {
-        "justification": ("claim",),
+        "justification": ("claim", "reference", "assumption"),
         "objection": ("target",),
         "disposition": ("objection",),
+        "verification": ("target",),
     }.get(row["kind"], ()):
         require(row.get(field) in row["parents"], f"Missing {field} link", "corrupt")
     if row["kind"] in {"request", "reuse"} and row.get("trial") is not None:
@@ -34,8 +35,10 @@ def check_index_fields(row):
     if row["kind"] == "measurement":
         for field in ("case", "subject", "date"):
             require(isinstance(row.get(field), str), f"Invalid {field}", "corrupt")
-    if row["kind"] == "justification" and "reference" in row:
-        require(row["reference"] in row["parents"], "Invalid reference link", "corrupt")
+    if row["kind"] == "justification":
+        require(nonempty(row.get("rule")), "Missing rule", "corrupt")
+    if row["kind"] in {"disposition", "objection"}:
+        require(nonempty(row.get("reason")), "A reason is required", "corrupt")
     if row["kind"] == "claim" and row.get("predicate") == BOUND:
         require(row.get("measurement") in row["parents"], "Invalid measurement link", "corrupt")
 
@@ -77,6 +80,7 @@ class View:
         self.arguments = defaultdict(list)
         self.challenges = defaultdict(list)
         self.dispositions = defaultdict(list)
+        self.verifications = defaultdict(list)
         self.audits = defaultdict(list)
         if at is None:
             ids = store.ids()
@@ -102,6 +106,8 @@ class View:
             self.by_kind[kind].append(row)
             if kind == "justification":
                 self.arguments[row["claim"]].append(row)
+            elif kind == "verification":
+                self.verifications[row["target"]].append(row)
             elif kind == "audit":
                 self.audits[row["subject"]].append(row)
             elif kind == "objection":
@@ -124,7 +130,7 @@ class View:
                 claim = self.records.get(row["claim"])
                 if claim and claim.get("predicate") == BOUND:
                     direct.update(a["id"] for a in self.applicable(claim["measurement"]))
-            elif row["kind"] == "objection":
+            elif row["kind"] in {"objection", "verification"}:
                 self.dependencies[row["target"]].add(key)
             elif row["kind"] == "disposition":
                 self.dependencies[row["objection"]].add(key)

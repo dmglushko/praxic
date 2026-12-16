@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, benchmark, brief, capture, measurements, records, targets
+from . import __version__, benchmark, brief, capture, formal, measurements, records, targets
 from .evaluate import Evaluator
 from .graph import View
 from .store import Error, Store, canonical, parse
@@ -119,6 +119,17 @@ def parser():
     p.add_argument("--approval")
     p.add_argument("--inventory")
     p.add_argument("--scope", choices=("recorded", "fresh"), default="fresh")
+    p = command("lean-target", "Seal one or more sufficient calibration arguments for Lean")
+    p.add_argument("arguments", nargs="+", help="Justification IDs, one per claim")
+    p.add_argument("--reason", required=True)
+    command("lean-inputs", "Inspect a sealed table, challenge and default proof").add_argument(
+        "key"
+    )
+    p = command("verify-lean", "Explicitly verify and record a proof in an isolated Lean build")
+    p.add_argument("target")
+    p.add_argument("--toolchain", type=Path, required=True, help="Trusted Lean 4.37.0 release root")
+    p.add_argument("--table", type=Path, help="Exact JSON array of case and premise mappings")
+    p.add_argument("--solution", type=Path, help="Alternate Solution.lean")
     p = command("list", "Find records in all studies")
     p.add_argument("--kind")
     p.add_argument("--in-study")
@@ -139,6 +150,8 @@ def parser():
 
 
 WRITES = {
+    "lean-target": formal.bind,
+    "verify-lean": formal.verify,
     "target": targets.target,
     "approve": targets.approve,
     "trial": targets.trial,
@@ -201,6 +214,8 @@ def dispatch(store, study, command, **args):
             )
         return {"records": results}
     key = args["key"]
+    if command == "lean-inputs":
+        return formal.inputs(store, key)
     if command == "show":
         return store.get(key)
     view = View(store, args["at"])
@@ -235,6 +250,8 @@ def main(argv=None):
             print(canonical(result).decode("utf-8"))
         else:
             print(json.dumps(result, indent=2, ensure_ascii=False))
+        if command == "verify-lean":
+            return int(result["status"] != "accepted")
         return int(command in ("run", "trial") and result["status"] != "succeeded")
     except (Error, OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
         code = (

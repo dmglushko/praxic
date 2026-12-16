@@ -11,6 +11,10 @@ The default suite uses temporary directories and local commands. It needs no
 network access, services or external datasets. To lint, run
 `ruff check praxic_evidence tests examples`. Packaging uses setuptools.
 
+Run optional real [Lean checks](docs/formal.md) on a supported host with
+`PRAXIC_LEAN_TOOLCHAIN=/path/to/lean-4.37.0-linux python3 -B -m unittest discover -s tests`.
+Without this setting the two integration tests are skipped.
+
 Keep scientific examples under `examples/`. For a new checker, name the
 exact statement, evidence and assumptions. Version the rule, test an accepted
 case, a plausible false positive and an incomplete record. Exercise the

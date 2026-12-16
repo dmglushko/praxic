@@ -9,7 +9,7 @@
 4. **Handoff.** Ask a new agent to reassess both projects using the records
    alone. Check which conclusions survive and which work needs repeating.
 
-The first two milestones are available. Also planned for this release is a
+The first three milestones are available. Also planned for this release is a
 small local workflow manager with configurable reuse. Remote scheduling,
 MCP, a graphical interface, a new argument language and automatic resolution
 of nested disputes remain outside this release.

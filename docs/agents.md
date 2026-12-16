@@ -78,6 +78,13 @@ See [process comparisons](comparisons.md) for `target`, `approve`, `trial`,
 `reuse`, `exclude`, `inventory` and `compare`. Trials execute trusted plans.
 The `fresh` scope has stricter requirements than `recorded`.
 
+## Verify a formal target
+
+[Seal a set of arguments](formal.md) with `lean-target`, inspect its
+`lean-inputs` and explicitly run `verify-lean` in isolation. Only the last
+command launches Lean. A rejected proof is recorded and exits 1. Pass
+the target ID to `use` to see the proof and its current applicability.
+
 ## Reading an answer
 
 - `supported` means at least one sufficient argument or the direct predicate

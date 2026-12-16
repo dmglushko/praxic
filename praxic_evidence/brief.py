@@ -89,6 +89,8 @@ def _next(result):
         if child["status"] != "supported":
             return f"Inspect the requirement with praxic brief {child['id']}"
     codes = {issue["code"] for issue in result["issues"]}
+    if "no_accepted_proof" in codes:
+        return "Review lean-inputs and run verify-lean explicitly with the trusted toolchain."
     if "no_argument" in codes:
         return "Supply a reference measurement and a scoped error assumption."
     if result["status"] == "open":
@@ -118,7 +120,15 @@ def render(assessment: dict) -> str:
         f"Study {result['study']}, {result['predicate']}",
         f"Snapshot {result['snapshot']} ({result['visible_records']} visible records)",
     ]
-    if "scope" in result:
+    if "deduction" in result:
+        lines.append(f"Deduction {result['deduction']} with {result['toolchain']}")
+        for proof in result["proofs"]:
+            lines.append(f"Proof {proof['id']} is {proof['status']}")
+        for case in result["applications"]:
+            lines.append(
+                f"Case {case['case']} premises {case['status']}, argument {case['argument']}"
+            )
+    elif "scope" in result:
         lines.extend(_comparison(result))
     elif result["predicate"] == BOUND and "limit" in result:
         lines.extend(_bound(result))
