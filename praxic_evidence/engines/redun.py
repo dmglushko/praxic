@@ -8,10 +8,11 @@ import subprocess
 from contextlib import chdir, closing
 from pathlib import Path
 
-from . import Plan, read_plan
+from . import Plan, read_plan, slurm_bridge
 
 
 def _run(plan: Plan) -> dict:
+    bridge = slurm_bridge.connect(plan)
     import redun
     from redun.backends.db import Execution
     from redun.config import Config
@@ -40,6 +41,9 @@ def _run(plan: Plan) -> dict:
 
     @redun.task(namespace="praxic", cache_scope=CacheScope.NONE)
     def worker(node_id: str, argv_sha256: str, parents: tuple[str, ...]) -> str:
+        if bridge:
+            result = bridge(node_id, commands[node_id], cwd=plan.run_dir)
+            return redun.apply_tags(node_id, job_tags=[(slurm_bridge.TAG, result)])
         try:
             code = subprocess.run(commands[node_id], check=False).returncode
         except OSError as exc:
@@ -91,7 +95,10 @@ def _run(plan: Plan) -> dict:
                 "start_time": job.start_time.isoformat(),
                 "end_time": job.end_time.isoformat(),
             }
-        return {
+            if bridge:
+                (result,) = [t.value for t in job.tags if t.key == slurm_bridge.TAG]
+                nodes[node.id]["slurm"] = result
+        report = {
             "engine": "redun",
             "version": redun.__version__,
             "execution_id": execution.id,
@@ -99,6 +106,10 @@ def _run(plan: Plan) -> dict:
             "jobs": plan.jobs,
             "nodes": nodes,
         }
+        if bridge:
+            report["slurm_bridge"] = slurm_bridge.MODE
+            slurm_bridge.validate(plan, report)
+        return report
 
 
 def main() -> None:

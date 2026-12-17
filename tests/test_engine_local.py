@@ -44,10 +44,9 @@ class LocalRunnerTests(unittest.TestCase):
     def calls(self):
         return self.log.read_text().split() if self.log.exists() else []
 
-    def test_dependency_order_and_retired_slurm_bridge_is_ignored(self):
+    def test_dependency_order_without_the_optional_bridge(self):
         nodes = [self.node("c", ["b"]), self.node("b", ["a"]), self.node("a")]
-        bridge = {"PRAXIC_SLURM_BRIDGE": "loopback-v1", "SLURM_CONF": "/run/praxic/slurm.conf"}
-        result = self.run_plan(nodes, **bridge)
+        result = self.run_plan(nodes)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls(), ["a", "b", "c"])
         report = json.loads((self.root / "engine.json").read_bytes())

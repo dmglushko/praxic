@@ -25,6 +25,8 @@ The previous Studio and workflow implementation is preserved on the local
 branch `dm/pre-ai-first` at [dc6cbc8](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9).
 The two data formats are separate.
 
+This variant also includes the [shared Slurm bridge](docs/engines/slurm-bridge.md) for redun, Praxic and the original Poisson runner.
+
 ## Try it
 
 Use Linux with Python 3.11 or newer. From a trusted checkout, the CLI and

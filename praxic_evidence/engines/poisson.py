@@ -6,10 +6,11 @@ import hashlib
 import json
 import os
 import sys
+import time
 from functools import partial
 from pathlib import Path
 
-from . import Node, Plan, read_plan
+from . import Node, Plan, read_plan, slurm_bridge
 
 REVISION = "44ec91d8b4f5e07a42e0ce4fc9477820bd4ba051"
 SOURCE_SHA256 = "3f4bb470f4108379e1f9f00e8c7ffb94c2470b6cb22ca8f3a5611c8c292f6551"
@@ -57,7 +58,29 @@ def _command(node: Node, call) -> list[str]:
 
 
 def _run(plan: Plan) -> None:
+    bridge = slurm_bridge.connect(plan)
     runner = _reference()
+
+    class BridgeExecutor(runner.Executor):
+        def run(self, request):
+            # Only the serial adapter's plain stage requests reach this hook.
+            if request.env or request.cancel_token or request.resources:
+                raise ValueError("Unsupported Poisson execution options for the Slurm bridge")
+            directory = plan.run_dir / "slurm" / request.stage_name
+            start = time.monotonic()
+            result = bridge(request.stage_name, request.command, cwd=request.cwd or Path.cwd())
+            return runner.ExecutionResult(
+                exit_code=result["exit_code"],
+                wall_time_s=time.monotonic() - start,
+                max_rss_kb=None,
+                stdout=(directory / "stdout").read_text(errors="replace"),
+                stderr=(directory / "stderr").read_text(errors="replace"),
+                hostname=result["worker"]["hostname"],
+                environment={
+                    "slurm": {"SLURM_JOB_ID": str(result["job_id"])},
+                    "slurm_bridge": result,
+                },
+            )
 
     class ReportCache(runner.Cache):
         def store(self, *, execution, **kwargs):
@@ -90,7 +113,11 @@ def _run(plan: Plan) -> None:
     native.mkdir()
     # The parallel engine pins CPUs, sets thread counts and can requeue preempted stages.
     report = runner.run_experiment(
-        pipeline, cache=ReportCache(native / "cache"), force_cache_mode="refresh", cores=1
+        pipeline,
+        cache=ReportCache(native / "cache"),
+        force_cache_mode="refresh",
+        cores=1,
+        executor=BridgeExecutor() if bridge else None,
     )
     (branch,) = report.branches
     if (
@@ -118,6 +145,11 @@ def _run(plan: Plan) -> None:
             for s in branch.stages
         },
     }
+    if bridge:
+        receipt["slurm_bridge"] = slurm_bridge.MODE
+        for stage in branch.stages:
+            receipt["nodes"][stage.stage]["slurm"] = stage.execution["environment"]["slurm_bridge"]
+        slurm_bridge.validate(plan, receipt)
     pending = native / "engine.json.tmp"
     pending.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     pending.replace(plan.run_dir / "engine.json")
