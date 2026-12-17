@@ -8,30 +8,31 @@ provides placement and job status. The manager still owns the workflow.
 ## Prepare the private installation
 
 Tested as an ordinary user on Ubuntu 26.04 amd64 under WSL2 with Python 3.14,
-Bubblewrap 0.11.1, `unshare`, `ip` and unprivileged user namespaces. This
-example uses Ubuntu's executable names, library layout and Slurm 25.11 JSON.
-From the Praxic checkout, extract the packages without installing services.
+Bubblewrap 0.11.1, `unshare`, `ip` and unprivileged user namespaces.
+Run these commands from the Praxic checkout. Setup requires `curl`,
+`sha256sum`, `dpkg-deb` and `ldd`. The cluster itself runs offline.
 
 ```bash
 cache="$HOME/.cache/praxic/fieldtrial/slurm"
-export PRAXIC_SLURM_ROOT="$cache/root"
-(
-  set -eu
-  umask 077
-  mkdir -p "$PRAXIC_SLURM_ROOT"
-  cd "$(mktemp -d "$cache/packages.XXXXXXXX")"
-  v=25.11.2-1ubuntu2
-  apt-get download "slurm-client=$v" "slurmctld=$v" "slurmd=$v" \
-    "slurm-wlm-basic-plugins=$v" libb64-0d libjwt2 liblua5.1-0 libhttp-parser2.9
-  for package in ./*.deb; do dpkg-deb -x "$package" "$PRAXIC_SLURM_ROOT"; done
-)
+export PRAXIC_SLURM_ROOT="$cache/root-25.11.4"
+if [ ! -e "$PRAXIC_SLURM_ROOT" ]; then bash examples/engines/slurm/prepare.sh; fi
+cat "$PRAXIC_SLURM_ROOT/packages.tsv"
 python3 -B -m unittest discover -s tests -p test_local_slurm.py -v
 ```
 
-The other runtime libraries, including hwloc, are already on the test host.
-On a different installation, use `apt-get -s --no-install-recommends install
-slurmctld slurmd` to identify additional dependencies to download and extract.
-Only the integration tests require `PRAXIC_SLURM_ROOT` to be set explicitly.
+[prepare.sh](../../examples/engines/slurm/prepare.sh) verifies each package's
+SHA256 before extraction into a fresh directory. It uses Debian's 2026-03-25
+snapshot for all Slurm 25.11.4-1 binaries and plugins, plus four Ubuntu
+libraries. It records the packages and checks for missing shared libraries.
+Other dependencies such as hwloc are already on this host. This combination
+was tested locally. Compatibility on other installations can vary.
+
+The launcher defaults to the path above. Set `PRAXIC_SLURM_ROOT` explicitly
+to enable the integration tests or select another extraction. The old
+`$cache/root` remains separate. [Slurm 25.11.2][old-mask] can miscount
+a single allowed CPU with a nonzero index, causing `CONMGR_THREADS=0`
+errors. [25.11.4 counts the full mask][new-mask]. The fixture uses the
+lowest CPU in the caller's affinity mask and leaves daemon diagnostics intact.
 
 ## Run a command
 
@@ -65,9 +66,10 @@ job yields a nonzero wrapper exit. Validate scientific outputs separately.
 `--session` runs a client program in the cluster namespace. Each invocation of
 [slurm-job](../../examples/engines/slurm/client.py) is a new process. Here the
 job waits for a file so the first waiter can be killed while the job is live.
+The replacement waits until 15 seconds after Slurm reports completion.
 
 ```bash
-timeout 45s python3 -B "$fixture" --session "$work/recovery" -- /bin/sh -eu <<'CLIENT'
+timeout 60s python3 -B "$fixture" --session "$work/recovery" -- /bin/sh -eu <<'CLIENT'
 slurm-job submit /bin/sh -eu -c '
   echo "$SLURM_JOB_ID" >> started
   until test -e release; do sleep 0.1; done
@@ -79,18 +81,29 @@ kill -KILL "$waiter"
 wait "$waiter" || test "$?" -eq 137
 slurm-job status
 touch release
+until test "$(squeue --noheader --states=COMPLETED --format=%T)" = COMPLETED; do sleep 0.25; done
+sleep 15
+test ! -e slurm/result.json
 slurm-job wait
 CLIENT
+cat "$work/recovery/slurm/controller.conf"
 cat "$work/recovery/started" "$work/recovery/answer"
 ```
 
 Expect one job ID in `started`, the same `sluid` for `RUNNING` and `COMPLETED`,
 and `recovered` in `answer`. The client reads the saved ID and checks the
 cluster, job ID and name against `scontrol --json show job`. It never infers
-success from an empty queue. Recover after `submit` has saved the ID.
-`MinJobAge=0` keeps the job record until the session ends. The fixture
-refuses a second submission even if the first was interrupted before saving
-its ID.
+success from an empty queue. The fixture refuses a second submission even
+if the first was interrupted before saving its ID.
+
+**Recovery window.** After `submit` saves the ID, keep the session alive.
+The controller retains a completed job in memory for at least 3,600 seconds
+from its recorded end time. After that it can purge the record. Ending the
+session discards controller state immediately. Before accepting a job the
+launcher checks the effective `MinJobAge` from `scontrol show config` and
+records it with the version and plugin directory in `slurm/controller.conf`.
+The [25.11 configuration parser][config] resets values below two seconds to
+two, including zero.
 
 ## Limits
 
@@ -111,3 +124,7 @@ its ID.
 - Exiting or killing the session owner tears down the whole PID namespace.
   Only files survive. There is no accounting database, controller restart
   recovery, automatic retry or connection to an external cluster.
+
+[old-mask]: https://github.com/SchedMD/slurm/blob/slurm-25-11-2-1/src/common/xsched.c#L172-L187
+[new-mask]: https://github.com/SchedMD/slurm/blob/slurm-25-11-4-1/src/common/xsched.c#L172-L178
+[config]: https://github.com/SchedMD/slurm/blob/slurm-25-11-4-1/src/common/read_config.c#L4314-L4319
