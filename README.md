@@ -1,5 +1,7 @@
 # Praxic
 
+This comparison branch adds the [redun adapter](docs/engines/redun.md) to the [local runner](docs/engines.md).
+
 Praxic records computational experiments and checks what their results support.
 An external agent chooses what to run. Another agent can ask which assumptions a
 finding depends on, which conclusions a correction affects, and which of them
