@@ -65,15 +65,26 @@ downstream claims. Reuse creates no fresh execution or timing.
 
 ## File graphs and scientific objects
 
-A [submission](engines.md) freezes a graph of stages and a policy.
-The local scheduler launches a process per node. Its inputs name receipts from
-dependencies. The worker resolves upstream artifacts, observes the host
+A [submission](engines.md) freezes a graph of stages, a job limit and a policy.
+The local scheduler keeps a ready queue and starts a process per node, up
+to the job limit. Each active node has its own workflow lock. A successful
+exit releases just the children whose other parents have also succeeded.
+The worker resolves upstream artifacts from their receipts, observes the host
 after applying placement, and runs an isolated step of the local workflow.
 This keeps cache binding and interrupted attempts in one implementation.
+Concurrent stages can publish a parent and its child during one directory
+scan. A live graph view follows any omitted parent IDs back to the immutable
+records. A view pinned to a verdict reads only its saved inventory.
+
 On successful completion Praxic checks the scheduler's records against
 the graph. A `manager_run` ties the submission to the scheduled steps and
-a portable summary of native evidence. Code, inputs and selected library
-identities can outlive the working directory. Past runs from other schedulers
+a portable summary of native evidence. Version 2 of the local report
+records command intervals and dependency IDs. Inspection reconstructs peak
+overlap and checks it against the saved limit. Version 1 remains serial
+even if the original submission requested several slots.
+
+Code, inputs and selected library identities can outlive the working
+directory. Past runs from other schedulers
 use their original evidence checks. Their saved plans are read-only until
 the researcher derives a separate local plan with `configure`.
 

@@ -13,7 +13,8 @@ checks a proof under its stated premises. An **Assumption** remains unchecked.
 A **Note** preserves context. A conclusion can support the next proof, and a
 withdrawn premise can cut off one line of support while another survives.
 
-Praxic runs [file dependencies on one Linux host](docs/engines.md).
+Praxic runs [independent stages in parallel on one Linux host](docs/engines.md).
+New plans use up to four slots by default. Set `jobs=1` for serial execution.
 Placement, recording, reuse and comparison have separate policies.
 You can still inspect results from the [Poisson manager comparison](docs/evaluation.md)
 without installing the original schedulers. The runnable comparison and

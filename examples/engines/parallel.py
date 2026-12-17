@@ -1,33 +1,18 @@
 """Reopen all four mesh branches and reconstruct concurrency on the same host clock."""
 
+import argparse
 import json
 from pathlib import Path
 from statistics import median
 
 from praxic_evidence.dispatch import inspect_run
 from praxic_evidence.engines import receipts
+from praxic_evidence.engines.receipts import peak
 from praxic_evidence.poisson import screened_slab
 from praxic_evidence.records import require
 from praxic_evidence.store import Store, parse
 
 from . import control, grouped
-
-
-def peak(intervals):
-    """Count half-open process intervals, with completions ordered before starts."""
-    events = []
-    for row in intervals:
-        start, duration = row["started_monotonic_ns"], row["elapsed_ns"]
-        require(
-            type(start) is int and start > 0 and type(duration) is int and duration > 0,
-            "Invalid process interval",
-        )
-        events.extend([(start, 1), (start + duration, -1)])
-    maximum = active = 0
-    for _, delta in sorted(events):
-        active += delta
-        maximum = max(maximum, active)
-    return maximum
 
 
 def check(root, engine, jobs, cpus, reference, *, controls=False, single_stage=False):
@@ -87,12 +72,14 @@ def check(root, engine, jobs, cpus, reference, *, controls=False, single_stage=F
     report = inspect_run(store, saved["id"])
     placement = report["placement"]
     nodes = report["nodes"]
-    limit = 1 if engine in ("aiida", "poisson", "local") else jobs
+    serial = engine in ("aiida", "poisson") or (engine == "local" and report["version"] == "1")
+    limit = 1 if serial else jobs
     require(
         report["engine"] == saved["engine"] == engine
         and report["elapsed_ns"] == saved["elapsed_ns"]
         and (wall is None or wall >= report["elapsed_ns"] > 0)
-        and placement["coordinator_affinity"] == saved["cpus"] == sorted(cpus)
+        and placement["coordinator_affinity"] == sorted(cpus)
+        and saved["cpus"] == cpus
         and placement["requested_jobs"] == saved["jobs"] == jobs
         and placement["effective_jobs"] == limit
         and len(nodes) == 34
@@ -147,7 +134,7 @@ def check(root, engine, jobs, cpus, reference, *, controls=False, single_stage=F
     )
     active, solving = peak(commands), peak(solvers)
     require(1 <= solving <= active <= limit, "Unexpected number of overlapping commands")
-    return {
+    result = {
         "id": report["id"],
         "elapsed_ns": report["elapsed_ns"],
         "wall_ns": wall,
@@ -157,6 +144,18 @@ def check(root, engine, jobs, cpus, reference, *, controls=False, single_stage=F
         "effective_jobs": limit,
         "edges": edges,
     }
+    if engine == "local" and report["version"] == "2":
+        require(
+            edges == 60 and active <= placement["peak_jobs"] <= limit,
+            "The local schedule does not cover the expected four-mesh workload",
+        )
+        result.update(
+            version=report["version"],
+            peak_jobs=placement["peak_jobs"],
+            stages=len(nodes),
+            matching_files=sum(len(row["sha256"]) for row in reference),
+        )
+    return result
 
 
 def audit(root: Path, reference):
@@ -185,3 +184,26 @@ def audit(root: Path, reference):
             results[str(jobs)] = series
         summary[manager] = results
     return summary
+
+
+def verify_local(root, handoff):
+    """Reopen a single Praxic trial and compare it with a five-mesh handoff."""
+    data = parse((root / "parallel.json").read_bytes())
+    cpus, jobs = data["cpus"], data["jobs"]
+    require(
+        type(jobs) is int
+        and jobs in (1, 4)
+        and isinstance(cpus, list)
+        and all(type(cpu) is int for cpu in cpus)
+        and len(set(cpus)) == len(cpus) == 4,
+        "Expected four distinct CPUs and one or four jobs",
+    )
+    return check(root, "local", jobs, cpus, grouped.reference(handoff))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--verify", type=Path, required=True, metavar="HANDOFF")
+    args = parser.parse_args()
+    print(json.dumps(verify_local(args.directory, args.verify), indent=2))

@@ -18,8 +18,11 @@
 7. **Manager comparison.** Run the same [Poisson experiments](evaluation.md)
    through five external managers and the existing runner. Test CPU placement,
    software identity, reuse, recovery, scaling and a local Slurm allocation.
+8. **Native parallel execution.** Run [ready stages](engines.md) on one host
+   under a job limit. Verify observed overlap and preserve the original
+   serial interpretation of archived experiments.
 
-All seven milestones have local checks. The core workflow, proof and
+All eight milestones have local checks. The core workflow, proof and
 [handoff](handoff.md) run locally. The comparison and single-host Slurm
 launchers remain on `dm/lean-workflow-managers` at `1693c41`. This checkout
 retains their evidence checks. Production clusters, a graphical interface
