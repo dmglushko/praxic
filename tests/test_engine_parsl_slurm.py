@@ -60,6 +60,7 @@ class FixtureGuards(unittest.TestCase):
 # Run all three graphs in one session so a reused job ID cannot hide a local
 # fallback. Inspect the remaining processes before local.py tears down the PID namespace.
 SESSION = """
+ps -e -o comm= > before
 cat > simple.json <<'EOF'
 {"version":1,"jobs":2,"run_dir":"/tmp/plain","nodes":[{"id":"test","argv":["/usr/bin/true"],"deps":[]}]}
 EOF
@@ -71,7 +72,7 @@ cp /tmp/plain/engine.json plain.json
 /usr/bin/python3 -B "$2" "$1"
 if /usr/bin/python3 -B "$2" "$1" --fail >failed.out 2>failed.err; then exit 91; fi
 squeue --noheader > pending
-ps -e -o comm= > processes
+ps -e -o comm= > after
 """
 
 
@@ -114,8 +115,9 @@ class ParslSlurmTests(unittest.TestCase):
         self.assertNotEqual(plain["executor"], "htex")
         self.assertNotIn("slurm", plain)
         self.assertEqual((self.output / "pending").read_text(), "")
-        self.assertNotRegex(
-            (self.output / "processes").read_text(), "slurmstepd|interchange|process_worker"
+        self.assertCountEqual(
+            (self.output / "before").read_text().splitlines(),
+            (self.output / "after").read_text().splitlines(),
         )
         self.assertFalse(any(self.output.rglob("unexpected")))
         controller = (self.output / "slurm/slurmctld.log").read_text()
