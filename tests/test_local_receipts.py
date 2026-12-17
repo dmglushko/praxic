@@ -168,8 +168,11 @@ class LocalReceiptTests(unittest.TestCase):
         row = moved["nodes"]["a"]
         end = row["started_monotonic_ns"] + row["elapsed_ns"]
         row.update(started_monotonic_ns=launched + 1, elapsed_ns=end - launched - 1)
+        # Shortening a can also remove its overlap with b. Keep placement
+        # consistent so only the containment of the fresh execution is wrong.
+        placement = {**run["placement"], "peak_jobs": receipts.peak(moved["nodes"].values())}
         with self.assertRaisesRegex(Error, "Fresh execution outside the task interval at a"):
-            self.forge(run, moved)
+            self.forge(run, moved, placement=placement)
 
     def test_malformed_current_reports_fail_before_a_run_is_saved(self):
         fake = self.root / "fake-python"
