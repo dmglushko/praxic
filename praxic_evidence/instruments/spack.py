@@ -56,9 +56,12 @@ def _libraries(executable):
     )
     libraries = {}
     interpreter = False
-    for line in result.stdout.splitlines():
-        if re.fullmatch(r"\s*linux-(?:vdso|gate)\.so\.\d+ \(0x[0-9a-f]+\)", line):
-            continue  # Kernel virtual mapping, no file to hash.
+    for index, line in enumerate(result.stdout.splitlines()):
+        # The leading kernel mapping can lack a SONAME. It has no file to hash.
+        if index == 0 and re.fullmatch(
+            r"(?:\s*linux-(?:vdso|gate)\.so\.\d+|\t) \(0x[0-9a-f]+\)", line
+        ):
+            continue
         match = re.fullmatch(r"\s*(\S+) => (/.+) \(0x[0-9a-f]+\)", line)
         _require(match, f"Unrecognized glibc library resolution: {line!r}")
         name, filename = match.groups()

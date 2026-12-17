@@ -120,6 +120,34 @@ class SpackTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             observe(self.path)
 
+    def test_unnamed_virtual_mapping_still_requires_all_resolved_files(self):
+        observed = self.manifest["observed"]
+        rows = [
+            f"\t{name} => {item['path']} (0x1234)" for name, item in observed["libraries"].items()
+        ]
+        virtual = "\t (0x00007739fdc4f000)"
+        named = "\tlinux-vdso.so.1 (0x00007739fdc4f000)"
+
+        def replay(lines):
+            output = subprocess.CompletedProcess([], 0, "\n".join(lines) + "\n", "")
+            with mock.patch("subprocess.run", return_value=output):
+                return collect(self.path, TRUE)["observed"]
+
+        for header in (named, virtual):
+            with self.subTest(header=header):
+                self.assertEqual(replay([header, *rows]), observed)
+        for bad in (
+            [virtual, *rows[1:]],
+            [virtual, named, *rows],
+            [*rows, virtual],
+            [virtual, virtual, *rows],
+            [virtual, "\tlibmissing.so => not found", *rows],
+            ["\tunknown.so (0x1234)", *rows],
+            ["\t (not-an-address)", *rows],
+        ):
+            with self.subTest(lines=bad), self.assertRaises(ValueError):
+                replay(bad)
+
     def test_incomplete_or_unreadable_setup_trace_fails(self):
         for paths in ([], ["relative.so"], [str(self.root / "missing.so")]):
             with self.subTest(paths=paths), self.assertRaises(ValueError):
