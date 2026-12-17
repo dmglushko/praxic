@@ -110,7 +110,13 @@ class SpackTest(unittest.TestCase):
                 make_manifest(self.path, TRUE)
 
     def test_refuses_loader_overrides_and_non_elf(self):
-        for key in ("LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "GLIBC_TUNABLES"):
+        for key in (
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "LD_AUDIT",
+            "LD_TRACE_LOADED_OBJECTS",
+            "GLIBC_TUNABLES",
+        ):
             with (
                 self.subTest(key=key),
                 mock.patch.dict(os.environ, {key: "changed"}),
@@ -120,28 +126,39 @@ class SpackTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             observe(self.path)
 
-    def test_unnamed_virtual_mapping_still_requires_all_resolved_files(self):
+    def test_optional_program_address_keeps_all_resolved_files(self):
         observed = self.manifest["observed"]
+        trace = subprocess.run(
+            ["/usr/bin/ld.so", "--list", TRUE],
+            env={"LC_ALL": "C", "LD_TRACE_LOADED_OBJECTS": "2"},
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        with mock.patch("subprocess.run", return_value=trace):
+            self.assertEqual(collect(self.path, TRUE)["observed"], observed)
+
         rows = [
             f"\t{name} => {item['path']} (0x1234)" for name, item in observed["libraries"].items()
         ]
-        virtual = "\t (0x00007739fdc4f000)"
-        named = "\tlinux-vdso.so.1 (0x00007739fdc4f000)"
+        program = "\t (0x00007739fdc4f000)"
+        vdso = "\tlinux-vdso.so.1 (0x00007739fdc5e000)"
 
         def replay(lines):
             output = subprocess.CompletedProcess([], 0, "\n".join(lines) + "\n", "")
             with mock.patch("subprocess.run", return_value=output):
                 return collect(self.path, TRUE)["observed"]
 
-        for header in (named, virtual):
-            with self.subTest(header=header):
-                self.assertEqual(replay([header, *rows]), observed)
+        for prefix in ([], [vdso], [program], [program, vdso]):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(replay([*prefix, *rows]), observed)
         for bad in (
-            [virtual, *rows[1:]],
-            [virtual, named, *rows],
-            [*rows, virtual],
-            [virtual, virtual, *rows],
-            [virtual, "\tlibmissing.so => not found", *rows],
+            [program, vdso, *rows[1:]],
+            [vdso, program, *rows],
+            [*rows, program],
+            [program, program, *rows],
+            [vdso, vdso, *rows],
+            [program, "\tlibmissing.so => not found", *rows],
             ["\tunknown.so (0x1234)", *rows],
             ["\t (not-an-address)", *rows],
         ):
