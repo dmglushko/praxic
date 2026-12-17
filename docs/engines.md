@@ -18,6 +18,22 @@ sense when the inner scheduler already handles recovery and file dependencies.
 Keep individual stages visible to Praxic if users need to recompute just
 one branch, set a per-stage reuse policy or compare individual solver times.
 
+## Compare this graph with AiiDA
+
+Install the [AiiDA adapter environment](engines/aiida.md). Keep the
+science project and the worker interpreter unchanged. Given an existing
+local experiment `plan`, use a distinct name for this submission.
+
+```python
+comparison = plan.configure(engine="aiida")
+run_id = comparison.run("compare-aiida", python="/path/to/adapter/venv/bin/python")
+report = comparison.report(run_id)
+```
+
+The same options are available through `science configure PLAN_ID --engine aiida`
+and `science run NEW_PLAN_ID --run-id compare-aiida --python /path/to/adapter/venv/bin/python`.
+New plans default to Praxic. Other archived schedulers remain available for inspection.
+
 ## Declare a file graph
 
 From the Praxic checkout, this runs the example calculation without needing

@@ -24,7 +24,7 @@ from .policy import Policy
 from .records import nonempty, require, typed
 from .store import Error, Store, canonical, digest
 
-ENGINES = ("local",)
+ENGINES = ("local", "aiida")
 RECORDED_ENGINES = ("local", "poisson", "parsl", "snakemake", "aiida", "redun", "nextflow")
 _SOURCE = Path(__file__).resolve().parents[1]
 _BOOTSTRAP = (
