@@ -1,8 +1,7 @@
 """Cross-check scheduler-specific raw evidence without importing a workflow manager.
 
-Only the local runner still executes plans. Receipts saved by the retired
-Parsl, Snakemake, redun, Nextflow, AiiDA and Poisson adapters, including their
-local Slurm fixture runs, stay readable and are checked here offline.
+Check saved Parsl, Snakemake, redun, Nextflow, AiiDA and Poisson evidence
+offline, including receipts from the local Slurm fixture.
 """
 
 import csv

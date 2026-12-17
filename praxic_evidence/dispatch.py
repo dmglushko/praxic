@@ -1,4 +1,4 @@
-"""Run a local file graph and preserve its original producers.
+"""Run a file graph and preserve its original producers.
 
 The submitted graph is immutable. Every scheduler attempt gets a separate
 directory, while the same submission and node reuse a durable Workflow receipt.
@@ -25,7 +25,7 @@ from .records import nonempty, require, typed
 from .store import Error, Store, canonical, digest
 
 ENGINES = ("local",)
-RECORDED_ENGINES = (*ENGINES, "poisson", "parsl", "snakemake", "aiida", "redun", "nextflow")
+RECORDED_ENGINES = ("local", "poisson", "parsl", "snakemake", "aiida", "redun", "nextflow")
 _SOURCE = Path(__file__).resolve().parents[1]
 _BOOTSTRAP = (
     "import sys; sys.path.insert(0,sys.argv.pop(1)); "
@@ -362,12 +362,12 @@ def _conditions(step, decision, parents):
     return identity
 
 
-def require_local(engine):
+def require_enabled(engine):
     """Keep archived plans inspectable without silently changing their scheduler."""
     require(engine in RECORDED_ENGINES, f"Unknown workflow manager {engine}")
     require(
         engine in ENGINES,
-        f"Historical {engine} plans are read-only. Configure a local copy and use a new run ID.",
+        f"This branch can only inspect {engine} plans. Configure a local copy to run them.",
         "archived_engine",
     )
 
@@ -377,7 +377,7 @@ def execute_node(root, submission_id, directory, node):
     store = Store(root)
     directory = Path(directory)
     sub = typed(store, submission_id, "submission")
-    require_local(sub["engine"])
+    require_enabled(sub["engine"])
     stage = Stage(**sub["stages"][node])
     parents = {k: _receipt(store, sub, directory, k) for k in stage.dependencies}
     step = flow_spec.resolve(stage.step, {k: r["outputs"] for k, r in parents.items()})
@@ -435,10 +435,10 @@ class Submission:
         return self.directory / "plan.json"
 
     def run(self, *, python=sys.executable, env=None, timeout=600):
-        """Start the local scheduler in a separate process and inspect every result."""
+        """Start the selected scheduler in a separate process and inspect every result."""
         engine = self.record["engine"]
-        require_local(engine)
-        command = [str(python), "-B", "-m", "praxic_evidence.engines.local", str(self.plan)]
+        require_enabled(engine)
+        command = [str(python), "-B", "-m", f"praxic_evidence.engines.{engine}", str(self.plan)]
         environment = {**os.environ, **(env or {}), "PYTHONPATH": str(_SOURCE)}
         if "CUDA_VISIBLE_DEVICES" in os.environ:
             mask = environment["CUDA_VISIBLE_DEVICES"]
@@ -572,10 +572,10 @@ def prepare(
     """Validate a whole graph before submission. Identical run IDs resume one graph.
 
     A new run ID asks the policy to decide reuse again. A new stage ID creates a
-    separate cache namespace. Only the local scheduler accepts new submissions.
+    separate cache namespace. Only the schedulers enabled on this branch accept new submissions.
     """
     require(nonempty(study) and nonempty(run_id), "Missing study or run ID")
-    require_local(engine)
+    require_enabled(engine)
     parents = tuple(parents)
     cwd = Path(cwd).resolve(strict=True)
     require(cwd.is_dir(), "Expected a working directory")

@@ -1,6 +1,6 @@
-"""Portable command graphs for the local runner and saved manager receipts.
+"""Portable command graphs for the local runner and optional comparison adapters.
 
-local.py runs a plan. The payload command is a separate process and is
+Each enabled scheduler runs a plan. The payload command is a separate process and is
 responsible for recording its observations and checking reuse. receipts.py
 still checks saved receipts from retired workflow manager adapters, offline.
 Only submit trusted plans: argv is executable code.

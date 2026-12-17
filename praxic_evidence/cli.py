@@ -19,6 +19,7 @@ from . import (
     targets,
     workflow,
 )
+from .dispatch import ENGINES
 from .evaluate import Evaluator
 from .graph import View
 from .policy import Policy
@@ -68,9 +69,10 @@ def parser():
     withdraw.add_argument("--replacement", help="Record ID of the new version")
     withdraw.add_argument("--snapshot")
     configure = actions.add_parser(
-        "configure", help="Save a local plan from an existing plan without executing it"
+        "configure", help="Save a new configuration without executing it"
     )
     configure.add_argument("key", help="Existing plan ID")
+    configure.add_argument("--engine", choices=ENGINES)
     configure.add_argument("--jobs", type=int)
     configure.add_argument("--stage-seconds", type=int)
     configure.add_argument("--policy", type=Path, help="Replace the policy from versioned JSON")
@@ -82,7 +84,8 @@ def parser():
     )
     launch.add_argument("key")
     launch.add_argument("--run-id", required=True)
-    launch.add_argument("--timeout", type=int, default=600, help="Scheduler time limit in seconds")
+    launch.add_argument("--python", type=Path, default=sys.executable, help="Manager interpreter")
+    launch.add_argument("--timeout", type=int, default=600, help="Manager time limit in seconds")
     scenario = actions.add_parser("what-if", help="Preview loss of evidence without changing it")
     scenario.add_argument("keys", metavar="ID", nargs="*", help="Objects or evidence to omit")
     scenario.add_argument(
@@ -344,6 +347,7 @@ def dispatch(store, study, command, **args):
             if args["cpus"]:
                 policy = policy.override(placement={**policy.placement, "cpus": args["cpus"]})
             saved = plan.configure(
+                engine=args["engine"],
                 jobs=args["jobs"],
                 stage_seconds=args["stage_seconds"],
                 policy=policy,
@@ -353,7 +357,7 @@ def dispatch(store, study, command, **args):
             return graph.open_experiment(key).history()
         if action == "run":
             plan = graph.open_experiment(key)
-            run = plan.run(args["run_id"], timeout=args["timeout"])
+            run = plan.run(args["run_id"], python=args["python"], timeout=args["timeout"])
             return plan.report(run)
         if action == "check":
             with args["proof"].open("rb") as source:

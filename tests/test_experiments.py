@@ -191,12 +191,24 @@ class ExperimentTest(unittest.TestCase):
         with self.assertRaises(Error):
             plan.configure(jobs=0)
 
+    def test_enabled_managers_use_the_saved_materials(self):
+        plan = self.plan()
+        for engine in dispatch.ENGINES:
+            with self.subTest(engine=engine):
+                selected = plan.configure(engine=engine)
+                self.assertEqual(selected.id, self.plan(engine=engine).id)
+                self.assertEqual(selected.configure().id, selected.id)
+                self.assertEqual(selected.record["materials"], plan.record["materials"])
+                self.assertEqual(selected.configure(engine="local").id, plan.id)
+        with self.assertRaises(Error):
+            plan.configure(engine="unknown")
+
     def test_historical_plans_require_an_explicit_local_copy(self):
         plan = self.plan()
         fields = {k: v for k, v in plan.record.items() if k not in METADATA}
         store = self.graph.store
         self.work.rename(self.home / "moved")
-        for engine in ("parsl", "snakemake", "redun", "nextflow", "aiida", "poisson"):
+        for engine in set(dispatch.RECORDED_ENGINES).difference(dispatch.ENGINES):
             record = store.add(
                 "experiment_plan",
                 "sequences",

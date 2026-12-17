@@ -11,7 +11,7 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 
-from praxic_evidence.dispatch import RECORDED_ENGINES, inspect_run
+from praxic_evidence.dispatch import ENGINES, RECORDED_ENGINES, inspect_run
 from praxic_evidence.engines import (
     Node,
     Plan,
@@ -25,7 +25,6 @@ from praxic_evidence.store import Error, Store, canonical, parse
 
 REPO = Path(__file__).resolve().parents[1]
 ATTEMPTS = ("fresh", "cached", "duplicate")
-RETIRED = ("aiida", "aiida_slurm", "nextflow", "parsl", "poisson", "redun", "snakemake")
 
 
 def sha256(data):
@@ -104,7 +103,7 @@ class PortableReceiptTests(unittest.TestCase):
         )
         managers = ("parsl", "snakemake", "redun", "aiida", "nextflow", "poisson_runner")
         result = subprocess.run(
-            [sys.executable, "-B", "-S", "-c", code, *managers, *RETIRED],
+            [sys.executable, "-B", "-S", "-c", code, *managers, "poisson"],
             check=True,
             cwd=REPO,
             env={"PYTHONPATH": str(REPO)},
@@ -112,7 +111,10 @@ class PortableReceiptTests(unittest.TestCase):
             text=True,
             timeout=30,
         )
-        self.assertEqual(result.stdout.splitlines(), ["[]", "[]"])
+        self.assertEqual(
+            result.stdout.splitlines(),
+            ["[]", str([m for m in (*managers, "poisson") if m in ENGINES])],
+        )
 
     def test_unbridged_receipts(self):
         for engine in ("local", "redun", "poisson", "aiida"):

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic_evidence.dispatch import Stage
+from praxic_evidence.dispatch import ENGINES, Stage
 from praxic_evidence.graph import View
 from praxic_evidence.science import Science, fact, quantity, readout
 from praxic_evidence.store import Error, digest, parse
@@ -186,11 +186,12 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(new.record["materials"], plan.record["materials"])
         self.assertEqual(new.record["engine"], "local")
         self.assertEqual(plan.record["engine"], "local")
-        for args in (
-            ("configure", plan.id, "--engine", "snakemake"),
-            ("run", plan.id, "--run-id", "one", "--python", "/usr/bin/python3"),
-        ):
-            self.assertEqual(command(self.root, *args, success=False), "usage")
+        for engine in ENGINES:
+            selected = command(self.root, "configure", plan.id, "--engine", engine)
+            self.assertEqual(g.open_experiment(selected["id"]).record["engine"], engine)
+        self.assertEqual(
+            command(self.root, "configure", plan.id, "--engine", "unknown", success=False), "usage"
+        )
         self.assertEqual(plan.history(), [])
 
     def test_all_project_replay_is_explicit(self):

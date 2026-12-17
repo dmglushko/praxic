@@ -84,15 +84,15 @@ the temporary and lock directories automatically.
 - `plan.run("another")` applies the policy again. This example allows reuse.
   `plan.report(run)["nodes"]` gives the request, original producer, worker,
   execution and reuse decision for each stage.
-- `plan.configure(jobs=1, policy=Policy())` returns a local plan using
+- `plan.configure(engine="local", jobs=1, policy=Policy())` returns a local plan using
   the same materials with fresh execution requested. Use a new run name.
   An unchanged local configuration keeps the same plan ID.
 
 Plans from the [manager comparison](evaluation.md) can still be opened.
 Their history, reports and outputs retain the original scheduler identity.
-Running an external plan directly raises `archived_engine` before restoring
-sources or creating a submission. Call `local = plan.configure()` or use
-`science configure PLAN_ID` to save a local copy. Review its original
+Running a plan whose adapter is absent raises `archived_engine` before restoring
+sources or creating a submission. Call `local = plan.configure(engine="local")` or use
+`science configure PLAN_ID --engine local` to save a local copy. Review its original
 inputs, CPU masks, policy and runtime requirements before using
 `local.run("new-name")`. A copy that requires a particular allocation
 still requires that allocation.

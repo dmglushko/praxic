@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic_evidence.dispatch import Stage, inspect_run, prepare
+from praxic_evidence.dispatch import ENGINES, RECORDED_ENGINES, Stage, inspect_run, prepare
 from praxic_evidence.engines import read_plan, receipts
 from praxic_evidence.policy import Policy
 from praxic_evidence.store import METADATA, Error, Store, canonical
@@ -128,8 +128,8 @@ class DispatchTests(unittest.TestCase):
                 self.graph("bad", replace(self.policy, placement=placement))
         self.assertEqual(self.store.ids(), [])
 
-    def test_new_submissions_are_local_only(self):
-        for engine in ("parsl", "poisson", "snakemake", "redun", "aiida", "nextflow", "unknown"):
+    def test_only_enabled_adapters_can_accept_submissions(self):
+        for engine in set(RECORDED_ENGINES).difference(ENGINES) | {"unknown"}:
             with self.subTest(engine=engine), self.assertRaises(Error):
                 prepare(self.store, "test", "bad", self.nodes, cwd=self.root, engine=engine)
         self.assertEqual(self.store.ids(), [])
@@ -137,7 +137,7 @@ class DispatchTests(unittest.TestCase):
         submission = prepare(self.store, "test", "local", self.nodes, cwd=self.root)
         self.assertEqual(submission.record["engine"], "local")
         with patch("subprocess.run") as launch, self.assertRaises(Error):
-            replace(submission, record={**submission.record, "engine": "parsl"}).run()
+            replace(submission, record={**submission.record, "engine": "unknown"}).run()
         launch.assert_not_called()
 
     @unittest.skipUnless(len(os.sched_getaffinity(0)) >= 2, "requires two logical CPUs")

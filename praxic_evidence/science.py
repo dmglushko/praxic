@@ -220,7 +220,9 @@ class Science:
     def __getitem__(self, key):
         return self.store.get(key)
 
-    def plan(self, text, *, stages, scope, cwd, policy=None, jobs=1, stage_seconds=120):
+    def plan(
+        self, text, *, stages, scope, cwd, policy=None, engine="local", jobs=1, stage_seconds=120
+    ):
         """Snapshot a runnable experiment. No worker runs until Experiment.run is called."""
         require(nonempty(text), "Describe the experiment")
         _scope(scope)
@@ -231,6 +233,7 @@ class Science:
             stages=stages,
             scope=scope,
             cwd=cwd,
+            engine=engine,
             policy=policy,
             jobs=jobs,
             stage_seconds=stage_seconds,

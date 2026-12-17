@@ -6,6 +6,7 @@ to execute the saved code with the specified local runtime and worker policy.
 
 from __future__ import annotations
 
+import sys
 import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -156,10 +157,11 @@ def _save(science, study, fields, parents):
     return Experiment(science, record["id"])
 
 
-def create(science, text, *, scope, stages, cwd, jobs, stage_seconds, policy):
+def create(science, text, *, scope, stages, cwd, engine, jobs, stage_seconds, policy):
     policy = Policy() if policy is None else policy
     stages = list(stages)
-    dispatch.validate(stages, "local", policy, jobs, stage_seconds)
+    dispatch.require_enabled(engine)
+    dispatch.validate(stages, engine, policy, jobs, stage_seconds)
     cwd = Path(cwd).resolve(strict=True)
     require(cwd.is_dir(), "Expected an experiment directory")
     _, parents, _ = _resolve(science.store, stages, scope)
@@ -169,7 +171,7 @@ def create(science, text, *, scope, stages, cwd, jobs, stage_seconds, policy):
         "scope": scope,
         "stages": [asdict(s) for s in stages],
         "materials": {s.id: _pin(science.store, cwd, s) for s in stages},
-        "engine": "local",
+        "engine": engine,
         "policy": asdict(policy),
         "jobs": jobs,
         "stage_seconds": stage_seconds,
@@ -217,11 +219,14 @@ class Experiment:
     def record(self):
         return typed(self.science.store, self.id, KIND)
 
-    def configure(self, *, jobs=None, policy=None, stage_seconds=None):
-        """Derive a local plan from saved materials, including from an archived manager."""
+    def configure(self, *, engine=None, jobs=None, policy=None, stage_seconds=None):
+        """Reuse saved materials, defaulting to local for an unavailable manager."""
         row = self.record
         fields = {k: v for k, v in row.items() if k not in METADATA}
-        fields["engine"] = "local"
+        if engine is None:
+            engine = row["engine"] if row["engine"] in dispatch.ENGINES else "local"
+        dispatch.require_enabled(engine)
+        fields["engine"] = engine
         if policy is not None:
             require(isinstance(policy, Policy), "Supply a worker policy")
             fields["policy"] = asdict(policy)
@@ -230,12 +235,12 @@ class Experiment:
                 fields[key] = value
         return _save(self.science, row["study"], fields, row["parents"])
 
-    def run(self, run_id, *, env=None, timeout=600):
+    def run(self, run_id, *, python=sys.executable, env=None, timeout=600):
         """Resume a named submission, or apply the saved reuse policy for a new name."""
         require(nonempty(run_id), "Supply a run ID")
         require(type(timeout) is int and timeout > 0, "Supply a positive timeout in seconds")
         row = self.record
-        dispatch.require_local(row["engine"])
+        dispatch.require_enabled(row["engine"])
         require(self.science.status(self.id)["status"] == "available", "Unavailable experiment")
         store = self.science.store
         stages, _, sources = _definition(store, row)
@@ -245,12 +250,13 @@ class Experiment:
             run_id,
             stages,
             cwd=_restore(store, row, sources),
+            engine=row["engine"],
             jobs=row["jobs"],
             stage_seconds=row["stage_seconds"],
             policy=Policy(**row["policy"]),
             parents=[self.id],
         )
-        return submission.run(env=env, timeout=timeout)["id"]
+        return submission.run(python=python, env=env, timeout=timeout)["id"]
 
     def history(self):
         """Include unfinished and failed submissions, even if a later attempt succeeded."""
