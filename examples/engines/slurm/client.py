@@ -11,9 +11,18 @@ import time
 from pathlib import Path
 
 RUN = Path("/run/praxic")
+BIN = RUN / "root/usr/bin"
 TERMINAL = {
-    "BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "NODE_FAIL",
-    "OUT_OF_MEMORY", "PREEMPTED", "REVOKED", "TIMEOUT",
+    "BOOT_FAIL",
+    "CANCELLED",
+    "COMPLETED",
+    "DEADLINE",
+    "FAILED",
+    "NODE_FAIL",
+    "OUT_OF_MEMORY",
+    "PREEMPTED",
+    "REVOKED",
+    "TIMEOUT",
 }
 
 
@@ -33,12 +42,25 @@ def submit(directory, command):
             stream.write(name)
     except FileExistsError:
         raise ValueError("one submission per session, use slurm-job status or wait") from None
-    raw = subprocess.check_output([
-        "sbatch", "--parsable", "--no-requeue", "--nodes=1", "--ntasks=1", "--cpus-per-task=1",
-        f"--job-name={name}", f"--chdir={directory.parent}",
-        f"--output={RUN}/streams/stdout", f"--error={RUN}/streams/stderr",
-        "--", RUN / "batch.sh", *command,
-    ], text=True, timeout=15).strip()
+    raw = subprocess.check_output(
+        [
+            BIN / "sbatch",
+            "--parsable",
+            "--no-requeue",
+            "--nodes=1",
+            "--ntasks=1",
+            "--cpus-per-task=1",
+            f"--job-name={name}",
+            f"--chdir={directory.parent}",
+            f"--output={RUN}/streams/stdout",
+            f"--error={RUN}/streams/stderr",
+            "--",
+            RUN / "batch.sh",
+            *command,
+        ],
+        text=True,
+        timeout=15,
+    ).strip()
     if not re.fullmatch(r"[1-9][0-9]*(;praxic)?", raw):
         raise ValueError(f"unexpected sbatch job ID {raw!r}")
     receipt = {"job_id": int(raw.split(";")[0]), "name": name, "cluster": "praxic", "argv": command}
@@ -57,14 +79,22 @@ def summarize(receipt, response):
     if any(receipt[key] != job[key] for key in ("cluster", "job_id", "name")):
         raise ValueError("controller response does not match the submission")
     fields = (
-        "cluster", "job_id", "name", "job_state", "state_reason", "batch_host", "nodes",
-        "partition", "restart_cnt",
+        "cluster",
+        "job_id",
+        "name",
+        "job_state",
+        "state_reason",
+        "batch_host",
+        "nodes",
+        "partition",
+        "restart_cnt",
     )
     result = {key: job[key] for key in fields}
     done = finished(job["job_state"])
     code = job["exit_code"]["return_code"]
     result.update(
-        version=response["meta"]["slurm"]["release"], sluid=job["step_id"]["sluid"],
+        version=response["meta"]["slurm"]["release"],
+        sluid=job["step_id"]["sluid"],
         cpus=job["cpus"]["number"],
         exit_code=code["number"] if done and code["set"] else None,
         signal=job["exit_code"]["signal"]["id"]["number"] if done else None,
@@ -84,7 +114,7 @@ def query(directory, wait):
     deadline = time.monotonic() + 660
     while True:
         raw = subprocess.check_output(
-            ["scontrol", "--json", "show", "job", str(job_id)], timeout=15
+            [BIN / "scontrol", "--json", "show", "job", str(job_id)], timeout=15
         )
         result = summarize(receipt, json.loads(raw))
         if not wait:
