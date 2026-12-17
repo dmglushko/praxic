@@ -1,8 +1,9 @@
-"""Run a trusted Praxic command graph locally with Parsl."""
+"""Run a trusted Praxic command graph with Parsl on one host."""
 
 import argparse
 import json
 import logging
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -20,22 +21,21 @@ def _worker(argv: tuple[str, ...], *_parents: None) -> None:
         raise RuntimeError(f"worker returned {result.returncode}")
 
 
-def run(plan: Plan) -> int:
+def _execute(plan, executor, app, **options):
     import parsl
     from parsl.dataflow.memoization import BasicMemoizer
     from parsl.logconfigs.file import FileLogging
 
-    executor = parsl.ThreadPoolExecutor(max_threads=plan.jobs)
     config = parsl.Config(
         executors=[executor],
-        run_dir=str(plan.run_dir),
         memoizer=BasicMemoizer(memoize=False),
         retries=0,
         usage_tracking=0,
         initialize_logging=FileLogging(level=logging.INFO),
+        **options,
     )
     with parsl.DataFlowKernel(config) as kernel:
-        submit = parsl.python_app(_worker, data_flow_kernel=kernel, cache=False)
+        submit = parsl.python_app(app, data_flow_kernel=kernel, cache=False)
         futures = {}
         for node in plan.nodes:
             # Parsl's default resolver sees each future as a separate positional argument.
@@ -52,7 +52,7 @@ def run(plan: Plan) -> int:
                 )
                 failed = True
         if failed:
-            return 1
+            return None, futures
 
         receipt = {
             "engine": "parsl",
@@ -66,6 +66,20 @@ def run(plan: Plan) -> int:
                 for name, future in futures.items()
             },
         }
+    return receipt, futures
+
+
+def run(plan: Plan) -> int:
+    import parsl
+
+    executor = parsl.ThreadPoolExecutor(max_threads=plan.jobs)
+    receipt, _ = _execute(plan, executor, _worker, run_dir=str(plan.run_dir))
+    return _finish(plan, receipt)
+
+
+def _finish(plan, receipt):
+    if receipt is None:
+        return 1
 
     (plan.run_dir / "engine.json").write_text(
         json.dumps(receipt, indent=2) + "\n", encoding="utf-8"
@@ -79,10 +93,13 @@ def main() -> int:
     args = parser.parse_args()
     try:
         plan = read_plan(args.plan)
+        if "PRAXIC_PARSL_SLURM" in os.environ:
+            from .parsl_slurm import run_fixture
+
+            return run_fixture(plan)
+        return run(plan)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
-    try:
-        return run(plan)
     except ModuleNotFoundError as exc:
         parser.error(f"missing module {exc.name!r}, install the optional Parsl environment")
 

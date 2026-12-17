@@ -1,23 +1,74 @@
-"""Read-only checks for historical Parsl HTEX receipts from the local Slurm fixture.
-
-Praxic no longer runs Parsl. Saved receipts and their raw controller and
-worker logs are still checked offline, without Parsl or Slurm.
-"""
+"""One Parsl worker block in the private, single-CPU local.py Slurm session."""
 
 import json
+import logging
+import os
 import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from ..records import nonempty, require
 from ..store import canonical, digest
 
+_RUN = Path("/run/praxic")
+_BIN = _RUN / "root/usr/bin"
 _VERSION = "25.11.4"
+
+
+def _guard(plan):
+    # SlurmProvider runs sacct during construction. Check the namespace and all
+    # shell-resolved clients before importing Parsl or constructing a provider.
+    output = Path(os.environ.get("PRAXIC_SLURM_OUTPUT", ""))
+    if (
+        os.environ.get("PRAXIC_PARSL_SLURM") != "fixture"
+        or os.environ.get("SLURM_CONF") != str(_RUN / "slurm.conf")
+        or "SLURM_JOB_ID" in os.environ
+        or not (_RUN / "local.py").is_file()
+        or socket.gethostname() != "praxic"
+        or socket.if_nameindex() != [(1, "lo")]
+        or len(os.sched_getaffinity(0)) != 1
+        or any(shutil.which(c) != str(_BIN / c) for c in ("sacct", "squeue", "sbatch", "scancel"))
+        or not output.is_absolute()
+    ):
+        raise ValueError("PRAXIC_PARSL_SLURM=fixture requires local.py --session")
+    controller = (output / "slurm/controller.conf").read_text().splitlines()
+    if f"SLURM_VERSION = {_VERSION}" not in controller:
+        raise ValueError(f"expected Slurm {_VERSION} in local.py --session")
+    if plan.jobs != 1:
+        raise ValueError("the single-CPU Slurm fixture requires jobs=1")
+    plan.run_dir.mkdir(parents=True, exist_ok=True)
+    if any(plan.run_dir.iterdir()):
+        raise ValueError("use a fresh run directory for each Parsl Slurm allocation")
 
 
 def _marker(argv, worker):
     # Bind the actual argv to this HTEX task without logging the command.
     sha = digest(json.dumps(argv, separators=(",", ":")).encode())
     return f"Praxic worker {sha} {canonical(worker).decode()}"
+
+
+def _allocated_worker(argv, *_parents):
+    from .parsl import _worker
+
+    env = os.environ
+    worker = {
+        "job_id": int(env["SLURM_JOB_ID"]),
+        "job_name": env["SLURM_JOB_NAME"],
+        "block_id": env["PARSL_WORKER_BLOCK_ID"],
+        "pool_id": env["PARSL_WORKER_POOL_ID"],
+        "rank": int(env["PARSL_WORKER_RANK"]),
+        "hostname": socket.gethostname(),
+        "affinity": sorted(os.sched_getaffinity(0)),
+    }
+    logging.getLogger("parsl.praxic").info(_marker(argv, worker))
+    _worker(argv)
+    return worker
 
 
 def _summary(raw, block_id):
@@ -42,6 +93,90 @@ def _summary(raw, block_id):
             k: job[k] for k in ("job_id", "name", "cluster", "batch_host", "partition", "job_state")
         },
     }
+
+
+def _released(directory, executor):
+    # Closing the DFK scales in its idle block via scancel. Wait for Slurm
+    # to finish cleanup, including the intermediate CANCELLED+COMPLETING state.
+    ((block_id, job_id),) = executor.blocks_to_job_id.items()
+    deadline = time.monotonic() + 30
+    while True:
+        raw = subprocess.check_output(
+            [_BIN / "scontrol", "--json", "show", "job", job_id], timeout=10
+        )
+        job = _summary(raw, block_id)
+        require(str(job["job_id"]) == job_id, "Slurm returned an unrelated job")
+        active = {"PENDING", "RUNNING", "COMPLETING", "CONFIGURING"}
+        if active.isdisjoint(job["job_state"]) or time.monotonic() >= deadline:
+            (directory / "slurm.json").write_bytes(raw)
+            require(job["job_state"] == ["CANCELLED"], "Parsl worker block was not released")
+            return job
+        time.sleep(0.25)
+
+
+def run_fixture(plan):
+    _guard(plan)
+    from parsl import HighThroughputExecutor
+    from parsl.launchers import SimpleLauncher
+    from parsl.providers import SlurmProvider
+
+    from .parsl import _execute, _finish
+
+    scripts = Path(sys.executable).parent
+    for program in ("interchange.py", "process_worker_pool.py"):
+        if not os.access(scripts / program, os.X_OK):
+            raise ValueError(f"missing executable {program} in the Parsl environment")
+    provider = SlurmProvider(
+        partition="local",
+        cores_per_node=1,
+        exclusive=False,
+        init_blocks=1,
+        max_blocks=1,
+        launcher=SimpleLauncher(),
+        scheduler_options="#SBATCH --no-requeue",
+        worker_init=(
+            "unset LD_LIBRARY_PATH PRAXIC_PARSL_SLURM\n"
+            f"export PATH={shlex.quote(str(scripts))}:/usr/bin:/bin"
+        ),
+    )
+    executor = HighThroughputExecutor(
+        label="htex",
+        provider=provider,
+        address="127.0.0.1",
+        interchange_launch_cmd=[str(scripts / "interchange.py")],
+        max_workers_per_node=1,
+        heartbeat_period=5,
+        heartbeat_threshold=20,
+    )
+    # SlurmProvider interpolates unquoted paths into sbatch and its script.
+    # This private alias also keeps Slurm's % expansions out of user paths.
+    with TemporaryDirectory(dir=_RUN) as tmp:
+        alias = Path(tmp) / "engine"
+        alias.symlink_to(plan.run_dir, target_is_directory=True)
+        receipt, futures = _execute(
+            plan,
+            executor,
+            _allocated_worker,
+            run_dir=str(alias),
+            strategy="none",
+            strategy_period=1,
+        )
+        if not executor.blocks_to_job_id:
+            raise ValueError("Parsl failed to allocate a Slurm block")
+        job = _released(plan.run_dir, executor)
+    if receipt is None:
+        return 1
+    receipt["slurm"] = job
+    for name, future in futures.items():
+        task = receipt["nodes"][name]
+        task["worker"] = future.result()
+        task["executor_id"] = future.task_record["exec_fu"].parsl_executor_task_id
+        require(
+            task["worker"]["affinity"] == sorted(os.sched_getaffinity(0)),
+            "The Parsl worker left the fixture CPU",
+        )
+    check(plan.run_dir, plan, receipt, (plan.run_dir / receipt["log"]).read_text())
+    return _finish(plan, receipt)
 
 
 def sources(native):
