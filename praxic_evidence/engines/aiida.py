@@ -1,4 +1,4 @@
-"""Run a trusted command graph as a local, brokerless AiiDA workflow."""
+"""Run a trusted command graph as a brokerless AiiDA workflow."""
 
 import json
 import os
@@ -83,6 +83,10 @@ def run_command(command, *parents):
         parent["returncode"] for parent in parents
     ):
         return ExitCode(400, f"Unexpected dependencies for {name}")
+    if "PRAXIC_AIIDA_SLURM" in os.environ:
+        from .aiida_slurm import run_job
+
+        return run_job(name, command["argv"])
     try:
         result = subprocess.run(command["argv"], check=False)
     except OSError as exc:
@@ -115,6 +119,11 @@ def run_commands(*commands):
 
 def main(path: str) -> int:
     plan = read_plan(path)
+    fixture = "PRAXIC_AIIDA_SLURM" in os.environ
+    if fixture:
+        from .aiida_slurm import require_fixture
+
+        require_fixture()
     profile = _load_profile(plan.run_dir)
 
     import aiida
@@ -153,6 +162,10 @@ def main(path: str) -> int:
             for i, node in enumerate(plan.nodes)
         },
     }
+    if fixture:
+        record.update(scheduler="core.slurm", transport="core.local")
+        for name, item in record["nodes"].items():
+            item["slurm"] = children[name].base.extras.get("slurm")
     (plan.run_dir / "engine.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     return 0
 
