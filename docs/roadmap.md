@@ -12,8 +12,15 @@
 5. **Handoff.** A new agent reassessed the projects from the records alone
    and identified the missing evidence, the surviving claims and the work
    that needed repeating. See the [handoff and release checks](verification.md).
+6. **Scientific objects.** Connect [experiments, assumptions and hypotheses](science.md)
+   to measurements, citations and alternative Lean proofs. Trace a result
+   to its workers, withdraw a premise and replay a pinned inventory.
+7. **Manager comparison.** Run the same [Poisson experiments](evaluation.md)
+   through five external managers and the existing runner. Test CPU placement,
+   software identity, reuse, recovery, scaling and a local Slurm allocation.
 
-All five milestones passed local checks. Remote scheduling, GPU placement,
-MCP, a graphical interface, a new argument language and automatic resolution
-of nested disputes remain outside this release. Consider them when a real
-study shows where the local workflow falls short.
+All seven milestones have local checks. The core workflow, proof and
+[handoff](handoff.md) run locally. The comparison and single-host Slurm
+launchers remain on `dm/lean-workflow-managers` at `1693c41`. This checkout
+retains their evidence checks. Production clusters, a graphical interface
+and automatic resolution of nested disputes remain outside this trial.

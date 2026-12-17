@@ -3,6 +3,8 @@
 from .records import FORMAL, require
 from .store import Error
 
+_DIGEST_ONLY = {"executable", "library"}
+
 
 def _invocation(command):
     if command.get("executable_digest"):
@@ -16,6 +18,14 @@ def _references(row):
     kind = row["kind"]
     if kind == "request":
         yield from _invocation(row)
+        facts = row.get("observed", {})
+        if isinstance(facts, dict) and isinstance(facts.get("libraries"), dict):
+            for name, key in facts["libraries"].items():
+                if isinstance(key, str):
+                    yield "library", name, key
+    elif kind == "experiment_plan":
+        for material in row["materials"].values():
+            yield from _invocation(material)
     elif kind == "target":
         for methods in row.get("cases", {}).values():
             for command in methods.values():
@@ -30,6 +40,25 @@ def _references(row):
         yield "artifact", row.get("source"), row["blob"]
     elif kind == "claim" and row.get("predicate") == FORMAL:
         yield "challenge", None, row["challenge"]
+    elif kind == "measurement_table":
+        yield "measurement_table", None, row["blob"]
+    elif kind == "science_binding":
+        yield "challenge", None, row["challenge"]
+    elif kind == "science_proof":
+        for field in ("term", "solution"):
+            yield field, None, row[field]
+    elif kind in {"manager_run", "performance_check"}:
+        fields = (
+            ("native", "plan", "receipts")
+            if kind == "manager_run"
+            else ("input", "output", "native")
+        )
+        for field in fields:
+            if row.get(field):
+                yield field, None, row[field]
+    elif kind == "batch_job":
+        for path, key in row["receipts"].items():
+            yield "batch_receipt", path, key
     elif kind == "verification":
         for field in ("solution", "table"):
             if row.get(field):
@@ -63,6 +92,7 @@ def describe(view, trace, *, files=False):
     # A forward path from a correction need not contain the supporting
     # artifacts of a second argument. Inspect all premises of affected claims.
     todo = [claim["id"] for claim in trace.get("claims", ())]
+    todo.extend(k for k, obj in trace.get("objects", {}).items() if obj["role"] == "Conclusion")
     seen = set()
     while todo:
         key = todo.pop()
@@ -73,11 +103,11 @@ def describe(view, trace, *, files=False):
     present, listing = {}, []
     for ref in references(view, ids):
         sha = ref["digest"]
-        if ref["role"] != "executable" and sha not in present:
+        if ref["role"] not in _DIGEST_ONLY and sha not in present:
             present[sha] = view.store.blob_present(sha)
         if files:
             state = "digest_only"
-            if ref["role"] != "executable":
+            if ref["role"] not in _DIGEST_ONLY:
                 state = "present" if present[sha] else "missing"
             listing.append({**ref, "storage": state})
     if files:

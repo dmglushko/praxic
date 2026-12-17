@@ -35,7 +35,8 @@ def gone(pid):
     try:
         with open(f"/proc/{pid}/stat") as handle:
             return handle.read().rpartition(")")[2].split()[0] in ("Z", "X")
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
+        # Linux can reap the process after opening /proc/<pid>/stat but before read().
         return True
 
 
@@ -160,7 +161,9 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(attempt["parents"], [request["id"]])
         execution = self.execution(attempt)
         self.assertEqual(execution["status"], "succeeded", execution["error"])
-        self.assertEqual(execution["parents"], sorted([request["id"], attempt["id"]]))
+        self.assertEqual(
+            execution["parents"], sorted([request["id"], attempt["id"], execution["worker"]])
+        )
         self.assertEqual(execution["outputs"], {"out/result.dat": digest(b"HELLO")})
         self.assertEqual(self.store.blob(execution["outputs"]["out/result.dat"]), b"HELLO")
         cwd, env = self.store.blob(execution["stdout_blob"]).decode().splitlines()
@@ -171,6 +174,7 @@ class WorkerTest(unittest.TestCase):
             self.assertIsNotNone(execution[key])
         self.assertIs(execution["stdout_truncated"], False)
         (record,) = self.records("worker")
+        self.assertEqual(execution["worker"], record["id"])
         self.assertEqual((record["attempt"], record["parents"]), (attempt["id"], [attempt["id"]]))
         self.assertIsInstance(record["pid"], int)
         self.assertEqual(record["package"], str(REPO / "praxic_evidence"))

@@ -155,6 +155,36 @@ def _config_hashes():
     return {name: digest(data) for name, data in _PROJECT.items()}
 
 
+def outcome(result):
+    """Compare the reproducible part of two runs, excluding output and timings.
+
+    The sandbox, version, configuration and set of steps in the nested
+    report are pinned by _checks. A matching outcome alone cannot establish
+    that either report actually came from executing Lean.
+    """
+    if not isinstance(result, dict):
+        raise Error("lean_report", "Missing comparator result")
+    report = result.get("report")
+    checks = _checks(report)
+    return {
+        **{
+            key: result.get(key)
+            for key in (
+                "accepted",
+                "exit_code",
+                "toolchain",
+                "sandboxed",
+                "comparator_version",
+                "config_sha256",
+                "challenge_sha256",
+                "solution_sha256",
+            )
+        },
+        "judgement": report.get("judgement"),
+        "checks": {name: step["judgement"] for name, step in checks.items()},
+    }
+
+
 def valid_result(result):
     """Check a recorded acceptance. The caller must bind both source hashes to its evidence."""
     if not isinstance(result, dict):

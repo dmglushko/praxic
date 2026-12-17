@@ -92,6 +92,16 @@ class StoreTest(unittest.TestCase):
         )
         self.assertEqual(self.store.ids(), [])
 
+    def test_partial_evidence_is_not_a_writable_handoff(self):
+        base = self.store.path
+        for name in ("tmp", "locks", "blobs"):
+            (base / name).rmdir()
+        self.assertEqual(self.code(self.store.add, "note", "s", {}), "not_initialized")
+        with self.assertRaises(Error) as ctx, self.store.lock("k"):
+            pass
+        self.assertEqual(ctx.exception.code, "not_initialized")
+        self.assertEqual(os.listdir(base), ["records"])
+
     def test_blob_round_trip_and_corruption(self):
         blob_id = self.store.put_blob(b"hello")
         self.assertEqual(blob_id, digest(b"hello"))

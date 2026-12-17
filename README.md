@@ -5,10 +5,19 @@ An external agent chooses what to run. Another agent can ask which assumptions a
 finding depends on, which conclusions a correction affects, and which of them
 still have independent support.
 
-Run a local workflow from an ordered JSON plan or choose each step in Python.
-Each step can run fresh, reuse verified files or look up a named result.
-Praxic connects each output to its producer and flags changes behind a
-reused name on dependent claims. See the [two-step and adaptive examples](examples/workflow/README.md).
+Start with the [local workflow, Lean proof and withdrawal walkthrough](docs/handoff.md).
+An [**Experiment**](docs/experiments.md) saves a runnable plan or records
+how data were produced. A **Result** names a file or selects a
+specific observation. A **Hypothesis** becomes a **Conclusion** when Lean
+checks a proof under its stated premises. An **Assumption** remains unchecked.
+A **Note** preserves context. A conclusion can support the next proof, and a
+withdrawn premise can cut off one line of support while another survives.
+
+Praxic runs [file dependencies on one Linux host](docs/engines.md).
+Placement, recording, reuse and comparison have separate policies.
+You can still inspect results from the [Poisson manager comparison](docs/evaluation.md)
+without installing the original schedulers. The runnable comparison and
+its Slurm fixtures are preserved on `dm/lean-workflow-managers` at `1693c41`.
 
 The previous Studio and workflow implementation is preserved on the local
 branch `dm/pre-ai-first` at [dc6cbc8](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9).
@@ -41,12 +50,17 @@ code digest from the trace and run `evidence impact --digest DIGEST`.
 
 For a separate installation use `python3 -m venv /path/to/venv` and
 `/path/to/venv/bin/python -m pip install .`. The console command is
-`/path/to/venv/bin/praxic`. No third-party Python packages are needed at
-runtime. Use a separate environment from the legacy CLI, which has the same
-command name.
+`/path/to/venv/bin/praxic`. The core needs only the Python standard library.
+Install Lean separately for proofs. Use a separate
+environment from the legacy CLI, which has the same command name.
 
 ## Read the record
 
+- [Find a result, replay a proof and preview a change](docs/handoff.md)
+- [Save a reusable experiment](docs/experiments.md) and [configure its policies](docs/policies.md)
+- [Propose statements, cite papers, check deductions and replay saved proofs](docs/science.md)
+- [Run a file graph, set CPU masks, track libraries and inspect recorded evidence](docs/engines.md)
+- [Reproduce the screened-slab experiments](examples/engines/README.md)
 - [Plan, run, cache and resume a workflow](docs/workflows.md)
 - [Compare repeated solver runs and audit timing reuse](docs/comparisons.md)
 - [Agent commands and examples](docs/agents.md)

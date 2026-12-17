@@ -224,6 +224,20 @@ class Store:
         finally:
             os.close(base)
 
+    def _work_dir(self, name: str) -> int:
+        """Restore transient directories on the first write to an exported project."""
+        try:
+            return self._dir(name)
+        except Error as exc:
+            if exc.code != "not_initialized":
+                raise
+        # A handoff carries both persistent directories. Never create an
+        # absent project or replace a missing evidence directory on write.
+        for existing in ("records", "blobs"):
+            os.close(self._dir(existing))
+        self.init()
+        return self._dir(name)
+
     # Files --------------------------------------------------------------
 
     def _read(self, sub: str, name: str) -> bytes:
@@ -263,7 +277,7 @@ class Store:
                     "corrupt", f"existing file differs from its id: {self.path / sub / name}"
                 )
             return
-        tmp, folder = self._dir("tmp"), None
+        tmp, folder = self._work_dir("tmp"), None
         temp = secrets.token_hex(16) + ".tmp"
         try:
             folder = self._dir(sub)
@@ -407,7 +421,7 @@ class Store:
             raise Error("invalid_value", "lock key is not valid Unicode") from None
         if getattr(_held, "active", False):
             raise Error("nested_lock", "a store lock is already held by this thread")
-        folder = self._dir("locks")
+        folder = self._work_dir("locks")
         try:
             fd = os.open(
                 name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=folder

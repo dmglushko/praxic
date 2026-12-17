@@ -3,6 +3,7 @@
 import argparse
 import base64
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -20,7 +21,10 @@ from . import (
 )
 from .evaluate import Evaluator
 from .graph import View
-from .store import Error, Store, canonical, parse
+from .policy import Policy
+from .records import require
+from .science import Science
+from .store import Error, Store, canonical, digest, parse
 
 
 class Parser(argparse.ArgumentParser):
@@ -42,6 +46,85 @@ def parser():
         return commands.add_parser(name, help=help_text, description=help_text)
 
     command("init", "Create the local evidence store")
+    science = command("science", "Inspect scientific evidence or check a bound Lean proof")
+    actions = science.add_subparsers(dest="action", required=True)
+    catalog = actions.add_parser("catalog", help="Find scientific objects across the project")
+    catalog.add_argument("--snapshot", help="Require this exact record inventory digest")
+    for field in ("role", "status", "metric", "case-id", "experiment"):
+        catalog.add_argument("--" + field, help=f"Match this {field} exactly")
+    catalog.add_argument("--in-study", help="Restrict the catalog to this study")
+    catalog.add_argument("--text", help="Find text in object descriptions, ignoring case")
+    file = actions.add_parser("file", help="Copy a file Result to a new file without running code")
+    file.add_argument("key")
+    file.add_argument("--output", type=Path, required=True)
+    file.add_argument("--snapshot")
+    export = actions.add_parser("export", help="Copy a conclusion and the entire project inventory")
+    export.add_argument("key")
+    export.add_argument("destination", type=Path, help="New directory for all records and blobs")
+    export.add_argument("--snapshot", required=True, help="Expected record inventory digest")
+    withdraw = actions.add_parser("withdraw", help="Record a withdrawal or supersession")
+    withdraw.add_argument("key")
+    withdraw.add_argument("--reason", required=True)
+    withdraw.add_argument("--replacement", help="Record ID of the new version")
+    withdraw.add_argument("--snapshot")
+    configure = actions.add_parser(
+        "configure", help="Save a local plan from an existing plan without executing it"
+    )
+    configure.add_argument("key", help="Existing plan ID")
+    configure.add_argument("--jobs", type=int)
+    configure.add_argument("--stage-seconds", type=int)
+    configure.add_argument("--policy", type=Path, help="Replace the policy from versioned JSON")
+    configure.add_argument("--cpus", type=int, nargs="+", help="Change the worker CPU mask")
+    history = actions.add_parser("history", help="List submissions and attempts for a saved plan")
+    history.add_argument("key")
+    launch = actions.add_parser(
+        "run", help="Execute trusted saved code or resume a named submission"
+    )
+    launch.add_argument("key")
+    launch.add_argument("--run-id", required=True)
+    launch.add_argument("--timeout", type=int, default=600, help="Scheduler time limit in seconds")
+    scenario = actions.add_parser("what-if", help="Preview loss of evidence without changing it")
+    scenario.add_argument("keys", metavar="ID", nargs="*", help="Objects or evidence to omit")
+    scenario.add_argument(
+        "--digest", action="append", default=[], help="Omit all uses of these bytes"
+    )
+    scenario.add_argument("--snapshot")
+    for action, purpose in (
+        ("brief", "Read the finding, supporting evidence and related notes"),
+        ("symbols", "Show a display formula with the case and metric behind each result"),
+        ("status", "Inspect an object and its current proof paths"),
+        ("trace", "Trace a statement to its premises and experiments"),
+        ("impact", "Find downstream dependencies"),
+        ("inputs", "Inspect a fixed Lean challenge and its direct premises"),
+    ):
+        query = actions.add_parser(action, help=purpose)
+        query.add_argument("key")
+        if action != "inputs":
+            query.add_argument("--snapshot", help="Require this exact record inventory digest")
+        if action in ("trace", "impact"):
+            query.add_argument("--files", action="store_true", help="Include the file inventory")
+        if action == "impact":
+            query.add_argument(
+                "--digest", action="store_true", help="Start at all uses of a file digest"
+            )
+    check = actions.add_parser("check", help="Check a Lean proof term against a fixed binding")
+    check.add_argument("key")
+    check.add_argument("--proof", type=Path, required=True)
+    check.add_argument("--toolchain", type=Path, required=True)
+    replay = actions.add_parser("replay", help="Recheck saved proof terms without writing records")
+    replay.add_argument("key", nargs="?", help="Statement ID or one saved proof ID")
+    replay.add_argument(
+        "--all", action="store_true", help="Audit every science proof in this project"
+    )
+    replay.add_argument("--toolchain", type=Path, required=True, help="Trusted Lean release root")
+    replay.add_argument("--snapshot", help="Require this exact record inventory digest")
+    replay.add_argument(
+        "--max-proofs", type=int, help="Refuse a larger audit before executing Lean"
+    )
+    replay.add_argument("--timeout", type=int, help="Maximum seconds per Lean comparison")
+    replay.add_argument(
+        "--require-supported", action="store_true", help="Also fail without current live support"
+    )
     flows = command("flow", "Plan, run or resume a local workflow").add_subparsers(
         dest="action", required=True
     )
@@ -218,6 +301,94 @@ WRITES = {
 
 
 def dispatch(store, study, command, **args):
+    if command == "science":
+        graph = Science(store, study=study)
+        action = args["action"]
+        if action == "catalog":
+            filters = ("snapshot", "role", "metric", "status", "case_id", "experiment", "text")
+            return graph.catalog(study=args.get("in_study"), **{k: args.get(k) for k in filters})
+        if action == "what-if":
+            return graph.what_if(*args["keys"], digests=args["digest"], snapshot=args["snapshot"])
+        key = args["key"]
+        if action == "file":
+            content = graph.read_file(key, snapshot=args["snapshot"])
+            with args["output"].open("xb") as stream:
+                stream.write(content)
+            return {
+                "id": key,
+                "sha256": digest(content),
+                "bytes": len(content),
+                "output": str(args["output"]),
+            }
+        if action == "export":
+            return graph.export(key, args["destination"], snapshot=args["snapshot"])
+        if action == "withdraw":
+            change = graph.retract(
+                key,
+                reason=args["reason"],
+                replacement=args["replacement"],
+                snapshot=args["snapshot"],
+            )
+            result = graph.status(key)
+            return {
+                "id": key,
+                "change": change,
+                "status": result["status"],
+                "snapshot": result["snapshot"],
+            }
+        if action == "configure":
+            plan = graph.open_experiment(key)
+            policy = (
+                Policy.load(args["policy"]) if args["policy"] else Policy(**plan.record["policy"])
+            )
+            if args["cpus"]:
+                policy = policy.override(placement={**policy.placement, "cpus": args["cpus"]})
+            saved = plan.configure(
+                jobs=args["jobs"],
+                stage_seconds=args["stage_seconds"],
+                policy=policy,
+            )
+            return {"id": saved.id, "engine": saved.record["engine"], "policy": policy.digest}
+        if action == "history":
+            return graph.open_experiment(key).history()
+        if action == "run":
+            plan = graph.open_experiment(key)
+            run = plan.run(args["run_id"], timeout=args["timeout"])
+            return plan.report(run)
+        if action == "check":
+            with args["proof"].open("rb") as source:
+                term = source.read(1024 * 1024 + 1)
+            return graph.check(key, term.decode(), toolchain=args["toolchain"])
+        if action == "inputs":
+            return graph.inputs(key)
+        if action == "replay":
+            require(
+                bool(key) != args["all"], "Specify one statement or proof ID, or --all", "usage"
+            )
+            options = {
+                k: args[k] for k in ("snapshot", "max_proofs", "timeout") if args.get(k) is not None
+            }
+            if args["all"]:
+                require(
+                    not args["require_supported"],
+                    "Select one root for --require-supported",
+                    "usage",
+                )
+                return graph.replay_all(toolchain=args["toolchain"], **options)
+            return graph.replay(key, toolchain=args["toolchain"], **options)
+        query = {
+            "status": graph.status,
+            "trace": graph.trace,
+            "impact": graph.impact,
+            "brief": graph.brief,
+            "symbols": graph.symbols,
+        }
+        options = {"snapshot": args.get("snapshot")}
+        if action in ("trace", "impact"):
+            options["files"] = args["files"]
+        if action == "impact":
+            options["by_digest"] = args["digest"]
+        return query[action](key, **options)
     if command == "flow":
         action = {"plan": workflow.plan, "run": workflow.run, "status": workflow.status}
         return action[args.pop("action")](store, study, **args)
@@ -334,18 +505,34 @@ def main(argv=None):
                 sys.stdout.buffer.write(result["data"])
                 return 0
             result["base64"] = base64.b64encode(result.pop("data")).decode("ascii")
-        if command == "brief" and not compact:
+        if command == "science" and args["action"] == "brief" and not compact:
+            from .research import render
+
+            print(render(result))
+        elif command == "brief" and not compact:
             print(result["text"])
         elif compact:
             print(canonical(result).decode("utf-8"))
         else:
             print(json.dumps(result, indent=2, ensure_ascii=False))
-        if command == "verify-lean":
+        if command == "verify-lean" or (command == "science" and args["action"] == "check"):
             return int(result["status"] != "accepted")
+        if command == "science" and args["action"] == "replay":
+            return int(
+                not result["ok"] or (args["require_supported"] and not result["live"]["supported"])
+            )
         if command == "flow" and args["action"] == "run":
             return int(result["status"] != "succeeded")
         return int(command in ("run", "trial") and result["status"] != "succeeded")
-    except (Error, OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+    except (
+        Error,
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        RecursionError,
+        subprocess.TimeoutExpired,
+    ) as exc:
         code = (
             exc.code
             if isinstance(exc, Error)

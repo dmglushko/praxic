@@ -5,6 +5,32 @@ a trusted source checkout. Point it at an experiment with `--root`. Run
 the installed CLI from outside an untrusted project. Global flags precede
 the command. Use the full returned ID whenever referring to a record.
 
+## Investigate a scientific conclusion
+
+1. Use [the Python interface](science.md) to define experiments, results,
+   assumptions and hypotheses. [A worked submission](engines.md#declare-a-file-graph)
+   runs a local file graph with explicit recording and reuse criteria.
+2. Read `science brief ID` for current assumptions and related notes.
+   Use `science symbols ID` to identify the readings behind a formula and
+   `science status ID` to check the role, deduction, live support and
+   each proof's blocked premises. A supported conclusion may still depend
+   on unchecked assumptions. A checked deduction survives the withdrawal
+   of a premise even when it loses all current support.
+3. Use `science trace ID --files` to see the underlying executions. Use
+   `science impact ID` to follow a proposed correction forward, or
+   `science impact SHA256 --digest` to find uses of a specific file.
+   `science what-if ID1 ID2` previews the effect of losing both sources.
+4. For a handoff, obtain the expected record inventory digest separately.
+   Pass `--snapshot SHA256` to these queries. For a fresh kernel check,
+   use `science replay ID --snapshot SHA256 --toolchain PATH --require-supported`.
+   Ordinary lookups use saved reports. Check unrelated controls with
+   `science replay --all --snapshot SHA256 --toolchain PATH`.
+   See the [handoff walkthrough](handoff.md) and [replay limits](science.md#verify-a-handoff).
+
+The commands below also cover the original calibration and comparison
+checkers. Their narrower claims use `use`, `trace` and `impact` without
+the `science` prefix.
+
 ## First observation
 
 ```bash

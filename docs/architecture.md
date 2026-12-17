@@ -63,6 +63,46 @@ computation. A result reused by name can be valid evidence of a past value
 even when the new inputs differ. The checker lists such differences on
 downstream claims. Reuse creates no fresh execution or timing.
 
+## File graphs and scientific objects
+
+A [submission](engines.md) freezes a graph of stages and a policy.
+The local scheduler launches a process per node. Its inputs name receipts from
+dependencies. The worker resolves upstream artifacts, observes the host
+after applying placement, and runs an isolated step of the local workflow.
+This keeps cache binding and interrupted attempts in one implementation.
+On successful completion Praxic checks the scheduler's records against
+the graph. A `manager_run` ties the submission to the scheduled steps and
+a portable summary of native evidence. Code, inputs and selected library
+identities can outlive the working directory. Past runs from other schedulers
+use their original evidence checks. Their saved plans are read-only until
+the researcher derives a separate local plan with `configure`.
+
+An [experiment](experiments.md) can preserve a runnable plan or describe
+observations from a completed study. Reopening a plan checks the code and
+input blobs. A [comparison table](comparison-table.md) reopens the original
+producers and the eligibility decision. A Result can name a whole file or a
+specific observation. Selecting a decimal from a file preserves the JSON
+pointer, scale and rounding rule. These are reapplied to the source bytes
+when the observation is checked.
+
+An [assumption](science.md) can cite a named paper version and locator. It
+stays unchecked. A hypothesis gains the role of conclusion when Lean accepts
+a proof of its formal proposition. The statement ID remains unchanged.
+A proof binds that statement to its ordered premises. Its generated Lean
+challenge and submitted solution are distinct hashed files.
+
+Current support starts at available results and active unchecked assumptions.
+Each checked proof with live premises makes its target available. Repeat
+until nothing changes. This allows multiple proofs and prevents a cycle
+from supporting itself. A withdrawal blocks use of its target. It leaves
+historical deductions intact. Notes carry no proof authority.
+
+The [handoff tools](handoff.md) distinguish a forward dependency query from
+a preview of which conclusions would lose all support. For an independent
+review use the [inventory pin and explicit Lean replay](science.md#verify-a-handoff).
+The replay checks the mathematical deductions again. A verified proof
+can still describe a poor model, an inaccurate solver or an incomplete study.
+
 ## What follows
 
 A measurement names a subject, case, date, unit and artifact selection. The

@@ -1,5 +1,44 @@
 # Local release checks
 
+## Workflow and scientific objects
+
+The [Poisson report](evaluation.md) describes the actual calculations and
+the mistake in an early error bound. The [handoff guide](handoff.md) uses
+the same project interface on a smaller example.
+
+- At `ede403a`, Python 3.14.4 with Lean 4.37.0 ran 415 tests. 329 passed
+  and 86 optional tests skipped. Each skipped test also has a passing run
+  from the instrumented checkout at `26af076`. That earlier integration
+  run covered 405 distinct tests across the required interpreters. The
+  counts overlap. They describe two source revisions.
+- A wheel from a clean Git archive of `ede403a` installed offline into an
+  empty environment. Outside the source tree it traced 673 records, replayed
+  eight accepted proofs and found six still active. The installed CLI
+  exported the corrected study. All 892 files matched the original, including
+  the conclusion ID. Previewing either withdrawal left the conclusion live.
+  Previewing both removed its support. The walkthrough also exercised a
+  real withdrawal on a separate project.
+- The Poisson checkout at `c71f6d0` passed 90 CTest cases, 18 C++ and
+  72 Python. All six adapters completed all 16 instrument profiles. See
+  [the portable measurements](evaluation.json) for the revisions used
+  during each trial. The native runner used for comparison is pinned at
+  `44ec91d8`.
+- A second researcher received a mesh-selection project, conclusion ID and
+  inventory digest. Independent replay agreed with the project-wide audit
+  on all 28 submissions, including five rejections and two acceptances with
+  superseded premises. Repeating five archived analyses with a different
+  CPU placement reproduced all five output files byte for byte. The original
+  963 records and 288 blobs remained unchanged. This project extends the
+  earlier accuracy study, so the two proof inventories differ.
+
+The review exposed practical problems with relocation and large records.
+Writes to an exported copy now create missing work directories. A submitted
+name stays reserved when launch directories are absent. The CLI provides a
+short brief, a formula legend, catalog filters and an audit of every proof,
+including separate negative controls.
+
+## Earlier calibration release
+
 The implementation at `d0c021b` passed 149 tests on Linux with Python 3.14.4
 and a temporary Lean 4.37.0 toolchain. From a clean Git archive, 147 passed
 without Lean and the two real comparator tests skipped. Ruff checks and

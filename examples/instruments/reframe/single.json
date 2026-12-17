@@ -1,0 +1,17 @@
+{
+  "samples": [
+    {
+      "id": "p2-run-1",
+      "seconds": 0.11,
+      "fresh": true,
+      "cpu_model": "Example CPU A",
+      "affinity": [0],
+      "threads": 1,
+      "degree": 2
+    }
+  ],
+  "match": ["cpu_model", "affinity", "threads", "degree"],
+  "repetitions": 1,
+  "reference_seconds": 0.25,
+  "tolerance": 0.5
+}

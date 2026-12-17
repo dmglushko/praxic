@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "placement": {},
+  "record": ["cpu_model", "affinity", "architecture", "libraries", "hwloc", "spack"],
+  "reuse": {
+    "*": {"mode": "fresh"},
+    "solve_native": {
+      "mode": "fresh",
+      "match": [
+        "cpu_model", "architecture", "affinity", "hwloc.topology_digest",
+        "libraries", "spack.spec_digest"
+      ],
+      "upstream": "identity"
+    }
+  },
+  "comparison": {
+    "match": [
+      "cpu_model", "architecture", "affinity", "topology", "threads", "ranks",
+      "libraries", "software", "degree", "problem", "solver", "configuration",
+      "environment", "timer", "instrumentation"
+    ],
+    "fresh": true,
+    "repetitions": 2
+  }
+}

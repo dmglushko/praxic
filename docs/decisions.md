@@ -188,7 +188,51 @@ the working script, retrieve the original version and follow its claims.
 Lookups scan the visible inventory. Revisit indexing when the cost of a
 scan limits a real study.
 
-## Considered, with no recorded comparative trial
+## D15. Separate an unchecked premise from a proposed statement
+
+**Adopted.** A proposal can acquire evidence without changing its ID. A
+checked conclusion can be a premise of another proof. Keep proof records
+separate so that two derivations of the same statement can have different
+dependencies. Withdrawing one assumption can leave a second path intact.
+Check the proof again on a transferred project and use an independently
+recorded inventory digest to account for withdrawals. See the [science guide](science.md).
+
+## D16. Keep scientific reuse independent of the selected manager
+
+**Adopted for the local trial.** [The comparison](evaluation.md) found that
+the same 14 producers survived five manager changes. Ask each manager to
+schedule a fresh wrapper and report native completion. The common worker
+decides whether to launch the calculation. This costs a wrapper on warm
+paths and keeps performance eligibility and provenance consistent. Preserve
+the original Poisson route for workloads where that extra record is of
+little value.
+
+Configure placement, observations, cache identity and comparison separately.
+For example, a reused answer can remain valid across CPU masks while its
+original timing is ineligible as a new repetition. Compare the same timer
+and probes. The trial kept all adapters optional. [D17](#d17-run-new-file-graphs-with-the-praxic-scheduler)
+records the choice for new experiments.
+
+## D17. Run new file graphs with the Praxic scheduler
+
+**Adopted.** [The manager trial](evaluation.md) reproduced the same numerical
+files with six adapters. Placement, scientific identity, staging, recovery
+and reuse already belong to Praxic. Maintaining six launch paths adds
+setup and validation work to every change in that protocol. Keep one
+local execution path and retain the independent evidence readers. This
+supersedes D16's recommendation to keep all launchers available.
+
+A [saved plan](experiments.md) names the scheduler that produced its runs.
+Inspect those runs with their original checks. To run the computation
+locally, derive a new plan from the recorded materials. Keep the archived
+receipts and their original plan IDs intact. The launchers and comparison
+scripts remain on `dm/lean-workflow-managers` at `1693c41`.
+
+The Slurm trial used a single CPU on one host. Revisit distributed execution
+with a representative workload that needs either per-stage accounting or
+shared allocations across many short tasks.
+
+## Other options under consideration
 
 - **Require a separate language for research arguments.** Leave this
   optional while testing whether a new agent can reassess a finding.
@@ -201,11 +245,6 @@ scan limits a real study.
   deductions. Revisit a dedicated checker if agents repeatedly mishandle
   competing justifications or objections to objections, and measure the
   cost of creating and reviewing its inputs.
-- **Build on an existing workflow engine.** The original discussion
-  considered Snakemake, Nextflow and redun. We have no head-to-head result
-  ruling them out. Revisit with one adaptive experiment, a cold partial
-  plan, an executable change producing identical output and a saved
-  comparison. Measure how much application glue each requires.
 - **Infer scientific validity from dependency changes.** A changed input
   can flag affected work. Whether a conclusion survives depends on the
   scientific criterion. Revisit automation for a specific declared check

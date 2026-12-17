@@ -16,6 +16,7 @@ _OPTIONS = {
     "inputs",
     "outputs",
     "conditions",
+    "observed",
     "timeout",
     "cache",
     "cache_name",
@@ -89,6 +90,7 @@ def validate(step, previous=None):
         else:
             require(nonempty(source), "Expected an input artifact ID", "invalid_plan")
     require(isinstance(step.get("conditions", {}), dict), "conditions must be a JSON object")
+    require(isinstance(step.get("observed", {}), dict), "observed must be a JSON object")
     timeout = step.get("timeout", DEFAULT_SECONDS)
     require(
         type(timeout) is int and 0 < timeout <= 2**31 - 1, "timeout must be positive whole seconds"
@@ -166,6 +168,9 @@ def prepare(view, cwd, step, *, preview):
         conditions=step.get("conditions", {}),
         timeout=step.get("timeout", DEFAULT_SECONDS),
     )
+    # These are worker observations, deliberately outside flow_cache.identity.
+    if "observed" in step:
+        fields["observed"] = step["observed"]
     for name, key in sorted(step.get("inputs", {}).items()):
         parent = typed(view, key, "artifact")
         data = capture.read_artifact(view, parent)

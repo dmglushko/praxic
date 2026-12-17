@@ -125,6 +125,14 @@ def launch(store: Store, request: dict, timeout_ms: int | None) -> dict:
     """
     request = _stored(store, request)
     _check_request(request)
+    if request.get("cuda_devices"):
+        from .instruments.cuda import collect
+
+        require(
+            set(request["cuda_devices"]) <= set(collect()["visible_uuids"]),
+            "CUDA device no longer visible to worker",
+            "cuda_placement",
+        )
     effective = _timeout(request.get("timeout_ms"), timeout_ms)
     python = sys.executable
     require(
@@ -255,8 +263,8 @@ def _check_request(request):
     for field in ("executable_target", "executable_digest"):
         require(isinstance(request.get(field), str), f"request lacks {field}")
     require(
-        request.get("environment") == capture.ENVIRONMENT,
-        "request environment must be the fixed capture environment",
+        request.get("environment") == capture.worker_environment(request.get("cuda_devices")),
+        "request environment must match the capture environment and declared devices",
     )
     names = {}
     for role in ("code", "inputs"):
@@ -392,7 +400,7 @@ def _main(root, attempt_id):
         return refusal
     try:
         me = _identity(os.getpid()) or {}
-        store.add(
+        worker = store.add(
             "worker",
             attempt["study"],
             {
@@ -414,7 +422,14 @@ def _main(root, attempt_id):
             status = "interrupted" if isinstance(exc, _Stop) else "worker_error"
             fields = _fields(store, request, attempt, status, error=_describe(exc))
         _block_signals()
-        store.add("execution", attempt["study"], fields, parents=[request["id"], attempt_id])
+        # A portable producer trace must reach the process that claimed this attempt.
+        fields["worker"] = worker["id"]
+        store.add(
+            "execution",
+            attempt["study"],
+            fields,
+            parents=[request["id"], attempt_id, worker["id"]],
+        )
         return EXIT_RECORDED
     finally:
         os.close(fd)
@@ -581,7 +596,7 @@ def _run(store, request, attempt, staging):
             outputs, error = _capture(store, staging, request)
         if error is not None:
             status = "output_error"
-    return _fields(
+    fields = _fields(
         store,
         request,
         attempt,
@@ -593,6 +608,8 @@ def _run(store, request, attempt, staging):
         elapsed_ns=elapsed,
         outputs=outputs,
     )
+    fields["started_monotonic_ns"] = start
+    return fields
 
 
 def _capture(store, staging, request):

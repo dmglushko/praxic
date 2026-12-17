@@ -1,16 +1,18 @@
 """Record integer measurements and recheck their cited evidence on every read."""
 
+import json
 import re
 from datetime import date
+from decimal import Decimal, InvalidOperation
 
 from .capture import read_artifact
-from .store import Error, Store, parse
+from .store import Error, Store, _no_duplicates, _reject_constant, parse
 
 _EXTRACTOR = "json-pointer/v1"
 _FIELDS = {"subject", "case", "unit", "date", "artifact", "extractor", "pointer", "value"}
 
 
-def _select(document, pointer: str) -> int:
+def _at(document, pointer: str):
     if not isinstance(pointer, str) or (pointer and not pointer.startswith("/")):
         raise Error("invalid_pointer", "JSON Pointer must be empty or begin with '/'")
     if re.search(r"~(?![01])", pointer):
@@ -30,9 +32,49 @@ def _select(document, pointer: str) -> int:
             node = node[int(token)]
         else:
             raise Error("invalid_pointer", f"Cannot resolve {token!r} in {pointer!r}")
+    return node
+
+
+def _select(document, pointer: str) -> int:
+    node = _at(document, pointer)
     if type(node) is not int:
         raise Error("invalid_measurement", f"Expected an integer at JSON Pointer {pointer!r}")
     return node
+
+
+def scaled(data: bytes, pointer: str, scale: int, rounding: str) -> int:
+    """Read an exact decimal from a JSON file without changing the project's integer format."""
+    if type(scale) is not int or not 1 <= scale <= 10**1024:
+        raise Error("invalid_measurement", "Use a positive integer scale up to 10^1024")
+    if rounding not in ("exact", "floor", "ceil"):
+        raise Error("invalid_measurement", "Choose exact, floor or ceil rounding")
+    try:
+        doc = json.loads(
+            data.decode("utf-8"),
+            parse_int=Decimal,
+            parse_float=Decimal,
+            object_pairs_hook=_no_duplicates,
+            parse_constant=_reject_constant,
+        )
+        value = _at(doc, pointer)
+        if isinstance(value, str) and re.fullmatch(
+            r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", value
+        ):
+            value = Decimal(value)
+    except Error:
+        raise
+    except (ValueError, InvalidOperation, RecursionError) as exc:
+        raise Error("invalid_measurement", f"Cannot decode numeric JSON: {exc}") from exc
+    if not isinstance(value, Decimal) or not value.is_finite():
+        raise Error("invalid_measurement", f"Expected a decimal at JSON Pointer {pointer!r}")
+    parts = value.as_tuple()
+    if len(parts.digits) > 1024 or abs(parts.exponent) > 2048:
+        raise Error("invalid_measurement", "Decimal exceeds the supported magnitude or precision")
+    n, d = value.as_integer_ratio()
+    quotient, remainder = divmod(n * scale, d)
+    if remainder and rounding == "exact":
+        raise Error("inexact_measurement", "Increase scale or explicitly choose floor or ceil")
+    return quotient + int(rounding == "ceil" and remainder != 0)
 
 
 def _checked_value(store: Store, fields: dict) -> int:

@@ -1,0 +1,313 @@
+"""Portable command graphs, scientific cache identity and evidence handoff."""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+from praxic_evidence.dispatch import Stage, inspect_run, prepare
+from praxic_evidence.engines import read_plan, receipts
+from praxic_evidence.policy import Policy
+from praxic_evidence.store import METADATA, Error, Store, canonical
+
+
+class PolicyTests(unittest.TestCase):
+    def test_require_known_facts_and_match_types(self):
+        policy = Policy(reuse={"*": {"mode": "content", "match": ["cpu_model", "sw.blas"]}})
+        facts = {"cpu_model": "A", "sw": {"blas": "abc"}}
+        self.assertEqual(policy.decision("solve", facts)["cache"], "use")
+        for missing in (None, {}, [], "", {"version": None}):
+            facts["sw"]["blas"] = missing
+            decision = policy.decision("solve", facts)
+            self.assertEqual(decision["cache"], "off")
+            self.assertEqual(decision["missing"], ["sw.blas"])
+        readonly = Policy(reuse={"solve": {"mode": "read_only", "match": ["unknown"]}})
+        with self.assertRaisesRegex(Error, "Missing required observations"):
+            readonly.decision("solve", facts)
+
+    def test_what_must_match_can_instead_vary(self):
+        def sample(i, fact):
+            return {"execution": str(i), "fresh": True, "facts": {"cpu": fact, "ranks": 1}}
+
+        rows = [sample(i, f) for i, f in enumerate(["A", "A", "B", "B"])]
+        fixed = Policy(comparison={"match": ["cpu"], "repetitions": 2})
+        vary = Policy(comparison={"match": ["ranks"], "vary": ["cpu"], "repetitions": 2})
+        self.assertTrue(fixed.compare(rows[:2])["eligible"])
+        self.assertFalse(fixed.compare(rows)["eligible"])
+        self.assertTrue(vary.compare(rows)["eligible"])
+        self.assertFalse(vary.compare(rows[:-1])["eligible"])
+        self.assertFalse(vary.compare(rows[:2])["eligible"])
+        self.assertFalse(fixed.compare([rows[0]] * 2)["eligible"])
+        self.assertFalse(fixed.compare([sample(0, None), sample(1, None)])["eligible"])
+        self.assertFalse(fixed.compare([sample(0, 1), sample(1, True)])["eligible"])
+        self.assertFalse(fixed.compare([{**rows[0], "fresh": False}, rows[1]])["eligible"])
+        self.assertTrue(
+            Policy(comparison={"fresh": False}).compare([{**rows[0], "fresh": False}])["eligible"]
+        )
+
+    def test_individual_soname(self):
+        p = Policy(reuse={"*": {"mode": "content", "match": ["libraries.libblas.so.3"]}})
+        facts = {"libraries": {"libblas.so.3": "abc", "other": "def"}}
+        self.assertEqual(p.decision("solve", facts)["match"], {"libraries.libblas.so.3": "abc"})
+        self.assertEqual(
+            p.decision("solve", {"libraries": {"libblas.so.2": "abc"}})["cache"], "off"
+        )
+
+    def test_validate_policy(self):
+        for args in (
+            {"version": True},
+            {"reuse": {"s": {"mode": "junk"}}},
+            {"comparison": {"match": ["cpu"], "vary": ["cpu"]}},
+            {"placement": {"cpus": [False]}},
+            {"comparison": {"repetitions": 0}},
+            {"comparison": {"typo": 1}},
+            {"record": ["false"]},
+        ):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                Policy(**args)
+        with (
+            patch("os.sched_getaffinity", return_value={1}),
+            self.assertRaisesRegex(Error, "outside the allocation"),
+        ):
+            Policy(placement={"cpus": [2]}).observe()
+
+
+class DispatchTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="work space ")))
+        self.store = Store(self.root)
+        self.store.init()
+        self.source = self.root / "writer.py"
+        self.source.write_text('open("out", "w").write("value")\n')
+        self.nodes = [
+            Stage(
+                "write",
+                {
+                    "name": "make",
+                    "argv": [sys.executable, "-B", "writer.py"],
+                    "code": ["writer.py"],
+                    "outputs": ["out"],
+                },
+            ),
+            Stage(
+                "copy",
+                {
+                    "name": "copy",
+                    "argv": ["/bin/cp", "data", "result"],
+                    "inputs": {"data": {"step": "write", "output": "out"}},
+                    "outputs": ["result"],
+                },
+            ),
+        ]
+        self.policy = Policy(reuse={"*": {"mode": "content"}})
+
+    def graph(self, name, policy=None, stages=None):
+        return prepare(
+            self.store,
+            "test",
+            name,
+            self.nodes if stages is None else stages,
+            cwd=self.root,
+            engine="local",
+            policy=policy or self.policy,
+        )
+
+    def test_placement_keys_must_name_submitted_nodes(self):
+        for placement in (
+            {"nodes": {"write": [1]}},
+            {"cpus": [0], "nodes": {"write": [1]}},
+            {"cpus": [0], "nodes": {"missing": [0]}},
+            {"cpus": [0], "nodes": {"copy": []}},
+        ):
+            with self.subTest(placement=placement), self.assertRaises(Error):
+                self.graph("bad", replace(self.policy, placement=placement))
+        self.assertEqual(self.store.ids(), [])
+
+    def test_new_submissions_are_local_only(self):
+        for engine in ("parsl", "poisson", "snakemake", "redun", "aiida", "nextflow", "unknown"):
+            with self.subTest(engine=engine), self.assertRaises(Error):
+                prepare(self.store, "test", "bad", self.nodes, cwd=self.root, engine=engine)
+        self.assertEqual(self.store.ids(), [])
+        self.assertFalse((self.root / "dispatch").exists())
+        submission = prepare(self.store, "test", "local", self.nodes, cwd=self.root)
+        self.assertEqual(submission.record["engine"], "local")
+        with patch("subprocess.run") as launch, self.assertRaises(Error):
+            replace(submission, record={**submission.record, "engine": "parsl"}).run()
+        launch.assert_not_called()
+
+    @unittest.skipUnless(len(os.sched_getaffinity(0)) >= 2, "requires two logical CPUs")
+    def test_masks_are_applied_on_the_worker_per_node(self):
+        cpus = sorted(os.sched_getaffinity(0))[:2]
+        masks = {"write": cpus[:1], "copy": cpus[1:]}
+        policy = replace(self.policy, placement={"cpus": cpus, "nodes": masks})
+        report = self.graph("masks", policy).run()
+        for key, row in report["nodes"].items():
+            self.assertEqual(row["facts"]["affinity"], masks[key])
+            execution = self.store.get(row["execution"])
+            self.assertGreater(execution["started_monotonic_ns"], 0)
+
+    def test_validated_plan_accepts_only_graphs(self):
+        path = self.root / "plan.json"
+        node = {"id": "a", "argv": ["/bin/true"], "deps": []}
+        data = {"version": 1, "jobs": 1, "nodes": [node], "run_dir": str(self.root)}
+        for changes in (
+            {"jobs": True},
+            {"nodes": []},
+            {"extra": True},
+            {"run_dir": "."},
+            {"nodes": [node, node]},
+            {"nodes": [{**node, "deps": ["a"]}]},
+            {"nodes": [{**node, "deps": ["missing"]}]},
+            {"nodes": [{**node, "id": "../unsafe"}]},
+            {"nodes": [{**node, "argv": ["relative"]}]},
+        ):
+            path.write_text(json.dumps({**data, **changes}))
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                read_plan(path)
+        with self.assertRaisesRegex(Error, "earlier step"):
+            self.graph("bad", stages=self.nodes[::-1])
+        self.assertEqual(self.store.ids(), [])
+
+    def test_resume_reuse_and_handoff(self):
+        cold = self.graph("cold").run()
+        duplicate = self.graph("cold").run()
+        warm = self.graph("warm").run()
+        for key in ("write", "copy"):
+            fresh = cold["nodes"][key]
+            self.assertTrue(fresh["fresh"])
+            self.assertTrue(warm["nodes"][key]["cached"])
+            self.assertTrue(duplicate["nodes"][key]["duplicate"])
+            for report in (warm, duplicate):
+                node = report["nodes"][key]
+                self.assertEqual(node["execution"], fresh["execution"])
+                self.assertIsNone(node["elapsed_ns"])
+        with self.assertRaisesRegex(Error, "different graph"):
+            self.graph("cold", policy=Policy())
+        self.source.unlink()
+        shutil.rmtree(self.root / "dispatch")
+        with patch("subprocess.run", side_effect=AssertionError("unexpected execution")):
+            self.assertEqual(inspect_run(self.store, warm["id"])["nodes"], warm["nodes"])
+        artifact = self.store.get(cold["nodes"]["copy"]["outputs"]["result"])
+        blob = self.store.path / "blobs" / artifact["blob"]
+        blob.chmod(0o600)
+        blob.write_bytes(b"bad")
+        with self.assertRaises(Error):
+            inspect_run(self.store, warm["id"])
+
+    def test_native_task_values_are_required(self):
+        for engine in ("local", "poisson", "parsl", "snakemake", "redun", "aiida", "nextflow"):
+            sub = {"engine": engine, "stages": {"job": {"step": {}}}}
+            for item in (None, {}, {"task_id": 1, "status": "failed"}):
+                raw = canonical({"engine": engine, "version": "1", "nodes": {"job": item}})
+                with (
+                    self.subTest(engine=engine, item=item),
+                    self.assertRaisesRegex(Error, "unsuccessful"),
+                ):
+                    receipts.inventory(raw, sub)
+        sub = {"engine": "parsl", "stages": {key: {"step": {}} for key in ("x", "y")}}
+        item = {"task_id": 1, "status": "exec_done"}
+        raw = canonical({"engine": "parsl", "version": "1", "nodes": {"x": item, "y": item}})
+        with self.assertRaisesRegex(Error, "Repeated task_id"):
+            receipts.inventory(raw, sub)
+
+    def test_reject_rehashed_native_edge_and_command(self):
+        cold = self.graph("cold").run()
+        run = self.store.get(cold["id"])
+
+        def changed(field, data):
+            fields = {k: v for k, v in run.items() if k not in METADATA}
+            fields[field] = self.store.put_blob(canonical(data))
+            altered = self.store.add("manager_run", run["study"], fields, parents=run["parents"])
+            return inspect_run(self.store, altered["id"])
+
+        saved = json.loads(self.store.blob(run["receipts"]))
+        self.assertEqual(saved["tasks"]["copy"]["parents"], ["write"])
+        saved["tasks"]["copy"]["parents"] = []
+        with self.assertRaisesRegex(Error, "Saved native task evidence"):
+            changed("receipts", saved)
+        plan = json.loads(self.store.blob(run["plan"]))
+        plan["nodes"][0]["argv"][4] = "print(0)"
+        with self.assertRaisesRegex(Error, "Worker command changed"):
+            changed("plan", plan)
+        raw = json.loads(self.store.blob(run["native"]))
+        raw["nodes"]["copy"] = None
+        with self.assertRaisesRegex(Error, "unsuccessful"):
+            changed("native", raw)
+        self.assertEqual(receipts.check(self.store, cold, Path(cold["directory"])), 1)
+        self.assertEqual(cold["placement"]["effective_jobs"], 1)
+
+    def test_identity_required_even_on_warm_reads(self):
+        original = self.graph("cold").run()
+        warm = self.graph("warm").run()
+        worker = original["nodes"]["write"]["worker"]
+        self.assertEqual(warm["nodes"]["write"]["worker"], worker)
+        (self.store.path / "records" / f"{worker}.json").unlink()
+        for row in (original, warm):
+            with self.assertRaises(Error):
+                inspect_run(self.store, row["id"])
+
+    def test_inconsistent_exit_is_not_a_producer(self):
+        cold = self.graph("cold").run()
+        target = cold["nodes"]["write"]["execution"]
+        original = self.store.get
+        for changes in (
+            {"exit_code": 9},
+            {"exit_code": False},
+            {"signal": 15},
+            {"error": "aborted"},
+        ):
+
+            def modified(key, changes=changes):
+                return {**original(key), **changes} if key == target else original(key)
+
+            with (
+                self.subTest(changes=changes),
+                patch.object(self.store, "get", modified),
+                self.assertRaisesRegex(Error, "Inconsistent successful execution"),
+            ):
+                inspect_run(self.store, cold["id"])
+
+    def test_modified_helper_equal_bytes_and_explicit_reuse(self):
+        one = self.graph("one").run()
+        self.source.write_text(self.source.read_text() + "# one edit\n")
+        two = self.graph("two").run()
+        self.assertTrue(all(v["fresh"] for v in two["nodes"].values()))
+        self.assertNotEqual(one["nodes"]["copy"]["key"], two["nodes"]["copy"]["key"])
+        bytes_only = Policy(reuse={"*": {"mode": "content", "upstream": "bytes"}})
+        three = self.graph("three", bytes_only).run()
+        self.source.write_text(self.source.read_text() + "# a second edit\n")
+        four = self.graph("four", bytes_only).run()
+        self.assertTrue(four["nodes"]["write"]["fresh"])
+        self.assertEqual(four["nodes"]["copy"]["execution"], three["nodes"]["copy"]["execution"])
+        self.assertTrue(four["nodes"]["copy"]["cached"])
+
+    def test_failed_worker_never_releases_descendants(self):
+        self.source.write_text("raise SystemExit(17)\n")
+        with self.assertRaisesRegex(Error, "local exited"):
+            self.graph("fail").run()
+        records = [self.store.get(k) for k in self.store.ids()]
+        self.assertEqual([r["step"] for r in records if r["kind"] == "request"], ["make"])
+        self.assertEqual(len([r for r in records if r["kind"] == "manager_failure"]), 1)
+
+    @unittest.skipUnless(
+        hasattr(os, "sched_getaffinity") and len(os.sched_getaffinity(0)) >= 2,
+        "requires two logical CPUs",
+    )
+    def test_live_worker_observations_are_distinct_from_producer_facts(self):
+        cpus = sorted(os.sched_getaffinity(0))[:2]
+        narrow = replace(self.policy, placement={"cpus": cpus[:1]})
+        broad = replace(self.policy, placement={"cpus": cpus})
+        self.graph("first", narrow, self.nodes[:1]).run()
+        node = self.graph("second", broad, self.nodes[:1]).run()["nodes"]["write"]
+        self.assertTrue(node["cached"])
+        self.assertEqual(node["allocation"]["affinity"], cpus)
+        self.assertEqual(node["facts"]["affinity"], cpus[:1])
+        strict = replace(broad, reuse={"*": {"mode": "content", "match": ["affinity"]}})
+        node = self.graph("third", strict, self.nodes[:1]).run()["nodes"]["write"]
+        self.assertTrue(node["fresh"])
+        self.assertEqual(node["facts"]["affinity"], cpus)

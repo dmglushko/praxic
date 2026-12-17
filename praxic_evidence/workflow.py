@@ -31,9 +31,22 @@ def _requests(view, run):
     return sorted(rows, key=lambda row: row["ordinal"])
 
 
-def _match(requests, fields):
+def _match(requests, fields, *, recovery_view=None):
     old = next((r for r in requests if r["step"] == fields["step"]), None)
     if old is not None:
+        # A new scheduler job can reattach to an existing worker receipt.
+        # Keep all requested identity fields, including any Slurm facts
+        # explicitly required by the cache policy, in the comparison.
+        if (
+            recovery_view is not None
+            and "slurm" in fields.get("observed", {})
+            and "slurm" in old.get("observed", {})
+            and any(_receipt(recovery_view, old).values())
+        ):
+            fields = {
+                **fields,
+                "observed": {**fields["observed"], "slurm": old["observed"]["slurm"]},
+            }
         require(
             canonical(fields) == canonical({k: old.get(k) for k in fields}),
             f"Step {fields['step']} changed. Choose a new run ID.",
@@ -286,6 +299,7 @@ class Workflow:
         max_steps=flow_spec.DEFAULT_STEPS,
         wall_seconds=flow_spec.DEFAULT_SECONDS,
         plan=None,
+        cuda_devices=None,
     ):
         require(nonempty(run_id) and nonempty(study), "Give a run ID and a study")
         flow_spec.limits(max_steps, wall_seconds)
@@ -300,6 +314,9 @@ class Workflow:
             "wall_seconds": wall_seconds,
             "plan": plan,
         }
+        if cuda_devices is not None:
+            capture.worker_environment(cuda_devices)
+            self.spec["cuda_devices"] = cuda_devices.copy()
 
     def _header(self, view):
         match = _find(view, self.study, self.run_id)
@@ -321,7 +338,10 @@ class Workflow:
             header = self._header(view)
             rows = _requests(view, header)
             fields = flow_spec.prepare(view, self.cwd, step, preview=False)
-            request = _match(rows, fields)
+            if "cuda_devices" in self.spec:
+                fields["cuda_devices"] = self.spec["cuda_devices"]
+                fields["environment"] = capture.worker_environment(fields["cuda_devices"])
+            request = _match(rows, fields, recovery_view=view)
             # An attempt is durable before spawn. Under this lock an empty
             # receipt is the only resumable gap before launch or cache use.
             if request and any(_receipt(view, request).values()):

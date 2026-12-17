@@ -16,7 +16,7 @@ classifiers = ["Operating System :: POSIX :: Linux"]
 praxic = "praxic_evidence.cli:main"
 
 [tool.setuptools]
-packages = ["praxic_evidence"]
+packages = ["praxic_evidence", "praxic_evidence.engines", "praxic_evidence.instruments"]
 
 [tool.ruff]
 line-length = 100

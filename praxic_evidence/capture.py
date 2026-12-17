@@ -25,6 +25,7 @@ import errno
 import hashlib
 import math
 import os
+import re
 import secrets
 import selectors
 import signal
@@ -59,6 +60,23 @@ GRACE_NS = 2_000_000_000  # wait for descendants holding the pipes, and after a 
 POLL_SECONDS = 0.05
 
 ENVIRONMENT = {"LC_ALL": "C", "PATH": "/usr/bin:/bin"}
+_DEVICE = re.compile(r"GPU-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+
+
+def worker_environment(cuda_devices=None):
+    """The staged worker accepts only the base environment and explicit CUDA UUIDs."""
+    env = dict(ENVIRONMENT)
+    if cuda_devices is not None:
+        if not (
+            isinstance(cuda_devices, list)
+            and all(isinstance(d, str) and _DEVICE.fullmatch(d) for d in cuda_devices)
+            and len(set(cuda_devices)) == len(cuda_devices)
+        ):
+            raise Error("cuda_placement", "Use distinct full CUDA device UUIDs")
+        env["CUDA_VISIBLE_DEVICES"] = ",".join(cuda_devices) or "-1"
+    return env
+
+
 STREAMS = ("stdout", "stderr")
 # Request fields fixed by what runs; ``token``, ``nonce``, ``retry_of`` and ``trial`` vary.
 PINNED = (
