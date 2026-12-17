@@ -1,4 +1,4 @@
-"""Submit one trusted command graph to the local Snakemake executor."""
+"""Submit a trusted graph to Snakemake locally or in the opt-in Slurm fixture."""
 
 from __future__ import annotations
 
@@ -16,21 +16,25 @@ def _receipt(name: str) -> str:
     return f"receipts/{name}.json"
 
 
-def _snakefile(plan: Plan) -> str:
-    # Only IDs validated by read_plan enter the source. Keep argv in memory.
+def _snakefile(plan: Plan, *, delegated=False) -> str:
+    # Keep argv out of the Snakefile, spawned Snakemake commands and logs.
     parents = {dep for node in plan.nodes for dep in node.deps}
     targets = [_receipt(node.id) for node in plan.nodes if node.id not in parents]
-    rules = [
-        "from praxic_evidence.engines.snakemake import _run_worker\n",
-        f"rule all:\n    input: {targets!r}\n",
-    ]
+    header = "from praxic_evidence.engines.snakemake import _run_worker\n"
+    if delegated:
+        header = (
+            "from praxic_evidence.engines.snakemake_slurm import run_rule as _run_worker, save_ids\n"
+            "onstart:\n    save_ids(workflow.dag.jobs)\n"
+        )
+    rules = [header, f"rule all:\n    input: {targets!r}\n"]
     for node in plan.nodes:
+        command = repr(_argv_hash(node.argv)) if delegated else f"config['argv'][{node.id!r}]"
         rules.append(
             f"rule praxic_{node.id}:\n"
             f"    input: {[_receipt(dep) for dep in node.deps]!r}\n"
             f"    output: {_receipt(node.id)!r}\n"
             "    run:\n"
-            f"        _run_worker(config['argv'][{node.id!r}], rule, jobid, input, output[0])\n"
+            f"        _run_worker({command}, rule, jobid, input, output[0])\n"
         )
     return "\n".join(rules)
 
@@ -40,11 +44,11 @@ def _argv_hash(argv: tuple[str, ...]) -> str:
     return hashlib.sha256(data.encode("ascii")).hexdigest()
 
 
-def _run_worker(argv, rule, jobid, inputs, output) -> None:
+def _run_worker(argv, rule, jobid, inputs, output, *, slurm=None, env=None) -> None:
     """Run inside a native rule and write its receipt only on success."""
     checksums = {str(path): hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in inputs}
     try:
-        status = subprocess.run(argv, check=False).returncode
+        status = subprocess.run(argv, check=False, env=env).returncode
     except OSError as error:
         raise RuntimeError(f"{rule} could not start the worker ({error.strerror})") from None
     if status:
@@ -57,6 +61,8 @@ def _run_worker(argv, rule, jobid, inputs, output) -> None:
         "inputs": checksums,
         "returncode": status,
     }
+    if slurm is not None:
+        receipt["slurm"] = slurm
     Path(output).write_text(json.dumps(receipt, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -90,7 +96,13 @@ def _collect(plan: Plan) -> dict:
     return nodes
 
 
-def _submit(plan: Plan) -> None:
+def _submit(plan: Plan, *, slurm_plan: Path | None = None) -> None:
+    if slurm_plan is not None:
+        # Even importing the optional plugin can probe the local Slurm client.
+        from . import snakemake_slurm
+
+        snakemake_slurm.require_fixture(slurm_plan)
+
     import snakemake
     from snakemake.api import SnakemakeApi
     from snakemake.common import set_env
@@ -109,8 +121,13 @@ def _submit(plan: Plan) -> None:
     manifest = plan.run_dir / "engine.json"
     manifest.unlink(missing_ok=True)
     snakefile = plan.run_dir / "Snakefile"
-    snakefile.write_text(_snakefile(plan), encoding="utf-8")
-    commands = {node.id: node.argv for node in plan.nodes}
+    snakefile.write_text(_snakefile(plan, delegated=slurm_plan is not None), encoding="utf-8")
+    if slurm_plan is not None:
+        resources, executor = snakemake_slurm.settings(plan.jobs)
+        config = ConfigSettings()
+    else:
+        resources, executor = ResourceSettings(cores=plan.jobs), {"executor": "local"}
+        config = ConfigSettings(config={"argv": {node.id: node.argv for node in plan.nodes}})
     with SnakemakeApi(OutputSettings(quiet={Quietness.PROGRESS}, nocolor=True)) as api:
         # Scope the source cache to this submission. Restore the original
         # environment before Snakemake starts any worker subprocess.
@@ -118,13 +135,13 @@ def _submit(plan: Plan) -> None:
             workflow = api.workflow(
                 snakefile=snakefile,
                 workdir=plan.run_dir,
-                resource_settings=ResourceSettings(cores=plan.jobs),
-                config_settings=ConfigSettings(config={"argv": commands}),
+                resource_settings=resources,
+                config_settings=config,
             )
             dag = workflow.dag(DAGSettings(forceall=True))
         try:
             dag.execute_workflow(
-                executor="local",
+                **executor,
                 execution_settings=ExecutionSettings(use_threads=True, retries=0),
                 scheduling_settings=SchedulingSettings(scheduler="greedy"),
                 scheduler_settings=SchedulerSettings(),
@@ -132,7 +149,12 @@ def _submit(plan: Plan) -> None:
         except WorkflowError as error:
             # The native logger already reported the failing rule and worker.
             raise SystemExit(str(error)) from None
-        logs = [os.path.relpath(path, plan.run_dir) for path in api.logger_manager.get_logfile()]
+        finally:
+            logs = [
+                os.path.relpath(path, plan.run_dir) for path in api.logger_manager.get_logfile()
+            ]
+            if slurm_plan is not None:
+                snakemake_slurm.snapshot(plan.run_dir, logs)
 
     record = {
         "engine": "snakemake",
@@ -140,6 +162,8 @@ def _submit(plan: Plan) -> None:
         "logs": logs,
         "nodes": _collect(plan),
     }
+    if slurm_plan is not None:
+        snakemake_slurm.add_evidence(plan, record)
     temporary = manifest.with_suffix(".tmp")
     temporary.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     temporary.replace(manifest)
@@ -149,7 +173,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", type=Path)
     args = parser.parse_args()
-    _submit(read_plan(args.plan))
+    slurm_plan = args.plan if "PRAXIC_SNAKEMAKE_SLURM" in os.environ else None
+    _submit(read_plan(args.plan), slurm_plan=slurm_plan)
 
 
 if __name__ == "__main__":

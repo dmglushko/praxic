@@ -1,20 +1,130 @@
-"""Read-only checks for historical Snakemake Slurm executor receipts.
-
-Praxic no longer runs Snakemake. Saved receipts, controller records and the
-coordinator log are still checked offline, without Snakemake or Slurm.
-"""
+"""One official Snakemake Slurm executor job per rule, only in local.py --session."""
 
 from __future__ import annotations
 
 import json
+import os
 import re
+import socket
+import subprocess
+from importlib.metadata import version
+from pathlib import Path
 
 from ..records import nonempty, require
 from ..store import Error, canonical, parse
+from . import read_plan
 
+_RUN = Path("/run/praxic")
+_BIN = _RUN / "root/usr/bin"
+_OPT_IN = "PRAXIC_SNAKEMAKE_SLURM"
+_PLAN = "_PRAXIC_SNAKEMAKE_PLAN"
 _RELEASE = "25.11.4"
 _TIMES = ("submit_time", "start_time", "end_time")
 _RUN_ID = re.compile(r"^SLURM run ID: (\S+)$", re.MULTILINE)
+
+
+def require_fixture(plan_path: Path) -> None:
+    """Check the namespace and fixed client paths before importing the executor."""
+    if (
+        os.getenv(_OPT_IN) != "fixture"
+        or not os.getuid()
+        or socket.gethostname() != "praxic"
+        or socket.if_nameindex() != [(1, "lo")]
+        or os.getenv("SLURM_CONF") != str(_RUN / "slurm.conf")
+        or any(key in os.environ for key in ("SLURM_JOB_ID", "SLURM_JOBID", "SLURM_STEP_ID"))
+        or not (_RUN / "local.py").is_file()
+        or not (_RUN / "streams").is_symlink()
+        or not all((_BIN / name).is_file() for name in ("sbatch", "srun", "squeue", "scontrol"))
+        or "SlurmctldHost=praxic(127.0.0.1)" not in (_RUN / "slurm.conf").read_text().splitlines()
+        or not {f"SLURM_VERSION = {_RELEASE}", "MinJobAge = 3600 sec"}.issubset(
+            (_RUN / "streams/controller.conf").read_text().splitlines()
+        )
+    ):
+        raise SystemExit(f"Use {_OPT_IN}=fixture inside Slurm {_RELEASE} local.py --session")
+    # The plugin invokes Slurm commands by name. Do not inherit site profiles,
+    # client overrides, or the coordinator's opt-in in the spawned rules.
+    for key in list(os.environ):
+        if key.startswith(("SBATCH_", "SRUN_", "SNAKEMAKE_", "SLURM_")) and key != "SLURM_CONF":
+            del os.environ[key]
+    del os.environ[_OPT_IN]
+    os.environ["PATH"] = f"{_BIN}:/usr/bin:/bin"
+    os.environ[_PLAN] = str(plan_path.resolve(strict=True))
+
+
+def settings(jobs):
+    from snakemake.settings.types import RemoteExecutionSettings, ResourceSettings
+    from snakemake_executor_plugin_slurm import ExecutorSettings
+
+    resources = ResourceSettings(
+        nodes=jobs,
+        local_cores=1,
+        default_resources={"slurm_partition": "local", "runtime": 10, "mem_mb": 1024},
+    )
+    return resources, {
+        "executor": "slurm",
+        "executor_settings": ExecutorSettings(
+            status_command="squeue",
+            no_account=True,
+            no_requeue=True,
+            keep_successful_logs=True,
+            pass_command_as_script=True,
+            init_seconds_before_status_checks=10,
+        ),
+        "remote_execution_settings": RemoteExecutionSettings(seconds_between_status_checks=10),
+    }
+
+
+def save_ids(jobs):
+    # Snakemake rebuilds a one-job DAG inside each srun step. Its jobid starts
+    # at zero again. Save the original IDs before the coordinator submits jobs.
+    ids = {j.name: j.jobid for j in jobs if j.name != "all"}
+    Path("jobids.json").write_bytes(canonical(ids))
+
+
+def run_rule(argv_sha256, rule, jobid, inputs, output):
+    """Run inside srun, leaving the trusted command vector on the shared filesystem."""
+    from .snakemake import _argv_hash, _receipt, _run_worker
+
+    plan = read_plan(os.environ[_PLAN])
+    node = next(n for n in plan.nodes if rule == f"praxic_{n.id}")
+    require(
+        plan.run_dir == Path.cwd()
+        and _argv_hash(node.argv) == argv_sha256
+        and list(inputs) == [_receipt(dep) for dep in node.deps]
+        and output == _receipt(node.id),
+        f"Plan changed for {rule}",
+    )
+    allocation = {
+        "job_id": int(os.environ["SLURM_JOB_ID"]),
+        "step_id": int(os.environ["SLURM_STEP_ID"]),
+        "inner_jobid": jobid,
+        "hostname": socket.gethostname(),
+        "affinity": sorted(os.sched_getaffinity(0)),
+        "cluster": os.environ["SLURM_CLUSTER_NAME"],
+        "partition": os.environ["SLURM_JOB_PARTITION"],
+    }
+    coordinator_id = parse(Path("jobids.json").read_bytes())[rule]
+    # Match batch.sh for the payload. Keep Slurm's allocation variables and
+    # remove the private client binaries and libraries from its search paths.
+    env = dict(os.environ, PATH="/usr/bin:/bin")
+    env.pop("LD_LIBRARY_PATH", None)
+    env.pop(_PLAN)
+    _run_worker(node.argv, rule, coordinator_id, inputs, output, slurm=allocation, env=env)
+
+
+def snapshot(folder, logs):
+    """Keep terminal controller evidence, including failed jobs, before teardown."""
+    raw = subprocess.check_output([_BIN / "scontrol", "--json", "show", "jobs"], timeout=15)
+    response = json.loads(raw)
+    # A fixture session can host more than one submission. Retain only this
+    # attempt's records, including any job that failed before writing a receipt.
+    runs = _RUN_ID.findall((folder / logs[0]).read_text()) if logs else []
+    response["jobs"] = [
+        job
+        for job in response["jobs"]
+        if job["current_working_directory"] == str(folder) and (not runs or job["name"] in runs)
+    ]
+    (folder / "slurm.json").write_text(json.dumps(response, indent=2) + "\n")
 
 
 def sources(native):
@@ -97,6 +207,20 @@ def _evidence(folder, plan, native):
             **times,
         }
     return runs[0], allocations
+
+
+def add_evidence(plan, native):
+    native["slurm"] = {
+        "version": _RELEASE,
+        "executor_version": version("snakemake-executor-plugin-slurm"),
+        "jobstep_version": version("snakemake-executor-plugin-slurm-jobstep"),
+        "status_command": "squeue",
+    }
+    run_id, allocations = _evidence(plan.run_dir, plan, native)
+    native["slurm"]["run_id"] = run_id
+    for name, allocation in allocations.items():
+        native["nodes"][name]["slurm"] = allocation
+    validate_inventory(native)
 
 
 def validate_inventory(native):
