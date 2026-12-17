@@ -7,7 +7,6 @@ Older submissions from the manager comparison remain readable offline.
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import sys
@@ -22,7 +21,7 @@ from .graph import View
 from .instruments import slurm
 from .policy import Policy
 from .records import nonempty, require, typed
-from .store import Error, Store, canonical, digest
+from .store import Error, Store, canonical, digest, parse
 
 ENGINES = ("local",)
 RECORDED_ENGINES = (*ENGINES, "poisson", "parsl", "snakemake", "aiida", "redun", "nextflow")
@@ -214,11 +213,7 @@ def _load_node(store, submission, node, token):
     }
 
 
-def _native(blob, sub):
-    return receipts.inventory(blob, sub)
-
-
-def _placement(engine, jobs, cpus):
+def _placement(native, jobs, cpus):
     require(
         isinstance(cpus, list)
         and cpus
@@ -227,11 +222,48 @@ def _placement(engine, jobs, cpus):
         "Invalid coordinator CPU affinity",
         "corrupt",
     )
-    return {
+    engine = native["engine"]
+    serial = engine in ("poisson", "aiida") or (engine == "local" and native["version"] == "1")
+    placement = {
         "coordinator_affinity": cpus,
         "requested_jobs": jobs,
-        "effective_jobs": 1 if engine in ("local", "poisson", "aiida") else jobs,
+        "effective_jobs": 1 if serial else jobs,
     }
+    if engine == "local" and native["version"] == "2":
+        placement["peak_jobs"] = receipts.peak(native["nodes"].values())
+    return placement
+
+
+def _check_times(store, native, nodes, run):
+    """Tie fresh computations to this scheduler attempt on the same host clock."""
+    if native["engine"] != "local":
+        return
+    if native["version"] == "1":
+        require("started_monotonic_ns" not in run, "Unexpected serial scheduler timing", "corrupt")
+        return
+    start, elapsed = run.get("started_monotonic_ns"), run.get("elapsed_ns")
+    require(
+        type(start) is int and start > 0 and type(elapsed) is int and elapsed > 0,
+        "Invalid local scheduler interval",
+        "corrupt",
+    )
+    for name, row in nodes.items():
+        wrapper = native["nodes"][name]
+        begin = wrapper["started_monotonic_ns"]
+        end = begin + wrapper["elapsed_ns"]
+        require(
+            start <= begin < end <= start + elapsed,
+            f"Task {name} ran outside the scheduler interval",
+            "corrupt",
+        )
+        # A recovered or cached producer can predate this attempt, even by a reboot.
+        if row["fresh"]:
+            launched = store.get(row["execution"]).get("started_monotonic_ns")
+            require(
+                type(launched) is int and begin <= launched and launched + row["elapsed_ns"] <= end,
+                f"Fresh execution outside the task interval at {name}",
+                "corrupt",
+            )
 
 
 def inspect_run(store: Store, run_id: str) -> dict:
@@ -242,16 +274,14 @@ def inspect_run(store: Store, run_id: str) -> dict:
     """
     run = typed(store, run_id, "manager_run")
     sub = typed(store, run["submission"], "submission")
-    native = _native(store.blob(run["native"]), sub)
+    native = receipts.inventory(store.blob(run["native"]), sub)
     if "dispatcher" in sub:
         receipts.verify(store, run, sub, native)
         placement = run.get("placement")
         require(
             isinstance(placement, dict)
             and canonical(placement)
-            == canonical(
-                _placement(sub["engine"], sub["jobs"], placement.get("coordinator_affinity"))
-            ),
+            == canonical(_placement(native, sub["jobs"], placement.get("coordinator_affinity"))),
             "Inconsistent manager placement",
             "corrupt",
         )
@@ -273,6 +303,7 @@ def inspect_run(store: Store, run_id: str) -> dict:
     nodes = {k: _load_node(store, sub, k, v) for k, v in run["nodes"].items()}
     policy = Policy(**sub["policy"])
     receipts.check_workers(native, nodes, policy.record)
+    _check_times(store, native, nodes, run)
     require(
         policy.placement.get("nodes", {}).keys() <= nodes.keys(),
         "Placement names an unknown node",
@@ -398,6 +429,12 @@ def execute_node(root, submission_id, directory, node):
         cuda_devices=policy.cuda_devices(observed),
     )
     receipt = run.step(name, **step)
+    if receipt["status"] == "pending":
+        raise Error(
+            "stage_pending",
+            f"{node} still has a pending attempt for request {receipt['request']}. "
+            "Wait for the worker to finish and retry the same run ID.",
+        )
     if receipt["status"] != "succeeded":
         raise Error(
             "stage_failed",
@@ -438,7 +475,15 @@ class Submission:
         """Start the local scheduler in a separate process and inspect every result."""
         engine = self.record["engine"]
         require_local(engine)
-        command = [str(python), "-B", "-m", "praxic_evidence.engines.local", str(self.plan)]
+        command = [
+            str(python),
+            "-B",
+            "-m",
+            "praxic_evidence.engines.local",
+            "--supervised",
+            str(os.getpid()),
+            str(self.plan),
+        ]
         environment = {**os.environ, **(env or {}), "PYTHONPATH": str(_SOURCE)}
         if "CUDA_VISIBLE_DEVICES" in os.environ:
             mask = environment["CUDA_VISIBLE_DEVICES"]
@@ -451,35 +496,59 @@ class Submission:
                 "Keep the inherited CUDA mask and use policy placement to narrow it",
                 "cuda_placement",
             )
-        placement = _placement(engine, self.record["jobs"], sorted(os.sched_getaffinity(0)))
-        start = time.monotonic_ns()
+        cpus = sorted(os.sched_getaffinity(0))
         with (self.directory / "manager.log").open("xb") as log:
             try:
-                status = subprocess.run(
+                require(
+                    canonical(typed(self.store, self.record["id"], "submission"))
+                    == canonical(self.record),
+                    "Submission changed after preparation",
+                    "corrupt",
+                )
+                submitted = self.plan.read_bytes()
+                receipts.validate_plan(submitted, self.record, attempt=self.directory)
+                start = time.monotonic_ns()
+                # The scheduler and its stage coordinators share a private session.
+                # Workers have independent sessions so a retry can recover their results.
+                with subprocess.Popen(
                     command,
                     cwd=self.directory,
                     env=environment,
-                    stdin=subprocess.DEVNULL,
+                    stdin=subprocess.PIPE,
                     stdout=log,
                     stderr=subprocess.STDOUT,
-                    timeout=timeout,
-                    check=False,
-                )
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                self._failure(str(exc))
+                    start_new_session=True,
+                ) as scheduler:
+                    try:
+                        status = scheduler.wait(timeout=timeout)
+                    except BaseException:
+                        if scheduler.returncode is None:
+                            capture._kill(scheduler)
+                        raise
+            except (OSError, ValueError, subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
+                self._failure(str(exc) or type(exc).__name__)
                 raise
         elapsed = time.monotonic_ns() - start
-        if status.returncode:
-            self._failure(f"exit {status.returncode}")
+        if status:
+            self._failure(f"exit {status}")
             raise Error(
                 "manager_failed",
-                f"{engine} exited {status.returncode}, see {self.directory / 'manager.log'}",
+                f"{engine} exited {status}, see {self.directory / 'manager.log'}",
             )
-        raw = (self.directory / "engine" / "engine.json").read_bytes()
-        plan, evidence = receipts.collect(self.directory, self.record, raw)
-        stages = self.record["stages"]
-        nodes = {k: _receipt(self.store, self.record, self.directory, k) for k in stages}
-        receipts.check_workers(json.loads(raw), nodes, self.record["policy"]["record"])
+        timing = {"started_monotonic_ns": start, "elapsed_ns": elapsed}
+        try:
+            raw = (self.directory / "engine" / "engine.json").read_bytes()
+            plan, evidence = receipts.collect(self.directory, self.record, raw)
+            require(plan == submitted, "Worker plan changed during execution", "corrupt")
+            native = parse(raw)
+            require(native["version"] == "2", "Expected a version 2 local report", "corrupt")
+            stages = self.record["stages"]
+            nodes = {k: _receipt(self.store, self.record, self.directory, k) for k in stages}
+            _check_times(self.store, native, nodes, timing)
+            placement = _placement(native, self.record["jobs"], cpus)
+        except (OSError, ValueError) as exc:
+            self._failure(str(exc))
+            raise
         summary = self.store.add(
             "manager_run",
             self.record["study"],
@@ -489,7 +558,7 @@ class Submission:
                 "plan": self.store.put_blob(plan),
                 "receipts": self.store.put_blob(evidence),
                 "placement": placement,
-                "elapsed_ns": elapsed,
+                **timing,
                 "nodes": {k: r["id"] for k, r in nodes.items()},
             },
             parents=[self.record["id"], *(r["id"] for r in nodes.values())],
@@ -556,6 +625,36 @@ def validate(stages, engine, policy, jobs, stage_seconds):
     )
 
 
+def default_jobs(stage_count, policy):
+    """Choose a conservative limit for a new plan or a changed placement."""
+    if "cuda_device" in policy.placement or "cuda" in policy.record:
+        # All stages see the same allocation. Sharing it requires an explicit limit.
+        return 1
+    available = os.sched_getaffinity(0)
+    if cpus := policy.cpus():
+        available = available.intersection(cpus)
+    for limit in range(min(4, len(available), stage_count), 1, -1):
+        # A mask with at least 'limit' CPUs can accommodate any other active
+        # stages. Require narrower masks to be disjoint at this limit.
+        pinned = set()
+        for mask in policy.placement.get("nodes", {}).values():
+            eligible = available.intersection(mask)
+            if len(eligible) >= limit:
+                continue
+            if not eligible or not pinned.isdisjoint(eligible):
+                break
+            pinned.update(eligible)
+        else:
+            return limit
+    return 1
+
+
+def local_jobs(stages, policy, jobs, stage_seconds):
+    """Resolve the default once when saving a new local graph."""
+    validate(stages, "local", policy, 1 if jobs is None else jobs, stage_seconds)
+    return default_jobs(len(stages), policy) if jobs is None else jobs
+
+
 def prepare(
     store: Store,
     study: str,
@@ -565,7 +664,7 @@ def prepare(
     cwd: Path,
     engine: str = "local",
     policy: Policy | None = None,
-    jobs: int = 1,
+    jobs: int | None = None,
     stage_seconds: int = 120,
     parents=(),
 ) -> Submission:
@@ -580,11 +679,11 @@ def prepare(
     cwd = Path(cwd).resolve(strict=True)
     require(cwd.is_dir(), "Expected a working directory")
     policy = Policy() if policy is None else policy
-    validate(stages, engine, policy, jobs, stage_seconds)
+    limit = local_jobs(stages, policy, jobs, stage_seconds)
     fields = {
         "run_id": run_id,
         "engine": engine,
-        "jobs": jobs,
+        "jobs": limit,
         "stage_seconds": stage_seconds,
         "dispatcher": {
             "source": str(_SOURCE),
@@ -622,6 +721,10 @@ def prepare(
             )
         if history:
             record = history[0]
+            if jobs is None:
+                # The original submission owns its limit, even after an affinity change.
+                require(type(record.get("jobs")) is int and record["jobs"] > 0, "Invalid job limit")
+                fields["jobs"] = record["jobs"]
             require(
                 record["parents"] == sorted(set(parents))
                 and all(canonical(record.get(k)) == canonical(v) for k, v in fields.items()),
@@ -648,7 +751,7 @@ def prepare(
         ]
         plan = {
             "version": 1,
-            "jobs": jobs,
+            "jobs": record["jobs"],
             "run_dir": str(directory / "engine"),
             "nodes": [
                 {"id": s.id, "argv": [*prefix, s.id], "deps": s.dependencies} for s in stages

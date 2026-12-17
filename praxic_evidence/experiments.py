@@ -159,7 +159,7 @@ def _save(science, study, fields, parents):
 def create(science, text, *, scope, stages, cwd, jobs, stage_seconds, policy):
     policy = Policy() if policy is None else policy
     stages = list(stages)
-    dispatch.validate(stages, "local", policy, jobs, stage_seconds)
+    jobs = dispatch.local_jobs(stages, policy, jobs, stage_seconds)
     cwd = Path(cwd).resolve(strict=True)
     require(cwd.is_dir(), "Expected an experiment directory")
     _, parents, _ = _resolve(science.store, stages, scope)
@@ -224,6 +224,14 @@ class Experiment:
         fields["engine"] = "local"
         if policy is not None:
             require(isinstance(policy, Policy), "Supply a worker policy")
+            previous = Policy(**row["policy"])
+            if jobs is None and (
+                previous.placement != policy.placement
+                or ("cuda" in previous.record) != ("cuda" in policy.record)
+            ):
+                # A narrower placement can reduce the limit. Increasing an existing
+                # limit, including a deliberate serial choice, needs an explicit jobs.
+                jobs = min(row["jobs"], dispatch.default_jobs(len(row["stages"]), policy))
             fields["policy"] = asdict(policy)
         for key, value in (("jobs", jobs), ("stage_seconds", stage_seconds)):
             if value is not None:

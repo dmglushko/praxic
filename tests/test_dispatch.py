@@ -136,9 +136,48 @@ class DispatchTests(unittest.TestCase):
         self.assertFalse((self.root / "dispatch").exists())
         submission = prepare(self.store, "test", "local", self.nodes, cwd=self.root)
         self.assertEqual(submission.record["engine"], "local")
-        with patch("subprocess.run") as launch, self.assertRaises(Error):
+        with patch("subprocess.Popen") as launch, self.assertRaises(Error):
             replace(submission, record={**submission.record, "engine": "parsl"}).run()
         launch.assert_not_called()
+
+    def test_default_limit_is_frozen_for_recovery(self):
+        with patch("os.sched_getaffinity", return_value={2, 4, 6, 8, 10}):
+            first = self.graph("auto")
+        self.assertEqual(first.record["jobs"], 2)
+        with patch("os.sched_getaffinity", return_value={2}):
+            recovered = self.graph("auto")
+            other = self.graph("other")
+        self.assertEqual(first.record, recovered.record)
+        self.assertEqual(read_plan(recovered.plan).jobs, 2)
+        self.assertEqual(other.record["jobs"], 1)
+        with self.assertRaisesRegex(Error, "different graph"):
+            prepare(
+                self.store, "test", "auto", self.nodes, cwd=self.root, policy=self.policy, jobs=1
+            )
+
+    def test_changed_submission_and_matching_plan_are_rejected_before_launch(self):
+        submission = self.graph("altered")
+        plan = json.loads(submission.plan.read_bytes())
+        plan["jobs"] = submission.record["jobs"] = 5
+        submission.plan.write_bytes(canonical(plan))
+        with (
+            patch("subprocess.Popen") as launch,
+            self.assertRaisesRegex(Error, "Submission changed"),
+        ):
+            submission.run()
+        launch.assert_not_called()
+        self.assertNotEqual(self.store.get(submission.record["id"])["jobs"], 5)
+
+    def test_changed_plan_is_rejected_before_launch(self):
+        submission = self.graph("tamper")
+        plan = json.loads(submission.plan.read_bytes())
+        plan["nodes"][0]["argv"][4] = "raise SystemExit(0)"
+        submission.plan.write_bytes(canonical(plan))
+        with patch("subprocess.Popen") as launch, self.assertRaisesRegex(Error, "Worker command"):
+            submission.run()
+        launch.assert_not_called()
+        kinds = [self.store.get(key)["kind"] for key in self.store.ids()]
+        self.assertEqual(sorted(kinds), ["manager_failure", "submission"])
 
     @unittest.skipUnless(len(os.sched_getaffinity(0)) >= 2, "requires two logical CPUs")
     def test_masks_are_applied_on_the_worker_per_node(self):
@@ -190,7 +229,7 @@ class DispatchTests(unittest.TestCase):
             self.graph("cold", policy=Policy())
         self.source.unlink()
         shutil.rmtree(self.root / "dispatch")
-        with patch("subprocess.run", side_effect=AssertionError("unexpected execution")):
+        with patch("subprocess.Popen", side_effect=AssertionError("unexpected execution")):
             self.assertEqual(inspect_run(self.store, warm["id"])["nodes"], warm["nodes"])
         artifact = self.store.get(cold["nodes"]["copy"]["outputs"]["result"])
         blob = self.store.path / "blobs" / artifact["blob"]
@@ -239,7 +278,8 @@ class DispatchTests(unittest.TestCase):
         with self.assertRaisesRegex(Error, "unsuccessful"):
             changed("native", raw)
         self.assertEqual(receipts.check(self.store, cold, Path(cold["directory"])), 1)
-        self.assertEqual(cold["placement"]["effective_jobs"], 1)
+        self.assertEqual(cold["placement"]["effective_jobs"], min(2, len(os.sched_getaffinity(0))))
+        self.assertEqual(cold["placement"]["peak_jobs"], 1)
 
     def test_identity_required_even_on_warm_reads(self):
         original = self.graph("cold").run()
