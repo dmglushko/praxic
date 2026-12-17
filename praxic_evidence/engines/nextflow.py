@@ -1,4 +1,4 @@
-"""Run one validated command graph through the local Nextflow executor."""
+"""Run one validated command graph through Nextflow, locally by default."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import Plan, read_plan
+from . import Plan, nextflow_slurm, read_plan
 
 _TRACE_FIELDS = (
     "task_id,hash,native_id,process,status,exit,attempt,submit,start,complete,"
@@ -19,11 +19,12 @@ _TRACE_FIELDS = (
 )
 
 
-def _workflow(plan: Plan) -> str:
+def _workflow(plan: Plan, *, slurm: bool = False) -> str:
     # Only validated identifiers enter the DSL. A value channel emits once,
     # after its process succeeds, and can feed any number of dependents.
     processes = []
     calls = []
+    setup = nextflow_slurm.WORKER if slurm else ""
     for node in plan.nodes:
         inputs = "    input:\n" if node.deps else ""
         inputs += "".join(f"    val dep{i}\n" for i in range(len(node.deps)))
@@ -32,7 +33,7 @@ def _workflow(plan: Plan) -> str:
     val '{node.id}'
     script:
     '''
-    mapfile -d "" -t argv < "$PRAXIC_NEXTFLOW_ARGV/{node.id}"
+{setup}    mapfile -d "" -t argv < "$PRAXIC_NEXTFLOW_ARGV/{node.id}"
     unset PRAXIC_NEXTFLOW_ARGV
     exec "${{argv[@]}}"
     '''
@@ -47,13 +48,19 @@ def _workflow(plan: Plan) -> str:
     return "\n".join([*processes, "workflow {", session, *calls, "}", ""])
 
 
-def _config(jobs: int) -> str:
+def _trace_fields(slurm: bool) -> str:
+    return _TRACE_FIELDS + (",queue" if slurm else "")
+
+
+def _config(jobs: int, *, slurm: bool = False) -> str:
     # The local executor's submission queue and thread pool otherwise default
     # to the JVM's processor count, even when executor.cpus is higher.
+    executor = (
+        nextflow_slurm.CONFIG if slurm else f"process.executor = 'local'\nexecutor.cpus = {jobs}"
+    )
     return f"""\
 poolSize = {max(2, jobs)}
-process.executor = 'local'
-executor.cpus = {jobs}
+{executor}
 executor.queueSize = {jobs}
 process.cpus = 1
 process.cache = false
@@ -63,19 +70,19 @@ process.maxRetries = 0
 trace {{
     enabled = true
     file = 'trace.tsv'
-    fields = '{_TRACE_FIELDS}'
+    fields = '{_trace_fields(slurm)}'
     raw = true
 }}
 """
 
 
-def _report(plan: Plan, work: Path) -> dict:
+def _report(plan: Plan, work: Path, *, slurm: bool = False) -> dict:
     version, session, name = (plan.run_dir / "session.txt").read_text(encoding="utf-8").splitlines()
     expected = {f"px_{node.id}": node.id for node in plan.nodes}
     nodes = {}
     with (plan.run_dir / "trace.tsv").open(encoding="utf-8", newline="") as stream:
         rows = csv.DictReader(stream, delimiter="\t")
-        if rows.fieldnames != _TRACE_FIELDS.split(","):
+        if rows.fieldnames != _trace_fields(slurm).split(","):
             raise ValueError("Unexpected Nextflow trace columns")
         for row in rows:
             if None in row or None in row.values():
@@ -101,18 +108,23 @@ def _report(plan: Plan, work: Path) -> dict:
 
 
 def _run(plan: Plan) -> int:
+    # Exclude inherited Nextflow overrides such as NXF_CLI_OPTS=-resume.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("NXF_")}
+    slurm = nextflow_slurm.configure(env)
     binary = Path(sys.executable).with_name("nextflow")
     if not os.access(binary, os.X_OK):
         raise FileNotFoundError(f"Install the standalone Nextflow executable at {binary}")
 
     directory = plan.run_dir.resolve(strict=True)
-    (directory / "main.nf").write_text(_workflow(plan), encoding="utf-8")
-    config = _config(min(plan.jobs, len(plan.nodes)))
+    if slurm and any(directory.iterdir()):
+        raise ValueError("The Slurm fixture needs a fresh Nextflow run directory")
+    (directory / "main.nf").write_text(_workflow(plan, slurm=slurm), encoding="utf-8")
+    config = _config(min(plan.jobs, len(plan.nodes)), slurm=slurm)
     (directory / "nextflow.config").write_text(config, encoding="utf-8")
     # Nextflow embeds the absolute work path in Bash scripts and can expand
     # shell syntax in it. Give those scripts a safe alias when needed.
     work = directory / "work"
-    alias = shlex.quote(str(work)) != str(work)
+    alias = shlex.quote(str(work)) != str(work) or (slurm and "%" in str(work))
     with TemporaryDirectory(dir="/tmp" if alias else directory) as temp:
         staging = Path(temp)
         if alias:
@@ -123,8 +135,6 @@ def _run(plan: Plan) -> int:
         for node in plan.nodes:
             (staging / node.id).write_bytes(b"".join(os.fsencode(arg) + b"\0" for arg in node.argv))
 
-        # Exclude inherited Nextflow overrides such as NXF_CLI_OPTS=-resume.
-        env = {k: v for k, v in os.environ.items() if not k.startswith("NXF_")}
         env.update(
             PRAXIC_NEXTFLOW_ARGV=str(staging),
             NXF_HOME=str(directory / ".nxf-home"),
@@ -133,10 +143,17 @@ def _run(plan: Plan) -> int:
             NXF_OPTS="-XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 -Xmx384m",
         )
         command = [binary, "-q", "-C", "nextflow.config", "run", "main.nf", "-w", work]
+        if slurm:
+            command.extend(["-profile", "praxicFixture"])
         result = subprocess.run(command, check=False, cwd=directory, env=env)
+        if slurm:
+            snapshot = nextflow_slurm.capture(directory, env)
         if result.returncode:
             return result.returncode
-        report = _report(plan, work)
+        report = _report(plan, work, slurm=slurm)
+        if slurm:
+            report.update(executor="slurm", slurm=snapshot)
+            nextflow_slurm.validate(report, directory)
     (directory / "engine.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return 0
 
@@ -146,7 +163,7 @@ def main() -> int:
         raise SystemExit("usage: python -m praxic_evidence.engines.nextflow PLAN.json")
     try:
         return _run(read_plan(sys.argv[1]))
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         raise SystemExit(f"nextflow: {error}") from error
 
 
