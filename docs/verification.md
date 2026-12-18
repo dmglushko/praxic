@@ -1,5 +1,17 @@
 # Local release checks
 
+## Parallel execution and ordinary Lean projects
+
+At `7790575`, the [offline suite](../CONTRIBUTING.md) on Linux with Python
+3.14.4 ran 412 tests. 332 passed and 80 skipped. The [scheduler tests](../tests/test_dispatch_parallel.py)
+covered overlapping stages, reuse, timeouts and recovery after interruption.
+The [Lean project tests](../tests/test_lean_project.py) checked exports,
+source edits and assumption support without invoking Lean.
+
+This run used no Lean toolchain. It skipped real compilation and kernel
+replay. See the [Lean project walkthrough](lean-projects.md#run-a-complete-example)
+to exercise both with Lean 4.37.0.
+
 ## Workflow and scientific objects
 
 The [Poisson report](evaluation.md) describes the actual calculations and

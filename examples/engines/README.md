@@ -4,11 +4,10 @@
 
 The shortest path is to inspect the saved handoff. A fresh five-mesh study
 runs with the local Praxic runner and needs the Poisson programs, three
-instruments and Lean. The original comparison of six workflow managers,
-its launchers and the Slurm fixture are kept on the
-`dm/lean-workflow-managers` branch at `1693c41`. Here you can still audit
-the saved comparison without running a solver or a manager. Run these
-commands in Bash from a trusted Praxic checkout on Linux. Use a new
+instruments and Lean. The [comparison guide](../../docs/evaluation.md#reopen-a-comparison-implementation) identifies
+the revision containing the six managers’ launchers and Slurm fixture.
+You can audit the saved comparison without running a solver or a manager.
+Run these commands in Bash from a trusted Praxic checkout on Linux. Use a new
 directory for each study.
 
 ## Inspect the saved result

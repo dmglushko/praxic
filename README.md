@@ -22,8 +22,8 @@ Praxic runs [independent stages in parallel on one Linux host](docs/engines.md).
 New plans use up to four slots by default. Set `jobs=1` for serial execution.
 Placement, recording, reuse and comparison have separate policies.
 You can still inspect results from the [Poisson manager comparison](docs/evaluation.md)
-without installing the original schedulers. The runnable comparison and
-its Slurm fixtures are preserved on `dm/lean-workflow-managers` at `1693c41`.
+without installing the original schedulers. See the [comparison guide](docs/evaluation.md#reopen-a-comparison-implementation)
+for the source revision of the original launchers and Slurm fixtures.
 
 The previous Studio and workflow implementation is preserved on the local
 branch `dm/pre-ai-first` at [dc6cbc8](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9).

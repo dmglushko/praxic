@@ -177,8 +177,8 @@ AiiDA and the original Poisson adapter. Praxic can still verify their
 portable records and, when retained, their raw logs, databases and
 archives. Inspection needs no installed scheduler. To continue working
 from one of those plans, [derive a local copy](experiments.md#reopen-and-run).
-The runnable adapters and Slurm fixtures are preserved together on
-`dm/lean-workflow-managers` at `1693c41`.
+See the [comparison guide](evaluation.md#reopen-a-comparison-implementation) for the original adapters and
+Slurm fixtures at commit `1693c41`.
 
 A digest can detect a change relative to a trusted record. It cannot prove
 who ran a process. Keep a separate inventory digest when transferring a

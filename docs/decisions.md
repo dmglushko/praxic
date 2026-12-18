@@ -226,7 +226,7 @@ A [saved plan](experiments.md) names the scheduler that produced its runs.
 Inspect those runs with their original checks. To run the computation
 locally, derive a new plan from the recorded materials. Keep the archived
 receipts and their original plan IDs intact. The launchers and comparison
-scripts remain on `dm/lean-workflow-managers` at `1693c41`.
+scripts are in the [comparison revision](evaluation.md#reopen-a-comparison-implementation) (`1693c41`).
 
 The Slurm trial used a single CPU on one host. Revisit distributed execution
 with a representative workload that needs either per-stage accounting or
