@@ -47,7 +47,7 @@ def _references(row):
     elif kind == "science_proof":
         for field in ("term", "solution"):
             yield field, None, row[field]
-    elif kind == "lean_project":
+    elif kind in {"lean_project", "lean_attempt"}:
         for path, key in row["files"].items():
             role = (
                 "lean_library"

@@ -5,7 +5,13 @@ An external agent chooses what to run. Another agent can ask which assumptions a
 finding depends on, which conclusions a correction affects, and which of them
 still have independent support.
 
-Start with the [local workflow, Lean proof and withdrawal walkthrough](docs/handoff.md).
+Start with the [project client and review guide](docs/core.md). Given a copy
+and independently supplied IDs, run `praxic --root copy review ID --snapshot PIN`.
+Add `--require supported` to gate a decision. Add `--include paths,legend` to
+trace accepted and blocked arguments to individual readings. The same operations
+are available in Python through `from praxic_evidence import client as px` and `px.open("copy")`.
+
+For the fixed comparator, see the [local workflow, Lean proof and withdrawal walkthrough](docs/handoff.md).
 An [**Experiment**](docs/experiments.md) saves a runnable plan or records
 how data were produced. A **Result** names a file or selects a
 specific observation. A **Hypothesis** becomes a **Conclusion** when Lean

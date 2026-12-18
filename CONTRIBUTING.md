@@ -20,7 +20,9 @@ describes their environments and [test driver](examples/engines/check.sh).
 Keep scientific examples under `examples/`. For a new checker, name the
 exact statement, evidence and assumptions. Version the rule, test an accepted
 case, a plausible false positive and an incomplete record. Exercise the
-installed CLI from a clean directory as well as the Python interface. Reads
+installed CLI from a clean directory as well as the Python interface.
+Use `praxic api --describe verify` and `from praxic_evidence import client as px`.
+The separate runtime used by the Poisson examples owns the `praxic` Python package. Reads
 must never launch a process or write to the inspected store. Explicit
 `science replay` runs the trusted Lean verifier in a scratch directory
 and leaves the inspected store unchanged.

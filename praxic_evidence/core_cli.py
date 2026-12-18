@@ -1,0 +1,244 @@
+"""Praxic core command vocabulary. The API command also accepts every operation as JSON."""
+
+import json
+import sys
+import warnings
+from pathlib import Path
+
+from .assessment import SCHEMA
+from .project import Project
+from .protocol import OPERATIONS, failure
+from .records import require
+from .store import canonical, parse
+
+
+def register(commands):
+    def command(name, help_text):
+        parser = commands.add_parser(name, help=help_text, description=help_text)
+        parser.set_defaults(core=True)
+        return parser
+
+    p = commands.add_parser(
+        "api",
+        help="Inspect project operations or submit a praxic/1 JSON request",
+        description="Read one praxic/1 request from FILE or stdin. Operations include "
+        + ", ".join(sorted(OPERATIONS)),
+    )
+    p.set_defaults(core=True)
+    inputs = p.add_mutually_exclusive_group()
+    inputs.add_argument("request", nargs="?", default="-")
+    inputs.add_argument(
+        "--describe",
+        nargs="?",
+        const="",
+        metavar="OPERATION",
+        help="List required arguments and defaults for one or all operations without executing them",
+    )
+    command("snapshot", "Read the inventory digest")
+    p = command("find", "Find IDs, display names and declarations")
+    p.add_argument("query", nargs="?", default="")
+    p.add_argument("--kind")
+    p.add_argument("--snapshot")
+    for op, help_text in (
+        ("review", "Inspect saved evidence without executing code"),
+        ("verify", "Check a pinned finding. --lean executes trusted Lean sources"),
+    ):
+        p = command(op, help_text)
+        p.add_argument("root_id", metavar="ID")
+        p.add_argument("--snapshot", required=op == "verify")
+        p.add_argument(
+            "--include", help="Comma-separated paths,legend,source,evidence or all", default=[]
+        )
+        p.add_argument("--target", help="Require this matched statement ID")
+        p.add_argument("--refutes", help="Require proof of the exact negation of this statement ID")
+        p.add_argument(
+            "--require", choices=["supported", "fresh"] if op == "verify" else ["supported"]
+        )
+        p.add_argument("--also", action="append", default=[], metavar="ID")
+        if op == "verify":
+            p.add_argument("--lean", metavar="TOOLCHAIN")
+            p.add_argument("--resolve", action="append", default=[], metavar="ID=PATH")
+            p.add_argument("--audit-external", action="store_true")
+            p.add_argument(
+                "--handoff", action="store_true", help="Recompute the complete handoff index"
+            )
+            p.add_argument("--timeout", type=int)
+            p.add_argument("--max-proofs", type=int)
+    p = command(
+        "pack", "Export the entire project including unrelated material and a derived review"
+    )
+    p.add_argument("root_id", metavar="ID")
+    p.add_argument("destination")
+    p.add_argument("--snapshot", required=True)
+    p = command("check-handoff", "Verify a complete package against independent IDs")
+    p.add_argument("root_id", metavar="ID")
+    p.add_argument("--snapshot", required=True)
+    p = command("reproduce", "Run trusted saved code with fresh producers on a new local copy")
+    p.add_argument("run")
+    p.add_argument("destination")
+    p.add_argument("--name", required=True)
+    p.add_argument("--snapshot", required=True)
+    p.add_argument("--selection", action="append", dest="selections", default=[])
+    p.add_argument("--resolve", action="append", default=[], metavar="ID=PATH")
+    p = command("what-if", "Preview withdrawing several IDs together")
+    p.add_argument("withdraw", nargs="*")
+    p.add_argument("--digest", action="append", dest="digests", default=[])
+    p.add_argument("--snapshot")
+    p = command("diff", "Compare keys, methods, units and readings")
+    p.add_argument("before")
+    p.add_argument("after")
+    p.add_argument("--snapshot")
+    p = command("capture", "Capture a distinct scoped file occurrence")
+    p.add_argument("path")
+    p.add_argument("--scope", required=True)
+    p.add_argument("--key")
+    p.add_argument("--origin", help="JSON origin description")
+    p = command("select", "Record a set of readings using a JSON specification")
+    p.add_argument("source")
+    p.add_argument("--spec", required=True, help="File containing fields and optional case or csv")
+    for name, purpose in (
+        ("legend", "Explain a reading or selection"),
+        ("provenance", "Trace a scoped file"),
+    ):
+        p = command(name, purpose)
+        p.add_argument("root_id", metavar="ID")
+        p.add_argument("--snapshot")
+    p = command("lean", "Export bindings or compile and import trusted Lean source")
+    actions = p.add_subparsers(dest="action", required=True)
+    export = actions.add_parser("export")
+    export.add_argument("directory")
+    export.add_argument("--name", action="append", dest="names", default=[], metavar="ALIAS=ID")
+    export.add_argument("--target", action="append", dest="targets", default=[], metavar="ALIAS=ID")
+    export.add_argument("--module", default="Praxic")
+    export.add_argument("--groups", help="JSON file of groups of aliases")
+    load = actions.add_parser("import")
+    load.add_argument("path")
+    load.add_argument("--toolchain", required=True)
+    load.set_defaults(core=True)
+    export.set_defaults(core=True)
+    load.add_argument("--scope")
+    load.add_argument("--target", action="append", dest="targets", default=[], metavar="DECL=ID")
+    load.add_argument("--record-failure", action="store_true")
+
+
+def _request(command, args):
+    from .cli import _named
+
+    if command == "api":
+        if args["describe"] is not None:
+            return {
+                "schema": SCHEMA,
+                "operation": "describe",
+                "args": {"operation": args["describe"] or None},
+            }
+        path = args["request"]
+        return parse(sys.stdin.buffer.read() if path == "-" else Path(path).read_bytes())
+    if command in {"trace", "impact"}:
+        require(
+            not args.pop("at", None) and not args.pop("since", None),
+            "A scientific inventory and a saved verdict are different pins",
+        )
+        args["root"] = args.pop("key")
+        if command == "impact":
+            args["by_digest"] = args.pop("digest")
+    if command == "lean":
+        command = "lean.export" if args.pop("action") == "export" else "lean.import_project"
+    if "root_id" in args:
+        args["root"] = args.pop("root_id")
+    if "require" in args:
+        if args["require"] == "fresh":
+            args["require_fresh"] = True
+        args["require_support"] = bool(args.pop("require"))
+    for name in ("resolve", "targets", "names"):
+        if name in args:
+            args[name] = _named(args[name])
+    if args.get("groups"):
+        args["groups"] = parse(Path(args["groups"]).read_bytes())
+    if args.get("origin"):
+        args["origin"] = parse(args["origin"])
+    if "spec" in args:
+        spec = parse(Path(args.pop("spec")).read_bytes())
+        require(
+            isinstance(spec, dict) and spec.keys() <= {"fields", "case", "csv", "expected_sha256"},
+            "Invalid selection specification",
+        )
+        args.update(spec)
+    return {
+        "schema": SCHEMA,
+        "operation": command.replace("-", "_"),
+        "args": {k: v for k, v in args.items() if v is not None},
+    }
+
+
+def _short(item):
+    basis = {
+        "recorded_receipts": "saved receipts",
+        "fresh_lean_replay": "fresh Lean replay",
+        "no_proofs": "no proofs to replay",
+    }
+    print(item.text)
+    print(
+        f"{item.support.capitalize()}  |  {basis[item.provenance]}  |  deduction {item.deduction}"
+    )
+    print(f"Statement  {item.target}\nInventory  {item.snapshot}")
+    if item.root != item.target and not any(p.proof == item.root for p in item.paths):
+        print(f"Application  {item.root}")
+    scope = (
+        item.scope if isinstance(item.scope, str) else json.dumps(item.scope, ensure_ascii=False)
+    )
+    print(f"Scope      {scope}")
+    if item.get("display_name"):
+        print(f"Resolved {item.display_name} to {item.root}")
+    for path in item.paths:
+        outcome = path.get("fresh_outcome", path.outcome).replace("_", " ")
+        current = path.get("fresh_current", path.current)
+        checker = "Lean project" if path.checker == "lean_project" else "Lean comparator"
+        print(f"Proof      {path.proof}")
+        print(f"           {checker}, {outcome}, {'live' if current else 'inactive'}")
+        if path.blocked_by:
+            print("    Blocked by " + ", ".join(path.blocked_by))
+        if path.get("conditions"):
+            print(f"    Conditions  {path.conditions}")
+    for a in item.assumptions:
+        trust = " (no acceptance recorded)" if a.legacy_trust else ""
+        print(f"  {a.status} assumption{trust}  {a.text}  {a.id}")
+    for entry in item.blockers:
+        if "issue" in entry or entry.status in {"retracted", "superseded", "disputed"}:
+            print(f"  {entry.status}  {entry.id}  {entry.get('issue', '')}")
+    skipped = {"lean": "Lean", "numerical_reproduction": "numerical reproduction"}
+    checks = [f"{item.evidence.verified_blobs} blobs"]
+    if "handoff" in item.checked:
+        checks.append("the handoff index")
+    print(
+        f"Checked {' and '.join(checks)}. Skipped {' and '.join(skipped[k] for k in item.not_run)}."
+    )
+    for entry in item.evidence.files:
+        if entry.state != "verified":
+            print(f"  {entry.state}  {entry.path or entry.role}  {entry.digest}")
+    if "requirement" in item.evidence:
+        print(item.evidence.requirement)
+    for entry in item.evidence.external:
+        print(f"  External {entry.name}  {entry.status}  {entry.id}")
+    for additional in item.get("also", []):
+        _short(additional)
+    for cause in item.causes:
+        print(cause.code, cause.get("message", ""))
+
+
+def run(root, study, command, compact, **args):
+    args.pop("core")
+    expanded = args.get("include")
+    try:
+        request = _request(command, args)
+        with warnings.catch_warnings():
+            warnings.simplefilter("always", UserWarning)
+            answer = Project(root, study=study).request(request)
+    except (OSError, ValueError, TypeError) as exc:
+        answer = failure(exc, command)
+    if compact:
+        print(canonical(answer).decode())
+    elif command in {"review", "verify"} and "support" in answer and not expanded:
+        _short(answer)
+    else:
+        print(json.dumps(answer, indent=2, ensure_ascii=False))
+    return answer["exit_code"]

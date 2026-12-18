@@ -1,0 +1,918 @@
+"""Bind files to scientific scopes, inspect saved plans and reproduce runs on a copy.
+
+A file Result interprets one *occurrence*: an imported artifact, or the
+original captured output behind a selected run output. A cache hit shares the
+occurrence of the output it reuses. Withdrawing a file Result withdraws one
+scoped interpretation. Discrediting an occurrence blocks every interpretation of
+it, including later ones, and every computation that staged it.
+
+Reading never launches a worker. ``launch`` and ``reproduce`` are the only
+functions here that execute saved code. ``reproduce`` writes only to a new
+scratch copy.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+from dataclasses import asdict
+from pathlib import Path
+
+from . import capture, dispatch, experiments, workflow
+from .graph import View
+from .inspection import EvidenceView
+from .policy import Policy
+from .records import nonempty, require, typed
+from .science import (
+    _DISCREDIT,
+    _FILE,
+    Science,
+    _file_bytes,
+    _occurrence,
+    _output,
+    _Review,
+    _scope,
+)
+from .store import SCHEMA, Error, Store, canonical, digest
+
+__all__ = [
+    "PROPAGATION",
+    "DiagnosticError",
+    "capture_file",
+    "discredit",
+    "historic_bytes",
+    "launch",
+    "preview",
+    "provenance",
+    "reinterpret",
+    "reproduce",
+    "run_file",
+]
+
+PROPAGATION = "occurrence/v1"
+LOG_LIMIT = 4096  # bytes kept from the end of each log excerpt
+LOG_LINES = 40
+LAUNCH_TIMEOUT = 600
+
+
+class DiagnosticError(Error):
+    """A structured failure. ``diagnostics`` is a JSON-compatible mapping."""
+
+    def __init__(self, code, message, diagnostics=None):
+        super().__init__(code, message)
+        self.diagnostics = diagnostics or {}
+
+
+# --- Shared helpers ----------------------------------------------------------
+
+
+def _science(source):
+    if isinstance(source, Science):
+        return source
+    if isinstance(source, View):
+        return Science(source.store)
+    return Science(source)
+
+
+def _review(science, snapshot=None):
+    return _Review(science.store, snapshot)
+
+
+def _origin(origin):
+    require(
+        origin is None or nonempty(origin) or (isinstance(origin, dict) and origin),
+        "Declare the origin as text or a nonempty JSON object",
+        "invalid_argument",
+    )
+    if origin is not None:
+        canonical(origin)
+    return origin
+
+
+def _summary(review, row):
+    """A short JSON description of one interpretation and its current state."""
+    state = review.status(row["id"])
+    info = {
+        "id": row["id"],
+        "text": row["text"],
+        "scope": row["scope"],
+        "study": row["study"],
+        "sha256": row["sha256"],
+        "artifact": row["artifact"],
+        "status": state["status"],
+    }
+    for field in ("key", "declared_origin", "run", "node", "output", "reinterprets"):
+        if field in row:
+            info[field] = row[field]
+    try:
+        info["occurrence"] = _occurrence(review.view, row["artifact"])[0]
+    except (Error, KeyError, TypeError):
+        info["occurrence"] = None
+    if "issue" in state:
+        info["issue"] = state["issue"]
+    return info
+
+
+def _matches(review, sha256, exclude):
+    """Equal bytes are a hint, never an identity. Report them for the caller to judge."""
+    return [
+        _summary(review, row)
+        for row in sorted(review.view.by_kind[_FILE], key=lambda r: r["id"])
+        if row.get("sha256") == sha256 and row["id"] != exclude
+    ]
+
+
+def _withdrawals(review, key):
+    return [
+        {"id": c["id"], "reason": c["reason"], "replacement": c["replacement"]}
+        for c in review.changes.get(key, [])
+    ]
+
+
+def _record_id(science, fields, parents):
+    """The ID store.add would assign, so a refused binding leaves no record behind."""
+    record = {
+        **fields,
+        "schema": SCHEMA,
+        "kind": _FILE,
+        "study": science.study,
+        "parents": sorted(set(parents)),
+    }
+    return digest(canonical(record))
+
+
+def _require_usable_binding(review, key, row=None):
+    """Never hand back a withdrawn binding or a discredited occurrence as if it were new."""
+    row = review.view.get(key) if row is None else {**row, "id": key}
+    found = review.discredited(row["artifact"])
+    if found:
+        raise DiagnosticError(
+            "occurrence_discredited",
+            f"File {key} reads a discredited occurrence",
+            {"file": key, "discredits": found},
+        )
+    withdrawals = _withdrawals(review, key)
+    if withdrawals:
+        raise DiagnosticError(
+            "binding_withdrawn",
+            f"File {key} was withdrawn. Use reinterpret() with a reason.",
+            {"file": key, "withdrawals": withdrawals},
+        )
+    siblings = review.withdrawn_siblings(row)
+    if siblings:
+        raise DiagnosticError(
+            "interpretation_withdrawn",
+            "This occurrence was withdrawn in the same scope. Use reinterpret() with a reason.",
+            {"file": key, "withdrawals": siblings},
+        )
+
+
+def _add_file(science, fields, parents):
+    science._init()
+    return science.store.add(_FILE, science.study, fields, parents=parents)["id"]
+
+
+# --- File bindings -----------------------------------------------------------
+
+
+def capture_file(science, path, *, scope, origin=None, key=None, text=None):
+    """Import one file as a scoped file Result.
+
+    Without ``key`` every call is a new occurrence with its own ID, even for
+    identical bytes. ``matches`` lists other file Results with equal digests.
+    With ``key`` an existing binding is reused when its digest, declared origin
+    and scope agree, whatever the file is called now. Any disagreement fails
+    with ``key_conflict``. ``text`` defaults to the file name.
+    """
+    _scope(scope)
+    origin = _origin(origin)
+    require(key is None or nonempty(key), "Use a nonempty key", "invalid_argument")
+    path = Path(path)
+    text = path.name if text is None else text
+    require(nonempty(text), "Describe the file", "invalid_argument")
+    science._init()
+    store = science.store
+    if key is None:
+        return _capture(science, path, scope, origin, None, text)
+    with store.lock("file-key:" + key):
+        review = _review(science)
+        rows = [r for r in review.view.by_kind[_FILE] if r.get("key") == key]
+        if not rows:
+            return _capture(science, path, scope, origin, key, text)
+        if len(rows) > 1:
+            raise DiagnosticError(
+                "key_conflict",
+                f"Key {key!r} names {len(rows)} file Results",
+                {"key": key, "files": sorted(r["id"] for r in rows)},
+            )
+        row = rows[0]
+        # Read like capture.import_file: absolute path, final symbolic link refused.
+        sha256 = digest(capture._read_file(os.path.abspath(path), capture.MAX_FILE_BYTES))
+        differs = [
+            field
+            for field, same in (
+                ("sha256", row["sha256"] == sha256),
+                ("origin", canonical(row.get("declared_origin")) == canonical(origin)),
+                ("scope", _scope(row["scope"]) == _scope(scope)),
+            )
+            if not same
+        ]
+        if differs:
+            raise DiagnosticError(
+                "key_conflict",
+                f"Key {key!r} is bound to file {row['id']} with a different {', '.join(differs)}",
+                {"key": key, "file": row["id"], "differs": differs, "sha256": sha256},
+            )
+        _require_usable_binding(review, row["id"])
+        return {
+            "id": row["id"],
+            "reused": True,
+            "key": key,
+            "artifact": row["artifact"],
+            "occurrence": _occurrence(review.view, row["artifact"])[0],
+            "sha256": row["sha256"],
+            "status": review.status(row["id"])["status"],
+            "matches": _matches(review, row["sha256"], row["id"]),
+        }
+
+
+def _capture(science, path, scope, origin, key, text):
+    artifact = capture.import_file(science.store, science.study, path)
+    fields = {
+        "text": text,
+        "scope": scope,
+        "artifact": artifact["id"],
+        "sha256": artifact["blob"],
+        "occurrence": artifact["id"],
+    }
+    if origin is not None:
+        fields["declared_origin"] = origin
+    if key is not None:
+        fields["key"] = key
+    file = _add_file(science, fields, [artifact["id"]])
+    review = _review(science)
+    return {
+        "id": file,
+        "reused": False,
+        "key": key,
+        "artifact": artifact["id"],
+        "occurrence": artifact["id"],
+        "sha256": artifact["blob"],
+        "status": review.status(file)["status"],
+        "matches": _matches(review, artifact["blob"], file),
+    }
+
+
+def run_file(science, run_id, node, output, *, scope, text=None):
+    """Bind one declared output of a completed run, keeping its original producer.
+
+    The same selection in the same scope and text returns the same ID.
+    """
+    _scope(scope)
+    artifact = _output(science.store, run_id, node, output)
+    occurrence, producer = _occurrence(science.store, artifact)
+    row = typed(science.store, artifact, "artifact")
+    fields = {
+        "text": f"{node}/{output}" if text is None else text,
+        "scope": scope,
+        "run": run_id,
+        "node": node,
+        "output": output,
+        "artifact": artifact,
+        "sha256": row["blob"],
+        "occurrence": occurrence,
+        "producer": producer,
+    }
+    require(nonempty(fields["text"]), "Describe the file", "invalid_argument")
+    review = _review(science)
+    found = review.discredited(artifact)
+    if found:
+        raise DiagnosticError(
+            "occurrence_discredited",
+            "This output reads a discredited occurrence",
+            {"artifact": artifact, "occurrence": occurrence, "discredits": found},
+        )
+    parents = [artifact, run_id]
+    _require_usable_binding(review, _record_id(science, fields, parents), fields)
+    return _add_file(science, fields, parents)
+
+
+def reinterpret(science, file_id, *, scope, reason, text=None):
+    """Interpret the same occurrence again, explicitly linking earlier withdrawals.
+
+    Refused for a discredited occurrence and for a scope that already has a
+    current interpretation of it. The new file Result acknowledges every
+    withdrawal of an interpretation of this occurrence visible now.
+    """
+    _scope(scope)
+    require(nonempty(reason), "Explain the reinterpretation", "invalid_argument")
+    review = _review(science)
+    source = typed(review.view, file_id, _FILE)
+    occurrence, producer = _occurrence(review.view, source["artifact"])
+    found = review.discredited(source["artifact"])
+    if found:
+        raise DiagnosticError(
+            "occurrence_discredited",
+            "A reinterpretation cannot restore a discredited occurrence",
+            {"file": file_id, "occurrence": occurrence, "discredits": found},
+        )
+    siblings = review.interpretations()[occurrence]
+    acknowledged = sorted(
+        change["id"] for row in siblings for change in review.changes.get(row["id"], [])
+    )
+    fields = {
+        "text": source["text"] if text is None else text,
+        "scope": scope,
+        **{k: source[k] for k in ("run", "node", "output") if k in source},
+        "artifact": source["artifact"],
+        "sha256": source["sha256"],
+        "occurrence": occurrence,
+        **({"producer": producer} if producer is not None else {}),
+        "reinterprets": file_id,
+        "reason": reason,
+        "acknowledges": acknowledged,
+    }
+    require(nonempty(fields["text"]), "Describe the file", "invalid_argument")
+    current = [
+        row["id"]
+        for row in siblings
+        if _scope(row["scope"]) == _scope(scope)
+        and review.status(row["id"])["status"] == "available"
+    ]
+    for key in current:
+        row = review.view.get(key)
+        if canonical({k: row.get(k) for k in fields}) == canonical(fields):
+            return key  # The same reinterpretation was already recorded.
+    if current:
+        raise DiagnosticError(
+            "interpretation_exists",
+            "This occurrence already has a current interpretation in that scope",
+            {"file": file_id, "current": current},
+        )
+    parents = [source["artifact"], file_id, *acknowledged]
+    if "run" in source:
+        parents.append(source["run"])
+    return _add_file(science, fields, parents)
+
+
+def discredit(science, file_id, *, reason, snapshot=None):
+    """Record that the occurrence behind a file is unreliable, for every interpretation.
+
+    This blocks every file Result of the occurrence, including later ones,
+    and every plan, run output or experiment that staged it. A different
+    acquisition with identical bytes is unaffected. History stays readable.
+    """
+    require(nonempty(reason), "Explain why the source is discredited", "invalid_argument")
+    review = _review(science, snapshot)
+    row = typed(review.view, file_id, _FILE)
+    occurrence, producer = _occurrence(review.view, row["artifact"])
+    fields = {
+        "target": occurrence,
+        "file": file_id,
+        "reason": reason,
+        "propagation": PROPAGATION,
+        "snapshot": review.view.snapshot,
+    }
+    if producer is not None:
+        fields["producer"] = producer
+    return science.store.add(_DISCREDIT, science.study, fields, parents=[file_id, occurrence])["id"]
+
+
+def historic_bytes(science, file_id, *, snapshot=None):
+    """Return the original bytes, also for withdrawn and discredited files."""
+    return science.read_file(file_id, snapshot=snapshot)
+
+
+# --- Provenance --------------------------------------------------------------
+
+
+def _bytes(view, row):
+    info = {"sha256": row.get("sha256"), "present": False, "verified": False, "size": None}
+    try:
+        info["present"] = view.store.blob_present(row["sha256"])
+        info["size"] = len(_file_bytes(view, row))
+        info["verified"] = True
+    except (Error, KeyError, TypeError) as exc:
+        info["error"] = {"code": getattr(exc, "code", "invalid_record"), "message": str(exc)}
+    return info
+
+
+def _artifact_origin(view, artifact):
+    row = view.get(artifact)
+    info = {"artifact": artifact, "origin": row["origin"]}
+    if row["origin"] == "imported":
+        info.update(source=row["source"], imported_ns=row["imported_ns"])
+    else:
+        info.update(execution=row["execution"], stream=row["stream"], source=row["source"])
+        if row["origin"] == "reused":
+            info.update(original=row["original"], hit=row["hit"])
+    return info
+
+
+def _producer(view, execution):
+    """The execution that actually wrote the bytes, and the request it ran."""
+    row = view.get(execution)
+    request = view.get(row["request"])
+    info = {
+        "execution": execution,
+        "attempt": row["attempt"],
+        "worker": row.get("worker"),
+        "request": request["id"],
+        "status": row["status"],
+        "study": row["study"],
+        "step": request.get("step"),
+    }
+    run = view.records.get(request.get("workflow"))
+    if run and run["kind"] == "workflow_run":
+        info["workflow"] = run["id"]
+        submission = view.records.get(run["run_id"])
+        if submission and submission["kind"] == "submission":
+            info.update(submission=submission["id"], name=submission["run_id"])
+    return info
+
+
+def _workflow(view, row):
+    run_id, node = row["run"], row["node"]
+    info = {"run": run_id, "node": node, "output": row["output"]}
+    try:
+        manager = typed(view, run_id, "manager_run")
+        submission = typed(view, manager["submission"], "submission")
+        info.update(
+            submission=submission["id"],
+            name=submission["run_id"],
+            study=submission["study"],
+            engine=submission["engine"],
+            plan=(experiments.plan_ids(view, submission) or [None])[0],
+            attempts=sorted(
+                r["id"] for r in view.by_kind["manager_run"] if r["submission"] == submission["id"]
+            ),
+            failures=[
+                {"id": r["id"], "reason": r["reason"]}
+                for r in view.by_kind["manager_failure"]
+                if r["submission"] == submission["id"]
+            ],
+        )
+        report = dispatch.inspect_run(view, run_id)
+        task = report["nodes"][node]
+        result = view.get(task["result"])
+        reuse = "cached" if task["cached"] else "duplicate" if task["duplicate"] else "fresh"
+        info.update(
+            verified=True,
+            scheduled_step=task["id"],
+            step_result=task["result"],
+            request=task["request"],
+            producer=task["producer"],
+            execution=task["execution"],
+            attempt=view.get(task["execution"])["attempt"],
+            worker=task["worker"],
+            reuse=reuse,
+            fresh=task["fresh"],
+            elapsed_ns=task["elapsed_ns"],
+            cache_hit=result["hit"],
+            cache_binding=result.get("binding"),
+            decision=task["decision"],
+            artifact=task["outputs"][row["output"]],
+        )
+    except (Error, KeyError, TypeError) as exc:
+        info.update(
+            verified=False,
+            error={"code": getattr(exc, "code", "invalid_record"), "message": str(exc)},
+        )
+    return info
+
+
+def provenance(view, file_id, *, snapshot=None):
+    """Describe a file Result's origin, interpretations, decisions and producing attempt.
+
+    ``view`` is a Science, Store, project path or graph View. Reading never
+    launches a worker and never records a decision.
+    """
+    science = _science(view)
+    if isinstance(view, View):
+        snapshot = view.snapshot if snapshot is None else snapshot
+    review = (
+        _Review(view.context(), snapshot)
+        if isinstance(view, EvidenceView)
+        else _review(science, snapshot)
+    )
+    view = review.view
+    row = typed(view, file_id, _FILE)
+    state = review.status(file_id)
+    occurrence, producer = _occurrence(view, row["artifact"])
+    interpretations = []
+    for other in sorted(review.interpretations()[occurrence], key=lambda r: r["id"]):
+        item = _summary(review, other)
+        item["withdrawals"] = _withdrawals(review, other["id"])
+        interpretations.append(item)
+    direct = [
+        {k: d[k] for k in ("id", "reason", "file", "propagation", "snapshot")}
+        for d in review.discredits.get(occurrence, [])
+    ]
+    named = {d["id"] for d in direct}
+    upstream = [k for k in review.discredited(row["artifact"]) if k not in named]
+    result = {
+        "id": file_id,
+        "snapshot": view.snapshot,
+        "text": row["text"],
+        "scope": row["scope"],
+        "study": row["study"],
+        "status": state["status"],
+        "key": row.get("key"),
+        "declared_origin": row.get("declared_origin"),
+        "selection": {k: row.get(k) for k in ("artifact", "run", "node", "output")},
+        "occurrence": {
+            "id": occurrence,
+            "producer": producer,
+            **_artifact_origin(view, occurrence),
+        },
+        "bytes": _bytes(view, row),
+        "withdrawals": _withdrawals(review, file_id),
+        "scoped_withdrawals": review.withdrawn_siblings(row),
+        "discredits": direct,
+        "upstream_discredits": upstream,
+        "interpretations": interpretations,
+        "reinterprets": row.get("reinterprets"),
+        "reason": row.get("reason"),
+        "acknowledges": row.get("acknowledges", []),
+        "workflow": _workflow(view, row) if "run" in row else None,
+        "original_producer": _producer(view, producer) if producer else None,
+        "provenance": "recorded_receipts",
+    }
+    if row["artifact"] != occurrence:
+        result["selection"]["reused"] = _artifact_origin(view, row["artifact"])
+    if "issue" in state:
+        result["issue"] = state["issue"]
+    return result
+
+
+# --- Plans -------------------------------------------------------------------
+
+
+def _input(science, review, path, ref):
+    if isinstance(ref, dict):
+        return {"path": path, "kind": "upstream", "node": ref["step"], "output": ref["output"]}
+    row = review.view.get(ref)
+    if row["kind"] == _FILE:
+        state = review.status(ref)
+        return {
+            "path": path,
+            "kind": "file",
+            "id": ref,
+            "artifact": row["artifact"],
+            "sha256": row["sha256"],
+            "scope": row["scope"],
+            "occurrence": _occurrence(review.view, row["artifact"])[0],
+            "status": state["status"],
+            **({"issue": state["issue"]} if "issue" in state else {}),
+        }
+    return {
+        "path": path,
+        "kind": "bytes",
+        "id": ref,
+        "sha256": row["blob"],
+        "occurrence": _occurrence(review.view, ref)[0],
+        "scoped": False,
+        "discredits": review.discredited(ref),
+        "note": "Byte-only input. Withdrawing an interpretation does not reach this plan.",
+    }
+
+
+def _executable(pin):
+    check = {"path": pin["executable"], "target": pin["executable_target"]}
+    try:
+        target, sha = capture._executable(pin["executable"])
+    except Error as exc:
+        return {**check, "present": False, "error": {"code": exc.code, "message": str(exc)}}
+    return {
+        **check,
+        "present": True,
+        "target_matches": target == pin["executable_target"],
+        "digest_matches": sha == pin["executable_digest"],
+    }
+
+
+def preview(plan):
+    """Show what a launch would stage and run, and why it would be refused. Runs nothing."""
+    science, row = plan.science, plan.record
+    review = _review(science)
+    state = review.status(plan.id)
+    blockers = []
+    if state["status"] != "available":
+        blockers.append(
+            {
+                "code": "plan_unavailable",
+                "message": state.get("issue") or f"Plan is {state['status']}",
+            }
+        )
+    try:
+        dispatch.require_local(row["engine"])
+    except Error as exc:
+        blockers.append({"code": exc.code, "message": str(exc)})
+    policy = Policy(**row["policy"])
+    stages = []
+    for entry in row["stages"]:
+        stage = dispatch.Stage(**entry)
+        step, pin = stage.step, row["materials"][stage.id]
+        inputs = [_input(science, review, p, r) for p, r in step.get("inputs", {}).items()]
+        for item in inputs:
+            if item.get("status", "available") != "available" or item.get("discredits"):
+                blockers.append(
+                    {
+                        "code": "input_unavailable",
+                        "node": stage.id,
+                        "path": item["path"],
+                        "message": item.get("issue") or f"Input {item['id']} is unavailable",
+                    }
+                )
+        check = _executable(pin)
+        if not (check["present"] and check["target_matches"] and check["digest_matches"]):
+            blockers.append(
+                {
+                    "code": "experiment_drift",
+                    "node": stage.id,
+                    "message": f"Executable {pin['executable']} differs from the saved plan",
+                }
+            )
+        sources = [
+            {
+                "path": f["path"],
+                "blob": f["blob"],
+                "role": role,
+                "present": science.store.blob_present(f["blob"]),
+            }
+            for role in ("code", "inputs")
+            for f in pin[role]
+        ]
+        for f in sources:
+            if not f["present"]:
+                blockers.append(
+                    {"code": "missing_blob", "node": stage.id, "message": f"Missing {f['path']}"}
+                )
+        rule = policy.reuse.get(step["name"], policy.reuse.get("*", {"mode": "fresh"}))
+        stages.append(
+            {
+                "id": stage.id,
+                "name": step["name"],
+                "argv": step["argv"],
+                "dependencies": stage.dependencies,
+                "inputs": inputs,
+                "sources": sources,
+                "outputs": sorted(step.get("outputs", [])),
+                "conditions": step.get("conditions"),
+                "probes": stage.probes,
+                "reuse": rule["mode"],
+                "executable": check,
+            }
+        )
+    return {
+        "plan": plan.id,
+        "text": row["text"],
+        "scope": row["scope"],
+        "study": row["study"],
+        "engine": row["engine"],
+        "status": state["status"],
+        "snapshot": review.view.snapshot,
+        "launchable": not blockers,
+        "blockers": blockers,
+        "policy": row["policy"],
+        "limits": {
+            "jobs": row["jobs"],
+            "stage_seconds": row["stage_seconds"],
+            "launch_timeout": LAUNCH_TIMEOUT,
+            "max_files": capture.MAX_FILES,
+            "max_file_bytes": capture.MAX_FILE_BYTES,
+            "max_total_file_bytes": capture.MAX_TOTAL_FILE_BYTES,
+            "max_output_bytes": capture.MAX_OUTPUT_BYTES,
+        },
+        "stages": stages,
+        "history": plan.history(),
+        "unchecked": [
+            "Shared libraries, worker probes and devices are observed only at launch",
+            "Program behaviour and the files a program actually reads",
+        ],
+    }
+
+
+def _tail(data):
+    text = data[-LOG_LIMIT:].decode("utf-8", "replace")
+    lines = text.splitlines()[-LOG_LINES:]
+    return {
+        "excerpt": "\n".join(lines),
+        "bytes": len(data),
+        "truncated": len(data) > LOG_LIMIT or len(text.splitlines()) > LOG_LINES,
+    }
+
+
+def _stream(view, execution, stream):
+    for row in view.by_kind["artifact"]:
+        if (
+            row.get("execution") == execution
+            and row.get("stream") == stream
+            and row["origin"] == "captured"
+        ):
+            try:
+                data = capture.read_artifact(view, row, diagnostic=True)
+                return {"artifact": row["id"], **_tail(data)}
+            except Error as exc:
+                return {"artifact": row["id"], "error": {"code": exc.code, "message": str(exc)}}
+    return None
+
+
+def _diagnostics(plan, name):
+    """Collect structured evidence of a failed launch from the records and the manager log."""
+    store = plan.science.store
+    view = View(store)
+    row = plan.record
+    result = {"plan": plan.id, "name": name, "submissions": []}
+    for sub in view.by_kind["submission"]:
+        if sub["study"] != row["study"] or sub["run_id"] != name:
+            continue
+        info = {"id": sub["id"], "plan": plan.id in sub["parents"], "nodes": {}, "failures": []}
+        for failure in view.by_kind["manager_failure"]:
+            if failure["submission"] != sub["id"]:
+                continue
+            entry = {"id": failure["id"], "reason": failure["reason"]}
+            log = Path(failure["attempt_dir"]) / "manager.log"
+            try:
+                entry["log"] = {"path": str(log), **_tail(log.read_bytes())}
+            except OSError as exc:
+                entry["log"] = {"path": str(log), "error": str(exc)}
+            info["failures"].append(entry)
+        info["runs"] = sorted(
+            r["id"] for r in view.by_kind["manager_run"] if r["submission"] == sub["id"]
+        )
+        for node in sub["stages"]:
+            study = f"{sub['study']}/stage/{node}"
+            try:
+                steps = workflow.status(store, study, sub["id"])["steps"]
+            except Error as exc:
+                state = "not_started" if exc.code == "not_found" else "unknown"
+                info["nodes"][node] = {"status": state, "reason": exc.code, "message": str(exc)}
+                continue
+            states = []
+            for step in steps:
+                state = {
+                    k: step[k]
+                    for k in ("request", "attempt", "execution", "status", "cached", "error")
+                }
+                execution = view.records.get(step["execution"]) if step["execution"] else None
+                if execution:
+                    state.update(
+                        exit_code=execution.get("exit_code"),
+                        signal=execution.get("signal"),
+                        elapsed_ns=execution.get("elapsed_ns"),
+                        stderr=_stream(view, execution["id"], "stderr"),
+                    )
+                states.append(state)
+            info["nodes"][node] = {"steps": states}
+        result["submissions"].append(info)
+    return result
+
+
+def launch(plan, name, **kwargs):
+    """Run a saved plan under a run name and return the manager-run ID.
+
+    Refuses before any submission when ``preview`` reports a blocker. Every
+    failure is a ``DiagnosticError`` whose ``diagnostics`` holds the records
+    found for that name and bounded log excerpts.
+    """
+    require(nonempty(name), "Supply a run name", "invalid_argument")
+    info = preview(plan)
+    if info["blockers"]:
+        first = info["blockers"][0]
+        raise DiagnosticError(
+            first["code"],
+            first["message"],
+            {"plan": plan.id, "name": name, "blockers": info["blockers"], "submissions": []},
+        )
+    try:
+        return plan.run(name, **kwargs)
+    except DiagnosticError:
+        raise
+    except Error as exc:
+        raise DiagnosticError(exc.code, exc.message, _diagnostics(plan, name)) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise DiagnosticError(
+            "manager_timeout",
+            f"The scheduler exceeded {exc.timeout} seconds",
+            _diagnostics(plan, name),
+        ) from exc
+    except OSError as exc:
+        raise DiagnosticError("launch_failed", str(exc), _diagnostics(plan, name)) from exc
+
+
+# --- Reproduction ------------------------------------------------------------
+
+
+def _copy(project, destination, snapshot):
+    """Copy every record and blob of the pinned inventory into a new directory."""
+    target = Path(destination).absolute()
+    require(
+        not target.exists() and not target.is_symlink(),
+        "Use a new scratch directory",
+        "destination_exists",
+    )
+    require(
+        not target.resolve().is_relative_to(project.path.resolve()),
+        "Choose a location outside .praxic",
+        "invalid_argument",
+    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        copy = Store(Path(tmp) / "copy")
+        copy.root.mkdir(mode=0o700)
+        for folder in ("records", "blobs"):
+            (copy.path / folder).mkdir(parents=True)
+        ids = project.ids()
+        for key in ids:
+            data = project.get(key)
+            del data["id"]
+            (copy.path / "records" / f"{key}.json").write_bytes(canonical(data))
+        for entry in (project.path / "blobs").iterdir():
+            (copy.path / "blobs" / entry.name).write_bytes(project.blob(entry.name))
+        require(
+            ids == project.ids() and View(copy).snapshot == snapshot,
+            "The project changed during the copy",
+            "snapshot_mismatch",
+        )
+        copy.root.rename(target)
+    return target
+
+
+def reproduce(science, run_id, destination, *, snapshot, name, timeout=LAUNCH_TIMEOUT, env=None):
+    """Repeat a saved run with fresh execution on a scratch copy of the project.
+
+    The original project is only read. The copy derives a local plan that
+    requests fresh execution of every stage, runs it under ``name`` and confirms
+    that each node has a new producer. Outputs are compared byte for byte per
+    stage and path. Logical comparisons of selected values are separate.
+    """
+    require(nonempty(name), "Supply a run name", "invalid_argument")
+    store = science.store
+    view = View(store)
+    view.require_complete()
+    require(
+        view.snapshot == snapshot,
+        "Record inventory differs from the requested snapshot",
+        "snapshot_mismatch",
+    )
+    original = dispatch.inspect_run(view, run_id)
+    submission = view.get(original["submission"])
+    plans = experiments.plan_ids(view, submission)
+    require(len(plans) == 1, "The run has no saved plan to reproduce", "no_saved_plan")
+    root = _copy(store, destination, snapshot)
+    copy = Science(root, study=submission["study"])
+    plan = copy.open_experiment(plans[0])
+    saved = asdict(Policy(**plan.record["policy"]))
+    policy = Policy(**{**saved, "reuse": {"*": {"mode": "fresh"}}})
+    local = plan.configure(policy=policy)
+    fresh_id = launch(local, name, timeout=timeout, env=env)
+    fresh = dispatch.inspect_run(copy.store, fresh_id)
+    before = set(view.inventory)
+    producers, outputs = {}, {}
+    for node, old in original["nodes"].items():
+        new = fresh["nodes"][node]
+        reasons = []
+        if not new["fresh"]:
+            reasons.append("cached" if new["cached"] else "duplicate")
+        if new["producer"] != new["request"]:
+            reasons.append("producer_differs_from_request")
+        for field in ("execution", "worker", "request"):
+            if new[field] in before:
+                reasons.append(f"{field}_predates_reproduction")
+        producers[node] = {
+            "original": {k: old[k] for k in ("execution", "producer", "worker", "fresh", "cached")},
+            "fresh": {
+                k: new[k] for k in ("execution", "producer", "worker", "request", "elapsed_ns")
+            },
+            "confirmed": not reasons,
+            "reasons": reasons,
+        }
+        outputs[node] = {}
+        for path, artifact in old["outputs"].items():
+            a = view.get(artifact)
+            b = copy.store.get(new["outputs"][path])
+            outputs[node][path] = {
+                "original": {"artifact": artifact, "sha256": a["blob"]},
+                "fresh": {"artifact": b["id"], "sha256": b["blob"]},
+                "bytes_equal": a["blob"] == b["blob"],
+            }
+    require(
+        View(store).snapshot == snapshot,
+        "The original project changed during reproduction",
+        "snapshot_mismatch",
+    )
+    return {
+        "original": run_id,
+        "run": fresh_id,
+        "root": str(root),
+        "plan": local.id,
+        "source_plan": plans[0],
+        "snapshot": snapshot,
+        "fresh": all(p["confirmed"] for p in producers.values()),
+        "identical": all(o["bytes_equal"] for node in outputs.values() for o in node.values()),
+        "producers": producers,
+        "outputs": outputs,
+        "original_preserved": True,
+    }

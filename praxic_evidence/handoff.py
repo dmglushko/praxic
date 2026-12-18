@@ -16,6 +16,11 @@ def _write(path, content):
 
 def export(source, key, destination, *, snapshot):
     """Keep the original inventory, including withdrawals and failed proofs."""
+    return copy_inventory(source, key, destination, snapshot=snapshot, require_conclusion=True)
+
+
+def copy_inventory(source, key, destination, *, snapshot, require_conclusion):
+    """A review package can also select a proposal or a rejected control."""
     project = source if isinstance(source, Store) else Store(source)
     target = Path(destination).resolve()
     require(
@@ -26,7 +31,10 @@ def export(source, key, destination, *, snapshot):
     view.require_complete()
     require(view.snapshot == snapshot, "Unexpected source inventory")
     before = Science(project).status(key, snapshot=snapshot)
-    require(before["role"] == "Conclusion", "Select a checked conclusion")
+    if require_conclusion:
+        require(before["role"] == "Conclusion", "Select a checked conclusion")
+    else:
+        require(before["kind"] == "science_statement", "Select a statement")
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         copy = Store(Path(tmp) / "copy")

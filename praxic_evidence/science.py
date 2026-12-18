@@ -20,12 +20,15 @@ from . import (
 )
 from . import science_lean as lean
 from .graph import View
+from .inspection import EvidenceView
 from .records import nonempty, require, typed
 from .science_lean import fact, quantity, readout
 from .store import METADATA, Error, Store, canonical, digest, parse
 
 __all__ = ["Science", "fact", "quantity", "readout"]
 
+# Scientific decisions change live support. They do not damage a replay receipt.
+_DECISIONS = {"occurrence_discredited", "interpretation_withdrawn"}
 _STATEMENT = "science_statement"
 _ASSUMPTION = "science_assumption"
 _BINDING = "science_binding"
@@ -34,6 +37,7 @@ _CHANGE = "science_change"
 _REFERENCE = "science_reference"
 _JUSTIFICATION = lean_graph.JUSTIFICATION
 _FILE = "file_result"
+_DISCREDIT = "occurrence_discredit"
 _PREMISES = {_STATEMENT, _ASSUMPTION, "result"}
 _ROLES = {
     _STATEMENT: "Hypothesis",
@@ -147,10 +151,26 @@ def _output(store, run, node, output):
     return task["outputs"][output]
 
 
+def _reinterpretation(row):
+    """A deliberate reinterpretation links its source and the withdrawals it acknowledges."""
+    if "reinterprets" not in row:
+        require("acknowledges" not in row, "Acknowledged withdrawals need a reinterpretation")
+        return []
+    acknowledged = row.get("acknowledges", [])
+    require(
+        isinstance(row["reinterprets"], str)
+        and isinstance(acknowledged, list)
+        and all(isinstance(key, str) for key in acknowledged)
+        and acknowledged == sorted(set(acknowledged)),
+        "Invalid reinterpretation links",
+    )
+    return [row["reinterprets"], *acknowledged]
+
+
 def _file_bytes(store, row):
     """Reopen the original artifact, including the manager selection when supplied."""
     artifact = typed(store, row["artifact"], "artifact")
-    parents = [artifact["id"]]
+    parents = [artifact["id"], *_reinterpretation(row)]
     if "run" in row:
         require(
             _output(store, row["run"], row["node"], row["output"]) == artifact["id"],
@@ -161,17 +181,59 @@ def _file_bytes(store, row):
         require("node" not in row and "output" not in row, "File selection lacks a run")
     require(
         nonempty(row["text"])
-        and row["parents"] == sorted(parents)
+        and row["parents"] == sorted(set(parents))
         and row["sha256"] == artifact["blob"],
         "Invalid file result",
     )
     return capture.read_artifact(store, artifact)
 
 
+def _occurrence(store, artifact):
+    """Name the acquisition behind a file: the original captured or imported artifact.
+
+    A cache hit republishes another execution's output under a new artifact ID.
+    Both IDs share one occurrence and one producing execution.
+    """
+    row = typed(store, artifact, "artifact")
+    if row["origin"] == "reused":
+        row = typed(store, row["original"], "artifact")
+    return row["id"], row.get("execution")
+
+
+def _discredits(store, artifact, discredits):
+    """Follow producing requests back to every discredited occurrence (occurrence/v1).
+
+    An imported file ends the chain. A captured output continues through the
+    artifacts its producing request staged, including byte-only inputs and
+    outputs of earlier runs.
+    """
+    found, seen, pending = set(), set(), [artifact]
+    while pending:
+        key = pending.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        occurrence, execution = _occurrence(store, key)
+        found.update(row["id"] for row in discredits.get(occurrence, ()))
+        if execution is not None:
+            request = typed(store, typed(store, execution, "execution")["request"], "request")
+            pending.extend(f["artifact"] for f in request["inputs"] if "artifact" in f)
+    return sorted(found)
+
+
 def _file_measurement(store, key, *, case, metric, pointer, scale, unit, rounding):
     source = typed(store, key, _FILE)
     require(all(nonempty(v) for v in (case, metric, unit)), "Supply a case, metric and unit")
-    value = measurements.scaled(_file_bytes(store, source), pointer, scale, rounding)
+    if isinstance(store, EvidenceView):
+        # The key includes the scoped selection, so equal bytes never skip occurrence checks.
+        if key not in store.documents:
+            if len(store.documents) >= 4:
+                store.documents.popitem(last=False)
+            store.documents[key] = measurements.numeric_document(_file_bytes(store, source))
+        store.documents.move_to_end(key)
+        value = measurements.scaled_value(store.documents[key], pointer, scale, rounding)
+    else:
+        value = measurements.scaled(_file_bytes(store, source), pointer, scale, rounding)
     return {
         "file": key,
         "sha256": source["sha256"],
@@ -406,7 +468,9 @@ class Science:
         )
         return self.store.add("result", self.study, fields, parents=[file])["id"]
 
-    def _statement(self, kind, text, proposition, scope, citation=None, *, raw=False):
+    def _statement(
+        self, kind, text, proposition, scope, citation=None, *, raw=False, pending=False
+    ):
         require(nonempty(text), "Describe the statement separately from its formal proposition")
         _scope(scope)
         refs = _proposition_refs(proposition, raw)
@@ -414,6 +478,10 @@ class Science:
             _same_scope(typed(self.store, key, "result"), scope)
         self._init()
         fields = {"text": text, "proposition": proposition, "scope": scope}
+        if kind == _ASSUMPTION:
+            # Old records lack this field. Make implicit trust explicit for
+            # new calls through the lower-level Science.assume entry point.
+            fields["requires_decision"] = pending
         if raw:
             fields["language"] = "lean"
         if citation:
@@ -512,12 +580,25 @@ class Science:
     def resolve(self, objection, *, reason):
         return records.disposition(self.store, self.study, objection, reason)["id"]
 
-    def export_lean(self, directory, names, *, module="Praxic"):
-        """Generate importable Lean sources for named objects, without running Lean."""
-        return lean_exchange.export(self, _Review(self.store), directory, names, module)
+    def export_lean(self, directory, names, *, module="Praxic", targets=None, groups=None):
+        """Generate importable Lean sources for named objects, without running Lean.
 
-    def import_lean(self, path, *, toolchain, scope=None, targets=None, reasoning=None):
-        """Compile a trusted project, inspect its proof terms and record the discovered objects."""
+        ``targets`` maps a Lean name to a statement ID exported as its proposition
+        alone, whatever its current support. ``groups`` maps a name to an ordered list
+        of Result aliases from ``names``, or a list of triples of them.
+        """
+        return lean_exchange.export(
+            self, _Review(self.store), directory, names, module, targets=targets, groups=groups
+        )
+
+    def import_lean(
+        self, path, *, toolchain, scope=None, targets=None, reasoning=None, record_failure=False
+    ):
+        """Compile a trusted project, inspect its proof terms and record the discovered objects.
+
+        A failure raises an Error whose ``diagnostics`` describe what Lean reported.
+        With ``record_failure`` a failed attempt is kept as diagnostic history only.
+        """
         files = lean_project.sources(path)
         self._init()
         view = View(self.store)
@@ -534,9 +615,16 @@ class Science:
             and all(map(nonempty, reasoning.values())),
             "Map declaration names to explanations",
         )
-        return lean_graph.publish(
-            self, view, files, scope, toolchain, targets or {}, reasoning or {}
-        )
+        try:
+            return lean_graph.publish(
+                self, view, files, scope, toolchain, targets or {}, reasoning or {}
+            )
+        except Error as failure:
+            if record_failure and failure.code in lean_graph.ATTEMPT_CODES:
+                key = lean_graph.attempt(self, view, files, scope, targets or {}, failure)
+                failure.attempt = key
+                failure.diagnostics = {**getattr(failure, "diagnostics", {}), "attempt": key}
+            raise
 
     def justify(self, hypothesis, *, theorem, reasoning):
         """Attach an imported proof to an exported proposition checked by Lean."""
@@ -763,8 +851,13 @@ class Science:
 class _Review:
     """One read-only snapshot. Checked deductions and live applications are distinct."""
 
-    def __init__(self, store, snapshot=None):
-        self.view = view = View(store)
+    def __init__(self, store, snapshot=None, *, resolved=()):
+        self.view = view = store if isinstance(store, EvidenceView) else EvidenceView(store)
+        self.external_blockers = {
+            k: [r["id"] for r in rows if "support" in r["required_for"] and r["id"] not in resolved]
+            for k, rows in view.external.items()
+        }
+        self.external_blockers = {k: v for k, v in self.external_blockers.items() if v}
         if snapshot is not None:
             require(
                 snapshot == view.snapshot,
@@ -784,9 +877,25 @@ class _Review:
         }
         self.proofs = defaultdict(list)
         self.issues = {}
+        self.issue_codes = {}
         self.objects = {}
         self.references = {}
         self.manifests = {}
+        self.discredits = defaultdict(list)
+        self._interpretations = None
+        for row in view.by_kind[_DISCREDIT]:
+            file = typed(view, row.get("file"), _FILE)
+            occurrence, producer = _occurrence(view, file["artifact"])
+            require(
+                row.get("target") == occurrence
+                and row.get("producer") == producer
+                and row.get("propagation") == "occurrence/v1"
+                and nonempty(row.get("reason"))
+                and row["parents"] == sorted([occurrence, file["id"]]),
+                "Invalid occurrence discredit",
+                "corrupt",
+            )
+            self.discredits[row["target"]].append(row)
         for row in view.by_kind[_CHANGE]:
             target = row.get("target")
             require(target in row["parents"], "Invalid retraction", "corrupt")
@@ -826,6 +935,7 @@ class _Review:
                 pending.extend(self.references[key])
             except (Error, TypeError, KeyError) as exc:
                 self.issues[key] = str(exc)
+                self.issue_codes[key] = getattr(exc, "code", "corrupt")
             pending.extend(j["id"] for j in self.justifications[key])
             for binding, verification in self.paths[key]:
                 proof = self._proof(binding, verification)
@@ -889,19 +999,36 @@ class _Review:
             _same_scope(target, row["scope"])
             return refs
         if kind == experiments.KIND:
-            return experiments.inspect_plan(self.view, row)
+            files = experiments.inspect_plan(self.view, row)
+            for stage in row["stages"]:
+                for key in stage["step"].get("inputs", {}).values():
+                    if isinstance(key, str) and key not in files:
+                        # A byte-only input skips scoped withdrawals, not discredits.
+                        self.require_credible(key)
+            return files
         if kind == "experiment":
-            self._document(row)
+            document = self._document(row)
             if "table" in row:
+                for source in document["provenance"].get("sources", []):
+                    if isinstance(source, dict) and "artifact" in source:
+                        self.require_credible(source["artifact"])
                 table = typed(self.view, row["table"], "measurement_table")
                 return experiments.run_plans(self.view, table["runs"])
+            self.require_credible(row["artifact"])
             return []
         if kind == _FILE:
             _file_bytes(self.view, row)
+            self._interpretation(row)
             if "run" in row:
                 return experiments.run_plans(self.view, [row["run"]])
             return []
         if kind == "result":
+            if row.get("extractor") == "keyed-csv/v1":
+                from . import selection
+
+                # One reading per CSV row. Its file and declared roster are
+                # both premises, so a withdrawn roster blocks the reading.
+                return selection.recheck(self.view, row)
             if "file" in row:
                 expected = _file_measurement(
                     self.view,
@@ -957,6 +1084,82 @@ class _Review:
         require(row["parents"] == sorted(parents), "Statement references changed")
         return refs
 
+    def interpretations(self):
+        """Index every visible file Result by the occurrence it interprets."""
+        if self._interpretations is None:
+            index = defaultdict(list)
+            for row in self.view.by_kind[_FILE]:
+                try:
+                    index[_occurrence(self.view, row["artifact"])[0]].append(row)
+                except (Error, KeyError, TypeError):
+                    continue  # Inspecting that record reports its own issue.
+            self._interpretations = index
+        return self._interpretations
+
+    def discredited(self, artifact):
+        if not self.discredits:
+            return []  # Leave legacy provenance chains unread when nothing is discredited.
+        return _discredits(self.view, artifact, self.discredits)
+
+    def require_credible(self, artifact):
+        found = self.discredited(artifact)
+        require(
+            not found,
+            f"Source occurrence discredited by {', '.join(found)}",
+            "occurrence_discredited",
+        )
+
+    def withdrawn_siblings(self, row):
+        """Withdrawals of another interpretation of this occurrence in the same scope."""
+        occurrence = _occurrence(self.view, row["artifact"])[0]
+        scope = _scope(row["scope"])
+        acknowledged = set(row.get("acknowledges", []))
+        blocking = []
+        for other in self.interpretations()[occurrence]:
+            if other["id"] == row["id"]:
+                continue
+            try:
+                same = _scope(other["scope"]) == scope
+            except (Error, KeyError, TypeError):
+                continue
+            for change in self.changes.get(other["id"], []) if same else []:
+                if change.get("replacement") != row["id"] and change["id"] not in acknowledged:
+                    blocking.append({"file": other["id"], "change": change["id"]})
+        return blocking
+
+    def _interpretation(self, row):
+        """Keep a relabel or reinterpretation from evading an earlier decision."""
+        occurrence, producer = _occurrence(self.view, row["artifact"])
+        for field, value in (("occurrence", occurrence), ("producer", producer)):
+            require(
+                field not in row or row[field] == value, f"File {field} differs from its source"
+            )
+        require("key" not in row or nonempty(row["key"]), "Invalid file key")
+        if "reinterprets" in row:
+            source = typed(self.view, row["reinterprets"], _FILE)
+            require(
+                source["id"] != row["id"]
+                and nonempty(row.get("reason"))
+                and all(source.get(k) == row.get(k) for k in ("artifact", "run", "node", "output")),
+                "A reinterpretation keeps the same selected file and explains the change",
+            )
+            for key in row.get("acknowledges", []):
+                change = typed(self.view, key, _CHANGE)
+                target = typed(self.view, change["target"], _FILE)
+                require(
+                    _occurrence(self.view, target["artifact"])[0] == occurrence,
+                    "Acknowledged withdrawal concerns another occurrence",
+                )
+        self.require_credible(row["artifact"])
+        blocking = self.withdrawn_siblings(row)
+        require(
+            not blocking,
+            "Interpretation withdrawn in this scope by "
+            + ", ".join(f"{b['change']} (file {b['file']})" for b in blocking)
+            + ". Use a reasoned reinterpretation.",
+            "interpretation_withdrawn",
+        )
+
     def _proof(self, binding, row):
         result = {
             "id": row["id"],
@@ -1001,10 +1204,11 @@ class _Review:
             result["diagnostic"] = str(exc)
         return result
 
-    @staticmethod
-    def path_live(proof, live, omitted=frozenset()):
+    def path_live(self, proof, live, omitted=frozenset()):
         return (
             proof["id"] not in omitted
+            and proof["id"] not in self.external_blockers
+            and proof["id"] not in self.disputed
             and proof["status"] == "accepted"
             and live.issuperset(proof["using"])
             and ("justification" not in proof or proof["justification"] in live)
@@ -1017,7 +1221,12 @@ class _Review:
         if self.view.errors:
             return live  # An unreadable record could hide a withdrawal.
         pending = (
-            set(self.objects) - self.changes.keys() - self.issues.keys() - omitted - self.disputed
+            set(self.objects)
+            - self.changes.keys()
+            - self.issues.keys()
+            - omitted
+            - self.disputed
+            - self.external_blockers.keys()
         )
         while pending:
             added = set()
@@ -1031,7 +1240,11 @@ class _Review:
                     continue
                 if (
                     row["kind"] == _ASSUMPTION
-                    and ("declaration" in row or self.justifications[key])
+                    and (
+                        "declaration" in row
+                        or row.get("requires_decision")
+                        or self.justifications[key]
+                    )
                     and not any(j["id"] in live for j in self.justifications[key])
                 ):
                     continue
@@ -1100,7 +1313,7 @@ class _Review:
                 }
         if kind == _ASSUMPTION:
             result.update(status="unchecked", deduction="unchecked")
-            if "declaration" in row or self.justifications[key]:
+            if "declaration" in row or row.get("requires_decision") or self.justifications[key]:
                 result["status"] = "accepted" if key in self.live else "unresolved"
         if self.justifications[key]:
             result["justifications"] = [
@@ -1119,6 +1332,8 @@ class _Review:
                     blocked.append(proof["justification"])
                 if proof["id"] in self.disputed:
                     blocked.append(proof["id"])
+                for selected in (key, proof["id"], proof.get("justification")):
+                    blocked.extend(self.external_blockers.get(selected, []))
                 current = key in self.live and self.path_live(proof, self.live)
                 proofs.append({**proof, "blocked_by": blocked, "current": current})
             checked = any(p["status"] == "accepted" for p in proofs)
@@ -1161,6 +1376,13 @@ class _Review:
             for row in justifications:
                 dependencies[row["id"]].discard(target)
                 dependencies[target].add(row["id"])
+        for row in view.by_kind[_DISCREDIT]:
+            # A discredit applies to every use of its original artifact.
+            dependencies[row["id"]].clear()
+            dependencies[row["target"]].add(row["id"])
+        for row in view.by_kind["external_file"]:
+            dependencies[row["id"]].clear()
+            dependencies[row["target"]].add(row["id"])
         for row in view.by_kind[_CHANGE]:
             dependencies[row["target"]].add(row["id"])
             dependencies[row["id"]].clear()
@@ -1171,6 +1393,9 @@ class _Review:
                     consumers[parent].add(child)
             view.consumers = consumers
         graph = view.walk(key, forward=forward, by_digest=by_digest)
+        graph["external"] = [
+            r for r in view.by_kind["external_file"] if r["id"] in graph["records"]
+        ]
         graph["provenance"] = "recorded_receipts"
         self._assess(graph["records"])
         graph["objects"] = {
@@ -1205,6 +1430,7 @@ def _selection(review, key):
     row = review.view.get(key)
     excluded = []
     if row["kind"] in {_PROOF, lean_graph.PROOF, _JUSTIFICATION}:
+        choices = None
         if row["kind"] == _PROOF:
             binding = typed(review.view, row["binding"], _BINDING)
         elif row["kind"] == _JUSTIFICATION:
@@ -1219,8 +1445,11 @@ def _selection(review, key):
             binding = choices[0]
         target = binding["target"]
         excluded = [p["id"] for _, p in review.paths[target] if p["id"] != row["id"]]
-        review.paths[target] = [(binding, row)]
-        review.justifications[target] = [binding] if binding["kind"] == _JUSTIFICATION else []
+        # A proof gate allows any live application of that proof to its original target.
+        # A justification root requires just that application.
+        selected = choices or [binding]
+        review.paths[target] = [(candidate, row) for candidate in selected]
+        review.justifications[target] = [j for j in selected if j["kind"] == _JUSTIFICATION]
     else:
         target = key
     typed(review.view, target, _STATEMENT)
@@ -1298,13 +1527,38 @@ def _support_summary(review, key):
     }
 
 
-def _replay(store, key, toolchain, snapshot, max_proofs, timeout):
+def _apply_replay(after, audited):
+    """Compute support using only the applications confirmed by this replay."""
+    for statement, proofs in after.proofs.items():
+        confirmed = []
+        for proof in proofs:
+            audit = audited[proof["id"], proof["binding"]]
+            if proof["status"] == "unknown" and audit["outcome"].startswith("confirmed_"):
+                audit.update(outcome="unreplayable", diagnostic=proof["diagnostic"])
+            if audit["outcome"] == "confirmed_accepted":
+                confirmed.append(proof)
+        after.proofs[statement] = confirmed
+    after.live = after._supported()
+    for audit in audited.values():
+        blocked = sorted(set(audit["using"]) - after.live)
+        audit.update(
+            blocked_by=blocked,
+            current=audit["outcome"] == "confirmed_accepted"
+            and audit["id"] not in after.external_blockers
+            and audit["id"] not in after.disputed
+            and audit["target"] in after.live
+            and ("justification" not in audit or audit["justification"] in after.live)
+            and not blocked,
+        )
+
+
+def _replay(store, key, toolchain, snapshot, max_proofs, timeout, *, resolved=()):
     require(
         type(timeout) is int and 1 <= timeout <= comparator.TIMEOUT,
         f"Lean timeout must be between 1 and {comparator.TIMEOUT} seconds",
         "invalid_argument",
     )
-    before = _Review(store, snapshot)
+    before = _Review(store, snapshot, resolved=resolved)
     before.view.require_complete()
     target, excluded = _selection(before, key)
     paths = [proof for group in before.proofs.values() for proof in group]
@@ -1323,30 +1577,13 @@ def _replay(store, key, toolchain, snapshot, max_proofs, timeout):
     # Refuse a concurrent withdrawal and check the evidence bytes again.
     # A recorded acceptance never participates in the live fixed point
     # unless the exact same submission was independently confirmed.
-    after = _Review(store, before.view.snapshot)
+    after = _Review(store, before.view.snapshot, resolved=resolved)
     _selection(after, key)
-    for statement, proofs in after.proofs.items():
-        confirmed = []
-        for proof in proofs:
-            audit = audited[proof["id"], proof["binding"]]
-            if proof["status"] == "unknown" and audit["outcome"].startswith("confirmed_"):
-                audit.update(outcome="unreplayable", diagnostic=proof["diagnostic"])
-            if audit["outcome"] == "confirmed_accepted":
-                confirmed.append(proof)
-        after.proofs[statement] = confirmed
-    after.live = after._supported()
-    for audit in audited.values():
-        blocked = sorted(set(audit["using"]) - after.live)
-        audit.update(
-            blocked_by=blocked,
-            current=audit["outcome"] == "confirmed_accepted"
-            and audit["target"] in after.live
-            and ("justification" not in audit or audit["justification"] in after.live)
-            and not blocked,
-        )
+    _apply_replay(after, audited)
 
     issues = before.issues | after.issues
-    ok = not issues and all(a["outcome"].startswith("confirmed_") for a in audited.values())
+    damaged = (set(before.issue_codes.values()) | set(after.issue_codes.values())) - _DECISIONS
+    ok = not damaged and all(a["outcome"].startswith("confirmed_") for a in audited.values())
     return {
         "root": key,
         "target": target,

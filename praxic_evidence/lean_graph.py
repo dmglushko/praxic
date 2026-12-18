@@ -11,6 +11,22 @@ DECLARATION = "lean_declaration"
 PROOF = "lean_proof"
 AGREEMENT = "lean_agreement"
 JUSTIFICATION = "science_justification"
+ATTEMPT = "lean_attempt"
+# Outcomes of a proof attempt that reached Lean or target matching. A toolchain
+# problem is operational and leaves no history.
+ATTEMPT_CODES = {"lean_import", "lean_timeout", "lean_target_mismatch"}
+# Bindings that name a proposition, a helper or a group rather than one object.
+# Dependency walks pass through them to whatever they actually use.
+_THROUGH = {
+    "negation",
+    "hypothesis",
+    "assumption_type",
+    "conditional",
+    "unfolding",
+    "group",
+    "group_equality",
+}
+_READING = {"readout", "quantity", "equality"}
 FOUNDATIONS = {
     "propext": "Init.Core",
     "Classical.choice": "Init.Prelude",
@@ -27,12 +43,27 @@ def _goals(bindings):
     return sorted(
         n
         for n, b in bindings.items()
-        if b["role"] in {"hypothesis", "conclusion", "assumption", "assumption_type"}
+        if b["role"] in {"negation", "hypothesis", "conclusion", "assumption", "assumption_type"}
     )
 
 
 def _matches(info, bindings):
-    return {bindings[n]["object"] for n in info["matches"]}
+    return {
+        bindings[n]["object"]
+        for n in info["matches"]
+        if bindings[n]["role"] in {"hypothesis", "conclusion"}
+    }
+
+
+def negations(info, bindings):
+    """Only kernel matches against generated negative goals count as exact negations."""
+    return sorted(
+        {
+            bindings[n]["object"]
+            for n in info.get("matches", ())
+            if bindings[n]["role"] == "negation"
+        }
+    )
 
 
 def _targets(report, bindings, requested):
@@ -54,17 +85,41 @@ def _targets(report, bindings, requested):
             if info.get("category") == "theorem"
             else {"assumption", "assumption_type"}
         )
-        require(
+        if not (
             name not in bindings
             and info.get("file")
             and info["category"] in {"theorem", "axiom"}
             and any(
                 bindings[n]["object"] == target and bindings[n]["role"] in roles
                 for n in info["matches"]
-            ),
-            f"{name} does not establish the exported proposition {target}",
-            "lean_target_mismatch",
-        )
+            )
+        ):
+            failure = Error(
+                "lean_target_mismatch",
+                f"{name} does not establish the exported proposition {target}",
+            )
+            failure.diagnostics = {
+                "stage": "target",
+                "outcome": "target_mismatch",
+                "verdict_on_target": "none",
+                "declaration": name,
+                "target": target,
+                "found": name in report,
+                "category": info.get("category"),
+                "type": info.get("type"),
+                "file": info.get("file"),
+                "range": info.get("range"),
+                "matches": sorted(
+                    {
+                        bindings[n]["object"]
+                        for n in info.get("matches", [])
+                        if bindings[n]["role"] != "negation"
+                    }
+                ),
+                "negations": negations(info, bindings),
+                "messages": [],
+            }
+            raise failure
     return targets
 
 
@@ -91,11 +146,7 @@ def _premises(report, name, objects, *, type_only=False):
 
 def _bound_objects(bindings):
     # A proposed proposition is a definition, never an assertion of its own truth.
-    return {
-        n: b["object"]
-        for n, b in bindings.items()
-        if b["role"] not in {"hypothesis", "assumption_type", "conditional"}
-    }
+    return {n: b["object"] for n, b in bindings.items() if b["role"] not in _THROUGH}
 
 
 def _proof(report, name, declaration, using):
@@ -209,6 +260,146 @@ def publish(graph, view, files, scope, toolchain, targets, reasoning):
         "justifications": justifications,
         "declarations": {n: k for n, k in declarations.items() if "file" in report[n]},
         "library_count": sum("file" not in d for d in report.values()),
+    }
+
+
+def attempt(graph, view, files, scope, targets, failure):
+    """Keep a failed import as diagnostic history. It is never a premise or a refutation."""
+    store = graph.store
+    diagnostics = getattr(failure, "diagnostics", None) or {
+        "outcome": failure.code,
+        "verdict_on_target": "none",
+        "messages": [],
+    }
+    fields = {
+        "status": "diagnostic",
+        "scope": scope,
+        "protocol": lean_project.PROTOCOL,
+        "toolchain": comparator.TOOLCHAIN,
+        "files": {p: store.put_blob(data) for p, data in files.items()},
+        "targets": targets,
+        "code": failure.code,
+        "message": str(failure)[-8192:],
+        "diagnostics": {**diagnostics, "verdict_on_target": "none"},
+    }
+    parents = sorted({key for key in targets.values() if key in view.records})
+    return store.add(ATTEMPT, graph.study, fields, parents=parents)["id"]
+
+
+def _walk(report, bindings, objects, root, roots):
+    """Breadth-first over elaborated constants, keeping the first path to each binding."""
+    found, seen = {}, {root}
+    queue = [(dep, [root, dep]) for dep in roots]
+    while queue:
+        following = []
+        for dep, path in queue:
+            if dep in seen:
+                continue
+            seen.add(dep)
+            item = bindings.get(dep)
+            if dep in objects or (item and item["role"] not in _THROUGH):
+                found.setdefault(dep, path)
+                continue
+            if item:
+                found.setdefault(dep, path)  # A group or helper: keep walking through it.
+            row = report.get(dep)
+            if row:
+                following.extend((d, [*path, d]) for d in [*row["type_uses"], *row["body_uses"]])
+        queue = following
+    return found, seen
+
+
+def usage(view, proof, index=None):
+    """Say how one recorded derivation uses each reading, from its elaborated dependencies.
+
+    ``value`` means the derivation reaches the reading's generated equality axiom.
+    ``mention`` means it names the readout or quantity without reaching that equality.
+    Earlier theorems and assumptions are listed separately. Their own proofs are
+    separate derivations. A fixed-language proof reports declared premises only.
+    """
+    row = view.get(proof)
+    if row["kind"] == "science_proof":
+        binding = typed(view, row["binding"], "science_binding")
+        using = binding["using"]
+        kinds = {key: view.get(key)["kind"] for key in using}
+        return {
+            "proof": proof,
+            "target": binding["target"],
+            "source": "declared_premises",
+            "readings": {
+                key: {"usage": "declared", "roles": ["declared_premise"]}
+                for key in using
+                if kinds[key] == "result"
+            },
+            "statements": {k: {} for k in using if kinds[k] == "science_statement"},
+            "assumptions": {k: {} for k in using if kinds[k] == "science_assumption"},
+            "groups": {},
+            "agreements": [],
+        }
+    require(row["kind"] == PROOF, "Select a Lean proof or a fixed-language proof")
+    index = index or Index(view)
+    decl = typed(view, row["declaration"], DECLARATION)
+    project, _, report = index.project(decl["project"])
+    bindings, objects = project["bindings"], index.objects[project["id"]]
+    name = decl["name"]
+    info = report[name]
+    readings, statements, assumptions, groups, visited = {}, {}, {}, {}, {name}
+    group_names = {n for n, b in bindings.items() if b["role"] in {"group", "group_equality"}}
+    for part, roots in (("type", info["type_uses"]), ("body", info["body_uses"])):
+        found, seen = _walk(report, bindings, objects, name, roots)
+        visited.update(seen)
+        for dep, path in found.items():
+            item = bindings.get(dep)
+            if item and item["role"] in {"group", "group_equality"}:
+                entry = groups.setdefault(
+                    dep, {**{k: item[k] for k in ("objects", "role", "shape")}, "paths": {}}
+                )
+                entry["paths"].setdefault(part, path)
+                continue
+            if dep not in objects:
+                continue
+            key = objects[dep]
+            kind = view.get(key)["kind"]
+            if kind == "result":
+                role = item["role"] if item and item["role"] in _READING else "readout"
+                entry = readings.setdefault(
+                    key, {"roles": set(), "in_type": False, "in_body": False, "paths": {}}
+                )
+                entry["roles"].add(role)
+                entry[f"in_{part}"] = True
+                entry["paths"].setdefault(role, path)
+                via = [n for n in path if n in group_names]
+                if via:
+                    entry.setdefault("groups", set()).update(via)
+            else:
+                group = statements if kind == "science_statement" else assumptions
+                entry = group.setdefault(key, {"in_type": False, "in_body": False, "paths": {}})
+                entry[f"in_{part}"] = True
+                entry["paths"].setdefault(part, path)
+    for entry in readings.values():
+        entry["usage"] = "value" if "equality" in entry["roles"] else "mention"
+        entry["roles"] = sorted(entry["roles"])
+        if "groups" in entry:
+            entry["groups"] = sorted(entry["groups"])
+    rows = index.declarations[project["id"]]
+    used = {rows[n]["id"] for n in visited if n in rows}
+    agreements = [
+        {"id": a["id"], "declaration": a["declaration"], "result": a["result"]}
+        for a in view.by_kind[AGREEMENT]
+        if a["declaration"] in used
+    ]
+    return {
+        "proof": proof,
+        "declaration": decl["id"],
+        "name": name,
+        "project": project["id"],
+        "target": objects.get(name),
+        "source": "elaborated_dependencies",
+        "readings": readings,
+        "statements": statements,
+        "assumptions": assumptions,
+        "groups": groups,
+        "agreements": sorted(agreements, key=lambda a: a["id"]),
     }
 
 
@@ -330,6 +521,7 @@ class Index:
         )
         return {
             **expected,
+            "negates": negations(info, project["bindings"]),
             "project": key,
             "name": name,
             "toolchain": comparator.TOOLCHAIN,

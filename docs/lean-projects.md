@@ -5,6 +5,9 @@ the same scientific records. A theorem can check in Lean while a measurement
 or an assumption it uses is disputed. Read the deduction and the current
 support together.
 
+For the project client, target-only repair, grouped readings, per-reading
+proof dependencies and import diagnostics, see [Lean exchange](exchange.md).
+
 Use Python 3.11+ on Linux and the [Lean 4.37.0 release and sandbox](formal.md#verify-the-proof).
 Only import and replay code and dependencies you trust. Lean can run code
 while compiling a module. No change to Lean, server or custom syntax is needed.

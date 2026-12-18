@@ -177,6 +177,87 @@ lemmas, missing premises and competing justifications. This stores many
 files and rebuilds the project on replay. Revisit storage after measuring
 a larger development. Full Mathlib builds remain untested.
 
+## D20. Separate withdrawing an interpretation from discrediting its source
+
+**Adopted for the core interface trial.** Before this change a file Result
+could be retracted and a new one created over the same artifact with new text.
+The relabel was fully usable, so the withdrawal had no lasting effect. Equal
+bytes from two instruments were also indistinguishable except by record ID.
+
+[File bindings](bindings.md) now name the occurrence behind every file Result,
+the imported artifact or the original captured output, so a cache hit shares
+its producer. A retraction blocks unacknowledged interpretations of that
+occurrence in the same scope. A discredit blocks every interpretation in any
+scope, including later ones, and every computation that staged it, following
+recorded requests. A reasoned reinterpretation lists the withdrawals it saw.
+The [tests](../tests/test_bindings.py) cover relabels, two instruments with
+equal readings, cached and fresh re-executions with equal bytes, keyed reuse
+after a rename, and typed versus byte-only plan inputs.
+
+The rule is stored as `occurrence/v1` in each discredit. Broader invalidation,
+such as an instrument or date range, and lifting a discredit are untested.
+Revisit when a study needs either. Revisit the same-scope rule if a legitimate
+second interpretation in one scope is repeatedly blocked.
+
+## D21. Check a selected argument at an independently supplied pin
+
+**Adopted.** The same aggregate finding survived through an alternative proof
+that omitted checks of the individual components. A single supported flag
+could therefore answer the wrong question. [Review](core.md) distinguishes
+a statement, a particular proof or application, and additional required
+findings. Each root has its own support calculation at the same pin. Preserve
+the cost of checking all upstream alternatives in the selected replay scope.
+A fresh check of a recorded rejection can pass an audit while failing the
+support gate. See the [gate controls](../tests/test_core.py).
+
+New authored assumptions start unresolved. Old records retain their historical
+trust rules and reviews mark that dependence. An explicit decision costs an
+extra record and keeps copied explanations from silently authorizing a new
+premise. Revisit these defaults after comparing independent reviewers on the
+same cases. Record pins authenticate neither the sender nor later history.
+
+## D22. Recheck individual readings and derive the handoff index
+
+**Adopted.** Forty measurements selected from one source reproduced the
+original reading IDs. A keyed table gave 252 individual readings from 84
+triples, and a second Lean check on the exported copy confirmed the reduction.
+A roster is a separate dependency. Keys and arithmetic alone cannot expose a
+mislabeled timer. Require a trusted source digest when exact bytes matter.
+A new selection publishes its group last. Cache verified data within one
+request and recheck in the next. See [selection tests](../tests/test_selection.py).
+
+A full archived inventory can contain unrelated or sensitive material. Warn
+before export and rederive the human and machine summaries from the copy.
+Partial exports and compact representations of very large proofs remain
+untested alternatives. Revisit them if repeated studies show that full transfer
+or rechecking each scalar is impractical.
+
+## D23. Bind Lean targets and groups in a versioned export
+
+**Adopted.** Rewriting a goal with aliases failed when the corresponding
+premise used the opaque symbols. Export version 2 adds restatements over
+the aliases and derives list and triple equalities from each member. It
+also offers the target proposition by itself for repairs. The kernel checks
+the match to a target or its negation. An unsuccessful tactic has no such
+meaning. See the [exchange tests](../tests/test_exchange.py) and the
+[negative control](../tests/test_core.py).
+
+An imported target can require carrying earlier modules, including unrelated
+declarations. The [export](exchange.md) lists these files. Existing exports
+keep their original rendering so their recorded bytes remain checkable.
+Revisit module extraction if the carried files repeatedly prevent sharing.
+Extracting isolated declarations without changing their meaning is untested.
+
+## D24. Keep the public Python client in the evidence package
+
+**Adopted.** A top-level `praxic` package shadowed the separate runtime
+installed for the four-mesh trial. The trial failed while importing the
+runtime's benchmark module. With `from praxic_evidence import client as px`,
+both imports worked in one interpreter and the local run matched the
+independent handoff. The longer import keeps ownership of the two packages
+separate. Revisit it if the runtime moves to a different namespace. The
+command remains `praxic`.
+
 ## Other options under consideration
 
 - **Require a separate language for research arguments.** Leave this

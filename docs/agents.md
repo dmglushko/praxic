@@ -5,7 +5,14 @@ a trusted source checkout. Point it at an experiment with `--root`. Run
 the installed CLI from outside an untrusted project. Global flags precede
 the command. Use the full returned ID whenever referring to a record.
 
-## Investigate a scientific conclusion
+## Review a handoff
+
+Begin with `praxic --root copy review ID --snapshot PIN`. Read the
+[review guide](core.md) for proof-specific gates, external files, fresh
+verification, reproduction on a copy and the `praxic/1` JSON protocol.
+Use `find` to locate a record. Retain the immutable ID for automation.
+
+## Investigate a scientific conclusion with the lower-level commands
 
 1. Use [the Python interface](science.md) to define experiments, results,
    assumptions and hypotheses. [A worked submission](engines.md#declare-a-file-graph)

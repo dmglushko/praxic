@@ -17,6 +17,16 @@ Share a complete project by copying its store while no writer is active.
 Anyone able to replace the entire store can rewrite history. File digests check
 consistency relative to known IDs. Keep independent copies of important IDs.
 
+## Core boundary
+
+The [project client](core.md) translates handles to record IDs.
+`protocol` dispatches the same operations for JSON requests. `assessment`
+selects roots and reads the scientific fixed point. Each assessment has a
+bounded `EvidenceView` for verified blobs and parsed sources. Independent
+replay passes have independent views. `selection` recomputes readings,
+`bindings` interprets manager receipts, and `package` rebuilds the derived
+handoff index. None of those indexes grants support.
+
 ## What ran
 
 A request names an explicit executable, command arguments, working directory,

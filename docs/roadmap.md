@@ -25,7 +25,13 @@
    as modules. Trace a theorem to the experiments and axioms it uses. Record
    why an assumption is accepted and check what survives its withdrawal.
 
-All nine milestones have local checks. The core workflow, proof and
+10. **Core interface.** [Review, verify and reproduce](core.md) through
+    one project client and CLI. Use scoped files, multi-reading selections,
+    keyed CSV and a checked handoff index. Ordinary Lean has local tests on
+    preserved studies. A new independent comparison with the earlier interface
+    remains open.
+
+All ten milestones have local checks. The core workflow, proof and
 [handoff](handoff.md) run locally. This checkout retains the evidence checks
 for the [manager comparison and single-host Slurm trial](evaluation.md#reopen-a-comparison-implementation).
 Their launchers are in the historical comparison revision.

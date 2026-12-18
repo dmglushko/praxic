@@ -1,0 +1,281 @@
+"""One versioned, explicit allowlist for the CLI and programmatic JSON requests."""
+
+import base64
+import inspect
+import subprocess
+from pathlib import Path
+
+from .assessment import SCHEMA, GateError, report
+from .project import File, Ref, Selection
+from .records import require
+from .store import Error, canonical
+
+OPERATIONS = frozenset(
+    [
+        "describe",
+        "snapshot",
+        "find",
+        "get",
+        "file",
+        "label",
+        "status",
+        "review",
+        "verify",
+        "trace",
+        "impact",
+        "what_if",
+        "capture",
+        "provenance",
+        "reinterpret",
+        "discredit",
+        "plan",
+        "preview",
+        "history",
+        "configure",
+        "launch",
+        "run_report",
+        "run_file",
+        "experiment",
+        "from_runs",
+        "manifest",
+        "preview_selection",
+        "select",
+        "legend",
+        "state",
+        "assume",
+        "reference",
+        "note",
+        "accept",
+        "support",
+        "retract",
+        "object",
+        "draft",
+        "justify",
+        "resolve",
+        "external",
+        "bind",
+        "inputs",
+        "check",
+        "pack",
+        "check_handoff",
+        "diff",
+        "reproduce",
+        "lean.export",
+        "lean.import_project",
+        "lean.source",
+        "lean.aliases",
+        "read_file",
+        "lean.agree",
+    ]
+)
+
+
+def _wire(value):
+    if isinstance(value, Ref):
+        row = value.record
+        data = {"kind": row.kind, "id": value.id}
+        if isinstance(value, File):
+            data.update(matches=list(value.matches), artifact=row.artifact)
+        if isinstance(value, Selection):
+            data.update(order=row.order, members=row.members, coverage=row.coverage)
+            if "slots" in row:
+                data.update(slots=row.slots, groups=row.groups)
+        if "status" in row:
+            data["status"] = row.status
+        return data
+    if isinstance(value, dict):
+        return {k: _wire(v) for k, v in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_wire(v) for v in value]
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, bytes):
+        return {"base64": base64.b64encode(value).decode()}
+    return value
+
+
+def failure(exc, operation=None):
+    if isinstance(exc, GateError):
+        return exc.result
+    code = (
+        exc.code
+        if isinstance(exc, Error)
+        else (
+            "io_error"
+            if isinstance(exc, OSError)
+            else "timeout"
+            if isinstance(exc, subprocess.TimeoutExpired)
+            else "invalid_request"
+        )
+    )
+    if code in {
+        "corrupt",
+        "snapshot_mismatch",
+        "target_mismatch",
+        "unsafe_path",
+        "handoff_mismatch",
+        "result_mismatch",
+        "selection_mismatch",
+        "lean_binding_mismatch",
+        "lean_report",
+        "digest_mismatch",
+        "external_mismatch",
+    }:
+        status = 5
+    elif code in {
+        "lean_version",
+        "lean_unavailable",
+        "lean_timeout",
+        "lean_output_limit",
+        "external_unavailable",
+        "replay_budget",
+        "timeout",
+        "manager_timeout",
+        "external_required",
+    }:
+        status = 4
+    elif code in {
+        "lean_import",
+        "lean_target_mismatch",
+        "unsupported",
+        "check_failed",
+        "incomplete_coverage",
+        "requirement_failed",
+        "duplicate_key",
+        "reproduction_failed",
+        "occurrence_discredited",
+    }:
+        status = 3
+    elif code in {"internal_error", "io_error", "launch_failed", "run_failed", "workflow_failed"}:
+        status = 1
+    else:
+        status = 2
+    cause = {"code": code, "message": str(exc)}
+    if hasattr(exc, "details"):
+        cause["details"] = exc.details
+    if hasattr(exc, "diagnostics"):
+        cause["diagnostics"] = exc.diagnostics
+    return report(
+        {"schema": SCHEMA, "operation": operation, "exit_code": status, "causes": [cause]}
+    )
+
+
+def _method(project, operation):
+    owner = project.lean if operation.startswith("lean.") else project
+    return getattr(owner, operation.split(".")[-1])
+
+
+def describe(project, operation=None):
+    require(
+        operation is None or (isinstance(operation, str) and operation in OPERATIONS),
+        "Unknown project operation",
+        "invalid_request",
+    )
+    result = {}
+    for name in sorted(OPERATIONS) if operation is None else [operation]:
+        params = inspect.signature(_method(project, name)).parameters
+        result[name] = {
+            "required": [k for k, p in params.items() if p.default is inspect.Parameter.empty],
+            "defaults": {
+                k: _wire(p.default)
+                for k, p in params.items()
+                if p.default is not inspect.Parameter.empty
+            },
+        }
+    return report(result)
+
+
+def execute(project, request):
+    operation = None
+    try:
+        canonical(request)
+        require(
+            isinstance(request, dict)
+            and set(request) == {"schema", "operation", "args"}
+            and request["schema"] == SCHEMA,
+            f"Expected {SCHEMA} schema, operation and args",
+        )
+        operation, args = request["operation"], request["args"]
+        require(
+            isinstance(operation, str) and operation in OPERATIONS and isinstance(args, dict),
+            "Unknown operation or invalid args",
+        )
+        for flag in (
+            "require_support",
+            "require_fresh",
+            "audit_external",
+            "handoff",
+            "record_failure",
+            "files",
+            "by_digest",
+        ):
+            if flag in args:
+                require(type(args[flag]) is bool, f"{flag} must be a boolean")
+        for key in (
+            "also",
+            "withdraw",
+            "selections",
+            "using",
+            "evidence",
+            "about",
+            "required_for",
+            "runs",
+            "stages",
+        ):
+            if key in args:
+                require(isinstance(args[key], list), f"{key} must be an array")
+        for key in ("resolve", "names", "targets", "groups"):
+            if key in args and args[key] is not None:
+                require(isinstance(args[key], dict), f"{key} must be an object")
+        if operation == "verify" and "lean" in args:
+            require(
+                isinstance(args["lean"], str) and args["lean"].strip(),
+                "Supply a Lean toolchain path",
+            )
+        method = _method(project, operation)
+        try:
+            inspect.signature(method).bind(**args)
+        except TypeError as exc:
+            raise Error("invalid_request", str(exc)) from exc
+        result = method(**args)
+        if operation in {"review", "verify"}:
+            body = result
+        else:
+            data = _wire(result)
+            if operation == "get":
+                data["record"] = result.record
+            body = {
+                "schema": SCHEMA,
+                "operation": operation,
+                "exit_code": 0,
+                "causes": [],
+                "result": data,
+            }
+            if operation == "check" and data.get("status") != "accepted":
+                body.update(exit_code=3, causes=[{"code": data["status"], "proof": data["id"]}])
+        try:
+            canonical(body)
+        except Error as exc:
+            raise Error(
+                "internal_error",
+                "Operation returned an invalid response. Inspect the inventory before retrying.",
+            ) from exc
+        return report(body)
+    except (Error, OSError, subprocess.TimeoutExpired) as exc:
+        return failure(exc, operation)
+    except (
+        TypeError,
+        KeyError,
+        AttributeError,
+        IndexError,
+        ValueError,
+        RuntimeError,
+        ArithmeticError,
+    ) as exc:
+        return failure(
+            Error(
+                "internal_error",
+                f"{type(exc).__name__} while processing the operation. Inspect the inventory before retrying.",
+            ),
+            operation,
+        )

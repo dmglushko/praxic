@@ -29,18 +29,33 @@ from .store import Error, Store, canonical, digest, parse
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        raise Error("usage", f"{message}. See {self.prog} --help")
+        error = Error("usage", f"{message}. See {self.prog} --help")
+        if self.get_default("core"):
+            error.operation = self.prog.split()[1]
+        raise error
 
 
 def parser():
+    from .core_cli import register
+
     app = Parser(
-        prog="praxic", description="Capture computational evidence and check scoped claims."
+        prog="praxic",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=(
+            "Capture computational evidence and check scoped claims.\n\n"
+            "Read a finding without running code\n"
+            "  praxic --root COPY review ID --snapshot PIN\n"
+            "  praxic --root COPY --json review ID --snapshot PIN --include paths,legend\n\n"
+            "Discover project operations and arguments\n"
+            "  praxic api --describe verify"
+        ),
     )
     app.add_argument("--version", action="version", version=__version__)
     app.add_argument("--root", type=Path, default=Path.cwd(), help="Project containing .praxic")
     app.add_argument("--study", default="default", help="Group new records under this name")
     app.add_argument("--json", action="store_true", help="Compact machine-readable JSON")
-    commands = app.add_subparsers(dest="command", required=True)
+    commands = app.add_subparsers(dest="command", metavar="COMMAND", required=True)
+    register(commands)
 
     def command(name, help_text):
         return commands.add_parser(name, help=help_text, description=help_text)
@@ -294,6 +309,8 @@ def parser():
         p = command(name, purpose)
         p.add_argument("key")
         p.add_argument("--at", help="Evaluate against a saved verdict's inventory")
+        if name in {"impact", "trace"}:
+            p.add_argument("--snapshot", help="Select the scientific graph at this inventory pin")
         if name == "impact":
             p.add_argument("--since", help="Compare against a saved verdict's inventory")
             p.add_argument(
@@ -301,7 +318,7 @@ def parser():
                 action="store_true",
                 help="Find all references to this exact file digest",
             )
-        if name == "trace":
+        if name in {"impact", "trace"}:
             p.add_argument(
                 "--files",
                 action="store_true",
@@ -573,6 +590,14 @@ def main(argv=None):
         args = vars(parser().parse_args(argv))
         compact = args.pop("json")
         command = args["command"]
+        if (command in {"trace", "impact"} and args.get("snapshot") is not None) or (
+            command == "impact" and args.get("files")
+        ):
+            args["core"] = True
+        if args.get("core"):
+            from .core_cli import run
+
+            return run(compact=compact, **args)
         result = dispatch(Store(args.pop("root")), **args)
         if command == "read":
             if not compact:
@@ -607,6 +632,11 @@ def main(argv=None):
         RecursionError,
         subprocess.TimeoutExpired,
     ) as exc:
+        if hasattr(exc, "operation"):
+            from .protocol import failure
+
+            print(canonical(failure(exc, exc.operation)).decode())
+            return 2
         code = (
             exc.code
             if isinstance(exc, Error)

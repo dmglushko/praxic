@@ -1,6 +1,8 @@
 """Generate ordinary modules from immutable Praxic objects, and recognize them on return."""
 
+import os
 import re
+import tempfile
 from pathlib import Path
 
 from . import lean_project, science_lean
@@ -10,6 +12,81 @@ from .store import Error, canonical
 _MARK = b"-- Praxic export "
 _TERM = b"-- Praxic proposition "
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_']*")
+# Version 2 adds proposition-only targets, ordered groups and restated lemmas.
+# Exports recorded without a version keep their original rendering byte for byte.
+VERSION = 2
+_INTERNAL = re.compile(r"(?:object|readout|quantity|checked|target)_[0-9a-f]{64}")
+_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_'!?.]*")
+_EXACT = re.compile(rf"(?<![A-Za-z0-9_'.]){science_lean._SYMBOL.pattern}(?![A-Za-z0-9_'!?])")
+_KEYWORDS = frozenset(
+    [
+        "at",
+        "by",
+        "do",
+        "else",
+        "end",
+        "fun",
+        "from",
+        "have",
+        "if",
+        "in",
+        "let",
+        "match",
+        "mut",
+        "namespace",
+        "open",
+        "section",
+        "show",
+        "then",
+        "theorem",
+        "lemma",
+        "def",
+        "abbrev",
+        "axiom",
+        "example",
+        "instance",
+        "opaque",
+        "structure",
+        "class",
+        "inductive",
+        "where",
+        "with",
+        "variable",
+        "universe",
+        "import",
+        "export",
+        "private",
+        "protected",
+        "public",
+        "noncomputable",
+        "partial",
+        "unsafe",
+        "calc",
+        "deriving",
+        "extends",
+        "mutual",
+        "termination_by",
+        "decreasing_by",
+        "Type",
+        "Prop",
+        "Sort",
+        "forall",
+        "exists",
+        "module",
+        "meta",
+        "macro",
+        "syntax",
+        "notation",
+        "infix",
+        "infixl",
+        "infixr",
+        "prefix",
+        "postfix",
+        "attribute",
+        "set_option",
+        "PraxicData",
+    ]
+)
 _CORE = """module
 public section
 namespace PraxicData
@@ -60,13 +137,34 @@ def add_target(files, row):
     return module
 
 
-def _module(view, spec):
+def _objects(item):
+    """A group binding names its ordered members. Every other binding names one object."""
+    return item["objects"] if "objects" in item else [item["object"]]
+
+
+def _restate(text, symbols, reserved):
+    """Spell a raw proposition with the export's aliases, or None if a name could be captured."""
+    if len(_EXACT.findall(text)) != len(science_lean._SYMBOL.findall(text)):
+        return None
+    for word in _WORD.findall(science_lean._SYMBOL.sub(" ", text)):
+        if word in reserved or word.split(".")[0] in reserved:
+            return None
+
+    def name(match):
+        kind, key = match.groups()
+        return symbols.get((kind, key)) or f"(_root_.PraxicData.{kind} {int(key, 16)})"
+
+    return science_lean._SYMBOL.sub(name, text)
+
+
+def _module(view, spec, origins=None):
     """Render from pinned IDs, independently of subsequent withdrawals and new proofs."""
     module = spec["module"]
     require(_NAME.fullmatch(module) and module != "PraxicData", "Use a simple Lean module name")
     files, bindings, imports, lines = {}, {}, set(), []
     emitted = {}
     modern = True
+    current = spec.get("version") == VERSION
 
     def link(name, key, role):
         bindings[f"{module}.{name}"] = {"object": key, "role": role}
@@ -96,6 +194,8 @@ def _module(view, spec):
         for path, blob in project["files"].items():
             if (path.endswith(".lean") and path != "lakefile.lean") or path.startswith(".lake/"):
                 _include(files, path, view.blob(blob))
+                if origins is not None:
+                    origins.setdefault(path, project["id"])
         # A previous proof travels with its original modules. Reuse its premises'
         # identities too, even if a later author refers to those names directly.
         original_objects = dict(project["targets"])
@@ -187,6 +287,8 @@ def _module(view, spec):
         else:
             lines.append(f"abbrev {alias} := @{name}")
         link(alias, key, role)
+    if current:
+        _additions(view, spec, module, lines, bindings, imports, link, original, proposition)
     if "PraxicData" in imports:
         _include(files, "PraxicData.lean", _CORE)
     header = [f"import {m}" for m in sorted(imports)]
@@ -204,15 +306,175 @@ def _module(view, spec):
             "",
         ]
     )
+    require(
+        module + ".lean" not in files,
+        f"An earlier project in this export already has a module {module}. Choose another name",
+    )
     _include(files, module + ".lean", _MARK + spec["id"].encode() + b"\n" + content.encode())
     return files, bindings
 
 
-def export(graph, review, directory, names, module):
+def _additions(view, spec, module, lines, bindings, imports, link, original, proposition):
+    """Version 2: proposition-only targets, ordered groups and lemmas spelled with aliases."""
+    names, targets, groups = spec["names"], spec["targets"], spec["groups"]
+    for key in dict.fromkeys(targets.values()):
+        row = view.get(key)
+        require(row["kind"] == "science_statement", "Export a statement as a target")
+        # Only the proposition. Neither an earlier proof nor an assertion of it.
+        prop = (
+            f"type_of% (@{original(row['declaration'])})"
+            if "declaration" in row
+            else proposition(row)
+        )
+        lines.append(f"def target_{key} : Prop := ({prop})")
+        link(f"target_{key}", key, "hypothesis")
+    for alias, key in targets.items():
+        lines.append(f"abbrev {alias} := @target_{key}")
+        link(alias, key, "hypothesis")
+        lines.append(f"def {alias}_neg : Prop := _root_.Not target_{key}")
+        link(alias + "_neg", key, "negation")
+    for group, members in groups.items():
+        triples = isinstance(members[0], list)
+        flat = [a for m in members for a in m] if triples else list(members)
+        keys = [names[a] for a in flat]
+        values = [view.get(k)["value"] for k in keys]
+        require(all(type(v) is int for v in values), "Group members must be integer Results")
+        if triples:
+            kind = "List (Int × Int × Int)"
+            terms = ", ".join("(" + ", ".join(m) + ")" for m in members)
+            literal = ", ".join(
+                "(" + ", ".join(str(v) for v in values[i : i + 3]) + ")"
+                for i in range(0, len(values), 3)
+            )
+        else:
+            kind = "List Int"
+            terms = ", ".join(members)
+            literal = ", ".join(str(v) for v in values)
+        rewrites = ", ".join(dict.fromkeys(a + "_eq" for a in flat))
+        # Derived from the scalar equalities by rewriting. No list axiom is added.
+        # Unfold by definitional equality, so Lean adds no equation lemma to this module.
+        lines.append(f"def {group} : {kind} := [{terms}]")
+        lines.append(
+            f"theorem {group}_eq : {group} = ([{literal}] : {kind}) := by\n"
+            f"  show ([{terms}] : {kind}) = _\n"
+            f"  simp only [{rewrites}]"
+        )
+        item = {"objects": keys, "role": "group", "shape": "triples" if triples else "list"}
+        bindings[f"{module}.{group}"] = item
+        bindings[f"{module}.{group}_eq"] = {**item, "role": "group_equality"}
+    symbols = {}
+    for alias, key in names.items():
+        if view.get(key)["kind"] == "result":
+            symbols.setdefault(("readout", key), alias)
+            symbols.setdefault(("quantity", key), alias + "_quantity")
+    prefix = module + "."
+    reserved = {n[len(prefix) :] for n in bindings if n.startswith(prefix)}
+    reserved.update(a + "_spec" for a in [*names, *targets])
+    for alias, key in [*names.items(), *targets.items()]:
+        row = view.get(key)
+        role = bindings[prefix + alias]["role"]
+        if "declaration" in row or role not in {"assumption", "hypothesis"}:
+            continue
+        text = _restate(row["proposition"], symbols, reserved)
+        if text is None:
+            continue
+        imports.add("PraxicData")
+        if role == "assumption":
+            lines.append(f"theorem {alias}_spec : ({text}) := {alias}")
+            link(alias + "_spec", key, "assumption")
+        else:
+            lines.append(f"theorem {alias}_spec : {alias} ↔ ({text}) := Iff.rfl")
+            link(alias + "_spec", key, "unfolding")
+
+
+def _declared(view, names, targets, groups):
+    """Short names the generated module declares in its namespace, to refuse collisions."""
+    seen = []
+    for alias, key in names.items():
+        seen.append(alias)
+        kind = view.get(key)["kind"]
+        if kind == "result":
+            seen.extend([alias + "_quantity", alias + "_eq"])
+        else:
+            seen.append(alias + "_spec")
+    for alias in targets:
+        seen.extend([alias, alias + "_spec", alias + "_neg"])
+    for group in groups:
+        seen.extend([group, group + "_eq"])
+    return seen
+
+
+def _write(root, files):
+    """Create each new file whole, never replacing one that appeared meanwhile."""
+    for name, data in files.items():
+        path = root / name
+        if path.exists():
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temp = tempfile.mkstemp(prefix=".praxic-", dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+            try:
+                os.link(temp, path)
+            except FileExistsError:
+                require(path.read_bytes() == data, f"Will not overwrite {path}")
+            except OSError:
+                # Some file systems cannot link. Exclusive creation still never replaces.
+                with path.open("xb") as stream:
+                    stream.write(data)
+        finally:
+            os.unlink(temp)
+
+
+def _groups(groups, names):
+    require(isinstance(groups, dict), "Map group names to lists of aliases")
+    result = {}
+    for group, members in groups.items():
+        require(
+            isinstance(members, (list, tuple)) and len(members) > 0,
+            f"Group {group} needs an ordered list of members",
+        )
+        triples = all(isinstance(m, (list, tuple)) for m in members)
+        require(
+            triples or all(isinstance(m, str) for m in members),
+            f"Group {group} must list aliases or triples of aliases",
+        )
+        if triples:
+            require(
+                all(len(m) == 3 and all(isinstance(a, str) for a in m) for m in members),
+                f"Each member of group {group} needs exactly three aliases",
+            )
+            members = [list(m) for m in members]
+        flat = [a for m in members for a in m] if triples else list(members)
+        for alias in flat:
+            require(alias in names, f"Group {group} uses {alias!r}, which is not an exported name")
+        result[group] = list(members)
+    return result
+
+
+def export(graph, review, directory, names, module, *, targets=None, groups=None):
     """Write reusable source files. Refuse to overwrite any existing, different file."""
-    require(isinstance(names, dict) and names, "Supply Lean names and their object IDs")
+    names = {} if names is None else names
+    targets = {} if targets is None else targets
+    groups = {} if groups is None else groups
+    require(
+        isinstance(names, dict) and isinstance(targets, dict) and (names or targets),
+        "Supply Lean names and their object IDs",
+    )
     require(_NAME.fullmatch(module) and module != "PraxicData", "Use a simple Lean module name")
     require(all(_NAME.fullmatch(n) for n in names), "Supply simple Lean names")
+    require(
+        all(isinstance(n, str) and _NAME.fullmatch(n) for n in [*targets, *groups])
+        and all(isinstance(k, str) for k in [*names.values(), *targets.values()]),
+        "Supply simple Lean names and object IDs",
+    )
+    groups = _groups(groups, names)
+    aliases = [*names, *targets, *groups]
+    require(
+        not any(n in _KEYWORDS or _INTERNAL.fullmatch(n) for n in aliases),
+        "Choose names that are not Lean keywords or generated names",
+    )
     review.view.require_complete()
     proofs, visited = {}, set()
 
@@ -240,14 +502,43 @@ def export(graph, review, directory, names, module):
 
     for key in names.values():
         select(key)
+    for key in targets.values():
+        # A target exports the proposition alone, so its support state is irrelevant.
+        # A withdrawn statement can never regain support. Target its replacement.
+        state = review.status(key)
+        require(state["kind"] == "science_statement", "Export only a statement as a target")
+        require(
+            state["status"] not in {"retracted", "superseded"},
+            "Cannot export a withdrawn statement as a target",
+        )
+        require("issue" not in state, f"Statement {key} failed inspection: {state.get('issue')}")
+        visited.add(key)
+    for group, members in groups.items():
+        flat = [a for m in members for a in m] if isinstance(members[0], list) else members
+        for alias in flat:
+            row = review.view.get(names[alias])
+            require(
+                row["kind"] == "result" and type(row.get("value")) is int,
+                f"Group {group} member {alias} must be an integer Result",
+            )
+    declared = _declared(review.view, names, targets, groups)
+    require(len(declared) == len(set(declared)), "Two exported names would collide in Lean")
     require(
         len({canonical(review.view.get(key)["scope"]) for key in visited}) == 1,
         "Incompatible scientific scopes",
         "scope_mismatch",
     )
-    fields = {"names": names, "module": module, "proofs": proofs}
+    fields = {
+        "names": names,
+        "module": module,
+        "proofs": proofs,
+        "version": VERSION,
+        "targets": targets,
+        "groups": groups,
+    }
     spec = graph.store.add("lean_export", graph.study, fields, parents=[*visited, *proofs.values()])
-    files, bindings = _module(review.view, spec)
+    origins = {}
+    files, bindings = _module(review.view, spec, origins)
     lean_project.modules(files)
     root = Path(directory).resolve()
     for name, data in files.items():
@@ -257,13 +548,14 @@ def export(graph, review, directory, names, module):
             and (not path.exists() or path.is_file() and path.read_bytes() == data),
             f"Will not overwrite {path}",
         )
-    for name, data in files.items():
-        path = root / name
-        if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("xb") as stream:
-                stream.write(data)
-    return {"id": spec["id"], "module": module, "files": sorted(files), "bindings": bindings}
+    _write(root, files)
+    return {
+        "id": spec["id"],
+        "module": module,
+        "files": sorted(files),
+        "bindings": bindings,
+        "carried": {path: origins[path] for path in sorted(origins)},
+    }
 
 
 def infer_scope(view, files):
@@ -271,7 +563,20 @@ def infer_scope(view, files):
         if data.startswith(_MARK):
             key = data.split(b"\n", 1)[0][len(_MARK) :].decode()
             spec = typed(view, key, "lean_export")
-            return view.get(next(iter(spec["names"].values())))["scope"]
+            keys = [*spec["names"].values(), *spec.get("targets", {}).values()]
+            return view.get(keys[0])["scope"]
+
+
+def _mismatch(message, code, **details):
+    failure = Error(code, message)
+    failure.diagnostics = {
+        "stage": "recognize",
+        "outcome": code.removeprefix("lean_"),
+        "verdict_on_target": "none",
+        "messages": [],
+        **details,
+    }
+    return failure
 
 
 def recognize(view, files, scope):
@@ -281,31 +586,40 @@ def recognize(view, files, scope):
         if data.startswith(_TERM):
             key = data.split(b"\n", 1)[0][len(_TERM) :].decode()
             name, content, mapped = _term(view.get(key))
-            require(
-                path == name + ".lean"
-                and content == data
-                and files.get("PraxicData.lean") == _CORE,
-                "The exported proposition changed",
-                "lean_binding_mismatch",
-            )
+            if not (
+                path == name + ".lean" and content == data and files.get("PraxicData.lean") == _CORE
+            ):
+                raise _mismatch(
+                    "The exported proposition changed",
+                    "lean_binding_mismatch",
+                    file=path,
+                    proposition=key,
+                )
         elif data.startswith(_MARK):
             key = data.split(b"\n", 1)[0][len(_MARK) :].decode()
             spec = typed(view, key, "lean_export")
             expected, mapped = _module(view, spec)
-            require(
-                path == spec["module"] + ".lean"
-                and all(files.get(name) == content for name, content in expected.items()),
-                f"Generated Lean sources differ from export {key}",
-                "lean_binding_mismatch",
-            )
+            changed = sorted(n for n, content in expected.items() if files.get(n) != content)
+            if path != spec["module"] + ".lean" or changed:
+                raise _mismatch(
+                    f"Generated Lean sources differ from export {key}",
+                    "lean_binding_mismatch",
+                    file=path,
+                    export=key,
+                    changed=changed,
+                )
             exports.append(key)
         else:
             continue
         for name, item in mapped.items():
-            require(
-                canonical(view.get(item["object"])["scope"]) == canonical(scope),
-                "Incompatible scientific scopes",
-                "scope_mismatch",
-            )
+            for obj in _objects(item):
+                if canonical(view.get(obj)["scope"]) != canonical(scope):
+                    raise _mismatch(
+                        "Incompatible scientific scopes",
+                        "scope_mismatch",
+                        file=path,
+                        binding=name,
+                        object=obj,
+                    )
             require(bindings.setdefault(name, item) == item, "Ambiguous Lean binding")
     return sorted(exports), bindings

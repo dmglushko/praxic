@@ -5,6 +5,7 @@ in a fresh copy of the same offline sandbox used by the term comparator.
 """
 
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -88,7 +89,21 @@ def _order(names, headers):
     """Ask Lean's import parser which files to build first."""
     graph = TopologicalSorter()
     for module, entry in zip(names, headers["imports"], strict=True):
-        require(not entry["errors"], "\n".join(entry["errors"]), "lean_import")
+        if entry["errors"]:
+            failure = Error("lean_import", "\n".join(entry["errors"]))
+            failure.diagnostics = _summary(
+                "imports",
+                [
+                    {
+                        "file": names[module],
+                        "severity": "error",
+                        "kind": "import_error",
+                        "message": _clip(text),
+                    }
+                    for text in entry["errors"]
+                ],
+            )
+            raise failure
         deps = [i["module"] for i in entry["result"]["imports"]]
         graph.add(module, *(d for d in deps if d in names))
     try:
@@ -122,13 +137,150 @@ def _report(output, names):
 # project diagnostics (including #eval output) off the inspector's JSON stream.
 _BUILD = """
 while [ "$1" != -- ]; do
+    printf '%s%s\\n' "praxic-stage: lean " "$1" >&2
     lean -o "${1%.lean}.olean" -i "${1%.lean}.ilean" "$1" >&2
     shift
 done
 shift
+printf '%s\\n' "praxic-stage: kernel" >&2
 leanchecker --silent "$@" >&2
+printf '%s\\n' "praxic-stage: inspect" >&2
 exec lean --run .inspector/Inspect.lean "$@"
 """
+
+# Diagnostics describe what Lean reported. A failed tactic, an unsolved goal or
+# a timeout never refutes a proposition, so every summary says so explicitly.
+_STAGE = "praxic-stage: "
+_LIMIT = 200
+_TEXT = 4096
+_MESSAGE = re.compile(
+    r"(?P<file>[^\n:]+\.lean):(?P<line>\d+):(?P<column>\d+): "
+    r"(?P<severity>error|warning|info)(?:\((?P<name>[^)\n]*)\))?: ?(?P<text>.*)"
+)
+_DECIDE = re.compile(
+    r"Tactic `decide` proved that the proposition\s*\n(?P<goal>.*)\nis false", re.DOTALL
+)
+_TACTIC = re.compile(
+    r"(?:Tactic `[^`]+` failed|tactic '[^']+' failed|omega could not prove|"
+    r"linarith failed|simp made no progress|The rfl tactic failed)"
+)
+_HEADER = re.compile(
+    r"\s*(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|partial|unsafe|public)\s+)*"
+    r"(?:theorem|lemma|def|abbrev|axiom|instance|example|opaque|structure|inductive|class)"
+    r"(?:\s+(?P<name>[^\s:(\[{]+))?"
+)
+
+
+def _clip(text):
+    return text if len(text) <= _TEXT else text[:_TEXT] + " …"
+
+
+def _kind(severity, name, text):
+    if severity != "error":
+        return "sorry" if "declaration uses `sorry`" in text else severity
+    if _DECIDE.search(text):
+        return "decide_reported_false"
+    if text.startswith("unsolved goals"):
+        return "unsolved_goals"
+    if _TACTIC.match(text):
+        return "tactic_failed"
+    if text.startswith(("unexpected ", "unknown tactic")):
+        return "syntax_error"
+    return "elaboration_error"
+
+
+def _goal(kind, text):
+    if kind == "decide_reported_false":
+        return _DECIDE.search(text)["goal"].strip()
+    if kind == "unsolved_goals":
+        return text.split("\n", 1)[1].strip() if "\n" in text else None
+    if "⊢" in text:
+        blocks = [b for b in text.split("\n\n") if "⊢" in b]
+        return blocks[-1].strip()
+    return None
+
+
+def _near(files, name, line):
+    """The nearest declaration header above a message, read from the source text only."""
+    data = files.get(name) if files else None
+    if data is None:
+        return None
+    lines = data.decode(errors="replace").splitlines()[:line]
+    for text in reversed(lines):
+        match = _HEADER.match(text)
+        if match:
+            return match["name"] or "example"
+    return None
+
+
+def _summary(stage, messages, output=()):
+    errors = [m for m in messages if m["severity"] == "error"]
+    if errors:
+        outcome = errors[0]["kind"]
+    else:
+        outcome = {"kernel": "kernel_rejected", "inspect": "inspection_failed"}.get(
+            stage, "lean_failed"
+        )
+    result = {
+        "stage": stage,
+        "outcome": outcome,
+        "verdict_on_target": "none",
+        "messages": messages[:_LIMIT],
+    }
+    if len(messages) > _LIMIT:
+        result["omitted_messages"] = len(messages) - _LIMIT
+    output = [line for line in output if line.strip()]
+    if output:
+        result["output"] = _clip("\n".join(output[-40:]))
+    return result
+
+
+def diagnostics(text, files=None, stage=None):
+    """Structure Lean's text messages. Keep unparsed lines from other tools separately."""
+    file, messages, output, current = None, [], [], None
+    for line in text.splitlines():
+        if line.startswith(_STAGE):
+            stage, _, file = line[len(_STAGE) :].partition(" ")
+            current = None
+            continue
+        match = _MESSAGE.fullmatch(line)
+        if match and stage not in ("kernel", "inspect"):
+            current = match.groupdict()
+            current["text"] = [current["text"]]
+            messages.append(current)
+        elif current is not None:
+            current["text"].append(line)
+        else:
+            output.append(line)
+    rows = []
+    for m in messages:
+        body = "\n".join(m["text"]).rstrip()
+        kind = _kind(m["severity"], m["name"], body)
+        row = {
+            "file": m["file"],
+            "line": int(m["line"]),
+            "column": int(m["column"]),
+            "severity": m["severity"],
+            "kind": kind,
+            "message": _clip(body),
+        }
+        if m["name"]:
+            row["name"] = m["name"]
+        goal = _goal(kind, body)
+        if goal:
+            row["goal"] = _clip(goal)
+        near = _near(files, m["file"], row["line"])
+        if near:
+            row["near_declaration"] = near
+        rows.append(row)
+    result = _summary(stage or "lean", rows, output)
+    if stage == "lean" and file:
+        result["file"] = file
+    return result
+
+
+def _plain(text):
+    return "\n".join(line for line in text.splitlines() if not line.startswith(_STAGE))
 
 
 def inspect(files, toolchain, *, goals=(), timeout=comparator.TIMEOUT):
@@ -148,7 +300,7 @@ def inspect(files, toolchain, *, goals=(), timeout=comparator.TIMEOUT):
                 },
             )
 
-            def run(*args):
+            def run(*args, stage=None):
                 proc = subprocess.run(
                     [*sandbox, *args],
                     check=False,
@@ -162,21 +314,34 @@ def inspect(files, toolchain, *, goals=(), timeout=comparator.TIMEOUT):
                     timeout=max(0, deadline - time.monotonic()),
                 )
                 if proc.returncode:
-                    message = (proc.stderr + proc.stdout).decode(errors="replace").strip()
-                    raise Error("lean_import", message[-8192:] or f"Lean exited {proc.returncode}")
+                    text = (proc.stderr + proc.stdout).decode(errors="replace")
+                    message = _plain(text).strip()
+                    failure = Error(
+                        "lean_import", message[-8192:] or f"Lean exited {proc.returncode}"
+                    )
+                    failure.diagnostics = diagnostics(text, files, stage)
+                    raise failure
                 return proc.stdout
 
-            require(
-                run("lean", "--version").strip() == comparator._VERSION,
-                f"Expected {comparator.TOOLCHAIN}",
-                "lean_version",
-            )
-            order = _order(names, parse(run("lean", "--deps-json", *names.values())))
+            if run("lean", "--version", stage="toolchain").strip() != comparator._VERSION:
+                failure = Error("lean_version", f"Expected {comparator.TOOLCHAIN}")
+                failure.diagnostics = {**_summary("toolchain", []), "outcome": "toolchain"}
+                raise failure
+            headers = run("lean", "--deps-json", *names.values(), stage="imports")
+            order = _order(names, parse(headers))
             output = run(
                 "/bin/sh", "-ec", _BUILD, "build", *(names[m] for m in order), "--", *order
             )
             return _report(parse(output), names)
         except subprocess.TimeoutExpired as exc:
-            raise Error("lean_timeout", f"Lean project exceeded {timeout} seconds") from exc
+            failure = Error("lean_timeout", f"Lean project exceeded {timeout} seconds")
+            partial = (exc.stderr or b"") + (exc.stdout or b"")
+            failure.diagnostics = {
+                **diagnostics(partial.decode(errors="replace"), files),
+                "outcome": "timeout",
+            }
+            raise failure from exc
         except OSError as exc:
-            raise Error("lean_unavailable", f"Cannot start Lean project check. {exc}") from exc
+            failure = Error("lean_unavailable", f"Cannot start Lean project check. {exc}")
+            failure.diagnostics = {**_summary("toolchain", []), "outcome": "toolchain"}
+            raise failure from exc

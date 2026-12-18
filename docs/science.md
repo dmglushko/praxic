@@ -1,5 +1,11 @@
 # From a hypothesis to a checked conclusion
 
+For new Python code use the [project client](core.md) and its
+[complete example](../examples/science/core.py). The `Science` class
+below exposes the underlying record operations. Its original authored
+assumptions can be usable on creation. New `Project.assume` premises
+require an explicit decision.
+
 A statement has one immutable ID. `Science.status(id)` calls it a **Hypothesis**
 until Lean accepts a proof of its formal proposition. It is then a
 **Conclusion** conditional on the premises of that proof. The human description

@@ -1,0 +1,481 @@
+"""Public contract controls across the project client, command line and pinned copies."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from praxic_evidence import client as px
+from praxic_evidence.science import Science
+
+
+class CoreTest(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.p = px.open(self.home / "project", study="lab")
+        self.path = self.home / "input.json"
+        self.path.write_text('{"value":1.5,"upper":2}')
+        self.file = self.p.capture(self.path, scope="test", origin="A", key="first")
+        self.fields = {"v": px.decimal("/value", scale=10, unit="ticks", metric="value")}
+        self.group = self.p.select(self.file, fields=self.fields, case="c")
+        self.v = self.group["v"]
+        self.claim = self.p.state("Value", f"{px.readout(self.v)} = 15", scope="test", lean=False)
+
+    def cli(self, *args, body=None):
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-m",
+                "praxic_evidence",
+                "--json",
+                "--root",
+                str(self.p.root),
+                *args,
+            ],
+            text=True,
+            input=body,
+            capture_output=True,
+            check=False,
+        )
+        self.assertTrue(proc.stdout, proc.stderr)
+        answer = json.loads(proc.stdout)
+        self.assertEqual(proc.returncode, answer["exit_code"])
+        return answer
+
+    def test_api_cli_gates_and_preflight(self):
+        p = self.p
+        methods = self.cli("api", "--describe")["result"]
+        self.assertEqual(methods, p.describe())
+        self.assertEqual(methods["verify"]["required"], ["root", "snapshot"])
+        self.assertFalse(methods["verify"]["defaults"]["require_fresh"])
+        self.assertEqual(
+            self.cli("api", "--describe", "lean.export")["result"], p.describe("lean.export")
+        )
+        self.assertEqual(self.cli("api", "--describe", "_science")["exit_code"], 2)
+        pin = p.snapshot()
+        args = {"root": self.claim.id, "snapshot": pin, "require_support": True}
+        request = {"schema": px.SCHEMA, "operation": "review", "args": args}
+        r = p.request(request)
+        self.assertEqual(r.exit_code, 3)
+        self.assertEqual(r, self.cli("api", body=json.dumps(request)))
+        self.assertEqual(
+            r, self.cli("review", self.claim.id, "--require", "supported", "--snapshot", pin)
+        )
+        self.assertEqual(0, self.cli("review", self.claim.id)["exit_code"])
+        self.assertEqual(
+            2, self.cli("review", self.claim.id, "--require", "supported")["exit_code"]
+        )
+        self.assertEqual(2, self.cli("api", body='{"schema":"a","schema":"b"}')["exit_code"])
+        self.assertEqual(2, p.request({**request, "operation": "_science"}).exit_code)
+        self.assertEqual(
+            2, p.request({**request, "args": {**args, "require_support": "false"}}).exit_code
+        )
+        self.assertEqual(
+            5,
+            self.cli("verify", self.claim.id, "--snapshot", "0" * 64, "--lean", "absent")[
+                "exit_code"
+            ],
+        )
+        with patch("subprocess.Popen", side_effect=AssertionError("unexpected execution")):
+            for options, code in (
+                ({"snapshot": "0" * 64}, "snapshot_mismatch"),
+                ({"snapshot": pin, "target": "1" * 64}, "target_mismatch"),
+            ):
+                with self.assertRaises(px.Error) as caught:
+                    p.verify(self.claim, lean=self.home, **options)
+                self.assertEqual(caught.exception.code, code)
+            self.assertFalse(p.review(self.claim, include="all").supported)
+            self.assertFalse(p.verify(self.claim, snapshot=pin, lean=self.home).supported)
+            with self.assertRaises(px.GateError) as caught:
+                p.verify(self.claim, snapshot=pin, lean=self.home, require_fresh=True)
+            self.assertEqual(caught.exception.exit_code, 3)
+            with self.assertRaises(px.Error):
+                p.verify(self.claim, snapshot=pin, require_fresh=True)
+        self.assertEqual(p.snapshot(), pin)
+
+    def test_handles_and_ambiguous_names(self):
+        p = self.p
+        p.label(self.file, "chosen")
+        self.assertEqual(self.file, p.file("chosen"))
+        p.label(self.claim, "goal")
+        self.assertEqual(p.review("goal").root, self.claim.id)
+        with self.assertRaises(px.Error):
+            p.review("goal", snapshot=p.snapshot(), require_support=True)
+        self.assertEqual(self.v, p.get(self.group.id)["v"])
+        self.assertEqual(self.v.value, 15)
+        self.assertEqual(self.group.order, ["v"])
+        self.assertEqual(self.file.read_bytes(), self.path.read_bytes())
+        self.assertEqual(self.v.legend().metadata.unit, "ticks")
+        other = p.capture(self.path, scope="test", origin="B")
+        self.assertTrue(other.matches)
+        p.label(other, "chosen")
+        with self.assertRaises(px.Error) as exc:
+            p.file("chosen")
+        self.assertEqual(exc.exception.code, "ambiguous")
+        with self.assertRaises(px.Error):
+            px.open(self.home / "other").get(self.file)
+
+    def test_share_a_proposal_for_repair_without_implying_acceptance(self):
+        pin = self.p.snapshot()
+        folder = self.home / "proposal"
+        with self.assertWarns(UserWarning):
+            packed = self.p.pack(self.claim, folder, snapshot=pin)
+        self.assertEqual(packed.target, self.claim.id)
+        self.assertEqual(packed.status, "proposed")
+        copy = px.open(folder)
+        review = copy.verify(self.claim.id, snapshot=pin, handoff=True)
+        self.assertFalse(review.supported)
+        self.assertEqual(review.paths, [])
+        self.assertEqual(self.p.snapshot(), pin)
+
+    def test_pinned_input_and_group_aliases(self):
+        p = self.p
+        self.path.write_text("trial,group,timer,other\n1,A,0.2,0.7\n0,A,0.1,0.9\n2,A,0.5,0.8\n")
+        original = p.capture(self.path, scope="test")
+        spec = {
+            "keys": [{"column": "group", "type": "string"}, {"column": "trial", "type": "integer"}],
+            "order": ["trial"],
+            "group": ["group"],
+        }
+        fields = {"cost": px.column("timer", unit="ms", scale=1000)}
+        sha = original.record.sha256
+        readings = p.select(original, fields=fields, csv=spec, expected_sha256=sha)
+        self.assertEqual(readings.coverage.status, "unknown")
+        binding = p.lean.aliases(readings, prefix="t")
+        self.assertEqual(binding.groups[0].members.cost, ["t0", "t1", "t2"])
+        self.assertEqual([x.value for x in binding.names.values()], [100, 200, 500])
+        self.assertEqual(
+            self.cli(
+                "api",
+                body=json.dumps(
+                    {
+                        "schema": px.SCHEMA,
+                        "operation": "lean.aliases",
+                        "args": {"selection_id": readings.id, "prefix": "t"},
+                    }
+                ),
+            )["result"]["aliases"],
+            binding.aliases,
+        )
+        self.path.write_text(self.path.read_text().replace("timer,other", "other,timer"))
+        swapped = p.capture(self.path, scope="test")
+        pin = p.snapshot()
+        with self.assertRaises(px.Error) as caught:
+            p.select(swapped, fields=fields, csv=spec, expected_sha256=sha)
+        self.assertEqual(caught.exception.code, "digest_mismatch")
+        self.assertEqual(p.snapshot(), pin)
+        self.assertFalse(p.diff(readings, p.select(swapped, fields=fields, csv=spec)).value_equal)
+
+    def test_trace_and_impact_match_the_pinned_client(self):
+        p = self.p
+        pin = p.snapshot()
+        self.assertEqual(
+            p.trace(self.v, files=True, snapshot=pin),
+            self.cli("trace", self.v.id, "--snapshot", pin, "--files")["result"],
+        )
+        self.assertEqual(
+            p.impact(self.file, snapshot=pin),
+            self.cli("impact", self.file.id, "--snapshot", pin)["result"],
+        )
+        self.assertEqual(
+            p.impact(self.file, files=True), self.cli("impact", self.file.id, "--files")["result"]
+        )
+        self.assertEqual(self.cli("verify", self.claim.id)["exit_code"], 2)
+        short = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-m",
+                "praxic_evidence",
+                "--root",
+                str(p.root),
+                "review",
+                self.claim.id,
+                "--snapshot",
+                pin,
+            ],
+            check=True,
+            text=True,
+            capture_output=True,
+        ).stdout
+        self.assertIn("Proposed  |  saved receipts", short)
+        self.assertIn("Skipped Lean and numerical reproduction", short)
+        self.assertEqual(
+            self.cli(
+                "api",
+                body=json.dumps(
+                    {"schema": px.SCHEMA, "operation": "read_file", "args": {"root": self.file.id}}
+                ),
+            )["exit_code"],
+            0,
+        )
+
+    def test_distinguish_integer_from_scaled_value(self):
+        p = self.p
+        self.path.write_text('{"value":0.15}')
+        other = p.capture(self.path, scope="test")
+        selected = p.select(other, fields={"v": {**self.fields["v"], "scale": 100}}, case="c")
+        diff = p.diff(self.group, selected)
+        self.assertTrue(diff.readout_equal)
+        self.assertFalse(diff.value_equal)
+        scaled = p.select(self.file, fields={"v": {**self.fields["v"], "scale": 100}}, case="c")
+        diff = p.diff(self.group, scaled)
+        self.assertTrue(diff.value_equal)
+        self.assertFalse(diff.readout_equal)
+
+    def test_decisions_are_local(self):
+        p = self.p
+        a = p.assume("First", "True", scope="test")
+        old = Science(p.root).assume("Historical", "True", scope="test")
+        self.assertTrue(p.status(old).usable)
+        self.assertFalse(p.status(a).usable)
+        accepted = p.support(a, evidence=[self.v], reasoning="Only on this set")
+        self.assertTrue(p.status(a).usable)
+        b = p.assume("Second", "True", scope="test")
+        draft = p.draft(accepted, b)
+        self.assertEqual(draft.record.copied_from, accepted.id)
+        self.assertFalse(p.status(b).usable)
+        p.accept(b, reasoning="Independent trust")
+        p.retract(self.file, reason="Bad source")
+        self.assertFalse(p.status(a).usable)
+        self.assertTrue(p.status(b).usable)
+        self.assertEqual(self.file.read_bytes(), self.path.read_bytes())
+
+    def test_differences_by_case_and_method(self):
+        p = self.p
+        f = p.capture(self.path, scope="test", origin="B")
+        same = p.select(f, fields={"renamed": self.fields["v"]}, case="c")
+        diff = p.diff(self.group, same)
+        self.assertTrue(diff.keys_equal and diff.value_equal and diff.method_equal)
+        self.assertFalse(diff.source_equal or diff.id_equal or diff.support_transferred)
+        changed = p.select(
+            f, fields={"x": {**self.fields["v"], "rounding": "ceil", "unit": "other"}}, case="c"
+        )
+        d = p.diff(self.group, changed)
+        self.assertTrue(d.value_equal)
+        self.assertFalse(d.method_equal or d.unit_equal)
+        self.assertFalse(p.diff(self.v, p.select(f, fields=self.fields, case="d")).keys_equal)
+        self.assertEqual(
+            self.cli("diff", self.group.id, same.id)["result"], p.diff(self.group, same)
+        )
+
+    def test_reproduction_on_a_copy(self):
+        p = self.p
+        (self.home / "reduce.py").write_text(
+            "from pathlib import Path\nPath('result.json').write_bytes(Path('input.json').read_bytes())\n"
+        )
+        stage = px.Stage(
+            "measure",
+            {
+                "name": "measure",
+                "argv": [sys.executable, "-I", "-S", "reduce.py"],
+                "code": ["reduce.py"],
+                "inputs": {"input.json": self.file},
+                "outputs": ["result.json"],
+            },
+        )
+        plan = p.plan("Measure", scope="test", cwd=self.home, stages=[stage])
+        self.assertFalse(plan.preview().blockers)
+        run = plan.run("trial")
+        self.assertIsInstance(p.get(run.id), px.Run)
+        result = run.file("measure", "result.json")
+        self.assertEqual(result.provenance().workflow.run, run.id)
+        picked = p.select(result, fields=self.fields, case="c")
+        ext = p.external(
+            plan, name="required inventory", path=self.path, required_for=["reproduce"]
+        )
+        dest = self.home / "scratch"
+        pin = p.snapshot()
+        with self.assertRaises(px.Error) as exc:
+            p.reproduce(run, dest, snapshot=pin, name="copy", selections=[picked])
+        self.assertEqual(exc.exception.code, "external_required")
+        self.assertFalse(dest.exists())
+        repeated = p.reproduce(
+            run, dest, snapshot=pin, name="copy", selections=[picked], resolve={ext: self.path}
+        )
+        self.assertTrue(repeated.fresh and repeated.identical)
+        self.assertTrue(repeated.comparisons[0].value_equal)
+        self.assertFalse(repeated.comparisons[0].source_equal)
+        self.assertEqual(pin, p.snapshot())
+        self.assertNotEqual(run.id, repeated.run)
+
+
+@unittest.skipUnless(os.environ.get("PRAXIC_LEAN_TOOLCHAIN"), "optional Lean 4.37.0 checks")
+class ProofTest(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.p = p = px.open(self.home / "source")
+        self.tool = Path(os.environ["PRAXIC_LEAN_TOOLCHAIN"])
+        self.path = self.home / "value"
+        self.path.write_text('{"n":7}')
+        f = p.capture(self.path, scope="A", origin="sensor")
+        self.value = p.select(f, fields={"n": px.decimal("/n", unit="ticks")})["n"]
+        self.target = p.state(
+            "Strict bound", f"{px.readout(self.value)} < 8", scope="A", lean=False
+        )
+        self.proof = p.check(
+            p.bind(self.target, using=[self.value]), "by rw [h0]; decide", toolchain=self.tool
+        )
+        self.assertEqual(self.proof.record.status, "accepted")
+
+    def test_an_independent_route_survives_a_discredit(self):
+        p = self.p
+        t = p.state("Conditional", "True", scope="A", lean=False)
+        old = p.check(p.bind(t, using=[self.value]), "True.intro", toolchain=self.tool)
+        other = p.check(p.bind(t, using=[]), "True.intro", toolchain=self.tool)
+        p.discredit(self.value.record.file, reason="Sensor failure")
+        pin = p.snapshot()
+        result = p.verify(t, snapshot=pin, require_fresh=True, lean=self.tool)
+        self.assertTrue(result.supported)
+        self.assertEqual([x.proof for x in result.paths if x.current], [other.id])
+        self.assertEqual([x.proof for x in result.paths if x.fresh_current], [other.id])
+        audit = p.verify(old, snapshot=pin, lean=self.tool)
+        self.assertFalse(audit.supported)
+        self.assertTrue(audit.replay.ok)
+        with self.assertRaises(px.GateError) as caught:
+            p.verify(old, snapshot=pin, lean=self.tool, require_support=True)
+        self.assertEqual(caught.exception.exit_code, 3)
+
+    def test_checked_negation_is_a_separate_conditional_theorem(self):
+        p = self.p
+        goal = p.state("Negative control", f"{px.readout(self.value)} < 7", scope="A")
+        directory = self.home / "Lean"
+        p.lean.export(directory, {"x": self.value}, targets={"goal": goal})
+        (directory / "Check.lean").write_text(
+            "import Praxic\nopen Praxic\n"
+            "theorem contrary : ¬ goal := by\n  rw [goal_spec, x_eq]\n  decide\n"
+        )
+        result = p.lean.import_project(directory, toolchain=self.tool)
+        proof = result.proofs["contrary"]
+        self.assertEqual(result.negations["contrary"], [goal.id])
+        with self.assertRaises(px.Error):
+            p.justify(goal, proof=proof, reasoning="Wrong polarity")
+        original = result.justifications["contrary"]
+        claim = result.statements["contrary"]
+        new = p.justify(claim, proof=proof, reasoning="Second application")
+        p.retract(original, reason="First application withdrawn")
+        pin = p.snapshot()
+        self.assertFalse(p.review(goal).supported)
+        self.assertFalse(p.review(original).supported)
+        fresh = p.verify(proof, snapshot=pin, require_fresh=True, lean=self.tool, refutes=goal)
+        self.assertTrue(fresh.supported)
+        self.assertEqual([a.justification for a in fresh.paths if a.current], [new.id])
+        with self.assertRaises(px.Error) as caught:
+            p.review(proof, snapshot=pin, require_support=True, refutes=self.target)
+        self.assertEqual(caught.exception.code, "target_mismatch")
+
+    def test_archives_and_external_roles(self):
+        p = self.p
+        audit = p.external(self.value, name="raw", path=self.path, required_for=["audit"])
+        pin = p.snapshot()
+        self.assertTrue(p.verify(self.target, snapshot=pin, require_support=True).supported)
+        with self.assertRaises(px.GateError) as exc:
+            p.verify(self.target, snapshot=pin, audit_external=True)
+        self.assertEqual(exc.exception.exit_code, 4)
+        self.assertTrue(
+            p.verify(
+                self.target, snapshot=pin, audit_external=True, resolve={audit: self.path}
+            ).supported
+        )
+        ext = p.external(self.proof, name="essential", path=self.path, required_for=["support"])
+        pin = p.snapshot()
+        self.assertFalse(p.review(self.target, snapshot=pin).supported)
+        answer = p.verify(
+            self.proof,
+            target=self.target,
+            snapshot=pin,
+            require_support=True,
+            lean=self.tool,
+            resolve={ext: self.path},
+        )
+        self.assertTrue(answer.supported and answer.replay.live.supported)
+        self.assertTrue(answer.paths[0].fresh_current)
+        self.assertEqual(answer.paths[0].fresh_outcome, "confirmed_accepted")
+        from praxic_evidence import assessment
+
+        # A file supplied for this request can change while the prover runs.
+        original = assessment._replay
+
+        def replay(*args, **kwargs):
+            result = original(*args, **kwargs)
+            self.path.write_text("changed")
+            return result
+
+        with patch.object(assessment, "_replay", replay), self.assertRaises(px.GateError) as caught:
+            p.verify(
+                self.proof,
+                snapshot=pin,
+                lean=self.tool,
+                require_fresh=True,
+                resolve={ext: self.path},
+            )
+        failed = caught.exception.result
+        self.assertEqual(failed.exit_code, 5)
+        self.assertFalse(failed.supported or failed.replay.live.supported)
+        self.assertFalse(failed.paths[0].fresh_current)
+        self.assertIn("mismatch", [e.status for e in failed.evidence.external])
+        self.assertFalse(p.review(self.target).supported)
+        with self.assertRaises(px.GateError) as caught:
+            p.verify(self.target, snapshot=pin, require_support=True, resolve={ext: self.path})
+        self.assertEqual(caught.exception.exit_code, 5)
+        self.assertIn("external_mismatch", {e.code for e in caught.exception.result.causes})
+        copy = self.home / "copy"
+        with self.assertWarns(UserWarning):
+            p.pack(self.proof, copy, snapshot=pin)
+        other = px.open(copy)
+        self.assertTrue(other.check_handoff(self.proof.id, snapshot=pin))
+        self.assertEqual((copy / "root.id").read_text().strip(), self.proof.id)
+        with self.assertRaises(px.Error) as wrong:
+            other.check_handoff(self.target.id, snapshot=pin)
+        self.assertEqual(wrong.exception.code, "root_mismatch")
+        sidecar = copy / "HANDOFF.md"
+        sidecar.chmod(0o600)
+        sidecar.write_text("untrusted")
+        with self.assertRaises(px.Error) as exc:
+            other.verify(self.proof.id, snapshot=pin, handoff=True)
+        self.assertEqual(exc.exception.code, "handoff_mismatch")
+        self.assertEqual(pin, p.snapshot())
+
+    def test_paths_rejection_also_and_damage(self):
+        p = self.p
+        rejected = p.check(p.bind(self.target, using=[]), "by decide", toolchain=self.tool)
+        self.assertEqual(rejected.record.status, "rejected")
+        extra = p.state("Additional finding", "False", scope="A")
+        pin = p.snapshot()
+        self.assertTrue(p.review(self.target, snapshot=pin, require_support=True).supported)
+        control = p.verify(rejected, snapshot=pin, lean=self.tool)
+        self.assertFalse(control.supported)
+        self.assertEqual(control.replay.proofs[0].outcome, "confirmed_rejected")
+        self.assertEqual(control.paths[0].fresh_outcome, "confirmed_rejected")
+        for root, also in ((rejected, []), (self.target, [extra])):
+            with self.assertRaises(px.GateError) as exc:
+                p.review(root, snapshot=pin, require_support=True, also=also)
+            self.assertEqual(exc.exception.exit_code, 3)
+        with self.assertRaises(px.GateError) as exc:
+            p.verify(self.proof, snapshot=pin, lean=self.home / "none", require_support=True)
+        self.assertEqual(exc.exception.exit_code, 4)
+        failed = exc.exception.result
+        self.assertEqual(failed.support, "unconfirmed")
+        self.assertTrue(failed.paths[0].current)
+        self.assertFalse(failed.paths[0].fresh_current)
+        self.assertEqual(failed.paths[0].fresh_outcome, "unconfirmed")
+        report = p.review(self.proof, target=self.target, snapshot=pin, include="all")
+        self.assertEqual(report.paths[0].readings, [self.value.id])
+        self.assertEqual(report.excluded_siblings, [rejected.id])
+        self.assertIn("solution", report.paths[0].source)
+        self.assertIn(self.target.id, p.impact(self.value).records)
+        self.assertEqual(p.what_if([self.value]).conclusions[0].outcome, "lost")
+        blob = p.root / ".praxic" / "blobs" / self.value.record.sha256
+        blob.chmod(0o600)
+        blob.write_text("modified")
+        read = p.review(self.target, snapshot=pin)
+        self.assertFalse(read.supported)
+        self.assertIn(blob.name, read.evidence.failed_blobs)
+        with self.assertRaises(px.GateError) as exc:
+            p.verify(self.target, snapshot=pin, require_support=True)
+        self.assertEqual(exc.exception.exit_code, 5)

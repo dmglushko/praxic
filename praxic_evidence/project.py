@@ -1,0 +1,730 @@
+"""Translate public references at the boundary. The stored graph uses immutable IDs."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import bindings, comparator, dispatch, inspection, lean_graph, science_lean, selection
+from .assessment import assess, report
+from .inspection import EvidenceView
+from .policy import Policy
+from .records import nonempty, require
+from .science import _ROLES, Science
+from .store import canonical
+
+_ID = re.compile("[0-9a-f]{64}")
+_LABEL = "display_name"
+
+
+def readout(result):
+    return science_lean.readout(result.id if isinstance(result, Reading) else result)
+
+
+def quantity(result):
+    return science_lean.quantity(result.id if isinstance(result, Reading) else result)
+
+
+@dataclass(frozen=True)
+class Ref:
+    project: Project = field(repr=False)
+    id: str
+
+    @property
+    def record(self):
+        return report(self.project._science[self.id])
+
+    @property
+    def scope(self):
+        return self.record.get("scope")
+
+
+class Artifact(Ref):
+    """Bytes alone. An input of this type omits scoped interpretation."""
+
+
+@dataclass(frozen=True)
+class File(Ref):
+    matches: tuple = field(default=(), compare=False, repr=False)
+
+    @property
+    def artifact(self):
+        return Artifact(self.project, self.record.artifact)
+
+    def read_bytes(self, *, snapshot=None):
+        return self.project._science.read_file(self.id, snapshot=snapshot)
+
+    def provenance(self, *, snapshot=None):
+        return self.project.provenance(self, snapshot=snapshot)
+
+
+class Plan(Ref):
+    def preview(self):
+        return self.project.preview(self)
+
+    def run(self, name, **options) -> Run:
+        return self.project.launch(self, name, **options)
+
+    def history(self):
+        return self.project.history(self)
+
+    def configure(self, **options) -> Plan:
+        return self.project.configure(self, **options)
+
+
+class Run(Ref):
+    def file(self, node, output, *, scope=None) -> File:
+        return self.project.run_file(self, node, output, scope=scope)
+
+    def report(self):
+        return self.project.run_report(self)
+
+
+class Experiment(Ref):
+    def manifest(self):
+        return self.project.manifest(self)
+
+
+class Statement(Ref):
+    pass
+
+
+class Assumption(Ref):
+    pass
+
+
+class Proof(Ref):
+    pass
+
+
+class Decision(Ref):
+    pass
+
+
+class Reading(Ref):
+    @property
+    def value(self):
+        return self.record.value
+
+    def legend(self, *, snapshot=None):
+        return self.project.legend(self, snapshot=snapshot)
+
+
+class Selection(Ref):
+    @property
+    def order(self):
+        return self.record.order
+
+    @property
+    def coverage(self):
+        return self.record.coverage
+
+    @property
+    def members(self):
+        row = self.record
+        return {name: Reading(self.project, row.members[name]) for name in row.order}
+
+    def __getitem__(self, name) -> Reading:
+        return Reading(self.project, self.record.members[name])
+
+    @property
+    def slots(self):
+        return self.record.get("slots", [])
+
+    @property
+    def groups(self):
+        return self.record.get("groups", [])
+
+    def legend(self, *, snapshot=None):
+        return self.project.legend(self, snapshot=snapshot)
+
+
+_TYPES = {
+    "file_result": File,
+    "artifact": Artifact,
+    "result": Reading,
+    "experiment_plan": Plan,
+    "experiment": Experiment,
+    "manager_run": Run,
+    "science_statement": Statement,
+    "science_assumption": Assumption,
+    "science_proof": Proof,
+    lean_graph.PROOF: Proof,
+    "science_change": Decision,
+    lean_graph.JUSTIFICATION: Decision,
+    selection.KIND: Selection,
+}
+
+
+def _labels(view):
+    names = {}
+    for row in view.by_kind[_LABEL]:
+        require(
+            row["parents"] == [row["target"]] and nonempty(row["name"]),
+            "Invalid display name",
+            "corrupt",
+        )
+        names.setdefault(row["target"], []).append(row["name"])
+    return names
+
+
+class Lean:
+    def __init__(self, project):
+        self._p = project
+
+    def export(self, directory, names=None, *, module="Praxic", targets=None, groups=None):
+        return report(
+            self._p._science.export_lean(
+                directory,
+                self._p._ids(names or {}),
+                module=module,
+                targets=self._p._ids(targets),
+                groups=groups,
+            )
+        )
+
+    def import_project(
+        self, path, *, toolchain, scope=None, targets=None, reasoning=None, record_failure=False
+    ):
+        result = self._p._science.import_lean(
+            path,
+            toolchain=toolchain,
+            scope=scope,
+            targets=self._p._ids(targets),
+            reasoning=reasoning,
+            record_failure=record_failure,
+        )
+        answer = report(result)
+        if "project" in result:
+            answer["project"] = self._p.get(result["project"])
+            project = answer.project.record
+            answer["targets"] = project.targets
+            answer["details"] = {
+                name: self._p._science[key]["info"] for name, key in result["declarations"].items()
+            }
+            answer["negations"] = {
+                name: ids
+                for name in result["proofs"]
+                if (ids := lean_graph.negations(answer["details"][name], project.bindings))
+            }
+            for group in ("declarations", "statements", "proofs", "justifications", "assumptions"):
+                answer[group] = {n: self._p.get(k) for n, k in result[group].items()}
+        return answer
+
+    def aliases(self, selection_id, *, prefix="v", snapshot=None):
+        """Translate keyed slots and grouped members to legal Lean identifiers in stored order."""
+        require(
+            isinstance(prefix, str) and re.fullmatch("[A-Za-z][A-Za-z0-9_]*", prefix),
+            "Use a simple Lean name prefix",
+        )
+        row = selection.load(self._p._view(snapshot), self._p._id(selection_id))
+        aliases = {key: f"{prefix}{i}" for i, key in enumerate(row["order"])}
+        names = {aliases[key]: Reading(self._p, row["members"][key]) for key in row["order"]}
+        groups = [
+            {
+                "key": g["key"],
+                "members": {
+                    col: [aliases[n] for n in group] for col, group in g["members"].items()
+                },
+            }
+            for g in row.get("groups", ())
+        ]
+        return report({"names": names, "aliases": aliases, "groups": groups})
+
+    def source(self, root, *, snapshot=None):
+        return report(self._p._science.lean_source(self._p._id(root), snapshot=snapshot))
+
+    def agree(self, declaration, result):
+        return Ref(
+            self._p, self._p._science.link_result(self._p._id(declaration), self._p._id(result))
+        )
+
+
+class Project:
+    def __init__(self, root, *, study="default"):
+        self.root = Path(root).resolve()
+        self._science = Science(self.root, study=study)
+        self.lean = Lean(self)
+
+    def _view(self, snapshot=None):
+        view = EvidenceView(self._science.store)
+        require(
+            snapshot is None or snapshot == view.snapshot,
+            "Record inventory differs from the requested snapshot",
+            "snapshot_mismatch",
+        )
+        view.require_complete()
+        return view
+
+    def _id(self, obj):
+        if isinstance(obj, Ref):
+            require(obj.project.root == self.root, "Reference belongs to a different project")
+            obj = obj.id
+        require(
+            isinstance(obj, str) and _ID.fullmatch(obj), "Supply a full immutable ID", "invalid_id"
+        )
+        return obj
+
+    def _ids(self, value):
+        if isinstance(value, dict):
+            return {k: self._ids(v) for k, v in value.items()}
+        if isinstance(value, (tuple, list)):
+            return [self._ids(v) for v in value]
+        return self._id(value) if isinstance(value, Ref) else value
+
+    def snapshot(self):
+        return self._view().snapshot
+
+    def describe(self, operation=None):
+        """List request arguments without opening the store or performing the operation."""
+        from .protocol import describe
+
+        return describe(self, operation)
+
+    def find(self, query="", *, kind=None, snapshot=None):
+        view = self._view(snapshot)
+        labels = _labels(view)
+        rows = []
+        for key, row in sorted(view.records.items()):
+            if (kind and row["kind"] != kind) or (not kind and row["kind"] == _LABEL):
+                continue
+            fields = {
+                k: row[k]
+                for k in (
+                    "name",
+                    "text",
+                    "metric",
+                    "case_id",
+                    "run_id",
+                    "scope",
+                    "project",
+                    "declaration",
+                )
+                if k in row
+            }
+            if "declaration" in fields:
+                fields["name"] = view.get(row["declaration"])["name"]
+            item = {
+                "id": key,
+                "kind": row["kind"],
+                "study": row["study"],
+                "labels": sorted(labels.get(key, ())),
+                **fields,
+            }
+            if any(query.casefold() in str(v).casefold() for v in item.values()):
+                rows.append(item)
+        return report({"snapshot": view.snapshot, "matches": rows})
+
+    def label(self, root, name):
+        key = self._id(root)
+        require(
+            nonempty(name) and not _ID.fullmatch(name), "Supply a display name distinct from IDs"
+        )
+        g = self._science
+        return Ref(
+            self, g.store.add(_LABEL, g.study, {"target": key, "name": name}, parents=[key])["id"]
+        )
+
+    def _lookup(self, root, snapshot):
+        if isinstance(root, str) and not _ID.fullmatch(root):
+            found = self.find(root, snapshot=snapshot)
+            keys = {r.id for r in found.matches if root in r.labels or r.get("name") == root}
+            require(keys, f"No exact display name {root!r}", "not_found")
+            require(len(keys) == 1, f"Ambiguous name {root!r} matches {sorted(keys)}", "ambiguous")
+            return keys.pop(), found.snapshot
+        return self._id(root), snapshot
+
+    def get(self, root, *, snapshot=None) -> Ref:
+        key, pin = self._lookup(root, snapshot)
+        row = self._view(pin).get(key) if pin is not None else self._science[key]
+        cls = _TYPES.get(row["kind"], Ref)
+        if cls is Selection:
+            selection.load(self._view(pin), key)
+        return cls(self, key)
+
+    def file(self, root, *, snapshot=None) -> File:
+        ref = self.get(root, snapshot=snapshot)
+        require(isinstance(ref, File), "Expected a scoped file")
+        return ref
+
+    def review(
+        self,
+        root,
+        *,
+        snapshot=None,
+        target=None,
+        refutes=None,
+        include=(),
+        require_support=False,
+        also=(),
+    ):
+        """Inspect receipts and linked evidence. Names are allowed only for ungated inspection."""
+        key, pin = (
+            (self._id(root), snapshot) if require_support or also else self._lookup(root, snapshot)
+        )
+        answer = assess(
+            self._science,
+            key,
+            snapshot=pin,
+            include=include,
+            target=self._id(target) if target is not None else None,
+            refutes=self._id(refutes) if refutes is not None else None,
+            require_support=require_support,
+            also=[self._id(k) for k in also],
+        )
+
+        if isinstance(root, str) and root != key:
+            answer.update(display_name=root, pinned=snapshot is not None)
+        return answer
+
+    def verify(
+        self,
+        root,
+        *,
+        snapshot,
+        target=None,
+        refutes=None,
+        include=(),
+        require_support=False,
+        require_fresh=False,
+        also=(),
+        lean=None,
+        resolve=None,
+        audit_external=False,
+        handoff=False,
+        timeout=comparator.TIMEOUT,
+        max_proofs=None,
+    ):
+        """Check evidence, optionally compiling trusted saved Lean or hashing supplied files."""
+        key = self._id(root)
+        if handoff:
+            self.check_handoff(key, snapshot=snapshot)
+        answer = assess(
+            self._science,
+            key,
+            snapshot=snapshot,
+            include=include,
+            verify=True,
+            require_fresh=require_fresh,
+            lean=lean,
+            target=self._id(target) if target is not None else None,
+            refutes=self._id(refutes) if refutes is not None else None,
+            require_support=require_support,
+            also=[self._id(k) for k in also],
+            resolve={self._id(k): v for k, v in (resolve or {}).items()},
+            audit_external=audit_external,
+            timeout=timeout,
+            max_proofs=max_proofs,
+        )
+        if handoff:
+            answer.checked.append("handoff")
+        return answer
+
+    def status(self, root, *, snapshot=None):
+        key, pin = self._lookup(root, snapshot)
+        return report(self._science.status(key, snapshot=pin))
+
+    def trace(self, root, *, snapshot=None, files=False):
+        key, pin = self._lookup(root, snapshot)
+        return report(self._science.trace(key, snapshot=pin, files=files))
+
+    def impact(self, root, *, snapshot=None, files=False, by_digest=False):
+        key, pin = (self._id(root), snapshot) if by_digest else self._lookup(root, snapshot)
+        return report(self._science.impact(key, snapshot=pin, files=files, by_digest=by_digest))
+
+    def what_if(self, withdraw=(), *, digests=(), snapshot=None):
+        return report(
+            self._science.what_if(
+                *(self._id(k) for k in withdraw), digests=digests, snapshot=snapshot
+            )
+        )
+
+    def capture(self, path, *, scope, origin=None, key=None, text=None) -> File:
+        item = bindings.capture_file(
+            self._science, path, scope=scope, origin=origin, key=key, text=text
+        )
+        return File(self, item["id"], tuple(item["matches"]))
+
+    def provenance(self, root, *, snapshot=None):
+        return report(bindings.provenance(self._view(snapshot), self._id(root)))
+
+    def reinterpret(self, root, *, scope, reason) -> File:
+        return File(
+            self, bindings.reinterpret(self._science, self._id(root), scope=scope, reason=reason)
+        )
+
+    def discredit(self, root, *, reason, snapshot=None):
+        return Decision(
+            self,
+            bindings.discredit(self._science, self._id(root), reason=reason, snapshot=snapshot),
+        )
+
+    def plan(self, text, *, stages, scope, cwd, policy=None, jobs=None, stage_seconds=120) -> Plan:
+        stages = [dispatch.Stage(**s) if isinstance(s, dict) else s for s in stages]
+        require(all(isinstance(s, dispatch.Stage) for s in stages), "Expected workflow stages")
+        raw = [dispatch.Stage(s.id, self._ids(s.step), s.probes) for s in stages]
+        plan = self._science.plan(
+            text,
+            stages=raw,
+            scope=scope,
+            cwd=cwd,
+            jobs=jobs,
+            policy=Policy(**policy) if isinstance(policy, dict) else policy,
+            stage_seconds=stage_seconds,
+        )
+        return Plan(self, plan.id)
+
+    def _plan(self, root):
+        return self._science.open_experiment(self._id(root))
+
+    def preview(self, root):
+        return report(bindings.preview(self._plan(root)))
+
+    def history(self, root):
+        return report(self._plan(root).history())
+
+    def configure(self, root, *, jobs=None, stage_seconds=None, policy=None):
+        plan = self._plan(root).configure(
+            jobs=jobs,
+            stage_seconds=stage_seconds,
+            policy=Policy(**policy) if isinstance(policy, dict) else policy,
+        )
+        return Plan(self, plan.id)
+
+    def launch(self, root, name, *, env=None, timeout=bindings.LAUNCH_TIMEOUT) -> Run:
+        return Run(self, bindings.launch(self._plan(root), name, env=env, timeout=timeout))
+
+    def run_report(self, run):
+        return report(dispatch.inspect_run(self._science.store, self._id(run)))
+
+    def run_file(self, run, node, output, *, scope=None) -> File:
+        key = self._id(run)
+        if scope is None:
+            from .experiments import run_plans
+
+            plans = run_plans(self._science.store, [key])
+            require(len(plans) == 1, "Supply the scope for a run without a saved plan")
+            scope = self._science[plans[0]]["scope"]
+        return File(self, bindings.run_file(self._science, key, node, output, scope=scope))
+
+    def experiment(self, manifest, *, text, scope):
+        return Experiment(self, self._science.experiment(manifest, text=text, scope=scope))
+
+    def from_runs(self, runs, *, node, output, text, scope):
+        return Experiment(
+            self,
+            self._science.from_runs(
+                [self._id(r) for r in runs], node=node, output=output, text=text, scope=scope
+            ),
+        )
+
+    def manifest(self, root):
+        return report(self._science.manifest(self._id(root)))
+
+    def _selection_source(self, source, expected_sha256):
+        key = self._id(source)
+        if expected_sha256 is not None:
+            row = self._science[key]
+            require(
+                expected_sha256 == (row.get("sha256") or row.get("manifest")),
+                "Selected source differs from the trusted digest",
+                "digest_mismatch",
+            )
+        return key
+
+    def preview_selection(
+        self, source, *, fields, case=None, csv=None, snapshot=None, expected_sha256=None
+    ):
+        return report(
+            selection.preview(
+                self._view(snapshot),
+                self._selection_source(source, expected_sha256),
+                fields=fields,
+                case=case,
+                csv=self._ids(csv),
+            )
+        )
+
+    def select(self, source, *, fields, case=None, csv=None, expected_sha256=None) -> Selection:
+        item = selection.select(
+            self._science,
+            self._selection_source(source, expected_sha256),
+            fields=fields,
+            case=case,
+            csv=self._ids(csv),
+        )
+        return Selection(self, item["id"])
+
+    def legend(self, root, *, snapshot=None):
+        view = self._view(snapshot)
+        key = self._id(root)
+        if view.get(key)["kind"] == "result":
+            return report(selection.legend(view, key))
+        row = selection.load(view, key)
+        return report({n: selection.legend(view, row["members"][n]) for n in row["order"]})
+
+    def read_file(self, root, *, snapshot=None):
+        return self.file(root, snapshot=snapshot).read_bytes(snapshot=snapshot)
+
+    def state(self, text, proposition, *, scope, lean=True):
+        return Statement(self, self._science.hypothesis(text, proposition, scope=scope, lean=lean))
+
+    def assume(self, text, proposition, *, scope, lean=True):
+        return Assumption(
+            self,
+            self._science._statement(
+                "science_assumption", text, proposition, scope, raw=lean, pending=True
+            ),
+        )
+
+    def justify(self, target, *, proof, reasoning):
+        return Decision(
+            self,
+            self._science.justify(self._id(target), theorem=self._id(proof), reasoning=reasoning),
+        )
+
+    def reference(self, text, *, scope, locator, result=None, source=None):
+        return Ref(
+            self,
+            self._science.reference(
+                text,
+                scope=scope,
+                locator=locator,
+                source=source,
+                result=self._id(result) if result is not None else None,
+            ),
+        )
+
+    def note(self, text, *, about=()):
+        return Ref(self, self._science.note(text, about=[self._id(k) for k in about]))
+
+    def accept(self, assumption, *, reasoning):
+        return Decision(self, self._science.accept(self._id(assumption), reasoning=reasoning))
+
+    def support(self, assumption, *, evidence, reasoning):
+        require(evidence, "Use accept for an explicit trust decision")
+        return Decision(
+            self,
+            self._science.support(
+                self._id(assumption), evidence=[self._id(k) for k in evidence], reasoning=reasoning
+            ),
+        )
+
+    def retract(self, root, *, reason, replacement=None, snapshot=None):
+        return Decision(
+            self,
+            self._science.retract(
+                self._id(root),
+                reason=reason,
+                snapshot=snapshot,
+                replacement=self._id(replacement) if replacement is not None else None,
+            ),
+        )
+
+    def draft(self, decision, assumption):
+        """Copy an earlier justification for editing. A draft grants no support."""
+        prior = self._science[self._id(decision)]
+        candidate = self._science[self._id(assumption)]
+        require(
+            prior["kind"] == lean_graph.JUSTIFICATION
+            and prior["method"] in {"trust", "evidence"}
+            and candidate["kind"] == "science_assumption",
+            "Select a premise decision and assumption",
+        )
+        require(canonical(prior["scope"]) == canonical(candidate["scope"]), "Use the same scope")
+        fields = {
+            "copied_from": prior["id"],
+            "target": candidate["id"],
+            "evidence": prior["evidence"],
+            "reasoning": prior["reasoning"],
+        }
+        return Ref(
+            self,
+            self._science.store.add(
+                "decision_draft",
+                self._science.study,
+                fields,
+                parents=[prior["id"], candidate["id"]],
+            )["id"],
+        )
+
+    def object(self, root, *, reason):
+        return Decision(self, self._science.object(self._id(root), reason=reason))
+
+    def resolve(self, objection, *, reason):
+        return Decision(self, self._science.resolve(self._id(objection), reason=reason))
+
+    def external(self, root, *, name, required_for=(), path=None, sha256=None, size=None):
+        key = self._id(root)
+        row = self._science[key]
+        require(
+            row["kind"] in (_ROLES.keys() | {"science_proof"}) - {"note"}
+            or (row["kind"] == "manager_run" and list(required_for) == ["reproduce"]),
+            "Attach an external to a scientific dependency",
+        )
+        require(
+            nonempty(name)
+            and isinstance(required_for, (list, tuple))
+            and set(required_for) <= inspection.ACTIONS,
+            "Invalid use for an external file",
+        )
+        if path is not None:
+            require(sha256 is None and size is None, "Supply a path or a digest and size")
+            sha256, size = inspection.file_identity(path)
+        require(
+            isinstance(sha256, str) and _ID.fullmatch(sha256) and type(size) is int and size >= 0,
+            "Supply SHA-256 and size in bytes",
+        )
+        fields = {
+            "target": key,
+            "name": name,
+            "sha256": sha256,
+            "size": size,
+            "required_for": sorted(set(required_for)),
+        }
+        g = self._science
+        return Ref(self, g.store.add(inspection.EXTERNAL, g.study, fields, parents=[key])["id"])
+
+    def bind(self, target, *, using):
+        return Ref(self, self._science.bind(self._id(target), using=[self._id(k) for k in using]))
+
+    def inputs(self, binding):
+        return report(self._science.inputs(self._id(binding)))
+
+    def check(self, binding, proof, *, toolchain):
+        row = self._science.check(self._id(binding), proof, toolchain=toolchain)
+        return Proof(self, row["id"])
+
+    def pack(self, root, destination, *, snapshot):
+        from .package import pack
+
+        return pack(self, self._id(root), destination, snapshot=snapshot)
+
+    def check_handoff(self, root, *, snapshot):
+        from .package import check
+
+        return check(self, self._id(root), snapshot=snapshot)
+
+    def diff(self, before, after, *, snapshot=None):
+        from .differences import compare
+
+        return compare(self._view(snapshot), self._id(before), self._id(after))
+
+    def reproduce(self, run, destination, *, snapshot, name, selections=(), resolve=None):
+        from .differences import reproduce
+
+        return reproduce(
+            self,
+            self._id(run),
+            destination,
+            snapshot,
+            name,
+            [self._id(s) for s in selections],
+            {self._id(k): v for k, v in (resolve or {}).items()},
+        )
+
+    def request(self, request):
+        from .protocol import execute
+
+        return execute(self, request)
