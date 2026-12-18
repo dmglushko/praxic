@@ -282,7 +282,7 @@ class ProfileTest(unittest.TestCase):
             path = root / "selected.json"
             selected.save(path)
             submission = dispatch.prepare(
-                store, "scalar", name, stages, cwd=root, engine="local", policy=Policy.load(path)
+                store, "scalar", name, stages, cwd=root, policy=Policy.load(path)
             )
             path.unlink()
             report = submission.run()

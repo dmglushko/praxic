@@ -98,7 +98,7 @@ class FileResultTest(unittest.TestCase):
             "outputs": ["a", "b"],
         }
         report = dispatch.prepare(
-            g.store, "bytes", "one", [dispatch.Stage("emit", spec)], cwd=self.root, engine="local"
+            g.store, "bytes", "one", [dispatch.Stage("emit", spec)], cwd=self.root
         ).run()
         run = report["id"]
         key = g.file_result(run=run, node="emit", output="a", **self.label)

@@ -99,13 +99,9 @@ class View:
                 "Snapshot digest mismatch",
                 "corrupt",
             )
-        for key in ids:
-            try:
-                row = store.get(key)
-                check_index_fields(row)
-            except (Error, KeyError, TypeError) as exc:
-                self.errors[key] = Error("corrupt", f"Unreadable record {key}: {exc}")
-                continue
+        rows = self._read(ids, live=at is None)
+        for key in sorted(rows) if at is None else rows:
+            row = rows[key]
             kind = row["kind"]
             if kind == "verdict":
                 self.verdict_ids.add(key)
@@ -151,6 +147,39 @@ class View:
         for child, parents in self.dependencies.items():
             for parent in parents:
                 self.consumers[parent].add(child)
+
+    def _read(self, ids, *, live):
+        """Read each id once, recording unreadable ones in ``errors``.
+
+        A directory listing taken while records are being published may show a
+        new record but not an older parent of it. Records are immutable and
+        cite only parents that existed before them, so a live view also reads
+        every cited parent the listing omitted, recursively. A parent that is
+        not in the store stays absent and ``require_complete`` reports it. A
+        pinned view reads exactly its verdict's inventory and nothing more.
+        """
+        rows, queue = {}, list(dict.fromkeys(ids))
+        listed, seen = set(queue), set(queue)
+        for key in queue:  # Grows while live parents are found.
+            try:
+                row = self.store.get(key)
+            except (Error, KeyError, TypeError) as exc:
+                if key not in listed and getattr(exc, "code", None) == "not_found":
+                    continue
+                self.errors[key] = Error("corrupt", f"Unreadable record {key}: {exc}")
+                continue
+            if live:
+                for parent in row["parents"]:
+                    if parent not in seen:
+                        seen.add(parent)
+                        queue.append(parent)
+            try:
+                check_index_fields(row)
+            except (Error, KeyError, TypeError) as exc:
+                self.errors[key] = Error("corrupt", f"Unreadable record {key}: {exc}")
+                continue
+            rows[key] = row
+        return rows
 
     def get(self, key):
         if key in self.errors:

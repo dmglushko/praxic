@@ -51,7 +51,6 @@ class TableTest(unittest.TestCase):
             name,
             graph,
             cwd=self.root,
-            engine="local",
             policy=Policy(reuse={"*": {"mode": "content"}}),
         ).run()
 

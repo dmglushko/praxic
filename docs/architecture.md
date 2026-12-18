@@ -65,17 +65,27 @@ downstream claims. Reuse creates no fresh execution or timing.
 
 ## File graphs and scientific objects
 
-A [submission](engines.md) freezes a graph of stages and a policy.
-The local scheduler launches a process per node. Its inputs name receipts from
-dependencies. The worker resolves upstream artifacts, observes the host
+A [submission](engines.md) freezes a graph of stages, a job limit and a policy.
+[AiiDA](engines/aiida.md) schedules the graph and enforces dependencies.
+Each active node has its own workflow lock.
+The worker resolves upstream artifacts from their receipts, observes the host
 after applying placement, and runs an isolated step of the local workflow.
 This keeps cache binding and interrupted attempts in one implementation.
+Concurrent stages can publish a parent and its child during one directory
+scan. A live graph view follows any omitted parent IDs back to the immutable
+records. A view pinned to a verdict reads only its saved inventory.
+
 On successful completion Praxic checks the scheduler's records against
 the graph. A `manager_run` ties the submission to the scheduled steps and
-a portable summary of native evidence. Code, inputs and selected library
-identities can outlive the working directory. Past runs from other schedulers
+a portable summary of native evidence. Version 2 of the local report
+records command intervals and dependency IDs. Inspection reconstructs peak
+overlap and checks it against the saved limit. Version 1 remains serial
+even if the original submission requested several slots.
+
+Code, inputs and selected library identities can outlive the working
+directory. Past runs from other schedulers
 use their original evidence checks. Their saved plans are read-only until
-the researcher derives a separate local plan with `configure`.
+the researcher derives a separate AiiDA plan with `configure`.
 
 An [experiment](experiments.md) can preserve a runnable plan or describe
 observations from a completed study. Reopening a plan checks the code and
@@ -91,7 +101,16 @@ a proof of its formal proposition. The statement ID remains unchanged.
 A proof binds that statement to its ordered premises. Its generated Lean
 challenge and submitted solution are distinct hashed files.
 
+For [ordinary Lean projects](lean-projects.md), a project record pins the
+source files, toolchain, generated bindings and inspection report. Each
+declaration has its own record. Its references resolve within that project
+version. An authored theorem also has a statement, a proof and a justification
+link. Resolving a discovered axiom creates a separate justification.
+Following either kind of link takes a reader to the supporting objects.
+
 Current support starts at available results and active unchecked assumptions.
+Discovered assumptions need a live justification. An open objection or a
+withdrawal blocks the affected object.
 Each checked proof with live premises makes its target available. Repeat
 until nothing changes. This allows multiple proofs and prevents a cycle
 from supporting itself. A withdrawal blocks use of its target. It leaves

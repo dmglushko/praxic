@@ -1,12 +1,10 @@
 """Audit a saved P2 experiment that ran three times through an isolated Slurm controller.
 
-Only the read-only checks remain here. The launcher and the managers it drove are kept on
-the dm/lean-workflow-managers branch.
+This audit reads the saved campaign. Its original launcher is in revision 1693c41.
 """
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -35,26 +33,6 @@ def options(prefix):
     from graph import TOOLS, Options
 
     return Options(degrees=(2,), tools=TOOLS, prefix=prefix)
-
-
-def controller(session, jobs):
-    """Match the job inventory to actual submissions and launches, allowing no extras."""
-    pattern = r"JobId=(\d+) SLUID=(\S+)"
-    base = session / "slurm"
-    config = (base / "controller.conf").read_text().splitlines()
-    require(
-        "SLURM_VERSION = 25.11.4" in config and "MinJobAge = 3600 sec" in config,
-        "Slurm setup changed",
-    )
-    submitted = re.findall(
-        r"_slurm_rpc_submit_batch_job: " + pattern, (base / "slurmctld.log").read_text()
-    )
-    launched = re.findall("Launching batch " + pattern, (base / "slurmd.log").read_text())
-    require(
-        sorted(submitted) == sorted(launched) == sorted((str(i), s) for i, s in jobs)
-        and len({i for i, _ in jobs}) == len({s for _, s in jobs}) == len(jobs),
-        "Missing, duplicated or unexpected Slurm work",
-    )
 
 
 def inspect(root, project, native):
@@ -125,7 +103,7 @@ def inspect(root, project, native):
             "ceiling_ppb": row["l2_rel_ceil_ppb"],
             "relative_residual": row["relative_residual"],
         }
-    controller(root / "session", jobs)
+    receipts.controller(root / "session", jobs)
     return data, g, plan, rows
 
 

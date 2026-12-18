@@ -1,0 +1,205 @@
+# From ordinary Lean to experimental evidence
+
+For new runs, [set up AiiDA](engines.md) and export `PRAXIC_MANAGER_PYTHON`.
+Inspection and proof replay do not require the scheduler.
+
+Start with a Lean file or with a Praxic observation. Both routes give you
+the same scientific records. A theorem can check in Lean while a measurement
+or an assumption it uses is disputed. Read the deduction and the current
+support together.
+
+Use Python 3.11+ on Linux and the [Lean 4.37.0 release and sandbox](formal.md#verify-the-proof).
+Only import and replay code and dependencies you trust. Lean can run code
+while compiling a module. No change to Lean, server or custom syntax is needed.
+
+## Run a complete example
+
+From the checkout, set the path to the release root containing `bin` and `lib`.
+
+```bash
+export PRAXIC_LEAN_TOOLCHAIN=/path/to/lean-4.37.0-linux
+work=$(mktemp -d)
+python3 -B examples/science/lean_project.py "$work/study" \
+  --toolchain "$PRAXIC_LEAN_TOOLCHAIN" > "$work/ids.json"
+study_id() {
+  python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$work/ids.json" "$1"
+}
+study_science() {
+  python3 -B -m praxic_evidence --root "$work/study" science "$@"
+}
+study_science brief "$(study_id statement)"
+study_science lean-source "$(study_id proof)"
+study_science what-if "$(study_id reference)"
+study_science replay "$(study_id downstream)" --snapshot "$(study_id snapshot)" \
+  --toolchain "$PRAXIC_LEAN_TOOLCHAIN" --require-supported
+```
+
+The [driver](../examples/science/lean_project.py) runs two sums and a reduction.
+The recorded numerator is $166650$. The question is whether the midpoint
+estimate for the integral of $x^2$ over $[0,1]$ differs from $1/3$ by less
+than $0.0001$. For a numerator $q$ and denominator $500000$, that means
+$|3q-500000| < 150$.
+
+Open [Model.lean](../examples/science/lean/Model.lean). The theorem
+`Midpoint.observed` proves the bound for the recorded integer.
+`Midpoint.bound` uses an extra premise to identify that reading with the
+intended numerator. [Decision.lean](../examples/science/lean/Decision.lean)
+uses the bound in another theorem.
+
+Praxic initially records the premise as unresolved. The driver cites a
+frozen copy of the experiment code and records why the author accepts the
+interpretation for this run. Both conclusions gain support. Previewing
+withdrawal of the citation removes support from both. The arithmetic about
+the recorded integer still holds.
+
+## Start with your own Lean code
+
+A project can use plain Lean without any generated imports. With the CLI
+[installed](../README.md#try-it), try a single file in a new directory.
+
+```bash
+trial=$(mktemp -d)
+cat > "$trial/Sensor.lean" <<'LEAN'
+namespace Sensor
+opaque reading : Int
+axiom calibrated : reading ≤ 25
+theorem small : reading < 26 := Int.lt_of_le_of_lt calibrated (by decide)
+end Sensor
+LEAN
+praxic --root "$trial" --json science import-lean "$trial/Sensor.lean" \
+  --scope "sensor A, batch 7" --toolchain "$PRAXIC_LEAN_TOOLCHAIN" > "$trial/import.json"
+premise=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["assumptions"]["Sensor.calibrated"])' "$trial/import.json")
+claim=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["statements"]["Sensor.small"])' "$trial/import.json")
+praxic --root "$trial" science brief "$claim"
+praxic --root "$trial" science accept "$premise" --reason "Take the calibration on trust for this trial"
+praxic --root "$trial" science brief "$claim"
+```
+
+The theorem moves from `unsupported` to `supported`. The deduction was
+`verified` in both cases. Accepting a premise records a judgement. It does
+not prove the premise. To cite evidence instead, use
+`science support ID --evidence ID --reason TEXT`. Repeat `--evidence` for
+items needed together. Separate justifications provide alternative paths.
+
+## Start with Praxic
+
+Given a [Result](science.md#read-a-decimal-from-an-existing-result) named
+`reading` in an open `Science` instance `g`, create a target and export a module.
+
+```python
+from praxic_evidence.science import quantity
+
+scope = g[reading]["scope"]
+goal = g.hypothesis("Below 26", f"{quantity(reading)} < 26", scope=scope)
+g.export_lean("Research", {"east": reading, "goal": goal})
+```
+
+Write `Research/Model.lean` for a reading of 25.
+
+```lean
+import Praxic
+open Praxic
+
+axiom calibration : east_quantity ≤ east
+theorem observed : east < 26 := by rw [east_eq]; decide
+theorem bound : goal := Int.lt_of_le_of_lt calibration observed
+```
+
+Then import the directory. Supply the trusted release root as `toolchain`.
+
+```python
+ids = g.import_lean("Research", toolchain=toolchain,
+                    reasoning={"bound": "Use the calibration to bound the actual quantity."})
+assert ids["statements"]["bound"] == goal
+a = ids["assumptions"]["calibration"]
+ref = g.reference("Calibration report", source="report.pdf", locator="Table 2", scope=scope)
+link = g.support(a, evidence=[ref], reasoning="The certificate covers this batch.")
+g.note("Check the date of the next calibration.", about=[a])
+objection = g.object(link, reason="Does the certificate cover this run date?")
+g.resolve(objection, reason="The run is inside the validity period in Table 2.")
+print(g.what_if(ref))
+```
+
+The scope must agree across the objects. A standalone import defaults to
+the study name. With an export Praxic infers its scope. Scope labels cannot
+establish that a single batch justifies a universal claim. Read the actual
+proposition before accepting it.
+
+| Exported object | What the Lean author gets |
+| --- | --- |
+| Integer Result `east` | `east` is an opaque readout indexed by the exact Result ID. `east_eq` gives its recorded value. `east_quantity` names a separate interpreted quantity. |
+| Assumption | An axiom tied to the existing premise, or its original Lean declaration. |
+| Hypothesis | A proposition. A theorem whose type is that alias attaches to the same statement after a kernel type comparison. |
+| Supported conclusion | The original checked theorem and its modules, or the earlier conditional proof applied to its premises. |
+
+Use a fresh directory and a different module name such as
+`g.export_lean("Next", {"prior": goal}, module="Earlier")` when the original
+module is already named `Praxic`. Import `Earlier` and use `Earlier.prior`.
+Exports preserve public names and refuse to overwrite differing files.
+Experiments enter through Results. References and notes remain in Praxic.
+
+## Match existing objects
+
+- For independent code, pass `targets={"Sensor.small": goal}` to
+  `import_lean`, or `--target Sensor.small=ID` on the CLI. This also works for
+  an axiom and a matching Praxic Assumption. A type mismatch stops import.
+- If an exported proposition was already present when the proof was checked,
+  use `g.justify(goal, theorem=proof_id, reasoning="...")` to add the link
+  afterwards. A unique theorem name also works. A previously unseen target
+  needs an import with `targets` so Lean can compare the types.
+- Use `lean=True` with `g.hypothesis` or `g.assume` for a Lean proposition
+  beyond the [fixed proof language](science.md#formal-language-and-trust).
+  It elaborates separately with Lean's default imports and the Praxic
+  symbols returned by `readout`, `quantity` and `fact`. Put project-specific
+  definitions in ordinary Lean files.
+- Two readings of 25 retain different IDs. A bare 25 acquires no provenance.
+  For a hand-written `def copied : Int := 25`, use
+  `g.link_result(ids["declarations"]["copied"], reading)` or
+  `science link-result DECLARATION RESULT`. This records checked agreement
+  for an integer literal of type `Int` or `Nat`. Withdrawing the observation
+  leaves an independent arithmetic proof about the copied number intact.
+
+## Inspect dependencies
+
+Each declaration gets a file under `.praxic/records/<id>.json`. A project
+theorem, including an intermediate lemma, has a statement, proof and
+Justification with separate IDs. Matching an existing statement reuses
+its ID. Editing source creates a new project version. Reimporting identical
+inputs preserves existing IDs and withdrawals.
+
+| Command after `praxic --root DIR science` | What to look for |
+| --- | --- |
+| `brief ID` | The proposition, key definitions, proof paths, conditions and assumptions. Use global `--json` for full IDs. |
+| `catalog --math --role Definition` | Individual declarations, including library declarations. Use `--text` to narrow by name. |
+| `lean-source PROOF_ID` | The captured module, source range, elaborated type and proof term. Library records identify the module and pinned release or compiled file. |
+| `trace ID --files` | Follow the argument back through the proof, premises, readings, artifacts and workers. |
+| `impact ID` | Follow uses of a declaration or scientific object forward. |
+| `what-if ID` | See which conclusions lose support and which retain another argument. |
+
+Type and body references come from elaborated constants. Editor references
+in `source_uses` can include names erased during elaboration. These references
+and checked agreements are available for inspection without adding logical
+premises. Conditions on a theorem remain conditions. A proof reaching
+`sorryAx` stays incomplete, including through private lemmas. Exporting
+such a hypothesis exposes its type so a later file can prove it. Praxic
+reports `propext`, `Quot.sound` and `Classical.choice` as foundations.
+Extra axioms, including those generated by `native_decide`, need review.
+
+## What replay checks
+
+Ordinary reads use saved records and recheck evidence bytes. Explicit import
+and replay compile captured sources offline, run the release's `leanchecker`
+on the local modules, and inspect Lean's private environment. Replay compares
+the fresh declaration graph against the saved one and re-evaluates support.
+Use a separately trusted [inventory digest](science.md#verify-a-handoff)
+and `--require-supported` for a handoff. The fixed proof term workflow
+continues to use the existing comparator.
+
+This prototype accepts one standalone file or a directory rooted at the
+module search path. It rebuilds all local Lean modules and ignores stale
+local build outputs. It captures the Lake manifest and existing compiled
+libraries in `.lake/packages/*/.lake/build/lib/lean`. Those dependencies and
+the release are trusted inputs. Praxic neither downloads packages nor runs
+custom Lake build steps. The build budget is 90 seconds per project.
+The tests cover small projects and a separately built library. Full Mathlib,
+custom native plugins and large builds have not been tested.
