@@ -18,5 +18,8 @@ praxic = "praxic_evidence.cli:main"
 [tool.setuptools]
 packages = ["praxic_evidence", "praxic_evidence.engines", "praxic_evidence.instruments"]
 
+[tool.setuptools.package-data]
+praxic_evidence = ["*.lean"]
+
 [tool.ruff]
 line-length = 100

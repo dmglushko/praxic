@@ -184,8 +184,8 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(new.record["stage_seconds"], 60)
         self.assertEqual(new.record["jobs"], 3)
         self.assertEqual(new.record["materials"], plan.record["materials"])
-        self.assertEqual(new.record["engine"], "local")
-        self.assertEqual(plan.record["engine"], "local")
+        self.assertEqual(new.record["engine"], ENGINES[0])
+        self.assertEqual(plan.record["engine"], ENGINES[0])
         for engine in ENGINES:
             selected = command(self.root, "configure", plan.id, "--engine", engine)
             self.assertEqual(g.open_experiment(selected["id"]).record["engine"], engine)

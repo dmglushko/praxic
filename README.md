@@ -1,6 +1,15 @@
 # Praxic
 
-This comparison branch adds the [Parsl adapter](docs/engines/parsl.md) to the [local runner](docs/engines.md).
+This branch uses [Parsl](docs/engines/parsl.md) for new file graphs.
+Follow the setup guide, then point Praxic at the manager environment.
+
+```bash
+export PRAXIC_MANAGER_PYTHON="$HOME/.cache/praxic/fieldtrial/parsl/venv/bin/python"
+```
+
+[Run a graph](docs/engines.md) or [connect it to Lean](docs/lean-projects.md).
+You can inspect saved runs from any manager without installing it. Plans
+from Praxic’s native scheduler are read-only on this branch.
 
 Praxic records computational experiments and checks what their results support.
 An external agent chooses what to run. Another agent can ask which assumptions a
@@ -15,15 +24,16 @@ checks a proof under its stated premises. An **Assumption** remains unchecked.
 A **Note** preserves context. A conclusion can support the next proof, and a
 withdrawn premise can cut off one line of support while another survives.
 
-Praxic runs [file dependencies on one Linux host](docs/engines.md).
+You can also [write ordinary Lean files](docs/lean-projects.md). Export
+observations and hypotheses as importable modules, or start with your own
+Lean project. Praxic follows the proofs back to individual assumptions,
+definitions and experiments. An unfamiliar axiom starts unresolved.
+
+Parsl schedules the stages. Praxic records each worker and its outputs.
 Placement, recording, reuse and comparison have separate policies.
 You can still inspect results from the [Poisson manager comparison](docs/evaluation.md)
-without installing the original schedulers. The runnable comparison and
-its Slurm fixtures are preserved on `dm/lean-workflow-managers` at `1693c41`.
-
-The previous Studio and workflow implementation is preserved on the local
-branch `dm/pre-ai-first` at [dc6cbc8](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9).
-The two data formats are separate.
+without installing the original schedulers. See the [comparison guide](docs/evaluation.md#reopen-a-comparison-implementation)
+for the source revision of the original launchers and Slurm fixtures.
 
 ## Try it
 
@@ -53,14 +63,14 @@ code digest from the trace and run `evidence impact --digest DIGEST`.
 For a separate installation use `python3 -m venv /path/to/venv` and
 `/path/to/venv/bin/python -m pip install .`. The console command is
 `/path/to/venv/bin/praxic`. The core needs only the Python standard library.
-Install Lean separately for proofs. Use a separate
-environment from the legacy CLI, which has the same command name.
+Install Lean separately for proofs.
 
 ## Read the record
 
 - [Find a result, replay a proof and preview a change](docs/handoff.md)
 - [Save a reusable experiment](docs/experiments.md) and [configure its policies](docs/policies.md)
 - [Propose statements, cite papers, check deductions and replay saved proofs](docs/science.md)
+- [Trace an ordinary Lean project to its experimental results](docs/lean-projects.md)
 - [Run a file graph, set CPU masks, track libraries and inspect recorded evidence](docs/engines.md)
 - [Reproduce the screened-slab experiments](examples/engines/README.md)
 - [Plan, run, cache and resume a workflow](docs/workflows.md)

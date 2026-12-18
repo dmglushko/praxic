@@ -1,5 +1,8 @@
 # Review a conclusion and test a change
 
+For new runs, [set up Parsl](engines.md) and export `PRAXIC_MANAGER_PYTHON`.
+Inspection and proof replay do not require the scheduler.
+
 Start with the **statement ID** and a separately trusted **inventory digest**.
 The statement identifies the proposition. The inventory fixes which records,
 including withdrawals and competing proofs, the reviewer should see.

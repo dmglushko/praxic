@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the five-mesh Poisson study with local Praxic, then correct and extend its handoff.
+# Run the five-mesh Poisson study with Parsl, then correct and extend its handoff.
 set -euo pipefail
 if [[ $# != 1 ]]; then
     echo "Usage: study.sh OUTPUT" >&2
@@ -10,6 +10,7 @@ cd "$(dirname "$0")/../.."
 repo=$PWD
 lab=${PRAXIC_LAB:-"$HOME/praxic-lab"}
 prefix=${PRAXIC_FIELDTRIAL:-"$HOME/.cache/praxic/fieldtrial"}
+export PRAXIC_MANAGER_PYTHON=${PRAXIC_MANAGER_PYTHON:-"$prefix/parsl/venv/bin/python"}
 py=${POISSON_PYTHON:-"$HOME/.venvs/poisson-praxic/bin/python"}
 lean=${PRAXIC_LEAN_TOOLCHAIN:-"$prefix/lean/lean-4.37.0-linux"}
 cpu=${PRAXIC_CPU:-$("$py" -c 'import os; print(min(os.sched_getaffinity(0)))')}
@@ -19,7 +20,7 @@ mkdir -m 700 "$out"
 
 project="$lab/poisson"
 PYTHONPATH="$repo:$project/python" taskset -c "$cpu" "$py" -B \
-    "$project/scripts/praxic_trial/matrix.py" --engine local --five-mesh \
+    "$project/scripts/praxic_trial/matrix.py" --engine parsl --five-mesh \
     --profile adiak+hwloc+spack --prefix "$prefix" --cpu "$cpu" --output "$out/evidence"
 table=$(cat "$out/evidence/measurements.id")
 "$py" -B examples/science/demo.py "$out/evidence" --table "$table" --toolchain "$lean" \

@@ -54,6 +54,53 @@ class ExperimentTest(unittest.TestCase):
         }
         return self.graph.plan("Add the offset", **(options | kw))
 
+    def test_branch_default_uses_available_slots_and_respects_explicit_limits(self):
+        stages = [dispatch.Stage(f"add{i}", self.stage.step) for i in range(6)]
+        masks = Policy(placement={"cpus": [2, 4]})
+        with patch("os.sched_getaffinity", return_value=set(range(8))):
+            self.assertEqual(self.plan().record["jobs"], 1)
+            saved = self.plan(stages=stages)
+            self.assertEqual(saved.record["jobs"], 4)
+            self.assertEqual(self.plan(stages=stages, policy=masks).record["jobs"], 2)
+            self.assertEqual(self.plan(stages=stages, jobs=1).record["jobs"], 1)
+            self.assertEqual(self.plan(stages=stages, jobs=6).record["jobs"], 6)
+        with patch("os.sched_getaffinity", return_value={2}):
+            self.assertEqual(self.plan(stages=stages, policy=masks).record["jobs"], 1)
+            self.assertEqual(saved.configure().id, saved.id)
+            self.assertEqual(saved.configure(jobs=1).record["jobs"], 1)
+        for invalid in (False, 0, -1, 1.5, "2"):
+            with self.subTest(jobs=invalid), self.assertRaises(Error):
+                self.plan(stages=stages, jobs=invalid)
+
+    @patch("os.sched_getaffinity", return_value={0, 1, 2, 3})
+    def test_default_respects_node_pinning_cuda_and_changed_placement(self, _affinity):
+        stages = [dispatch.Stage(f"add{i}", self.stage.step) for i in range(4)]
+        saved = self.plan(stages=stages)
+        self.assertEqual(saved.record["jobs"], 4)
+        for masks, expected in (
+            ([[0], [0], [0], [0]], 1),
+            ([[0], [0], [2], [3]], 1),
+            ([[0, 1], [0, 1], [2], [3]], 2),
+            ([[0], [1], [2], [3]], 4),
+        ):
+            nodes = {stage.id: mask for stage, mask in zip(stages, masks, strict=True)}
+            policy = Policy(placement={"cpus": [0, 1, 2, 3], "nodes": nodes})
+            with self.subTest(masks=masks):
+                self.assertEqual(self.plan(stages=stages, policy=policy).record["jobs"], expected)
+                self.assertEqual(saved.configure(policy=policy).record["jobs"], expected)
+        for restricted in (
+            Policy(placement={"cpus": [0]}),
+            Policy(placement={"cuda_device": "GPU-00000000-0000-0000-0000-000000000000"}),
+            Policy(record=["cuda"]),
+        ):
+            with self.subTest(policy=restricted):
+                narrow = saved.configure(policy=restricted)
+                self.assertEqual(narrow.record["jobs"], 1)
+                self.assertEqual(narrow.configure(policy=self.policy).record["jobs"], 1)
+                self.assertEqual(saved.configure(policy=restricted, jobs=3).record["jobs"], 3)
+                self.assertEqual(self.plan(stages=stages, policy=restricted).record["jobs"], 1)
+        self.assertEqual(saved.record["jobs"], 4)
+
     def test_restored_bytes_history_cache_and_selection(self):
         plan = self.plan()
         self.assertEqual(self.plan().id, plan.id)
@@ -94,7 +141,7 @@ class ExperimentTest(unittest.TestCase):
 
     def test_retry_after_failed_manager_is_auditable(self):
         plan = self.plan()
-        with patch("subprocess.run", side_effect=FileNotFoundError), self.assertRaises(OSError):
+        with patch("subprocess.Popen", side_effect=FileNotFoundError), self.assertRaises(OSError):
             plan.run("failure")
         history = plan.history()[0]
         self.assertEqual(history["runs"], [])
@@ -125,7 +172,7 @@ class ExperimentTest(unittest.TestCase):
                 self.assertEqual(parse(graph.read_file(file))["total"], 5)
                 continue
             with (
-                patch("subprocess.run", side_effect=AssertionError("unexpected execution")),
+                patch("subprocess.Popen", side_effect=AssertionError("unexpected execution")),
                 self.assertRaisesRegex(Error, "location") as caught,
             ):
                 moved.run("first")
@@ -179,6 +226,16 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(invoke("history", plan.id), plan.history())
         with self.assertRaises(Error):
             g.catalog(snapshot=catalog["snapshot"])
+        multi = self.plan(
+            stages=[dispatch.Stage(f"x{i}", self.stage.step) for i in range(4)], jobs=4
+        )
+        cpu = str(min(os.sched_getaffinity(0)))
+        narrow = invoke("configure", multi.id, "--cpus", cpu)
+        self.assertEqual(narrow["jobs"], 1)
+        self.assertEqual(g.open_experiment(narrow["id"]).record["jobs"], 1)
+        explicit = invoke("configure", multi.id, "--cpus", cpu, "--jobs", "2")
+        self.assertEqual(explicit["jobs"], 2)
+        self.assertEqual(g.open_experiment(explicit["id"]).record["jobs"], 2)
 
     def test_alternate_policy_reuses_definition_without_reading_workdir(self):
         plan = self.plan()
@@ -199,11 +256,11 @@ class ExperimentTest(unittest.TestCase):
                 self.assertEqual(selected.id, self.plan(engine=engine).id)
                 self.assertEqual(selected.configure().id, selected.id)
                 self.assertEqual(selected.record["materials"], plan.record["materials"])
-                self.assertEqual(selected.configure(engine="local").id, plan.id)
+                self.assertEqual(selected.configure(engine=dispatch.DEFAULT_ENGINE).id, plan.id)
         with self.assertRaises(Error):
             plan.configure(engine="unknown")
 
-    def test_historical_plans_require_an_explicit_local_copy(self):
+    def test_historical_plans_require_an_explicit_branch_copy(self):
         plan = self.plan()
         fields = {k: v for k, v in plan.record.items() if k not in METADATA}
         store = self.graph.store
@@ -216,7 +273,7 @@ class ExperimentTest(unittest.TestCase):
                 parents=plan.record["parents"],
             )
             before = store.ids()
-            with self.subTest(engine=engine), patch("subprocess.run") as launch:
+            with self.subTest(engine=engine), patch("subprocess.Popen") as launch:
                 old = self.graph.open_experiment(record["id"])
                 self.assertEqual(old.history(), [])
                 with self.assertRaises(Error) as caught:
@@ -227,9 +284,9 @@ class ExperimentTest(unittest.TestCase):
                 self.assertEqual(old.configure().id, plan.id)
                 self.assertEqual(old.record["engine"], engine)
                 launch.assert_not_called()
-        local = old.configure()
-        report = local.report(local.run("continued"))
-        self.assertEqual(report["engine"], "local")
+        selected = old.configure()
+        report = selected.report(selected.run("continued"))
+        self.assertEqual(report["engine"], dispatch.DEFAULT_ENGINE)
         self.assertTrue(report["nodes"]["add"]["fresh"])
         self.assertEqual(old.history(), [])
 

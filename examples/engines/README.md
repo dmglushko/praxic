@@ -1,14 +1,14 @@
 # Reproduce the Poisson experiments
 
-[Results and recommendations](../../docs/evaluation.md) · [Choosing a manager](../../docs/engines.md) · [Science API](../../docs/science.md)
+[Results and recommendations](../../docs/evaluation.md) · [Local execution](../../docs/engines.md) · [Science API](../../docs/science.md)
 
 The shortest path is to inspect the saved handoff. A fresh five-mesh study
-runs with the local Praxic runner and needs the Poisson programs, three
-instruments and Lean. The original comparison of six workflow managers,
-its launchers and the Slurm fixture are kept on the
-`dm/lean-workflow-managers` branch at `1693c41`. Here you can still audit
-the saved comparison without running a solver or a manager. Run these
-commands in Bash from a trusted Praxic checkout on Linux. Use a new
+runs with [Parsl](../../docs/engines/parsl.md) and needs the Poisson programs, three
+instruments and Lean. The [comparison guide](../../docs/evaluation.md#reopen-a-comparison-implementation) identifies
+the revision containing the six managers’ launchers and Slurm fixture.
+You can audit the saved comparison without running a solver or a manager.
+For fresh runs, [configure the manager interpreter](../../docs/engines.md) first.
+Run these commands in Bash from a trusted Praxic checkout on Linux. Use a new
 directory for each study.
 
 ## Inspect the saved result
@@ -45,15 +45,14 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 "$py" -B examples/science/correct_slab.
 
 ## Run the five meshes again
 
-[study.sh](study.sh) solves each mesh as a serial local Praxic graph in the
+[study.sh](study.sh) solves each mesh as a Parsl graph in the
 shared Poisson checkout and makes a portable copy of the initial history.
 Five further local jobs then consume the stored meshes and solutions. They
 correct an unsupported assumption about quadrature without repeating any
 solver. Finally, [a new field analysis](../../docs/extend.md) combines
 fresh observations and the earlier conclusion in a new Lean proof. The
 output includes each history, its inventory digest and a fresh proof replay.
-The saved trial ran the five meshes through Parsl. The script now uses the
-local runner for the same stages.
+The saved trial ran the five meshes through Parsl. This script uses Parsl.
 
 ```bash
 base=$(mktemp -d)
@@ -72,6 +71,40 @@ The unchecked model correspondence and the exact rounding calculation are
 described in [the derivation](../../docs/slab-integral.md). Use
 [the midpoint example](../../docs/science.md#start-with-a-computed-result)
 for a three-step, single-host trial without Poisson.
+
+## Check local parallel execution
+
+The four smaller meshes from the five-mesh study can run as independent
+branches in a single graph. Use four allowed logical CPUs on distinct
+physical cores. Their order assigns a core to each mesh. The commands use
+the Poisson checkout and installation
+paths described below. Run them from the Praxic checkout, with `base` from
+the preceding example.
+
+```bash
+project="$HOME/praxic-lab/poisson"
+py="$HOME/.venvs/poisson-praxic/bin/python"
+trial="$project/scripts/praxic_trial"
+cpus=(2 4 6 8)
+mask=$(IFS=,; echo "${cpus[*]}")
+for jobs in 1 4; do
+  run="$base/four-mesh-$jobs"
+  OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+    PYTHONPATH="$PWD:$project/python:$trial" taskset -c "$mask" "$py" -B \
+    "$trial/parallel.py" --engine parsl --output "$run" --cpus "${cpus[@]}" --jobs "$jobs"
+  python3 -B -m examples.engines.parallel "$run" --verify "$base/study/handoff"
+done
+```
+
+The [check](parallel.py) reopens all 34 stages and 60 edges, checks CPU
+placement and compares six output hashes per mesh with the independent
+handoff. In archived local version 2 reports, `peak_jobs` counts overlapping stage commands,
+`command_peak` counts the programs they started and `solver_peak` counts
+only the inner solves. A four-slot request permits a peak of four.
+Workload timing determines the actual overlap. Keep the trial directory
+intact to recheck the original receipts. To run the optional regression
+test, set `PRAXIC_PARALLEL` to the trial directory and
+`PRAXIC_POISSON_HANDOFF` to the five-mesh handoff.
 
 ## Audit the saved comparison
 
@@ -117,8 +150,8 @@ native=$("$py" -c 'import json, sys; print(json.load(open(sys.argv[1]))["setting
   --project "$HOME/praxic-lab/poisson" --native "$native"
 ```
 
-To launch any of these campaigns again, check out the archive branch with
-its Poisson comparison worktrees and follow its copy of this guide.
+For the combined campaign, use the [comparison revision](../../docs/evaluation.md#reopen-a-comparison-implementation)
+with its Poisson worktrees and follow its copy of this guide.
 
 ## Keep Poisson in charge of the sweep
 
@@ -134,7 +167,7 @@ taskset -c 2,4,6,8 "$py" -B -m examples.engines.grouped "$base/group" --cores 4
 "$py" -B -m examples.engines.grouped "$base/group" --verify "$base/study/handoff"
 ```
 
-The local runner launches the sweep as one fresh step. Praxic sees the
+Parsl launches the sweep as one fresh step. Praxic sees the
 allocation at the wrapper and one execution. Poisson owns the inner graph
 and its one- or four-core budget, and keeps the per-stage provenance inside
 its reports. Praxic cannot recover or reuse a single inner stage via its own
@@ -146,7 +179,7 @@ meshes. Use the independent integral analysis for claims about the field.
 - `PRAXIC_LAB` defaults to `$HOME/praxic-lab`. Its `poisson` checkout is
   the Poisson comparison branch descended from `dm/praxic-trial` at
   `2b02538c`. Configure the build before compiling. From that checkout run
-  `cmake --preset local -DPython3_EXECUTABLE="$POISSON_PYTHON"`,
+  `cmake --preset local -DPython3_EXECUTABLE="${POISSON_PYTHON:-$HOME/.venvs/poisson-praxic/bin/python}"`,
   `cmake --build --preset local --parallel 3`, then test the build.
 - `POISSON_PYTHON` defaults to `$HOME/.venvs/poisson-praxic/bin/python`.
   Use the Poisson `requirements-runner.txt` pin for that project. The trial

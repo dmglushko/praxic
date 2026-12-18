@@ -18,9 +18,17 @@
 7. **Manager comparison.** Run the same [Poisson experiments](evaluation.md)
    through five external managers and the existing runner. Test CPU placement,
    software identity, reuse, recovery, scaling and a local Slurm allocation.
+8. **Native parallel execution.** Run [ready stages](engines.md) on one host
+   under a job limit. Verify observed overlap and preserve the original
+   serial interpretation of archived experiments.
+9. **Ordinary Lean projects.** [Import Lean files or export observations](lean-projects.md)
+   as modules. Trace a theorem to the experiments and axioms it uses. Record
+   why an assumption is accepted and check what survives its withdrawal.
 
-All seven milestones have local checks. The core workflow, proof and
-[handoff](handoff.md) run locally. The comparison and single-host Slurm
-launchers remain on `dm/lean-workflow-managers` at `1693c41`. This checkout
-retains their evidence checks. Production clusters, a graphical interface
-and automatic resolution of nested disputes remain outside this trial.
+These milestones describe main. This branch uses [Parsl](engines/parsl.md)
+for new plans and keeps the evidence readers for native runs and the
+[manager comparison](evaluation.md). Try the [handoff](handoff.md)
+or run the single-host [Slurm fixture](engines/slurm.md).
+
+Production clusters, a graphical interface and automatic resolution of
+nested disputes remain outside this trial.

@@ -65,7 +65,7 @@ coverage yourself. A missing combination cannot be inferred from the runs.
 | Upstream computations | `upstream.left` or the whole `upstream` map when the producing policy retained upstream identities. Equal input bytes alone do not identify their generating computation. |
 | Invocation | `argv`, `executable`, `executable_target`, `executable_digest`, `environment` and `timer`. Match code and inputs separately from the interpreter. |
 | Worker observations | `affinity`, `cpu_model`, `architecture`, `hostname`, `libraries.libblas.so.3`, `hwloc.topology_digest`, `spack.spec_digest` when recorded. |
-| Producer scheduling | `manager`, `placement.requested_jobs`, and `placement.cpus` for an explicit node mask. Fresh runs can also supply `manager_version`, `placement.effective_jobs` and `placement.coordinator_affinity`. A requested mask or coordinator affinity does not establish worker affinity. |
+| Producer scheduling | `manager`, `placement.requested_jobs`, and `placement.cpus` for an explicit node mask. Fresh runs can also supply `manager_version`, `placement.effective_jobs` and `placement.coordinator_affinity`. Local version 2 adds `placement.peak_jobs` for actual stage overlap. A requested mask or coordinator affinity does not establish worker affinity. |
 
 `command` reads the worker's elapsed nanoseconds for the launched command,
 including any wrapper. For the measured Poisson process choose
@@ -77,6 +77,12 @@ This includes problem and solver digests, configuration, degree, ranks, threads,
 timer, instrumentation and hardware and software observations. Require any
 additional controls relevant to the question, such as manager or command flags.
 Use `vary` for the intended difference and remove it from `match`.
+
+Matching affinity alone cannot establish that a solver had exclusive use
+of a CPU. For isolated local timings, run with `jobs=1` or allocate
+separate cores. On a version 2 run, `placement.peak_jobs` describes the
+whole graph. It cannot identify which stages competed with one particular
+solve.
 
 The optional topology and software probes can report `"unobserved"`.
 This projection records those fields as null and lists them in `missing`, so
