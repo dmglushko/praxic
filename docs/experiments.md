@@ -6,6 +6,8 @@ A [measurement table](science.md#connect-a-workflow) records which actual
 runs supply a set of results. Both appear as **Experiment** in the project
 catalog. Only a plan has `saved_plan=true`.
 
+New plans use [redun](engines.md). Set `PRAXIC_MANAGER_PYTHON` before running them.
+
 ## Save a plan without launching a worker
 
 Run the following from the repository root in a trusted checkout. This
@@ -57,8 +59,16 @@ first = plan.run("n50")
 reading = plan.result(first, node="combine", output="reading.json", metric="numerator")
 file = plan.file(first, node="combine", output="reading.json", text="Raw sum")
 print(g[reading]["value"], g.read_file(file))  # 166650 and the exact JSON
+print(plan.report(first)["placement"])  # Job limits and coordinator CPUs
 print(plan.history())
 ```
+
+Here `jobs=2` requests up to two slots. Omitting `jobs` saves a
+[CPU-aware limit](engines.md#set-a-job-limit) of up to four. A worker
+waits only for its own dependencies. A more restrictive placement such as
+`science configure PLAN_ID --cpus 0` can lower the saved limit. Use
+`plan.configure(jobs=1)` for a serial run and give the derived plan a new
+run name.
 
 A plan's stage code and local data come from content-addressed blobs.
 Both are restored and verified on launch. Changed local files have no
@@ -84,17 +94,17 @@ the temporary and lock directories automatically.
 - `plan.run("another")` applies the policy again. This example allows reuse.
   `plan.report(run)["nodes"]` gives the request, original producer, worker,
   execution and reuse decision for each stage.
-- `plan.configure(engine="local", jobs=1, policy=Policy())` returns a local plan using
+- `plan.configure(engine="redun", jobs=1, policy=Policy())` returns a plan using
   the same materials with fresh execution requested. Use a new run name.
-  An unchanged local configuration keeps the same plan ID.
+  An unchanged configuration keeps the same plan ID.
 
 Plans from the [manager comparison](evaluation.md) can still be opened.
 Their history, reports and outputs retain the original scheduler identity.
 Running a plan whose adapter is absent raises `archived_engine` before restoring
-sources or creating a submission. Call `local = plan.configure(engine="local")` or use
-`science configure PLAN_ID --engine local` to save a local copy. Review its original
+sources or creating a submission. Call `derived = plan.configure(engine="redun")` or use
+`science configure PLAN_ID --engine redun` to save a copy. Review its original
 inputs, CPU masks, policy and runtime requirements before using
-`local.run("new-name")`. A copy that requires a particular allocation
+`derived.run("new-name")`. A copy that requires a particular allocation
 still requires that allocation.
 
 For a JSON output without `case_id`, `plan.result` uses the successful

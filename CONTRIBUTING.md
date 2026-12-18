@@ -1,8 +1,10 @@
 # Develop Praxic
 
 Use a trusted checkout and Python 3.11+ on Linux. Run from the repository root.
+[Install redun](docs/engines/redun.md) first. The suite runs real graphs.
 
 ```sh
+export PRAXIC_MANAGER_PYTHON="$HOME/.cache/praxic/fieldtrial/redun/venv/bin/python"
 python3 -B -m unittest discover -s tests
 python3 -B -m praxic_evidence --help
 ```

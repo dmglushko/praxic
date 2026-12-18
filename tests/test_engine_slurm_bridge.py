@@ -37,7 +37,7 @@ class BridgeTests(unittest.TestCase):
             path = Path(work) / "plan.json"
             node = {"id": "test", "argv": ["/usr/bin/touch", "ran"], "deps": []}
             path.write_text(json.dumps({"version": 1, "jobs": 1, "run_dir": work, "nodes": [node]}))
-            for engine in ("local", "poisson", "redun"):
+            for engine in ("poisson", "redun"):
                 proc = subprocess.run(
                     [sys.executable, "-BS", "-m", f"praxic_evidence.engines.{engine}", path],
                     check=False,
@@ -213,11 +213,6 @@ class RealBridgeTests(unittest.TestCase):
                 data = json.loads(path.read_bytes())
                 data["branches"][0]["stages"][0]["execution"]["environment"]["slurm_bridge"] = {}
                 path.write_text(json.dumps(data))
-            else:
-                path = folder / "slurm/join/scontrol.json"
-                data = json.loads(path.read_bytes())
-                data["jobs"][0]["restart_cnt"] = 1
-                path.write_text(json.dumps(data))
             with self.assertRaises(Error):
                 slurm_bridge.validate(plan, native, folder=folder)
             slurm_bridge.validate(plan, native)
@@ -240,9 +235,6 @@ class RealBridgeTests(unittest.TestCase):
             [r["kind"] for r in records if r["kind"].startswith("manager_")], ["manager_failure"]
         )
 
-    def test_local(self):
-        self.diamond("local", "/usr/bin/python3")
-
     @unittest.skipUnless(REDUN, "set PRAXIC_REDUN_PYTHON")
     def test_redun(self):
         self.diamond("redun", REDUN)
@@ -258,6 +250,7 @@ class RealBridgeTests(unittest.TestCase):
             ],
         )
 
+    @unittest.skipUnless(REDUN, "set PRAXIC_REDUN_PYTHON")
     def test_literal_argv_and_signal(self):
         output = self.base / "literal %j"
         args = ["", "π", "line\nbreak", "$(touch INJECTED)", "--private-argument"]
@@ -280,10 +273,10 @@ with open('seen', 'w') as stream:
             output,
             "/usr/bin/env",
             "PRAXIC_SLURM_BRIDGE=loopback-v1",
-            "/usr/bin/python3",
+            REDUN,
             "-B",
             "-m",
-            "praxic_evidence.engines.local",
+            "praxic_evidence.engines.redun",
             plan,
         )
         self.assertNotEqual(proc.returncode, 0)

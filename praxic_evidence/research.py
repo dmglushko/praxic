@@ -74,6 +74,21 @@ def brief(review, key):
         paths.append(
             {
                 **{k: proof[k] for k in ("id", "current", "status", "blocked_by")},
+                **{
+                    k: proof[k]
+                    for k in (
+                        "justification",
+                        "reasoning",
+                        "name",
+                        "declaration",
+                        "file",
+                        "range",
+                        "conditions",
+                        "foundations",
+                        "diagnostic",
+                    )
+                    if k in proof
+                },
                 "using": [_label(review, p) for p in proof["using"]],
             }
         )
@@ -88,22 +103,41 @@ def brief(review, key):
         reached.add(rid)
         pending.extend(review.references[rid])
         for proof in review.proofs[rid]:
-            if proof["status"] == "accepted" and review.live.issuperset(proof["using"]):
+            if review.path_live(proof, review.live):
                 pending.extend(proof["using"])
+        for justification in review.justifications[rid]:
+            if justification["id"] in review.live:
+                pending.extend(justification.get("evidence", []))
 
     assumptions = []
     for rid in sorted(reached):
         if review.objects[rid]["kind"] == _ASSUMPTION:
             premise = _label(review, rid)
             premise["required"] = key not in review._supported({rid})
+            premise["proposition"] = review.objects[rid]["proposition"]
             if "citation" in review.objects[rid]:
                 premise["citation"] = review.objects[rid]["citation"]
+            if review.justifications[rid]:
+                premise["justifications"] = [
+                    {
+                        "id": j["id"],
+                        "method": j["method"],
+                        "reasoning": j["reasoning"],
+                        "evidence": [_label(review, source) for source in j["evidence"]],
+                    }
+                    for j in review.justifications[rid]
+                    if j["id"] in review.live
+                ]
             assumptions.append(premise)
+    # Compute the proof summary before opening records linked only by notes.
+    lean = None
+    if any("justification" in proof for group in review.proofs.values() for proof in group):
+        lean = _lean_summary(review, root)
     notes = []
     for note in root["notes"]:
         related = [_label(review, k) for k in note["parents"] if k != key]
         notes.append({"id": note["id"], "text": note["text"], "related": related})
-    return {
+    result = {
         **_label(review, key),
         "scope": root["scope"],
         "snapshot": review.view.snapshot,
@@ -114,17 +148,78 @@ def brief(review, key):
         "notes": notes,
         "issues": dict(review.issues),
     }
+    if "objections" in root:
+        result["objections"] = root["objections"]
+    if lean is not None:
+        result["lean"] = lean
+    return result
+
+
+def _lean_summary(review, root):
+    """Include blocked arguments. A missing premise is often the reason to open a finding."""
+    proofs = [p for group in review.proofs.values() for p in group if "declaration" in p]
+    definitions, visited = {}, set()
+    todo = [p["declaration"] for p in proofs]
+    while todo:
+        key = todo.pop()
+        if key in visited:
+            continue
+        visited.add(key)
+        row = review.view.get(key)
+        info, project = row["info"], row["project"]
+        refs = review.lean.declarations[project]
+        if (
+            "file" in info
+            and info["category"] in {"definition", "opaque"}
+            and row["name"] not in review.view.get(project)["bindings"]
+            and info["module"] != "PraxicData"
+            and info.get("range")
+        ):
+            definitions[key] = {
+                "id": key,
+                "name": row["name"],
+                "type": info["type"],
+                "value": info.get("value"),
+                "file": info["file"],
+                "line": info["range"][0],
+            }
+        todo.extend(refs[n]["id"] for n in info["type_uses"] + info["body_uses"] if n in refs)
+    return {
+        "proposition": root["proposition"],
+        "deduction": root["deduction"],
+        "unresolved": [
+            {**_label(review, k), "proposition": row["proposition"]}
+            for k, row in review.objects.items()
+            if row["kind"] == _ASSUMPTION and k not in review.live
+        ],
+        "observations": [
+            _label(review, k) for k, row in review.objects.items() if row["kind"] == "result"
+        ],
+        "incomplete": [p["name"] for p in proofs if p["status"] == "incomplete"],
+        "definitions": list(definitions.values()),
+        "declarations": len(visited),
+        "foundations": sorted({a for p in proofs for a in p["foundations"]}),
+    }
 
 
 def render(info):
     """Keep long formal expressions out of the first human-readable view."""
 
+    lean = info.get("lean")
+
+    def display_id(key):
+        return key[:10] + "…" if lean else key
+
+    def formula(text):
+        return _SYMBOL.sub(lambda m: f"{m[1]}_{display_id(m[2])}", text)
+
     def describe(item):
         name = item.get("text", item.get("metric", item["kind"]))
         description = " ".join(name.split())
-        if "value" in item:
-            description += f" ({item['case_id']}, {item['value']} {item.get('unit', '')})"
-        return f"{item.get('role', item['kind'])}  {item['id']}  {description}"
+        if "case_id" in item and "value" in item:
+            unit = " " + item["unit"] if item.get("unit") else ""
+            description += f" ({item['case_id']}, {item['value']}{unit})"
+        return f"{item.get('role', item['kind'])}  {display_id(item['id'])}  {description}"
 
     scope = info["scope"]
     lines = [
@@ -133,24 +228,55 @@ def render(info):
         info["id"],
         "Scope  " + (scope if isinstance(scope, str) else json.dumps(scope, ensure_ascii=False)),
     ]
+    if lean:
+        lines += [f"Deduction  {lean['deduction']}", f"Proposition  {formula(lean['proposition'])}"]
+        direct = {p["id"] for path in info["proofs"] for p in path["using"]}
+        for item in lean["observations"]:
+            if item["id"] not in direct:
+                lines.append(describe(item))
+        for item in lean["unresolved"]:
+            lines.append(f"{item['status'].capitalize()}  {item['text']}  {item['id']}")
+            lines.append(f"  {formula(item['proposition'])}")
+        if lean["incomplete"]:
+            lines.append("Uses sorry  " + ", ".join(lean["incomplete"]))
+        for item in lean["definitions"]:
+            definition = f"{item['name']} : {item['type']}"
+            if item["value"]:
+                definition += f" := {item['value']}"
+            lines.append(f"Definition  {definition}  ({item['file']}:{item['line']})")
+        lines.append(f"Lean declarations  {lean['declarations']} including libraries")
     for path in info["proofs"]:
         label = "current" if path["current"] else path["status"] + ", inactive"
         lines += ["", f"Proof  {label}  {path['id']}"]
+        if "name" in path:
+            location = path["file"] + (f":{path['range'][0]}" if path["range"] else "")
+            lines.append(f"  {path['name']}  {location}")
+            if path["reasoning"] != "Lean theorem " + path["name"]:
+                lines.append(f"  {path['reasoning']}")
+            for h in path["conditions"]:
+                lines.append(f"  Condition  {h['name']} : {h['type']}")
         for item in path["using"]:
             tag = "[blocked] " if item["id"] in path["blocked_by"] else ""
             lines.append("  " + tag + describe(item))
     if info["assumptions"]:
-        lines += ["", "Unchecked assumptions in current proofs"]
+        lines += ["", "Assumptions in current proofs"]
         for item in info["assumptions"]:
             tag = "required" if item["required"] else "alternative support exists"
-            lines.append(f"  {item['id']}  {tag}  {item['text']}")
+            lines.append(f"  {display_id(item['id'])}  {tag}  {item['text']}")
+            if lean:
+                lines.append("    " + formula(item["proposition"]))
             if "citation" in item:
                 citation = item["citation"]
                 lines.append(
                     f"    {citation['locator']}  {citation.get('result', citation['artifact'])}"
                 )
+            for link in item.get("justifications", []):
+                lines.append(f"    {link['method'].capitalize()}  {link['reasoning']}")
+                lines.extend("    " + describe(source) for source in link["evidence"])
     for change in info["changes"]:
         lines += ["", "Withdrawal  " + change["reason"]]
+    for objection in info.get("objections", []):
+        lines += ["", "Objection  " + objection["reason"]]
     for note in info["notes"]:
         lines += ["", "Note  " + note["text"]]
         if note["related"]:
@@ -164,6 +290,7 @@ def render(info):
 
 def _affected(review, roots):
     """Propagate raw data dependencies only until a scientific decision is reached."""
+    review.lean.link()
     seen, stop, pending = set(), set(), list(roots)
     while pending:
         key = pending.pop()
@@ -185,11 +312,7 @@ def _proofs(review, available, excluded):
     for target, proofs in review.proofs.items():
         if target in available:
             for proof in proofs:
-                if (
-                    proof["id"] not in excluded
-                    and proof["status"] == "accepted"
-                    and available.issuperset(proof["using"])
-                ):
+                if review.path_live(proof, available, excluded):
                     paths[target][proof["id"]] = set(proof["using"])
     return paths
 

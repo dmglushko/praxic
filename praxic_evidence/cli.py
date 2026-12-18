@@ -47,7 +47,7 @@ def parser():
         return commands.add_parser(name, help=help_text, description=help_text)
 
     command("init", "Create the local evidence store")
-    science = command("science", "Inspect scientific evidence or check a bound Lean proof")
+    science = command("science", "Inspect scientific evidence and check Lean proofs")
     actions = science.add_subparsers(dest="action", required=True)
     catalog = actions.add_parser("catalog", help="Find scientific objects across the project")
     catalog.add_argument("--snapshot", help="Require this exact record inventory digest")
@@ -55,6 +55,38 @@ def parser():
         catalog.add_argument("--" + field, help=f"Match this {field} exactly")
     catalog.add_argument("--in-study", help="Restrict the catalog to this study")
     catalog.add_argument("--text", help="Find text in object descriptions, ignoring case")
+    catalog.add_argument("--math", action="store_true", help="Include every Lean declaration")
+    export_lean = actions.add_parser(
+        "export-lean", help="Generate ordinary importable Lean modules"
+    )
+    export_lean.add_argument("directory", type=Path)
+    export_lean.add_argument("--module", default="Praxic")
+    export_lean.add_argument("--bind", action="append", required=True, metavar="NAME=ID")
+    import_lean = actions.add_parser(
+        "import-lean", help="Compile and inspect a trusted Lean project"
+    )
+    import_lean.add_argument("path", type=Path)
+    import_lean.add_argument("--toolchain", type=Path, required=True)
+    import_lean.add_argument(
+        "--scope", help="Text or JSON object, defaults to the export's scope or study"
+    )
+    import_lean.add_argument("--target", action="append", default=[], metavar="DECL=ID")
+    import_lean.add_argument("--reasoning", action="append", default=[], metavar="DECL=TEXT")
+    agreement = actions.add_parser("link-result", help="Check agreement with a copied integer")
+    agreement.add_argument("key", metavar="DECLARATION")
+    agreement.add_argument("result", metavar="RESULT")
+    for action, purpose in (
+        ("accept", "Accept an assumption on trust"),
+        ("support", "Accept an assumption on the strength of named evidence"),
+        ("justify", "Attach an imported proof to a matching exported proposition"),
+    ):
+        change = actions.add_parser(action, help=purpose)
+        change.add_argument("key")
+        change.add_argument("--reason", required=True)
+        if action == "support":
+            change.add_argument("--evidence", action="append", required=True, metavar="ID")
+        if action == "justify":
+            change.add_argument("--proof", required=True, metavar="ID")
     file = actions.add_parser("file", help="Copy a file Result to a new file without running code")
     file.add_argument("key")
     file.add_argument("--output", type=Path, required=True)
@@ -73,7 +105,7 @@ def parser():
     )
     configure.add_argument("key", help="Existing plan ID")
     configure.add_argument("--engine", choices=ENGINES)
-    configure.add_argument("--jobs", type=int)
+    configure.add_argument("--jobs", type=int, help="Maximum concurrent stages (1 for serial)")
     configure.add_argument("--stage-seconds", type=int)
     configure.add_argument("--policy", type=Path, help="Replace the policy from versioned JSON")
     configure.add_argument("--cpus", type=int, nargs="+", help="Change the worker CPU mask")
@@ -84,7 +116,7 @@ def parser():
     )
     launch.add_argument("key")
     launch.add_argument("--run-id", required=True)
-    launch.add_argument("--python", type=Path, default=sys.executable, help="Manager interpreter")
+    launch.add_argument("--python", type=Path, help="Manager interpreter")
     launch.add_argument("--timeout", type=int, default=600, help="Manager time limit in seconds")
     scenario = actions.add_parser("what-if", help="Preview loss of evidence without changing it")
     scenario.add_argument("keys", metavar="ID", nargs="*", help="Objects or evidence to omit")
@@ -99,6 +131,7 @@ def parser():
         ("trace", "Trace a statement to its premises and experiments"),
         ("impact", "Find downstream dependencies"),
         ("inputs", "Inspect a fixed Lean challenge and its direct premises"),
+        ("lean-source", "Read a declaration and its original Lean module"),
     ):
         query = actions.add_parser(action, help=purpose)
         query.add_argument("key")
@@ -303,16 +336,50 @@ WRITES = {
 }
 
 
+def _named(items):
+    result = {}
+    for item in items:
+        name, _, value = item.partition("=")
+        require(name and value and name not in result, "Use distinct NAME=VALUE pairs", "usage")
+        result[name] = value
+    return result
+
+
 def dispatch(store, study, command, **args):
     if command == "science":
         graph = Science(store, study=study)
         action = args["action"]
         if action == "catalog":
             filters = ("snapshot", "role", "metric", "status", "case_id", "experiment", "text")
-            return graph.catalog(study=args.get("in_study"), **{k: args.get(k) for k in filters})
+            return graph.catalog(
+                study=args.get("in_study"),
+                math=args.get("math", False),
+                **{k: args.get(k) for k in filters},
+            )
+        if action == "export-lean":
+            return graph.export_lean(args["directory"], _named(args["bind"]), module=args["module"])
+        if action == "import-lean":
+            scope = args["scope"]
+            if scope and scope.lstrip().startswith("{"):
+                scope = parse(scope)
+            return graph.import_lean(
+                args["path"],
+                scope=scope,
+                toolchain=args["toolchain"],
+                targets=_named(args["target"]),
+                reasoning=_named(args["reasoning"]),
+            )
         if action == "what-if":
             return graph.what_if(*args["keys"], digests=args["digest"], snapshot=args["snapshot"])
         key = args["key"]
+        if action == "link-result":
+            return graph[graph.link_result(key, args["result"])]
+        if action == "accept":
+            return graph[graph.accept(key, reasoning=args["reason"])]
+        if action == "support":
+            return graph[graph.support(key, evidence=args["evidence"], reasoning=args["reason"])]
+        if action == "justify":
+            return graph[graph.justify(key, theorem=args["proof"], reasoning=args["reason"])]
         if action == "file":
             content = graph.read_file(key, snapshot=args["snapshot"])
             with args["output"].open("xb") as stream:
@@ -352,7 +419,13 @@ def dispatch(store, study, command, **args):
                 stage_seconds=args["stage_seconds"],
                 policy=policy,
             )
-            return {"id": saved.id, "engine": saved.record["engine"], "policy": policy.digest}
+            record = saved.record
+            return {
+                "id": saved.id,
+                "engine": record["engine"],
+                "jobs": record["jobs"],
+                "policy": policy.digest,
+            }
         if action == "history":
             return graph.open_experiment(key).history()
         if action == "run":
@@ -386,6 +459,7 @@ def dispatch(store, study, command, **args):
             "impact": graph.impact,
             "brief": graph.brief,
             "symbols": graph.symbols,
+            "lean-source": graph.lean_source,
         }
         options = {"snapshot": args.get("snapshot")}
         if action in ("trace", "impact"):

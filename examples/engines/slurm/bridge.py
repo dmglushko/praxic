@@ -33,7 +33,7 @@ def stage(name, expression, *deps):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("engine", choices=("local", "redun", "poisson"))
+    parser.add_argument("engine", choices=("redun", "poisson"))
     parser.add_argument("--python", default=sys.executable, help="manager interpreter")
     parser.add_argument("--fail", action="store_true", help="expect a nonzero manager exit")
     args = parser.parse_args()

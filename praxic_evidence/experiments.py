@@ -6,7 +6,6 @@ to execute the saved code with the specified local runtime and worker policy.
 
 from __future__ import annotations
 
-import sys
 import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -161,7 +160,7 @@ def create(science, text, *, scope, stages, cwd, engine, jobs, stage_seconds, po
     policy = Policy() if policy is None else policy
     stages = list(stages)
     dispatch.require_enabled(engine)
-    dispatch.validate(stages, engine, policy, jobs, stage_seconds)
+    jobs = dispatch.resolve_jobs(stages, engine, policy, jobs, stage_seconds)
     cwd = Path(cwd).resolve(strict=True)
     require(cwd.is_dir(), "Expected an experiment directory")
     _, parents, _ = _resolve(science.store, stages, scope)
@@ -220,22 +219,30 @@ class Experiment:
         return typed(self.science.store, self.id, KIND)
 
     def configure(self, *, engine=None, jobs=None, policy=None, stage_seconds=None):
-        """Reuse saved materials, defaulting to local for an unavailable manager."""
+        """Reuse saved materials, using the branch default for archived plans."""
         row = self.record
         fields = {k: v for k, v in row.items() if k not in METADATA}
         if engine is None:
-            engine = row["engine"] if row["engine"] in dispatch.ENGINES else "local"
+            engine = row["engine"] if row["engine"] in dispatch.ENGINES else dispatch.DEFAULT_ENGINE
         dispatch.require_enabled(engine)
         fields["engine"] = engine
         if policy is not None:
             require(isinstance(policy, Policy), "Supply a worker policy")
+            previous = Policy(**row["policy"])
+            if jobs is None and (
+                previous.placement != policy.placement
+                or ("cuda" in previous.record) != ("cuda" in policy.record)
+            ):
+                # A narrower placement can reduce the limit. Increasing an existing
+                # limit, including a deliberate serial choice, needs an explicit jobs.
+                jobs = min(row["jobs"], dispatch.default_jobs(len(row["stages"]), policy))
             fields["policy"] = asdict(policy)
         for key, value in (("jobs", jobs), ("stage_seconds", stage_seconds)):
             if value is not None:
                 fields[key] = value
         return _save(self.science, row["study"], fields, row["parents"])
 
-    def run(self, run_id, *, python=sys.executable, env=None, timeout=600):
+    def run(self, run_id, *, python=None, env=None, timeout=600):
         """Resume a named submission, or apply the saved reuse policy for a new name."""
         require(nonempty(run_id), "Supply a run ID")
         require(type(timeout) is int and timeout > 0, "Supply a positive timeout in seconds")

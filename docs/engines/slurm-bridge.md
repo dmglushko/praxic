@@ -1,8 +1,7 @@
 # One Slurm batch job per ready command
 
 The [bridge](../../praxic_evidence/engines/slurm_bridge.py) is a fixture-only
-adapter for [redun](redun.md), the [original Poisson runner](poisson.md) and
-the serial local control. The manager decides when each node is ready.
+adapter for [redun](redun.md) and the [original Poisson runner](poisson.md). The manager decides when each node is ready.
 The bridge submits its exact argument vector once and waits for Slurm before
 returning. Redun still uses local threads. Poisson uses a small custom
 callback through its serial executor interface. Neither manager gains a
@@ -32,8 +31,6 @@ taskset -c 0 python3 -B "$fixture" --session "$work/poisson" -- \
   /usr/bin/env PRAXIC_POISSON_PYTHON="$PRAXIC_POISSON_PYTHON" \
   POISSON_BLAKE3_LIB="$POISSON_BLAKE3_LIB" /usr/bin/python3 -B "$demo" \
   poisson --python "$base/poisson/venv/bin/python"
-taskset -c 0 python3 -B "$fixture" --session "$work/local" -- \
-  /usr/bin/python3 -B "$demo" local
 
 TMPDIR="$work" taskset -c 0 python3 -B -m unittest discover -s tests \
   -p test_engine_slurm_bridge.py -v
@@ -68,8 +65,7 @@ the session logs. Closing the session destroys the controller and all jobs.
 Each successful `engine.json` includes `slurm_bridge` and a `slurm` record
 under each node. The same record is a redun `praxic_slurm` job tag or a
 Poisson stage's `execution.environment.slurm_bridge`. The original manager
-IDs, edges and cache evidence remain available. The local control keeps
-its elapsed time. The Poisson wall time includes queueing and waiting.
+IDs, edges and cache evidence remain available. The Poisson wall time includes queueing and waiting.
 No solver performance inference follows from these timings.
 
 Under `engine/slurm/<node>/`, keep `submission.json`, `worker.json`,

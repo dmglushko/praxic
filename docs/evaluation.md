@@ -1,6 +1,6 @@
 # What the Poisson experiments settled
 
-Praxic now runs [saved plans](experiments.md) on its own local scheduler.
+This branch runs new [saved plans](experiments.md) with redun.
 This page reports the earlier comparison. In that trial six different
 managers reproduced a measurement whose interpretation later proved wrong.
 Praxic let us replace the unsupported argument and preserve the original
@@ -12,7 +12,7 @@ result, dependent conclusion and history.
 
 | Choice | What worked well | Constraint in this implementation |
 | --- | --- | --- |
-| Local | A small project runs with standard Python and a trusted Lean toolchain | One task at a time |
+| Local version 1 | A small project runs with standard Python and a trusted Lean toolchain | One task at a time |
 | Parsl | Python futures and concurrent workers fit a program that chooses its next experiment from a result | The agent or Praxic still chooses the next graph |
 | Snakemake | File rules and parent receipts make a fixed dependency graph easy to inspect | Rebuild the graph when the next stage depends on new observations |
 | redun | Native task expressions and a searchable SQL history | A second history to maintain alongside the scientific record |
@@ -21,12 +21,31 @@ result, dependent conclusion and history.
 | Original Poisson | Existing saved experiments, stage keys and domain-specific analysis | The adapter uses serial execution to preserve placement and retry policy |
 
 The table describes the versions that produced the saved observations.
-The original adapters, comparison launchers and single-host Slurm fixture
-are preserved on `dm/lean-workflow-managers` at `1693c41`. This checkout
-can still [inspect the evidence](engines.md#read-an-older-experiment).
-The fixture does not establish how a production cluster would perform.
+The native scheduler on the main branch can run independent stages in parallel. The historical time measurements below still describe version 1.
+This checkout can still [inspect the evidence](engines.md#read-an-older-experiment).
+
+The single-host trial does not establish how a production cluster would perform.
 Keep the original Poisson application when one complete sweep is the
 useful unit of evidence.
+
+### Reopen a comparison implementation
+
+Each revision below includes a local adapter and a single-host Slurm fixture.
+Follow the linked guides from the same revision to run its tests. The redun
+revision also includes the shared bridge and the original Poisson adapter.
+
+| Manager | Local adapter | Slurm trial |
+| --- | --- | --- |
+| Parsl | [Local guide](https://github.com/dmglushko/praxic/blob/b80d0d5ac2884fb750916b3468d3d4e812b9e790/docs/engines/parsl.md) | [Slurm guide](https://github.com/dmglushko/praxic/blob/b80d0d5ac2884fb750916b3468d3d4e812b9e790/docs/engines/slurm.md) |
+| Snakemake | [Local guide](https://github.com/dmglushko/praxic/blob/a50ef2680aaf67c5f7c321c5e3fabc538bb586c1/docs/engines/snakemake.md) | [Slurm guide](https://github.com/dmglushko/praxic/blob/a50ef2680aaf67c5f7c321c5e3fabc538bb586c1/docs/engines/slurm.md) |
+| redun | [Local guide](https://github.com/dmglushko/praxic/blob/992ec08a09894c7f5baa34e2a5a8a8b2672761ff/docs/engines/redun.md) | [Slurm guide](https://github.com/dmglushko/praxic/blob/992ec08a09894c7f5baa34e2a5a8a8b2672761ff/docs/engines/slurm-bridge.md) |
+| Nextflow | [Local guide](https://github.com/dmglushko/praxic/blob/8870873b1bdf491b2bb5e57c655759223b9f5214/docs/engines/nextflow.md) | [Slurm guide](https://github.com/dmglushko/praxic/blob/8870873b1bdf491b2bb5e57c655759223b9f5214/docs/engines/slurm.md) |
+| AiiDA | [Local guide](https://github.com/dmglushko/praxic/blob/466347c3b9c44dbbf5f88112bdc7a8e8c34821b6/docs/engines/aiida.md) | [Slurm guide](https://github.com/dmglushko/praxic/blob/466347c3b9c44dbbf5f88112bdc7a8e8c34821b6/docs/engines/slurm.md) |
+
+For the combined comparison launchers and Slurm fixtures, use a repository
+containing commit `1693c41b8e152218045cfb77b9e334d4f41ed6c5`. A fresh clone
+of `main` may lack it. Run `git show 1693c41:examples/engines/README.md` to
+read the instructions for that revision without changing your checkout.
 
 ## A real correction changed the proof
 
