@@ -199,6 +199,11 @@ such as an instrument or date range, and lifting a discredit are untested.
 Revisit when a study needs either. Revisit the same-scope rule if a legitimate
 second interpretation in one scope is repeatedly blocked.
 
+This rule also applies to previously recorded files. A relabel in the same
+scope that once supplied support can now be blocked by an earlier withdrawal.
+Praxic applies the current rule when reading the original records and leaves
+the recorded proof and evidence untouched.
+
 ## D21. Check a selected argument at an independently supplied pin
 
 **Adopted.** The same aggregate finding survived through an alternative proof

@@ -6,6 +6,7 @@ import warnings
 from pathlib import Path
 
 from .assessment import SCHEMA
+from .display import quoted
 from .project import Project
 from .protocol import OPERATIONS, failure
 from .records import require
@@ -176,19 +177,17 @@ def _short(item):
         "fresh_lean_replay": "fresh Lean replay",
         "no_proofs": "no proofs to replay",
     }
-    print(item.text)
     print(
         f"{item.support.capitalize()}  |  {basis[item.provenance]}  |  deduction {item.deduction}"
     )
+    print(f"Claim      {quoted(item.text)}")
+    print(f"Proposition  {quoted(item.proposition)}")
     print(f"Statement  {item.target}\nInventory  {item.snapshot}")
     if item.root != item.target and not any(p.proof == item.root for p in item.paths):
         print(f"Application  {item.root}")
-    scope = (
-        item.scope if isinstance(item.scope, str) else json.dumps(item.scope, ensure_ascii=False)
-    )
-    print(f"Scope      {scope}")
+    print(f"Scope      {quoted(item.scope)}")
     if item.get("display_name"):
-        print(f"Resolved {item.display_name} to {item.root}")
+        print(f"Resolved {quoted(item.display_name)} to {item.root}")
     for path in item.paths:
         outcome = path.get("fresh_outcome", path.outcome).replace("_", " ")
         current = path.get("fresh_current", path.current)
@@ -196,15 +195,15 @@ def _short(item):
         print(f"Proof      {path.proof}")
         print(f"           {checker}, {outcome}, {'live' if current else 'inactive'}")
         if path.blocked_by:
-            print("    Blocked by " + ", ".join(path.blocked_by))
+            print("    Blocked by " + ", ".join(map(quoted, path.blocked_by)))
         if path.get("conditions"):
-            print(f"    Conditions  {path.conditions}")
+            print(f"    Conditions  {quoted(path.conditions)}")
     for a in item.assumptions:
         trust = " (no acceptance recorded)" if a.legacy_trust else ""
-        print(f"  {a.status} assumption{trust}  {a.text}  {a.id}")
+        print(f"  {a.status} assumption{trust}  {quoted(a.text)}  {a.id}")
     for entry in item.blockers:
         if "issue" in entry or entry.status in {"retracted", "superseded", "disputed"}:
-            print(f"  {entry.status}  {entry.id}  {entry.get('issue', '')}")
+            print(f"  {entry.status}  {entry.id}  {quoted(entry.get('issue', ''))}")
     skipped = {"lean": "Lean", "numerical_reproduction": "numerical reproduction"}
     checks = [f"{item.evidence.verified_blobs} blobs"]
     if "handoff" in item.checked:
@@ -214,15 +213,15 @@ def _short(item):
     )
     for entry in item.evidence.files:
         if entry.state != "verified":
-            print(f"  {entry.state}  {entry.path or entry.role}  {entry.digest}")
+            print(f"  {entry.state}  {quoted(entry.path or entry.role)}  {entry.digest}")
     if "requirement" in item.evidence:
         print(item.evidence.requirement)
     for entry in item.evidence.external:
-        print(f"  External {entry.name}  {entry.status}  {entry.id}")
+        print(f"  External {quoted(entry.name)}  {entry.status}  {entry.id}")
     for additional in item.get("also", []):
         _short(additional)
     for cause in item.causes:
-        print(cause.code, cause.get("message", ""))
+        print(cause.code, quoted(cause.get("message", "")))
 
 
 def run(root, study, command, compact, **args):

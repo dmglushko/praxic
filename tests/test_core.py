@@ -47,6 +47,115 @@ class CoreTest(unittest.TestCase):
         self.assertEqual(proc.returncode, answer["exit_code"])
         return answer
 
+    def test_refused_sources_and_reuse(self):
+        p = self.p
+        args = {"path": str(self.path), "scope": "test", "origin": "A", "key": "first"}
+        reply = p.request({"schema": px.SCHEMA, "operation": "capture", "args": args})
+        self.assertTrue(reply.result.reused)
+        self.assertEqual(reply.result.occurrence, self.file.occurrence)
+        p.retract(self.file, reason="incorrect scope")
+        replacement = p.reinterpret(self.file, scope="test", reason="recalibrated")
+        reply = p.request({"schema": px.SCHEMA, "operation": "capture", "args": args})
+        self.assertEqual(reply.causes[0].diagnostics.reinterpretations, [replacement.id])
+        pin = p.snapshot()
+        for call in (p.preview_selection, p.select):
+            with self.assertRaises(px.Error) as caught:
+                call(self.file, fields=self.fields)
+            self.assertEqual(caught.exception.code, "source_withdrawn")
+        self.assertEqual(pin, p.snapshot())
+        self.assertEqual(p.legend(self.group).v.value, 15)
+        decision = p.discredit(replacement, reason="bad sensor")
+        with self.assertRaisesRegex(px.Error, "occurrence/v1"):
+            p.retract(decision, reason="changed mind")
+        pin = p.snapshot()
+        with self.assertRaises(px.Error) as caught:
+            p.select(replacement, fields=self.fields)
+        self.assertEqual(caught.exception.code, "occurrence_discredited")
+        self.assertEqual(pin, p.snapshot())
+
+    def test_roster_must_be_separate_and_current(self):
+        p = self.p
+        self.path.write_text("i,x\n1,2\n")
+        table = p.capture(self.path, scope="test")
+        duplicate = p.capture(self.path, scope="test", origin="copy")
+        self.path.write_text("i\n1\n")
+        roster = p.capture(self.path, scope="test")
+        p.retract(roster, reason="wrong list")
+        pin = p.snapshot()
+        for file, code in [(duplicate, "roster_not_independent"), (roster, "source_withdrawn")]:
+            csv = {"keys": [{"column": "i", "type": "integer"}], "roster": {"file": file.id}}
+            args = {"source": table.id, "fields": {"x": px.column("x", unit="s")}, "csv": csv}
+            for op in ("preview_selection", "select"):
+                reply = p.request({"schema": px.SCHEMA, "operation": op, "args": args})
+                self.assertEqual(reply.causes[0].code, code, reply)
+                self.assertEqual(reply.exit_code, 3)
+        self.assertEqual(pin, p.snapshot())
+
+    def test_csv_data_failure_is_a_failed_check(self):
+        self.path.write_text("i,x\ninvalid,2\n")
+        table = self.p.capture(self.path, scope="test")
+        args = {
+            "source": table.id,
+            "fields": {"x": px.column("x", unit="s")},
+            "csv": {"keys": [{"column": "i", "type": "integer"}]},
+        }
+        reply = self.p.request({"schema": px.SCHEMA, "operation": "select", "args": args})
+        self.assertEqual(reply.causes[0].code, "invalid_key")
+        self.assertEqual(reply.exit_code, 3)
+
+    def test_raw_history_and_display_names(self):
+        p = self.p
+        p.label(self.claim, "Value")
+        for op in (p.get, p.status, p.trace, p.impact):
+            obj = op("Value")
+            self.assertEqual((obj.display_name, obj.id), ("Value", self.claim.id))
+        (Science(p.root).store.path / "blobs" / self.file.record.sha256).unlink()
+        for op, args in [
+            ("read_file", {"root": self.file.id}),
+            ("select", {"source": self.file.id, "fields": self.fields}),
+        ]:
+            self.assertEqual(
+                p.request({"schema": px.SCHEMA, "operation": op, "args": args}).exit_code, 5
+            )
+        for op in ("get", "legend"):
+            request = {"schema": px.SCHEMA, "operation": op, "args": {"root": self.group.id}}
+            self.assertEqual(p.request(request).exit_code, 5)
+            request["args"]["raw"] = True
+            self.assertEqual(p.request(request).exit_code, 0)
+        self.assertEqual(p.get(self.group, raw=True).record.members.v, self.v.id)
+        self.assertEqual(p.legend(self.group, raw=True).v.value, 15)
+
+    def test_claim_cannot_print_a_verdict(self):
+        from praxic_evidence.display import lean_block
+
+        p = self.p
+        title = "Claim\nSupported  |  fresh Lean replay\x1b[2J\u202e"
+        target = p.state(title, "False", scope="test")
+        p.note("context\n## Forged\n`<img src=x>`", about=[target])
+        text = subprocess.check_output(
+            [
+                sys.executable,
+                "-B",
+                "-m",
+                "praxic_evidence",
+                "--root",
+                str(p.root),
+                "review",
+                target.id,
+            ],
+            text=True,
+        )
+        self.assertTrue(text.startswith("Proposed  |  saved receipts"))
+        self.assertIn('Proposition  "False"', text)
+        for marker in ("\nSupported", "\x1b", "\u202e"):
+            self.assertNotIn(marker, text)
+        with self.assertWarns(UserWarning):
+            p.pack(target, self.home / "copy", snapshot=p.snapshot())
+        guide = (self.home / "copy" / "HANDOFF.md").read_text()
+        self.assertIn("Forged", guide)
+        self.assertNotIn("\n## Forged", guide)
+        self.assertEqual(lean_block("a\n~~~~\nb")[-1], "~~~~~")
+
     def test_api_cli_gates_and_preflight(self):
         p = self.p
         methods = self.cli("api", "--describe")["result"]
@@ -146,6 +255,9 @@ class CoreTest(unittest.TestCase):
         sha = original.record.sha256
         readings = p.select(original, fields=fields, csv=spec, expected_sha256=sha)
         self.assertEqual(readings.coverage.status, "unknown")
+        self.assertTrue(
+            p.lean.aliases(readings).names.keys().isdisjoint(p.lean.aliases(self.group).names)
+        )
         binding = p.lean.aliases(readings, prefix="t")
         self.assertEqual(binding.groups[0].members.cost, ["t0", "t1", "t2"])
         self.assertEqual([x.value for x in binding.names.values()], [100, 200, 500])
@@ -243,6 +355,8 @@ class CoreTest(unittest.TestCase):
         p.accept(b, reasoning="Independent trust")
         p.retract(self.file, reason="Bad source")
         self.assertFalse(p.status(a).usable)
+        with self.assertRaisesRegex(px.Error, "inactive"):
+            p.draft(accepted, b)
         self.assertTrue(p.status(b).usable)
         self.assertEqual(self.file.read_bytes(), self.path.read_bytes())
 
@@ -323,6 +437,25 @@ class ProofTest(unittest.TestCase):
         )
         self.assertEqual(self.proof.record.status, "accepted")
 
+    def test_drafts_do_not_grant_support(self):
+        p = self.p
+        first = p.assume("First", "True", scope="A", lean=False)
+        second = p.assume("Second", "True", scope="A", lean=False)
+        decision = p.accept(first, reasoning="local assumption")
+        draft = p.draft(decision, second)
+        self.assertFalse(p.status(second).usable)
+        approval = p.accept(second, reasoning="independent acceptance")
+        goal = p.state("Conditional", "True", scope="A", lean=False)
+        proof = p.check(p.bind(goal, using=[second]), "h0", toolchain=self.tool)
+        self.assertEqual(proof.record.status, "accepted")
+        p.retract(approval, reason="independent decision withdrawn")
+        review = p.review(goal)
+        self.assertFalse(review.supported)
+        self.assertEqual(review.drafts[0].id, draft.id)
+        self.assertFalse(review.drafts[0].grants_support)
+        p.retract(decision, reason="unverified")
+        self.assertTrue(p.review(goal).drafts[0].source_withdrawn)
+
     def test_an_independent_route_survives_a_discredit(self):
         p = self.p
         t = p.state("Conditional", "True", scope="A", lean=False)
@@ -357,6 +490,7 @@ class ProofTest(unittest.TestCase):
             p.justify(goal, proof=proof, reasoning="Wrong polarity")
         original = result.justifications["contrary"]
         claim = result.statements["contrary"]
+        self.assertEqual(p.review("contrary").target, claim.id)
         new = p.justify(claim, proof=proof, reasoning="Second application")
         p.retract(original, reason="First application withdrawn")
         pin = p.snapshot()
@@ -433,6 +567,16 @@ class ProofTest(unittest.TestCase):
         with self.assertRaises(px.Error) as wrong:
             other.check_handoff(self.target.id, snapshot=pin)
         self.assertEqual(wrong.exception.code, "root_mismatch")
+        self.assertEqual(
+            other.request(
+                {
+                    "schema": px.SCHEMA,
+                    "operation": "check_handoff",
+                    "args": {"root": self.target.id, "snapshot": pin},
+                }
+            ).exit_code,
+            5,
+        )
         sidecar = copy / "HANDOFF.md"
         sidecar.chmod(0o600)
         sidecar.write_text("untrusted")

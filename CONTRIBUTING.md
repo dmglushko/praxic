@@ -1,5 +1,11 @@
 # Develop Praxic
 
+Praxic is experimental. Backwards compatibility is not required. Prefer the
+best current design, even when it breaks an earlier API, CLI, record format
+or behavior. Do not add compatibility shims solely to preserve old behavior.
+Document intentional breaks and test the new contract. Keep existing research
+data intact unless the user asks for migration or removal.
+
 Use a trusted checkout and Python 3.11+ on Linux. Run from the repository root.
 
 ```sh

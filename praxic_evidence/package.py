@@ -7,6 +7,7 @@ from pathlib import Path
 
 from . import lineage
 from .assessment import SCHEMA, report
+from .display import inline, lean_block
 from .handoff import _write, copy_inventory
 from .records import require
 from .store import Error, canonical
@@ -18,7 +19,7 @@ def _measurements(review):
     """Keep ordered Lean group members together, including repeated uses of one reading."""
     for key, source in review.sources.items():
         if source.get("declared_origin") is not None:
-            yield f"* Declared origin for `{key}` (unverified) {source.declared_origin}"
+            yield f"* Declared origin for `{key}` (unverified) {inline(source.declared_origin)}"
     for selection in review.selections:
         coverage = selection.coverage
         yield (
@@ -30,8 +31,8 @@ def _measurements(review):
 
     def describe(item):
         return (
-            f"{item.get('case_id', '')} {item.get('metric', '')} = {item.value} "
-            f"{item.get('unit') or '(unit unrecorded)'} at `{item.id}`"
+            f"{inline(item.get('case_id', ''))} {inline(item.get('metric', ''))} = {item.value} "
+            f"{inline(item.get('unit') or '(unit unrecorded)')} at `{item.id}`"
         )
 
     legend = {r.id: r for r in review.legend}
@@ -41,7 +42,7 @@ def _measurements(review):
         for name, group in groups.items():
             if group.role == "group_equality" and name.removesuffix("_eq") in groups:
                 continue
-            yield f"\n### `{name}` in proof `{route.proof}`\n"
+            yield f"\n### {inline(name)} in proof `{route.proof}`\n"
             step = 3 if group.shape == "triples" else 1
             for start in range(0, len(group.objects), step):
                 if step == 3:
@@ -106,19 +107,17 @@ def _derive(project, key, pin):
         "",
         f"## {review.support.capitalize()} from saved receipts",
         "",
-        review.text,
+        inline(review.text),
         "",
-        f"Scope `{review.scope}`",
+        f"Scope {inline(review.scope)}",
         "",
-        "~~~lean",
-        review.proposition,
-        "~~~",
+        *lean_block(review.proposition),
         "",
         "Check the statement ID and definitions. Different projects can use the same names.",
     ]
     if review.context:
         lines += ["", "## Context from project notes", ""]
-        lines.extend(f"* {note.text} (`{note.id}`)" for note in review.context)
+        lines.extend(f"* {inline(note.text)} (`{note.id}`)" for note in review.context)
     lines += ["", "## Arguments", ""]
     included = set()
     for route in review.paths:
@@ -130,21 +129,21 @@ def _derive(project, key, pin):
         text = source.get("module_source") or source.get("source") or source.get("solution")
         if "module_source" in source:
             lines.append(
-                f"  * `{source.file}` in project `{source.project}`, SHA-256 `{source.sha256}`"
+                f"  * {inline(source.file)} in project `{source.project}`, SHA-256 `{source.sha256}`"
             )
             if source.sha256 in included:
                 continue
             included.add(source.sha256)
         if text:
-            lines.extend(["", "~~~lean", text.rstrip(), "~~~", ""])
+            lines.extend(["", *lean_block(text.rstrip()), ""])
     lines += ["", "## Assumptions", ""]
     for a in review.assumptions:
         trust = " (implicit trust, no acceptance recorded)" if a.legacy_trust else ""
-        lines.append(f"* {a.status}{trust} `{a.id}` {a.text}")
+        lines.append(f"* {a.status}{trust} `{a.id}` {inline(a.text)}")
     if not review.assumptions:
         lines.append("No recorded scientific assumptions. See each theorem for its conditions.")
     lines += ["", "## Blockers", ""]
-    lines.extend(f"* {b.status} `{b.id}` {b.get('issue', '')}" for b in review.blockers)
+    lines.extend(f"* {b.status} `{b.id}` {inline(b.get('issue', ''))}" for b in review.blockers)
     lines += ["", "## Measurements", ""]
     lines.extend(_measurements(review))
     lines += [

@@ -154,10 +154,20 @@ def _require_usable_binding(review, key, row=None):
         )
     withdrawals = _withdrawals(review, key)
     if withdrawals:
+        alternatives = sorted(
+            r["id"]
+            for r in review.view.by_kind[_FILE]
+            if r.get("reinterprets") == key and review.status(r["id"])["status"] == "available"
+        )
+        hint = (
+            "Available reinterpretations: " + ", ".join(alternatives)
+            if alternatives
+            else "Use reinterpret() with a reason."
+        )
         raise DiagnosticError(
             "binding_withdrawn",
-            f"File {key} was withdrawn. Use reinterpret() with a reason.",
-            {"file": key, "withdrawals": withdrawals},
+            f"File {key} was withdrawn. {hint}",
+            {"file": key, "withdrawals": withdrawals, "reinterpretations": alternatives},
         )
     siblings = review.withdrawn_siblings(row)
     if siblings:

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from praxic_evidence import dispatch, tables
+from praxic_evidence import dispatch, selection, tables
 from praxic_evidence.policy import Policy
 from praxic_evidence.science import Science
 from praxic_evidence.store import Error, Store, canonical
@@ -63,6 +63,9 @@ class TableTest(unittest.TestCase):
             [warm["id"], second["id"]], **self.projection, **self.settings
         )
         result = self.graph.result(experiment, "one", "value")
+        source = selection.legend(self.store, result)["source"]
+        self.assertEqual(source["table"], self.graph[experiment]["table"])
+        self.assertIsNone(source["occurrence"])
         doc = self.graph.manifest(experiment)
         self.assertEqual(self.graph[result]["value"], 9)
         self.assertEqual([x["fresh"] for x in doc["provenance"]["sources"]], [False, True])

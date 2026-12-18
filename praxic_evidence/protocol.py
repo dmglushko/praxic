@@ -74,7 +74,11 @@ def _wire(value):
     if isinstance(value, Ref):
         row = value.record
         data = {"kind": row.kind, "id": value.id}
+        if value.display_name is not None:
+            data["display_name"] = value.display_name
         if isinstance(value, File):
+            if value.reused is not None:
+                data.update(reused=value.reused, occurrence=value.occurrence)
             data.update(matches=list(value.matches), artifact=row.artifact)
         if isinstance(value, Selection):
             data.update(order=row.order, members=row.members, coverage=row.coverage)
@@ -114,6 +118,8 @@ def failure(exc, operation=None):
         "target_mismatch",
         "unsafe_path",
         "handoff_mismatch",
+        "root_mismatch",
+        "missing_evidence",
         "result_mismatch",
         "selection_mismatch",
         "lean_binding_mismatch",
@@ -123,6 +129,7 @@ def failure(exc, operation=None):
     }:
         status = 5
     elif code in {
+        "lean_import",
         "lean_version",
         "lean_unavailable",
         "lean_timeout",
@@ -135,8 +142,22 @@ def failure(exc, operation=None):
     }:
         status = 4
     elif code in {
-        "lean_import",
         "lean_target_mismatch",
+        "source_withdrawn",
+        "source_unavailable",
+        "roster_not_independent",
+        "missing_column",
+        "invalid_csv",
+        "invalid_key",
+        "invalid_measurement",
+        "missing_value",
+        "unmatched_filter",
+        "empty_selection",
+        "invalid_roster",
+        "duplicate_roster_key",
+        "inactive_decision",
+        "binding_withdrawn",
+        "interpretation_withdrawn",
         "unsupported",
         "check_failed",
         "incomplete_coverage",
@@ -206,6 +227,7 @@ def execute(project, request):
             "audit_external",
             "handoff",
             "record_failure",
+            "raw",
             "files",
             "by_digest",
         ):

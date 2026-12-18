@@ -166,7 +166,7 @@ def _json_key(value, kind):
 
 
 def _cell_key(text, kind):
-    """Type CSV text. Integers have no sign, spaces or leading zeros beyond '0'."""
+    """Type CSV text. Integers have no plus sign, spaces or leading zeros beyond '0'."""
     if kind == "integer":
         if _INTEGER.fullmatch(text):
             return int(text)
@@ -481,10 +481,34 @@ def _parse_json(data, what):
         _fail("invalid_roster", f"{what} is not strict JSON: {exc}")
 
 
+def _require_independent(view, source, roster):
+    """Refuse a roster that is the table itself: the same occurrence or the same bytes.
+
+    A second capture of the table, a reinterpretation of it or a cache hit of
+    its producing step would otherwise certify its own completeness.
+    """
+    from .science import _occurrence as acquisition
+
+    shared = []
+    if roster["id"] == source["id"]:
+        shared.append("file")
+    if acquisition(view, roster["artifact"])[0] == acquisition(view, source["artifact"])[0]:
+        shared.append("occurrence")
+    if roster["sha256"] == source["sha256"]:
+        shared.append("bytes")
+    if shared:
+        _fail(
+            "roster_not_independent",
+            f"The roster {roster['id']} shares its {' and '.join(shared)} with the table "
+            f"{source['id']}. Supply an expected inventory recorded separately.",
+            {"roster": roster["id"], "source": source["id"], "shared": shared},
+        )
+
+
 def _roster(view, source, spec, types, keys):
     """Read the expected keys in roster order from a separate file Result."""
     roster, data = _file(view, spec["file"])
-    _check(roster["id"] != source["id"], "Supply the roster as a separate file Result")
+    _require_independent(view, source, roster)
     require(
         canonical(roster["scope"]) == canonical(source["scope"]),
         "The roster has a different scope",
@@ -881,17 +905,82 @@ def _plan_csv(view, source, spec):
     }
 
 
-def _plan(view, source_id, spec):
+def _source(view, source_id, spec):
     source = view.get(source_id)
     read = spec["fields"][0]["read"]
     if source["kind"] == _FILE:
         _check(read in ("pointer", "column"), "Read a file Result with decimal() or column()")
-        plan = (_plan_csv if spec["csv"] is not None else _plan_pointer)(view, source, spec)
     elif source["kind"] == _EXPERIMENT:
         _check(read == "metric", "Read a workflow manifest with metric()")
-        plan = _plan_manifest(view, source, spec)
     else:
         _fail("invalid_selection", f"Select from a file Result or experiment, not {source['kind']}")
+    return source
+
+
+def _review(view):
+    from .inspection import EvidenceView
+    from .science import _Review
+
+    if isinstance(view, EvidenceView):
+        return _Review(view)
+    return _Review(getattr(view, "store", view))
+
+
+def _require_current(view, source_id, spec):
+    """Refuse new readings from a source or roster that review would not use.
+
+    Checked before anything is computed or written, so ``preview`` reports the
+    same cause as ``select``. ``load``, ``legend`` and review never call this:
+    existing selections stay inspectable after a later decision.
+    """
+    review = _review(view)
+    _source(review.view, source_id, spec)
+    roster = (spec["csv"] or {}).get("roster")
+    for role, key in [("source", source_id)] + ([("roster", roster["file"])] if roster else []):
+        if role == "roster":
+            typed(review.view, key, _FILE)
+        state = review.status(key)
+        if key in review.live:
+            continue
+        details = {"role": role, "id": key, "status": state["status"]}
+        changes = review.changes.get(key, [])
+        if key in review.issue_codes:
+            code, cause = review.issue_codes[key], review.issues[key]
+        elif changes:
+            code = "source_withdrawn"
+            details["changes"] = [c["id"] for c in changes]
+            cause = f"withdrawn by {', '.join(details['changes'])}"
+        elif key in review.disputed:
+            code, cause = "source_unavailable", "disputed by an open objection"
+        else:
+            code = "source_unavailable"
+            blocked = sorted(set(review.references.get(key, ())) - review.live)
+            external = review.external_blockers.get(key, [])
+            details.update(unavailable=blocked, external=external)
+            cause = (
+                f"depends on unavailable {', '.join(blocked + external)}"
+                if blocked or external
+                else "not usable in a review of this inventory"
+            )
+            if review.view.errors:
+                details["unreadable_records"] = sorted(review.view.errors)
+                cause = "the inventory has unreadable records"
+        details["code"] = code
+        _fail(
+            code,
+            f"The {role} {key} is {state['status']}: {cause}. No new readings are selected "
+            "from it; existing selections remain inspectable.",
+            details,
+        )
+    return review.view
+
+
+def _plan(view, source_id, spec):
+    source = _source(view, source_id, spec)
+    if source["kind"] == _FILE:
+        plan = (_plan_csv if spec["csv"] is not None else _plan_pointer)(view, source, spec)
+    else:
+        plan = _plan_manifest(view, source, spec)
     marks = [canonical([fields, parents]) for _, fields, parents in plan["members"]]
     _check(len(marks) == len(set(marks)), "Two names select the same reading")
     plan["source"] = source
@@ -921,6 +1010,7 @@ def _record(plan, spec, ids):
 def preview(view, source_id, *, fields, case=None, csv=None):
     """Compute every reading and the coverage without writing anything."""
     spec = _spec(fields, case, csv)
+    view = _require_current(view, source_id, spec)
     plan = _plan(view, source_id, spec)
     record, _ = _record(plan, spec, {})
     del record["members"]
@@ -936,7 +1026,8 @@ def select(science, source_id, *, fields, case=None, csv=None):
     """
     spec = _spec(fields, case, csv)
     store = science.store
-    plan = _plan(store, source_id, spec)
+    view = _require_current(store, source_id, spec)
+    plan = _plan(view, source_id, spec)
     ids = {}
     for alias, fields_, parents in plan["members"]:
         ids[alias] = store.add("result", science.study, fields_, parents=parents)["id"]
@@ -1104,7 +1195,7 @@ def legend(view, result_id):
                 for key in ("artifact", "table"):
                     if key in exp:
                         source[key] = exp[key]
-                source.update(_occurrence(view, exp.get("artifact") or exp.get("table")))
+                source.update(_occurrence(view, exp.get("artifact")))
             except (Error, KeyError) as exc:
                 source["available"] = False
                 source["issue"] = str(exc)
@@ -1127,6 +1218,9 @@ def _occurrence(view, artifact):
     if artifact is None:
         return {"occurrence": None}
     try:
+        from .science import _occurrence as acquisition
+
+        artifact, _ = acquisition(view, artifact)
         item = view.get(artifact)
     except Error as exc:
         return {"occurrence": artifact, "available": False, "issue": str(exc)}

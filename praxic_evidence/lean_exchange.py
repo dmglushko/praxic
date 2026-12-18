@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import lean_project, science_lean
 from .records import require, typed
-from .store import Error, canonical
+from .store import SCHEMA, Error, canonical, digest, parse
 
 _MARK = b"-- Praxic export "
 _TERM = b"-- Praxic proposition "
@@ -404,27 +404,66 @@ def _declared(view, names, targets, groups):
     return seen
 
 
-def _write(root, files):
-    """Create each new file whole, never replacing one that appeared meanwhile."""
+def _write(root, files, created):
+    """Create each new file whole, never replacing one that appeared meanwhile.
+
+    Appends every directory and file this call creates to ``created``, in order.
+    """
     for name, data in files.items():
         path = root / name
         if path.exists():
+            # Checked before writing, but another writer may have added it since.
+            require(path.is_file() and path.read_bytes() == data, f"Will not overwrite {path}")
             continue
-        path.parent.mkdir(parents=True, exist_ok=True)
+        missing = []
+        for parent in path.parents:
+            if parent.exists():
+                break
+            missing.append(parent)
+        for parent in reversed(missing):
+            try:
+                parent.mkdir()
+            except FileExistsError:
+                continue
+            created.append((parent, parent.lstat(), None))
         fd, temp = tempfile.mkstemp(prefix=".praxic-", dir=path.parent)
         try:
             with os.fdopen(fd, "wb") as stream:
                 stream.write(data)
             try:
+                identity = os.lstat(temp)
                 os.link(temp, path)
+                created.append((path, identity, data))
             except FileExistsError:
                 require(path.read_bytes() == data, f"Will not overwrite {path}")
             except OSError:
                 # Some file systems cannot link. Exclusive creation still never replaces.
                 with path.open("xb") as stream:
+                    created.append((path, os.fstat(stream.fileno()), data))
                     stream.write(data)
         finally:
             os.unlink(temp)
+
+
+def _undo(created):
+    """Remove what a refused export created. Leave anything another writer added."""
+    for path, identity, data in reversed(created):
+        try:
+            if not os.path.samestat(identity, path.lstat()):
+                continue
+            if data is None:
+                path.rmdir()
+            elif path.read_bytes() == data:
+                path.unlink()
+        except OSError:
+            pass
+
+
+def _record_id(kind, study, fields, parents):
+    """The ID ``Store.add`` gives this record, computed without publishing it."""
+    record = {**fields, "schema": SCHEMA, "kind": kind, "study": study}
+    record["parents"] = sorted(set(parents))
+    return digest(canonical(record))
 
 
 def _groups(groups, names):
@@ -536,19 +575,35 @@ def export(graph, review, directory, names, module, *, targets=None, groups=None
         "targets": targets,
         "groups": groups,
     }
-    spec = graph.store.add("lean_export", graph.study, fields, parents=[*visited, *proofs.values()])
+    parents = [*visited, *proofs.values()]
+    # Render, validate and write before publishing, so a refused export leaves the
+    # record inventory and its snapshot unchanged. The generated module names the
+    # export's ID, so compute it from the same content Store.add will hash.
+    spec = {
+        **parse(canonical(fields)),
+        "id": _record_id("lean_export", graph.study, fields, parents),
+    }
     origins = {}
     files, bindings = _module(review.view, spec, origins)
     lean_project.modules(files)
     root = Path(directory).resolve()
+    require(not root.exists() or root.is_dir(), f"Will not overwrite {root}")
     for name, data in files.items():
         path = root / name
         require(
             path.resolve() == path
+            and all(not p.exists() or p.is_dir() for p in path.parents)
             and (not path.exists() or path.is_file() and path.read_bytes() == data),
             f"Will not overwrite {path}",
         )
-    _write(root, files)
+    created = []
+    try:
+        _write(root, files, created)
+        recorded = graph.store.add("lean_export", graph.study, fields, parents=parents)
+        require(recorded["id"] == spec["id"], "The export record changed while it was written")
+    except BaseException:
+        _undo(created)
+        raise
     return {
         "id": spec["id"],
         "module": module,

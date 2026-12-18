@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic_evidence import client, lean_exchange, lean_graph, lean_project
+from praxic_evidence import client, lean_exchange, lean_graph, lean_project, protocol
 from praxic_evidence.graph import View
 from praxic_evidence.science import Science, quantity, readout
 from praxic_evidence.store import Error
@@ -29,6 +29,12 @@ def readings(graph, home, values, scope=SCOPE, name="values.json"):
 
 def attempts(graph):
     return View(graph.store).by_kind[lean_graph.ATTEMPT]
+
+
+def stored(graph):
+    """The snapshot pin and every file under the store, to show a call changed nothing."""
+    files = sorted(str(p.relative_to(graph.store.path)) for p in graph.store.path.rglob("*"))
+    return View(graph.store).snapshot, files
 
 
 class Exports(unittest.TestCase):
@@ -190,6 +196,86 @@ end Praxic
             g.export_lean(linked, names)
         self.assertFalse((self.home / "outside.lean").exists())
 
+    def test_refused_exports_leave_the_store_and_pin_unchanged(self):
+        g, r = self.g, self.r
+        names = {"east": r["a"]}
+        edited = self.home / "edited"
+        edited.mkdir()
+        (edited / "Praxic.lean").write_text("-- hand written\n")
+        linked = self.home / "linked"
+        linked.mkdir()
+        (linked / "PraxicData.lean").symlink_to(self.home / "outside.lean")
+        (self.home / "plain").write_text("not a directory\n")
+        refusals = [
+            (edited, names, {}, "overwrite"),
+            (linked, names, {}, "overwrite"),
+            (self.home / "plain", names, {}, "overwrite"),
+            (self.home / "plain" / "below", names, {}, "overwrite"),
+            (self.home / "bad", {"at": r["a"]}, {}, "keywords"),
+            (self.home / "bad", {"east": r["a"], "east_eq": r["b"]}, {}, "collide"),
+            (self.home / "bad", names, {"module": "PraxicData"}, "module name"),
+        ]
+        before = stored(g)
+        for directory, chosen, options, message in refusals:
+            with self.subTest(directory=directory.name, names=list(chosen), **options):
+                with self.assertRaisesRegex(Error, message):
+                    g.export_lean(directory, chosen, **options)
+                self.assertEqual(stored(g), before)
+        self.assertEqual((edited / "Praxic.lean").read_text(), "-- hand written\n")
+        self.assertFalse((self.home / "bad").exists())
+        self.assertFalse((self.home / "outside.lean").exists())
+
+        # A file that appears after the checks still stops the export. Praxic removes
+        # what it had already created and keeps the other writer's file.
+        work = self.home / "race" / "lean"
+        write = lean_exchange._write
+
+        def racing(root, files, created):
+            (root / "Praxic.lean").parent.mkdir(parents=True)
+            (root / "Praxic.lean").write_text("-- written meanwhile\n")
+            write(root, files, created)
+
+        with (
+            patch.object(lean_exchange, "_write", racing),
+            self.assertRaisesRegex(Error, "overwrite"),
+        ):
+            g.export_lean(work, names)
+        self.assertEqual(stored(g), before)
+        self.assertEqual([p.name for p in work.iterdir()], ["Praxic.lean"])
+
+        # If publishing the record fails, the new files and directories go too.
+        fresh = self.home / "fresh" / "lean"
+        with (
+            patch.object(g.store, "add", side_effect=Error("io", "disk full")),
+            self.assertRaisesRegex(Error, "disk full"),
+        ):
+            g.export_lean(fresh, names)
+        self.assertEqual(stored(g), before)
+        self.assertFalse((self.home / "fresh").exists())
+
+        # A concurrent edit must survive cleanup, even if it kept the same inode.
+        def edit_then_fail(*args, **kwargs):
+            (fresh / "Praxic.lean").write_text("-- edited during export")
+            raise Error("io", "disk full")
+
+        with (
+            patch.object(g.store, "add", side_effect=edit_then_fail),
+            self.assertRaisesRegex(Error, "disk full"),
+        ):
+            g.export_lean(fresh, names)
+        self.assertEqual((fresh / "Praxic.lean").read_text(), "-- edited during export")
+        self.assertEqual(stored(g), before)
+
+        # The ID written into the module is the one the store assigns.
+        spec = g.export_lean(self.dir, names)
+        self.assertNotEqual(stored(g), before)
+        self.assertEqual(g[spec["id"]]["kind"], "lean_export")
+        first = (self.dir / "Praxic.lean").read_bytes().split(b"\n", 1)[0]
+        self.assertEqual(first, b"-- Praxic export " + spec["id"].encode())
+        after = stored(g)
+        self.assertEqual(g.export_lean(self.dir, names), spec)
+        self.assertEqual(stored(g), after)
+
 
 DIAGNOSTIC_OUTPUT = """praxic-stage: lean Model.lean
 Model.lean:3:37: error: Tactic `decide` proved that the proposition
@@ -273,6 +359,7 @@ class Diagnostics(unittest.TestCase):
                 )
         exc = caught.exception
         self.assertEqual(exc.code, "lean_import")
+        self.assertEqual(protocol.failure(exc).exit_code, 4)
         self.assertEqual(exc.diagnostics["outcome"], "decide_reported_false")
         self.assertEqual(exc.diagnostics["attempt"], exc.attempt)
         row = g[exc.attempt]
@@ -356,9 +443,11 @@ class Exchange(unittest.TestCase):
         with self.assertRaisesRegex(Error, "unsupported conclusion"):
             g.export_lean(self.home / "names", {"prior": goal})
         work = self.home / "repair"
+        before = stored(g)
         with self.assertRaisesRegex(Error, "another name"):
             g.export_lean(work, {"east": east}, targets={"goal": goal})
         self.assertFalse(work.exists())
+        self.assertEqual(stored(g), before)
         spec = g.export_lean(work, {"east": east}, targets={"goal": goal}, module="Next")
         self.assertEqual(g[spec["id"]]["proofs"], {})
         self.assertEqual(set(spec["carried"]), {"Model.lean", "Praxic.lean", "PraxicData.lean"})
@@ -492,6 +581,7 @@ class Exchange(unittest.TestCase):
             g.import_lean(work, toolchain=TOOLCHAIN, record_failure=True)
         exc = caught.exception
         self.assertEqual(exc.code, "lean_import")
+        self.assertEqual(protocol.failure(exc).exit_code, 4)
         self.assertIn("Model.lean", str(exc))
         self.assertNotIn("praxic-stage", str(exc))
         diagnostics = exc.diagnostics

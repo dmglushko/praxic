@@ -168,7 +168,18 @@ def _reinterpretation(row):
 
 
 def _file_bytes(store, row):
-    """Reopen the original artifact, including the manager selection when supplied."""
+    """A missing dependency of an existing file is an integrity failure."""
+    try:
+        return _linked_bytes(store, row)
+    except Error as exc:
+        if exc.code == "not_found":
+            raise Error(
+                "missing_evidence", f"Missing evidence for file {row['id']}: {exc}"
+            ) from exc
+        raise
+
+
+def _linked_bytes(store, row):
     artifact = typed(store, row["artifact"], "artifact")
     parents = [artifact["id"], *_reinterpretation(row)]
     if "run" in row:
@@ -662,6 +673,11 @@ class Science:
         if snapshot is not None:
             _Review(self.store, snapshot)
         item = self[key]
+        require(
+            item["kind"] != _DISCREDIT,
+            "Discredits cannot be lifted under occurrence/v1",
+            "permanent_discredit",
+        )
         require(
             item["kind"]
             in _PREMISES

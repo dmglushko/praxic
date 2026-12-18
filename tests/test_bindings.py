@@ -1,13 +1,14 @@
 """Scoped file bindings, occurrence decisions, plan introspection and scratch reproduction."""
 
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic_evidence import bindings, dispatch
+from praxic_evidence import bindings, client, dispatch, selection
 from praxic_evidence.bindings import DiagnosticError
 from praxic_evidence.graph import View
 from praxic_evidence.policy import Policy
@@ -278,6 +279,11 @@ class WorkflowBindingTest(Base):
         self.assertEqual(info["warm"]["workflow"]["name"], "warm")
         self.assertEqual(info["warm"]["workflow"]["plan"], plan.id)
         self.assertEqual(info["warm"]["occurrence"]["id"], info["cold"]["occurrence"]["id"])
+        for name in ("cold", "warm"):
+            reading = self.g.measure(keys[name], metric="total", pointer="/total", unit="K")
+            source = selection.legend(View(self.g.store), reading)["source"]
+            self.assertEqual(source["occurrence"], info["cold"]["occurrence"]["id"])
+            self.assertEqual(source["execution"], info["cold"]["workflow"]["execution"])
         selected = {name: item["selection"]["artifact"] for name, item in info.items()}
         self.assertNotEqual(selected["warm"], selected["cold"])
         self.assertEqual(
@@ -359,6 +365,24 @@ class ReproduceTest(Base):
         self.plan_ = self.plan([stage])
         self.cold = bindings.launch(self.plan_, "cold")
         self.warm = bindings.launch(self.plan_, "warm")
+
+    @unittest.skipUnless(os.environ.get("PRAXIC_LEAN_TOOLCHAIN"), "needs Lean")
+    def test_missing_sibling_explains_blocked_run(self):
+        p = client.open(self.home / "lab", study="bench")
+        fixed = p.run_file(self.cold, "tick", "fixed", scope=self.scope)
+        sibling = p.run_file(self.cold, "tick", "clock", scope=self.scope)
+        value = p.select(fixed, fields={"v": client.decimal("", unit="ticks", metric="fixed")})["v"]
+        claim = p.state("Seven", f"{client.readout(value)} = 7", scope=self.scope, lean=False)
+        p.check(p.bind(claim, using=[value]), "h0", toolchain=os.environ["PRAXIC_LEAN_TOOLCHAIN"])
+        self.assertTrue(p.review(claim).supported)
+        pin = p.snapshot()
+        (self.g.store.path / "blobs" / sibling.record.sha256).unlink()
+        with self.assertRaises(client.GateError) as caught:
+            p.review(claim, snapshot=pin, require_support=True)
+        self.assertEqual(caught.exception.exit_code, 5)
+        evidence = caught.exception.result.evidence
+        self.assertIn("sibling outputs", evidence.requirement)
+        self.assertIn("clock", [f.path for f in evidence.files if f.state == "missing"])
 
     def test_fresh_run_on_a_copy_compares_each_output(self):
         snapshot = View(self.g.store).snapshot

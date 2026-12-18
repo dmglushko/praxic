@@ -135,6 +135,16 @@ Rows removed by a filter cannot collide with kept rows.
 Without a roster the selection says `"status": "unknown"`. The CSV only
 shows which rows exist. It cannot show which rows should exist.
 
+Preview and selection both require a current source and, when supplied, a
+current roster. Withdrawal or discredit blocks new readings. Earlier records
+remain available for inspection. A cached output shares its original
+producer's occurrence. A measurement table has a table ID, with no single
+acquisition occurrence.
+
+A roster must have a different acquisition and digest from the table.
+Recapturing identical bytes fails with `roster_not_independent`. This check
+cannot establish that a differently encoded inventory was prepared independently.
+
 A roster declares the expected keys. Store it as its own file Result, for
 example a case inventory written before the measurements. It must differ
 from the table and share its scope. The selection is refused unless the kept

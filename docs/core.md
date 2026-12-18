@@ -70,6 +70,16 @@ shows the resolved ID. A label changes the inventory, so obtain a new pin
 after writing one. `p.snapshot()` and `praxic --root copy snapshot` report the
 local inventory. They cannot authenticate the sender.
 
+When a Lean declaration, its proof and its statement share a name, lookup
+selects the statement. Distinct declarations remain ambiguous. Named lookups
+through `get`, `trace`, `impact` and `status` return both `display_name` and `id`.
+
+A short review prints the verdict first, followed by the quoted claim and
+formal proposition. Treat project-supplied descriptions as untrusted. When a
+selection cannot be rechecked, inspect `p.get(id, raw=True).record` or
+`p.legend(id, raw=True)` for the recorded values. Neither checks the source
+bytes. A normal selection lookup still rechecks the readings.
+
 ## Ask a precise question
 
 An ungated read can succeed while the finding is unsupported. Request a gate
@@ -132,6 +142,10 @@ except px.Error as error:
 | 4 | Incomplete check, such as an unavailable toolchain |
 | 5 | Integrity failure, wrong target or pin mismatch |
 
+Malformed CSV data, failed coverage and unusable selections return 3.
+A failed Lean build with no verdict returns 4. A missing blob linked from
+an existing file or a handoff for a different root returns 5.
+
 Check the exit code, returned schema, root, target and pin. In a combined
 request the highest failure code wins. Inspect every cause. Treat crashes,
 unexpected output and missing responses as failures.
@@ -178,6 +192,9 @@ print(source.provenance())
 * [Lean exchange](exchange.md) covers readable aliases, ordered lists and
   triples, target-only repair and proof-first import. For a keyed selection use
   `a = p.lean.aliases(data)` to get legal Lean names and groups in stored order.
+  The default prefix includes the selection ID so independent selections can
+  be combined. Choose distinct short prefixes explicitly for readable proofs,
+  for example `prefix="trial"`. A refused export leaves the inventory unchanged.
   Pass `a.names` and the desired lists of aliases to `p.lean.export`.
   `p.lean.import_project` returns the declaration details, proof handles,
   assumptions and justifications. `record_failure=True` preserves diagnostics.
@@ -187,9 +204,11 @@ print(source.provenance())
   an interpreted quantity. Supply the premise that relates them explicitly.
 * New assumptions require `p.accept(a, reasoning=...)` or
   `p.support(a, evidence=[...], reasoning=...)`. A `p.draft(decision, new_assumption)`
-  retains the prior explanation without applying it. `p.retract` withdraws a
-  version. `p.reinterpret` needs a reason. `p.discredit` blocks a source
-  occurrence across interpretations. Inspect historical bytes with
+  copies an active decision for editing. Reviews list relevant drafts in
+  `drafts`, including whether the original decision was withdrawn. Drafts
+  grant no support. `p.retract` withdraws a version. `p.reinterpret` needs a
+  reason. `p.discredit` blocks a source occurrence across interpretations
+  permanently under `occurrence/v1`. Inspect historical bytes with
   `p.file(id).read_bytes()`. A note provides context only.
 
 ## Transfer and reproduce
@@ -254,5 +273,7 @@ full IDs in place of handles. Stage and policy objects use their JSON fields.
 contains `schema`, `operation`, `exit_code` and `causes`. Review and verification
 fields are at the top level. Other operations return `result`, with handles
 encoded as `id` and `kind`. Use `get` for a full record. Use `read_file` for
-Base64-encoded bytes. The JSON reader rejects duplicate keys, floats and
-nonfinite numbers. File selectors handle decimal measurements exactly.
+Base64-encoded bytes. Capture reports `reused` and `occurrence`. If a key
+refers to a withdrawn file, the diagnostic lists available reinterpretations.
+The JSON reader rejects duplicate keys, floats and nonfinite numbers.
+File selectors handle decimal measurements exactly.

@@ -30,6 +30,7 @@ def quantity(result):
 class Ref:
     project: Project = field(repr=False)
     id: str
+    display_name: str | None = field(default=None, compare=False, kw_only=True)
 
     @property
     def record(self):
@@ -47,6 +48,8 @@ class Artifact(Ref):
 @dataclass(frozen=True)
 class File(Ref):
     matches: tuple = field(default=(), compare=False, repr=False)
+    reused: bool | None = field(default=None, compare=False, kw_only=True)
+    occurrence: str | None = field(default=None, compare=False, kw_only=True)
 
     @property
     def artifact(self):
@@ -212,8 +215,10 @@ class Lean:
                 answer[group] = {n: self._p.get(k) for n, k in result[group].items()}
         return answer
 
-    def aliases(self, selection_id, *, prefix="v", snapshot=None):
+    def aliases(self, selection_id, *, prefix=None, snapshot=None):
         """Translate keyed slots and grouped members to legal Lean identifiers in stored order."""
+        if prefix is None:
+            prefix = f"v{self._p._id(selection_id)}_"
         require(
             isinstance(prefix, str) and re.fullmatch("[A-Za-z][A-Za-z0-9_]*", prefix),
             "Use a simple Lean name prefix",
@@ -329,19 +334,37 @@ class Project:
     def _lookup(self, root, snapshot):
         if isinstance(root, str) and not _ID.fullmatch(root):
             found = self.find(root, snapshot=snapshot)
-            keys = {r.id for r in found.matches if root in r.labels or r.get("name") == root}
+            matches = [r for r in found.matches if root in r.labels or r.get("name") == root]
+            keys = {r.id for r in matches}
+            # A theorem declaration, proof and statement can describe a single theorem.
+            statements = [r for r in matches if r.kind == "science_statement"]
+            if (
+                len(statements) == 1
+                and statements[0].get("declaration")
+                and all(
+                    r.id == statements[0].declaration
+                    or (
+                        r.kind in {"science_statement", lean_graph.PROOF}
+                        and r.get("declaration") == statements[0].declaration
+                    )
+                    for r in matches
+                )
+            ):
+                keys = {statements[0].id}
             require(keys, f"No exact display name {root!r}", "not_found")
             require(len(keys) == 1, f"Ambiguous name {root!r} matches {sorted(keys)}", "ambiguous")
             return keys.pop(), found.snapshot
         return self._id(root), snapshot
 
-    def get(self, root, *, snapshot=None) -> Ref:
+    def get(self, root, *, snapshot=None, raw=False) -> Ref:
+        """Use raw=True to inspect the saved record without relying on its source bytes."""
+        require(type(raw) is bool, "raw must be a boolean")
         key, pin = self._lookup(root, snapshot)
         row = self._view(pin).get(key) if pin is not None else self._science[key]
-        cls = _TYPES.get(row["kind"], Ref)
+        cls = Ref if raw else _TYPES.get(row["kind"], Ref)
         if cls is Selection:
             selection.load(self._view(pin), key)
-        return cls(self, key)
+        return cls(self, key, display_name=root if isinstance(root, str) and root != key else None)
 
     def file(self, root, *, snapshot=None) -> File:
         ref = self.get(root, snapshot=snapshot)
@@ -423,15 +446,23 @@ class Project:
 
     def status(self, root, *, snapshot=None):
         key, pin = self._lookup(root, snapshot)
-        return report(self._science.status(key, snapshot=pin))
+        return self._resolved(root, key, self._science.status(key, snapshot=pin))
+
+    @staticmethod
+    def _resolved(root, key, answer):
+        if isinstance(root, str) and root != key:
+            answer.update(display_name=root, id=key)
+        return report(answer)
 
     def trace(self, root, *, snapshot=None, files=False):
         key, pin = self._lookup(root, snapshot)
-        return report(self._science.trace(key, snapshot=pin, files=files))
+        return self._resolved(root, key, self._science.trace(key, snapshot=pin, files=files))
 
     def impact(self, root, *, snapshot=None, files=False, by_digest=False):
         key, pin = (self._id(root), snapshot) if by_digest else self._lookup(root, snapshot)
-        return report(self._science.impact(key, snapshot=pin, files=files, by_digest=by_digest))
+        return self._resolved(
+            root, key, self._science.impact(key, snapshot=pin, files=files, by_digest=by_digest)
+        )
 
     def what_if(self, withdraw=(), *, digests=(), snapshot=None):
         return report(
@@ -444,7 +475,13 @@ class Project:
         item = bindings.capture_file(
             self._science, path, scope=scope, origin=origin, key=key, text=text
         )
-        return File(self, item["id"], tuple(item["matches"]))
+        return File(
+            self,
+            item["id"],
+            tuple(item["matches"]),
+            reused=item["reused"],
+            occurrence=item["occurrence"],
+        )
 
     def provenance(self, root, *, snapshot=None):
         return report(bindings.provenance(self._view(snapshot), self._id(root)))
@@ -556,12 +593,14 @@ class Project:
         )
         return Selection(self, item["id"])
 
-    def legend(self, root, *, snapshot=None):
+    def legend(self, root, *, snapshot=None, raw=False):
+        require(type(raw) is bool, "raw must be a boolean")
         view = self._view(snapshot)
         key = self._id(root)
         if view.get(key)["kind"] == "result":
             return report(selection.legend(view, key))
-        row = selection.load(view, key)
+        require(view.get(key)["kind"] == selection.KIND, "Expected a reading or selection")
+        row = view.get(key) if raw else selection.load(view, key)
         return report({n: selection.legend(view, row["members"][n]) for n in row["order"]})
 
     def read_file(self, root, *, snapshot=None):
@@ -633,6 +672,11 @@ class Project:
             "Select a premise decision and assumption",
         )
         require(canonical(prior["scope"]) == canonical(candidate["scope"]), "Use the same scope")
+        require(
+            self.status(prior["id"]).status == "available",
+            "Cannot copy an inactive justification",
+            "inactive_decision",
+        )
         fields = {
             "copied_from": prior["id"],
             "target": candidate["id"],

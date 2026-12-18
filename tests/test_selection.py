@@ -394,7 +394,7 @@ class SelectionTest(unittest.TestCase):
             with self.subTest(spec=spec):
                 self.assertCode("invalid_selection", select, g, f, **spec)
         self.assertCode(
-            "invalid_selection",
+            "roster_not_independent",
             select,
             g,
             f,

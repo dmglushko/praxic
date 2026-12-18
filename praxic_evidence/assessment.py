@@ -229,6 +229,16 @@ def _inspect(store, key, pin, details, outcomes, *, replay=None):
             row for row in review.objects.values() if row["kind"] == "science_reference"
         ],
         "decisions": [],
+        "drafts": [
+            {
+                **draft,
+                "status": "draft",
+                "grants_support": False,
+                "source_withdrawn": bool(review.changes.get(draft["copied_from"])),
+            }
+            for draft in view.by_kind["decision_draft"]
+            if draft["target"] in ids
+        ],
         "checked": ["recorded_receipts", "linked_evidence"],
         "not_run": ["lean", "numerical_reproduction"],
         "next": [],
