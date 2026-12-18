@@ -1,109 +1,12 @@
 # Design decisions
 
-D1 through D9 describe the previous implementation preserved on
-`dm/pre-ai-first`. [D10](#d10-start-the-new-design-with-a-local-recorder-and-evidence-checker)
-starts the new design. The final
-section separates proposals from experiments. For a change of direction,
-keep the old entry, link its replacement and record the evidence that
-changed the decision.
+For a change of direction, keep the old entry, link its replacement and
+record the evidence that changed the decision.
 
-## D1. Keep result-dependent choices in Python
+## D10. Start with a local recorder and evidence checker
 
-**Adopted** in `4958e80` and `e4f5034`. A refinement step may need a
-computed error before it can choose the next mesh. Requiring every branch
-up front would exclude this case. A cold [plan](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9/docs/execution.md) can therefore
-be partial. Show the unresolved read and provisional counts. Keep static
-[workflows](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9/docs/workflows.md) available when the connections are known.
-
-## D2. Separate request identity from result identity
-
-**Adopted** in `4958e80` and `54e82ae`. Rebuilding a generator can change
-its executable while leaving its dataset byte-identical. Keying downstream
-work on the entire upstream history would throw away valid reuse.
-Conversely, ignoring executable changes could skip a necessary run.
-Declare dependencies and inspect the request. Byte equality alone cannot
-establish scientific equivalence between differently encoded datasets.
-
-## D3. Check what a replayed choice means
-
-**Strengthened** in `367273d` and `5585909`. A selected index and label
-can stay fixed while an option's value changes. Check the ordered labels
-and supported value digests, including unselected options. See
-[choice replay](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9/docs/choices.md) for the limits on custom values. Keep this
-separate from [executing a saved experiment again](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9/docs/replay.md).
-
-## D4. Require evidence appropriate to the claim
-
-**Adopted** in `13b1713` and `0ae0d08`. Reusing a solve also reuses its
-recorded time. Counting that as a fresh timing inflates the sample size.
-Use the [measurement audit](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9/docs/measurements.md). Likewise, if both methods
-omit the same hard case, pairing observed rows will hide the omission.
-Use a [protocol](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9/docs/review-protocol.md) to declare expected coverage before
-making a completeness claim. Keep exploratory CSV review available.
-
-## D5. Keep domain adapters and execution authority separate from inspection
-
-**Adopted.** A domain package can supply its own stage defaults and
-validation rules. [General modules](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9/docs/modules.md) declare their own ports
-and dependencies. Treat imported code as trusted executable code.
-The [evidence server](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9/docs/agents.md) reads saved results. Running a proposed
-[job](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9/docs/agent-jobs.md) requires a separate service and approval path.
-Do not add execution as a side effect of reading a report.
-
-## D6. Resolve main to a commit before updating
-
-Pip skipped a remote update when two commits had the same development
-version. Installing a temporary checkout replaced the code but left
-`pip freeze` pointing at a deleted directory. The [updater](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9/docs/installation.md)
-pins the Git commit, resolves dependencies and forces a reinstall of
-Praxic alone if the installed revision still differs. This can require a
-second fetch. Revisit when each published build has a distinct version.
-
-## D7. Keep Studio separate from project execution
-
-Qt launched workflow jobs with its own interpreter. The Poisson project
-pins another runtime, and WSLg made it hard to observe popup rendering.
-The [web pilot](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9/docs/web-studio.md) serves bundled assets on loopback and runs
-the existing CLI with a bound interpreter. Branch and cycle tables load
-from original reports without converting them. A second interface adds
-maintenance work. Keep both existing editors until the [migration checks](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9/docs/studio-migration.md)
-cover the workflows they own. Revisit the frontend stack if the graph or
-review interactions outgrow the current dependency-free implementation.
-
-## D8. Retire the separate Qt Studio
-
-The web application now routes the previous editor commands to browser
-views and uses the headless configuration, authoring, study and queue
-APIs. A Chromium run edited settings, executed six workflow branches,
-generated a citation and reran one point using cached requests. Maintaining
-another renderer duplicated state and required native libraries on WSL.
-Keep the command aliases and file formats. Revisit the browser approach
-if the project-directory boundary, browser support or accessibility blocks
-a demonstrated workflow. The separate Poisson application remains the
-reference for domain-specific features.
-
-## D9. Expand graph templates and save comparison boundaries
-
-The [solver rehearsal](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9/examples/imports/) exposed two different
-stopping criteria with the same numeric value. A shared tolerance
-would have hidden the difference. Use two ordinary checker stages with
-shared reference bindings and a separate recorded acceptance rule.
-The [signal example](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9/docs/composites.md) also needs the individual stages
-to remain visible when a change invalidates only one pass. Expand
-templates into a finite graph at insertion. A captured command sequence
-can instead use one scratch directory and one cache entry.
-
-Expansion keeps the existing runner, cost traces and artifact identities.
-An insertion has no live link to later template edits. File boundaries
-also limit resident execution. Revisit nested runtime calls when a
-demonstrated workload needs live updates or resident objects between
-stages. Neither alternative has a comparative trial here.
-
-## D10. Start the new design with a local recorder and evidence checker
-
-**Adopted.** Build separately from the
-existing application. An external agent chooses experiments. Start with
-an isolated Python 3.11+ standard-library CLI, immutable JSON records,
+**Adopted.** An external agent chooses experiments. Start with an
+isolated Python 3.11+ standard-library CLI, immutable JSON records,
 SHA-256 blobs and an in-memory index. Keep submission retries distinct
 from intentional repetitions. Inspection never executes project code.
 
@@ -215,7 +118,7 @@ records the choice for new experiments.
 
 ## D17. Run new file graphs with the Praxic scheduler
 
-**Adopted.** [The manager trial](evaluation.md) reproduced the same numerical
+**Adopted on main.** See D20 for this branch. [The manager trial](evaluation.md) reproduced the same numerical
 files with six adapters. Placement, scientific identity, staging, recovery
 and reuse already belong to Praxic. Maintaining six launch paths adds
 setup and validation work to every change in that protocol. Keep one
@@ -226,11 +129,63 @@ A [saved plan](experiments.md) names the scheduler that produced its runs.
 Inspect those runs with their original checks. To run the computation
 locally, derive a new plan from the recorded materials. Keep the archived
 receipts and their original plan IDs intact. The launchers and comparison
-scripts remain on `dm/lean-workflow-managers` at `1693c41`.
+scripts are in the [comparison revision](evaluation.md#reopen-a-comparison-implementation) (`1693c41`).
 
 The Slurm trial used a single CPU on one host. Revisit distributed execution
 with a representative workload that needs either per-stage accounting or
 shared allocations across many short tasks.
+
+## D18. Release ready stages under a local job limit
+
+**Adopted on main.** See D20 for this branch. The [four-mesh study](../examples/engines/README.md#check-local-parallel-execution)
+shares its inputs and reduces the results of four independent branches.
+The version 1 runner serialized those branches even when the plan allowed
+four jobs. Version 2 uses a bounded pool to wait for worker processes. The
+same experiment can now run four solvers concurrently and reproduce all
+24 reference files. Keeping the original worker protocol also let us recover
+an interrupted solve with one solver launch.
+
+Use at most four slots by default, bounded by the stage count and available
+CPUs. Four fits the demonstrated workload and avoids starting a process for
+every ready stage on a large host. Reduce the default for overlapping
+CPU pins or a shared CUDA allocation. A job limit cannot bound a program's own
+threads or reserve a device. Choose the limit and placement explicitly for
+threaded solvers, MPI jobs and accelerators.
+
+Version the scheduler report separately from the input plan. Keep the
+requested limit, the scheduler's capacity and measured overlap distinct.
+The [timing checks](engines.md#inspect-the-evidence) use one host clock.
+Revisit that assumption before scheduling work across machines.
+
+## D19. Keep Lean declarations and scientific judgements in one record graph
+
+**Adopted for the experiment.** Let researchers write ordinary Lean and
+import generated modules when they need Praxic observations. Give every
+declaration its own immutable file, including intermediate lemmas. Follow
+the elaborated type and proof separately. A [worked example](lean-projects.md)
+traces a conclusion through a helper theorem to three workers. Withdrawing
+the interpretation leaves the numerical observation and its proof intact.
+
+Two instruments can report the same value. Use distinct opaque readings
+and check each exported equality against its own Result. A copied integer
+can have a checked agreement without acquiring that history. Importing an
+axiom records an unresolved Assumption. Accepting it is a separate decision
+with its own reasoning and evidence.
+
+The [tests](../tests/test_lean_project.py) cover equal readings, private
+lemmas, missing premises and competing justifications. This stores many
+files and rebuilds the project on replay. Revisit storage after measuring
+a larger development. Full Mathlib builds remain untested.
+
+## D20. Delegate file graphs to Nextflow
+
+**Adopted on this comparison branch.** This replaces the launch path in
+D17 and D18. Selecting Nextflow by default makes the manager under test
+unambiguous. The [Lean example](lean-projects.md) produced 166650 and
+replayed from the saved inventory with this adapter. Execution requires
+the manager environment. Inspection still checks the original scheduler
+and its receipts offline. Revisit this split if studies need to switch
+managers without changing installations.
 
 ## Other options under consideration
 
@@ -249,6 +204,3 @@ shared allocations across many short tasks.
   can flag affected work. Whether a conclusion survives depends on the
   scientific criterion. Revisit automation for a specific declared check
   with examples of both harmless and consequential changes.
-- **Require a complete research environment at adoption.** Keep the
-  small packages usable independently. Test the cost of onboarding with
-  new users before introducing a mandatory service or editor.

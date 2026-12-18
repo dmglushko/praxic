@@ -84,7 +84,6 @@ def run(root, project, prefix, cores):
             "fresh",
             [stage],
             cwd=cwd,
-            engine="local",
             policy=Policy(
                 placement={"cpus": cpus}, record=["cpu_model", "architecture", "affinity", "hwloc"]
             ),

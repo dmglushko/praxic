@@ -17,7 +17,7 @@ from praxic_evidence.store import Store, parse
 
 from . import control, numerical, parallel
 
-# Managers in the saved comparison. Their launchers remain on dm/lean-workflow-managers.
+# Managers in the saved comparison.
 MANAGERS = ("poisson", "parsl", "snakemake", "redun", "nextflow", "aiida")
 TOOLS = ("adiak", "hwloc", "reframe", "spack")
 SOLVE = "p2_solve_native"

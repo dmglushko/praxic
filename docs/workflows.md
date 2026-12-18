@@ -4,6 +4,10 @@ Use an ordered JSON plan when you know the steps in advance. Use Python
 when a measurement determines the next command or when to stop. Both run
 trusted programs sequentially on Linux and return artifact IDs.
 
+For independent stages that can run in parallel, use a [file graph with a
+job limit](engines.md#set-a-job-limit). The limit applies to graph submissions.
+The `flow` commands and Python `Workflow` described here run one step at a time.
+
 ## Run a plan
 
 From the repository root with Python 3.11 or newer, try the
