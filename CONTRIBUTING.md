@@ -23,6 +23,9 @@ Without this setting the toolchain-dependent tests skip. Optional evidence and
 instrument tests have separate switches. The [field trial guide](examples/engines/README.md)
 describes their environments and [test driver](examples/engines/check.sh).
 
+For a two-agent usability study, see the [field study guide](examples/field_studies/README.md).
+It uses a separate local data library and runs outside the automated test suite.
+
 Keep scientific examples under `examples/`. For a new checker, name the
 exact statement, evidence and assumptions. Version the rule, test an accepted
 case, a plausible false positive and an incomplete record. Exercise the
