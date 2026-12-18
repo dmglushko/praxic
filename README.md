@@ -18,7 +18,8 @@ observations and hypotheses as importable modules, or start with your own
 Lean project. Praxic follows the proofs back to individual assumptions,
 definitions and experiments. An unfamiliar axiom starts unresolved.
 
-Praxic runs [file dependencies on one Linux host](docs/engines.md).
+Praxic runs [independent stages in parallel on one Linux host](docs/engines.md).
+New plans use up to four slots by default. Set `jobs=1` for serial execution.
 Placement, recording, reuse and comparison have separate policies.
 You can still inspect results from the [Poisson manager comparison](docs/evaluation.md)
 without installing the original schedulers. The runnable comparison and

@@ -57,8 +57,16 @@ first = plan.run("n50")
 reading = plan.result(first, node="combine", output="reading.json", metric="numerator")
 file = plan.file(first, node="combine", output="reading.json", text="Raw sum")
 print(g[reading]["value"], g.read_file(file))  # 166650 and the exact JSON
+print(plan.report(first)["placement"])  # Job limit, peak overlap and coordinator CPUs
 print(plan.history())
 ```
+
+Here `jobs=2` lets the two sums overlap. Omitting `jobs` saves a
+[CPU-aware limit](engines.md#set-a-job-limit) of up to four. A worker
+waits only for its own dependencies. A more restrictive placement such as
+`science configure PLAN_ID --cpus 0` can lower the saved limit. Use
+`plan.configure(jobs=1)` for a serial run and give the derived plan a new
+run name.
 
 A plan's stage code and local data come from content-addressed blobs.
 Both are restored and verified on launch. Changed local files have no

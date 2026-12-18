@@ -6,10 +6,36 @@ becomes a premise of a Lean proof. Start with [the walkthrough](science.md#start
 then [save a plan](experiments.md), [choose a policy](policies.md) or
 [compare recorded runs](comparison-table.md).
 
-Praxic schedules the graph on one Linux host. The version 1 runner starts
-one command at a time in dependency order. A worker runs the scientific
-program with a small fixed environment and a private staging directory.
-Only submit trusted code. Logs and archives may include arguments and paths.
+Praxic schedules the graph on one Linux host using Python's standard library.
+When a slot is free, a stage can start as soon as every input is ready.
+In the midpoint example both sums can run at once. The reduction waits
+for both. Each worker uses a small fixed environment and a private staging
+directory. Only submit trusted code. Logs and archives may include arguments
+and paths.
+
+## Set a job limit
+
+The `jobs` argument to `Science.plan` or `prepare` limits the number of
+stage commands in flight for one submission attempt. If omitted, Praxic
+starts with the smallest of four, the stage count and the number of CPUs
+allowed by both the coordinator's Linux affinity and the graph's CPU mask.
+It lowers that limit if narrower per-stage masks overlap. For example,
+pinning two stages to CPU 0 gives a default of one slot. Pinning them to
+separate CPUs allows two. A policy that selects a CUDA device or records
+CUDA visibility defaults to one slot because the stages share the same
+allocation. An unavailable placement still fails at the worker.
+
+Reopening a saved plan or resuming a submission keeps its original limit.
+Changing placement with `configure` can lower that limit to the new
+default. Pass `jobs` explicitly to raise it. Use `plan.configure(jobs=1)` or
+`science configure PLAN_ID --jobs 1` to derive a serial plan. Submit it
+under a new run name.
+
+An explicit positive limit can exceed the number of CPUs. It also lets
+stages share a CPU or GPU, for example when stages pinned to the same core
+already depend on one another. Each stage can start its own threads or MPI
+ranks. Set [placement and program thread counts](policies.md) for the
+allocation you have. Separate submissions have separate limits.
 
 For an existing, self-contained computation you can record a larger unit
 of work. The [Poisson sweep](../examples/engines/grouped.py)
@@ -48,6 +74,7 @@ policy = Policy(
 submission = prepare(store, "midpoints", "first", stages(), cwd=HERE, policy=policy, jobs=2)
 run = submission.run()
 saved = inspect_run(store, run["id"])
+print(saved["placement"])
 science = Science(store)
 experiment = science.from_runs([saved["id"]], node="combine", output="reading.json",
                                text="Two partial sums", scope="50 panels")
@@ -55,9 +82,14 @@ value = science.result(experiment, "n50", "numerator")
 print(science[value]["value"], science.trace(value)["snapshot"])
 ```
 
-The printed integer is 166650. In version 1, the requested limit of two
-is recorded separately from the one effective slot. A
-`Science.from_runs` projection takes one JSON object with a distinct
+The printed integer is 166650. The placement reports the saved limit
+(`requested_jobs`), the scheduler's capacity (`effective_jobs`) and the
+largest number of overlapping stage commands (`peak_jobs`). A chain of
+dependent stages has a peak of one even on a four-slot scheduler. The
+commands include staging and cache checks. Use solver measurements if the
+question is how many solvers actually ran concurrently.
+
+A `Science.from_runs` projection takes one JSON object with a distinct
 `case_id` per run. `Science.from_table` accepts a validated multi-run
 table. Both retain links through the request, worker and original artifacts.
 
@@ -66,7 +98,7 @@ table. Both retain links through the request, worker and original artifacts.
 | Setting | Scientific question | Behavior |
 | --- | --- | --- |
 | `placement` | Where may it run? | Apply a Linux CPU mask in the worker. Per-node masks must be subsets of the declared graph mask. The worker refuses to expand its inherited allocation. |
-| `record` | Which observations should survive? | Choose from `cpu_model`, `affinity`, `architecture`, `hostname`, `libraries`, `hwloc` and `spack`. A requested instrument must be available. |
+| `record` | Which observations should survive? | Choose from `cpu_model`, `affinity`, `architecture`, `hostname`, `libraries`, `hwloc`, `spack`, `cuda` and `slurm`. Supply stage probes for library and Spack facts. Slurm records the current allocation when present. Require one with `placement.slurm`. |
 | `reuse` | Which prior result can answer a new request? | Select `fresh`, `content` or `read_only` by step name. Unspecified steps run fresh. Code, inputs, executable, arguments and declared conditions contribute to the key. |
 | `comparison` | Which results can support this comparison? | Require matching fields, declare factors that must vary and require distinct executions per group. Call `policy.compare(samples)` explicitly. |
 
@@ -85,8 +117,20 @@ only about the supplied bytes. A new run ID asks these questions again.
 Resubmitting the identical graph under its original ID recovers that run,
 including an interrupted coordinator's committed outcome. Changing the graph
 under an existing ID is an error. Never count either recovery or a cache hit
-as an independent timing. A failed submission can leave workers running.
-Inspect outstanding outcomes before starting unrelated retries.
+as an independent timing.
+
+After observing a failed stage, the scheduler stops starting new work and
+waits for the other active commands. The failed stage's consumers stay
+blocked. A failed attempt leaves a log and a failure record, with no
+successful graph report. A timeout stops the scheduler and its stage
+coordinators. If the submitting process disappears, the scheduler stops
+its group as well. It watches a Linux process handle where available.
+On older kernels it waits for the dispatch pipe to close, which can take
+longer if a forked child inherited the pipe. Workers already executing
+programs have separate sessions. Recover under the same name once they
+finish. An earlier retry reports a pending attempt in `manager.log` and
+leaves the active worker alone. A recorded program failure requires a new
+run name to try the computation again.
 
 A sample for `Policy.compare` contains `execution`, `fresh` and a `facts`
 mapping. With `vary=["affinity"]`, omit affinity from `match`. The policy
@@ -108,14 +152,25 @@ describes the requesting worker, while `facts` belongs to the original
 producer. Each scheduling attempt gets a separate directory.
 
 The [receipt checks](../praxic_evidence/engines/receipts.py) compare the
-scheduler's report with the saved plan. The portable store keeps the
-worker commands, dependency IDs, placement and digests of the source
-evidence. To recheck the original files, call
+scheduler's report with the saved plan. Version 2 records the parents,
+monotonic start and elapsed nanoseconds of each command. A child must
+start at or after the last parent finishes. A slot can be reused at the
+exact instant a command ends. Every fresh execution must fall inside its
+stage interval, and every stage inside the scheduler attempt.
+
+The portable store keeps the worker commands, dependency IDs, placement
+and digests of the source evidence. To recheck the original files, call
 `receipts.check(store, saved, Path(run["directory"]))` after importing
 `receipts` from `praxic_evidence.engines`. An early store may lack the
 portable projection. Check `native_receipts` before relying on it.
 
 ## Read an older experiment
+
+Version 1 of the local runner always ran serially. A saved request for
+four jobs from that runner still reports one effective slot. Its durations
+cannot establish an observed peak, so those reports omit `peak_jobs`.
+The command plan format remains version 1. Scheduling evidence is versioned
+per attempt, so the same saved plan can have runs from both versions.
 
 The [comparison](evaluation.md) covered Parsl, Snakemake, redun, Nextflow,
 AiiDA and the original Poisson adapter. Praxic can still verify their

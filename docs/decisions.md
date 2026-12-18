@@ -232,7 +232,29 @@ The Slurm trial used a single CPU on one host. Revisit distributed execution
 with a representative workload that needs either per-stage accounting or
 shared allocations across many short tasks.
 
-## D18. Keep Lean declarations and scientific judgements in one record graph
+## D18. Release ready stages under a local job limit
+
+**Adopted.** The [four-mesh study](../examples/engines/README.md#check-local-parallel-execution)
+shares its inputs and reduces the results of four independent branches.
+The version 1 runner serialized those branches even when the plan allowed
+four jobs. Version 2 uses a bounded pool to wait for worker processes. The
+same experiment can now run four solvers concurrently and reproduce all
+24 reference files. Keeping the original worker protocol also let us recover
+an interrupted solve with one solver launch.
+
+Use at most four slots by default, bounded by the stage count and available
+CPUs. Four fits the demonstrated workload and avoids starting a process for
+every ready stage on a large host. Reduce the default for overlapping
+CPU pins or a shared CUDA allocation. A job limit cannot bound a program's own
+threads or reserve a device. Choose the limit and placement explicitly for
+threaded solvers, MPI jobs and accelerators.
+
+Version the scheduler report separately from the input plan. Keep the
+requested limit, the scheduler's capacity and measured overlap distinct.
+The [timing checks](engines.md#inspect-the-evidence) use one host clock.
+Revisit that assumption before scheduling work across machines.
+
+## D19. Keep Lean declarations and scientific judgements in one record graph
 
 **Adopted for the experiment.** Let researchers write ordinary Lean and
 import generated modules when they need Praxic observations. Give every

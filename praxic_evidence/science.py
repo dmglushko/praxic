@@ -268,8 +268,12 @@ class Science:
     def __getitem__(self, key):
         return self.store.get(key)
 
-    def plan(self, text, *, stages, scope, cwd, policy=None, jobs=1, stage_seconds=120):
-        """Snapshot a runnable experiment. No worker runs until Experiment.run is called."""
+    def plan(self, text, *, stages, scope, cwd, policy=None, jobs=None, stage_seconds=120):
+        """Snapshot a graph with a fixed job limit. Workers start only on Experiment.run.
+
+        Default to at most four slots, bounded by CPU placement and the stage count.
+        CUDA placement or observation defaults to one. Set jobs=1 for serial execution.
+        """
         require(nonempty(text), "Describe the experiment")
         _scope(scope)
         self._init()

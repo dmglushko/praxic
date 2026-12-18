@@ -373,10 +373,73 @@ def check_workers(native, nodes, record):
             )
 
 
+def peak(intervals):
+    """Count overlapping half-open intervals on one host's monotonic clock."""
+    events = []
+    for row in intervals:
+        start, duration = row.get("started_monotonic_ns"), row.get("elapsed_ns")
+        require(
+            type(start) is int and start > 0 and type(duration) is int and duration > 0,
+            "Invalid process interval",
+            "corrupt",
+        )
+        events.extend(((start, 1), (start + duration, -1)))
+    active = maximum = 0
+    for _, delta in sorted(events):  # Equal timestamps finish before they start.
+        active += delta
+        maximum = max(maximum, active)
+    return maximum
+
+
+def _local_inventory(native, sub):
+    """Version 1 recorded durations only, even when several slots were requested."""
+    nodes = native["nodes"]
+    keys = {"engine", "version", "nodes"}
+    if native["version"] == "1":
+        fields = {"elapsed_ns"}
+        if "slurm_bridge" in native:
+            keys.add("slurm_bridge")
+            fields.add("slurm")
+        require(
+            native.keys() == keys and all(item.keys() == fields for item in nodes.values()),
+            "Unexpected serial scheduler evidence",
+            "corrupt",
+        )
+        return
+    require(native["version"] == "2", "Unsupported local scheduler version", "corrupt")
+    require(
+        "dispatcher" in sub
+        and native.keys() == keys | {"jobs"}
+        and type(native["jobs"]) is int
+        and type(sub.get("jobs")) is int
+        and native["jobs"] == sub["jobs"] > 0
+        and nodes,
+        "Invalid local scheduler job limit or inventory",
+        "corrupt",
+    )
+    require(peak(nodes.values()) <= native["jobs"], "Local job limit exceeded", "corrupt")
+    for name, row in nodes.items():
+        require(
+            row.keys() == {"parents", "started_monotonic_ns", "elapsed_ns"}
+            and row["parents"] == _deps(sub["stages"][name]),
+            f"Wrong local dependencies at {name}",
+            "corrupt",
+        )
+        for parent in row["parents"]:
+            require(
+                parent in nodes
+                and nodes[parent]["started_monotonic_ns"] + nodes[parent]["elapsed_ns"]
+                <= row["started_monotonic_ns"],
+                f"Local task {name} started before {parent} finished",
+                "corrupt",
+            )
+
+
 def inventory(raw, sub):
     """Check native task identities and completion fields on every read."""
     engine = sub["engine"]
-    native = json.loads(raw)
+    # Historical Poisson reports contain floating-point timings.
+    native = parse(raw) if engine == "local" else json.loads(raw)
     require(
         isinstance(native, dict)
         and native.get("engine") == engine
@@ -393,6 +456,8 @@ def inventory(raw, sub):
             f"Invalid or unsuccessful {engine} task {name}",
             "incomplete_graph",
         )
+    if engine == "local":
+        _local_inventory(native, sub)
     if engine in _IDS:
         _ids(nodes, _IDS[engine])
     if engine == "aiida":
@@ -418,13 +483,20 @@ def inventory(raw, sub):
     return native
 
 
-def _validate_plan(blob, sub):
+def validate_plan(blob, sub, *, attempt=None):
+    """Match commands and dependencies before launch and on offline inspection."""
     plan = parse_plan(blob)
     require(
-        {n.id for n in plan.nodes} == set(sub["stages"]) and plan.jobs == sub["jobs"],
+        {n.id for n in plan.nodes} == set(sub["stages"])
+        and type(sub["jobs"]) is int
+        and plan.jobs == sub["jobs"],
         "Plan mismatch",
         "corrupt",
     )
+    if attempt is not None:
+        require(
+            plan.run_dir == (attempt / "engine").resolve(), "Plan belongs to a different attempt"
+        )
     for node in plan.nodes:
         require(
             list(node.deps) == _deps(sub["stages"][node.id])
@@ -519,8 +591,7 @@ def collect(attempt, sub, raw):
     require((folder / "engine.json").read_bytes() == raw, "Manager report bytes changed")
     native = inventory(raw, sub)
     plan_blob = (attempt / "plan.json").read_bytes()
-    plan = _validate_plan(plan_blob, sub)
-    require(plan.run_dir == folder.resolve(), "Plan belongs to a different attempt")
+    plan = validate_plan(plan_blob, sub, attempt=attempt)
     files = _sources(native)
     slurm_bridge.validate(plan, native, folder=folder)
     if sub["engine"] != "local":
@@ -556,7 +627,7 @@ def verify(store, run, sub, native):
         "Missing plan or native receipts",
         "corrupt",
     )
-    plan = _validate_plan(store.blob(run["plan"]), sub)
+    plan = validate_plan(store.blob(run["plan"]), sub)
     slurm_bridge.validate(plan, native)
     raw = store.blob(run["receipts"])
     projection = parse(raw)
@@ -564,6 +635,7 @@ def verify(store, run, sub, native):
     require(
         isinstance(sources, dict)
         and sources.keys() == set(_sources(native))
+        and (sub["engine"] != "local" or sources["engine.json"] == run["native"])
         and all(_hex(v) for v in sources.values())
         and raw == canonical(_projection(sub, plan, native, sources)),
         "Saved native task evidence differs from plan or inventory",

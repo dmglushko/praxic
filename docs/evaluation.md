@@ -12,7 +12,7 @@ result, dependent conclusion and history.
 
 | Choice | What worked well | Constraint in this implementation |
 | --- | --- | --- |
-| Local | A small project runs with standard Python and a trusted Lean toolchain | One task at a time |
+| Local version 1 | A small project runs with standard Python and a trusted Lean toolchain | One task at a time |
 | Parsl | Python futures and concurrent workers fit a program that chooses its next experiment from a result | The agent or Praxic still chooses the next graph |
 | Snakemake | File rules and parent receipts make a fixed dependency graph easy to inspect | Rebuild the graph when the next stage depends on new observations |
 | redun | Native task expressions and a searchable SQL history | A second history to maintain alongside the scientific record |
@@ -21,12 +21,30 @@ result, dependent conclusion and history.
 | Original Poisson | Existing saved experiments, stage keys and domain-specific analysis | The adapter uses serial execution to preserve placement and retry policy |
 
 The table describes the versions that produced the saved observations.
+The [current local scheduler](engines.md) can run independent stages in
+parallel. The historical time measurements below still describe version 1.
 The original adapters, comparison launchers and single-host Slurm fixture
 are preserved on `dm/lean-workflow-managers` at `1693c41`. This checkout
 can still [inspect the evidence](engines.md#read-an-older-experiment).
 The fixture does not establish how a production cluster would perform.
 Keep the original Poisson application when one complete sweep is the
 useful unit of evidence.
+
+### Reopen a comparison implementation
+
+The branches below carry the runnable adapters on top of the shared
+research code. Each Slurm branch includes its local adapter and the
+single-host fixture. The shared bridge also includes the original
+Poisson adapter. Follow the instructions on the selected branch to run
+its tests. Reading the saved evidence here requires no external manager.
+
+| Manager | Local adapter | Slurm trial |
+| --- | --- | --- |
+| Parsl | [dm/implement-parsl-workflow-manager](https://github.com/dmglushko/praxic/tree/dm/implement-parsl-workflow-manager) | [dm/parsl-native-slurm](https://github.com/dmglushko/praxic/tree/dm/parsl-native-slurm) |
+| Snakemake | [dm/snakemake-dag-receipts](https://github.com/dmglushko/praxic/tree/dm/snakemake-dag-receipts) | [dm/snakemake-slurm-delegation](https://github.com/dmglushko/praxic/tree/dm/snakemake-slurm-delegation) |
+| redun | [dm/redun-dataflow-replicas](https://github.com/dmglushko/praxic/tree/dm/redun-dataflow-replicas) | [dm/slurm-task-bridge](https://github.com/dmglushko/praxic/tree/dm/slurm-task-bridge) |
+| Nextflow | [dm/add-nextflow-workflow](https://github.com/dmglushko/praxic/tree/dm/add-nextflow-workflow) | [dm/nextflow-native-slurm](https://github.com/dmglushko/praxic/tree/dm/nextflow-native-slurm) |
+| AiiDA | [dm/aiida-local-provenance](https://github.com/dmglushko/praxic/tree/dm/aiida-local-provenance) | [dm/aiida-native-slurm-workflows](https://github.com/dmglushko/praxic/tree/dm/aiida-native-slurm-workflows) |
 
 ## A real correction changed the proof
 

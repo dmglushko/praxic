@@ -103,7 +103,7 @@ def parser():
         "configure", help="Save a local plan from an existing plan without executing it"
     )
     configure.add_argument("key", help="Existing plan ID")
-    configure.add_argument("--jobs", type=int)
+    configure.add_argument("--jobs", type=int, help="Maximum concurrent stages (1 for serial)")
     configure.add_argument("--stage-seconds", type=int)
     configure.add_argument("--policy", type=Path, help="Replace the policy from versioned JSON")
     configure.add_argument("--cpus", type=int, nargs="+", help="Change the worker CPU mask")
@@ -415,7 +415,13 @@ def dispatch(store, study, command, **args):
                 stage_seconds=args["stage_seconds"],
                 policy=policy,
             )
-            return {"id": saved.id, "engine": saved.record["engine"], "policy": policy.digest}
+            record = saved.record
+            return {
+                "id": saved.id,
+                "engine": record["engine"],
+                "jobs": record["jobs"],
+                "policy": policy.digest,
+            }
         if action == "history":
             return graph.open_experiment(key).history()
         if action == "run":

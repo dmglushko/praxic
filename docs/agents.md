@@ -44,6 +44,20 @@ of modules. Run imports and replay only with trusted code and libraries.
    the assumption on trust with `science accept ID --reason TEXT`. Check the
    affected statements again. An incomplete proof still requires a proof.
 
+## Run a saved experiment
+
+Find the plan ID in `science catalog`. Check `science history PLAN_ID` for
+previous attempts. To change the [local job limit](engines.md#set-a-job-limit),
+use `science configure PLAN_ID --jobs 4`. Its JSON result contains the
+derived plan's `id` and saved `jobs`. Run trusted code with
+`science run PLAN_ID --run-id NAME`, using the derived ID and a new name
+when the plan changes. For an interrupted attempt, let active workers
+finish and repeat the original command. Check `placement.peak_jobs` in
+version 2 local reports for actual stage overlap. Cached and recovered
+results keep the original producer and supply no fresh timing.
+
+## Work with the calibration records
+
 The commands below also cover the original calibration and comparison
 checkers. Their narrower claims use `use`, `trace` and `impact` without
 the `science` prefix.
