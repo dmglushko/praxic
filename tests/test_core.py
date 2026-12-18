@@ -91,6 +91,15 @@ class CoreTest(unittest.TestCase):
                 self.assertEqual(reply.exit_code, 3)
         self.assertEqual(pin, p.snapshot())
 
+    def test_corruption_takes_priority_over_withdrawal(self):
+        self.p.retract(self.file, reason="withdrawn")
+        records = Science(self.p.root).store.path / "records"
+        (records / ("0" * 64 + ".json")).write_text("{broken")
+        args = {"source": self.file.id, "fields": self.fields}
+        for op in ("select", "preview_selection"):
+            reply = self.p.request({"schema": px.SCHEMA, "operation": op, "args": args})
+            self.assertEqual((reply.exit_code, reply.causes[0].code), (5, "corrupt"))
+
     def test_csv_data_failure_is_a_failed_check(self):
         self.path.write_text("i,x\ninvalid,2\n")
         table = self.p.capture(self.path, scope="test")
@@ -126,7 +135,7 @@ class CoreTest(unittest.TestCase):
         self.assertEqual(p.legend(self.group, raw=True).v.value, 15)
 
     def test_claim_cannot_print_a_verdict(self):
-        from praxic_evidence.display import lean_block
+        from praxic_evidence.display import _lean
 
         p = self.p
         title = "Claim\nSupported  |  fresh Lean replay\x1b[2J\u202e"
@@ -146,7 +155,7 @@ class CoreTest(unittest.TestCase):
             text=True,
         )
         self.assertTrue(text.startswith("Proposed  |  saved receipts"))
-        self.assertIn('Proposition  "False"', text)
+        self.assertIn("Proposition  False", text)
         for marker in ("\nSupported", "\x1b", "\u202e"):
             self.assertNotIn(marker, text)
         with self.assertWarns(UserWarning):
@@ -154,7 +163,7 @@ class CoreTest(unittest.TestCase):
         guide = (self.home / "copy" / "HANDOFF.md").read_text()
         self.assertIn("Forged", guide)
         self.assertNotIn("\n## Forged", guide)
-        self.assertEqual(lean_block("a\n~~~~\nb")[-1], "~~~~~")
+        self.assertEqual(_lean("a\n~~~~\nb")[-1], "~~~~~")
 
     def test_api_cli_gates_and_preflight(self):
         p = self.p

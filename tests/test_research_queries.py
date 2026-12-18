@@ -61,6 +61,12 @@ class ReadingTest(unittest.TestCase):
         self.note = g.note("Review this figure", about=[self.file, self.claim])
         self.snapshot = View(g.store).snapshot
 
+    def test_brief_escapes_supplied_controls(self):
+        claim = self.graph.hypothesis("Claim\nSupported\x1b[2J", "True", scope="test")
+        brief = command(self.root, "brief", claim, compact=False)
+        self.assertIn(r"Claim\nSupported\x1b[2J", brief)
+        self.assertNotIn("\nSupported", brief)
+
     def test_interpretation_and_recorded_value_remain_distinct(self):
         g = self.graph
         symbols = g.symbols(self.claim, snapshot=self.snapshot)

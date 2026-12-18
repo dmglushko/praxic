@@ -135,22 +135,21 @@ Rows removed by a filter cannot collide with kept rows.
 Without a roster the selection says `"status": "unknown"`. The CSV only
 shows which rows exist. It cannot show which rows should exist.
 
-Preview and selection both require a current source and, when supplied, a
-current roster. Withdrawal or discredit blocks new readings. Earlier records
-remain available for inspection. A cached output shares its original
-producer's occurrence. A measurement table has a table ID, with no single
-acquisition occurrence.
-
-A roster must have a different acquisition and digest from the table.
-Recapturing identical bytes fails with `roster_not_independent`. This check
-cannot establish that a differently encoded inventory was prepared independently.
-
 A roster declares the expected keys. Store it as its own file Result, for
 example a case inventory written before the measurements. It must differ
 from the table and share its scope. The selection is refused unless the kept
 keys equal the roster keys exactly. `incomplete_coverage` names every
 missing key and every extra key with its row. A repeated roster key is
 `duplicate_roster_key`.
+
+A roster cannot be the table itself. `roster_not_independent` refuses a
+roster that is the same file Result, interprets the same occurrence (a
+relabel, a reinterpretation or a cache hit of the same output), or has the
+same bytes (for example the table captured a second time). `details.shared`
+lists which of `file`, `occurrence` and `bytes` matched. Review applies the
+same check when it rechecks each reading, so a group recorded without it is
+unusable and fails `load`, while `legend` still describes it. The check
+cannot show that a differently encoded inventory was prepared independently.
 
 Every CSV Result cites the roster file as a parent. When the roster is
 withdrawn, review treats each reading that depends on its coverage as
@@ -183,6 +182,37 @@ A `group` collects the members that share the listed key columns. Groups
 appear in member order. Each group maps every field name to its member
 names in order, so `[t0, t1, t2]` is a triple of trials. Groups are
 descriptive. They do not establish coverage.
+
+## Only current sources yield new readings
+
+`select` and `preview` review the source and, when declared, the roster
+before computing readings. Both must be usable in a review of the current
+inventory. Otherwise both refuse with the same cause and `select` writes
+nothing.
+
+| Code | Cause |
+|---|---|
+| `occurrence_discredited` | The occurrence behind the file, or one it was computed from, is discredited |
+| `interpretation_withdrawn` | Another interpretation of the occurrence in the same scope was withdrawn |
+| `source_withdrawn` | The file Result or experiment itself was retracted or superseded |
+| `source_unavailable` | It is disputed, blocked by external evidence or depends on an unavailable record |
+
+An unreadable record anywhere in the inventory takes precedence over a
+withdrawal. Both operations report `corrupt` (exit 5). Comparison tables
+check the inputs of the actual producer and the selected node’s outputs,
+including cache hits. Poisson tables check each metrics file and solver
+metadata file. Discrediting any of these acquisitions blocks new readings.
+
+For a source or roster refusal, the code identifies the review issue.
+`details` holds `role` (`source` or `roster`), `id`, `status`, `code` and,
+where they apply, the withdrawing `changes` or the `unavailable` and
+`external` dependencies.
+
+A later decision never hides history. `load` and `legend` work on groups
+selected before the decision, and review reports their readings as
+unavailable. When `preview` receives a plain `graph.View`, it refuses with
+`snapshot_mismatch` if the store has changed since that view was opened.
+The project client passes its pinned evidence view directly.
 
 ## Records
 
@@ -240,7 +270,15 @@ Result checks.
 
 `legend` reads only records. It returns the ID, value, scope, case, metric,
 unit, scale, rounding and extractor, and the source file or experiment,
-its imported or captured occurrence, its digest, any run, node and output,
-and the locator. That is the pointer, the CSV column, key and row, or the
-manifest index. Missing fields are listed under `unrecorded`. Use `load` or
-`status` for a fresh check.
+its occurrence, its digest, any run, node and output, and the locator. That
+is the pointer, the CSV column, key and row, or the manifest index. Missing
+fields are listed under `unrecorded`. Use `load` or `status` for a fresh check.
+
+The occurrence is the acquisition that `provenance` names. For a cache hit it
+is the original captured or imported artifact, with its `origin`, `blob`,
+`execution`, `path` and `stream`. The artifact the cache hit republished is
+listed under `reused` with its artifact ID, the original producer’s execution
+ID and the cache hit ID. A cache hit has no execution of its own. An experiment built from a
+measurement table has `occurrence: null`, `derivation: "measurement_table"`,
+the `table` ID and its `runs`. The table is derived from those runs and is
+not itself an acquisition, so `occurrence` is not listed as unrecorded.

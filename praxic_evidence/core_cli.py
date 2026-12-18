@@ -6,7 +6,7 @@ import warnings
 from pathlib import Path
 
 from .assessment import SCHEMA
-from .display import quoted
+from .display import plain, support_label
 from .project import Project
 from .protocol import OPERATIONS, failure
 from .records import require
@@ -171,57 +171,117 @@ def _request(command, args):
     }
 
 
+# Bounds for the default summary. --json and --include return everything.
+_FIELD_CHARS = 400
+_PROPOSITION_LINES = 12
+_PROPOSITION_CHARS = 1200
+_INDENT = " " * len("Proposition  ")
+
+
+def _bounded(text, limit):
+    """Escape hidden characters and stop at a whole character within the limit."""
+    shown, used = [], 0
+    for count, char in enumerate(text):
+        piece = plain(char)
+        if used + len(piece) > limit:
+            return "".join(shown), count
+        shown.append(piece)
+        used += len(piece)
+    return "".join(shown), len(text)
+
+
+def _field(value):
+    text = value if isinstance(value, str) else plain(value)
+    shown, consumed = _bounded(text, _FIELD_CHARS)
+    rest = len(text) - consumed
+    return shown + (f" ... ({rest} more characters, see --json)" if rest else "")
+
+
+def _proposition(text):
+    """Keep the formal statement readable on its own indented lines, within a fixed budget."""
+    text = text.rstrip("\n")
+    budget, consumed, shown = _PROPOSITION_CHARS, 0, []
+    for line in text.split("\n", _PROPOSITION_LINES)[:_PROPOSITION_LINES]:
+        if not budget:
+            break
+        part, used = _bounded(line, budget)
+        if line and not used:
+            break
+        consumed += used + bool(shown)
+        shown.append(part)
+        budget -= len(part)
+        if used < len(line):
+            break
+    rest = len(text) - consumed
+    for number, line in enumerate(shown):
+        print(("Proposition  " if number == 0 else _INDENT) + line)
+    if rest:
+        print(f"{_INDENT}... ({rest} more characters, see --json)")
+
+
 def _short(item):
     basis = {
         "recorded_receipts": "saved receipts",
         "fresh_lean_replay": "fresh Lean replay",
         "no_proofs": "no proofs to replay",
     }
-    print(
-        f"{item.support.capitalize()}  |  {basis[item.provenance]}  |  deduction {item.deduction}"
-    )
-    print(f"Claim      {quoted(item.text)}")
-    print(f"Proposition  {quoted(item.proposition)}")
-    print(f"Statement  {item.target}\nInventory  {item.snapshot}")
+    # The verdict comes from computed fields and always precedes supplied text.
+    verdict = [
+        support_label(item).capitalize(),
+        basis.get(item.provenance) or plain(item.provenance),
+        f"deduction {plain(item.deduction)}",
+    ]
+    if item.get("exit_code"):
+        codes = ", ".join(dict.fromkeys(plain(cause.code) for cause in item.causes))
+        verdict.append(f"exit {item.exit_code} ({codes})")
+    print("  |  ".join(verdict))
+    print(f"Claim      {_field(item.text)}")
+    if item.get("proposition"):
+        _proposition(item.proposition)
+    print(f"Statement  {plain(item.target)}\nInventory  {plain(item.snapshot)}")
     if item.root != item.target and not any(p.proof == item.root for p in item.paths):
-        print(f"Application  {item.root}")
-    print(f"Scope      {quoted(item.scope)}")
+        print(f"Application  {plain(item.root)}")
+    print(f"Scope      {_field(item.scope)}")
     if item.get("display_name"):
-        print(f"Resolved {quoted(item.display_name)} to {item.root}")
+        print(f"Resolved {_field(item.display_name)} to {plain(item.root)}")
     for path in item.paths:
-        outcome = path.get("fresh_outcome", path.outcome).replace("_", " ")
+        outcome = plain(path.get("fresh_outcome", path.outcome)).replace("_", " ")
         current = path.get("fresh_current", path.current)
         checker = "Lean project" if path.checker == "lean_project" else "Lean comparator"
-        print(f"Proof      {path.proof}")
+        print(f"Proof      {plain(path.proof)}")
         print(f"           {checker}, {outcome}, {'live' if current else 'inactive'}")
         if path.blocked_by:
-            print("    Blocked by " + ", ".join(map(quoted, path.blocked_by)))
+            print("    Blocked by " + ", ".join(map(plain, path.blocked_by)))
         if path.get("conditions"):
-            print(f"    Conditions  {quoted(path.conditions)}")
+            print(f"    Conditions  {_field(path.conditions)}")
     for a in item.assumptions:
         trust = " (no acceptance recorded)" if a.legacy_trust else ""
-        print(f"  {a.status} assumption{trust}  {quoted(a.text)}  {a.id}")
+        print(f"  {plain(a.status)} assumption{trust}  {_field(a.text)}  {plain(a.id)}")
     for entry in item.blockers:
         if "issue" in entry or entry.status in {"retracted", "superseded", "disputed"}:
-            print(f"  {entry.status}  {entry.id}  {quoted(entry.get('issue', ''))}")
+            issue = _field(entry.get("issue", ""))
+            print(f"  {plain(entry.status)}  {plain(entry.id)}  {issue}")
     skipped = {"lean": "Lean", "numerical_reproduction": "numerical reproduction"}
-    checks = [f"{item.evidence.verified_blobs} blobs"]
+    checks = [f"{plain(item.evidence.verified_blobs)} blobs"]
     if "handoff" in item.checked:
         checks.append("the handoff index")
     print(
-        f"Checked {' and '.join(checks)}. Skipped {' and '.join(skipped[k] for k in item.not_run)}."
+        f"Checked {' and '.join(checks)}. "
+        f"Skipped {' and '.join(skipped.get(k) or plain(k) for k in item.not_run)}."
     )
     for entry in item.evidence.files:
         if entry.state != "verified":
-            print(f"  {entry.state}  {quoted(entry.path or entry.role)}  {entry.digest}")
+            location = _field(entry.path or entry.role)
+            print(f"  {plain(entry.state)}  {location}  {plain(entry.digest)}")
     if "requirement" in item.evidence:
-        print(item.evidence.requirement)
+        print(_field(item.evidence.requirement))
     for entry in item.evidence.external:
-        print(f"  External {quoted(entry.name)}  {entry.status}  {entry.id}")
+        print(f"  External {_field(entry.name)}  {plain(entry.status)}  {plain(entry.id)}")
     for additional in item.get("also", []):
+        print()
         _short(additional)
     for cause in item.causes:
-        print(cause.code, quoted(cause.get("message", "")))
+        print(plain(cause.code), _field(cause.get("message", "")))
 
 
 def run(root, study, command, compact, **args):

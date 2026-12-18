@@ -226,10 +226,19 @@ same cases. Record pins authenticate neither the sender nor later history.
 **Adopted.** Forty measurements selected from one source reproduced the
 original reading IDs. A keyed table gave 252 individual readings from 84
 triples, and a second Lean check on the exported copy confirmed the reduction.
-A roster is a separate dependency. Keys and arithmetic alone cannot expose a
+Recapturing a CSV under another name once let it certify its own coverage.
+Require a separate roster with a different occurrence and digest. This rejects
+identical copies even if acquired independently. A differently encoded copy
+can still pass. Revisit this rule if a study requires authenticated inventory
+provenance. Keys and arithmetic alone cannot expose a
 mislabeled timer. Require a trusted source digest when exact bytes matter.
 A new selection publishes its group last. Cache verified data within one
 request and recheck in the next. See [selection tests](../tests/test_selection.py).
+
+A comparison from a cache hit remained usable after its original output
+was discredited because the table only checked its plan. Follow the actual
+producer’s inputs and selected outputs even when this requires reopening
+the run. Revisit the cost if repeated comparisons slow down review.
 
 A full archived inventory can contain unrelated or sensitive material. Warn
 before export and rederive the human and machine summaries from the copy.

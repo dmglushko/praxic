@@ -141,6 +141,18 @@ in a Lean project gets no restatement. Use its original declaration.
 - Each new file is written in full under a temporary name and then linked
   into place, so an interrupted export leaves no partial module. Repeating an
   identical export writes nothing and returns the same record.
+- A refused export records nothing. Praxic renders the module, checks every
+  destination and writes the files before it publishes the `lean_export`
+  record, so a refusal leaves the store and its snapshot pin unchanged. This
+  covers edited files, a carried module with the same name, invalid aliases
+  and invalid destinations. The module's `-- Praxic export` line names the ID
+  the store then assigns, computed from the same canonical fields.
+- If a file appears after the checks, or publishing the record fails,
+  Praxic removes the files and directories it created in that call and
+  keeps everything else. It keeps a created file that someone has since
+  edited or replaced. A crash between writing and publishing can leave
+  generated files whose export record does not exist. Import then fails, and
+  repeating the same export completes it.
 - Aliases cannot be Lean keywords, `PraxicData` or generated names, and no
   two derived names (`a`, `a_eq`, `a_quantity`, `a_spec`, `xs`, `xs_eq`) can
   collide.
@@ -239,7 +251,9 @@ proofs, refusal of withdrawn and out-of-scope targets, repair of an imported
 conclusion after its premise was withdrawn, a restated old proof that never
 restores support, list and triple groups with negative and repeated members,
 alias lemmas in a rewrite that matches the field-bridge failure, collisions
-and keywords, edited and symbolic-link destinations, byte-identical rendering
+and keywords, edited and symbolic-link destinations, refused exports that
+leave the store and snapshot pin unchanged and clean up after a late
+conflict, byte-identical rendering
 of an unversioned export, structured messages from a real failed `decide`,
 a target mismatch, opt-in failure history, and `value` and `mention` roles
 through groups, helper definitions and earlier theorems. Lean tests need

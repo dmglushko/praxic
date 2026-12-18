@@ -923,7 +923,7 @@ def _review(view):
 
     if isinstance(view, EvidenceView):
         return _Review(view)
-    return _Review(getattr(view, "store", view))
+    return _Review(getattr(view, "store", view), snapshot=getattr(view, "snapshot", None))
 
 
 def _require_current(view, source_id, spec):
@@ -934,6 +934,7 @@ def _require_current(view, source_id, spec):
     existing selections stay inspectable after a later decision.
     """
     review = _review(view)
+    review.view.require_complete()
     _source(review.view, source_id, spec)
     roster = (spec["csv"] or {}).get("roster")
     for role, key in [("source", source_id)] + ([("roster", roster["file"])] if roster else []):
@@ -962,9 +963,6 @@ def _require_current(view, source_id, spec):
                 if blocked or external
                 else "not usable in a review of this inventory"
             )
-            if review.view.errors:
-                details["unreadable_records"] = sorted(review.view.errors)
-                cause = "the inventory has unreadable records"
         details["code"] = code
         _fail(
             code,
@@ -1008,7 +1006,11 @@ def _record(plan, spec, ids):
 
 
 def preview(view, source_id, *, fields, case=None, csv=None):
-    """Compute every reading and the coverage without writing anything."""
+    """Compute every reading and the coverage without writing anything.
+
+    Refused with the same cause as ``select`` when the source or roster is
+    discredited, withdrawn or otherwise unusable.
+    """
     spec = _spec(fields, case, csv)
     view = _require_current(view, source_id, spec)
     plan = _plan(view, source_id, spec)
@@ -1022,7 +1024,8 @@ def select(science, source_id, *, fields, case=None, csv=None):
     """Validate every reading, publish each result, then publish the group.
 
     ``fields`` maps names to decimal(), column() or metric() descriptions, in
-    order. Returns the stored selection record, including its ``id``.
+    order. Returns the stored selection record, including its ``id``. Nothing
+    is written when the source or roster is discredited, withdrawn or unusable.
     """
     spec = _spec(fields, case, csv)
     store = science.store
@@ -1192,15 +1195,25 @@ def legend(view, result_id):
             try:
                 exp = view.get(row["experiment"])
                 source["text"] = exp.get("text")
-                for key in ("artifact", "table"):
-                    if key in exp:
-                        source[key] = exp[key]
-                source.update(_occurrence(view, exp.get("artifact")))
+                if "table" in exp:
+                    # A measurement table is derived from many runs. It is not
+                    # an acquisition, so it never stands in for an occurrence.
+                    source.update(occurrence=None, derivation="measurement_table")
+                    source["table"] = exp["table"]
+                    source["runs"] = view.get(exp["table"]).get("runs")
+                else:
+                    source["artifact"] = exp.get("artifact")
+                    source.update(_occurrence(view, exp.get("artifact")))
             except (Error, KeyError) as exc:
                 source["available"] = False
                 source["issue"] = str(exc)
     unrecorded = sorted(k for k, v in meta.items() if v is None)
-    if source.get("occurrence") is None and source["kind"] != "declaration":
+    if (
+        source.get("occurrence") is None
+        and source["kind"] != "declaration"
+        and "derivation" not in source
+        and source.get("available") is not False
+    ):
         unrecorded.append("occurrence")
     return {
         "id": result_id,
@@ -1214,18 +1227,32 @@ def legend(view, result_id):
 
 
 def _occurrence(view, artifact):
-    """Name the imported or captured occurrence, never only its digest."""
+    """Name the imported or captured occurrence, never only its digest.
+
+    The occurrence is the one ``science._occurrence`` and ``provenance`` name:
+    a cache hit shares the original acquisition, and the reused artifact is
+    reported separately under ``reused``.
+    """
+    from .science import _occurrence as acquisition
+
     if artifact is None:
         return {"occurrence": None}
     try:
-        from .science import _occurrence as acquisition
-
-        artifact, _ = acquisition(view, artifact)
-        item = view.get(artifact)
-    except Error as exc:
-        return {"occurrence": artifact, "available": False, "issue": str(exc)}
-    found = {"occurrence": artifact, "origin": item.get("origin"), "blob": item.get("blob")}
-    for key, name in (("execution", "execution"), ("source", "path"), ("stream", "stream")):
+        occurrence, execution = acquisition(view, artifact)
+        item = view.get(occurrence)
+        copy = view.get(artifact) if artifact != occurrence else None
+    except (Error, KeyError, TypeError) as exc:
+        return {"occurrence": None, "available": False, "issue": str(exc)}
+    found = {"occurrence": occurrence, "origin": item.get("origin"), "blob": item.get("blob")}
+    if execution is not None:
+        found["execution"] = execution
+    for key, name in (("source", "path"), ("stream", "stream")):
         if item.get(key) is not None:
             found[name] = item[key]
+    if copy is not None:
+        found["reused"] = {
+            "artifact": artifact,
+            "execution": copy.get("execution"),
+            "hit": copy.get("hit"),
+        }
     return found

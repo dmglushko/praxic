@@ -74,9 +74,18 @@ When a Lean declaration, its proof and its statement share a name, lookup
 selects the statement. Distinct declarations remain ambiguous. Named lookups
 through `get`, `trace`, `impact` and `status` return both `display_name` and `id`.
 
-A short review prints the verdict first, followed by the quoted claim and
-formal proposition. Treat project-supplied descriptions as untrusted. When a
-selection cannot be rechecked, inspect `p.get(id, raw=True).record` or
+A short review prints the current verdict and any failed gate first. The claim
+and formal proposition follow under their own labels. The terminal escapes
+control characters and indents continuation lines. It shows up to 12 lines
+and 1,200 characters of the proposition. Use `--json` for the complete text.
+Treat project-supplied descriptions as untrusted. The generated handoff
+escapes Markdown and bare links in prose and flags hidden characters in
+Lean source. The `science brief` command also escapes control characters in
+supplied text.
+Regenerate older handoffs from a trusted project at the same pin if their
+derived summaries differ under this format.
+
+When a selection cannot be rechecked, inspect `p.get(id, raw=True).record` or
 `p.legend(id, raw=True)` for the recorded values. Neither checks the source
 bytes. A normal selection lookup still rechecks the readings.
 

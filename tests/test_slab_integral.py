@@ -149,6 +149,30 @@ class SavedFieldsTest(unittest.TestCase):
             with self.subTest(field=next(iter(change))), self.assertRaises(Error):
                 external_bounds.convert(altered, rows, data["rows"])
 
+    def test_discredit_blocks_each_poisson_data_source(self):
+        import shutil
+        import tempfile
+
+        from praxic_evidence import bindings
+        from praxic_evidence.graph import View
+        from praxic_evidence.science import Science
+
+        for node, name in (("p2_assess", "metrics.json"), ("p2_solve_native", "solver-meta.json")):
+            with self.subTest(node=node), tempfile.TemporaryDirectory() as work:
+                root = Path(work) / "study"
+                shutil.copytree(os.environ["PRAXIC_POISSON_HANDOFF"], root)
+                graph = Science(root)
+                (table,) = [
+                    t
+                    for t in View(graph.store).by_kind["measurement_table"]
+                    if t["projection"] == "poisson-p2-v1"
+                ]
+                exp = graph.from_table(table["id"], text="Trial", scope="test")
+                self.assertEqual(graph.status(exp)["status"], "available")
+                file = bindings.run_file(graph, table["runs"][0], node, name, scope="test")
+                bindings.discredit(graph, file, reason="Invalid acquisition")
+                self.assertEqual(graph.status(exp)["status"], "unavailable")
+
     def test_tighter_remainder_keeps_all_five_integer_ceilings(self):
         from praxic_evidence import tables
         from praxic_evidence.graph import View

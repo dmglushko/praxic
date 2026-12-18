@@ -4,6 +4,7 @@ import json
 from collections import defaultdict
 
 from . import lineage
+from .display import plain
 from .records import nonempty, require
 from .science import _ASSUMPTION, _CHANGE, _FILE, _PROOF, _ROLES, _STATEMENT
 from .science_lean import _SYMBOL
@@ -285,7 +286,7 @@ def render(info):
     for rid, reason in info["issues"].items():
         lines.append(f"Issue  {rid}  {reason}")
     lines += ["", "Inventory  " + info["snapshot"]]
-    return "\n".join(lines)
+    return "\n".join(map(plain, lines))
 
 
 def _affected(review, roots):

@@ -10,10 +10,11 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic_evidence import dispatch, performance, tables
+from praxic_evidence import bindings, dispatch, performance, tables
 from praxic_evidence.graph import View
 from praxic_evidence.policy import Policy
 from praxic_evidence.science import Science, readout
+from praxic_evidence.selection import metric, select
 from praxic_evidence.store import METADATA, Error, Store, canonical, parse
 
 
@@ -129,6 +130,20 @@ class ComparisonTableTest(unittest.TestCase):
 
     def experiment(self, table):
         return self.science.from_table(table["id"], text="Compare recorded workers", scope="trial")
+
+    def test_discredit_blocks_cached_comparison_and_new_readings(self):
+        g = self.science
+        table, _ = self.record([self.cached["id"], self.second["id"]], self.policy)
+        exp = self.experiment(table)
+        self.assertEqual(g.status(exp)["status"], "available")
+        output = bindings.run_file(g, self.first["id"], "square", "out", scope="trial")
+        bindings.discredit(g, output, reason="bad output")
+        before = self.store.ids()
+        self.assertEqual(g.status(exp)["status"], "unavailable")
+        with self.assertRaises(Error) as caught:
+            select(g, exp, fields={"ok": metric("eligible", case="comparison")})
+        self.assertEqual(caught.exception.code, "occurrence_discredited")
+        self.assertEqual(self.store.ids(), before)
 
     def test_science_api_reopens_the_same_comparison(self):
         opts = {"node": "square", "scope": "trial", "text": "Compare recorded workers"}

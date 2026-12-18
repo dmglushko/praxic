@@ -1,13 +1,15 @@
 """One request selects many individually addressable readings, then reviews recheck each."""
 
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from praxic_evidence import selection
+from praxic_evidence import bindings, dispatch, selection
 from praxic_evidence.graph import View
+from praxic_evidence.policy import Policy
 from praxic_evidence.science import Science, readout
 from praxic_evidence.selection import column, decimal, legend, load, metric, preview, select
 from praxic_evidence.store import METADATA, Error
@@ -569,6 +571,115 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(g[a["members"]['v["x"]']]["value"], g[b["members"]['v["x"]']]["value"])
         self.assertNotEqual(a["members"], b["members"])
 
+    # --- Independent rosters and current sources -------------------------------
+
+    def test_a_roster_cannot_be_the_table_itself(self):
+        g = self.g
+        trials = self.file("trials.csv", TABLE)
+        recaptured = self.file("copy.csv", TABLE, label="Second capture of the table")
+        relabel = g.file_result(artifact=g[trials]["artifact"], scope=self.scope, text="Relabel")
+        before = len(g.store.ids())
+        for roster, shared in (
+            (trials, ["file", "occurrence", "bytes"]),
+            (recaptured, ["bytes"]),
+            (relabel, ["occurrence", "bytes"]),
+        ):
+            spec = self.table(roster={"file": roster})
+            for call, target in ((select, g), (preview, View(g.store))):
+                with self.subTest(roster=roster, call=call.__name__):
+                    error = self.assertCode(
+                        "roster_not_independent",
+                        call,
+                        target,
+                        trials,
+                        fields=self.certify(),
+                        csv=spec,
+                    )
+                    self.assertEqual(error.details["shared"], shared)
+        self.assertEqual(len(g.store.ids()), before)
+        # A selection recorded without the check fails its recheck and its load,
+        # yet stays inspectable from its records.
+        with mock.patch.object(selection, "_require_independent"):
+            # The copy lists the excluded rows too, so filter it like the table.
+            mode = [{"column": "mode", "in": ["original", "mapped"]}]
+            forged = select(
+                g,
+                trials,
+                fields=self.certify(),
+                csv=self.table(roster={"file": recaptured, "filters": mode}),
+            )
+        self.assertEqual(forged["coverage"]["status"], "complete")
+        member = forged["members"]['certify["original","slab",16,0]']
+        state = g.status(member)
+        self.assertFalse(state["usable"])
+        self.assertIn("shares its bytes", state["issue"])
+        self.assertCode("roster_not_independent", load, g.store, forged["id"])
+        self.assertEqual(legend(g.store, member)["source"]["roster"], recaptured)
+
+    def test_new_readings_refuse_discredited_and_withdrawn_sources(self):
+        g = self.g
+        trials = self.file("trials.csv", TABLE)
+        roster = self.roster()
+        spec = self.table(roster=roster)
+        chosen = select(g, trials, fields=self.certify(), csv=spec)
+        member = chosen["members"]['certify["original","slab",16,0]']
+        earlier = View(g.store)
+        decision = bindings.discredit(g, trials, reason="The timer was miscalibrated")
+        self.assertCode(
+            "snapshot_mismatch", preview, earlier, trials, fields=self.certify(), csv=spec
+        )
+        before = len(g.store.ids())
+        for call, target in ((select, g), (preview, View(g.store))):
+            with self.subTest(call=call.__name__):
+                error = self.assertCode(
+                    "occurrence_discredited",
+                    call,
+                    target,
+                    trials,
+                    fields=self.certify(),
+                    csv=spec,
+                )
+                self.assertEqual(
+                    {k: error.details[k] for k in ("role", "id", "code")},
+                    {"role": "source", "id": trials, "code": "occurrence_discredited"},
+                )
+                self.assertIn(decision, str(error))
+        self.assertEqual(len(g.store.ids()), before)
+        # History stays inspectable: the group reloads and each reading explains itself.
+        self.assertEqual(load(g.store, chosen["id"])["members"], chosen["members"])
+        self.assertEqual(legend(g.store, member)["source"]["id"], trials)
+        self.assertFalse(g.status(member)["usable"])
+
+        # A withdrawn roster or source refuses new readings and names the withdrawal.
+        fresh = self.file("fresh.csv", TABLE, label="Fresh trials")
+        inventory = self.file("inventory.csv", ROSTER, label="Inventory")
+        change = g.retract(inventory, reason="The inventory was for another campaign")
+        error = self.assertCode(
+            "source_withdrawn",
+            preview,
+            View(g.store),
+            fresh,
+            fields=self.certify(),
+            csv=self.table(roster={"file": inventory}),
+        )
+        self.assertEqual((error.details["role"], error.details["changes"]), ("roster", [change]))
+        self.assertTrue(select(g, fresh, fields=self.certify(), csv=self.table()))
+        g.retract(fresh, reason="Wrong instrument")
+        error = self.assertCode(
+            "source_withdrawn", select, g, fresh, fields=self.certify(), csv=self.table()
+        )
+        self.assertEqual(error.details["role"], "source")
+        # A relabel in the same scope cannot evade the earlier withdrawal.
+        relabel = g.file_result(artifact=g[fresh]["artifact"], scope=self.scope, text="Relabel")
+        self.assertCode(
+            "interpretation_withdrawn",
+            select,
+            g,
+            relabel,
+            fields=self.certify(),
+            csv=self.table(),
+        )
+
     def test_preview_writes_nothing(self):
         g = self.g
         trials = self.file("trials.csv", TABLE)
@@ -577,6 +688,75 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(len(g.store.ids()), before)
         self.assertNotIn("members", shown)
         self.assertEqual(shown["readings"]['certify["original","slab",16,1]']["value"], 18_511_709)
+
+
+class LegendOccurrenceTest(unittest.TestCase):
+    """A cache hit is not a second acquisition, and a table is not an acquisition."""
+
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        work = self.home / "sources"
+        work.mkdir()
+        (work / "add.py").write_text(
+            "import json\nfrom pathlib import Path\n"
+            "total = int(Path('data/number').read_text()) + 2\n"
+            "Path('out.json').write_text(json.dumps({'case_id': 'n', 'total': total}))\n"
+        )
+        self.g = Science(self.home / "lab", study="bench")
+        self.scope = {"batch": "first"}
+        (self.home / "number").write_text("3")
+        number = self.g.file_result(source=self.home / "number", text="Input", scope=self.scope)
+        stage = dispatch.Stage(
+            "add",
+            {
+                "name": "add",
+                "argv": [sys.executable, "-B", "-I", "-S", "add.py"],
+                "code": ["add.py"],
+                "inputs": {"data/number": number},
+                "outputs": ["out.json"],
+            },
+        )
+        self.plan = self.g.plan(
+            "Add two",
+            stages=[stage],
+            scope=self.scope,
+            cwd=work,
+            policy=Policy(reuse={"*": {"mode": "content"}}),
+        )
+
+    def test_cached_output_reports_the_original_occurrence(self):
+        g = self.g
+        runs = {name: bindings.launch(self.plan, name) for name in ("cold", "warm")}
+        files = {
+            name: bindings.run_file(g, run, "add", "out.json", scope=self.scope)
+            for name, run in runs.items()
+        }
+        shown = {}
+        for name, key in files.items():
+            chosen = select(g, key, fields={"t": decimal("/total", unit="K")}, case=name)
+            shown[name] = legend(View(g.store), chosen["members"]["t"])["source"]
+            origin = bindings.provenance(g, key)["occurrence"]
+            self.assertEqual(shown[name]["occurrence"], origin["id"])
+            self.assertEqual(shown[name]["execution"], origin["producer"])
+            self.assertNotIn("occurrence", legend(g.store, chosen["members"]["t"])["unrecorded"])
+        self.assertEqual(shown["warm"]["occurrence"], shown["cold"]["occurrence"])
+        self.assertNotIn("reused", shown["cold"])
+        self.assertEqual(shown["warm"]["reused"]["artifact"], g[files["warm"]]["artifact"])
+        self.assertNotEqual(shown["warm"]["reused"]["artifact"], shown["warm"]["occurrence"])
+        self.assertEqual(shown["warm"]["origin"], shown["cold"]["origin"])
+
+    def test_measurement_table_is_not_an_occurrence(self):
+        g = self.g
+        run = bindings.launch(self.plan, "cold")
+        exp = g.from_runs([run], node="add", output="out.json", text="Table", scope=self.scope)
+        chosen = select(g, exp, fields={"total": metric("total", case="n")})
+        info = legend(g.store, chosen["members"]["total"])
+        source = info["source"]
+        self.assertIsNone(source["occurrence"])
+        self.assertEqual(source["derivation"], "measurement_table")
+        self.assertEqual(source["table"], g[exp]["table"])
+        self.assertEqual(source["runs"], [run])
+        self.assertNotIn("occurrence", info["unrecorded"])
 
 
 if __name__ == "__main__":

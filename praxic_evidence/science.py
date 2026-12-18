@@ -965,6 +965,32 @@ class _Review:
             self.manifests[key] = _manifest(self.view, experiment)
         return self.manifests[key]
 
+    def _check_table_sources(self, document, projection):
+        """Check the acquisitions consumed by each table projection."""
+        if not self.discredits:
+            return
+        provenance = document["provenance"]
+        if projection == "poisson-p2-v1":
+            for metric in document["metrics"]:
+                self.require_credible(metric["metrics_artifact"])
+                self.require_credible(metric["solver_meta"])
+        elif "comparison" in projection:
+            # Even a timed command with no outputs depends on its actual
+            # producer's inputs, which can differ from a cache hit's request.
+            from . import dispatch
+
+            for sample in provenance["samples"]:
+                producer = typed(self.view, sample["producer"], "request")
+                for entry in producer["inputs"]:
+                    if "artifact" in entry:
+                        self.require_credible(entry["artifact"])
+                run = dispatch.inspect_run(self.view, sample["manager_run"])
+                for artifact in run["nodes"][projection["node"]]["outputs"].values():
+                    self.require_credible(artifact)
+        else:
+            for source in provenance["sources"]:
+                self.require_credible(source["artifact"])
+
     def _inspect(self, row):
         """Re-extract empirical premises from stored bytes, separately from checking proofs."""
         kind = row["kind"]
@@ -1025,10 +1051,8 @@ class _Review:
         if kind == "experiment":
             document = self._document(row)
             if "table" in row:
-                for source in document["provenance"].get("sources", []):
-                    if isinstance(source, dict) and "artifact" in source:
-                        self.require_credible(source["artifact"])
                 table = typed(self.view, row["table"], "measurement_table")
+                self._check_table_sources(document, table["projection"])
                 return experiments.run_plans(self.view, table["runs"])
             self.require_credible(row["artifact"])
             return []
