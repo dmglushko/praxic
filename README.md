@@ -25,10 +25,6 @@ You can still inspect results from the [Poisson manager comparison](docs/evaluat
 without installing the original schedulers. See the [comparison guide](docs/evaluation.md#reopen-a-comparison-implementation)
 for the source revision of the original launchers and Slurm fixtures.
 
-The previous Studio and workflow implementation is preserved on the local
-branch `dm/pre-ai-first` at [dc6cbc8](https://github.com/dmglushko/praxic/tree/dc6cbc88a25757bb167d009cb1a2bea17ec311a9).
-The two data formats are separate.
-
 ## Try it
 
 Use Linux with Python 3.11 or newer. From a trusted checkout, the CLI and
@@ -57,8 +53,7 @@ code digest from the trace and run `evidence impact --digest DIGEST`.
 For a separate installation use `python3 -m venv /path/to/venv` and
 `/path/to/venv/bin/python -m pip install .`. The console command is
 `/path/to/venv/bin/praxic`. The core needs only the Python standard library.
-Install Lean separately for proofs. Use a separate
-environment from the legacy CLI, which has the same command name.
+Install Lean separately for proofs.
 
 ## Read the record
 
