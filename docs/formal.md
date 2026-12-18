@@ -1,5 +1,9 @@
 # Check a calibration argument with Lean
 
+This guide uses the calibration commands. For your own theorems, start with
+[ordinary Lean projects](lean-projects.md). To submit a proof term for a
+fixed scientific hypothesis, see the [science guide](science.md).
+
 Lean can check the deduction behind one to sixteen absolute-error claims.
 For each case, suppose the estimate and reference readings equal the recorded
 integers $x$ and $r$, and the unknown truth $t$ satisfies $|r-t| \le b$.
@@ -43,8 +47,9 @@ Use a trusted, unpacked official Lean 4.37.0 Linux x86_64 release. Replace
 the example path with its root containing `bin` and `lib`. Run as a non-root
 user with working unprivileged user namespaces, nested Bubblewrap sandboxes,
 `/usr/bin/bwrap`, `/usr/bin/prlimit`, Git, `which`, `env` and `/bin/sh`.
-Only `verify-lean` launches Lean. It checks the release version and runs
-Lake's paranoid comparator in a fresh project without network access.
+Of the calibration commands, only `verify-lean` launches Lean. It checks the
+release version and runs Lake's paranoid comparator in a fresh project
+without network access.
 Trust the toolchain's provenance separately from its version string.
 
 ```sh

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from examples.engines import grouped, publish
 from examples.engines.audit import MANAGERS, profiles
-from examples.engines.parallel import peak
+from examples.engines.parallel import peak, verify_local
 from praxic_evidence.store import Error
 
 
@@ -45,6 +45,26 @@ class ComparisonDesignTest(unittest.TestCase):
         for bad in [0, -1, True, 2.5]:
             with self.assertRaises(Error):
                 peak([rows[0] | {"elapsed_ns": bad}])
+
+
+@unittest.skipUnless(
+    os.getenv("PRAXIC_PARALLEL") and os.getenv("PRAXIC_POISSON_HANDOFF"),
+    "requires a four-mesh trial and five-mesh handoff",
+)
+class ParallelTest(unittest.TestCase):
+    def test_graph_and_concurrency_against_the_five_mesh_handoff(self):
+        trial = Path(os.environ["PRAXIC_PARALLEL"])
+        checked = verify_local(trial, Path(os.environ["PRAXIC_POISSON_HANDOFF"]))
+        self.assertEqual(
+            (checked["stages"], checked["edges"], checked["matching_files"]), (34, 60, 24)
+        )
+        self.assertLessEqual(checked["solver_peak"], checked["command_peak"])
+        self.assertLessEqual(checked["command_peak"], checked["effective_jobs"])
+        if checked["engine"] == "local" and checked["version"] == "2":
+            self.assertLessEqual(checked["command_peak"], checked["peak_jobs"])
+            self.assertLessEqual(checked["peak_jobs"], checked["jobs"])
+        else:
+            self.assertNotIn("peak_jobs", checked)
 
 
 @unittest.skipUnless(os.getenv("PRAXIC_GROUPED"), "requires a saved native Poisson sweep")

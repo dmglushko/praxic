@@ -1,4 +1,4 @@
-"""Portable command graphs for the local runner and optional comparison adapters.
+"""Portable command graphs for external schedulers and offline inspection.
 
 Each enabled scheduler runs a plan. The payload command is a separate process and is
 responsible for recording its observations and checking reuse. receipts.py

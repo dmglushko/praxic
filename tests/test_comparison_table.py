@@ -105,7 +105,6 @@ class ComparisonTableTest(unittest.TestCase):
                 name,
                 stages,
                 cwd=root,
-                engine="local",
                 policy=policy,
                 jobs=jobs,
             ).run()
@@ -296,7 +295,7 @@ class ComparisonTableTest(unittest.TestCase):
             (("provenance", "decision", "reasons"), ["ok"]),
             (("provenance", "samples", 0, "manager_run"), self.runs[1]),
             (("provenance", "samples", 0, "worker"), self.second["nodes"]["square"]["worker"]),
-            (("provenance", "samples", 0, "facts", "manager"), "parsl"),
+            (("provenance", "samples", 0, "facts", "manager"), "local"),
         ):
             altered = deepcopy(doc)
             target = altered

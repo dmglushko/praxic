@@ -96,14 +96,14 @@ class PortableReceiptTests(unittest.TestCase):
     def test_checks_import_no_workflow_manager(self):
         code = (
             "import importlib.util, sys\n"
-            "from praxic_evidence.engines import local, receipts\n"
+            "from praxic_evidence.engines import receipts\n"
             "print(sorted(m for m in sys.modules if m.split('.')[0] in sys.argv[1:]))\n"
             "print([n for n in sys.argv[1:] if importlib.util.find_spec("
             "'praxic_evidence.engines.' + n)])\n"
         )
         managers = ("parsl", "snakemake", "redun", "aiida", "nextflow", "poisson_runner")
         result = subprocess.run(
-            [sys.executable, "-B", "-S", "-c", code, *managers, "poisson"],
+            [sys.executable, "-B", "-S", "-c", code, *managers, "poisson", "local"],
             check=True,
             cwd=REPO,
             env={"PYTHONPATH": str(REPO)},

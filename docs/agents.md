@@ -1,5 +1,8 @@
 # Agent guide
 
+For new runs, [set up Snakemake](engines.md) and export `PRAXIC_MANAGER_PYTHON`.
+Inspection and proof replay do not require the scheduler.
+
 Use the installed `praxic` command or `python3 -B -m praxic_evidence` from
 a trusted source checkout. Point it at an experiment with `--root`. Run
 the installed CLI from outside an untrusted project. Global flags precede
@@ -26,6 +29,38 @@ the command. Use the full returned ID whenever referring to a record.
    Ordinary lookups use saved reports. Check unrelated controls with
    `science replay --all --snapshot SHA256 --toolchain PATH`.
    See the [handoff walkthrough](handoff.md) and [replay limits](science.md#verify-a-handoff).
+
+## Work with a Lean project
+
+Use the [ordinary Lean workflow](lean-projects.md) for a file or a directory
+of modules. Run imports and replay only with trusted code and libraries.
+
+1. If starting with an observation, use `science export-lean DIR --bind reading=ID`.
+   In Lean, import `Praxic` and use `Praxic.reading_eq` to rewrite the value.
+2. Run `science import-lean DIR --toolchain PATH`. Add `--target Name=ID`
+   to check an independently written theorem against an existing proposition.
+3. Inspect `science brief ID`, `science lean-source PROOF_ID` and
+   `science catalog --role Assumption --status unresolved`. Add `--math`
+   to the catalog to find individual definitions and library declarations.
+4. Record the scientific judgement with
+   `science support ID --evidence RESULT_ID --reason TEXT` or explicitly take
+   the assumption on trust with `science accept ID --reason TEXT`. Check the
+   affected statements again. An incomplete proof still requires a proof.
+
+## Run a saved experiment
+
+Find the plan ID in `science catalog`. Check `science history PLAN_ID` for
+previous attempts. For a native plan, use `science configure PLAN_ID --engine snakemake`
+to derive a runnable plan. To change the [local job limit](engines.md#set-a-job-limit),
+use `science configure PLAN_ID --jobs 4`. Its JSON result contains the
+derived plan's `id` and saved `jobs`. Run trusted code with
+`science run PLAN_ID --run-id NAME`, using the derived ID and a new name
+when the plan changes. For an interrupted attempt, let active workers
+finish and repeat the original command. Check `placement.peak_jobs` in
+version 2 local reports for actual stage overlap. Cached and recovered
+results keep the original producer and supply no fresh timing.
+
+## Work with the calibration records
 
 The commands below also cover the original calibration and comparison
 checkers. Their narrower claims use `use`, `trace` and `impact` without
