@@ -170,7 +170,23 @@ def objection(store, study, target, reason):
     require(nonempty(reason), "Explain the objection")
     require(
         store.get(target)["kind"]
-        in {"claim", "justification", "measurement", "assumption", "objection", "audit"},
+        in {
+            "claim",
+            "justification",
+            "measurement",
+            "assumption",
+            "objection",
+            "audit",
+            "science_statement",
+            "science_assumption",
+            "science_justification",
+            "science_reference",
+            "experiment",
+            "experiment_plan",
+            "result",
+            "file_result",
+            "lean_proof",
+        },
         "Object to a claim, argument, measurement, assumption, audit or objection",
     )
     return store.add("objection", study, {"target": target, "reason": reason}, parents=[target])

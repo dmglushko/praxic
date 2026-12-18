@@ -232,6 +232,26 @@ The Slurm trial used a single CPU on one host. Revisit distributed execution
 with a representative workload that needs either per-stage accounting or
 shared allocations across many short tasks.
 
+## D18. Keep Lean declarations and scientific judgements in one record graph
+
+**Adopted for the experiment.** Let researchers write ordinary Lean and
+import generated modules when they need Praxic observations. Give every
+declaration its own immutable file, including intermediate lemmas. Follow
+the elaborated type and proof separately. A [worked example](lean-projects.md)
+traces a conclusion through a helper theorem to three workers. Withdrawing
+the interpretation leaves the numerical observation and its proof intact.
+
+Two instruments can report the same value. Use distinct opaque readings
+and check each exported equality against its own Result. A copied integer
+can have a checked agreement without acquiring that history. Importing an
+axiom records an unresolved Assumption. Accepting it is a separate decision
+with its own reasoning and evidence.
+
+The [tests](../tests/test_lean_project.py) cover equal readings, private
+lemmas, missing premises and competing justifications. This stores many
+files and rebuilds the project on replay. Revisit storage after measuring
+a larger development. Full Mathlib builds remain untested.
+
 ## Other options under consideration
 
 - **Require a separate language for research arguments.** Leave this

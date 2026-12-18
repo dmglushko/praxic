@@ -11,6 +11,12 @@ A **Result** names a file or selects an exact
 integer measurement. A **Note** annotates any of these objects and cannot
 serve as a premise.
 
+For an [ordinary Lean project](lean-projects.md), export these same objects
+as Lean modules or import a project directly. Each new axiom starts as
+an unresolved Assumption. A Justification records the decision to accept
+it on trust or on the strength of evidence, such as a Result or Reference.
+The examples below use the original fixed challenge and proof term interface.
+
 Use the [local walkthrough](handoff.md) to review a finding, check Lean
 again and preview the effect of a withdrawal before recording it.
 
@@ -298,9 +304,15 @@ unavailable source or a timeout cannot supply a newly confirmed proof.
 `--require-supported` makes either a failed audit or missing current support
 give a nonzero exit. Use `--max-proofs` and `--timeout` to limit the number
 of submissions and the seconds per comparison. Identical pairs of files
-share a fresh comparison within one invocation.
+share a fresh comparison within one invocation. For imported Lean proofs,
+the same command rebuilds the captured project, checks it with
+`leanchecker` and compares its full declaration graph. See
+[project replay](lean-projects.md#what-replay-checks) for the trust boundary.
 
 ## Formal language and trust
+
+The following syntax restrictions apply to `Science.bind` and
+`Science.prove`. Ordinary Lean projects use Lean's own parser.
 
 The same API checks pure mathematics. For example, use the proposition
 `∀ (m n : Nat), m + n = n + m`, `using=[]` and the proof

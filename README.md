@@ -13,6 +13,11 @@ checks a proof under its stated premises. An **Assumption** remains unchecked.
 A **Note** preserves context. A conclusion can support the next proof, and a
 withdrawn premise can cut off one line of support while another survives.
 
+You can also [write ordinary Lean files](docs/lean-projects.md). Export
+observations and hypotheses as importable modules, or start with your own
+Lean project. Praxic follows the proofs back to individual assumptions,
+definitions and experiments. An unfamiliar axiom starts unresolved.
+
 Praxic runs [file dependencies on one Linux host](docs/engines.md).
 Placement, recording, reuse and comparison have separate policies.
 You can still inspect results from the [Poisson manager comparison](docs/evaluation.md)
@@ -59,6 +64,7 @@ environment from the legacy CLI, which has the same command name.
 - [Find a result, replay a proof and preview a change](docs/handoff.md)
 - [Save a reusable experiment](docs/experiments.md) and [configure its policies](docs/policies.md)
 - [Propose statements, cite papers, check deductions and replay saved proofs](docs/science.md)
+- [Trace an ordinary Lean project to its experimental results](docs/lean-projects.md)
 - [Run a file graph, set CPU masks, track libraries and inspect recorded evidence](docs/engines.md)
 - [Reproduce the screened-slab experiments](examples/engines/README.md)
 - [Plan, run, cache and resume a workflow](docs/workflows.md)

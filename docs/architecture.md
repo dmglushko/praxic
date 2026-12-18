@@ -91,7 +91,16 @@ a proof of its formal proposition. The statement ID remains unchanged.
 A proof binds that statement to its ordered premises. Its generated Lean
 challenge and submitted solution are distinct hashed files.
 
+For [ordinary Lean projects](lean-projects.md), a project record pins the
+source files, toolchain, generated bindings and inspection report. Each
+declaration has its own record. Its references resolve within that project
+version. An authored theorem also has a statement, a proof and a justification
+link. Resolving a discovered axiom creates a separate justification.
+Following either kind of link takes a reader to the supporting objects.
+
 Current support starts at available results and active unchecked assumptions.
+Discovered assumptions need a live justification. An open objection or a
+withdrawal blocks the affected object.
 Each checked proof with live premises makes its target available. Repeat
 until nothing changes. This allows multiple proofs and prevents a cycle
 from supporting itself. A withdrawal blocks use of its target. It leaves

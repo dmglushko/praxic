@@ -7,7 +7,17 @@ a checked proof, never by rewriting the statement or assigning a status field.
 from collections import defaultdict
 from pathlib import Path
 
-from . import capture, comparator, experiments, lineage, measurements, records
+from . import (
+    capture,
+    comparator,
+    experiments,
+    lean_exchange,
+    lean_graph,
+    lean_project,
+    lineage,
+    measurements,
+    records,
+)
 from . import science_lean as lean
 from .graph import View
 from .records import nonempty, require, typed
@@ -21,6 +31,8 @@ _ASSUMPTION = "science_assumption"
 _BINDING = "science_binding"
 _PROOF = "science_proof"
 _CHANGE = "science_change"
+_REFERENCE = "science_reference"
+_JUSTIFICATION = lean_graph.JUSTIFICATION
 _FILE = "file_result"
 _PREMISES = {_STATEMENT, _ASSUMPTION, "result"}
 _ROLES = {
@@ -31,6 +43,10 @@ _ROLES = {
     "result": "Result",
     _FILE: "Result",
     "note": "Note",
+    _REFERENCE: "Reference",
+    _JUSTIFICATION: "Justification",
+    lean_graph.PROOF: "Proof",
+    lean_graph.AGREEMENT: "Agreement",
 }
 
 
@@ -43,6 +59,32 @@ def _same_scope(row, scope):
     require(
         _scope(row["scope"]) == _scope(scope), "Incompatible scientific scopes", "scope_mismatch"
     )
+
+
+def _proposition_refs(text, raw):
+    if not raw:
+        return lean.proposition(text)[1]
+    require(nonempty(text), "Supply a Lean proposition")
+    return sorted({key for kind, key in lean._SYMBOL.findall(text) if kind != "fact"})
+
+
+def _evidence(store, assumption, evidence):
+    for key in evidence:
+        row = store.get(key)
+        if row["kind"] == _ASSUMPTION:
+            require("declaration" in assumption, "Select a discovered Lean assumption")
+            decl = typed(store, assumption["declaration"], lean_graph.DECLARATION)
+            project = typed(store, decl["project"], lean_graph.PROJECT)
+            require(
+                any(project["bindings"][n]["object"] == key for n in decl["info"]["matches"]),
+                "Lean did not establish that these premises have the same type",
+            )
+        else:
+            require(
+                row["kind"] in {_FILE, "result", _STATEMENT, _REFERENCE},
+                "Support an assumption with Results, References or Conclusions",
+            )
+        _same_scope(row, assumption["scope"])
 
 
 def _manifest(store, experiment):
@@ -157,6 +199,12 @@ def _terms(store, target, using):
         require(row["kind"] in _PREMISES, "Use only assumptions, results or checked conclusions")
         _same_scope(row, claim["scope"])
         premises.append(row)
+    require(
+        all(
+            "declaration" not in row and row.get("language") != "lean" for row in [claim, *premises]
+        ),
+        "Use export_lean and import_lean for a Lean project proposition",
+    )
     return lean.statement(claim, premises)
 
 
@@ -207,7 +255,7 @@ def _verdict(checked, binding, solution_id, term):
 
 
 class Science:
-    """Open scientific records. Only check, prove and explicit replay run Lean."""
+    """Open scientific records. Only explicit proof checks, Lean imports and replay run Lean."""
 
     def __init__(self, root: Path | str | Store, *, study="science"):
         self.store = root if isinstance(root, Store) else Store(root)
@@ -354,14 +402,16 @@ class Science:
         )
         return self.store.add("result", self.study, fields, parents=[file])["id"]
 
-    def _statement(self, kind, text, proposition, scope, citation=None):
+    def _statement(self, kind, text, proposition, scope, citation=None, *, raw=False):
         require(nonempty(text), "Describe the statement separately from its formal proposition")
         _scope(scope)
-        _, refs = lean.proposition(proposition)
+        refs = _proposition_refs(proposition, raw)
         for key in refs:
             _same_scope(typed(self.store, key, "result"), scope)
         self._init()
         fields = {"text": text, "proposition": proposition, "scope": scope}
+        if raw:
+            fields["language"] = "lean"
         if citation:
             fields["citation"] = citation
             refs.append(citation["artifact"])
@@ -369,8 +419,8 @@ class Science:
                 refs.append(citation["result"])
         return self.store.add(kind, self.study, fields, parents=refs)["id"]
 
-    def hypothesis(self, text, proposition, *, scope):
-        return self._statement(_STATEMENT, text, proposition, scope)
+    def hypothesis(self, text, proposition, *, scope, lean=False):
+        return self._statement(_STATEMENT, text, proposition, scope, raw=lean)
 
     def assume(
         self,
@@ -382,6 +432,7 @@ class Science:
         source_result=None,
         locator=None,
         explanation=None,
+        lean=False,
     ):
         """Record an unchecked premise, optionally citing a frozen paper or dataset."""
         citation = None
@@ -410,7 +461,105 @@ class Science:
             }
             if source_result is not None:
                 citation["result"] = source_result
-        return self._statement(_ASSUMPTION, text, proposition, scope, citation)
+        return self._statement(_ASSUMPTION, text, proposition, scope, citation, raw=lean)
+
+    def reference(self, text, *, scope, locator, source=None, result=None):
+        """Cite a publication or dataset. A local copy can be a named file Result."""
+        require(nonempty(text) and nonempty(locator), "Supply a description and a locator")
+        require(source is None or result is None, "Select a file or an existing file Result")
+        _scope(scope)
+        self._init()
+        if source is not None:
+            result = self.file_result(text=text, scope=scope, source=source)
+        if result is not None:
+            _same_scope(typed(self.store, result, _FILE), scope)
+        fields = {"text": text, "scope": scope, "locator": locator, "result": result}
+        return self.store.add(_REFERENCE, self.study, fields, parents=[result] if result else [])[
+            "id"
+        ]
+
+    def support(self, assumption, *, evidence, reasoning):
+        """Accept a premise conditionally on the listed evidence. This is a scientific judgement."""
+        row = typed(self.store, assumption, _ASSUMPTION)
+        require(nonempty(reasoning), "Explain why this assumption is accepted")
+        require(
+            isinstance(evidence, (list, tuple)) and len(set(evidence)) == len(evidence),
+            "Supply distinct evidence IDs",
+        )
+        _evidence(self.store, row, evidence)
+        fields = {
+            "target": assumption,
+            "evidence": list(evidence),
+            "reasoning": reasoning,
+            "scope": row["scope"],
+            "method": "evidence" if evidence else "trust",
+        }
+        return self.store.add(_JUSTIFICATION, self.study, fields, parents=[assumption, *evidence])[
+            "id"
+        ]
+
+    def accept(self, assumption, *, reasoning):
+        """Explicitly take this version of an assumption on trust."""
+        return self.support(assumption, evidence=[], reasoning=reasoning)
+
+    def object(self, key, *, reason):
+        return records.objection(self.store, self.study, key, reason)["id"]
+
+    def resolve(self, objection, *, reason):
+        return records.disposition(self.store, self.study, objection, reason)["id"]
+
+    def export_lean(self, directory, names, *, module="Praxic"):
+        """Generate importable Lean sources for named objects, without running Lean."""
+        return lean_exchange.export(self, _Review(self.store), directory, names, module)
+
+    def import_lean(self, path, *, toolchain, scope=None, targets=None, reasoning=None):
+        """Compile a trusted project, inspect its proof terms and record the discovered objects."""
+        files = lean_project.sources(path)
+        self._init()
+        view = View(self.store)
+        view.require_complete()
+        require(targets is None or isinstance(targets, dict), "Map declaration names to target IDs")
+        if scope is None:
+            scope = lean_exchange.infer_scope(view, files)
+            if scope is None:
+                scope = view.get(next(iter(targets.values())))["scope"] if targets else self.study
+        _scope(scope)
+        require(
+            reasoning is None
+            or isinstance(reasoning, dict)
+            and all(map(nonempty, reasoning.values())),
+            "Map declaration names to explanations",
+        )
+        return lean_graph.publish(
+            self, view, files, scope, toolchain, targets or {}, reasoning or {}
+        )
+
+    def justify(self, hypothesis, *, theorem, reasoning):
+        """Attach an imported proof to an exported proposition checked by Lean."""
+        review = _Review(self.store)
+        typed(review.view, hypothesis, _STATEMENT)
+        proof = review.lean.theorem(theorem)
+        review.lean.verify(proof, hypothesis)
+        return lean_graph.justify(self, hypothesis, proof["id"], reasoning)
+
+    def link_result(self, declaration, result):
+        """Record agreement with a copied integer, without adding a premise to a proof."""
+        review = _Review(self.store)
+        fields = review.lean.agreement(declaration, result)
+        require(review.status(result)["usable"], "Result unavailable")
+        return self.store.add(
+            lean_graph.AGREEMENT, self.study, fields, parents=[declaration, result]
+        )["id"]
+
+    def lean_source(self, key, *, snapshot=None):
+        """Read the exact declaration and full module even after the working files change."""
+        review = _Review(self.store, snapshot)
+        row = review.view.get(key)
+        if row["kind"] == _STATEMENT and "declaration" not in row:
+            proofs = [p for p in review.status(key)["proofs"] if "declaration" in p]
+            require(len(proofs) == 1, "Select a specific Lean proof ID")
+            key = proofs[0]["id"]
+        return review.lean.source(key)
 
     def note(self, text, *, about=()):
         self._init()
@@ -422,7 +571,16 @@ class Science:
             _Review(self.store, snapshot)
         item = self[key]
         require(
-            item["kind"] in _PREMISES | {experiments.KIND, "experiment", _FILE},
+            item["kind"]
+            in _PREMISES
+            | {
+                experiments.KIND,
+                "experiment",
+                _FILE,
+                _REFERENCE,
+                _JUSTIFICATION,
+                lean_graph.AGREEMENT,
+            },
             "Cannot retract this record",
         )
         require(nonempty(reason), "Explain the change")
@@ -508,6 +666,7 @@ class Science:
         case_id=None,
         experiment=None,
         text=None,
+        math=False,
     ):
         """Find the public objects across studies, including withdrawn and failed hypotheses."""
         review = _Review(self.store, snapshot)
@@ -532,6 +691,11 @@ class Science:
             "deduction",
             "experiment",
             "file",
+            "declaration",
+            "project",
+            "name",
+            "method",
+            "target",
         )
         filters = {
             "role": role,
@@ -542,7 +706,10 @@ class Science:
             "experiment": experiment,
         }
         objects = []
-        for key in sorted(review.objects):
+        keys = set(review.objects)
+        if math:
+            keys.update(r["id"] for r in review.view.by_kind[lean_graph.DECLARATION])
+        for key in sorted(keys):
             item = review.status(key)
             if any(item.get(k) != v for k, v in filters.items() if v is not None):
                 continue
@@ -604,6 +771,13 @@ class _Review:
         self.changes = defaultdict(list)
         self.notes = defaultdict(list)
         self.paths = defaultdict(list)
+        self.lean = lean_graph.Index(view)
+        self.justifications = defaultdict(list)
+        self.disputed = {
+            key
+            for key, items in view.challenges.items()
+            if any(not view.dispositions[r["id"]] for r in items)
+        }
         self.proofs = defaultdict(list)
         self.issues = {}
         self.objects = {}
@@ -624,6 +798,14 @@ class _Review:
                 target = binding.get("target")
                 require(target in binding["parents"], "Invalid proof target", "corrupt")
                 self.paths[target].append((binding, row))
+        for row in view.by_kind[_JUSTIFICATION]:
+            target = row["target"]
+            require(target in row["parents"], "Invalid justification target", "corrupt")
+            self.justifications[target].append(row)
+            if "proof" in row:
+                proof = view.records.get(row["proof"])
+                if proof and proof["kind"] == lean_graph.PROOF:
+                    self.paths[target].append((row, proof))
 
     def _assess(self, roots):
         # A project may contain unrelated, large manifests. Fetch only the
@@ -640,6 +822,7 @@ class _Review:
                 pending.extend(self.references[key])
             except (Error, TypeError, KeyError) as exc:
                 self.issues[key] = str(exc)
+            pending.extend(j["id"] for j in self.justifications[key])
             for binding, verification in self.paths[key]:
                 proof = self._proof(binding, verification)
                 self.proofs[key].append(proof)
@@ -657,7 +840,50 @@ class _Review:
         kind = row["kind"]
         if kind == "note":
             return []
+        if kind == lean_graph.PROOF:
+            decl = typed(self.view, row["declaration"], lean_graph.DECLARATION)
+            target = self.lean.objects[decl["project"]][decl["name"]]
+            self.lean.verify(row, target)
+            return []
         _scope(row["scope"])
+        if kind == lean_graph.AGREEMENT:
+            fields = self.lean.agreement(row["declaration"], row["result"])
+            require(
+                all(row[k] == v for k, v in fields.items())
+                and row["parents"] == sorted([row["declaration"], row["result"]]),
+                "Incorrect Lean agreement",
+            )
+            return [row["result"]]
+        if kind == _REFERENCE:
+            require(nonempty(row["text"]) and nonempty(row["locator"]), "Invalid reference")
+            if row["result"]:
+                _same_scope(typed(self.view, row["result"], _FILE), row["scope"])
+            require(
+                row["parents"] == ([row["result"]] if row["result"] else []),
+                "Reference has a different file",
+            )
+            return row["parents"]
+        if kind == _JUSTIFICATION:
+            require(nonempty(row["reasoning"]), "Missing reasoning")
+            if row["method"] == "lean":
+                target = typed(self.view, row["target"], _STATEMENT)
+                proof = typed(self.view, row["proof"], lean_graph.PROOF)
+                self.lean.verify(proof, target["id"])
+                require(
+                    row["parents"] == sorted([target["id"], proof["id"]]), "Incorrect proof link"
+                )
+                refs = [proof["id"], *proof["using"]]
+            else:
+                target = typed(self.view, row["target"], _ASSUMPTION)
+                refs = row["evidence"]
+                _evidence(self.view, target, refs)
+                require(
+                    row["method"] == ("evidence" if refs else "trust")
+                    and row["parents"] == sorted([target["id"], *refs]),
+                    "Incorrect evidence link",
+                )
+            _same_scope(target, row["scope"])
+            return refs
         if kind == experiments.KIND:
             return experiments.inspect_plan(self.view, row)
         if kind == "experiment":
@@ -700,7 +926,9 @@ class _Review:
                 "result_mismatch",
             )
             return [exp["id"]]
-        _, refs = lean.proposition(row["proposition"])
+        if "declaration" in row:
+            return self.lean.inspect_statement(row)
+        refs = _proposition_refs(row["proposition"], row.get("language") == "lean")
         for key in refs:
             _same_scope(typed(self.view, key, "result"), row["scope"])
         parents = list(refs)
@@ -734,6 +962,13 @@ class _Review:
             "provenance": "recorded_receipts",
         }
         try:
+            if row["kind"] == lean_graph.PROOF:
+                result.update(
+                    justification=binding["id"], reasoning=binding["reasoning"], using=row["using"]
+                )
+                self._inspect(binding)
+                result.update(self.lean.verify(row, binding["target"]))
+                return result
             using = binding["using"]
             require(
                 isinstance(using, list) and all(isinstance(k, str) for k in using),
@@ -762,25 +997,43 @@ class _Review:
             result["diagnostic"] = str(exc)
         return result
 
+    @staticmethod
+    def path_live(proof, live, omitted=frozenset()):
+        return (
+            proof["id"] not in omitted
+            and proof["status"] == "accepted"
+            and live.issuperset(proof["using"])
+            and ("justification" not in proof or proof["justification"] in live)
+        )
+
     def _supported(self, omitted=frozenset()):
         # Least fixed point, starting without conclusions. A cycle cannot
         # sustain itself after the last independent proof loses a premise.
         live = set()
         if self.view.errors:
             return live  # An unreadable record could hide a withdrawal.
-        pending = set(self.objects) - self.changes.keys() - self.issues.keys() - omitted
+        pending = (
+            set(self.objects) - self.changes.keys() - self.issues.keys() - omitted - self.disputed
+        )
         while pending:
             added = set()
             for key in pending:
                 if not live.issuperset(self.references[key]):
                     continue
-                if self.objects[key]["kind"] != _STATEMENT or any(
-                    proof["id"] not in omitted
-                    and proof["status"] == "accepted"
-                    and live.issuperset(proof["using"])
-                    for proof in self.proofs[key]
+                row = self.objects[key]
+                if row["kind"] == _STATEMENT and not any(
+                    self.path_live(proof, live, omitted) for proof in self.proofs[key]
                 ):
-                    added.add(key)
+                    continue
+                if (
+                    row["kind"] == _ASSUMPTION
+                    and ("declaration" in row or self.justifications[key])
+                    and not any(j["id"] in live for j in self.justifications[key])
+                ):
+                    continue
+                if row["kind"] == lean_graph.PROOF and row["status"] != "accepted":
+                    continue
+                added.add(key)
             if not added:
                 break
             pending -= added
@@ -807,6 +1060,16 @@ class _Review:
     def status(self, key):
         row = self.view.get(key)
         kind = row["kind"]
+        if kind == lean_graph.DECLARATION:
+            info = row["info"]
+            return {
+                **row,
+                "text": row["name"],
+                "role": info["category"].title(),
+                "status": "recorded",
+                "snapshot": self.view.snapshot,
+                "notes": self.notes[key],
+            }
         require(kind in _ROLES, "Expected a scientific object")
         if key not in self.objects:
             self._assess([key])
@@ -819,13 +1082,40 @@ class _Review:
             "usable": kind in _PREMISES and key in self.live,
             "snapshot": self.view.snapshot,
         }
+        if "declaration" in row:
+            d = self.view.records.get(row["declaration"])
+            if d:
+                result["origin"] = {
+                    "project": d["project"],
+                    "name": d["name"],
+                    **{
+                        k: d["info"][k]
+                        for k in ("module", "file", "range", "conditions")
+                        if k in d["info"]
+                    },
+                }
         if kind == _ASSUMPTION:
             result.update(status="unchecked", deduction="unchecked")
+            if "declaration" in row or self.justifications[key]:
+                result["status"] = "accepted" if key in self.live else "unresolved"
+        if self.justifications[key]:
+            result["justifications"] = [
+                {**j, "current": j["id"] in self.live and key in self.live}
+                for j in self.justifications[key]
+            ]
+        if kind == lean_graph.PROOF:
+            verified = key not in self.issues and row["status"] == "accepted"
+            result["deduction"] = "verified" if verified else "unverified"
+            result["status"] = row["status"]
         if kind == _STATEMENT:
             proofs = []
             for proof in self.proofs[key]:
                 blocked = sorted(set(proof["using"]) - self.live)
-                current = key in self.live and proof["status"] == "accepted" and not blocked
+                if proof.get("justification") in self.disputed | self.changes.keys():
+                    blocked.append(proof["justification"])
+                if proof["id"] in self.disputed:
+                    blocked.append(proof["id"])
+                current = key in self.live and self.path_live(proof, self.live)
                 proofs.append({**proof, "blocked_by": blocked, "current": current})
             checked = any(p["status"] == "accepted" for p in proofs)
             status = "supported" if key in self.live else "unsupported"
@@ -837,8 +1127,12 @@ class _Review:
                 proofs=proofs,
                 supports=[p["id"] for p in proofs if p["current"]],
             )
-        elif key not in self.live:
+        elif key not in self.live and result["status"] not in {"unresolved", "incomplete"}:
             result["status"] = "unavailable"
+        if self.view.challenges.get(key):
+            result["objections"] = self.view.disputes(key)
+        if key in self.disputed:
+            result["status"] = "disputed"
         if self.changes.get(key):
             replaced = any(change["replacement"] for change in self.changes[key])
             result["status"] = "superseded" if replaced else "retracted"
@@ -854,10 +1148,15 @@ class _Review:
         if not by_digest:
             view.get(key)
         dependencies = view.dependencies
+        self.lean.link()
         for binding in view.by_kind[_BINDING]:
             dependencies[binding["id"]].discard(binding.get("target"))
         for target, paths in self.paths.items():
-            dependencies[target].update(row["id"] for _, row in paths)
+            dependencies[target].update(row["id"] for _, row in paths if row["kind"] == _PROOF)
+        for target, justifications in self.justifications.items():
+            for row in justifications:
+                dependencies[row["id"]].discard(target)
+                dependencies[target].add(row["id"])
         for row in view.by_kind[_CHANGE]:
             dependencies[row["target"]].add(row["id"])
             dependencies[row["id"]].clear()
@@ -873,6 +1172,18 @@ class _Review:
         graph["objects"] = {
             item: self.status(item) for item in graph["records"] if item in self.objects
         }
+        declarations = {
+            item: view.records[item]
+            for item in graph["records"]
+            if view.records.get(item, {}).get("kind") == lean_graph.DECLARATION
+        }
+        if declarations:
+            graph["declarations"] = declarations
+            graph["agreements"] = [
+                self.status(r["id"])
+                for r in view.by_kind[lean_graph.AGREEMENT]
+                if r["declaration"] in declarations
+            ]
         return lineage.describe(view, graph, files=files)
 
 
@@ -882,18 +1193,30 @@ def _selection(review, key):
         review._assess(review.view.records)
         require(
             {p["id"] for proofs in review.proofs.values() for p in proofs}
-            == {p["id"] for p in review.view.by_kind[_PROOF]},
+            == {p["id"] for kind in (_PROOF, lean_graph.PROOF) for p in review.view.by_kind[kind]},
             "A proof is missing its scientific target or binding",
             "corrupt",
         )
         return None, []
     row = review.view.get(key)
     excluded = []
-    if row["kind"] == _PROOF:
-        binding = typed(review.view, row["binding"], _BINDING)
+    if row["kind"] in {_PROOF, lean_graph.PROOF, _JUSTIFICATION}:
+        if row["kind"] == _PROOF:
+            binding = typed(review.view, row["binding"], _BINDING)
+        elif row["kind"] == _JUSTIFICATION:
+            binding = row
+            require(binding["method"] == "lean", "Select a Lean proof justification")
+            row = typed(review.view, binding["proof"], lean_graph.PROOF)
+        else:
+            d = review.view.get(row["declaration"])
+            original = review.lean.objects[d["project"]][d["name"]]
+            choices = [j for j in review.justifications[original] if j.get("proof") == key]
+            require(choices, "Proof has no justification")
+            binding = choices[0]
         target = binding["target"]
-        excluded = [p["id"] for _, p in review.paths[target] if p["id"] != key]
+        excluded = [p["id"] for _, p in review.paths[target] if p["id"] != row["id"]]
         review.paths[target] = [(binding, row)]
+        review.justifications[target] = [binding] if binding["kind"] == _JUSTIFICATION else []
     else:
         target = key
     typed(review.view, target, _STATEMENT)
@@ -901,8 +1224,9 @@ def _selection(review, key):
     return target, excluded
 
 
-def _replay_one(view, proof, toolchain, timeout, runs):
+def _replay_one(review, proof, toolchain, timeout, runs):
     """Audit the original conditional theorem even if its application is now blocked."""
+    view = review.view
     row = view.get(proof["id"])
     binding = view.get(proof["binding"])
     result = {
@@ -916,6 +1240,8 @@ def _replay_one(view, proof, toolchain, timeout, runs):
         "recorded": row.get("status"),
         "fresh": None,
     }
+    if row["kind"] == lean_graph.PROOF:
+        return review.lean.replay(result, row, toolchain, timeout, runs)
     try:
         challenge, solution, term = _sources(view, binding, row)
     except (Error, KeyError, TypeError, UnicodeDecodeError) as exc:
@@ -986,7 +1312,7 @@ def _replay(store, key, toolchain, snapshot, max_proofs, timeout):
         )
     runs = {}
     audited = {
-        p["id"]: _replay_one(before.view, p, toolchain, timeout, runs)
+        (p["id"], p["binding"]): _replay_one(before, p, toolchain, timeout, runs)
         for p in sorted(paths, key=lambda p: p["id"])
     }
 
@@ -998,7 +1324,7 @@ def _replay(store, key, toolchain, snapshot, max_proofs, timeout):
     for statement, proofs in after.proofs.items():
         confirmed = []
         for proof in proofs:
-            audit = audited[proof["id"]]
+            audit = audited[proof["id"], proof["binding"]]
             if proof["status"] == "unknown" and audit["outcome"].startswith("confirmed_"):
                 audit.update(outcome="unreplayable", diagnostic=proof["diagnostic"])
             if audit["outcome"] == "confirmed_accepted":
@@ -1011,6 +1337,7 @@ def _replay(store, key, toolchain, snapshot, max_proofs, timeout):
             blocked_by=blocked,
             current=audit["outcome"] == "confirmed_accepted"
             and audit["target"] in after.live
+            and ("justification" not in audit or audit["justification"] in after.live)
             and not blocked,
         )
 

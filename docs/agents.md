@@ -27,6 +27,23 @@ the command. Use the full returned ID whenever referring to a record.
    `science replay --all --snapshot SHA256 --toolchain PATH`.
    See the [handoff walkthrough](handoff.md) and [replay limits](science.md#verify-a-handoff).
 
+## Work with a Lean project
+
+Use the [ordinary Lean workflow](lean-projects.md) for a file or a directory
+of modules. Run imports and replay only with trusted code and libraries.
+
+1. If starting with an observation, use `science export-lean DIR --bind reading=ID`.
+   In Lean, import `Praxic` and use `Praxic.reading_eq` to rewrite the value.
+2. Run `science import-lean DIR --toolchain PATH`. Add `--target Name=ID`
+   to check an independently written theorem against an existing proposition.
+3. Inspect `science brief ID`, `science lean-source PROOF_ID` and
+   `science catalog --role Assumption --status unresolved`. Add `--math`
+   to the catalog to find individual definitions and library declarations.
+4. Record the scientific judgement with
+   `science support ID --evidence RESULT_ID --reason TEXT` or explicitly take
+   the assumption on trust with `science accept ID --reason TEXT`. Check the
+   affected statements again. An incomplete proof still requires a proof.
+
 The commands below also cover the original calibration and comparison
 checkers. Their narrower claims use `use`, `trace` and `impact` without
 the `science` prefix.

@@ -98,8 +98,12 @@ def _sandbox(toolchain, project, files):
         command.extend(["--ro-bind", str(toolchain / name), f"/lean/{name}"])
     for name, data in files.items():
         path = project / name
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-        command.extend(["--ro-bind", str(path), f"/tmp/project/{name}"])
+        if not name.startswith(".lake/"):
+            command.extend(["--ro-bind", str(path), f"/tmp/project/{name}"])
+    if (project / ".lake").is_dir():
+        command.extend(["--ro-bind", str(project / ".lake"), "/tmp/project/.lake"])
     return command + ["--chdir", "/tmp/project", "--"]
 
 
