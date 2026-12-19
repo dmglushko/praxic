@@ -17,7 +17,6 @@ from .records import require
 from .store import Error, canonical, parse
 
 PROTOCOL = "lean-project/v1"
-_INSPECTOR = Path(__file__).with_name("Inspect.lean")
 _CONFIG = {"lean-toolchain", "lakefile.toml", "lakefile.lean", "lake-manifest.json"}
 _LIBRARY = (".olean", ".olean.server", ".olean.private", ".ir")
 
@@ -143,9 +142,9 @@ while [ "$1" != -- ]; do
 done
 shift
 printf '%s\\n' "praxic-stage: kernel" >&2
-leanchecker --silent "$@" >&2
+/inspect --check "$@" >&2
 printf '%s\\n' "praxic-stage: inspect" >&2
-exec lean --run .inspector/Inspect.lean "$@"
+exec /inspect "$@"
 """
 
 # Diagnostics describe what Lean reported. A failed tactic, an unsolved goal or
@@ -284,28 +283,30 @@ def _plain(text):
 
 
 def require_toolchain(toolchain):
-    """Check the pinned release before a caller records anything. Runs no project code."""
+    """Check the release and build the helper before prove records an export."""
+    deadline = time.monotonic() + lean_sandbox.TIMEOUT
     with tempfile.TemporaryDirectory(prefix="praxic-lean-") as directory:
         try:
-            sandbox = lean_sandbox.command(
-                Path(toolchain).resolve(strict=True), Path(directory), {}
-            )
+            toolchain = Path(toolchain).resolve(strict=True)
+            sandbox = lean_sandbox.command(toolchain, Path(directory), {})
             proc = subprocess.run(
-                [*sandbox, "lean", "--version"],
+                [*sandbox, "--", "lean", "--version"],
                 check=False,
                 cwd=directory,
                 stdin=subprocess.DEVNULL,
                 env=lean_sandbox.ENV,
                 capture_output=True,
-                timeout=lean_sandbox.TIMEOUT,
+                timeout=max(0, deadline - time.monotonic()),
             )
+            if proc.returncode:
+                detail = proc.stderr.decode(errors="replace").strip()[:1024]
+                message = f"Lean sandbox exited with {proc.returncode}. {detail}"
+                raise Error("lean_unavailable", message)
+            if proc.stdout.strip() != lean_sandbox.VERSION:
+                raise Error("lean_version", f"Expected {lean_sandbox.TOOLCHAIN}")
+            lean_sandbox.inspector(toolchain, deadline)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise Error("lean_unavailable", f"Cannot start Lean. {exc}") from exc
-    if proc.returncode:
-        detail = proc.stderr.decode(errors="replace").strip()[:1024]
-        raise Error("lean_unavailable", f"Lean sandbox exited with {proc.returncode}. {detail}")
-    if proc.stdout.strip() != lean_sandbox.VERSION:
-        raise Error("lean_version", f"Expected {lean_sandbox.TOOLCHAIN}")
 
 
 def inspect(files, toolchain, *, goals=(), timeout=lean_sandbox.TIMEOUT):
@@ -315,22 +316,23 @@ def inspect(files, toolchain, *, goals=(), timeout=lean_sandbox.TIMEOUT):
         project = Path(directory)
         try:
             roots = {_library_root(Path(p)) for p in files if p.startswith(".lake/")}
+            toolchain = Path(toolchain).resolve(strict=True)
             sandbox = lean_sandbox.command(
-                Path(toolchain).resolve(strict=True),
+                toolchain,
                 project,
                 {
                     **files,
-                    ".inspector/Inspect.lean": _INSPECTOR.read_bytes(),
                     ".inspector/goals.json": canonical(sorted(goals)),
                 },
             )
 
-            def run(*args, stage=None):
+            def run(*args, stage=None, inspector=b""):
+                mount = ["--perms", "0555", "--ro-bind-data", "0", "/inspect"] if inspector else []
                 proc = subprocess.run(
-                    [*sandbox, *args],
+                    [*sandbox, *mount, "--", *args],
                     check=False,
                     cwd=project,
-                    stdin=subprocess.DEVNULL,
+                    input=inspector,
                     env={
                         **lean_sandbox.ENV,
                         "LEAN_PATH": ":".join(["/lean/lib/lean", ".", *sorted(roots)]),
@@ -354,8 +356,20 @@ def inspect(files, toolchain, *, goals=(), timeout=lean_sandbox.TIMEOUT):
                 raise failure
             headers = run("lean", "--deps-json", *names.values(), stage="imports")
             order = _order(names, parse(headers))
+            try:
+                inspector = lean_sandbox.inspector(toolchain, deadline)
+            except Error as failure:
+                failure.diagnostics = {**_summary("toolchain", []), "outcome": "toolchain"}
+                raise
             output = run(
-                "/bin/sh", "-ec", _BUILD, "build", *(names[m] for m in order), "--", *order
+                "/bin/sh",
+                "-ec",
+                _BUILD,
+                "build",
+                *(names[m] for m in order),
+                "--",
+                *order,
+                inspector=inspector,
             )
             return _report(parse(output), names)
         except subprocess.TimeoutExpired as exc:
