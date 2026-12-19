@@ -376,12 +376,14 @@ def easy_backfill(state: State):
                 continue
             if worker in reserved:
                 shadow, extra = reserved[worker]
-                if state.now + task.estimate > shadow:
-                    if task.exclusive or any(
+                if state.now + task.estimate > shadow and (
+                    task.exclusive
+                    or any(
                         need > avail
                         for need, avail in zip((task.cores, task.memory, task.gpu), extra)
-                    ):
-                        continue
+                    )
+                ):
+                    continue
             starts.append((worker, key))
             used.add(key)
             free_by_slot[worker] = subtract(free_by_slot[worker], task)

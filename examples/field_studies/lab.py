@@ -1,12 +1,12 @@
 """Provision one offline Bubblewrap workspace per researcher and run commands there."""
 
 import argparse
-from datetime import datetime, timezone
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 
 if __package__:
@@ -202,7 +202,7 @@ def main():
         audit_log = work.parent / "coordinator" / f"exec-audit-{work.name}.jsonl"
         if audit_log.parent.is_dir():
             entry = {
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
                 "phase": work.name,
                 "args": args.args,
             }
