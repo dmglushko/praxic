@@ -27,6 +27,18 @@ class RealScienceTest(unittest.TestCase):
         self.graph = Science(self.root)
         self.toolchain = Path(os.environ["PRAXIC_LEAN_TOOLCHAIN"])
 
+    def test_incomplete_release_fails_before_export_or_attempt(self):
+        release = self.root / "no-headers"
+        release.mkdir()
+        for name in ("bin", "lib"):
+            (release / name).symlink_to(self.toolchain.resolve() / name)
+        goal = self.graph.hypothesis("A tautology", "True", scope="math")
+        before = self.graph.store.ids()
+        with self.assertRaisesRegex(Error, "Cannot build") as caught:
+            self.graph.prove(goal, "by trivial", using=[], toolchain=release)
+        self.assertEqual(caught.exception.code, "lean_unavailable")
+        self.assertEqual(self.graph.store.ids(), before)
+
     def test_poisson_proof_chain_alternate_and_real_rejection(self):
         report = poisson_trial(self.root, DEMO, toolchain=self.toolchain)
         self.assertEqual(report["manifest_sha256"], digest(DEMO.read_bytes()))

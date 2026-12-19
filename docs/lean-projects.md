@@ -18,7 +18,7 @@ Use a trusted, unpacked official Lean 4.37.0 Linux x86_64 release. Pass the
 root directory with `bin`, `lib` and `include`, including the bundled `leanc`
 compiler. Run as a non-root user with working unprivileged user namespaces,
 `/usr/bin/bwrap` supporting `--ro-bind-data` and `--perms`, `/usr/bin/prlimit`,
-Git, `which`, `env` and `/bin/sh`. Praxic checks the release version string.
+Git, `which`, `env`, `/usr/bin/cat` and `/bin/sh`. Praxic checks the release version string.
 Trust the toolchain's provenance separately from its version string.
 
 Praxic builds its [inspector](../praxic_evidence/Inspect.lean) in a separate
@@ -47,7 +47,9 @@ and handoffs treat both routes alike. `science proof-source` prints the module
 without running Lean. A term Lean rejects returns `status: rejected`, and a
 build that runs out of time returns `status: inconclusive`. Either way Praxic
 keeps a diagnostic attempt that supplies no support, and the command exits
-with 1. A missing or wrong Lean release fails before anything is recorded.
+with 1. Before recording an export, `prove` checks the release and prepares
+the inspector. A missing compiler or incomplete release leaves no proof
+attempt or export.
 The Python client reports a rejection with exit 3 and the other outcomes with
 exit 4, with the attempt ID in the error cause.
 
@@ -243,8 +245,9 @@ module search path. It rebuilds all local Lean modules and ignores stale
 local build outputs. It captures the Lake manifest and existing compiled
 libraries in `.lake/packages/*/.lake/build/lib/lean`. Those dependencies and
 the release are trusted inputs. Praxic neither downloads packages nor runs
-custom Lake build steps. The 90-second project budget includes inspector
-setup. When several targets are known together, [export and import them in
+custom Lake build steps. The 90-second import or replay budget per project
+includes any inspector setup needed during that check. When several targets
+are known together, [export and import them in
 one project](exchange.md#export) to share a build and replay.
 
 The tests cover small projects and a separately built library. Full Mathlib,

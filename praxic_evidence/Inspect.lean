@@ -10,8 +10,8 @@ open Lean Meta
    Check the exact file we compiled, including its private declarations.
    Review this function against LeanChecker when changing the pinned release. -/
 private unsafe def replayLocal (mod : Name) : IO Unit := do
-  let file := modToFilePath "." mod "olean"
-  unless (← findOLean mod) == file do
+  let file := modToFilePath (← IO.currentDir) mod "olean"
+  unless (← IO.FS.realPath (← findOLean mod)) == file do
     throw <| IO.userError s!"Local module {mod} is shadowed on the Lean search path"
   let server := OLeanLevel.server.adjustFileName file
   let files := if ← server.pathExists then

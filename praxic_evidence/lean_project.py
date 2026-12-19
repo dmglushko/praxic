@@ -283,12 +283,12 @@ def _plain(text):
 
 
 def require_toolchain(toolchain):
-    """Check the pinned release before a caller records anything. Runs no project code."""
+    """Check the release and build the helper before prove records an export."""
+    deadline = time.monotonic() + lean_sandbox.TIMEOUT
     with tempfile.TemporaryDirectory(prefix="praxic-lean-") as directory:
         try:
-            sandbox = lean_sandbox.command(
-                Path(toolchain).resolve(strict=True), Path(directory), {}
-            )
+            toolchain = Path(toolchain).resolve(strict=True)
+            sandbox = lean_sandbox.command(toolchain, Path(directory), {})
             proc = subprocess.run(
                 [*sandbox, "--", "lean", "--version"],
                 check=False,
@@ -296,15 +296,17 @@ def require_toolchain(toolchain):
                 stdin=subprocess.DEVNULL,
                 env=lean_sandbox.ENV,
                 capture_output=True,
-                timeout=lean_sandbox.TIMEOUT,
+                timeout=max(0, deadline - time.monotonic()),
             )
+            if proc.returncode:
+                detail = proc.stderr.decode(errors="replace").strip()[:1024]
+                message = f"Lean sandbox exited with {proc.returncode}. {detail}"
+                raise Error("lean_unavailable", message)
+            if proc.stdout.strip() != lean_sandbox.VERSION:
+                raise Error("lean_version", f"Expected {lean_sandbox.TOOLCHAIN}")
+            lean_sandbox.inspector(toolchain, deadline)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise Error("lean_unavailable", f"Cannot start Lean. {exc}") from exc
-    if proc.returncode:
-        detail = proc.stderr.decode(errors="replace").strip()[:1024]
-        raise Error("lean_unavailable", f"Lean sandbox exited with {proc.returncode}. {detail}")
-    if proc.stdout.strip() != lean_sandbox.VERSION:
-        raise Error("lean_version", f"Expected {lean_sandbox.TOOLCHAIN}")
 
 
 def inspect(files, toolchain, *, goals=(), timeout=lean_sandbox.TIMEOUT):

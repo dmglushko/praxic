@@ -362,9 +362,9 @@ projects. Revisit a second runner only under the conditions in D17.
 
 ### D26 follow-up. Compile the verifier and replay the local module list
 
-The local Lean verification study at `deec64a` found that each project
-paid to interpret the same inspector and that
-`leanchecker` walked the entire library search path for each module prefix.
+The experiments on `dm/lean-verification-study` found that each project
+paid to interpret the same inspector and that `leanchecker` walked the
+entire library search path for each module prefix.
 Compile the installed inspector in its own sandbox and keep one executable
 in process memory. Use the build order to select every local module, even
 those unrelated to the requested theorem. Keep kernel replay and dependency

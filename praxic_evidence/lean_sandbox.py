@@ -81,13 +81,14 @@ def command(toolchain, project, files):
 _INSPECTOR = Path(__file__).with_name("Inspect.lean")
 _COMPILE = """
 lean -c Inspect.c Inspect.lean >&2
-exec leanc -o - -leanshared Inspect.c -lleanshared -Wl,-rpath,/lean/lib/lean
+leanc -o inspect -leanshared Inspect.c -lleanshared -Wl,-rpath,/lean/lib/lean >&2
+exec /usr/bin/cat inspect
 """
 _compiled = None
 
 
 def inspector(toolchain, deadline):
-    """Build the verifier in isolation. Bubblewrap reads source from stdin, leanc emits ELF."""
+    """Build the verifier in isolation, with only the executable on stdout."""
     global _compiled
     source = _INSPECTOR.read_bytes()
     key = (toolchain, source)
@@ -96,7 +97,8 @@ def inspector(toolchain, deadline):
         return cached[1]
     command = _base(toolchain)
     command.extend(["--ro-bind", str(toolchain / "include"), "/lean/include"])
-    command.extend(["--ro-bind-data", "0", "/tmp/project/Inspect.lean"])
+    command.extend(["--ro-bind", "/usr/bin/cat", "/usr/bin/cat"])
+    command.extend(["--perms", "0444", "--ro-bind-data", "0", "/tmp/project/Inspect.lean"])
     try:
         proc = subprocess.run(
             [*command, "--", "/bin/sh", "-ec", _COMPILE],
