@@ -187,15 +187,13 @@ class _Records(Mapping):
 
     def scan(self):
         """Check the inventory in ID order without retaining every record in memory."""
-        last = ""
-        while rows := self.query(
-            "SELECT id,kind,body FROM records WHERE kind != 'verdict' AND seq<=? "
-            "AND id>? ORDER BY id LIMIT 128",
-            (self.limit, last),
-        ):
+        base = "SELECT id,kind,body FROM records WHERE kind != 'verdict' AND seq<=?"
+        page = " ORDER BY id LIMIT 128"
+        rows = self.query(base + page, (self.limit,))
+        while rows:
             for row in rows:
                 yield self.load(*row, cache=False)
-            last = rows[-1][0]
+            rows = self.query(base + " AND id>?" + page, (self.limit, rows[-1][0]))
 
     def __getitem__(self, key):
         if key in self.loaded:

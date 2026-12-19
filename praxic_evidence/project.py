@@ -12,11 +12,16 @@ from .assessment import assess, report
 from .inspection import EvidenceView
 from .policy import Policy
 from .records import nonempty, require
-from .science import _ROLES, Science
+from .science import _ROLES, Science, _Review
 from .store import canonical
 
 _ID = re.compile("[0-9a-f]{64}")
 _LABEL = "display_name"
+_DETAILS = {"paths", "legend", "source", "evidence", "all"}
+
+
+def _is_name(root):
+    return isinstance(root, str) and not _ID.fullmatch(root)
 
 
 def readout(result):
@@ -336,9 +341,9 @@ class Project:
             self, g.store.add(_LABEL, g.study, {"target": key, "name": name}, parents=[key])["id"]
         )
 
-    def _lookup(self, root, snapshot, *, view=None):
-        if isinstance(root, str) and not _ID.fullmatch(root):
-            found = self._find(view if view is not None else self._view(snapshot), root)
+    def _lookup(self, root, view):
+        if _is_name(root):
+            found = self._find(view, root)
             matches = [r for r in found.matches if root in r.labels or r.get("name") == root]
             keys = {r.id for r in matches}
             # A theorem declaration, proof and statement can describe a single theorem.
@@ -358,23 +363,43 @@ class Project:
                 keys = {statements[0].id}
             require(keys, f"No exact display name {root!r}", "not_found")
             require(len(keys) == 1, f"Ambiguous name {root!r} matches {sorted(keys)}", "ambiguous")
-            return keys.pop(), found.snapshot
-        return self._id(root), snapshot
+            return keys.pop()
+        return self._id(root)
 
     def get(self, root, *, snapshot=None, raw=False) -> Ref:
         """Use raw=True to inspect the saved record without relying on its source bytes."""
         require(type(raw) is bool, "raw must be a boolean")
-        key, pin = self._lookup(root, snapshot)
-        row = self._view(pin).get(key) if pin is not None else self._science[key]
+        view = self._view(snapshot) if snapshot is not None or _is_name(root) else None
+        key = self._lookup(root, view)
+        row = view.get(key) if view is not None else self._science[key]
         cls = Ref if raw else _TYPES.get(row["kind"], Ref)
         if cls is Selection:
-            selection.load(self._view(pin), key)
-        return cls(self, key, display_name=root if isinstance(root, str) and root != key else None)
+            selection.load(view if view is not None else self._view(), key)
+        return cls(self, key, display_name=root if _is_name(root) else None)
 
     def file(self, root, *, snapshot=None) -> File:
         ref = self.get(root, snapshot=snapshot)
         require(isinstance(ref, File), "Expected a scoped file")
         return ref
+
+    def _review_args(self, include, target, refutes, require_support, also):
+        """Check shared arguments before opening a private copy of the inventory."""
+        require(type(require_support) is bool, "Use boolean flags")
+        require(
+            isinstance(include, (str, tuple, list, set)), "Expected a list of review expansions"
+        )
+        names = include.split(",") if isinstance(include, str) else include
+        require(
+            all(isinstance(name, str) and name in _DETAILS for name in names),
+            f"Choose expansions from {sorted(_DETAILS)}",
+        )
+        return {
+            "details": _DETAILS if "all" in names else set(names),
+            "target": self._id(target) if target is not None else None,
+            "refutes": self._id(refutes) if refutes is not None else None,
+            "require_support": require_support,
+            "also": [self._id(k) for k in also],
+        }
 
     def review(
         self,
@@ -388,23 +413,15 @@ class Project:
         also=(),
     ):
         """Inspect local evidence. A support gate rebuilds lookups from the pinned records."""
+        options = self._review_args(include, target, refutes, require_support, also)
         key = self._id(root) if require_support or also else None
         source = self._verified(snapshot) if require_support else nullcontext(self)
         with source as project:
             view = project._view(snapshot)
             if key is None:
-                key, _ = self._lookup(root, snapshot, view=view)
-            answer = assess(
-                view,
-                key,
-                pinned=snapshot is not None,
-                include=include,
-                target=self._id(target) if target is not None else None,
-                refutes=self._id(refutes) if refutes is not None else None,
-                require_support=require_support,
-                also=[self._id(k) for k in also],
-            )
-        if isinstance(root, str) and root != key:
+                key = self._lookup(root, view)
+            answer = assess(view, key, pinned=snapshot is not None, **options)
+        if _is_name(root):
             answer.update(display_name=root)
         return answer
 
@@ -436,6 +453,7 @@ class Project:
     ):
         """Check evidence, optionally compiling trusted saved Lean or hashing supplied files."""
         key = self._id(root)
+        options = self._review_args(include, target, refutes, require_support, also)
         with self._verified(snapshot) as checked:
             if handoff:
                 from .package import check
@@ -445,41 +463,40 @@ class Project:
                 checked._view(snapshot),
                 key,
                 pinned=True,
-                include=include,
                 verify=True,
                 require_fresh=require_fresh,
                 lean=lean,
-                target=self._id(target) if target is not None else None,
-                refutes=self._id(refutes) if refutes is not None else None,
-                require_support=require_support,
-                also=[self._id(k) for k in also],
                 resolve={self._id(k): v for k, v in (resolve or {}).items()},
                 audit_external=audit_external,
                 timeout=timeout,
                 max_proofs=max_proofs,
+                **options,
             )
         if handoff:
             answer.checked.append("handoff")
         return answer
 
     def status(self, root, *, snapshot=None):
-        key, pin = self._lookup(root, snapshot)
-        return self._resolved(root, key, self._science.status(key, snapshot=pin))
+        review = _Review(self._science.store, snapshot)
+        key = self._lookup(root, review.view)
+        return self._resolved(root, key, review.status(key))
 
     @staticmethod
     def _resolved(root, key, answer):
-        if isinstance(root, str) and root != key:
+        if _is_name(root):
             answer.update(display_name=root, id=key)
         return report(answer)
 
     def trace(self, root, *, snapshot=None, files=False):
-        key, pin = self._lookup(root, snapshot)
-        return self._resolved(root, key, self._science.trace(key, snapshot=pin, files=files))
+        review = _Review(self._science.store, snapshot)
+        key = self._lookup(root, review.view)
+        return self._resolved(root, key, review.walk(key, files=files))
 
     def impact(self, root, *, snapshot=None, files=False, by_digest=False):
-        key, pin = (self._id(root), snapshot) if by_digest else self._lookup(root, snapshot)
+        review = _Review(self._science.store, snapshot)
+        key = self._id(root) if by_digest else self._lookup(root, review.view)
         return self._resolved(
-            root, key, self._science.impact(key, snapshot=pin, files=files, by_digest=by_digest)
+            root, key, review.walk(key, forward=True, files=files, by_digest=by_digest)
         )
 
     def what_if(self, withdraw=(), *, digests=(), snapshot=None):

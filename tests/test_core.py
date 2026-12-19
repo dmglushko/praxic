@@ -207,6 +207,25 @@ class CoreTest(unittest.TestCase):
         self.assertNotIn("\n## Forged", guide)
         self.assertEqual(_lean("a\n~~~~\nb")[-1], "~~~~~")
 
+    def test_invalid_review_arguments_fail_before_rebuilding(self):
+        pin = self.p.snapshot()
+        with patch.object(
+            store.Store, "verified", side_effect=AssertionError("unexpected rebuild")
+        ):
+            for operation in (self.p.review, self.p.verify):
+                for bad in (
+                    {"include": "unknown"},
+                    {"target": "bad"},
+                    {"refutes": "bad"},
+                    {"also": ["bad"]},
+                    {"require_support": 1},
+                ):
+                    with (
+                        self.subTest(operation=operation.__name__, bad=bad),
+                        self.assertRaises(px.Error),
+                    ):
+                        operation(self.claim, snapshot=pin, **{"require_support": True, **bad})
+
     def test_api_cli_gates_and_preflight(self):
         p = self.p
         methods = self.cli("api", "--describe")["result"]

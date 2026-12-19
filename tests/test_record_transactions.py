@@ -148,6 +148,11 @@ with s.batch(), s.connection() as db:
         claim = p.state("Check", "True", scope="test")
         p.label(claim, "named")
         other = p.state("Other", "False", scope="test")
+        path = self.home / "values.json"
+        path.write_text('{"value":7}')
+        data = p.capture(path, scope="test")
+        group = p.select(data, fields={"v": client.decimal("/value", unit="ticks")})
+        p.label(group, "readings")
         pin = p.snapshot()
         connect = sqlite3.connect
         statements = []
@@ -178,6 +183,14 @@ with s.batch(), s.connection() as db:
                     self.assertEqual(err.exception.result.also[0].snapshot, pin)
                     self.assertIn("record_inventory", err.exception.result.checked)
                     self.assertIn("record_inventory", err.exception.result.also[0].checked)
+                    check_one_scan()
+            for inspect in (p.status, p.trace, p.impact, p.get):
+                with self.subTest(operation=inspect.__name__):
+                    self.assertEqual(inspect("named", snapshot=pin).id, claim.id)
+                    check_one_scan()
+            for root in ("readings", group.id):
+                with self.subTest(selection=root):
+                    self.assertEqual(p.get(root, snapshot=pin).id, group.id)
                     check_one_scan()
 
         p.note("Later commit")
@@ -226,6 +239,34 @@ with s.batch(), s.connection() as db:
         remove_record(self.store, other.id)
         with self.assertRaises(Error) as err:
             p.verify(claim, snapshot=pin)
+        self.assertEqual(err.exception.code, "snapshot_mismatch")
+
+    def test_find_rejects_an_empty_record_id(self):
+        with record_db(self.store) as db:
+            db.execute("INSERT INTO records (id,kind,body) VALUES ('','note',X'00')")
+        with self.assertRaises(Error) as err:
+            client.open(self.store.root).find()
+        self.assertEqual(err.exception.code, "corrupt")
+
+    def test_verify_rejects_replacement_immediately_after_open(self):
+        s = self.store
+        s.add("note", "s", {})
+        pin = View(s).snapshot
+        replacement = self.home / "replacement"
+        replacement.write_bytes((s.path / "records.db").read_bytes())
+        connect = s._connect
+
+        def replace_on_open():
+            db = connect()
+            os.replace(replacement, s.path / "records.db")
+            return db
+
+        with (
+            patch.object(s, "_connect", replace_on_open),
+            self.assertRaises(Error) as err,
+            s.verified(pin),
+        ):
+            pass
         self.assertEqual(err.exception.code, "snapshot_mismatch")
 
     def test_missing_blob_does_not_publish_a_partial_copy(self):

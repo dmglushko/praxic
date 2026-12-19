@@ -26,8 +26,9 @@ The reader checks the digest, canonical encoding, header and link fields of
 each record it loads. A gap in publication order blocks scientific review
 and launches. A damaged record elsewhere can go undetected by a local query.
 A snapshot hashes the sorted IDs in batches. Its cost grows with record
-count, independently of the size of the record bodies. An ordinary review
-uses the same view to resolve the name, check the pin and inspect the claim.
+count, independently of the size of the record bodies. When given a display
+name, `review`, `status`, `trace`, `impact` and `get` resolve it and inspect
+the result in the same view. This includes checking a selection in `get`.
 
 **Trust boundary.** Ordinary reads assume the local lookup tables were
 maintained by Praxic. An edited index could hide a withdrawal even when

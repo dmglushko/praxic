@@ -625,8 +625,20 @@ class Store:
         # A writer can commit while a proof runs. data_version tracks commits on
         # other connections, and the inode catches a replacement of the whole file.
         path = self.path / "records.db"
+        # Capture the identity before SQLite opens the file. A replacement
+        # immediately after open would otherwise become our baseline.
+        base = self._base()
+        try:
+            original = os.stat("records.db", dir_fd=base, follow_symlinks=False)
+        except FileNotFoundError:
+            original = None  # Let connection() diagnose a legacy or missing store.
+        except OSError as exc:
+            raise _os_error(exc, path) from None
+        finally:
+            os.close(base)
         with self.connection() as source:
-            original = path.stat(follow_symlinks=False)
+            if original is None:
+                raise Error("snapshot_mismatch", "Records appeared during verification")
             version = source.execute("PRAGMA data_version").fetchone()
             try:
                 yield source

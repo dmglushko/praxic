@@ -9,7 +9,6 @@ from .science import _DECISIONS, _apply_replay, _replay, _Review, _selection, _s
 from .store import Error
 
 SCHEMA = "praxic/1"
-DETAILS = {"paths", "legend", "source", "evidence", "all"}
 
 
 class Report(dict):
@@ -412,9 +411,9 @@ def assess(
     key,
     *,
     pinned,
+    details,
     target=None,
     refutes=None,
-    include=(),
     require_support=False,
     require_fresh=False,
     also=(),
@@ -431,16 +430,11 @@ def assess(
         "A fresh support gate requires verify with a trusted Lean toolchain",
     )
     require_support = require_support or require_fresh
-    require(isinstance(include, (str, tuple, list, set)), "Expected a list of review expansions")
-    require(type(require_support) is bool and type(audit_external) is bool, "Use boolean flags")
+    require(type(audit_external) is bool, "Use boolean flags")
     require(
         lean is not None or (timeout == lean_sandbox.TIMEOUT and max_proofs is None),
         "Replay limits require a Lean toolchain",
     )
-    details = set(include.split(",") if isinstance(include, str) else include)
-    require(details <= DETAILS, f"Choose expansions from {sorted(DETAILS)}")
-    if "all" in details:
-        details = DETAILS
     if require_support or verify:
         require(pinned and view.records.verified_pin, "Supply a verified inventory")
     require(refutes is None or require_support, "A refutation requires a support gate")
