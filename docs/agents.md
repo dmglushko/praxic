@@ -1,5 +1,8 @@
 # Agent guide
 
+Praxic currently supports Linux only. Use Python 3.11 or newer and keep
+the project on a local Linux filesystem. On Windows, run Praxic inside WSL.
+
 Use the installed `praxic` command or `python3 -B -m praxic_evidence` from
 a trusted source checkout. Point it at an experiment with `--root`. Run
 the installed CLI from outside an untrusted project. Global flags precede
@@ -11,6 +14,12 @@ Obtain the expected statement or proof ID and inventory pin independently.
 Use `praxic --root copy verify ID --snapshot PIN` for received evidence.
 Add `--handoff` for a package from `pack`. These checks rebuild lookups
 privately from the records. They leave the source untouched.
+
+For a decision that requires support, use
+`review ID --snapshot PIN --require supported` or add `--require supported`
+to `verify`. Both check the complete record inventory and reconstruct the
+links before deciding. Plain `review` trusts local indexes even when given
+a pin. A successful plain review can describe an unsupported claim.
 
 To use the faster indexed queries or continue research on received data,
 run `praxic --root copy rebuild work --snapshot PIN`. Use a new destination.

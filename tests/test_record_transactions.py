@@ -2,6 +2,7 @@
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -10,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic_evidence import client
+from praxic_evidence import assessment, client
 from praxic_evidence.graph import View
 from praxic_evidence.handoff import rebuild
 from praxic_evidence.store import Error, Store, canonical, digest
@@ -122,6 +123,86 @@ with s.batch(), s.connection() as db:
         self.assertIn(withdrawal.id, trusted.trace(claim.id).records)
         self.assertEqual(original, (received.path / "records.db").read_bytes())
         self.assertEqual({p.name for p in received.path.iterdir()}, {"blobs", "records.db"})
+
+    def test_support_gate_checks_hidden_withdrawals_without_repairing_the_store(self):
+        p = client.open(self.store.root)
+        claim = p.state("Check", "True", scope="test")
+        withdrawal = p.retract(claim, reason="Reconsider")
+        pin = p.snapshot()
+        with record_db(self.store) as db:
+            deleted = db.execute("DELETE FROM links WHERE kind='science_change'")
+            self.assertEqual(deleted.rowcount, 1)
+        before = (self.store.path / "records.db").read_bytes()
+        self.assertEqual(p.snapshot(), pin)
+        with self.assertRaises(client.GateError) as err:
+            p.review(claim, snapshot=pin, require_support=True)
+        result = err.exception.result
+        self.assertEqual(
+            (result.operation, result.support, result.exit_code), ("review", "retracted", 3)
+        )
+        self.assertIn(withdrawal.id, [c.id for b in result.blockers for c in b.get("changes", [])])
+        self.assertEqual((self.store.path / "records.db").read_bytes(), before)
+
+    def test_assessment_hashes_one_inventory_per_request(self):
+        p = client.open(self.store.root)
+        claim = p.state("Check", "True", scope="test")
+        p.label(claim, "named")
+        other = p.state("Other", "False", scope="test")
+        pin = p.snapshot()
+        connect = sqlite3.connect
+        statements = []
+
+        def trace(*args, **kwargs):
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(statements.append)
+            return db
+
+        def check_one_scan():
+            scans = [sql for sql in statements if sql.startswith("SELECT id FROM records WHERE")]
+            statements.clear()
+            self.assertEqual(len(scans), 1, scans)
+
+        with patch.object(sqlite3, "connect", trace):
+            for root in (claim, "named"):
+                for snapshot in (None, pin):
+                    with self.subTest(root=root, snapshot=snapshot):
+                        result = p.review(root, snapshot=snapshot)
+                        self.assertEqual(result.snapshot, pin)
+                        self.assertEqual(result.pinned, snapshot is not None)
+                        self.assertNotIn("record_inventory", result.checked)
+                        check_one_scan()
+            for inspect in (p.review, p.verify):
+                with self.subTest(operation=inspect.__name__):
+                    with self.assertRaises(client.GateError) as err:
+                        inspect(claim, snapshot=pin, require_support=True, also=[other])
+                    self.assertEqual(err.exception.result.also[0].snapshot, pin)
+                    self.assertIn("record_inventory", err.exception.result.checked)
+                    self.assertIn("record_inventory", err.exception.result.also[0].checked)
+                    check_one_scan()
+
+        p.note("Later commit")
+        with self.assertRaises(Error) as err:
+            p.review(claim, snapshot=pin, require_support=True)
+        self.assertEqual(err.exception.code, "snapshot_mismatch")
+        self.assertNotEqual(p.review(claim).snapshot, pin)
+
+    def test_support_gate_rejects_a_commit_during_assessment(self):
+        p = client.open(self.store.root)
+        claim = p.state("Check", "True", scope="test")
+        pin = p.snapshot()
+        inspect = assessment._inspect
+
+        def concurrent_writer(*args, **kwargs):
+            result = inspect(*args, **kwargs)
+            p.retract(claim, reason="Concurrent withdrawal")
+            return result
+
+        with (
+            patch.object(assessment, "_inspect", concurrent_writer),
+            self.assertRaises(Error) as err,
+        ):
+            p.review(claim, snapshot=pin, require_support=True)
+        self.assertEqual(err.exception.code, "snapshot_mismatch")
 
     def test_full_verification_rejects_bad_unrelated_bytes_and_wrong_pins(self):
         p = client.open(self.store.root)

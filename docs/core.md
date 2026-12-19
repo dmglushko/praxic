@@ -99,9 +99,18 @@ bytes. A normal selection lookup still rechecks the readings.
 
 ## Ask a precise question
 
-An ungated read can succeed while the finding is unsupported. Request a gate
-when a later decision requires support. The following requests have different
-meanings.
+An ungated read can succeed while the finding is unsupported. When a later
+decision requires support, use `--require supported` or
+`p.review(claim, snapshot=pin, require_support=True)`. This checks every
+record against its ID, matches the inventory to the supplied pin and
+reconstructs links privately. A missing entry in a local index can no
+longer hide a withdrawal from this decision. The check costs more than
+ordinary inspection and leaves the local indexes unchanged.
+
+Both `verify` and a gated `review` include `record_inventory` in the
+report's `checked` list. A plain `review` with `--snapshot` checks the list
+of IDs and relies on local indexes. Use the following commands to choose
+which findings the gate must check.
 
 ```sh
 praxic --root copy review "$claim" --snapshot "$pin" --require supported

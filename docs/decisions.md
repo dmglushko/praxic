@@ -447,3 +447,21 @@ Opening a legacy project fails with `legacy_store`. Keep using `8b3fae0`
 for those directories. There is no automatic conversion. A trace raises
 `corrupt` when it encounters damaged bytes. It no longer reports a
 project-wide `unreadable_records` list. See [storage and recovery](architecture.md#storage-and-identity).
+
+## D29. Check the inventory once for a support decision
+
+**Adopted.** Deleting one withdrawal link left the record IDs and pin
+unchanged. A review requiring support then accepted a Lean conclusion
+whose premise had been withdrawn. Use the same private reconstruction
+as `verify` for `review --require supported`. The extra full record check
+is worth paying when acceptance depends on the answer. Ordinary review
+remains an indexed inspection of a trusted local project.
+
+A SQL trace showed two inventory hashes for one ordinary review and three
+for a support gate. Reuse the initial view for local inspection. For a
+decision, keep the checked pin and publication counts only for the lifetime
+of the private read-only database. Each finding still checks its own
+evidence. Check the live source for changes even when returning a failed
+gate. Tests cover an omitted withdrawal, a concurrent commit and one
+inventory hash across multiple findings. Revisit the remaining linear
+scan if it dominates ordinary reviews in representative projects.

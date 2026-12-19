@@ -408,10 +408,10 @@ def _judge(item, require_support, audit, verifying):
 
 
 def assess(
-    science,
+    view,
     key,
     *,
-    snapshot=None,
+    pinned,
     target=None,
     refutes=None,
     include=(),
@@ -441,21 +441,24 @@ def assess(
     require(details <= DETAILS, f"Choose expansions from {sorted(DETAILS)}")
     if "all" in details:
         details = DETAILS
-    require(not (require_support or verify or also) or snapshot, "Supply the trusted snapshot")
+    if require_support or verify:
+        require(pinned and view.records.verified_pin, "Supply a verified inventory")
     require(refutes is None or require_support, "A refutation requires a support gate")
     require(not also or require_support, "Additional findings require a support gate")
     require(
         verify or not (lean or resolve or audit_external), "Use verify for external checks or Lean"
     )
-    view = _Review(science.store, snapshot).view
+    store = view.store
     outcomes = {}
     pin = view.snapshot
     results = []
     for root in (key, *also):
-        item = _inspect(science.store, root, pin, details, outcomes)
+        # Reuse the initial view. Give each additional finding its own evidence
+        # checks and proof choices against the same immutable reconstruction.
+        item = _inspect(store if results else view, root, pin, details, outcomes)
         item.update(
             operation="verify" if verify else "review",
-            pinned=snapshot is not None,
+            pinned=pinned,
             requirement="fresh"
             if require_support and lean is not None
             else "supported"
@@ -481,7 +484,7 @@ def assess(
     if resolve:
         outcomes = check_external(view, resolve)
         for item in results:
-            item.update(_inspect(science.store, item["root"], pin, details, outcomes))
+            item.update(_inspect(store, item["root"], pin, details, outcomes))
     audits = []
     for item in results:
         audit = None
@@ -489,7 +492,7 @@ def assess(
             item["recorded_support"] = item["support"]
             try:
                 audit = _replay(
-                    science.store,
+                    store,
                     item["root"],
                     Path(lean),
                     pin,
@@ -519,15 +522,15 @@ def assess(
             outcomes.update(changed)
             for item, audit in zip(results, audits, strict=True):
                 if any(ext["id"] in changed for ext in item["evidence"]["external"]):
-                    item.update(
-                        _inspect(science.store, item["root"], pin, details, outcomes, replay=audit)
-                    )
+                    item.update(_inspect(store, item["root"], pin, details, outcomes, replay=audit))
     for item, audit in zip(results, audits, strict=True):
         if lean is not None:
             _fresh_paths(item, audit)
             if audit is None:
                 item.update(support="unconfirmed", supported=False)
         _judge(item, require_support, audit, verify)
+        if require_support or verify:
+            item["checked"].append("record_inventory")
         if any(ext["id"] in outcomes for ext in item["evidence"]["external"]):
             item["checked"].append("external_digests")
         for ext in item["evidence"]["external"]:
@@ -541,8 +544,7 @@ def assess(
     for other in others:
         for cause in other["causes"]:
             _fail(main, other["exit_code"], **cause, root=other["root"])
-    if verify or require_support:
-        _Review(science.store, pin)
+    # Store.verified checks the live source for concurrent changes on exit.
     answer = report(main)
     if answer.exit_code:
         raise GateError(answer)

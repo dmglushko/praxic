@@ -25,17 +25,22 @@ by kind, parent, edge direction and workflow identify records to fetch.
 The reader checks the digest, canonical encoding, header and link fields of
 each record it loads. A gap in publication order blocks scientific review
 and launches. A damaged record elsewhere can go undetected by a local query.
-A snapshot still hashes the sorted IDs, in batches, when requested. Its
-cost grows with record count, independently of the size of the record bodies.
+A snapshot hashes the sorted IDs in batches. Its cost grows with record
+count, independently of the size of the record bodies. An ordinary review
+uses the same view to resolve the name, check the pin and inspect the claim.
 
 **Trust boundary.** Ordinary reads assume the local lookup tables were
 maintained by Praxic. An edited index could hide a withdrawal even when
 the record IDs match a pin. For received data use `verify` with an
-independently obtained pin. Verification, handoff checks and Lean replay
-scan the primary records and derive fresh lookups in a private temporary
-database. They reject missing parents and concurrent commits. A normal
-verification checks bytes for the selected evidence. A handoff check also
-checks the whole archive and its summaries. Neither repairs the source.
+independently obtained pin. Verification, `review --require supported`,
+handoff checks and Lean replay scan the primary records and derive fresh
+lookups in a private temporary database. They reject missing parents and
+concurrent commits. The private database becomes read-only after the
+inventory check. Each root and replay pass reuses its count, sequence and
+pin while checking its own evidence. The source connection detects commits
+and a file identity check detects replacement before returning a report.
+Verification checks bytes for the selected evidence. A handoff check
+also checks the whole archive and its summaries. Neither repairs the source.
 Use [rebuild](agents.md#review-a-handoff) to create a checked working copy.
 
 Share the store while idle. Keep a rollback journal with its database after

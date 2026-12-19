@@ -501,6 +501,11 @@ class Store:
     def _local_db(self):
         return getattr(self._local, "db", None)
 
+    @property
+    def _verified_inventory(self):
+        """Only the private, read-only reconstruction has a fixed inventory."""
+        return getattr(self._local, "verified_inventory", None)
+
     @contextlib.contextmanager
     def batch(self):
         """Commit a logical group of records together. Blobs may outlive a rollback."""
@@ -604,7 +609,8 @@ class Store:
             row = _decode(key, data)
             _insert(target._local_db, row, data)
         view = View(target)
-        if snapshot is not None and view.snapshot != snapshot:
+        pin = view.snapshot
+        if snapshot is not None and pin != snapshot:
             raise Error("snapshot_mismatch", "Record inventory differs from the requested snapshot")
         missing = target._local_db.execute(
             "SELECT target FROM links WHERE role != 'reference' "
@@ -612,6 +618,7 @@ class Store:
         ).fetchone()
         if missing:
             raise Error("corrupt", f"Missing parent: {missing[0]}")
+        return view.records.limit, view.records.count, pin
 
     @contextlib.contextmanager
     def _checked_source(self):
@@ -621,17 +628,20 @@ class Store:
         with self.connection() as source:
             original = path.stat(follow_symlinks=False)
             version = source.execute("PRAGMA data_version").fetchone()
-            yield source
             try:
-                current = path.stat(follow_symlinks=False)
-            except FileNotFoundError:
-                raise Error(
-                    "snapshot_mismatch", "Records disappeared during verification"
-                ) from None
-            if not os.path.samestat(original, current) or (
-                source.execute("PRAGMA data_version").fetchone() != version
-            ):
-                raise Error("snapshot_mismatch", "Records changed during verification")
+                yield source
+            finally:
+                # A failed support gate also carries a complete assessment.
+                try:
+                    current = path.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    raise Error(
+                        "snapshot_mismatch", "Records disappeared during verification"
+                    ) from None
+                if not os.path.samestat(original, current) or (
+                    source.execute("PRAGMA data_version").fetchone() != version
+                ):
+                    raise Error("snapshot_mismatch", "Records changed during verification")
 
     @contextlib.contextmanager
     def verified(self, snapshot):
@@ -644,8 +654,9 @@ class Store:
         with self._checked_source() as source, contextlib.closing(sqlite3.connect("")) as db:
             checked._local.db = db
             db.executescript(_DATABASE)
-            self._rebuild(source, checked, snapshot)
+            inventory = self._rebuild(source, checked, snapshot)
             db.execute("PRAGMA query_only=ON")
+            checked._local.verified_inventory = inventory
             yield checked
 
     @contextlib.contextmanager

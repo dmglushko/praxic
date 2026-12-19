@@ -222,6 +222,7 @@ class CoreTest(unittest.TestCase):
         request = {"schema": px.SCHEMA, "operation": "review", "args": args}
         r = p.request(request)
         self.assertEqual(r.exit_code, 3)
+        self.assertIn("record_inventory", r.checked)
         self.assertEqual(r, self.cli("api", body=json.dumps(request)))
         self.assertEqual(
             r, self.cli("review", self.claim.id, "--require", "supported", "--snapshot", pin)
@@ -689,6 +690,21 @@ class ProofTest(unittest.TestCase):
             other.verify(self.proof.id, snapshot=pin, handoff=True)
         self.assertEqual(exc.exception.code, "handoff_mismatch")
         self.assertEqual(pin, p.snapshot())
+
+    def test_missing_lookup_cannot_hide_a_withdrawn_premise_from_a_support_gate(self):
+        p = self.p
+        self.assertTrue(
+            p.review(self.target, snapshot=p.snapshot(), require_support=True).supported
+        )
+        p.retract(self.value, reason="Reading withdrawn")
+        pin = p.snapshot()
+        with record_db(p._science.store) as db:
+            deleted = db.execute("DELETE FROM links WHERE kind='science_change'")
+            self.assertEqual(deleted.rowcount, 1)
+        with self.assertRaises(px.GateError) as err:
+            p.review(self.target, snapshot=pin, require_support=True)
+        self.assertEqual(err.exception.exit_code, 3)
+        self.assertFalse(err.exception.result.supported)
 
     def test_paths_rejection_also_and_damage(self):
         p = self.p

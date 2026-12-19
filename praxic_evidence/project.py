@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -288,10 +288,13 @@ class Project:
         return describe(self, operation)
 
     def find(self, query="", *, kind=None, snapshot=None):
-        view = self._view(snapshot)
+        return self._find(self._view(snapshot), query, kind)
+
+    @staticmethod
+    def _find(view, query, kind=None):
         labels = _labels(view)
         rows = []
-        candidates = view.by_kind[kind] if kind else view.records.values()
+        candidates = view.by_kind[kind] if kind else view.records.scan()
         for row in candidates:
             key = row["id"]
             if not kind and row["kind"] == _LABEL:
@@ -333,9 +336,9 @@ class Project:
             self, g.store.add(_LABEL, g.study, {"target": key, "name": name}, parents=[key])["id"]
         )
 
-    def _lookup(self, root, snapshot):
+    def _lookup(self, root, snapshot, *, view=None):
         if isinstance(root, str) and not _ID.fullmatch(root):
-            found = self.find(root, snapshot=snapshot)
+            found = self._find(view if view is not None else self._view(snapshot), root)
             matches = [r for r in found.matches if root in r.labels or r.get("name") == root]
             keys = {r.id for r in matches}
             # A theorem declaration, proof and statement can describe a single theorem.
@@ -384,23 +387,25 @@ class Project:
         require_support=False,
         also=(),
     ):
-        """Inspect receipts and linked evidence. Names are allowed only for ungated inspection."""
-        key, pin = (
-            (self._id(root), snapshot) if require_support or also else self._lookup(root, snapshot)
-        )
-        answer = assess(
-            self._science,
-            key,
-            snapshot=pin,
-            include=include,
-            target=self._id(target) if target is not None else None,
-            refutes=self._id(refutes) if refutes is not None else None,
-            require_support=require_support,
-            also=[self._id(k) for k in also],
-        )
-
+        """Inspect local evidence. A support gate rebuilds lookups from the pinned records."""
+        key = self._id(root) if require_support or also else None
+        source = self._verified(snapshot) if require_support else nullcontext(self)
+        with source as project:
+            view = project._view(snapshot)
+            if key is None:
+                key, _ = self._lookup(root, snapshot, view=view)
+            answer = assess(
+                view,
+                key,
+                pinned=snapshot is not None,
+                include=include,
+                target=self._id(target) if target is not None else None,
+                refutes=self._id(refutes) if refutes is not None else None,
+                require_support=require_support,
+                also=[self._id(k) for k in also],
+            )
         if isinstance(root, str) and root != key:
-            answer.update(display_name=root, pinned=snapshot is not None)
+            answer.update(display_name=root)
         return answer
 
     @contextmanager
@@ -437,9 +442,9 @@ class Project:
 
                 check(checked, key, snapshot=snapshot)
             answer = assess(
-                checked._science,
+                checked._view(snapshot),
                 key,
-                snapshot=snapshot,
+                pinned=True,
                 include=include,
                 verify=True,
                 require_fresh=require_fresh,

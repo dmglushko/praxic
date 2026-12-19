@@ -134,6 +134,10 @@ class _Records(Mapping):
             self.db = store._connect()
             weakref.finalize(self, self.db.close)
         self.loaded = {}
+        self.verified_pin = None
+        if (inventory := store._verified_inventory) is not None:
+            self.limit, self.count, self.verified_pin = inventory
+            return
         self.limit, self.count = self.query(
             "SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='records'),0), "
             "(SELECT count(*) FROM records)"
@@ -229,7 +233,7 @@ class View:
 
     @cached_property
     def snapshot(self):
-        return self.records.snapshot()
+        return self.records.verified_pin or self.records.snapshot()
 
     @cached_property
     def archived(self):
