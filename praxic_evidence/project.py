@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -290,8 +291,10 @@ class Project:
         view = self._view(snapshot)
         labels = _labels(view)
         rows = []
-        for key, row in sorted(view.records.items()):
-            if (kind and row["kind"] != kind) or (not kind and row["kind"] == _LABEL):
+        candidates = view.by_kind[kind] if kind else view.records.values()
+        for row in candidates:
+            key = row["id"]
+            if not kind and row["kind"] == _LABEL:
                 continue
             fields = {
                 k: row[k]
@@ -400,6 +403,14 @@ class Project:
             answer.update(display_name=root, pinned=snapshot is not None)
         return answer
 
+    @contextmanager
+    def _verified(self, snapshot):
+        require(snapshot, "Supply the trusted inventory pin")
+        with self._science.store.verified(snapshot) as checked:
+            project = Project(self.root, study=self._science.study)
+            project._science.store = checked
+            yield project
+
     def verify(
         self,
         root,
@@ -420,25 +431,28 @@ class Project:
     ):
         """Check evidence, optionally compiling trusted saved Lean or hashing supplied files."""
         key = self._id(root)
-        if handoff:
-            self.check_handoff(key, snapshot=snapshot)
-        answer = assess(
-            self._science,
-            key,
-            snapshot=snapshot,
-            include=include,
-            verify=True,
-            require_fresh=require_fresh,
-            lean=lean,
-            target=self._id(target) if target is not None else None,
-            refutes=self._id(refutes) if refutes is not None else None,
-            require_support=require_support,
-            also=[self._id(k) for k in also],
-            resolve={self._id(k): v for k, v in (resolve or {}).items()},
-            audit_external=audit_external,
-            timeout=timeout,
-            max_proofs=max_proofs,
-        )
+        with self._verified(snapshot) as checked:
+            if handoff:
+                from .package import check
+
+                check(checked, key, snapshot=snapshot)
+            answer = assess(
+                checked._science,
+                key,
+                snapshot=snapshot,
+                include=include,
+                verify=True,
+                require_fresh=require_fresh,
+                lean=lean,
+                target=self._id(target) if target is not None else None,
+                refutes=self._id(refutes) if refutes is not None else None,
+                require_support=require_support,
+                also=[self._id(k) for k in also],
+                resolve={self._id(k): v for k, v in (resolve or {}).items()},
+                audit_external=audit_external,
+                timeout=timeout,
+                max_proofs=max_proofs,
+            )
         if handoff:
             answer.checked.append("handoff")
         return answer
@@ -755,7 +769,8 @@ class Project:
     def check_handoff(self, root, *, snapshot):
         from .package import check
 
-        return check(self, self._id(root), snapshot=snapshot)
+        with self._verified(snapshot) as checked:
+            return check(checked, self._id(root), snapshot=snapshot)
 
     def diff(self, before, after, *, snapshot=None):
         from .differences import compare
@@ -765,15 +780,17 @@ class Project:
     def reproduce(self, run, destination, *, snapshot, name, selections=(), resolve=None):
         from .differences import reproduce
 
-        return reproduce(
-            self,
-            self._id(run),
-            destination,
-            snapshot,
-            name,
-            [self._id(s) for s in selections],
-            {self._id(k): v for k, v in (resolve or {}).items()},
-        )
+        # A sender's index must not hide an external prerequisite before launch.
+        with self._verified(snapshot) as checked:
+            return reproduce(
+                checked,
+                self._id(run),
+                destination,
+                snapshot,
+                name,
+                [self._id(s) for s in selections],
+                {self._id(k): v for k, v in (resolve or {}).items()},
+            )
 
     def request(self, request):
         from .protocol import execute

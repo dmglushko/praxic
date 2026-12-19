@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 from praxic_evidence.science import Science
 from praxic_evidence.store import Error, Store
+from tests.record_damage import remove_record
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -283,6 +284,6 @@ with open({str(self.log)!r}, 'a') as log:
         self.copy.update(cache="off")
         self.write_plan()
         first, _ = self.execute("once")
-        (Store(self.root).path / "records" / (first["request"] + ".json")).unlink()
+        remove_record(Store(self.root), first["request"])
         self.cli("flow", "run", self.plan, "--run-id", "once", error="corrupt")
         self.assertEqual(self.log.read_text().splitlines(), ["copy.py", "double.py"])

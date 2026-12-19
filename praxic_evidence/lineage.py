@@ -55,12 +55,13 @@ def _references(row):
                 yield field, None, row[field]
 
 
-def references(view, ids):
+def references(view, ids=None):
     """Include every referencing record, even if the corresponding bytes are gone."""
-    for key in sorted(ids):
-        row = view.records.get(key)
+    rows = view.records.scan() if ids is None else (view.records.get(key) for key in sorted(ids))
+    for row in rows:
         if not row:
             continue
+        key = row["id"]
         try:
             refs = dict.fromkeys(_references(row))
         except (TypeError, AttributeError, KeyError) as exc:
@@ -76,6 +77,13 @@ def references(view, ids):
             }
 
 
+def check_archive(refs, archived):
+    """Check that the archive contains every file the project promises to store."""
+    for ref in refs:
+        if ref["role"] not in _DIGEST_ONLY:
+            require(ref["digest"] in archived, f"Missing archived file {ref}", "corrupt")
+
+
 def describe(view, trace, *, files=False):
     """Report file availability separately from a missing record or failed hash check."""
     ids = set(trace["records"])
@@ -88,7 +96,7 @@ def describe(view, trace, *, files=False):
         key = todo.pop()
         if key not in seen:
             seen.add(key)
-            todo.extend(view.dependencies[key])
+            todo.extend(view.neighbors(key))
     ids.update(seen)
     present, listing = {}, []
     for ref in references(view, ids):

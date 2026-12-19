@@ -2,20 +2,47 @@
 
 ## Storage and identity
 
-A project contains a `.praxic/` directory. Each record is one immutable
-`records/<sha256>.json` file. The digest covers the exact canonical UTF-8 bytes
-with sorted keys, compact separators and no embedded ID. Every record carries
-schema version 1, kind, study and sorted parent IDs. The CLI adds the ID on
-read. Blobs are the original bytes at `blobs/<sha256>`. Numbers in records
-and extracted JSON documents are integers. Duplicate keys are errors.
+A project stores its records in `.praxic/records.db` using Python's standard
+`sqlite3` module. Each row has an immutable ID, the SHA-256 digest of the
+canonical UTF-8 JSON bytes with sorted keys, compact separators and no
+embedded ID. Every record carries schema version 1, kind, study and sorted
+parent IDs. Numbers in records and extracted JSON documents are integers.
+Duplicate keys are errors. Blobs of every size remain ordinary files at
+`.praxic/blobs/<sha256>`.
 
-Publication uses temporary files, fsync and hard links on one local filesystem.
-Advisory locks serialize submissions with the same token. The store assumes a
-working local POSIX filesystem. Each command builds its own view in memory.
-Read operations never repair files, run the project or require a database.
-Share a complete project by copying its store while no writer is active.
-Anyone able to replace the entire store can rewrite history. File digests check
-consistency relative to known IDs. Keep independent copies of important IDs.
+Use a local Linux filesystem with working SQLite and advisory file locks.
+A write transaction appends records and their lookup entries together.
+A selection commits its readings and group together. A Lean import compiles
+first, then commits the whole project. Within one transaction the writer
+remembers the last parent it validated. Blobs are synced and hard-linked
+into place independently, so an interrupted operation can leave unused
+blobs. A workflow commits its attempt before starting a process. It publishes
+the resulting artifacts, optional cache binding and step receipt together.
+
+A reader captures the last publication sequence and limits every lookup to
+that prefix. It holds no lock while waiting for a worker or proof. Lookups
+by kind, parent, edge direction and workflow identify records to fetch.
+The reader checks the digest, canonical encoding, header and link fields of
+each record it loads. A gap in publication order blocks scientific review
+and launches. A damaged record elsewhere can go undetected by a local query.
+A snapshot still hashes the sorted IDs, in batches, when requested. Its
+cost grows with record count, independently of the size of the record bodies.
+
+**Trust boundary.** Ordinary reads assume the local lookup tables were
+maintained by Praxic. An edited index could hide a withdrawal even when
+the record IDs match a pin. For received data use `verify` with an
+independently obtained pin. Verification, handoff checks and Lean replay
+scan the primary records and derive fresh lookups in a private temporary
+database. They reject missing parents and concurrent commits. A normal
+verification checks bytes for the selected evidence. A handoff check also
+checks the whole archive and its summaries. Neither repairs the source.
+Use [rebuild](agents.md#review-a-handoff) to create a checked working copy.
+
+Share the store while idle. Keep a rollback journal with its database after
+a crash. On a trusted project, `praxic --root PROJECT init` lets SQLite
+recover the last commit. Readers open the source read-only. This format
+does not open or convert the old `.praxic/records/` directory. Inspect
+those studies with revision `8b3fae0`. Never mix layouts.
 
 ## Core boundary
 
@@ -82,9 +109,8 @@ exit releases just the children whose other parents have also succeeded.
 The worker resolves upstream artifacts from their receipts, observes the host
 after applying placement, and runs an isolated step of the local workflow.
 This keeps cache binding and interrupted attempts in one implementation.
-Concurrent stages can publish a parent and its child during one directory
-scan. A live graph view follows any omitted parent IDs back to the immutable
-records.
+Concurrent stages can append records between queries. Each reader sees
+whole committed batches, including the parents of newly published records.
 
 On successful completion Praxic checks the scheduler's records against
 the graph. A `manager_run` ties the submission to the scheduled steps and
@@ -142,11 +168,16 @@ the store but are left out of the inventory, so pins taken before their
 retirement still match. Pass a separately kept snapshot to reject any other
 history.
 
-The view orients every edge once. An annotation, such as an objection, a
-withdrawal or an external file declaration, makes its target depend on it.
+Publication and traversal use the same edge directions. An annotation,
+such as an objection, a withdrawal or an external file declaration, makes
+its target depend on it.
 A justification makes its target depend on it and depends on its own
 evidence. A replaced cache binding drops the superseded one from its inputs.
 Lean declarations depend on the declarations their types and values use.
+Traversal resolves their names within each project it reaches. Bindings
+can name an object before its arrival. Their index uses the object ID, so
+a later view can follow that link in either direction without rewriting
+earlier projects.
 Every other record depends on its parents. `trace` follows prerequisites.
 `impact` follows consumers and reports affected statements even if another
 proof keeps their status unchanged. An incomplete export can omit entire

@@ -193,7 +193,8 @@ Experiments enter through Results. References and notes remain in Praxic.
 
 ## Inspect dependencies
 
-Each declaration gets a file under `.praxic/records/<id>.json`. A project
+Each declaration has its own record in `.praxic/records.db`. An import
+publishes the project, declarations and proof links atomically. A project
 theorem, including an intermediate lemma, has a statement, proof and
 Justification with separate IDs. Matching an existing statement reuses
 its ID. Editing source creates a new project version. Reimporting identical

@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from . import lean_graph, lean_sandbox, lineage, research
-from .inspection import check_external
+from .inspection import EXTERNAL, check_external
 from .records import require
 from .science import _DECISIONS, _apply_replay, _replay, _Review, _selection, _support_summary
 from .store import Error
@@ -48,7 +48,7 @@ def _closure(review, direct, active):
             continue
         seen.add(key)
         pending.extend(review.references.get(key, ()))
-        for link in review.justifications.get(key, ()):
+        for link in review.justifications[key]:
             if not active or link["id"] in review.live:
                 pending.extend(link.get("evidence", ()))
         for proof in review.proofs.get(key, ()):
@@ -141,15 +141,17 @@ def _evidence(review, ids, outcomes, detailed):
     view = review.view
     external = [
         {**r, "status": outcomes.get(r["id"], "unexamined")}
-        for key in sorted(ids)
-        for r in view.external.get(key, ())
+        for r in sorted(view.related_many(EXTERNAL, ids), key=lambda row: row["target"])
     ]
     files = []
+    unexamined = set()
     if view.failures or detailed:
-        for ref in lineage.references(view, view.records):
+        for ref in lineage.references(view):
             sha = ref["digest"]
             if sha in view.failures or (detailed and sha in view.checked):
                 files.append({**ref, "state": view.failures.get(sha, "verified")})
+            elif detailed:
+                unexamined.add(sha)
     data = {
         "verified_blobs": len(view.checked),
         "issues": dict(review.issues),
@@ -167,11 +169,7 @@ def _evidence(review, ids, outcomes, detailed):
         )
     if detailed:
         data["verified_digests"] = sorted(view.checked)
-        data["unexamined_digests"] = sorted(
-            {r["digest"] for r in lineage.references(view, view.records)}
-            - view.checked
-            - view.failures.keys()
-        )
+        data["unexamined_digests"] = sorted(unexamined)
     return data
 
 
@@ -180,7 +178,6 @@ def _inspect(store, key, pin, details, outcomes, *, replay=None):
         store, pin, resolved={k for k, state in outcomes.items() if state == "verified"}
     )
     view = review.view
-    view.require_complete()
     target, excluded = _selection(review, key)
     state = review.status(target)
     paths = _routes(review, target, details)
@@ -205,8 +202,7 @@ def _inspect(store, key, pin, details, outcomes, *, replay=None):
         "excluded_siblings": excluded,
         "attempts": [
             {k: r[k] for k in ("id", "code", "status", "diagnostics", "targets")}
-            for r in view.by_kind[lean_graph.ATTEMPT]
-            if target in r["parents"]
+            for r in view.related(lean_graph.ATTEMPT, target)
         ],
         "assumptions": [],
         "blockers": [],
@@ -219,9 +215,9 @@ def _inspect(store, key, pin, details, outcomes, *, replay=None):
                 **draft,
                 "status": "draft",
                 "grants_support": False,
-                "source_withdrawn": bool(review.changes.get(draft["copied_from"])),
+                "source_withdrawn": bool(review.changes[draft["copied_from"]]),
             }
-            for draft in view.by_kind["decision_draft"]
+            for draft in view.related_many("decision_draft", ids)
             if draft["target"] in ids
         ],
         "checked": ["recorded_receipts", "linked_evidence"],
@@ -230,7 +226,7 @@ def _inspect(store, key, pin, details, outcomes, *, replay=None):
         "context": [
             note
             for name in sorted(ids)
-            for note in review.notes.get(name, ())
+            for note in review.notes[name]
             if name == min(ids.intersection(note["parents"]))
         ],
     }
@@ -276,9 +272,13 @@ def _inspect(store, key, pin, details, outcomes, *, replay=None):
                 }
             )
     for proof in all_proofs:
-        if proof["id"] in review.disputed:
+        if review.disputed[proof["id"]]:
             result["blockers"].append(
-                {"id": proof["id"], "status": "disputed", "objections": view.disputes(proof["id"])}
+                {
+                    "id": proof["id"],
+                    "status": "disputed",
+                    "objections": review.objections[proof["id"]],
+                }
             )
     if "paths" in details or "source" in details:
         result["upstream"] = {
@@ -317,8 +317,7 @@ def _inspect(store, key, pin, details, outcomes, *, replay=None):
                 ],
                 "role": "context",
             }
-            for r in view.by_kind["science_selection"]
-            if readings.intersection(r["parents"])
+            for r in view.related_many("science_selection", readings)
         ]
         for row in review.objects.values():
             if row["kind"] == "file_result" and row["id"] not in result["sources"]:
@@ -329,7 +328,9 @@ def _inspect(store, key, pin, details, outcomes, *, replay=None):
                 }
     result["evidence"] = _evidence(review, ids, outcomes, "evidence" in details)
     result["evidence"]["invalid_proofs"] = [p["id"] for p in all_proofs if p["status"] == "unknown"]
-    result["missing_external"] = {k: v for k, v in review.external_blockers.items() if k in ids}
+    result["missing_external"] = {
+        key: blockers for key in sorted(ids) if (blockers := review.external_blockers[key])
+    }
     result["next"] = (
         [{"operation": "trace", "root": key}]
         if not result["supported"]
@@ -447,7 +448,6 @@ def assess(
         verify or not (lean or resolve or audit_external), "Use verify for external checks or Lean"
     )
     view = _Review(science.store, snapshot).view
-    view.require_complete()
     outcomes = {}
     pin = view.snapshot
     results = []
@@ -542,7 +542,7 @@ def assess(
         for cause in other["causes"]:
             _fail(main, other["exit_code"], **cause, root=other["root"])
     if verify or require_support:
-        _Review(science.store, pin).view.require_complete()
+        _Review(science.store, pin)
     answer = report(main)
     if answer.exit_code:
         raise GateError(answer)

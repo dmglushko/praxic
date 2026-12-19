@@ -16,6 +16,7 @@ from praxic_evidence.policy import Policy
 from praxic_evidence.science import Science, readout
 from praxic_evidence.selection import metric, select
 from praxic_evidence.store import METADATA, Error, Store, canonical
+from tests.record_damage import remove_record
 
 
 def saved_runs(case, source):
@@ -333,5 +334,8 @@ class ComparisonTableTest(unittest.TestCase):
         exp = self.experiment(table)
         result = self.science.result(exp, "comparison", "eligible")
         worker = self.first["nodes"]["square"]["worker"]
-        (self.store.path / "records" / f"{worker}.json").unlink()
-        self.assertFalse(self.science.status(result)["usable"])
+        remove_record(self.store, worker)
+        # A gap could also hide a withdrawal, so reject this entire inventory.
+        with self.assertRaises(Error) as err:
+            self.science.status(result)
+        self.assertEqual(err.exception.code, "corrupt")

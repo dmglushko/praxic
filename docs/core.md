@@ -11,6 +11,13 @@ A pin identifies the visible scientific record inventory. It cannot tell you
 whether another copy has later withdrawals, whether the sender omitted history,
 or whether all bytes are still available.
 
+For an untrusted copy, start with `praxic --root copy verify "$claim" --snapshot "$pin"`.
+Use `--handoff` to check a package's summaries and complete archive as well.
+Verification derives its own indexes from checked records. A successful
+check leaves the sender's indexes untouched. Before relying on ordinary
+queries, [rebuild a local copy](agents.md#review-a-handoff) or use a
+project whose indexes you trust. The commands below assume a trusted copy.
+
 ```sh
 praxic --root copy review "$claim" --snapshot "$pin"
 praxic --root copy --json review "$claim" --snapshot "$pin" --include paths,legend
@@ -245,7 +252,8 @@ praxic --root copy reproduce "$run" scratch --snapshot "$pin" --name repeat \
     --selection "$selection"
 ```
 
-`reproduce` runs trusted saved code on a new copy. It requires fresh producers
+`reproduce` checks the inventory and reconstructs external requirements
+before running trusted saved code on a new copy. It requires fresh producers
 and compares each output digest. Supply one or more selection IDs for logical
 comparisons. A selection must come from an output of that run or a single-run
 manifest projected from it. The comparison can report different values after a

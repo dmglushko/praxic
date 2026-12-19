@@ -6,6 +6,7 @@ from pathlib import Path
 from praxic_evidence import capture, flow_cache
 from praxic_evidence.graph import View
 from praxic_evidence.store import Error, Store
+from tests.record_damage import record_db, remove_record, replace_body
 
 STUDY = "s1"
 
@@ -401,26 +402,25 @@ class FlowCacheTest(unittest.TestCase):
         new, _, _ = self.bind(refresh)
         reused = self.request("c", cache_name="n")
         flow_cache.hit(self.store, reused, flow_cache.lookup(self.view(), reused))
-        record = self.path("records", new["id"] + ".json")
-        data = record.read_bytes()
-        # Losing the newest binding must not silently resurrect the superseded one.
-        record.unlink()
+        with record_db(self.store) as db:
+            (data,) = db.execute("SELECT body FROM records WHERE id = ?", (new["id"],)).fetchone()
+        replace_body(self.store, new["id"], data.replace(b"why", b"who"))
         self.assert_error(
             "corrupt", flow_cache.lookup, self.view(), self.fields("d", cache_name="n")
         )
-        record.write_bytes(data.replace(b"why", b"who"))
-        self.assert_error(
-            "corrupt", flow_cache.lookup, self.view(), self.fields("d", cache_name="n")
-        )
-        os.chmod(record, 0o644)
-        record.write_bytes(data)
+        replace_body(self.store, new["id"], data)
         match = flow_cache.lookup(self.view(), self.fields("d", cache_name="n"))
         self.assertEqual(match["binding"]["id"], new["id"])
         self.assertNotEqual(old["id"], new["id"])
+        # Losing the newest binding must not silently resurrect the superseded one.
+        remove_record(self.store, new["id"])
+        self.assert_error(
+            "corrupt", flow_cache.lookup, self.view(), self.fields("d", cache_name="n")
+        )
 
     def test_missing_artifact_record_refuses_lookup(self):
         _, _, artifacts = self.bind(self.request("a"))
-        self.path("records", artifacts["stdout"] + ".json").unlink()
+        remove_record(self.store, artifacts["stdout"])
         self.assert_error("corrupt", flow_cache.lookup, self.view(), self.fields("b"))
 
 

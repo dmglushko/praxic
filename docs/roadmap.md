@@ -35,6 +35,9 @@
     projects and the local runner are the only remaining routes. A single
     proof term becomes a one-theorem Lean project. See
     [decision D26](decisions.md#d26-keep-one-evidence-graph-one-lean-route-and-one-runner).
+12. **Transactional record storage.** Publish selections and Lean projects
+    in batches, follow indexed links for local reads and rebuild from the
+    pinned inventory for [independent verification](agents.md#review-a-handoff).
 
 Milestones 1 to 3 and 7 were retired in milestone 11. Their checks, data
 formats and the manager receipt verifiers remain in Praxic revision d50d0d5.

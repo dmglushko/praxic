@@ -1,10 +1,8 @@
 """One record per Lean declaration, with scientific links only for actual uses."""
 
-from collections import defaultdict
-
 from . import lean_exchange, lean_project, lean_sandbox
 from .records import nonempty, require, typed
-from .store import Error, canonical, digest
+from .store import Error, _check_id, canonical, digest
 
 PROJECT = "lean_project"
 DECLARATION = "lean_declaration"
@@ -149,35 +147,38 @@ def _bound_objects(bindings):
     return {n: b["object"] for n, b in bindings.items() if b["role"] not in _THROUGH}
 
 
-def declaration_edges(by_kind, records):
-    """Yield (declaration, dependency) pairs from saved records alone.
+def project_references(row):
+    """Object IDs that can be used by a declaration without being its record parents."""
+    try:
+        bound = _bound_objects(row["bindings"])
+        return {_check_id(key) for key in (*bound.values(), *row["targets"].values())}
+    except (AttributeError, Error, KeyError, TypeError) as exc:
+        raise Error("corrupt", "Invalid Lean project references") from exc
 
-    A declaration depends on the declarations it names in its own project
-    version and on the scientific objects bound to the names it uses.
-    """
-    names = defaultdict(dict)
-    objects = defaultdict(dict)
-    for row in by_kind[DECLARATION]:
-        names[row["project"]].setdefault(row["name"], row["id"])
-    for row in by_kind[PROJECT]:
-        objects[row["id"]].update(_bound_objects(row["bindings"]) | row["targets"])
-    for kind in ("science_statement", "science_assumption"):
-        for row in by_kind[kind]:
-            decl = records.get(row.get("declaration"))
-            if decl and decl["kind"] == DECLARATION:
-                objects[decl["project"]].setdefault(decl["name"], row["id"])
-    for project, rows in names.items():
-        bindings = records[project]["bindings"] if project in records else {}
-        bound = objects[project]
-        for name, key in rows.items():
-            info = records[key]["info"]
-            if name in bindings and name in bound:
-                yield key, bound[name]
-            for ref in info["type_uses"] + info["body_uses"]:
-                if ref in rows:
-                    yield key, rows[ref]
-                if ref in bound:
-                    yield key, bound[ref]
+
+class ProjectNames:
+    """Resolve declaration names without opening any source files or following bindings."""
+
+    def __init__(self, view, key):
+        self.project = typed(view, key, PROJECT)
+        self.declarations, self.objects = lean_exchange.local_names(view, self.project)
+        for name, obj in _bound_objects(self.project["bindings"]).items():
+            known = self.objects.setdefault(name, obj)
+            require(known == obj, "Conflicting Lean object mappings", "corrupt")
+
+
+def project_edges(view, project_id):
+    """Yield declaration dependencies for one exact project, including forward references."""
+    names = ProjectNames(view, project_id)
+    for name, row in names.declarations.items():
+        key, info = row["id"], row["info"]
+        if name in names.project["bindings"] and name in names.objects:
+            yield key, names.objects[name]
+        for ref in info["type_uses"] + info["body_uses"]:
+            if ref in names.declarations:
+                yield key, names.declarations[ref]["id"]
+            if ref in names.objects:
+                yield key, names.objects[ref]
 
 
 def _proof(report, name, declaration, using):
@@ -229,60 +230,59 @@ def publish(graph, view, files, scope, toolchain, targets, reasoning):
         "Give reasoning for a theorem in this project",
     )
     store = graph.store
-    project = store.add(
-        PROJECT,
-        graph.study,
-        {
-            "scope": scope,
-            "protocol": lean_project.PROTOCOL,
-            "toolchain": lean_sandbox.TOOLCHAIN,
-            "files": {p: store.put_blob(data) for p, data in files.items()},
-            "report": digest(canonical(report)),
-            "exports": exports,
-            "bindings": bindings,
-            "targets": targets,
-        },
-    )["id"]
-    declarations, assumptions, statements, proofs, justifications = {}, {}, {}, {}, {}
-    objects = _bound_objects(bindings)
-    for name, info in report.items():
-        declaration = store.add(
-            DECLARATION,
-            graph.study,
-            {"project": project, "name": name, "info": info},
-            parents=[project],
-        )["id"]
-        declarations[name] = declaration
-        if name in bindings or _foundation(name, info) or name == "sorryAx":
-            continue
-        if info["category"] == "axiom":
-            kind, group = "science_assumption", assumptions
-        elif info["category"] == "theorem" and "file" in info:
-            kind, group = "science_statement", statements
-        else:
-            continue
-        key = targets.get(name)
-        if key is None:
-            key = store.add(
-                kind,
+    fields = {
+        "scope": scope,
+        "protocol": lean_project.PROTOCOL,
+        "toolchain": lean_sandbox.TOOLCHAIN,
+        "files": {p: store.put_blob(data) for p, data in files.items()},
+        "report": digest(canonical(report)),
+        "exports": exports,
+        "bindings": bindings,
+        "targets": targets,
+    }
+    # Compilation and file publication finish before we take the database write lock.
+    with store.batch():
+        project = store.add(PROJECT, graph.study, fields)["id"]
+        declarations, assumptions, statements, proofs, justifications = {}, {}, {}, {}, {}
+        objects = _bound_objects(bindings)
+        for name, info in report.items():
+            declaration = store.add(
+                DECLARATION,
                 graph.study,
-                {
-                    "text": name,
-                    "proposition": info["type"],
-                    "scope": scope,
-                    "declaration": declaration,
-                },
-                parents=[declaration],
+                {"project": project, "name": name, "info": info},
+                parents=[project],
             )["id"]
-        objects[name] = group[name] = key
-    for name, target in statements.items():
-        using = _premises(report, name, objects)
-        fields = _proof(report, name, declarations[name], using)
-        proof = store.add(PROOF, graph.study, fields, parents=[declarations[name], *using])["id"]
-        proofs[name] = proof
-        justifications[name] = justify(
-            graph, target, proof, reasoning.get(name, f"Lean theorem {name}")
-        )
+            declarations[name] = declaration
+            if name in bindings or _foundation(name, info) or name == "sorryAx":
+                continue
+            if info["category"] == "axiom":
+                kind, group = "science_assumption", assumptions
+            elif info["category"] == "theorem" and "file" in info:
+                kind, group = "science_statement", statements
+            else:
+                continue
+            key = targets.get(name)
+            if key is None:
+                key = store.add(
+                    kind,
+                    graph.study,
+                    {
+                        "text": name,
+                        "proposition": info["type"],
+                        "scope": scope,
+                        "declaration": declaration,
+                    },
+                    parents=[declaration],
+                )["id"]
+            objects[name] = group[name] = key
+        for name, target in statements.items():
+            using = _premises(report, name, objects)
+            fields = _proof(report, name, declarations[name], using)
+            parents = [declarations[name], *using]
+            proofs[name] = store.add(PROOF, graph.study, fields, parents=parents)["id"]
+            justifications[name] = justify(
+                graph, target, proofs[name], reasoning.get(name, f"Lean theorem {name}")
+            )
     return {
         "project": project,
         "statements": statements,
@@ -353,7 +353,8 @@ def usage(view, proof, index=None):
     index = index or Index(view)
     decl = typed(view, row["declaration"], DECLARATION)
     project, _, report = index.project(decl["project"])
-    bindings, objects = project["bindings"], index.objects[project["id"]]
+    names = index.names(project["id"])
+    bindings, objects = project["bindings"], names.objects
     name = decl["name"]
     info = report[name]
     readings, statements, assumptions, groups, visited = {}, {}, {}, {}, {name}
@@ -394,11 +395,11 @@ def usage(view, proof, index=None):
         entry["roles"] = sorted(entry["roles"])
         if "groups" in entry:
             entry["groups"] = sorted(entry["groups"])
-    rows = index.declarations[project["id"]]
+    rows = names.declarations
     used = {rows[n]["id"] for n in visited if n in rows}
     agreements = [
         {"id": a["id"], "declaration": a["declaration"], "result": a["result"]}
-        for a in view.by_kind[AGREEMENT]
+        for a in view.related_many(AGREEMENT, used)
         if a["declaration"] in used
     ]
     return {
@@ -421,28 +422,21 @@ class Index:
 
     def __init__(self, view):
         self.view = view
-        self.declarations = defaultdict(dict)
-        self.objects = defaultdict(dict)
+        self._names = {}
         self.checked = {}
-        for row in view.by_kind[DECLARATION]:
-            known = self.declarations[row["project"]].setdefault(row["name"], row)
-            require(known["id"] == row["id"], "Conflicting Lean declaration records", "corrupt")
-        for row in view.by_kind[PROJECT]:
-            self.objects[row["id"]].update(_bound_objects(row["bindings"]) | row["targets"])
-        for kind in ("science_statement", "science_assumption"):
-            for row in view.by_kind[kind]:
-                if "declaration" in row:
-                    decl = view.records.get(row["declaration"])
-                    if decl:
-                        known = self.objects[decl["project"]].setdefault(decl["name"], row["id"])
-                        require(known == row["id"], "Conflicting Lean object mappings", "corrupt")
+
+    def names(self, key):
+        if key not in self._names:
+            self._names[key] = ProjectNames(self.view, key)
+        return self._names[key]
 
     def project(self, key):
         if key not in self.checked:
-            project = typed(self.view, key, PROJECT)
+            names = self.names(key)
+            project = names.project
             files = {path: self.view.blob(blob) for path, blob in project["files"].items()}
             exports, bindings = lean_exchange.recognize(self.view, files, project["scope"])
-            report = {name: d["info"] for name, d in self.declarations[key].items()}
+            report = {name: d["info"] for name, d in names.declarations.items()}
             require(
                 project["protocol"] == lean_project.PROTOCOL
                 and project["toolchain"] == lean_sandbox.TOOLCHAIN
@@ -459,24 +453,25 @@ class Index:
                     and not _foundation(name, info)
                     and name != "sorryAx"
                 ):
-                    require(name in self.objects[key], f"Missing assumption for {name}")
+                    require(name in names.objects, f"Missing assumption for {name}")
             self.checked[key] = (project, files, report)
         return self.checked[key]
 
     def inspect_statement(self, row):
         d = typed(self.view, row["declaration"], DECLARATION)
         project, _, report = self.project(d["project"])
+        names = self.names(d["project"])
         info = d["info"]
         require(
-            self.declarations[d["project"]][d["name"]]["id"] == d["id"]
+            names.declarations[d["name"]]["id"] == d["id"]
             and row["parents"] == [d["id"]]
             and row["proposition"] == info["type"]
             and canonical(row["scope"]) == canonical(project["scope"])
-            and self.objects[d["project"]][d["name"]] == row["id"]
+            and names.objects[d["name"]] == row["id"]
             and info["category"] == ("axiom" if row["kind"] == "science_assumption" else "theorem"),
             "Incorrect Lean statement",
         )
-        return _premises(report, d["name"], self.objects[d["project"]], type_only=True)
+        return _premises(report, d["name"], names.objects, type_only=True)
 
     def agreement(self, declaration, result):
         """A checked numerical match says nothing about where the author got the value."""
@@ -517,10 +512,11 @@ class Index:
         key, name, info = d["project"], d["name"], d["info"]
         project, _, report = self.project(key)
         claim = typed(self.view, target, "science_statement")
-        using = _premises(report, name, self.objects[key])
+        names = self.names(key)
+        using = _premises(report, name, names.objects)
         expected = _proof(report, name, d["id"], using)
         require(
-            self.declarations[key][name]["id"] == d["id"]
+            names.declarations[name]["id"] == d["id"]
             and info["category"] == "theorem"
             and name not in project["bindings"]
             and canonical(claim["scope"]) == canonical(project["scope"])

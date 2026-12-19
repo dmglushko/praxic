@@ -15,6 +15,7 @@ from praxic_evidence.engines import read_plan, receipts
 from praxic_evidence.graph import View
 from praxic_evidence.policy import Policy
 from praxic_evidence.store import METADATA, Error, Store, canonical
+from tests.record_damage import remove_record
 
 
 class PolicyTests(unittest.TestCase):
@@ -311,7 +312,7 @@ class DispatchTests(unittest.TestCase):
         warm = self.graph("warm").run()
         worker = original["nodes"]["write"]["worker"]
         self.assertEqual(warm["nodes"]["write"]["worker"], worker)
-        (self.store.path / "records" / f"{worker}.json").unlink()
+        remove_record(self.store, worker)
         for row in (original, warm):
             with self.assertRaises(Error):
                 inspect_run(self.store, row["id"])

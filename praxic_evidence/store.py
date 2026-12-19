@@ -1,13 +1,8 @@
 """Immutable, content-addressed project store under ``<project>/.praxic``.
 
-Records are flat JSON objects published as ``.praxic/records/<id>.json``.
-Blobs are raw bytes published as ``.praxic/blobs/<id>``. Every ID is the
-lowercase SHA-256 hex digest of the stored bytes, so a file can never change
-without its ID changing. Files are written to ``.praxic/tmp`` first, synced
-and then hard-linked into place, so readers never see a partial file and an
-existing file is never replaced. Paths inside ``.praxic`` are opened relative
-to directory descriptors with ``O_NOFOLLOW``, so symbolic links are rejected
-rather than followed. Reading never creates or modifies anything.
+One SQLite transaction appends canonical records and their lookup entries.
+Blobs are independently published by hard link. Both use the SHA-256 of their
+exact bytes. Only explicit writes may create files or recover a journal.
 """
 
 from __future__ import annotations
@@ -21,6 +16,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import stat
 import threading
 from collections.abc import Iterator
@@ -32,8 +28,7 @@ SCHEMA = 1
 METADATA = frozenset({"id", "schema", "kind", "study", "parents"})
 
 _ID = re.compile(r"[0-9a-f]{64}")
-_RECORD_NAME = re.compile(r"([0-9a-f]{64})\.json")
-_SUBDIRS = ("records", "blobs", "locks", "tmp")
+_SUBDIRS = ("blobs", "locks", "tmp")
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
 _held = threading.local()
@@ -166,6 +161,79 @@ def _check_header(record: object) -> dict:
     return record
 
 
+# Sequence numbers are local publication order. Only content IDs cross stores.
+_DATABASE = """
+CREATE TABLE records(
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    body BLOB NOT NULL,
+    archived TEXT
+);
+CREATE INDEX kinds ON records(kind, id);
+CREATE INDEX retired ON records(archived) WHERE archived IS NOT NULL;
+CREATE INDEX inventory ON records(id) WHERE kind != 'verdict';
+CREATE TABLE links(
+    target TEXT NOT NULL, kind TEXT NOT NULL, member INTEGER NOT NULL, role TEXT NOT NULL,
+    PRIMARY KEY(target, kind, member)
+) WITHOUT ROWID;
+CREATE INDEX directions ON links(target, role, member);
+CREATE TABLE runs(
+    study TEXT NOT NULL, name TEXT NOT NULL, member INTEGER NOT NULL,
+    PRIMARY KEY(study, name, member)
+) WITHOUT ROWID;
+PRAGMA user_version=1;
+"""
+
+
+def _decode(key, data):
+    if not isinstance(data, bytes) or digest(data) != key:
+        raise Error("corrupt", f"Record content does not match its id: {key}")
+    try:
+        row = _check_header(parse(data))
+        if canonical(row) != data:
+            raise Error("corrupt", "Noncanonical encoding")
+    except Error as exc:
+        raise Error("corrupt", f"Record {key}: {exc}") from None
+    row["id"] = key
+    return row
+
+
+@contextlib.contextmanager
+def _database_errors():
+    try:
+        yield
+    except sqlite3.Error as exc:
+        code = getattr(exc, "sqlite_errorcode", 0) & 255
+        if code in (
+            sqlite3.SQLITE_BUSY,
+            sqlite3.SQLITE_LOCKED,
+            sqlite3.SQLITE_READONLY,
+            sqlite3.SQLITE_CANTOPEN,
+            sqlite3.SQLITE_FULL,
+            sqlite3.SQLITE_IOERR,
+        ):
+            raise Error("io_error", f"Cannot access records.db: {exc}") from exc
+        raise Error("corrupt", f"Invalid records.db: {exc}") from exc
+
+
+def _insert(db, row, data):
+    """All secondary lookups, including those rebuilt for verification, come from here."""
+    from .graph import archive_kind, links
+
+    kind = row["kind"]
+    entries = list(links(row))
+    seq = db.execute(
+        "INSERT INTO records(id, kind, body, archived) VALUES(?,?,?,?)",
+        (row["id"], kind, data, archive_kind(row)),
+    ).lastrowid
+    db.executemany(
+        "INSERT INTO links VALUES(?,?,?,?)", ((target, kind, seq, role) for target, role in entries)
+    )
+    if kind == "workflow_run" and isinstance(row.get("run_id"), str):
+        db.execute("INSERT INTO runs VALUES(?,?,?)", (row["study"], row["run_id"], seq))
+
+
 # --- Store ------------------------------------------------------------------
 
 
@@ -175,6 +243,7 @@ class Store:
     def __init__(self, root: Path | str):
         self.root = Path(root)
         self.path = self.root / ".praxic"
+        self._local = threading.local()
 
     def __repr__(self) -> str:
         return f"Store({str(self.root)!r})"
@@ -200,8 +269,75 @@ class Store:
         finally:
             os.close(base)
 
+    def _database_path(self, base, *, create=False):
+        # SQLite opens its own descriptors. Do not open/close a second descriptor
+        # on the database inode here: close() could release SQLite's POSIX locks.
+        for name in (
+            "records",
+            "records.db",
+            "records.db-journal",
+            "records.db-wal",
+            "records.db-shm",
+        ):
+            try:
+                info = os.stat(name, dir_fd=base, follow_symlinks=False)
+            except FileNotFoundError:
+                if name == "records.db" and not create:
+                    raise Error("not_initialized", "Missing records.db") from None
+                continue
+            if name == "records":
+                raise Error(
+                    "legacy_store", "Loose records found. Use revision 8b3fae0 or a new project."
+                )
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise Error(
+                    "unsafe_path", f"Expected a regular file with one link at {self.path / name}"
+                )
+            if name.endswith(("-wal", "-shm")):
+                raise Error("corrupt", "Unexpected WAL files in rollback-journal store")
+        return f"file:/proc/self/fd/{base}/records.db"
+
+    def _connect(self, *, write=False, create=False):
+        base = self._base()
+        try:
+            path = self._database_path(base, create=create)
+            mode = "rwc" if create else "rw" if write else "ro"
+            with _database_errors():
+                db = sqlite3.connect(
+                    f"{path}?mode={mode}",
+                    uri=True,
+                    isolation_level=None,
+                    timeout=30,
+                    check_same_thread=write,
+                )
+                try:
+                    db.execute("PRAGMA trusted_schema=OFF")
+                    if not write:
+                        # Even mode=ro can create -wal and -shm while checking
+                        # a foreign WAL database. Disable shared memory for the
+                        # probe, then restore normal locking before reading.
+                        db.execute("PRAGMA locking_mode=EXCLUSIVE")
+                    if db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
+                        raise Error("corrupt", "Expected a rollback journal")
+                    if write:
+                        db.execute("PRAGMA synchronous=FULL")
+                    else:
+                        db.execute("PRAGMA locking_mode=NORMAL")
+                    if create:
+                        db.executescript("BEGIN IMMEDIATE;" + _DATABASE + "COMMIT;")
+                    if db.execute("PRAGMA user_version").fetchone() != (1,):
+                        raise Error("corrupt", "Unknown records.db format")
+                    return db
+                except BaseException:
+                    db.close()
+                    raise
+        except OSError as exc:
+            raise _os_error(exc, self.path) from None
+        finally:
+            os.close(base)
+
     def init(self) -> None:
-        """Create the store directories. Idempotent; refuses symbolic links."""
+        """Create a new store or check an existing one without replacing missing evidence."""
         try:
             os.mkdir(self.path)
         except FileExistsError:
@@ -212,31 +348,40 @@ class Store:
             raise _os_error(exc, self.path) from None
         base = self._base()
         try:
-            for name in _SUBDIRS:
-                try:
+            fcntl.flock(base, fcntl.LOCK_EX)
+            create = not os.listdir(base)
+            self._database_path(base, create=create)
+            if create:
+                for name in _SUBDIRS:
                     os.mkdir(name, dir_fd=base)
-                except FileExistsError:
-                    pass
-                os.close(os.open(name, _DIR_FLAGS, dir_fd=base))
-            os.fsync(base)
+                self._connect(write=True, create=True).close()
+                os.fsync(base)
+            else:
+                os.close(self._dir("blobs"))
+                # An explicit init can also recover an interrupted writer.
+                if self._local_db is None:
+                    self._connect(write=True).close()
         except OSError as exc:
             raise _os_error(exc, self.path) from None
         finally:
             os.close(base)
 
     def _work_dir(self, name: str) -> int:
-        """Restore transient directories on the first write to an exported project."""
+        """Restore a transient directory on the first write to an exported project."""
+        base = self._base()
         try:
-            return self._dir(name)
-        except Error as exc:
-            if exc.code != "not_initialized":
-                raise
-        # A handoff carries both persistent directories. Never create an
-        # absent project or replace a missing evidence directory on write.
-        for existing in ("records", "blobs"):
-            os.close(self._dir(existing))
-        self.init()
-        return self._dir(name)
+            self._database_path(base)
+            os.close(self._dir("blobs"))
+            try:
+                return os.open(name, _DIR_FLAGS, dir_fd=base)
+            except FileNotFoundError:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(name, dir_fd=base)
+                return os.open(name, _DIR_FLAGS, dir_fd=base)
+        except OSError as exc:
+            raise _os_error(exc, self.path / name) from None
+        finally:
+            os.close(base)
 
     # Files --------------------------------------------------------------
 
@@ -342,6 +487,37 @@ class Store:
 
     # Records ------------------------------------------------------------
 
+    @contextlib.contextmanager
+    def connection(self):
+        """Use the current batch or a fresh, read-only connection."""
+        with _database_errors():
+            if self._local_db is not None:
+                yield self._local_db
+            else:
+                with contextlib.closing(self._connect()) as db:
+                    yield db
+
+    @property
+    def _local_db(self):
+        return getattr(self._local, "db", None)
+
+    @contextlib.contextmanager
+    def batch(self):
+        """Commit a logical group of records together. Blobs may outlive a rollback."""
+        if self._local_db is not None:
+            raise Error("nested_batch", "A record transaction is already active")
+        os.close(self._dir("blobs"))
+        with _database_errors(), contextlib.closing(self._connect(write=True)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._local.db = db
+            self._local.parent = None
+            try:
+                yield
+                db.commit()
+            finally:
+                # Close rolls back on any exception, including an interrupted commit.
+                del self._local.db, self._local.parent
+
     def add(self, kind: str, study: str, fields: dict, *, parents=()) -> dict:
         """Publish a record and return it, including its ``id``.
 
@@ -362,47 +538,125 @@ class Store:
             parent_ids = sorted({_check_id(p, "parent") for p in parents})
         except TypeError:
             raise Error("invalid_record", "parents must be a collection of ids") from None
-        for parent in parent_ids:
+        record = dict(fields)
+        record.update(schema=SCHEMA, kind=kind, study=study, parents=parent_ids)
+        data = canonical(record)
+        row = parse(data)
+        row["id"] = digest(data)
+        if self._local_db is None:
+            with self.batch():
+                self._append(row, data)
+        else:
+            self._append(row, data)
+        return row
+
+    def _append(self, row, data):
+        db = self._local_db
+        for parent in row["parents"]:
+            if parent == self._local.parent:
+                continue
             try:
                 self.get(parent)
             except Error as exc:
                 if exc.code == "not_found":
-                    raise Error("missing_parent", f"parent record not found: {parent}") from None
+                    raise Error("missing_parent", f"Parent record not found: {parent}") from None
                 raise
-        record = dict(fields)
-        record.update(schema=SCHEMA, kind=kind, study=study, parents=parent_ids)
-        data = canonical(record)
-        record_id = digest(data)
-        self._publish("records", record_id + ".json", data)
-        result = parse(data)
-        result["id"] = record_id
-        return result
+            self._local.parent = parent
+        existing = db.execute("SELECT body,kind FROM records WHERE id=?", (row["id"],)).fetchone()
+        if existing is None:
+            _insert(db, row, data)
+        elif existing != (data, row["kind"]):
+            raise Error("corrupt", f"Existing record differs from its id: {row['id']}")
 
     def get(self, id: str) -> dict:
-        """Return a record with its ``id`` after checking hash, encoding and header."""
+        """Check the digest, canonical encoding and header on every fetch."""
         _check_id(id)
-        data = self._read("records", id + ".json")
-        if digest(data) != id:
-            raise Error("corrupt", f"record content does not match its id: {id}")
-        try:
-            record = _check_header(parse(data))
-        except Error as exc:
-            raise Error("corrupt", f"record {id}: {exc}") from None
-        if canonical(record) != data:
-            raise Error("corrupt", f"record {id} is not canonically encoded")
-        record["id"] = id
-        return record
+        with self.connection() as db:
+            result = db.execute("SELECT body FROM records WHERE id=?", (id,)).fetchone()
+        if result is None:
+            raise Error("not_found", f"Record not found: {id}")
+        return _decode(id, result[0])
 
     def ids(self) -> list[str]:
         """Return the sorted ids of published records. Does not validate them."""
-        folder = self._dir("records")
-        try:
-            names = os.listdir(folder)
-        except OSError as exc:
-            raise _os_error(exc, self.path / "records") from None
-        finally:
-            os.close(folder)
-        return sorted(m.group(1) for m in map(_RECORD_NAME.fullmatch, names) if m)
+        with self.connection() as db:
+            return [key for (key,) in db.execute("SELECT id FROM records ORDER BY id")]
+
+    def scan(self, kind=None):
+        """List checked records or individual failures in ID order, using one reader."""
+        sql = "SELECT id,body FROM records"
+        if kind:
+            sql += " WHERE kind=?"
+        with self.connection() as db:
+            for key, body in db.execute(sql + " ORDER BY id", (kind,) if kind else ()):
+                try:
+                    row = _decode(key, body)
+                except Error as exc:
+                    row = {"id": key, "error": exc.code}
+                yield row
+
+    @staticmethod
+    def _rebuild(source, target, snapshot):
+        """Reconstruct from the primary table alone. Ignore every sender-supplied lookup."""
+        from .graph import View
+
+        for key, data in source.execute("SELECT id,body FROM records NOT INDEXED ORDER BY seq"):
+            row = _decode(key, data)
+            _insert(target._local_db, row, data)
+        view = View(target)
+        if snapshot is not None and view.snapshot != snapshot:
+            raise Error("snapshot_mismatch", "Record inventory differs from the requested snapshot")
+        missing = target._local_db.execute(
+            "SELECT target FROM links WHERE role != 'reference' "
+            "AND NOT EXISTS (SELECT 1 FROM records WHERE id=target) LIMIT 1"
+        ).fetchone()
+        if missing:
+            raise Error("corrupt", f"Missing parent: {missing[0]}")
+
+    @contextlib.contextmanager
+    def _checked_source(self):
+        # A writer can commit while a proof runs. data_version tracks commits on
+        # other connections, and the inode catches a replacement of the whole file.
+        path = self.path / "records.db"
+        with self.connection() as source:
+            original = path.stat(follow_symlinks=False)
+            version = source.execute("PRAGMA data_version").fetchone()
+            yield source
+            try:
+                current = path.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                raise Error(
+                    "snapshot_mismatch", "Records disappeared during verification"
+                ) from None
+            if not os.path.samestat(original, current) or (
+                source.execute("PRAGMA data_version").fetchone() != version
+            ):
+                raise Error("snapshot_mismatch", "Records changed during verification")
+
+    @contextlib.contextmanager
+    def verified(self, snapshot):
+        """Rebuild a private, disposable database from the primary table.
+
+        An unnamed temporary database can spill to disk for large inventories.
+        No sender-supplied lookup is used to establish support.
+        """
+        checked = Store(self.root)
+        with self._checked_source() as source, contextlib.closing(sqlite3.connect("")) as db:
+            checked._local.db = db
+            db.executescript(_DATABASE)
+            self._rebuild(source, checked, snapshot)
+            db.execute("PRAGMA query_only=ON")
+            yield checked
+
+    @contextlib.contextmanager
+    def copying(self, target, snapshot):
+        """Guard the source through both record reconstruction and blob transfer."""
+        with self._checked_source() as source:
+            with target.batch():
+                if target._local_db.execute("SELECT 1 FROM records LIMIT 1").fetchone():
+                    raise Error("destination_exists", "Choose an empty store")
+                self._rebuild(source, target, snapshot)
+            yield
 
     # Locking ------------------------------------------------------------
 

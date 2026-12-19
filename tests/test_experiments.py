@@ -156,14 +156,14 @@ class ExperimentTest(unittest.TestCase):
         original = plan.run("first")
         for action in ("retrieve", "run"):
             project = self.home / action
-            for name in ("blobs", "records"):
-                shutil.copytree(self.graph.store.path / name, project / ".praxic" / name)
+            shutil.copytree(self.graph.store.path / "blobs", project / ".praxic" / "blobs")
+            shutil.copy(self.graph.store.path / "records.db", project / ".praxic" / "records.db")
             graph = Science(project)
             moved = graph.open_experiment(plan.id)
             history = moved.history()
             self.assertEqual(history[0]["runs"], [original])
             self.assertEqual(
-                sorted(p.name for p in graph.store.path.iterdir()), ["blobs", "records"]
+                sorted(p.name for p in graph.store.path.iterdir()), ["blobs", "records.db"]
             )
             if action == "retrieve":
                 key = moved.result(original, node="add", output="out.json", metric="total")

@@ -10,8 +10,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from praxic_evidence import client as px
-from praxic_evidence import protocol
+from praxic_evidence import protocol, store
 from praxic_evidence.science import Science
+from tests.record_damage import record_db, replace_body
 
 
 class CoreTest(unittest.TestCase):
@@ -92,10 +93,50 @@ class CoreTest(unittest.TestCase):
                 self.assertEqual(reply.exit_code, 3)
         self.assertEqual(pin, p.snapshot())
 
+    def test_review_decodes_only_relevant_records(self):
+        p = self.p
+        note = p.note("context", about=[self.v, self.claim])
+
+        def reviewed_records():
+            with patch.object(store, "parse", wraps=store.parse) as decode:
+                report = p.review(self.claim)
+            self.assertEqual([r.id for r in report.context], [note.id])
+            return {store.digest(call.args[0]) for call in decode.call_args_list}
+
+        selected = reviewed_records()
+        self.assertIn(self.claim.id, selected)
+        self.assertNotIn(self.group.id, selected)
+        other = p.assume("Unrelated", "True", scope="test")
+        decision = p.accept(other, reasoning="Initial decision")
+        p.note("unrelated", about=[other])
+        objection = p.object(other, reason="check again")
+        p.resolve(objection, reason="checked")
+        p.external(other, name="raw", path=self.path, required_for=["support"])
+        p.retract(decision, reason="revised decision")
+        self.assertEqual(reviewed_records(), selected)
+
+    def test_review_distinguishes_targets_from_other_parents(self):
+        p = self.p
+        old = p.state("Old claim", "True", scope="test")
+        p.retract(old, reason="revised", replacement=self.claim)
+        assumption = p.assume("Dependent", "True", scope="test")
+        p.support(assumption, evidence=[self.claim], reasoning="conditional")
+        state = p.status(self.claim)
+        self.assertEqual(state.changes, [])
+        self.assertNotIn("justifications", state)
+        self.assertEqual(state.status, "proposed")
+        objection = p.object(self.claim, reason="check again")
+        self.assertEqual(p.review(self.claim).support, "disputed")
+        p.resolve(objection, reason="checked")
+        self.assertEqual(p.review(self.claim).support, "proposed")
+        ext = p.external(self.v, name="raw", path=self.path, required_for=["support"])
+        self.assertEqual(p.review(self.claim).missing_external, {self.v.id: [ext.id]})
+        checked = p.verify(self.claim, snapshot=p.snapshot(), resolve={ext: self.path})
+        self.assertEqual(checked.missing_external, {})
+
     def test_corruption_takes_priority_over_withdrawal(self):
-        self.p.retract(self.file, reason="withdrawn")
-        records = Science(self.p.root).store.path / "records"
-        (records / ("0" * 64 + ".json")).write_text("{broken")
+        withdrawal = self.p.retract(self.file, reason="withdrawn")
+        replace_body(Science(self.p.root).store, withdrawal.id, b"{broken")
         args = {"source": self.file.id, "fields": self.fields}
         for op in ("select", "preview_selection"):
             reply = self.p.request({"schema": px.SCHEMA, "operation": op, "args": args})
@@ -448,6 +489,9 @@ class CoreTest(unittest.TestCase):
         )
         dest = self.home / "scratch"
         pin = p.snapshot()
+        with record_db(p._science.store) as db:
+            deleted = db.execute("DELETE FROM links WHERE kind='external_file'")
+            self.assertEqual(deleted.rowcount, 1)
         with self.assertRaises(px.Error) as exc:
             p.reproduce(run, dest, snapshot=pin, name="copy", selections=[picked])
         self.assertEqual(exc.exception.code, "external_required")

@@ -223,7 +223,7 @@ class LeanProjects(unittest.TestCase):
         shutil.copytree(self.project, self.root)
         self.g = Science(self.root, study="lab")
 
-    def test_original_id_one_file_per_lemma_and_real_dependencies(self):
+    def test_original_id_one_record_per_lemma_and_real_dependencies(self):
         g = self.g
         self.assertEqual(self.keys["Lab.bound"], self.goal)
         self.assertEqual(self.keys["Lab.alternative"], self.goal)
@@ -245,7 +245,7 @@ class LeanProjects(unittest.TestCase):
             any(f["role"] == "lean_source" and f["path"] == "Model.lean" for f in trace["files"])
         )
         for key in [*self.keys.values(), *self.ids["declarations"].values()]:
-            self.assertTrue((g.store.path / "records" / f"{key}.json").exists())
+            self.assertEqual(g.store.get(key)["id"], key)
         self.assertGreater(self.ids["library_count"], 0)
         self.assertIn(
             "List.reverse_reverse",
@@ -433,7 +433,7 @@ class LeanProjects(unittest.TestCase):
         self.assertEqual(audit["lean_runs"], 1)
         self.assertGreater(audit["replayed_proofs"], 2)
         self.assertEqual(copy.status(self.downstream)["snapshot"], pin)
-        self.assertEqual({p.name for p in copy.store.path.iterdir()}, {"records", "blobs"})
+        self.assertEqual({p.name for p in copy.store.path.iterdir()}, {"records.db", "blobs"})
         (copy.store.path / "blobs" / digest(CLIENT.encode())).unlink()
         self.assertFalse(copy.status(self.downstream)["usable"])
         bad = copy.replay(self.downstream, toolchain=TOOLCHAIN)
@@ -467,7 +467,7 @@ class IndependentlyAuthored(unittest.TestCase):
         self.root = self.home / "store"
         self.g = Science(self.root)
 
-    def test_one_hundred_lemmas_each_keep_a_statement_file(self):
+    def test_one_hundred_lemmas_each_keep_a_statement_record(self):
         source = self.home / "Chain.lean"
         lines = ["axiom first : True"]
         previous = "first"
@@ -481,8 +481,7 @@ class IndependentlyAuthored(unittest.TestCase):
         lemmas = {statements[f"link{i}"] for i in range(100)}
         self.assertEqual(len(lemmas), 100)
         for key in lemmas:
-            path = self.g.store.path / "records" / f"{key}.json"
-            self.assertEqual(parse(path.read_bytes())["kind"], "science_statement")
+            self.assertEqual(self.g.store.get(key)["kind"], "science_statement")
         last = statements["last"]
         self.assertTrue(lemmas.issubset(self.g.trace(last)["records"]))
         link = self.g.accept(ids["assumptions"]["first"], reasoning="Use the starting premise")

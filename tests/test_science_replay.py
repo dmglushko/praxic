@@ -11,9 +11,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from examples.science.handoff import export
+from praxic_evidence import lean_project
 from praxic_evidence.graph import View
 from praxic_evidence.science import Science, _Review, fact, quantity, readout
 from praxic_evidence.store import METADATA, Error, canonical, digest
+from tests.record_damage import remove_record
 
 
 def inventory(root):
@@ -73,11 +75,12 @@ class ReplayPreflight(unittest.TestCase):
 
     def test_repeated_status_queries_are_pure(self):
         review = _Review(self.graph.store)
-        self.assertTrue(review.status(self.a)["usable"])
+        original = review.status(self.a)
+        self.assertTrue(original["usable"])
+        self.assertEqual(original["changes"], [])
         review.status(self.h)
         review.require_current(self.h, [self.a])
-        self.assertTrue(review.status(self.a)["usable"])
-        self.assertEqual(dict(review.changes), {})
+        self.assertEqual(review.status(self.a), original)
 
     def test_export_requires_a_checked_conclusion_and_the_expected_inventory(self):
         destination = self.root / "handoff"
@@ -100,7 +103,7 @@ class ReplayPreflight(unittest.TestCase):
                 with self.subTest(options=options), self.assertRaises(Error) as caught:
                     g.replay(self.h, toolchain=self.root, **options)
                 self.assertEqual(caught.exception.code, code)
-            (g.store.path / "records" / f"{self.a}.json").unlink()
+            remove_record(g.store, self.a)
             with self.assertRaises(Error) as caught:
                 g.replay(self.h, toolchain=self.root)
             self.assertEqual(caught.exception.code, "corrupt")
@@ -333,18 +336,15 @@ class RealReplay(unittest.TestCase):
 
     def test_reject_inventory_drift_before_returning_live_support(self):
         g = self.g
-        ids = g.store.ids
-        calls = 0
+        inspect = lean_project.inspect
 
-        def concurrent_writer():
-            nonlocal calls
-            calls += 1
-            if calls == 2:
-                g.retract(self.upper, reason="Arrived while Lean was running")
-            return ids()
+        def concurrent_writer(*args, **kwargs):
+            report = inspect(*args, **kwargs)
+            Science(self.root).retract(self.upper, reason="Arrived while Lean was running")
+            return report
 
         with (
-            patch.object(g.store, "ids", side_effect=concurrent_writer),
+            patch.object(lean_project, "inspect", side_effect=concurrent_writer),
             self.assertRaises(Error) as caught,
         ):
             g.replay(self.alternative["id"], toolchain=self.tc, snapshot=self.snapshot)

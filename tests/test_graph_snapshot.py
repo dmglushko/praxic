@@ -1,46 +1,19 @@
-"""Test live parent lookup during concurrent publication and archived verdict records."""
+"""Fixed graph views across transactions, damaged records and archived verdicts."""
 
-import os
 import tempfile
 import unittest
 from pathlib import Path
 
 from praxic_evidence.graph import View
+from praxic_evidence.science import Science
 from praxic_evidence.store import Error, Store, canonical, digest
-
-
-class PartialStore(Store):
-    """A store whose listing hides chosen records, as a racing readdir can."""
-
-    def __init__(self, root, hidden=()):
-        super().__init__(root)
-        self.hidden = set(hidden)
-        self.listings = 0
-
-    def ids(self):
-        self.listings += 1
-        return [key for key in super().ids() if key not in self.hidden]
-
-
-def index(view):
-    return {
-        "records": list(view.records),
-        "by_kind": {kind: [r["id"] for r in rows] for kind, rows in view.by_kind.items()},
-        "dependencies": {k: sorted(v) for k, v in view.dependencies.items() if v},
-        "consumers": {k: sorted(v) for k, v in view.consumers.items() if v},
-        "verdicts": sorted(view.verdict_ids),
-        "errors": sorted(view.errors),
-        "inventory": view.inventory,
-        "snapshot": view.snapshot,
-    }
+from tests.record_damage import remove_record, replace_body
 
 
 class GraphSnapshotTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        self.store = PartialStore(self.root)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.store = Store(self.root)
         self.store.init()
 
     def add(self, kind, name, *parents):
@@ -56,100 +29,92 @@ class GraphSnapshotTest(unittest.TestCase):
         alone = self.add("note", "alone")
         return root, left, right, join, leaf, alone
 
-    def verdict(self, inventory, *parents):
-        inventory = sorted(inventory)
-        return self.store.add(
-            "verdict",
-            "s",
-            {"inventory": inventory, "assessment": {"snapshot": digest(canonical(inventory))}},
-            parents=parents,
-        )["id"]
-
-    def path(self, key):
-        return self.root / ".praxic" / "records" / f"{key}.json"
-
-    def test_live_view_reads_multi_level_omitted_parents_once(self):
-        root, left, right, join, leaf, alone = self.chain()
-        complete = index(View(self.store))
-        self.assertEqual(complete["inventory"], sorted([root, left, right, join, leaf, alone]))
-        # The listing shows the newest record but none of its ancestry.
-        self.store.hidden = {root, left, right, join}
-        view = View(self.store)
+    def test_batch_is_visible_as_one_complete_graph(self):
+        peer = Store(self.root)
+        with self.store.batch():
+            root, left, right, join, leaf, alone = self.chain()
+            self.assertEqual(self.store.get(leaf)["parents"], [join])
+            during = View(peer)
+            self.assertEqual(during.inventory, [])
+        self.assertEqual(during.by_kind["note"], [])
+        self.assertNotIn(leaf, during.records)
+        view = View(peer)
         view.require_complete()
-        self.assertEqual(index(view), complete)
-        for rows in view.by_kind.values():
-            ids = [r["id"] for r in rows]
-            self.assertEqual(ids, sorted(set(ids)))
+        self.assertEqual(view.inventory, sorted([root, left, right, join, leaf, alone]))
+        self.assertEqual(view.snapshot, digest(canonical(view.inventory)))
         self.assertEqual(view.walk(leaf)["records"], sorted([root, left, right, join, leaf]))
+        self.assertEqual(view.walk(root, forward=True)["records"], view.walk(leaf)["records"])
+        self.assertEqual([r["id"] for r in view.by_kind["note"]], sorted([root, left, join, alone]))
 
-    def test_every_partial_listing_gives_the_complete_view(self):
-        keys = self.chain()
-        complete = index(View(self.store))
-        leaf, alone = keys[4], keys[5]
-        for mask in range(1 << 4):
-            with self.subTest(mask=mask):
-                self.store.hidden = {k for i, k in enumerate(keys[:4]) if mask >> i & 1}
-                view = View(self.store)
-                view.require_complete()
-                self.assertEqual(index(view), complete)
-        # A record no listed record cites is simply not seen.
-        self.store.hidden = {alone}
-        self.assertNotIn(alone, View(self.store).inventory)
-        self.store.hidden = {leaf}
-        self.assertNotIn(leaf, View(self.store).inventory)
+    def test_late_annotations_are_absent_even_on_first_lookup(self):
+        peer = Science(self.root)
+        root = peer.hypothesis("Proposed", "True", scope="test")
+        before = View(self.store)
+        objection = peer.object(root, reason="Recheck")
+        between = View(self.store)
+        resolution = peer.resolve(objection, reason="Checked")
+        after = View(self.store)
+        for view, expected in (
+            (before, [root]),
+            (between, [root, objection]),
+            (after, [root, objection, resolution]),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(view.snapshot, digest(canonical(sorted(expected))))
+                self.assertEqual(view.walk(root)["records"], sorted(expected))
+                self.assertEqual(list(view.records), sorted(expected))
+        self.assertEqual(before.disputes(root), [])
+        self.assertEqual(between.disputes(root)[0]["resolutions"], [])
+        self.assertEqual(after.disputes(root)[0]["resolutions"], [resolution])
 
-    def test_omitted_verdict_parent_is_a_verdict_not_a_record(self):
+    def test_late_consumers_are_absent_even_on_first_lookup(self):
+        parent = self.add("note", "parent")
+        before = View(self.store)
+        child = self.add("other", "child", parent)
+        self.assertEqual(before.walk(parent, forward=True)["records"], [parent])
+        self.assertEqual(before.related("other", parent), [])
+        self.assertEqual(
+            View(self.store).walk(parent, forward=True)["records"], sorted([parent, child])
+        )
+
+    def test_inventory_scan_releases_the_reader_between_pages(self):
+        with self.store.batch():
+            keys = sorted(self.add("note", str(n)) for n in range(300))
+        view = View(self.store)
+        scan = view.records.scan()
+        first = next(scan)
+        self.add("note", "later")
+        self.assertEqual([first["id"], *(row["id"] for row in scan)], keys)
+        self.assertFalse(view.records.loaded)
+
+    def test_archived_verdict_does_not_change_pin_but_satisfies_parent(self):
         root = self.add("note", "root")
-        verdict = self.verdict([root], root)
+        pin = View(self.store).snapshot
+        verdict = self.store.add(
+            "verdict", "s", {"inventory": [root], "assessment": {"snapshot": pin}}, parents=[root]
+        )["id"]
+        self.assertEqual(View(self.store).snapshot, pin)
         child = self.add("note", "child", verdict)
-        complete = index(View(self.store))
-        self.store.hidden = {root, verdict}
         view = View(self.store)
         view.require_complete()
-        self.assertEqual(index(view), complete)
-        self.assertEqual(view.verdict_ids, {verdict})
+        self.assertNotIn(verdict, view.records)
         self.assertEqual(view.inventory, sorted([root, child]))
+        self.assertEqual(view.archived["records"], {"verdict": 1})
+        self.assertEqual(self.store.get(verdict)["kind"], "verdict")
 
-    def test_truly_missing_parent_still_fails_closed(self):
+    def test_missing_parent_still_fails_closed(self):
+        root, *_ = self.chain()
+        remove_record(self.store, root)
+        with self.assertRaises(Error) as caught:
+            View(self.store).require_complete()
+        self.assertEqual(caught.exception.code, "corrupt")
+
+    def test_unreadable_parent_rejected_when_read(self):
         root, left, *_ = self.chain()
-        os.unlink(self.path(root))
-        self.store.hidden = {left}
-        view = View(self.store)
-        self.assertNotIn(root, view.inventory)
-        self.assertNotIn(root, view.errors)
-        self.assertIn(left, view.records)
-        with self.assertRaises(Error) as ctx:
-            view.require_complete()
-        self.assertEqual(ctx.exception.code, "corrupt")
-        self.assertIn(f"cites missing {root}", str(ctx.exception))
-
-    def test_unreadable_omitted_parent_is_an_error(self):
-        root, left, *_ = self.chain()
-        path = self.path(root)
-        os.unlink(path)
-        path.write_bytes(b'{"schema":1}')
-        self.store.hidden = {root, left}
-        view = View(self.store)
-        self.assertIn(root, view.errors)
-        self.assertIn(root, view.inventory)
-        self.assertIn(left, view.records)
-        with self.assertRaises(Error) as ctx:
-            view.require_complete()
-        self.assertEqual(ctx.exception.code, "corrupt")
-        self.assertIn("Unreadable records", str(ctx.exception))
-        with self.assertRaises(Error):
-            view.get(root)
-
-    def test_listed_but_vanished_record_is_still_unreadable(self):
-        root = self.add("note", "root")
-
-        class Ghost(PartialStore):
-            def ids(self):
-                return sorted([*super().ids(), "f" * 64])
-
-        view = View(Ghost(self.root))
-        self.assertIn("f" * 64, view.errors)
-        self.assertIn(root, view.records)
+        replace_body(self.store, root, b'{"schema":1}')
+        with self.assertRaises(Error) as caught:
+            View(self.store).walk(left)
+        self.assertEqual(caught.exception.code, "corrupt")
 
 
 if __name__ == "__main__":

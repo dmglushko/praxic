@@ -1,6 +1,6 @@
 """Verify durable boundaries on either side of real launches and cache hits."""
 
-import errno
+import sqlite3
 import sys
 import unittest
 from pathlib import Path
@@ -44,7 +44,7 @@ class FlowBoundaries(unittest.TestCase):
         self.assertEqual(len(view.by_kind["attempt"]), 1)
         self.assertEqual(len(view.by_kind["cache_hit"]), 1)
 
-    def test_recovery_after_publish_keeps_artifact_ids(self):
+    def test_interrupted_receipt_rolls_back_artifacts_and_binding_together(self):
         flow = self.controller("recover")
         original = self.store.add
 
@@ -59,6 +59,9 @@ class FlowBoundaries(unittest.TestCase):
         ):
             flow.step("test", self.command, cache="use")
         self.assertEqual(workflow.status(self.store, "local", "recover")["status"], "needs_resume")
+        incomplete = View(self.store)
+        self.assertFalse(incomplete.by_kind["artifact"])
+        self.assertFalse(incomplete.by_kind["cache_binding"])
         result = flow.step("test", self.command, cache="use")
         binding = self.store.get(result["binding"])
         self.assertEqual(result["stdout"], binding["artifacts"]["stdout"])
@@ -86,17 +89,19 @@ class FlowBoundaries(unittest.TestCase):
         previous = self.store.put_blob(b"previous result")
         original = self.store.add
 
-        def publish(kind, *args, **kwargs):
+        def publish(kind, study, fields, **kwargs):
             if kind == "cache_binding":
-                error = OSError(errno.ENOSPC, "disk full")
-                with patch("os.link", side_effect=error):
-                    return original(kind, *args, **kwargs)
-            return original(kind, *args, **kwargs)
+                # Cap this transaction at the current database size and force a page allocation.
+                with self.store.connection() as db:
+                    db.execute("PRAGMA max_page_count=1")
+                    fields = {**fields, "padding": "x" * 1024**2}
+                    return original(kind, study, fields, **kwargs)
+            return original(kind, study, fields, **kwargs)
 
         with patch.object(self.store, "add", side_effect=publish), self.assertRaises(Error) as err:
             flow.step("test", self.command, cache="use")
         self.assertEqual(err.exception.code, "io_error")
-        self.assertIn("disk full", str(err.exception))
+        self.assertEqual(err.exception.__cause__.sqlite_errorcode, sqlite3.SQLITE_FULL)
         self.assertEqual(self.store.blob(previous), b"previous result")
         view = View(self.store)
         self.assertFalse(view.by_kind["cache_binding"])

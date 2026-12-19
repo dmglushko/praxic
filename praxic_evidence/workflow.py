@@ -16,7 +16,7 @@ def _one(items, description):
 
 def _find(view, study, run_id):
     return _one(
-        (r for r in view.by_kind["workflow_run"] if r["study"] == study and r["run_id"] == run_id),
+        view.runs(study, run_id),
         f"workflow {run_id}",
     )
 
@@ -24,7 +24,7 @@ def _find(view, study, run_id):
 def _requests(view, run):
     if not run:
         return []
-    rows = [r for r in view.by_kind["request"] if r.get("workflow") == run["id"]]
+    rows = [r for r in view.related("request", run["id"]) if r.get("workflow") == run["id"]]
     require(
         len({r["step"] for r in rows}) == len(rows), "Conflicting step requests", "step_conflict"
     )
@@ -58,8 +58,10 @@ def _match(requests, fields, *, recovery_view=None):
 def _balance(view, run, requests):
     """Charge command time once per execution, including failed attempts."""
     ids = {r["id"] for r in requests}
-    starts = [r for r in view.by_kind["attempt"] if r["request"] in ids]
-    completed = {e["attempt"]: e for e in view.by_kind["execution"] if e["request"] in ids}
+    starts = [r for r in view.related_many("attempt", ids) if r["request"] in ids]
+    completed = {
+        e["attempt"]: e for e in view.related_many("execution", ids) if e["request"] in ids
+    }
     pending = {a["request"] for a in starts if a["id"] not in completed}
     used = sum(e["elapsed_ns"] or 0 for e in completed.values())
     return {
@@ -93,7 +95,7 @@ def _receipt(view, request):
     rows = {}
     for kind in ("attempt", "execution", "cache_hit", "step_result"):
         rows[kind] = _one(
-            (r for r in view.by_kind[kind] if r.get("request") == request["id"]),
+            (r for r in view.related(kind, request["id"]) if r.get("request") == request["id"]),
             f"{kind} for step {request['step']}",
         )
     require(
@@ -231,29 +233,36 @@ def _finish(view, request, *, duplicate):
         run = receipt["execution"]
         require(run, "Worker outcome disappeared during resume", "corrupt")
     if not receipt["step_result"] and (run or hit):
-        artifacts = _publish_artifacts(store, request, run, hit)
-        binding = hit["binding"] if hit else None
-        if not hit and run["status"] == "succeeded" and request["cache"] in ("use", "refresh"):
-            try:
-                binding = flow_cache.publish(store, View(store), request, run, artifacts)["id"]
-            except Error as exc:
-                if exc.code not in {"binding_exists", "stale_producer"}:
-                    raise
-                # A coordinator recovering an older successful run must
-                # preserve that result without replacing a newer binding.
-        fields = {
-            "request": request["id"],
-            "execution": hit["execution"] if hit else run["id"],
-            "stdout": artifacts["stdout"],
-            "stderr": artifacts["stderr"],
-            "outputs": {k: v for k, v in artifacts.items() if k not in capture.STREAMS},
-            "hit": (hit or {}).get("id"),
-            "binding": binding,
-        }
-        parents = [request["id"], fields["execution"], fields["hit"], binding, *artifacts.values()]
-        receipt["step_result"] = store.add(
-            "step_result", request["study"], fields, parents=[k for k in parents if k]
-        )
+        with store.batch():
+            artifacts = _publish_artifacts(store, request, run, hit)
+            binding = hit["binding"] if hit else None
+            if not hit and run["status"] == "succeeded" and request["cache"] in ("use", "refresh"):
+                try:
+                    binding = flow_cache.publish(store, View(store), request, run, artifacts)["id"]
+                except Error as exc:
+                    if exc.code not in {"binding_exists", "stale_producer"}:
+                        raise
+                    # A coordinator recovering an older successful run must
+                    # preserve that result without replacing a newer binding.
+            fields = {
+                "request": request["id"],
+                "execution": hit["execution"] if hit else run["id"],
+                "stdout": artifacts["stdout"],
+                "stderr": artifacts["stderr"],
+                "outputs": {k: v for k, v in artifacts.items() if k not in capture.STREAMS},
+                "hit": (hit or {}).get("id"),
+                "binding": binding,
+            }
+            parents = [
+                request["id"],
+                fields["execution"],
+                fields["hit"],
+                binding,
+                *artifacts.values(),
+            ]
+            receipt["step_result"] = store.add(
+                "step_result", request["study"], fields, parents=[k for k in parents if k]
+            )
     return _summary(view, request, receipt, duplicate=duplicate)
 
 

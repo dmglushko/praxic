@@ -274,11 +274,11 @@ def read_artifact(store: Store, artifact: dict, *, diagnostic: bool = False) -> 
 
 def _submit(store, study, fields, parents, token_digest):
     """Under the token lock: reuse, close or start the token's single request."""
-    records = [store.get(i) for i in store.ids()]
-    ids = {row["id"] for row in records}
-    if any(key not in ids for row in records for key in row["parents"]):
-        raise Error("corrupt", "Missing record could hide a previous submission")
-    claimed = [r for r in records if r["kind"] == "request" and r.get("token") == token_digest]
+    from .graph import View
+
+    view = View(store)
+    view.require_complete()
+    claimed = [r for r in view.by_kind["request"] if r.get("token") == token_digest]
     if not claimed:
         return _execute(store, study, store.add("request", study, fields, parents=parents))
     request = claimed[0]
@@ -292,9 +292,12 @@ def _submit(store, study, fields, parents, token_digest):
         raise Error(
             "token_conflict", f"token was already used for a different request {request['id']}"
         )
-    related = [r for r in records if r.get("request") == request["id"]]
-    executions = [r for r in related if r["kind"] == "execution"]
-    attempts = [r for r in related if r["kind"] == "attempt"]
+
+    def receipts(kind):
+        return [r for r in view.related(kind, request["id"]) if r["request"] == request["id"]]
+
+    executions = receipts("execution")
+    attempts = receipts("attempt")
     if executions:
         execution = executions[0]
     elif attempts:
@@ -310,8 +313,8 @@ def _submit(store, study, fields, parents, token_digest):
         return _execute(store, study, request)
     existing = {
         r["stream"]: r
-        for r in records
-        if r["kind"] == "artifact" and r.get("execution") == execution["id"]
+        for r in view.related("artifact", execution["id"])
+        if r.get("execution") == execution["id"]
     }
     return _result(
         request, execution, _artifacts(store, study, execution, existing), duplicate=True

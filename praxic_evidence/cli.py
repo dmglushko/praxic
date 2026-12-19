@@ -30,9 +30,11 @@ def parser():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
             "Capture computational evidence and check scientific findings.\n\n"
-            "Read a finding without running code\n"
-            "  praxic --root COPY review ID --snapshot PIN\n"
-            "  praxic --root COPY --json review ID --snapshot PIN --include paths,legend\n\n"
+            "Check received evidence against an independent pin\n"
+            "  praxic --root COPY verify ID --snapshot PIN\n"
+            "  praxic --root COPY rebuild LOCAL --snapshot PIN\n\n"
+            "Read a local finding without running code\n"
+            "  praxic --root LOCAL --json review ID --snapshot PIN --include paths,legend\n\n"
             "Discover project operations and arguments\n"
             "  praxic api --describe verify"
         ),
@@ -47,7 +49,10 @@ def parser():
     def command(name, help_text):
         return commands.add_parser(name, help=help_text, description=help_text)
 
-    command("init", "Create the local evidence store")
+    command("init", "Create the local evidence store or recover a journal")
+    rebuild = command("rebuild", "Check a pinned inventory and rebuild indexes in a new project")
+    rebuild.add_argument("destination", type=Path)
+    rebuild.add_argument("--snapshot", required=True, help="Independently saved inventory digest")
     science = command("science", "Inspect scientific evidence and check Lean proofs")
     actions = science.add_subparsers(dest="action", required=True)
     catalog = actions.add_parser("catalog", help="Find scientific objects across the project")
@@ -379,6 +384,10 @@ def dispatch(store, study, command, **args):
     if command == "flow":
         action = {"plan": workflow.plan, "run": workflow.run, "status": workflow.status}
         return action[args.pop("action")](store, study, **args)
+    if command == "rebuild":
+        from .handoff import rebuild
+
+        return rebuild(store, **args)
     if command == "init":
         store.root.mkdir(parents=True, exist_ok=True)
         store.init()
@@ -389,13 +398,9 @@ def dispatch(store, study, command, **args):
         return WRITES[command](store, study, **args)
     if command == "list":
         results = []
-        for key in store.ids():
-            try:
-                row = store.get(key)
-            except Error as exc:
-                results.append({"id": key, "error": exc.code})
-                continue
-            if args["kind"] and row["kind"] != args["kind"]:
+        for row in store.scan(args["kind"]):
+            if "kind" not in row:
+                results.append(row)
                 continue
             if args["in_study"] and row["study"] != args["in_study"]:
                 continue

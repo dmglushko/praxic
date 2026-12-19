@@ -7,7 +7,18 @@ the command. Use the full returned ID whenever referring to a record.
 
 ## Review a handoff
 
-Begin with `praxic --root copy review ID --snapshot PIN`. Read the
+Obtain the expected statement or proof ID and inventory pin independently.
+Use `praxic --root copy verify ID --snapshot PIN` for received evidence.
+Add `--handoff` for a package from `pack`. These checks rebuild lookups
+privately from the records. They leave the source untouched.
+
+To use the faster indexed queries or continue research on received data,
+run `praxic --root copy rebuild work --snapshot PIN`. Use a new destination.
+This checks the record inventory, hashes the archived blobs, checks for
+missing referenced files and builds fresh indexes under `work/.praxic`.
+It copies the entire evidence store, including unrelated data. It omits
+handoff summaries, working files and launch directories. Use `review`,
+`status`, `trace` and `impact` on this local project. Read the
 [review guide](core.md) for proof-specific gates, external files, fresh
 verification, reproduction on a copy and the `praxic/1` JSON protocol.
 Use `find` to locate a record. Retain the immutable ID for automation.
@@ -82,7 +93,8 @@ diagnostic on stderr. Use `COMMAND --help` for the argument list.
 
 | Goal | Command |
 | --- | --- |
-| Create a project | `init` |
+| Create a project or recover an interrupted write | `init` |
+| Build a checked local copy | `rebuild DESTINATION --snapshot PIN` |
 | Record a process | `run [--cwd DIR] [--code FILE] [--input FILE] [--conditions JSON] [--timeout SECONDS] [--token KEY] [--retry-of EXECUTION] -- /path/to/program ARG ...` |
 | Add external evidence | `import FILE` |
 | Record a finding or failed idea | `note TEXT [--about ID ...]` |

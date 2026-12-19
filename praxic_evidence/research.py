@@ -169,7 +169,7 @@ def _lean_summary(review, root):
         visited.add(key)
         row = review.view.get(key)
         info, project = row["info"], row["project"]
-        refs = review.lean.declarations[project]
+        refs = review.lean.names(project).declarations
         if (
             "file" in info
             and info["category"] in {"definition", "opaque"}
@@ -312,7 +312,7 @@ def _affected(review, roots):
         if kind in _ROLES or kind == lean_graph.PROOF:
             stop.add(key)
         else:
-            pending.extend(review.view.consumers[key])
+            pending.extend(review.view.neighbors(key, forward=True))
     return stop
 
 
@@ -342,7 +342,7 @@ def what_if(review, keys, digests):
     roots = set(keys)
     matches = {d: set() for d in digests}
     if matches:
-        for ref in lineage.references(view, view.records):
+        for ref in lineage.references(view):
             if ref["digest"] in matches:
                 matches[ref["digest"]].add(ref["record"])
         for d, ids in matches.items():

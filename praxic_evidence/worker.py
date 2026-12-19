@@ -177,32 +177,25 @@ def state(view, attempt: dict) -> str:
     can claim it any more. Raises ``has_outcome`` if an execution cites the
     attempt, including one recorded after ``view`` was taken. Writes nothing.
     """
+    from .graph import View
+
     key = attempt["id"]
-    for row in view.by_kind["execution"]:
+    for row in view.related("execution", key):
         if row.get("attempt") == key:
             raise Error("has_outcome", f"attempt {key} has execution {row['id']}")
     deadline = attempt.get("claim_by_ns")
     require(type(deadline) is int, f"attempt {key} was not launched by a worker", "wrong_kind")
     store = view.store
     held = _held(store, key)
-    workers = [w for w in view.by_kind["worker"] if w.get("attempt") == key]
+    workers = [w for w in view.related("worker", key) if w.get("attempt") == key]
     if held and (not workers or any(_alive(w) for w in workers)):
         return "pending"
     # The worker is gone or not yet started: look past the view for its records.
-    known = set(getattr(view, "inventory", view.records))
-    for other in store.ids():
-        if other in known:
-            continue
-        try:
-            row = store.get(other)
-        except Error:
-            continue
-        if row.get("attempt") != key:
-            continue
-        if row["kind"] == "execution":
-            raise Error("has_outcome", f"attempt {key} has execution {other}; view is stale")
-        if row["kind"] == "worker":
-            workers.append(row)
+    current = View(store)
+    for row in current.related("execution", key):
+        if row.get("attempt") == key:
+            raise Error("has_outcome", f"attempt {key} has execution {row['id']} in a newer view")
+    workers = [w for w in current.related("worker", key) if w.get("attempt") == key]
     if not held and not workers and time.time_ns() <= deadline:
         return "pending"  # the worker may still claim it
     return "unknown_outcome"

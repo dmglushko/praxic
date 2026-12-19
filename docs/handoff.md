@@ -4,6 +4,12 @@ Start with the **statement ID** and a separately trusted **inventory digest**.
 The statement identifies the proposition. The inventory fixes which records,
 including withdrawals and competing proofs, the reviewer should see.
 
+When the copy comes from someone else, use
+`praxic --root copy verify ID --snapshot PIN` first. Use
+`praxic --root copy rebuild work --snapshot PIN` to create a new local
+project for indexed reads. The walkthrough below creates its own trusted
+copy. See the [agent guide](agents.md#review-a-handoff) for details.
+
 ## A complete local example
 
 From a trusted checkout on Linux, set `PRAXIC_LEAN_TOOLCHAIN` to the

@@ -131,7 +131,9 @@ def _check_inputs(view, run, rows, resolve):
             continue
         seen.add(key)
         required.update(
-            e["id"] for e in view.external.get(key, ()) if "reproduce" in e["required_for"]
+            e["id"]
+            for e in view.related(inspection.EXTERNAL, key)
+            if "reproduce" in e["required_for"]
         )
         pending.extend(view.get(key)["parents"])
     require(resolve.keys() <= required, "Resolve only declared reproduction inputs for this run")

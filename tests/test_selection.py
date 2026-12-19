@@ -523,9 +523,35 @@ class SelectionTest(unittest.TestCase):
         )
         self.assertTrue(set(swapped["members"].values()).isdisjoint(chosen["members"].values()))
 
-    def test_interrupted_publication_leaves_no_group(self):
+    def test_withdrawal_while_planning_prevents_publication(self):
         g = self.g
         trials = self.file("trials.csv", TABLE)
+        roster = self.roster()
+        before = set(g.store.ids())
+        plan = selection._plan
+
+        def withdraw(*args):
+            prepared = plan(*args)
+            peer = Science(g.store.root)
+            before.add(peer.retract(roster["file"], reason="Incomplete roster"))
+            return prepared
+
+        with mock.patch.object(selection, "_plan", side_effect=withdraw):
+            failure = self.assertCode(
+                "source_withdrawn",
+                select,
+                g,
+                trials,
+                fields=self.certify(),
+                csv=self.table(roster=roster),
+            )
+        self.assertEqual(failure.details["role"], "roster")
+        self.assertEqual(set(g.store.ids()), before)
+
+    def test_interrupted_publication_leaves_no_group_or_members(self):
+        g = self.g
+        trials = self.file("trials.csv", TABLE)
+        before = g.store.ids()
         add = g.store.add
         calls = []
 
@@ -537,7 +563,7 @@ class SelectionTest(unittest.TestCase):
 
         with mock.patch.object(g.store, "add", side_effect=failing), self.assertRaises(OSError):
             select(g, trials, fields=self.certify(), csv=self.table())
-        self.assertEqual([r for r in View(g.store).by_kind[selection.KIND]], [])
+        self.assertEqual(g.store.ids(), before)
         chosen = select(g, trials, fields=self.certify(), csv=self.table())
         self.assertEqual(len(View(g.store).by_kind["result"]), 4)
         # A group that omits a member is not the selection its specification describes.

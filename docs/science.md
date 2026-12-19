@@ -292,15 +292,16 @@ python3 -B -m praxic_evidence --root "$work/copy" --json \
 ```
 
 [The handoff script](../examples/science/handoff.py) copies the complete
-record and blob directories, including alternative and failed proofs. Run
+record inventory and blobs, including alternative and failed proofs. Run
 it on an idle study. The export can include unrelated work and private
 files in that store. It excludes execution directories and raw scheduler
 logs. Keep the separately supplied statement ID and snapshot. The snapshot
 covers scientific records, excluding saved verdicts. Individual records
 identify their blobs by digest.
 
-`Science.replay(key, toolchain=path, snapshot=pin)` rebuilds each captured
-Lean project offline, compares its declaration graph with the saved one, and
+`Science.replay(key, toolchain=path, snapshot=pin)` first checks the
+record bytes and derives fresh indexes in a temporary database. It rebuilds
+each captured Lean project offline, compares its declaration graph with the saved one, and
 recomputes current support using only confirmed proofs. It rereads
 results from the stored evidence. It never schedules a numerical run. A
 statement selects all its proofs and their dependencies. A proof ID selects

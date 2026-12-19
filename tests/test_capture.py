@@ -9,6 +9,7 @@ from unittest import mock
 
 from praxic_evidence import capture
 from praxic_evidence.store import Error, Store
+from tests.record_damage import remove_record
 
 PYTHON = sys.executable
 
@@ -138,10 +139,22 @@ class CaptureTest(unittest.TestCase):
         self.assertNotEqual(first["execution"], second["execution"])
         self.assertEqual((self.root / "count").read_text(), "xx")
 
+    def test_receipt_must_name_the_request_it_answers(self):
+        source = "print('resumed')"
+        with mock.patch.object(capture, "_execute", side_effect=Crash), self.assertRaises(Crash):
+            self.python(source, token="submitted")
+        (request,) = self.store.ids()
+        other = self.store.add("request", "s1", {})["id"]
+        for kind in ("attempt", "execution"):
+            self.store.add(kind, "s1", {"request": other}, parents=[other, request])
+        result = self.python(source, token="submitted")
+        self.assertEqual(result["request"], request)
+        self.assertEqual(result["status"], "succeeded")
+
     def test_partial_export_cannot_make_a_token_launch_twice(self):
         source = "open('count', 'a').write('x')"
         result = self.python(source, token="submitted")
-        (self.store.path / "records" / (result["request"] + ".json")).unlink()
+        remove_record(self.store, result["request"])
         self.assert_error("corrupt", self.python, source, token="submitted")
         self.assertEqual((self.root / "count").read_text(), "x")
 

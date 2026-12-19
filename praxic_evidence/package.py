@@ -8,7 +8,7 @@ from pathlib import Path
 from . import lineage
 from .assessment import SCHEMA, report
 from .display import _code, _lean, _text, support_label
-from .handoff import _write, copy_inventory
+from .handoff import _write, rebuild
 from .records import require
 from .store import Error, canonical
 
@@ -76,11 +76,8 @@ def _derive(project, key, pin):
     for sha in digests:
         data = view.store.blob(sha)
         inventory.append({"sha256": sha, "size": len(data)})
-    refs = list(lineage.references(view, view.records))
-    archived = set(digests)
-    for ref in refs:
-        if ref["role"] not in {"executable", "library"}:
-            require(ref["digest"] in archived, f"Missing archived file {ref}", "corrupt")
+    refs = list(lineage.references(view))
+    lineage.check_archive(refs, set(digests))
     runs = []
     for row in view.by_kind["manager_run"]:
         submission = view.get(row["submission"])
@@ -266,13 +263,7 @@ def pack(project, key, destination, *, snapshot):
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         folder = Path(tmp) / "copy"
-        result = copy_inventory(
-            project._science.store,
-            answer.target,
-            folder,
-            snapshot=snapshot,
-            require_conclusion=False,
-        )
+        result = rebuild(project._science.store, folder, snapshot=snapshot, key=answer.target)
         copy = Project(folder)
         for name, data in _derive(copy, key, snapshot).items():
             if name != "conclusion.id":

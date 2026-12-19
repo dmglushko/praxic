@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import os
 import subprocess
-import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
@@ -34,7 +33,7 @@ from .science import (
     _Review,
     _scope,
 )
-from .store import SCHEMA, Error, Store, canonical, digest
+from .store import SCHEMA, Error, canonical, digest
 
 __all__ = [
     "PROPAGATION",
@@ -126,7 +125,7 @@ def _matches(review, sha256, exclude):
 def _withdrawals(review, key):
     return [
         {"id": c["id"], "reason": c["reason"], "replacement": c["replacement"]}
-        for c in review.changes.get(key, [])
+        for c in review.changes[key]
     ]
 
 
@@ -248,19 +247,20 @@ def capture_file(science, path, *, scope, origin=None, key=None, text=None):
 
 
 def _capture(science, path, scope, origin, key, text):
-    artifact = capture.import_file(science.store, science.study, path)
-    fields = {
-        "text": text,
-        "scope": scope,
-        "artifact": artifact["id"],
-        "sha256": artifact["blob"],
-        "occurrence": artifact["id"],
-    }
-    if origin is not None:
-        fields["declared_origin"] = origin
-    if key is not None:
-        fields["key"] = key
-    file = _add_file(science, fields, [artifact["id"]])
+    with science.store.batch():
+        artifact = capture.import_file(science.store, science.study, path)
+        fields = {
+            "text": text,
+            "scope": scope,
+            "artifact": artifact["id"],
+            "sha256": artifact["blob"],
+            "occurrence": artifact["id"],
+        }
+        if origin is not None:
+            fields["declared_origin"] = origin
+        if key is not None:
+            fields["key"] = key
+        file = _add_file(science, fields, [artifact["id"]])
     review = _review(science)
     return {
         "id": file,
@@ -327,10 +327,8 @@ def reinterpret(science, file_id, *, scope, reason, text=None):
             "A reinterpretation cannot restore a discredited occurrence",
             {"file": file_id, "occurrence": occurrence, "discredits": found},
         )
-    siblings = review.interpretations()[occurrence]
-    acknowledged = sorted(
-        change["id"] for row in siblings for change in review.changes.get(row["id"], [])
-    )
+    siblings = review.interpretations[occurrence]
+    acknowledged = sorted(change["id"] for row in siblings for change in review.changes[row["id"]])
     fields = {
         "text": source["text"] if text is None else text,
         "scope": scope,
@@ -511,13 +509,13 @@ def provenance(view, file_id, *, snapshot=None):
     state = review.status(file_id)
     occurrence, producer = _occurrence(view, row["artifact"])
     interpretations = []
-    for other in sorted(review.interpretations()[occurrence], key=lambda r: r["id"]):
+    for other in sorted(review.interpretations[occurrence], key=lambda r: r["id"]):
         item = _summary(review, other)
         item["withdrawals"] = _withdrawals(review, other["id"])
         interpretations.append(item)
     direct = [
         {k: d[k] for k in ("id", "reason", "file", "propagation", "snapshot")}
-        for d in review.discredits.get(occurrence, [])
+        for d in review.discredits[occurrence]
     ]
     named = {d["id"] for d in direct}
     upstream = [k for k in review.discredited(row["artifact"]) if k not in named]
@@ -815,41 +813,6 @@ def launch(plan, name, **kwargs):
 # --- Reproduction ------------------------------------------------------------
 
 
-def _copy(project, destination, snapshot):
-    """Copy every record and blob of the pinned inventory into a new directory."""
-    target = Path(destination).absolute()
-    require(
-        not target.exists() and not target.is_symlink(),
-        "Use a new scratch directory",
-        "destination_exists",
-    )
-    require(
-        not target.resolve().is_relative_to(project.path.resolve()),
-        "Choose a location outside .praxic",
-        "invalid_argument",
-    )
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
-        copy = Store(Path(tmp) / "copy")
-        copy.root.mkdir(mode=0o700)
-        for folder in ("records", "blobs"):
-            (copy.path / folder).mkdir(parents=True)
-        ids = project.ids()
-        for key in ids:
-            data = project.get(key)
-            del data["id"]
-            (copy.path / "records" / f"{key}.json").write_bytes(canonical(data))
-        for entry in (project.path / "blobs").iterdir():
-            (copy.path / "blobs" / entry.name).write_bytes(project.blob(entry.name))
-        require(
-            ids == project.ids() and View(copy).snapshot == snapshot,
-            "The project changed during the copy",
-            "snapshot_mismatch",
-        )
-        copy.root.rename(target)
-    return target
-
-
 def reproduce(science, run_id, destination, *, snapshot, name, timeout=LAUNCH_TIMEOUT, env=None):
     """Repeat a saved run with fresh execution on a scratch copy of the project.
 
@@ -871,7 +834,9 @@ def reproduce(science, run_id, destination, *, snapshot, name, timeout=LAUNCH_TI
     submission = view.get(original["submission"])
     plans = experiments.plan_ids(view, submission)
     require(len(plans) == 1, "The run has no saved plan to reproduce", "no_saved_plan")
-    root = _copy(store, destination, snapshot)
+    from .handoff import rebuild
+
+    root = rebuild(store, destination, snapshot=snapshot)["destination"]
     copy = Science(root, study=submission["study"])
     plan = copy.open_experiment(plans[0])
     saved = asdict(Policy(**plan.record["policy"]))

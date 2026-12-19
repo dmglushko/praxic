@@ -20,8 +20,8 @@ from . import (
     records,
 )
 from . import science_lean as lean
-from .graph import View
-from .inspection import EvidenceView
+from .graph import Lookup, View
+from .inspection import EXTERNAL, EvidenceView
 from .records import nonempty, require, typed
 from .science_lean import fact, quantity, readout
 from .store import METADATA, Error, Store, canonical, digest, parse
@@ -210,6 +210,34 @@ def _occurrence(store, artifact):
     return row["id"], row.get("execution")
 
 
+def _interpretations(view, occurrence):
+    """Find file Results naming the original acquisition or a cache hit on it."""
+    artifacts = {occurrence}
+    artifacts.update(
+        row["id"]
+        for row in view.related("artifact", occurrence)
+        if row.get("origin") == "reused" and row.get("original") == occurrence
+    )
+    return [row for row in view.related_many(_FILE, artifacts) if row.get("artifact") in artifacts]
+
+
+def _occurrence_discredits(view, key):
+    rows = [r for r in view.related(_DISCREDIT, key) if r["target"] == key]
+    for row in rows:
+        file = typed(view, row.get("file"), _FILE)
+        occurrence, producer = _occurrence(view, file["artifact"])
+        require(
+            row["target"] == occurrence
+            and row.get("producer") == producer
+            and row.get("propagation") == "occurrence/v1"
+            and nonempty(row.get("reason"))
+            and row["parents"] == sorted([occurrence, file["id"]]),
+            "Invalid occurrence discredit",
+            "corrupt",
+        )
+    return rows
+
+
 def _discredits(store, artifact, discredits):
     """Follow producing requests back to every discredited occurrence (occurrence/v1).
 
@@ -224,7 +252,7 @@ def _discredits(store, artifact, discredits):
             continue
         seen.add(key)
         occurrence, execution = _occurrence(store, key)
-        found.update(row["id"] for row in discredits.get(occurrence, ()))
+        found.update(row["id"] for row in discredits[occurrence])
         if execution is not None:
             request = typed(store, typed(store, execution, "execution")["request"], "request")
             pending.extend(f["artifact"] for f in request["inputs"] if "artifact" in f)
@@ -731,13 +759,15 @@ class Science:
         (current support). A historical proof can check while its use is blocked.
         """
         require(nonempty(key), "Supply a statement or proof ID")
-        return _replay(self.store, key, Path(toolchain), snapshot, max_proofs, timeout)
+        with self.store.verified(snapshot) as checked:
+            return _replay(checked, key, Path(toolchain), snapshot, max_proofs, timeout)
 
     def replay_all(
         self, *, toolchain, snapshot=None, max_proofs=None, timeout=lean_sandbox.TIMEOUT
     ):
         """Check every recorded Lean proof, including unrelated statements."""
-        return _replay(self.store, None, Path(toolchain), snapshot, max_proofs, timeout)
+        with self.store.verified(snapshot) as checked:
+            return _replay(checked, None, Path(toolchain), snapshot, max_proofs, timeout)
 
     def catalog(
         self,
@@ -754,7 +784,6 @@ class Science:
     ):
         """Find the public objects across studies, including withdrawn and failed hypotheses."""
         review = _Review(self.store, snapshot)
-        review.view.require_complete()
         review._assess(review.view.records)
         fields = (
             "id",
@@ -846,64 +875,47 @@ class _Review:
 
     def __init__(self, store, snapshot=None, *, resolved=()):
         self.view = view = store if isinstance(store, EvidenceView) else EvidenceView(store)
-        self.external_blockers = {
-            k: [r["id"] for r in rows if "support" in r["required_for"] and r["id"] not in resolved]
-            for k, rows in view.external.items()
-        }
-        self.external_blockers = {k: v for k, v in self.external_blockers.items() if v}
         if snapshot is not None:
             require(
                 snapshot == view.snapshot,
                 "Record inventory differs from the requested scientific snapshot",
                 "snapshot_mismatch",
             )
-            view.require_complete()
-        self.changes = defaultdict(list)
-        self.notes = defaultdict(list)
-        self.paths = defaultdict(list)
+        view.require_complete()
+
+        # A link can also cite a replacement or a premise. Only its target
+        # receives the withdrawal, justification or discredit.
+        def targeted(kind, key):
+            return [r for r in view.related(kind, key) if r["target"] == key]
+
+        self.changes = Lookup(lambda key: targeted(_CHANGE, key))
+        self.justifications = Lookup(lambda key: targeted(_JUSTIFICATION, key))
+        self.objections = objections = Lookup(view.disputes)
+        self.disputed = Lookup(lambda key: any(not r["resolutions"] for r in objections[key]))
+        self.external_blockers = Lookup(
+            lambda key: [
+                r["id"]
+                for r in view.related(EXTERNAL, key)
+                if "support" in r["required_for"] and r["id"] not in resolved
+            ]
+        )
+        self.notes = Lookup(lambda key: view.related("note", key))
+        self.discredits = Lookup(lambda key: _occurrence_discredits(view, key))
+        self.interpretations = Lookup(lambda key: _interpretations(view, key))
         self.lean = lean_graph.Index(view)
-        self.justifications = defaultdict(list)
-        self.disputed = {
-            key
-            for key, items in view.challenges.items()
-            if any(not view.dispositions[r["id"]] for r in items)
-        }
         self.proofs = defaultdict(list)
         self.issues = {}
         self.issue_codes = {}
         self.objects = {}
         self.references = {}
         self.manifests = {}
-        self.discredits = defaultdict(list)
-        self._interpretations = None
-        for row in view.by_kind[_DISCREDIT]:
-            file = typed(view, row.get("file"), _FILE)
-            occurrence, producer = _occurrence(view, file["artifact"])
-            require(
-                row.get("target") == occurrence
-                and row.get("producer") == producer
-                and row.get("propagation") == "occurrence/v1"
-                and nonempty(row.get("reason"))
-                and row["parents"] == sorted([occurrence, file["id"]]),
-                "Invalid occurrence discredit",
-                "corrupt",
-            )
-            self.discredits[row["target"]].append(row)
-        for row in view.by_kind[_CHANGE]:
-            target = row.get("target")
-            require(target in row["parents"], "Invalid retraction", "corrupt")
-            self.changes[target].append(row)
-        for row in view.by_kind["note"]:
-            for key in row["parents"]:
-                self.notes[key].append(row)
-        for row in view.by_kind[_JUSTIFICATION]:
-            target = row["target"]
-            require(target in row["parents"], "Invalid justification target", "corrupt")
-            self.justifications[target].append(row)
-            if "proof" in row:
-                proof = view.records.get(row["proof"])
+
+    def paths(self, key):
+        for link in self.justifications[key]:
+            if "proof" in link:
+                proof = self.view.records.get(link["proof"])
                 if proof and proof["kind"] == lean_graph.PROOF:
-                    self.paths[target].append((row, proof))
+                    yield link, proof
 
     def _assess(self, roots):
         # A project may contain unrelated, large manifests. Fetch only the
@@ -922,7 +934,7 @@ class _Review:
                 self.issues[key] = str(exc)
                 self.issue_codes[key] = getattr(exc, "code", "corrupt")
             pending.extend(j["id"] for j in self.justifications[key])
-            for justification, row in self.paths[key]:
+            for justification, row in self.paths(key):
                 proof = self._proof(justification, row)
                 self.proofs[key].append(proof)
                 pending.extend(proof["using"])
@@ -936,7 +948,7 @@ class _Review:
 
     def _check_table_sources(self, document, projection):
         """Check the acquisitions consumed by each table projection."""
-        if not self.discredits:
+        if not self.view.has_kind(_DISCREDIT):
             return
         provenance = document["provenance"]
         if projection == "poisson-p2-v1":
@@ -967,7 +979,7 @@ class _Review:
             return []
         if kind == lean_graph.PROOF:
             decl = typed(self.view, row["declaration"], lean_graph.DECLARATION)
-            target = self.lean.objects[decl["project"]][decl["name"]]
+            target = self.lean.names(decl["project"]).objects[decl["name"]]
             self.lean.verify(row, target)
             return []
         _scope(row["scope"])
@@ -1093,20 +1105,8 @@ class _Review:
         require(row["parents"] == sorted(parents), "Statement references changed")
         return refs
 
-    def interpretations(self):
-        """Index every visible file Result by the occurrence it interprets."""
-        if self._interpretations is None:
-            index = defaultdict(list)
-            for row in self.view.by_kind[_FILE]:
-                try:
-                    index[_occurrence(self.view, row["artifact"])[0]].append(row)
-                except (Error, KeyError, TypeError):
-                    continue  # Inspecting that record reports its own issue.
-            self._interpretations = index
-        return self._interpretations
-
     def discredited(self, artifact):
-        if not self.discredits:
+        if not self.view.has_kind(_DISCREDIT):
             return []  # Leave legacy provenance chains unread when nothing is discredited.
         return _discredits(self.view, artifact, self.discredits)
 
@@ -1124,14 +1124,14 @@ class _Review:
         scope = _scope(row["scope"])
         acknowledged = set(row.get("acknowledges", []))
         blocking = []
-        for other in self.interpretations()[occurrence]:
+        for other in self.interpretations[occurrence]:
             if other["id"] == row["id"]:
                 continue
             try:
                 same = _scope(other["scope"]) == scope
             except (Error, KeyError, TypeError):
                 continue
-            for change in self.changes.get(other["id"], []) if same else []:
+            for change in self.changes[other["id"]] if same else []:
                 if change.get("replacement") != row["id"] and change["id"] not in acknowledged:
                     blocking.append({"file": other["id"], "change": change["id"]})
         return blocking
@@ -1188,8 +1188,8 @@ class _Review:
     def path_live(self, proof, live, omitted=frozenset()):
         return (
             proof["id"] not in omitted
-            and proof["id"] not in self.external_blockers
-            and proof["id"] not in self.disputed
+            and not self.external_blockers[proof["id"]]
+            and not self.disputed[proof["id"]]
             and proof["status"] == "accepted"
             and live.issuperset(proof["using"])
             and proof["justification"] in live
@@ -1199,16 +1199,11 @@ class _Review:
         # Least fixed point, starting without conclusions. A cycle cannot
         # sustain itself after the last independent proof loses a premise.
         live = set()
-        if self.view.errors:
-            return live  # An unreadable record could hide a withdrawal.
-        pending = (
-            set(self.objects)
-            - self.changes.keys()
-            - self.issues.keys()
-            - omitted
-            - self.disputed
-            - self.external_blockers.keys()
-        )
+        pending = {
+            key
+            for key in self.objects.keys() - self.issues.keys() - omitted
+            if not self.changes[key] and not self.disputed[key] and not self.external_blockers[key]
+        }
         while pending:
             added = set()
             for key in pending:
@@ -1239,10 +1234,9 @@ class _Review:
         return live
 
     def require_current(self, target, using):
-        require(not self.view.errors, "Incomplete scientific inventory", "corrupt")
         self._assess([target, *using])
         require(
-            target not in self.changes
+            not self.changes[target]
             and target not in self.issues
             and self.live.issuperset(self.references[target]),
             "Target or one of its referenced results is unavailable",
@@ -1276,7 +1270,7 @@ class _Review:
             **row,
             "role": _ROLES[kind],
             "status": "available",
-            "changes": self.changes.get(key, []),
+            "changes": self.changes[key],
             "notes": self.notes[key],
             "usable": kind in _PREMISES and key in self.live,
             "snapshot": self.view.snapshot,
@@ -1311,12 +1305,13 @@ class _Review:
             proofs = []
             for proof in self.proofs[key]:
                 blocked = sorted(set(proof["using"]) - self.live)
-                if proof.get("justification") in self.disputed | self.changes.keys():
-                    blocked.append(proof["justification"])
-                if proof["id"] in self.disputed:
+                link = proof["justification"]
+                if self.disputed[link] or self.changes[link]:
+                    blocked.append(link)
+                if self.disputed[proof["id"]]:
                     blocked.append(proof["id"])
-                for selected in (key, proof["id"], proof.get("justification")):
-                    blocked.extend(self.external_blockers.get(selected, []))
+                for selected in (key, proof["id"], link):
+                    blocked.extend(self.external_blockers[selected])
                 current = key in self.live and self.path_live(proof, self.live)
                 proofs.append({**proof, "blocked_by": blocked, "current": current})
             checked = any(p["status"] == "accepted" for p in proofs)
@@ -1331,11 +1326,11 @@ class _Review:
             )
         elif key not in self.live and result["status"] not in {"unresolved", "incomplete"}:
             result["status"] = "unavailable"
-        if self.view.challenges.get(key):
-            result["objections"] = self.view.disputes(key)
-        if key in self.disputed:
+        if self.objections[key]:
+            result["objections"] = self.objections[key]
+        if self.disputed[key]:
             result["status"] = "disputed"
-        if self.changes.get(key):
+        if self.changes[key]:
             replaced = any(change["replacement"] for change in self.changes[key])
             result["status"] = "superseded" if replaced else "retracted"
         if key in self.issues:
@@ -1343,16 +1338,13 @@ class _Review:
         drift = self._cache_drift(key)
         if drift:
             result["cache_drift"] = drift
-        if self.view.errors:
-            result["unreadable_records"] = sorted(self.view.errors)
         return result
 
     def _cache_drift(self, key):
         """Disclose reuse by name whose current inputs differ from the original producer's."""
-        drifted = [row for row in self.view.by_kind["cache_hit"] if row["drift"]]
-        if not drifted:
+        if not self.view.has_kind("cache_hit"):
             return []
-        sources = set(self.view.walk(key)["records"])
+        sources = (self.view.records.get(k) for k in self.view.walk(key)["records"])
         return [
             {
                 "hit": row["id"],
@@ -1360,8 +1352,8 @@ class _Review:
                 "fields": row["drift"],
                 "execution": row["execution"],
             }
-            for row in drifted
-            if row["id"] in sources
+            for row in sources
+            if row and row["kind"] == "cache_hit" and row["drift"]
         ]
 
     def walk(self, key, forward=False, *, files=False, by_digest=False):
@@ -1371,7 +1363,9 @@ class _Review:
             view.get(key)
         graph = view.walk(key, forward=forward, by_digest=by_digest)
         graph["external"] = [
-            r for r in view.by_kind["external_file"] if r["id"] in graph["records"]
+            row
+            for item in graph["records"]
+            if (row := view.records.get(item)) and row["kind"] == EXTERNAL
         ]
         graph["provenance"] = "recorded_receipts"
         self._assess(graph["records"])
@@ -1387,7 +1381,7 @@ class _Review:
             graph["declarations"] = declarations
             graph["agreements"] = [
                 self.status(r["id"])
-                for r in view.by_kind[lean_graph.AGREEMENT]
+                for r in view.related_many(lean_graph.AGREEMENT, declarations)
                 if r["declaration"] in declarations
             ]
         return lineage.describe(view, graph, files=files)
@@ -1413,14 +1407,13 @@ def _selection(review, key):
             row = typed(review.view, row["proof"], lean_graph.PROOF)
         else:
             d = review.view.get(row["declaration"])
-            original = review.lean.objects[d["project"]][d["name"]]
+            original = review.lean.names(d["project"]).objects[d["name"]]
             selected = [j for j in review.justifications[original] if j.get("proof") == key]
             require(selected, "Proof has no justification")
         target = selected[0]["target"]
-        excluded = [p["id"] for _, p in review.paths[target] if p["id"] != row["id"]]
+        excluded = [p["id"] for _, p in review.paths(target) if p["id"] != row["id"]]
         # A proof gate allows any live application of that proof to its original target.
         # A justification root requires just that application.
-        review.paths[target] = [(candidate, row) for candidate in selected]
         review.justifications[target] = selected
     else:
         target = key
@@ -1477,8 +1470,8 @@ def _apply_replay(after, audited):
         audit.update(
             blocked_by=blocked,
             current=audit["outcome"] == "confirmed_accepted"
-            and audit["id"] not in after.external_blockers
-            and audit["id"] not in after.disputed
+            and not after.external_blockers[audit["id"]]
+            and not after.disputed[audit["id"]]
             and audit["target"] in after.live
             and audit["justification"] in after.live
             and not blocked,
@@ -1492,7 +1485,6 @@ def _replay(store, key, toolchain, snapshot, max_proofs, timeout, *, resolved=()
         "invalid_argument",
     )
     before = _Review(store, snapshot, resolved=resolved)
-    before.view.require_complete()
     target, excluded = _selection(before, key)
     paths = [proof for group in before.proofs.values() for proof in group]
     if max_proofs is not None:

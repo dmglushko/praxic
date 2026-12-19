@@ -6,11 +6,15 @@ target's standing depends on the objection. The view therefore orients every
 edge once, from one table, so trace, impact and review see the same graph.
 """
 
-from collections import Counter, defaultdict
+import hashlib
+import weakref
+from collections import defaultdict
+from collections.abc import Mapping
+from functools import cached_property
 
 from . import lean_graph, lineage
 from .records import nonempty, require
-from .store import Error, canonical, digest
+from .store import Error, _database_errors, _decode, canonical
 
 # The record names a target in this field. The target depends on the record,
 # and the record itself depends on nothing: it annotates the target.
@@ -52,16 +56,13 @@ RETIRED = frozenset(
 )
 
 
-def archived(rows):
-    """Count records this version keeps but cannot check. They grant nothing."""
-    counts = Counter()
-    for row in rows.values():
-        if row["kind"] in RETIRED:
-            counts[row["kind"]] += 1
-        elif row["kind"] == "submission" and row.get("engine", "local") != "local":
-            # The engine name is supplied text. Count it without echoing it.
-            counts["retired_manager_submission"] += 1
-    return {"records": dict(sorted(counts.items())), "check_with": ARCHIVE} if counts else None
+def archive_kind(row):
+    """Report retired records without echoing user-supplied engine names."""
+    if row["kind"] in RETIRED:
+        return row["kind"]
+    if row["kind"] == "submission" and row.get("engine", "local") != "local":
+        return "retired_manager_submission"
+    return None
 
 
 def check_index_fields(row):
@@ -70,7 +71,7 @@ def check_index_fields(row):
     field = ANNOTATIONS.get(kind) or ARGUMENTS.get(kind)
     if field:
         require(row.get(field) in row["parents"], f"Missing {field} link", "corrupt")
-    if kind in {"attempt", "execution"}:
+    if kind in {"attempt", "execution", "cache_hit", "step_result"}:
         require(row.get("request") in row["parents"], "Missing request link", "corrupt")
     if kind in SUPERSEDES and row.get(SUPERSEDES[kind]) is not None:
         require(row[SUPERSEDES[kind]] in row["parents"], "Missing superseded link", "corrupt")
@@ -78,112 +79,272 @@ def check_index_fields(row):
         require(row["workflow"] in row["parents"], "Missing workflow link", "corrupt")
         require(nonempty(row.get("step")), "Missing workflow step", "corrupt")
     if kind in {"disposition", "objection"}:
+        require(row["parents"] == [row[field]], "Ambiguous annotation target", "corrupt")
         require(nonempty(row.get("reason")), "A reason is required", "corrupt")
+    if kind == "external_file":
+        from .inspection import check_external_link
+
+        check_external_link(row)
+    if kind == lean_graph.DECLARATION:
+        require(row["parents"] == [row.get("project")], "Missing project link", "corrupt")
+    if kind in {"science_statement", "science_assumption"} and "declaration" in row:
+        require(row["parents"] == [row["declaration"]], "Missing declaration link", "corrupt")
 
 
-def orient(records, by_kind):
-    """Return {record: logical dependencies} for every visible record."""
-    dependencies = defaultdict(set)
-    for key, row in records.items():
-        kind = row["kind"]
-        direct = dependencies[key]
+def links(row):
+    """Orient parent links once. Keep other citations for scoped lookups only."""
+    check_index_fields(row)
+    kind = row["kind"]
+    if kind == lean_graph.PROJECT:
+        for key in lean_graph.project_references(row):
+            yield key, "reference"
+    for parent in row["parents"]:
         if kind in ANNOTATIONS:
-            dependencies[row[ANNOTATIONS[kind]]].add(key)
-        elif kind in ARGUMENTS:
-            target = row[ARGUMENTS[kind]]
-            direct.update(set(row["parents"]) - {target})
-            dependencies[target].add(key)
-        elif kind in SUPERSEDES:
-            direct.update(set(row["parents"]) - {row.get(SUPERSEDES[kind])})
+            yield parent, "reverse" if parent == row[ANNOTATIONS[kind]] else "citation"
+        elif kind in ARGUMENTS and parent == row[ARGUMENTS[kind]]:
+            yield parent, "reverse"
+        elif kind in SUPERSEDES and parent == row.get(SUPERSEDES[kind]):
+            yield parent, "citation"
         else:
-            direct.update(row["parents"])
-    for declaration, used in lean_graph.declaration_edges(by_kind, records):
-        dependencies[declaration].add(used)
-    return dependencies
+            yield parent, "direct"
+
+
+class Lookup(dict):
+    """Memoize a keyed question within a view. Iteration covers cached answers only."""
+
+    def __init__(self, load):
+        super().__init__()
+        self.load = load
+
+    def __missing__(self, key):
+        self[key] = value = self.load(key)
+        return value
+
+
+class _Records(Mapping):
+    """Limit every query to the committed prefix visible when this view opened.
+
+    An idle view holds no read transaction, so it cannot block a publisher.
+    A view inside a batch borrows that transaction until the batch ends.
+    """
+
+    def __init__(self, store):
+        self.db = store._local_db
+        if self.db is None:
+            self.db = store._connect()
+            weakref.finalize(self, self.db.close)
+        self.loaded = {}
+        self.limit, self.count = self.query(
+            "SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='records'),0), "
+            "(SELECT count(*) FROM records)"
+        )[0]
+
+    def query(self, sql, args=()):
+        with _database_errors():
+            return self.db.execute(sql, args).fetchall()
+
+    def __iter__(self):
+        # Materialize before yielding to the caller so a paused iteration
+        # never holds a SQLite read lock across an unrelated publication.
+        return iter([key for (key,) in self.query(self.inventory_sql, (self.limit,))])
+
+    inventory_sql = "SELECT id FROM records WHERE kind != 'verdict' AND seq<=? ORDER BY id"
+
+    def snapshot(self):
+        """Hash the same sorted JSON list as before, streaming just the indexed IDs."""
+        checksum = hashlib.sha256(b"[")
+        separator = b""
+        with _database_errors():
+            cursor = self.db.execute(self.inventory_sql, (self.limit,))
+            while rows := cursor.fetchmany(512):
+                checksum.update(separator)
+                checksum.update(canonical([key for (key,) in rows])[1:-1])
+                separator = b","
+        checksum.update(b"]")
+        return checksum.hexdigest()
+
+    def __len__(self):
+        return (
+            self.count
+            - self.query(
+                "SELECT count(*) FROM records WHERE kind='verdict' AND seq<=?", (self.limit,)
+            )[0][0]
+        )
+
+    def load(self, key, kind, body, *, cache=True):
+        if key in self.loaded:
+            return self.loaded[key]
+        row = _decode(key, body)
+        require(row["kind"] == kind, f"Incorrect kind for {key}", "corrupt")
+        check_index_fields(row)
+        if cache:
+            self.loaded[key] = row
+        return row
+
+    def scan(self):
+        """Check the inventory in ID order without retaining every record in memory."""
+        last = ""
+        while rows := self.query(
+            "SELECT id,kind,body FROM records WHERE kind != 'verdict' AND seq<=? "
+            "AND id>? ORDER BY id LIMIT 128",
+            (self.limit, last),
+        ):
+            for row in rows:
+                yield self.load(*row, cache=False)
+            last = rows[-1][0]
+
+    def __getitem__(self, key):
+        if key in self.loaded:
+            return self.loaded[key]
+        found = self.query(
+            "SELECT id,kind,body FROM records WHERE id=? AND seq<=? AND kind != 'verdict'",
+            (key, self.limit),
+        )
+        if not found:
+            raise KeyError(key)
+        return self.load(*found[0])
+
+    def of_kind(self, kind):
+        if kind == VERDICT:
+            return []
+        rows = self.query(
+            "SELECT id,kind,body FROM records WHERE kind=? AND seq<=? ORDER BY id",
+            (kind, self.limit),
+        )
+        return [self.load(*row) for row in rows]
 
 
 class View:
     def __init__(self, store):
         self.store = store
-        self.records = {}
-        self.verdict_ids = set()
-        self.errors = {}
-        self.by_kind = defaultdict(list)
-        self.challenges = defaultdict(list)
-        self.dispositions = defaultdict(list)
-        rows = self._read(store.ids())
-        self.archived = archived(rows)
-        for key in sorted(rows):
-            row = rows[key]
-            if row["kind"] == VERDICT:
-                self.verdict_ids.add(key)
-                continue
-            self.records[key] = row
-            self.by_kind[row["kind"]].append(row)
-            if row["kind"] == "objection":
-                self.challenges[row["target"]].append(row)
-            elif row["kind"] == "disposition":
-                self.dispositions[row["objection"]].append(row)
-        self.inventory = sorted(self.records.keys() | self.errors.keys())
-        self.snapshot = digest(canonical(self.inventory))
-        self.dependencies = orient(self.records, self.by_kind)
-        self.consumers = defaultdict(set)
-        for child, parents in self.dependencies.items():
-            for parent in parents:
-                self.consumers[parent].add(child)
+        self.records = _Records(store)
+        self.by_kind = Lookup(self.records.of_kind)
+        self._projects = set()
+        self._uses = defaultdict(set)
+        self._users = defaultdict(set)
 
-    def _read(self, ids):
-        """Read each id once, recording unreadable ones in ``errors``.
+    @cached_property
+    def inventory(self):
+        return list(self.records)
 
-        A directory listing taken while records are being published may show a
-        new record but not an older parent of it. Records are immutable and
-        cite only parents that existed before them, so the view also reads
-        every cited parent the listing omitted, recursively. A parent that is
-        not in the store stays absent and ``require_complete`` reports it.
-        """
-        rows, queue = {}, list(dict.fromkeys(ids))
-        listed, seen = set(queue), set(queue)
-        for key in queue:  # Grows while unlisted parents are found.
-            try:
-                row = self.store.get(key)
-            except (Error, KeyError, TypeError) as exc:
-                if key not in listed and getattr(exc, "code", None) == "not_found":
-                    continue
-                self.errors[key] = Error("corrupt", f"Unreadable record {key}: {exc}")
-                continue
-            for parent in row["parents"]:
-                if parent not in seen:
-                    seen.add(parent)
-                    queue.append(parent)
-            try:
-                check_index_fields(row)
-            except (Error, KeyError, TypeError) as exc:
-                self.errors[key] = Error("corrupt", f"Unreadable record {key}: {exc}")
-                continue
-            rows[key] = row
-        return rows
+    @cached_property
+    def snapshot(self):
+        return self.records.snapshot()
+
+    @cached_property
+    def archived(self):
+        counts = dict(
+            self.records.query(
+                "SELECT archived,count(*) FROM records WHERE archived IS NOT NULL AND seq<=? "
+                "GROUP BY archived",
+                (self.records.limit,),
+            )
+        )
+        return {"records": counts, "check_with": ARCHIVE} if counts else None
 
     def notice(self):
-        """Report fields telling a reader the store holds records only revision ARCHIVE checks."""
         return {"archived": self.archived} if self.archived else {}
 
     def get(self, key):
-        if key in self.errors:
-            raise self.errors[key]
-        if key not in self.records:
-            raise Error("not_found", f"Record {key} unavailable in snapshot {self.snapshot}")
-        return self.records[key]
+        try:
+            return self.records[key]
+        except KeyError:
+            raise Error(
+                "not_found", f"Record {key} unavailable in snapshot {self.snapshot}"
+            ) from None
 
     def require_complete(self):
-        """Block launches that could duplicate missing work or reuse an older binding."""
-        require(not self.errors, f"Unreadable records: {', '.join(sorted(self.errors))}", "corrupt")
-        for row in self.records.values():
-            for parent in row["parents"]:
+        """Detect gaps in the append-only inventory before a launch or pinned read."""
+        require(self.records.limit == self.records.count, "Missing published records", "corrupt")
+
+    def has_kind(self, kind):
+        return bool(
+            self.records.query(
+                "SELECT 1 FROM records WHERE kind=? AND seq<=? LIMIT 1", (kind, self.records.limit)
+            )
+        )
+
+    def runs(self, study, name):
+        rows = self.records.query(
+            "SELECT id,kind,body FROM runs JOIN records ON seq=member "
+            "WHERE study=? AND name=? AND member<=?",
+            (study, name, self.records.limit),
+        )
+        runs = [self.records.load(*row) for row in rows]
+        for row in runs:
+            require(
+                row["kind"] == "workflow_run"
+                and row["study"] == study
+                and row.get("run_id") == name,
+                "Incorrect workflow run lookup",
+                "corrupt",
+            )
+        return runs
+
+    def related(self, kind, parent):
+        return self.related_many(kind, [parent])
+
+    def related_many(self, kind, parents):
+        """Rows of one kind citing any given parent, in canonical ID order."""
+        keys, rows = list(parents), {}
+        for start in range(0, len(keys), 500):
+            group = keys[start : start + 500]
+            slots = ",".join("?" for _ in group)
+            wanted = set(group)
+            matches = self.records.query(
+                "SELECT id,kind,body FROM records WHERE seq IN "
+                f"(SELECT member FROM links WHERE target IN ({slots}) "
+                "AND kind=? AND member<=? AND role!='reference')",
+                (*group, kind, self.records.limit),
+            )
+            for key, actual, data in matches:
+                row = self.records.load(key, actual, data)
                 require(
-                    parent in self.records or parent in self.verdict_ids,
-                    f"Record {row['id']} cites missing {parent}",
+                    actual == kind and not wanted.isdisjoint(row["parents"]),
+                    "Incorrect parent link",
                     "corrupt",
                 )
+                rows[key] = row
+        return [rows[k] for k in sorted(rows)]
+
+    def _project(self, key):
+        if key not in self._projects:
+            for child, parent in lean_graph.project_edges(self, key):
+                self._uses[child].add(parent)
+                self._users[parent].add(child)
+            self._projects.add(key)
+
+    def _linked(self, key, role):
+        return {
+            member
+            for (member,) in self.records.query(
+                "SELECT id FROM links JOIN records ON seq=member "
+                "WHERE target=? AND role=? AND member<=? AND records.kind != 'verdict'",
+                (key, role, self.records.limit),
+            )
+        }
+
+    def neighbors(self, key, *, forward=False):
+        row = self.records.get(key)
+        result = self._linked(key, "direct" if forward else "reverse")
+        if row:
+            own = "reverse" if forward else "direct"
+            result.update(parent for parent, role in links(row) if role == own)
+            if row["kind"] == lean_graph.DECLARATION:
+                self._project(row["project"])
+            elif (
+                forward
+                and row["kind"] in {"science_statement", "science_assumption"}
+                and "declaration" in row
+            ):
+                self._project(self.get(row["declaration"])["project"])
+        if forward:
+            for project in self._linked(key, "reference"):
+                self._project(project)
+            result.update(self._users[key])
+        else:
+            result.update(self._uses[key])
+        return result
 
     def blob(self, key):
         return self.store.blob(key)
@@ -191,8 +352,8 @@ class View:
     def disputes(self, *keys):
         result = []
         for key in keys:
-            for objection in self.challenges[key]:
-                resolutions = self.dispositions[objection["id"]]
+            for objection in self.related("objection", key):
+                resolutions = self.related("disposition", objection["id"])
                 result.append(
                     {
                         "id": objection["id"],
@@ -205,21 +366,19 @@ class View:
 
     def walk(self, key, *, forward=False, by_digest=False):
         if by_digest:
-            matches = [f for f in lineage.references(self, self.records) if f["digest"] == key]
+            matches = [f for f in lineage.references(self) if f["digest"] == key]
             require(matches, f"No file references for digest {key}", "not_found")
             roots = sorted({f["record"] for f in matches})
         else:
-            if key not in self.errors:
-                self.get(key)
+            self.get(key)
             roots = [key]
-        graph = self.consumers if forward else self.dependencies
         todo, seen, edges = roots, set(), []
         while todo:
             current = todo.pop()
             if current in seen:
                 continue
             seen.add(current)
-            for other in sorted(graph[current]):
+            for other in sorted(self.neighbors(current, forward=forward)):
                 edges.append([current, other])
                 todo.append(other)
         return {
@@ -229,6 +388,5 @@ class View:
             **({"matches": matches} if by_digest else {}),
             "records": sorted(seen),
             "edges": edges,
-            "missing": sorted(seen - self.records.keys()),
-            "unreadable_records": sorted(self.errors),
+            "missing": sorted(k for k in seen if k not in self.records),
         }

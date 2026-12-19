@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 from . import lean_project, science_lean
-from .records import require, typed
+from .records import nonempty, require, typed
 from .store import SCHEMA, Error, canonical, digest, parse
 
 _MARK = b"-- Praxic export "
@@ -164,12 +164,39 @@ def _restate(text, symbols, reserved):
     return science_lean._SYMBOL.sub(name, text)
 
 
+def local_names(view, project):
+    """Resolve declarations and their own scientific objects within this project version."""
+    declarations, names = {}, {}
+    for row in view.related("lean_declaration", project["id"]):
+        require(
+            row["project"] == project["id"] and nonempty(row.get("name")),
+            "Invalid Lean declaration name or project",
+            "corrupt",
+        )
+        name = row["name"]
+        require(name not in declarations, "Conflicting Lean declaration records", "corrupt")
+        declarations[name] = row
+        names[row["id"]] = name
+    objects = dict(project["targets"])
+    for kind in ("science_statement", "science_assumption"):
+        for row in view.related_many(kind, names):
+            require(
+                row.get("declaration") in names,
+                "Invalid Lean object declaration",
+                "corrupt",
+            )
+            known = objects.setdefault(names[row["declaration"]], row["id"])
+            require(known == row["id"], "Conflicting Lean object mappings", "corrupt")
+    return declarations, objects
+
+
 def _module(view, spec, origins=None):
     """Render from pinned IDs, independently of subsequent withdrawals and new proofs."""
     module = spec["module"]
     require(_NAME.fullmatch(module) and module != "PraxicData", "Use a simple Lean module name")
     files, bindings, imports, lines = {}, {}, set(), []
     emitted = {}
+    carried = set()
     modern = True
     current = spec.get("version") == VERSION
 
@@ -198,22 +225,21 @@ def _module(view, spec, origins=None):
         project = typed(view, decl["project"], "lean_project")
         require(not decl["info"]["private"], "Choose a public declaration for export")
         modern = modern and decl["info"]["module_system"]
-        for path, blob in project["files"].items():
-            if (path.endswith(".lean") and path != "lakefile.lean") or path.startswith(".lake/"):
-                _include(files, path, view.blob(blob))
-                if origins is not None:
-                    origins.setdefault(path, project["id"])
-        # A previous proof travels with its original modules. Reuse its premises'
-        # identities too, even if a later author refers to those names directly.
-        original_objects = dict(project["targets"])
-        for kind in ("science_statement", "science_assumption"):
-            for row in view.by_kind[kind]:
-                source = view.records.get(row.get("declaration"))
-                if source and source["project"] == project["id"]:
-                    original_objects[source["name"]] = row["id"]
-        for name, key in original_objects.items():
-            item = {"object": key, "role": "previous"}
-            require(bindings.setdefault(name, item) == item, "Conflicting previous declarations")
+        if project["id"] not in carried:
+            carried.add(project["id"])
+            for path, blob in project["files"].items():
+                source = path.endswith(".lean") and path != "lakefile.lean"
+                if source or path.startswith(".lake/"):
+                    _include(files, path, view.blob(blob))
+                    if origins is not None:
+                        origins.setdefault(path, project["id"])
+            # Carry the identities of the previous project's premises too.
+            _, original_objects = local_names(view, project)
+            for name, key in original_objects.items():
+                item = {"object": key, "role": "previous"}
+                require(
+                    bindings.setdefault(name, item) == item, "Conflicting previous declarations"
+                )
         imports.add(decl["info"]["module"])
         return "_root_." + decl["name"]
 
@@ -251,7 +277,7 @@ def _module(view, spec, origins=None):
                     proof["kind"] == "lean_proof"
                     and any(
                         j["target"] == key and j.get("proof") == proof["id"]
-                        for j in view.by_kind["science_justification"]
+                        for j in view.related("science_justification", key)
                     ),
                     "Wrong conclusion in imported proof",
                 )

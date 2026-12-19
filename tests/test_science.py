@@ -1,4 +1,5 @@
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -304,14 +305,16 @@ class ScienceTest(unittest.TestCase):
     def test_missing_retraction_changes_the_inventory_even_without_dangling_links(self):
         g = self.graph
         key = g.assume("An unchecked premise", "True", scope=self.scope)
+        earlier = self.root / "before-withdrawal"
+        shutil.copytree(g.store.path, earlier / ".praxic")
         withdrawal = g.retract(key, reason="Withdrew the source")
         snapshot = g.status(key)["snapshot"]
         self.assertEqual(g.status(key, snapshot=snapshot)["status"], "retracted")
         self.assertIn(withdrawal, g.trace(key, snapshot=snapshot)["records"])
-        (g.store.path / "records" / f"{withdrawal}.json").unlink()
-        # A retraction points to its target. The target cannot know about a missing retraction.
-        self.assertEqual(g.status(key)["status"], "unchecked")
-        for query in (g.status, g.trace, g.impact):
+        # A consistent earlier copy has no dangling links to reveal the missing withdrawal.
+        stale = Science(earlier)
+        self.assertEqual(stale.status(key)["status"], "unchecked")
+        for query in (stale.status, stale.trace, stale.impact):
             with self.assertRaises(Error) as failure:
                 query(key, snapshot=snapshot)
             self.assertEqual(failure.exception.code, "snapshot_mismatch")
@@ -321,7 +324,7 @@ class ScienceTest(unittest.TestCase):
             "-m",
             "praxic_evidence",
             "--root",
-            self.root,
+            earlier,
             "science",
             "trace",
             key,

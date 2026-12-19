@@ -9,8 +9,8 @@ a new request reused a binding, with any identity ``drift`` and no timing.
 
 Every lookup re-reads the producer request, execution, artifacts and blob
 bytes, and refuses (``corrupt``) rather than reuse anything it cannot verify.
-Because a missing or unreadable record could be a newer binding, lookup and
-publish refuse when the view has unreadable records or dangling parents.
+A newer binding could be missing. Lookup and publication reject gaps in
+publication order and check the binding records they read.
 
 The caller holds the study lock around ``publish`` and ``hit`` and passes a
 view built under that lock. Policy (``off``, ``read_only``, ``refresh``) is
@@ -290,7 +290,7 @@ def publish(store, view, request: dict, execution: dict, artifacts: dict) -> dic
     reason = request.get("refresh_reason")
     if mode == "refresh" and not nonempty(reason):
         _bad("refresh requires a nonempty refresh_reason")
-    for row in view.by_kind["cache_hit"]:
+    for row in view.related("cache_hit", request["id"]):
         if row.get("request") == request["id"]:
             raise Error("cache_hit_producer", "a request served from cache cannot be bound")
     _verify(store, study, request["id"], execution["id"], artifacts)

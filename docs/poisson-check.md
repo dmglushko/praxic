@@ -8,7 +8,7 @@ python -B -m praxic_evidence.poisson_check --root /path/to/project "$TABLE_ID"
 ```
 
 With Praxic installed, use `python -I -B -m` to isolate imports from the current
-directory. The project needs only its saved `.praxic/records` and `.praxic/blobs`.
+directory. The project needs only its saved `.praxic/records.db` and `.praxic/blobs`.
 The command rebuilds the table through `tables.read`, then checks all five
 runs with HDF5 enabled. Success prints one strict JSON object with per-mesh
 errors, integer ceilings, gate decisions, residuals and reader versions.

@@ -1,8 +1,7 @@
 """Select individually addressable readings from one file or workflow manifest.
 
-A selection publishes every reading as an ordinary ``result`` record first and
-the group record last, so an interrupted request never leaves a group that
-looks complete. Display names exist only in the group record. Renaming a field
+A selection publishes each reading as an ordinary ``result`` record in the same
+transaction as its group. Display names exist only in the group. Renaming a field
 selects the same result records again. Every load and every review rereads
 the stored bytes and recomputes each member.
 
@@ -27,6 +26,7 @@ import re
 from decimal import Decimal
 
 from . import measurements
+from .graph import View
 from .records import nonempty, require, typed
 from .store import METADATA, Error, _no_duplicates, _reject_constant, canonical
 
@@ -934,29 +934,29 @@ def _require_current(view, source_id, spec):
     existing selections stay inspectable after a later decision.
     """
     review = _review(view)
-    review.view.require_complete()
     _source(review.view, source_id, spec)
     roster = (spec["csv"] or {}).get("roster")
     for role, key in [("source", source_id)] + ([("roster", roster["file"])] if roster else []):
         if role == "roster":
             typed(review.view, key, _FILE)
-        state = review.status(key)
+        review._assess([key])
         if key in review.live:
             continue
+        state = review.status(key)
         details = {"role": role, "id": key, "status": state["status"]}
-        changes = review.changes.get(key, [])
+        changes = review.changes[key]
         if key in review.issue_codes:
             code, cause = review.issue_codes[key], review.issues[key]
         elif changes:
             code = "source_withdrawn"
             details["changes"] = [c["id"] for c in changes]
             cause = f"withdrawn by {', '.join(details['changes'])}"
-        elif key in review.disputed:
+        elif review.disputed[key]:
             code, cause = "source_unavailable", "disputed by an open objection"
         else:
             code = "source_unavailable"
             blocked = sorted(set(review.references.get(key, ())) - review.live)
-            external = review.external_blockers.get(key, [])
+            external = review.external_blockers[key]
             details.update(unavailable=blocked, external=external)
             cause = (
                 f"depends on unavailable {', '.join(blocked + external)}"
@@ -1021,7 +1021,7 @@ def preview(view, source_id, *, fields, case=None, csv=None):
 
 
 def select(science, source_id, *, fields, case=None, csv=None):
-    """Validate every reading, publish each result, then publish the group.
+    """Validate every reading and publish the results and group atomically.
 
     ``fields`` maps names to decimal(), column() or metric() descriptions, in
     order. Returns the stored selection record, including its ``id``. Nothing
@@ -1031,11 +1031,17 @@ def select(science, source_id, *, fields, case=None, csv=None):
     store = science.store
     view = _require_current(store, source_id, spec)
     plan = _plan(view, source_id, spec)
-    ids = {}
-    for alias, fields_, parents in plan["members"]:
-        ids[alias] = store.add("result", science.study, fields_, parents=parents)["id"]
-    record, parents = _record(plan, spec, ids)
-    return store.add(KIND, science.study, record, parents=parents)
+    with store.batch():
+        # Another writer can withdraw the source or roster while we parse it.
+        current = View(store)
+        current.require_complete()
+        if current.records.limit != view.records.limit:
+            _require_current(store, source_id, spec)
+        ids = {}
+        for alias, fields_, parents in plan["members"]:
+            ids[alias] = store.add("result", science.study, fields_, parents=parents)["id"]
+        record, parents = _record(plan, spec, ids)
+        return store.add(KIND, science.study, record, parents=parents)
 
 
 def load(view, selection_id):

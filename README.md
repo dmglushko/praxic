@@ -8,7 +8,8 @@ finding depends on, which conclusions a correction affects, and which of them
 still have independent support.
 
 Start with the [project client and review guide](docs/core.md). Given a copy
-and independently supplied IDs, run `praxic --root copy review ID --snapshot PIN`.
+and independently supplied IDs, run `praxic --root copy verify ID --snapshot PIN`.
+For a trusted local project, `review` uses saved indexes for faster inspection.
 Add `--require supported` to gate a decision. Add `--include paths,legend` to
 trace accepted and blocked arguments to individual readings. The same operations
 are available in Python through `from praxic_evidence import client as px` and `px.open("copy")`.
@@ -64,6 +65,10 @@ For a separate installation use `python3 -m venv /path/to/venv` and
 `/path/to/venv/bin/python -m pip install .`. The console command is
 `/path/to/venv/bin/praxic`. The core needs only the Python standard library.
 Install Lean separately for proofs.
+
+New projects need Python's standard `sqlite3` module. Projects with separate
+JSON record files stay untouched. Open them with revision `8b3fae0`. See
+[storage and recovery](docs/architecture.md#storage-and-identity).
 
 ## Read the record
 

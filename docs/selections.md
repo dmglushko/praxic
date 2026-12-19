@@ -33,7 +33,7 @@ instance or a read view and immutable IDs.
 
 | Function | Effect |
 |---|---|
-| `select(science, source, *, fields, case=None, csv=None)` | Check every reading, publish each Result, then publish the group |
+| `select(science, source, *, fields, case=None, csv=None)` | Check every reading and commit all Results with the group |
 | `preview(view, source, *, fields, case=None, csv=None)` | Compute the same readings and coverage without writing |
 | `load(view, selection)` | Recompute every member from the stored bytes and return the group |
 | `legend(view, result)` | Describe one reading from saved records only, without reading a blob |
@@ -197,8 +197,9 @@ nothing.
 | `source_withdrawn` | The file Result or experiment itself was retracted or superseded |
 | `source_unavailable` | It is disputed, blocked by external evidence or depends on an unavailable record |
 
-An unreadable record anywhere in the inventory takes precedence over a
-withdrawal. Both operations report `corrupt` (exit 5). Comparison tables
+A gap in publication order or an unreadable record encountered while
+checking the source causes `corrupt` (exit 5). Unrelated records are
+checked during full verification. Comparison tables
 check the inputs of the actual producer and the selected node’s outputs,
 including cache hits. Poisson tables check each metrics file and solver
 metadata file. Discrediting any of these acquisitions blocks new readings.
@@ -251,9 +252,10 @@ reading, unlike the field name.
 ## What is checked on every read
 
 `select` and `preview` parse each source once and refuse the whole request
-if any reading fails. `select` publishes members first and the group last.
-An interrupted request can leave some members, which are valid individual
-readings, but no group. Repeating the request reuses those members.
+if any reading fails. If another writer commits during preparation,
+`select` rechecks the source and roster in the write transaction. The new
+members and group become visible together. An interruption before commit
+leaves all previously published readings intact.
 
 `load` normalizes the stored specification again, recomputes every member
 from the source bytes, and requires each member record, the order, the

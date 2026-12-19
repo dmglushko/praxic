@@ -9,6 +9,7 @@ record the evidence that changed the decision.
 isolated Python 3.11+ standard-library CLI, immutable JSON records,
 SHA-256 blobs and an in-memory index. Keep submission retries distinct
 from intentional repetitions. Inspection never executes project code.
+[D28](#d28-batch-records-and-index-direct-links) updates the storage design.
 
 The first milestone runs a small generator and traces an accuracy claim
 into a second study. A file can retain its correct digest while an agent
@@ -396,3 +397,53 @@ at upright and LQR state weights (10,100,100,1,1,1), input weight 0.01,
 with commands clipped at 20 N. Revisit if performance saturates or failures
 dominate. Testing swing-up or applying commands after measured delays remains
 untested. The current timing comparison only screens candidates by latency.
+
+## D28. Batch records and index direct links
+
+**Adopted.** Keep canonical JSON, record IDs, inventory pins and loose
+blobs. Put records in one SQLite database using Python's standard library.
+Append each logical group and its lookups in one transaction. Reuse the
+last parent check within that transaction. Index kinds, direct links and
+workflow run names. Resolve Lean dependencies only within projects reached
+by a query. Keep scientific interpretation in the readers.
+
+The storage study at `656ccc5` on `dm/storage-lab` isolated the cost of
+syncing each record separately and decoding the project for every query.
+The local check on WSL with Python 3.14 used a keyed CSV with 5,000
+readings, an unrelated study and a cached workflow step. One in-process
+run on `8b3fae0` took 67.9 s to select the readings, 944 ms to review a
+pinned claim about one reading and 398 ms to withdraw the file and read
+its status. Three runs during development took 0.75 to 0.94 s, 18 to 19 ms
+and 18 to 30 ms respectively. These timings exclude interpreter startup,
+initial capture and independent verification. Other workloads and
+filesystems may give different results.
+
+In a separate 135 MB project, 1,024 unrelated notes each contained
+128 KiB of text. A pinned review decoded one claim. The Linux process
+read counter increased by 386 KB, including the inventory and SQLite
+metadata. Independent verification checked the entire inventory in 1.7 s.
+
+A database fingerprint stored elsewhere would read the entire database
+on each check and could fall out of sync after a crash. It also complicates
+copying a project. Keeping blobs loose avoids the second database used in
+the study. Compression, cached CSV cells and stored Lean dependency graphs
+would add format or invalidation rules. Revisit those choices only if a
+representative study shows that disk space, parsing or project resolution
+dominates its cost.
+
+Local queries check the records they reach and trust local lookups. A
+missing lookup can hide a withdrawal. The inventory pin alone cannot
+authenticate an index. Verification and rebuild scan canonical records,
+check parents and reconstruct lookups independently of the sender.
+An edited handoff with the withdrawal mislabeled and both lookup tables
+removed still returned the withdrawal during verification. A process
+killed during a batch left only the previous commit after recovery.
+Computing a pin still reads all eligible IDs in sorted order. Keeping that
+cost on requests for a snapshot preserves existing pins without sorting
+and hashing the inventory on every append.
+
+This replaces the loose record format from [D10](#d10-start-with-a-local-recorder-and-evidence-checker).
+Opening a legacy project fails with `legacy_store`. Keep using `8b3fae0`
+for those directories. There is no automatic conversion. A trace raises
+`corrupt` when it encounters damaged bytes. It no longer reports a
+project-wide `unreadable_records` list. See [storage and recovery](architecture.md#storage-and-identity).

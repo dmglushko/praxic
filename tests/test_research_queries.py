@@ -250,7 +250,7 @@ class ProofPathsTest(unittest.TestCase):
         copy = work / "transfer"
         transfer = command(src, "export", downstream, copy, "--snapshot", snap)
         self.assertEqual(transfer["snapshot"], snap)
-        self.assertEqual({p.name for p in (copy / ".praxic").iterdir()}, {"records", "blobs"})
+        self.assertEqual({p.name for p in (copy / ".praxic").iterdir()}, {"records.db", "blobs"})
         with self.assertRaisesRegex(Error, "limit is 2"):
             Science(copy).replay_all(toolchain=toolchain, max_proofs=2)
         audit = command(copy, "replay", "--all", "--snapshot", snap, "--toolchain", toolchain)
@@ -259,7 +259,7 @@ class ProofPathsTest(unittest.TestCase):
         self.assertEqual(audit["replayed_proofs"], 3)
         self.assertFalse(audit["live"][control]["supported"])
         self.assertTrue(audit["live"][downstream]["supported"])
-        self.assertEqual({p.name for p in (copy / ".praxic").iterdir()}, {"records", "blobs"})
+        self.assertEqual({p.name for p in (copy / ".praxic").iterdir()}, {"records.db", "blobs"})
         moved = Science(copy)
         moved.retract(a, reason="unavailable")
         self.assertEqual(moved.brief(downstream)["assumptions"][0]["id"], b)

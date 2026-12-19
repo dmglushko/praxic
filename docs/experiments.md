@@ -83,8 +83,8 @@ The project history reserves these names even when the launch directories
 are absent. A moved project can still inspect an old attempt by ID. To run
 in a different location, work on a copy and choose a new name. Repeating
 the old name there raises `run_conflict` before a manager starts.
-Reading a handoff keeps it unchanged. The first write to a copy restores
-the temporary and lock directories automatically.
+Reading a handoff keeps it unchanged. Writes restore temporary and lock
+directories as needed.
 
 - `plan.run("n50")` again recovers completed work. It does not create new
   scientific timings. `plan.history()` groups attempts and failures by

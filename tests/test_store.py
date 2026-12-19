@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from praxic_evidence.store import Error, Store, canonical, digest, parse
+from tests.record_damage import record_db, replace_body
 
 EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
@@ -88,9 +89,17 @@ class StoreTest(unittest.TestCase):
     def test_init_is_idempotent(self):
         self.store.init()
         self.assertEqual(
-            sorted(os.listdir(self.root / ".praxic")), ["blobs", "locks", "records", "tmp"]
+            sorted(os.listdir(self.root / ".praxic")), ["blobs", "locks", "records.db", "tmp"]
         )
         self.assertEqual(self.store.ids(), [])
+
+    def test_reading_a_wal_database_does_not_create_sidecars(self):
+        with record_db(self.store) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+        before = set(self.store.path.iterdir())
+        with self.assertRaises(Error):
+            self.store.ids()
+        self.assertEqual(set(self.store.path.iterdir()), before)
 
     def test_partial_evidence_is_not_a_writable_handoff(self):
         base = self.store.path
@@ -100,7 +109,27 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(Error) as ctx, self.store.lock("k"):
             pass
         self.assertEqual(ctx.exception.code, "not_initialized")
-        self.assertEqual(os.listdir(base), ["records"])
+        self.assertEqual(os.listdir(base), ["records.db"])
+
+    def test_loose_records_are_never_silently_replaced_or_mixed(self):
+        project = self.root / "legacy"
+        store = Store(project)
+        records = store.path / "records"
+        records.mkdir(parents=True)
+        for name in ("blobs", "locks", "tmp"):
+            (store.path / name).mkdir()
+        data = canonical({"kind": "note", "schema": 1, "study": "s", "parents": []})
+        original = records / f"{digest(data)}.json"
+        original.write_bytes(data)
+        self.assertEqual(self.code(store.init), "legacy_store")
+        self.assertEqual(self.code(store.ids), "legacy_store")
+        self.assertEqual(self.code(store.add, "note", "s", {}), "legacy_store")
+        self.assertEqual(self.code(store.put_blob, b"new"), "legacy_store")
+        with self.assertRaises(Error) as caught, store.lock("token"):
+            pass
+        self.assertEqual(caught.exception.code, "legacy_store")
+        self.assertEqual([p for p in store.path.rglob("*") if p.is_file()], [original])
+        self.assertEqual(original.read_bytes(), data)
 
     def test_blob_round_trip_and_corruption(self):
         blob_id = self.store.put_blob(b"hello")
@@ -133,7 +162,8 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(record, expected)
         self.assertEqual(record_id, digest(canonical(expected)))
         self.assertEqual(self.store.get(record_id), dict(expected, id=record_id))
-        stored = (self.root / ".praxic" / "records" / f"{record_id}.json").read_bytes()
+        with record_db(self.store) as db:
+            (stored,) = db.execute("SELECT body FROM records WHERE id = ?", (record_id,)).fetchone()
         self.assertEqual(stored, canonical(expected))
         self.assertEqual(self.store.ids(), sorted([first["id"], record_id]))
         again = self.store.add(
@@ -176,7 +206,10 @@ class StoreTest(unittest.TestCase):
         def plant(value: object | bytes) -> str:
             data = value if isinstance(value, bytes) else canonical(value)
             record_id = digest(data)
-            (self.root / ".praxic" / "records" / f"{record_id}.json").write_bytes(data)
+            with record_db(self.store) as db:
+                db.execute(
+                    "INSERT INTO records (id, kind, body) VALUES (?, 'note', ?)", (record_id, data)
+                )
             return record_id
 
         good = {"schema": 1, "kind": "note", "study": "s", "parents": []}
@@ -199,18 +232,16 @@ class StoreTest(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(self.code(self.store.get, plant(value)), "corrupt")
         record_id = self.store.add("note", "s", {"text": "x"})["id"]
-        path = self.root / ".praxic" / "records" / f"{record_id}.json"
-        os.chmod(path, 0o644)
-        path.write_bytes(path.read_bytes().replace(b'"x"', b'"y"'))
+        replace_body(self.store, record_id, canonical(dict(good, text="y")))
         self.assertEqual(self.code(self.store.get, record_id), "corrupt")
+        self.assertEqual(self.code(self.store.add, "note", "s", {"text": "x"}), "corrupt")
         self.assertEqual(self.code(self.store.get, digest(b"none")), "not_found")
         self.assertEqual(self.code(self.store.get, record_id.upper()), "invalid_id")
 
     def test_ids_ignores_unrelated_names(self):
-        records = self.root / ".praxic" / "records"
-        (records / "notes.txt").write_text("x")
-        (records / f"{'A' * 64}.json").write_text("x")
-        (records / f"{'a' * 64}.json.tmp").write_text("x")
+        (self.store.path / "notes.txt").write_text("x")
+        (self.store.path / f"{'a' * 64}.json").write_text("x")
+        (self.store.path / "records.db.tmp").write_text("x")
         self.assertEqual(self.store.ids(), [])
 
     def test_symbolic_links_are_rejected(self):
@@ -227,15 +258,35 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.code(linked.ids), "unsafe_path")
         self.assertEqual(self.code(linked.init), "unsafe_path")
 
-        os.rename(self.root / ".praxic" / "records", self.root / "records-real")
-        os.symlink(self.root / "records-real", self.root / ".praxic" / "records")
+        db = self.store.path / "records.db"
+        db.rename(self.root / "records-real")
+        db.symlink_to(self.root / "records-real")
         self.assertEqual(self.code(self.store.ids), "unsafe_path")
         self.assertEqual(self.code(self.store.add, "note", "s", {}), "unsafe_path")
+        self.assertEqual(self.code(self.store.init), "unsafe_path")
 
     def test_special_files_are_rejected(self):
         fifo = self.root / ".praxic" / "blobs" / digest(b"fifo")
         os.mkfifo(fifo)
         self.assertEqual(self.code(self.store.blob, fifo.name), "unsafe_path")
+        db = self.store.path / "records.db"
+        db.unlink()
+        os.mkfifo(db)
+        self.assertEqual(self.code(self.store.ids), "unsafe_path")
+
+    def test_database_and_sidecars_cannot_alias_other_files(self):
+        secret = self.root / "outside"
+        secret.write_bytes(b"untouched")
+        for suffix in ("-journal", "-wal", "-shm"):
+            with self.subTest(suffix=suffix):
+                link = self.store.path / ("records.db" + suffix)
+                link.symlink_to(secret)
+                self.assertEqual(self.code(self.store.ids), "unsafe_path")
+                self.assertEqual(self.code(self.store.add, "note", "s", {}), "unsafe_path")
+                self.assertEqual(secret.read_bytes(), b"untouched")
+                link.unlink()
+        os.link(self.store.path / "records.db", self.root / "database-alias")
+        self.assertEqual(self.code(self.store.add, "note", "s", {}), "unsafe_path")
 
     def test_lock_excludes_and_forbids_nesting(self):
         events = []

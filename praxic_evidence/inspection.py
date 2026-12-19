@@ -2,7 +2,7 @@
 
 import hashlib
 import re
-from collections import OrderedDict, defaultdict
+from collections import OrderedDict
 from copy import copy
 from pathlib import Path
 
@@ -27,24 +27,6 @@ class EvidenceView(View):
         self.csv_tables = OrderedDict()
         self.documents = OrderedDict()
         self.failures = {}
-        self.external = defaultdict(list)
-        for row in self.by_kind[EXTERNAL]:
-            target = row.get("target")
-            uses = row.get("required_for")
-            require(
-                row["parents"] == [target]
-                and nonempty(row.get("name"))
-                and isinstance(row.get("sha256"), str)
-                and re.fullmatch("[0-9a-f]{64}", row["sha256"])
-                and type(row.get("size")) is int
-                and row["size"] >= 0
-                and isinstance(uses, list)
-                and all(isinstance(s, str) and s in ACTIONS for s in uses)
-                and sorted(set(uses)) == uses,
-                "Invalid external evidence link",
-                "corrupt",
-            )
-            self.external[target].append(row)
 
     def context(self):
         """Inspect contextual records without counting unrelated problems as proof failures."""
@@ -70,6 +52,24 @@ class EvidenceView(View):
             self._bytes[key] = data
             self._size += len(data)
         return data
+
+
+def check_external_link(row):
+    """Check all the fields a review uses to identify and resolve an external file."""
+    uses = row.get("required_for")
+    require(
+        row["parents"] == [row.get("target")]
+        and nonempty(row.get("name"))
+        and isinstance(row.get("sha256"), str)
+        and re.fullmatch("[0-9a-f]{64}", row["sha256"])
+        and type(row.get("size")) is int
+        and row["size"] >= 0
+        and isinstance(uses, list)
+        and all(isinstance(s, str) and s in ACTIONS for s in uses)
+        and sorted(set(uses)) == uses,
+        "Invalid external evidence link",
+        "corrupt",
+    )
 
 
 def file_identity(path):

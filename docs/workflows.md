@@ -124,8 +124,11 @@ resumes cost no additional launch. The remaining time caps each command's
 `timeout` (default 3600 seconds). Exhaustion refuses a launch with
 `budget_exceeded`. A new run has its own budget.
 
-Praxic records an attempt before launch. The worker can outlive the
-coordinator. Inspect `flow status RUN_ID` in the same study before acting.
+Praxic commits an attempt before launch. The worker can outlive the
+coordinator and saves its own outcome. The coordinator commits the step
+receipt, artifact records and any new cache binding together. If this
+last transaction is interrupted, the worker's outcome remains available.
+Inspect `flow status RUN_ID` in the same study before acting.
 
 | Status | Next action |
 | --- | --- |
