@@ -373,7 +373,7 @@ class ReproduceTest(Base):
         sibling = p.run_file(self.cold, "tick", "clock", scope=self.scope)
         value = p.select(fixed, fields={"v": client.decimal("", unit="ticks", metric="fixed")})["v"]
         claim = p.state("Seven", f"{client.readout(value)} = 7", scope=self.scope, lean=False)
-        p.check(p.bind(claim, using=[value]), "h0", toolchain=os.environ["PRAXIC_LEAN_TOOLCHAIN"])
+        p.prove(claim, "h0", using=[value], toolchain=os.environ["PRAXIC_LEAN_TOOLCHAIN"])
         self.assertTrue(p.review(claim).supported)
         pin = p.snapshot()
         (self.g.store.path / "blobs" / sibling.record.sha256).unlink()

@@ -7,20 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import (
-    __version__,
-    benchmark,
-    brief,
-    capture,
-    formal,
-    lineage,
-    measurements,
-    records,
-    targets,
-    workflow,
-)
-from .evaluate import Evaluator
-from .graph import View
+from . import __version__, capture, records, science_lean, workflow
 from .policy import Policy
 from .records import require
 from .science import Science
@@ -42,7 +29,7 @@ def parser():
         prog="praxic",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
-            "Capture computational evidence and check scoped claims.\n\n"
+            "Capture computational evidence and check scientific findings.\n\n"
             "Read a finding without running code\n"
             "  praxic --root COPY review ID --snapshot PIN\n"
             "  praxic --root COPY --json review ID --snapshot PIN --include paths,legend\n\n"
@@ -142,24 +129,30 @@ def parser():
         ("status", "Inspect an object and its current proof paths"),
         ("trace", "Trace a statement to its premises and experiments"),
         ("impact", "Find downstream dependencies"),
-        ("inputs", "Inspect a fixed Lean challenge and its direct premises"),
         ("lean-source", "Read a declaration and its original Lean module"),
     ):
         query = actions.add_parser(action, help=purpose)
         query.add_argument("key")
-        if action != "inputs":
-            query.add_argument("--snapshot", help="Require this exact record inventory digest")
+        query.add_argument("--snapshot", help="Require this exact record inventory digest")
         if action in ("trace", "impact"):
             query.add_argument("--files", action="store_true", help="Include the file inventory")
         if action == "impact":
             query.add_argument(
                 "--digest", action="store_true", help="Start at all uses of a file digest"
             )
-    check = actions.add_parser("check", help="Check a Lean proof term against a fixed binding")
-    check.add_argument("key")
-    check.add_argument("--proof", type=Path, required=True)
-    check.add_argument("--toolchain", type=Path, required=True)
-    replay = actions.add_parser("replay", help="Recheck saved proof terms without writing records")
+    for action, purpose in (
+        ("prove", "Prove a statement from ordered premises with one Lean term"),
+        ("proof-source", "Show the Lean module prove would compile, without running Lean"),
+    ):
+        prove = actions.add_parser(action, help=purpose)
+        prove.add_argument("key", metavar="STATEMENT")
+        prove.add_argument(
+            "--using", action="append", default=[], metavar="ID", help="Next premise, in order"
+        )
+        prove.add_argument("--proof", type=Path, required=True, help="File with the Lean term")
+        if action == "prove":
+            prove.add_argument("--toolchain", type=Path, required=True)
+    replay = actions.add_parser("replay", help="Recheck saved Lean proofs without writing records")
     replay.add_argument("key", nargs="?", help="Statement ID or one saved proof ID")
     replay.add_argument(
         "--all", action="store_true", help="Audit every science proof in this project"
@@ -169,7 +162,7 @@ def parser():
     replay.add_argument(
         "--max-proofs", type=int, help="Refuse a larger audit before executing Lean"
     )
-    replay.add_argument("--timeout", type=int, help="Maximum seconds per Lean comparison")
+    replay.add_argument("--timeout", type=int, help="Maximum seconds per Lean project build")
     replay.add_argument(
         "--require-supported", action="store_true", help="Also fail without current live support"
     )
@@ -197,38 +190,6 @@ def parser():
     p = command("note", "Record an observation, decision or hypothesis")
     p.add_argument("text")
     p.add_argument("--about", action="append", default=[])
-    p = command("measure", "Extract an integer at a JSON pointer or declare a trusted value")
-    for flag in ("subject", "case", "unit", "date"):
-        p.add_argument("--" + flag, required=True)
-    p.add_argument("--artifact")
-    p.add_argument("--pointer")
-    p.add_argument("--value", type=int)
-    for name in ("assume", "audit"):
-        p = command(
-            name,
-            "Record a scoped error bound"
-            if name == "assume"
-            else "Record a correction or challenge by subject and effective dates",
-        )
-        for flag in ("subject", "unit", "reason"):
-            p.add_argument("--" + flag, required=True)
-        for flag in ("case", "since", "until"):
-            p.add_argument("--" + flag)
-        p.add_argument("--bound", type=int, required=name == "assume")
-        if name == "audit":
-            p.add_argument("--uncertain", action="store_true")
-    p = command("claim", "Claim absolute error at most a specified limit")
-    p.add_argument("measurement")
-    p.add_argument("--limit", type=int, required=True)
-    p = command("equals", "Check an exact observed value")
-    p.add_argument("measurement")
-    p.add_argument("value", type=int)
-    p = command("all", "Require every named claim")
-    p.add_argument("claims", nargs="+")
-    p = command("justify", "Apply the triangle inequality to a bounded reference")
-    p.add_argument("claim")
-    p.add_argument("--reference", required=True)
-    p.add_argument("--assumption", required=True)
     for name, field in (("object", "target"), ("dispose", "objection")):
         p = command(
             name, "Challenge a record" if name == "object" else "Record a trusted resolution"
@@ -236,54 +197,6 @@ def parser():
         p.add_argument(field)
         p.add_argument("--reason", required=True)
 
-    p = command("target", "Pin a comparison plan and the programs it declares")
-    p.add_argument("plan", type=Path)
-    p.add_argument("--supersedes")
-    p = command("approve", "Record local approval of an immutable target and the visible snapshot")
-    p.add_argument("target")
-    p.add_argument("--reason", required=True)
-    for name in ("trial", "reuse"):
-        p = command(
-            name,
-            "Run one trusted pinned command"
-            if name == "trial"
-            else "Record explicit reuse of a previous output",
-        )
-        p.add_argument("target")
-        p.add_argument("--method", choices=benchmark.METHODS, required=True)
-        p.add_argument("--case", required=True)
-        p.add_argument("--rep", type=int, required=True)
-        p.add_argument("--approval")
-        if name == "trial":
-            p.add_argument("--token")
-            p.add_argument("--retry-of")
-        else:
-            p.add_argument("--artifact", required=True)
-            p.add_argument("--reason", required=True)
-    p = command("exclude", "Account for a failed execution and its successful retry")
-    p.add_argument("execution")
-    p.add_argument("--replacement", required=True)
-    p.add_argument("--reason", required=True)
-    p = command("inventory", "Pin a separate list of expected attempts and reuses")
-    p.add_argument("target")
-    p.add_argument("file", type=Path)
-    p.add_argument("--source", required=True)
-    p = command("compare", "Claim a fixed ratio of sums of process elapsed times")
-    p.add_argument("target")
-    p.add_argument("--approval")
-    p.add_argument("--inventory")
-    p.add_argument("--scope", choices=("recorded", "fresh"), default="fresh")
-    p = command("lean-target", "Seal one or more sufficient calibration arguments for Lean")
-    p.add_argument("arguments", nargs="+", help="Justification IDs, one per claim")
-    p.add_argument("--reason", required=True)
-    command("lean-inputs", "Inspect a sealed table, challenge and default proof").add_argument(
-        "key"
-    )
-    p = command("verify-lean", "Explicitly verify and record a proof in an isolated Lean build")
-    p.add_argument("target")
-    p.add_argument("--toolchain", type=Path, required=True, help="Trusted Lean 4.37.0 release root")
-    p.add_argument("--table", type=Path, help="Exact JSON array of case and premise mappings")
-    p.add_argument("--solution", type=Path, help="Alternate Solution.lean")
     p = command("list", "Find records in all studies")
     p.add_argument("--kind")
     p.add_argument("--in-study")
@@ -300,51 +213,31 @@ def parser():
         help="Read stored bytes by digest only, without an artifact check",
     )
     for name, purpose in (
-        ("use", "Assess a claim"),
-        ("brief", "Summarize a claim and next checks"),
-        ("save", "Save an immutable assessment"),
-        ("impact", "Find downstream claims"),
-        ("trace", "Trace a claim to its sources"),
+        ("trace", "Trace an object to its premises and experiments"),
+        ("impact", "Find downstream dependencies"),
     ):
-        p = command(name, purpose)
+        p = commands.add_parser(name, help=purpose, description=purpose)
+        p.set_defaults(core=True)
         p.add_argument("key")
-        p.add_argument("--at", help="Evaluate against a saved verdict's inventory")
-        if name in {"impact", "trace"}:
-            p.add_argument("--snapshot", help="Select the scientific graph at this inventory pin")
+        p.add_argument("--snapshot", help="Require this exact record inventory digest")
+        p.add_argument(
+            "--files",
+            action="store_true",
+            help="Include paths, digests and availability of stored files",
+        )
         if name == "impact":
-            p.add_argument("--since", help="Compare against a saved verdict's inventory")
             p.add_argument(
                 "--digest",
                 action="store_true",
                 help="Find all references to this exact file digest",
             )
-        if name in {"impact", "trace"}:
-            p.add_argument(
-                "--files",
-                action="store_true",
-                help="Include paths, digests and availability of stored files",
-            )
     return app
 
 
 WRITES = {
-    "lean-target": formal.bind,
-    "verify-lean": formal.verify,
-    "target": targets.target,
-    "approve": targets.approve,
-    "trial": targets.trial,
-    "reuse": benchmark.reuse,
-    "exclude": benchmark.exclude,
-    "inventory": benchmark.inventory,
-    "compare": benchmark.compare,
     "run": capture.run,
     "import": capture.import_file,
-    "measure": measurements.measure,
     "note": records.note,
-    "claim": records.claim,
-    "equals": records.equals,
-    "all": records.conjunction,
-    "justify": records.justify,
     "object": records.objection,
     "dispose": records.disposition,
 }
@@ -445,12 +338,15 @@ def dispatch(store, study, command, **args):
             plan = graph.open_experiment(key)
             run = plan.run(args["run_id"], timeout=args["timeout"])
             return plan.report(run)
-        if action == "check":
+        if action in ("prove", "proof-source"):
             with args["proof"].open("rb") as source:
-                term = source.read(1024 * 1024 + 1)
-            return graph.check(key, term.decode(), toolchain=args["toolchain"])
-        if action == "inputs":
-            return graph.inputs(key)
+                raw = source.read(science_lean.LIMIT + 1)
+            # Check the size in bytes, so a cut cannot split a UTF-8 character.
+            require(len(raw) <= science_lean.LIMIT, "Supply a bounded Lean proof term")
+            term = raw.decode()
+            if action == "proof-source":
+                return graph.proof_source(key, term, using=args["using"])
+            return graph.prove(key, term, using=args["using"], toolchain=args["toolchain"])
         if action == "replay":
             require(
                 bool(key) != args["all"], "Specify one statement or proof ID, or --all", "usage"
@@ -491,9 +387,6 @@ def dispatch(store, study, command, **args):
         args["argv"] = args["argv"][1:]
     if command in WRITES:
         return WRITES[command](store, study, **args)
-    if command in ("assume", "audit"):
-        kind = "assumption" if command == "assume" else "audit"
-        return records.scope_record(store, study, kind, **args)
     if command == "list":
         results = []
         for key in store.ids():
@@ -506,21 +399,6 @@ def dispatch(store, study, command, **args):
                 continue
             if args["in_study"] and row["study"] != args["in_study"]:
                 continue
-            if row["kind"] == "verdict":
-                assessment = row.get("assessment")
-                if (
-                    not isinstance(assessment, dict)
-                    or not {"id", "status", "snapshot", "visible_records"} <= assessment.keys()
-                ):
-                    results.append({"id": key, "error": "corrupt"})
-                    continue
-                row = {
-                    **row,
-                    "claim": assessment["id"],
-                    "status": assessment["status"],
-                    "snapshot": assessment["snapshot"],
-                    "visible_records": assessment["visible_records"],
-                }
             results.append(
                 {
                     k: row[k]
@@ -528,18 +406,14 @@ def dispatch(store, study, command, **args):
                         "id",
                         "kind",
                         "study",
-                        "predicate",
-                        "case",
-                        "subject",
                         "status",
                         "text",
+                        "case_id",
+                        "metric",
                         "run_id",
                         "step",
                         "cache_name",
                         "scope",
-                        "claim",
-                        "snapshot",
-                        "visible_records",
                     )
                     if k in row
                 }
@@ -561,28 +435,9 @@ def dispatch(store, study, command, **args):
             "diagnostic": args["diagnostic"],
             "data": data,
         }
-    if command == "lean-inputs":
-        return formal.inputs(store, key)
     if command == "show":
         return store.get(key)
-    view = View(store, args["at"])
-    if command == "trace":
-        return lineage.describe(view, view.walk(key), files=args["files"])
-    evaluator = Evaluator(view)
-    if command == "impact":
-        before = Evaluator(View(store, args["since"])) if args["since"] else None
-        return evaluator.impact(key, before, by_digest=args["digest"])
-    if command == "save":
-        return evaluator.save(key)
-    assessment = evaluator.use(key)
-    if command == "brief":
-        return {
-            "text": brief.render(assessment),
-            "id": key,
-            "status": assessment["status"],
-            "snapshot": view.snapshot,
-        }
-    return assessment
+    raise Error("usage", f"Unknown command {command}")
 
 
 def main(argv=None):
@@ -590,10 +445,6 @@ def main(argv=None):
         args = vars(parser().parse_args(argv))
         compact = args.pop("json")
         command = args["command"]
-        if (command in {"trace", "impact"} and args.get("snapshot") is not None) or (
-            command == "impact" and args.get("files")
-        ):
-            args["core"] = True
         if args.get("core"):
             from .core_cli import run
 
@@ -608,13 +459,11 @@ def main(argv=None):
             from .research import render
 
             print(render(result))
-        elif command == "brief" and not compact:
-            print(result["text"])
         elif compact:
             print(canonical(result).decode("utf-8"))
         else:
             print(json.dumps(result, indent=2, ensure_ascii=False))
-        if command == "verify-lean" or (command == "science" and args["action"] == "check"):
+        if command == "science" and args["action"] == "prove":
             return int(result["status"] != "accepted")
         if command == "science" and args["action"] == "replay":
             return int(
@@ -622,7 +471,7 @@ def main(argv=None):
             )
         if command == "flow" and args["action"] == "run":
             return int(result["status"] != "succeeded")
-        return int(command in ("run", "trial") and result["status"] != "succeeded")
+        return int(command == "run" and result["status"] != "succeeded")
     except (
         Error,
         OSError,

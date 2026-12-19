@@ -1,4 +1,4 @@
-"""Integration controls. Every proof in this module is submitted to the real comparator."""
+"""Integration controls. Every proof in this module is checked by a real Lean toolchain."""
 
 import json
 import os
@@ -9,7 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic_evidence import comparator
+from praxic_evidence import lean_graph
+from praxic_evidence.graph import View
 from praxic_evidence.poisson import poisson_trial
 from praxic_evidence.science import Science, fact, readout
 from praxic_evidence.store import METADATA, Error, digest
@@ -40,29 +41,30 @@ class RealScienceTest(unittest.TestCase):
         self.assertEqual(report["false_limit_ppb"], 931024)
         g = Science(self.root)
         rejected = g[report["proofs"]["false_threshold"]["id"]]
-        step = rejected["comparator"]["report"]["report"]["build_solution"]
-        self.assertEqual(step["judgement"], "failure")
-        self.assertIn("931024 < 931024", step["output"]["proc"]["stdout"])
-        self.assertIn("is false", step["output"]["proc"]["stdout"])
+        self.assertEqual(rejected["kind"], "lean_attempt")
+        self.assertEqual(rejected["code"], "lean_import")
+        self.assertIn("931024 < 931024", rejected["message"])
+        self.assertIn("is false", rejected["message"])
         with patch("subprocess.run", side_effect=AssertionError("inspection executed a program")):
             first, second = report["statement"], report["downstream"]
             self.assertEqual(g.status(first)["role"], "Conclusion")
             self.assertEqual(g.status(second)["role"], "Conclusion")
-            self.assertEqual(g.status(second)["proofs"][0]["using"][0], first)
+            self.assertIn(first, g.status(second)["proofs"][0]["using"])
             self.assertEqual(len(g.status(first)["proofs"]), 2)
             self.assertEqual(g.status(first)["supports"], [report["proofs"]["alternative"]["id"]])
             self.assertEqual(g.status(report["assumptions"]["upper"])["deduction"], "unchecked")
             self.assertIn(second, g.impact(report["change"])["records"])
             self.assertIn(first, g.trace(second)["objects"])
             self.assertEqual(len({case["error_result"] for case in report["cases"]}), 5)
-            bound = g.inputs(report["proofs"]["first"]["binding"])
-            for index, case in enumerate(report["cases"], start=1):
+            used = lean_graph.usage(View(g.store), report["proofs"]["first"]["id"])
+            self.assertEqual(used["source"], "elaborated_dependencies")
+            self.assertEqual(list(used["assumptions"]), [report["assumptions"]["exact"]])
+            for case in report["cases"]:
                 key = case["error_result"]
                 self.assertIn(key, report["trace"]["objects"])
                 self.assertIn(case["degree_result"], report["trace"]["objects"])
-                self.assertEqual(bound["using"][index]["id"], key)
-                self.assertIn(str(int(key, 16)), bound["challenge"])
-                self.assertIn(f"= {case['l2_rel_ceil_ppb']}", bound["challenge"])
+                self.assertEqual(used["readings"][key]["usage"], "value")
+                self.assertEqual(g[key]["value"], case["l2_rel_ceil_ppb"])
             self.assertIn(report["experiment"], report["trace"]["objects"])
             g.retract(report["cases"][0]["degree_result"], reason="Audit the recorded degree")
             self.assertEqual(g.status(first)["status"], "supported")
@@ -75,7 +77,6 @@ class RealScienceTest(unittest.TestCase):
     def test_general_theorem_cli_and_unavailable_source(self):
         g = self.graph
         key = g.hypothesis("Addition commutes", "∀ (m n : Nat), m + n = n + m", scope="math")
-        binding = g.bind(key, using=[])
         proof = self.root / "proof.lean"
         proof.write_text("by intro m n; exact Nat.add_comm m n\n")
         invocation = [
@@ -87,21 +88,82 @@ class RealScienceTest(unittest.TestCase):
             str(self.root),
             "--json",
             "science",
-            "check",
-            binding,
+            "prove",
+            key,
             "--proof",
             str(proof),
             "--toolchain",
             str(self.toolchain),
         ]
         checked = json.loads(subprocess.run(invocation, check=True, capture_output=True).stdout)
-        self.assertTrue(comparator.valid_result(checked["comparator"]))
+        self.assertEqual(checked["status"], "accepted")
         self.assertEqual(g.status(key)["id"], key)
         self.assertEqual(g.status(key)["role"], "Conclusion")
         self.assertEqual(g.status(key)["status"], "supported")
-        (g.store.path / "blobs" / checked["solution"]).unlink()
+        files = g[checked["project"]]["files"]
+        module = next(path for path in files if path.startswith("PraxicProof_"))
+        (g.store.path / "blobs" / files[module]).unlink()
         self.assertEqual(g.status(key)["role"], "Hypothesis")
         self.assertEqual(g.status(key)["proofs"][0]["status"], "unknown")
+
+    def test_cli_prove_with_ordered_premises_and_rejection(self):
+        g = self.graph
+        a = g.assume("First", "True", scope="logic")
+        b = g.assume("Second", "1 = 1", scope="logic")
+        key = g.hypothesis("Both", "True ∧ 1 = 1", scope="logic")
+        proof = self.root / "proof.lean"
+
+        def prove(term):
+            proof.write_text(term)
+            command = [sys.executable, "-B", "-m", "praxic_evidence", "--root", str(self.root)]
+            command += ["--json", "science", "prove", key, "--using", a, "--using", b]
+            command += ["--proof", str(proof), "--toolchain", str(self.toolchain)]
+            done = subprocess.run(command, capture_output=True, text=True, check=False)
+            return done.returncode, json.loads(done.stdout)
+
+        # The order of --using decides which premise is h0.
+        code, refused = prove("⟨h1, h0⟩")
+        self.assertEqual((code, refused["status"]), (1, "rejected"))
+        self.assertEqual(g[refused["id"]]["kind"], "lean_attempt")
+        self.assertEqual(g.status(key)["role"], "Hypothesis")
+        code, checked = prove("⟨h0, h1⟩")
+        self.assertEqual((code, checked["status"]), (0, "accepted"))
+        self.assertEqual(g.status(key)["status"], "supported")
+
+    def test_ascii_inequality_means_proposition_inequality(self):
+        g = self.graph
+        key = g.hypothesis("Two differs from three", "(2 : Nat) != 3", scope="math")
+        result = g.prove(key, "by decide", using=[], toolchain=self.toolchain)
+        self.assertEqual(result["status"], "accepted")
+        self.assertEqual(g.status(key)["status"], "supported")
+        files = g[result["project"]]["files"]
+        goal = next(path for path in files if path.startswith("PraxicGoal_"))
+        text = g.store.blob(files[goal]).decode()
+        self.assertIn("(2 : Nat) ≠ 3", text)
+        self.assertNotIn("!=", text)
+
+    def test_reproving_after_a_premise_changes_proof_uses_a_new_module(self):
+        g = self.graph
+        a1 = g.assume("First source", "True", scope="logic")
+        a2 = g.assume("Second source", "True", scope="logic")
+        h1, h2, h3, h4 = (g.hypothesis(f"H{i}", "True", scope="logic") for i in range(1, 5))
+
+        def prove(key, using):
+            result = g.prove(key, "h0", using=using, toolchain=self.toolchain)
+            self.assertEqual(result["status"], "accepted")
+            return result
+
+        prove(h1, [a1])
+        old = prove(h2, [h1])
+        prove(h3, [h1, h2])
+        g.retract(a1, reason="replace the source")
+        prove(h1, [a2])
+        new = prove(h2, [h1])
+        self.assertNotEqual(new["project"], old["project"])
+        # h4 imports the new h2 project and, through h3, the old one. Each goal
+        # module needs its own name or the combined project has two versions.
+        prove(h4, [h2, h3])
+        self.assertEqual(g.status(h4)["status"], "supported")
 
     def test_quantified_propositional_logic(self):
         g = self.graph
@@ -109,7 +171,7 @@ class RealScienceTest(unittest.TestCase):
         result = g.prove(
             key, "by intro P Q h; exact ⟨h.2, h.1⟩", using=[], toolchain=self.toolchain
         )
-        self.assertTrue(comparator.valid_result(result["comparator"]))
+        self.assertEqual(result["status"], "accepted")
         self.assertEqual(g.status(key)["role"], "Conclusion")
 
     def test_conditional_deduction_cycles_lose_support(self):
@@ -136,7 +198,8 @@ class RealScienceTest(unittest.TestCase):
         self.assertEqual(len(g.status(a_key)["supports"]), 2)
         self.assertIn(g[ab]["citation"]["artifact"], g.trace(b_key)["records"])
         preview = g.what_if(digests=[digest(paper.read_bytes())])
-        self.assertEqual(set(preview["lost_objects"]), {ab, a_key, b_key})
+        lost = {k for k in preview["lost_objects"] if g[k]["kind"] != "science_justification"}
+        self.assertEqual(lost, {ab, a_key, b_key})
         self.assertTrue(all(x["outcome"] == "lost" for x in preview["conclusions"]))
         self.assertTrue(g.status(a_key)["usable"])
         g.retract(ab, reason="Calibration withdrawn")
@@ -147,7 +210,7 @@ class RealScienceTest(unittest.TestCase):
         self.assertIn(ab, g.trace(b_key)["records"])
         self.assertIn(b_key, g.impact(ab)["records"])
         with self.assertRaisesRegex(Error, "unavailable premise"):
-            g.bind(a_key, using=[b_key])
+            g.proof_source(a_key, "h0.2", using=[b_key])
 
     def test_equal_value_wrong_result_and_candidate_substitution(self):
         g = self.graph
@@ -168,17 +231,16 @@ class RealScienceTest(unittest.TestCase):
         self.assertEqual(g.status(key)["role"], "Hypothesis")
         accepted = g.prove(key, "h0", using=[left], toolchain=self.toolchain)
         self.assertEqual(accepted["status"], "accepted")
-        challenge = g.inputs(wrong["binding"])["challenge"]
-        alternate = g.store.blob(accepted["solution"]).decode()
-        replay = comparator.verify(self.toolchain, challenge, alternate)
-        self.assertFalse(comparator.valid_result(replay))
-        self.assertIn("compare_statements", replay["diagnostic"])
-        copied = {k: v for k, v in accepted.items() if k not in METADATA}
-        copied["binding"] = wrong["binding"]
-        forged = g.store.add("science_proof", "science", copied, parents=[wrong["binding"]])
-        states = {p["id"]: p["status"] for p in g.status(key)["proofs"]}
-        self.assertEqual(states[forged["id"]], "unknown")
         self.assertEqual(g.status(key)["supports"], [accepted["id"]])
+        # Applying the proof about the left reading to the right one is not a check.
+        other = g.hypothesis("Right equals -17", f"{readout(right)} = -17", scope="data")
+        original = g[accepted["justification"]]
+        copied = {k: v for k, v in original.items() if k not in METADATA}
+        copied["target"] = other
+        parents = sorted({other, *(p for p in original["parents"] if p != key)})
+        g.store.add("science_justification", "science", copied, parents=parents)
+        self.assertEqual([p["status"] for p in g.status(other)["proofs"]], ["unknown"])
+        self.assertEqual(g.status(other)["role"], "Hypothesis")
         # A reissued record with the same integer cannot borrow a check.
         replacement = g.experiment(source, text="New ingestion", scope="data")
         new_left = g.result(replacement, "left", "q")
@@ -189,17 +251,15 @@ class RealScienceTest(unittest.TestCase):
     def test_sorry_additional_axioms_and_simpler_target_are_rejected(self):
         g = self.graph
         h = g.hypothesis("Impossible", "False", scope="negative")
-        goal = g.bind(h, using=[])
-        sorry = g.check(goal, "by sorry", toolchain=self.toolchain)
-        self.assertEqual(sorry["status"], "rejected")
-        self.assertIn("check_axioms", sorry["diagnostic"])
-        challenge = g.inputs(goal)["challenge"]
-        for candidate, reason in (
-            ("axiom fake : False\n" + challenge.replace("by sorry", "⟨rfl, fake⟩"), "check_axioms"),
-            ("theorem calibrate : True := by trivial", "compare_statements"),
-        ):
-            with self.subTest(candidate=candidate):
-                result = comparator.verify(self.toolchain, challenge, candidate)
-                self.assertFalse(comparator.valid_result(result))
-                self.assertIn(reason, result["diagnostic"])
+        ids = g.store.ids()
+        for term in ("by sorry", "sorryAx False", "by trivial)\naxiom fake : False\n#check (1"):
+            with self.subTest(term=term), self.assertRaises(Error):
+                g.prove(h, term, using=[], toolchain=self.toolchain)
+        self.assertEqual(g.store.ids(), ids)
+        # An axiom introduced by a tactic stays an unchecked premise of the proof.
+        small = g.hypothesis("Small", "2 + 2 = 4", scope="negative")
+        native = g.prove(small, "by native_decide", using=[], toolchain=self.toolchain)
+        self.assertEqual(native["status"], "accepted")
+        self.assertEqual(g.status(small)["supports"], [])
+        self.assertFalse(g.status(small)["usable"])
         self.assertEqual(g.status(h)["role"], "Hypothesis")

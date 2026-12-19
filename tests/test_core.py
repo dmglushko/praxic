@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from praxic_evidence import client as px
+from praxic_evidence import protocol
 from praxic_evidence.science import Science
 
 
@@ -215,6 +216,39 @@ class CoreTest(unittest.TestCase):
             with self.assertRaises(px.Error):
                 p.verify(self.claim, snapshot=pin, require_fresh=True)
         self.assertEqual(p.snapshot(), pin)
+
+    def test_prove_requests_without_lean(self):
+        p = self.p
+        args = {"target": self.claim.id, "proof": "by rw [h0]", "using": [self.v.id]}
+        request = {"schema": px.SCHEMA, "operation": "proof_source", "args": args}
+        before = p.snapshot()
+        shown = p.request(request)
+        self.assertEqual(shown.exit_code, 0)
+        self.assertIn("by rw [h0]", shown.result.source)
+        self.assertEqual(
+            shown.result.source, p.proof_source(self.claim, "by rw [h0]", using=[self.v]).source
+        )
+        self.assertEqual(p.snapshot(), before)
+        # A timeout says nothing about the term, so it is a tool failure rather than a refusal.
+        attempt = {
+            "id": "a" * 64,
+            "status": "inconclusive",
+            "target": self.claim.id,
+            "code": "lean_timeout",
+            "diagnostics": [],
+        }
+        with patch.object(Science, "prove", return_value=attempt):
+            reply = p.request({**request, "operation": "prove", "args": {**args, "toolchain": "x"}})
+            self.assertEqual(reply.exit_code, 4)
+            self.assertEqual(reply.causes[0].code, "inconclusive")
+            self.assertEqual(
+                (reply.causes[0].attempt, reply.causes[0].lean), ("a" * 64, "lean_timeout")
+            )
+            self.assertEqual(
+                p.prove(self.claim, "h0", using=[self.v], toolchain="x").status, "inconclusive"
+            )
+        for code in ("archived_engine", "lean_unavailable", "lean_timeout"):
+            self.assertEqual(protocol.failure(px.Error(code, "x"), "run_report")["exit_code"], 4)
 
     def test_handles_and_ambiguous_names(self):
         p = self.p
@@ -441,10 +475,28 @@ class ProofTest(unittest.TestCase):
         self.target = p.state(
             "Strict bound", f"{px.readout(self.value)} < 8", scope="A", lean=False
         )
-        self.proof = p.check(
-            p.bind(self.target, using=[self.value]), "by rw [h0]; decide", toolchain=self.tool
+        self.proof = p.prove(
+            self.target, "by rw [h0]; decide", using=[self.value], toolchain=self.tool
         )
         self.assertEqual(self.proof.record.status, "accepted")
+
+    def test_prove_request_exit_codes(self):
+        p = self.p
+        goal = p.state("Wrong bound", f"{px.readout(self.value)} < 7", scope="A", lean=False)
+        args = {
+            "target": goal.id,
+            "proof": "by rw [h0]; decide",
+            "using": [self.value.id],
+            "toolchain": str(self.tool),
+        }
+        refused = p.request({"schema": px.SCHEMA, "operation": "prove", "args": args})
+        self.assertEqual(refused.exit_code, 3)
+        cause = refused.causes[0]
+        self.assertEqual((cause.code, cause.attempt), ("rejected", refused.result.id))
+        self.assertFalse(p.status(goal).usable)
+        args = {**args, "target": self.target.id}
+        accepted = p.request({"schema": px.SCHEMA, "operation": "prove", "args": args})
+        self.assertEqual((accepted.exit_code, accepted.causes), (0, []))
 
     def test_drafts_do_not_grant_support(self):
         p = self.p
@@ -455,7 +507,7 @@ class ProofTest(unittest.TestCase):
         self.assertFalse(p.status(second).usable)
         approval = p.accept(second, reasoning="independent acceptance")
         goal = p.state("Conditional", "True", scope="A", lean=False)
-        proof = p.check(p.bind(goal, using=[second]), "h0", toolchain=self.tool)
+        proof = p.prove(goal, "h0", using=[second], toolchain=self.tool)
         self.assertEqual(proof.record.status, "accepted")
         p.retract(approval, reason="independent decision withdrawn")
         review = p.review(goal)
@@ -468,8 +520,8 @@ class ProofTest(unittest.TestCase):
     def test_an_independent_route_survives_a_discredit(self):
         p = self.p
         t = p.state("Conditional", "True", scope="A", lean=False)
-        old = p.check(p.bind(t, using=[self.value]), "True.intro", toolchain=self.tool)
-        other = p.check(p.bind(t, using=[]), "True.intro", toolchain=self.tool)
+        old = p.prove(t, "True.intro", using=[self.value], toolchain=self.tool)
+        other = p.prove(t, "True.intro", toolchain=self.tool)
         p.discredit(self.value.record.file, reason="Sensor failure")
         pin = p.snapshot()
         result = p.verify(t, snapshot=pin, require_fresh=True, lean=self.tool)
@@ -596,16 +648,13 @@ class ProofTest(unittest.TestCase):
 
     def test_paths_rejection_also_and_damage(self):
         p = self.p
-        rejected = p.check(p.bind(self.target, using=[]), "by decide", toolchain=self.tool)
-        self.assertEqual(rejected.record.status, "rejected")
+        wrong = p.state("False bound", f"{px.readout(self.value)} < 7", scope="A", lean=False)
+        rejected = p.prove(wrong, "by rw [h0]; decide", using=[self.value], toolchain=self.tool)
+        self.assertEqual(rejected.status, "rejected")
         extra = p.state("Additional finding", "False", scope="A")
         pin = p.snapshot()
         self.assertTrue(p.review(self.target, snapshot=pin, require_support=True).supported)
-        control = p.verify(rejected, snapshot=pin, lean=self.tool)
-        self.assertFalse(control.supported)
-        self.assertEqual(control.replay.proofs[0].outcome, "confirmed_rejected")
-        self.assertEqual(control.paths[0].fresh_outcome, "confirmed_rejected")
-        for root, also in ((rejected, []), (self.target, [extra])):
+        for root, also in ((wrong, []), (self.target, [extra])):
             with self.assertRaises(px.GateError) as exc:
                 p.review(root, snapshot=pin, require_support=True, also=also)
             self.assertEqual(exc.exception.exit_code, 3)
@@ -619,8 +668,7 @@ class ProofTest(unittest.TestCase):
         self.assertEqual(failed.paths[0].fresh_outcome, "unconfirmed")
         report = p.review(self.proof, target=self.target, snapshot=pin, include="all")
         self.assertEqual(report.paths[0].readings, [self.value.id])
-        self.assertEqual(report.excluded_siblings, [rejected.id])
-        self.assertIn("solution", report.paths[0].source)
+        self.assertIn("theorem proof", report.paths[0].source.source)
         self.assertIn(self.target.id, p.impact(self.value).records)
         self.assertEqual(p.what_if([self.value]).conclusions[0].outcome, "lost")
         blob = p.root / ".praxic" / "blobs" / self.value.record.sha256

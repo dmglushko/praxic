@@ -72,7 +72,7 @@ def check(root, engine, jobs, cpus, reference, *, controls=False, single_stage=F
     report = inspect_run(store, saved["id"])
     placement = report["placement"]
     nodes = report["nodes"]
-    serial = engine in ("aiida", "poisson") or (engine == "local" and report["version"] == "1")
+    serial = report["version"] == "1"
     limit = 1 if serial else jobs
     require(
         report["engine"] == saved["engine"] == engine
@@ -144,7 +144,7 @@ def check(root, engine, jobs, cpus, reference, *, controls=False, single_stage=F
         "effective_jobs": limit,
         "edges": edges,
     }
-    if engine == "local" and report["version"] == "2":
+    if not serial:
         require(
             edges == 60 and active <= placement["peak_jobs"] <= limit,
             "The local schedule does not cover the expected four-mesh workload",

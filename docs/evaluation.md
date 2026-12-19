@@ -199,7 +199,10 @@ and mesh statistics. The grouped maximum is the original quadrature reading,
 ## Evidence and limits
 
 The [reproduction guide](../examples/engines/README.md) includes run,
-audit, handoff and independent Lean replay commands. The
+handoff and parallel execution commands. The audit of the saved manager runs
+and the Lean replay of their `science_proof` records need Praxic revision
+d50d0d5, which still has the manager receipt verifiers and the fixed proof
+comparator. See [D26](decisions.md#d26-keep-one-evidence-graph-one-lean-route-and-one-runner). The
 [portable comparison](evaluation.json) retains aggregate results, the
 individual timing rounds, source revisions, paired run IDs and hardware
 masks. It contains no worker payloads. Keep the original workspaces for

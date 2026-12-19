@@ -53,9 +53,8 @@ OPERATIONS = frozenset(
         "justify",
         "resolve",
         "external",
-        "bind",
-        "inputs",
-        "check",
+        "prove",
+        "proof_source",
         "pack",
         "check_handoff",
         "diff",
@@ -139,6 +138,7 @@ def failure(exc, operation=None):
         "timeout",
         "manager_timeout",
         "external_required",
+        "archived_engine",
     }:
         status = 4
     elif code in {
@@ -273,8 +273,11 @@ def execute(project, request):
                 "causes": [],
                 "result": data,
             }
-            if operation == "check" and data.get("status") != "accepted":
-                body.update(exit_code=3, causes=[{"code": data["status"], "proof": data["id"]}])
+            if operation == "prove" and data.get("status") != "accepted":
+                # Lean refused the term (3) or ran out of time (4). Either way only
+                # a diagnostic attempt was recorded.
+                cause = {"code": data["status"], "attempt": data["id"], "lean": data.get("code")}
+                body.update(exit_code=3 if data["status"] == "rejected" else 4, causes=[cause])
         try:
             canonical(body)
         except Error as exc:

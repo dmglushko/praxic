@@ -494,22 +494,3 @@ class SavedEvidenceTest(unittest.TestCase):
                 self.assertRaisesRegex(Error, message),
             ):
                 pc.check(self.view, self.report, 2, hdf5=True)
-
-
-@unittest.skipUnless(os.getenv("PRAXIC_POISSON_MATRIX"), "requires a saved two-degree matrix")
-class MatrixEvidenceTest(unittest.TestCase):
-    def test_both_degrees_with_cold_and_warm_producers(self):
-        projects = sorted(Path(os.environ["PRAXIC_POISSON_MATRIX"]).glob("*/*/.praxic"))
-        self.assertTrue(projects)
-        for directory in projects:
-            view = View(Store(directory.parent))
-            reports = [dispatch.inspect_run(view, run["id"]) for run in view.by_kind["manager_run"]]
-            self.assertEqual(len(reports), 2)
-            for degree in (1, 2):
-                with self.subTest(project=directory.parent, degree=degree):
-                    jobs = [r["nodes"][f"p{degree}_assess"] for r in reports]
-                    self.assertEqual({job["cached"] for job in jobs}, {True, False})
-                    rows = [pc.check(view, r, degree, hdf5=True) for r in reports]
-                    self.assertEqual(rows[0]["passes"], int(degree == 2))
-                    for key in ("case_id", "l2_rel", "h1_rel", "energy_rel", "passes"):
-                        self.assertEqual(rows[0][key], rows[1][key])

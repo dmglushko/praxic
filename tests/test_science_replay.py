@@ -1,4 +1,4 @@
-"""Read-only replay controls, including a rehashed receipt for an invalid proof."""
+"""Read-only replay controls, including recorded proofs whose Lean files were edited later."""
 
 import json
 import os
@@ -7,11 +7,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
 from examples.science.handoff import export
+from praxic_evidence.graph import View
 from praxic_evidence.science import Science, _Review, fact, quantity, readout
 from praxic_evidence.store import METADATA, Error, canonical, digest
 
@@ -160,16 +160,39 @@ class RealReplay(unittest.TestCase):
         shutil.copytree(self.base, self.root)
         self.g = Science(self.root)
 
-    def append_receipt(self, submission, donor, *, mutate=None):
-        """Keep the original term, solution and binding, but copy a different outcome."""
-        fields = {k: deepcopy(v) for k, v in submission.items() if k not in METADATA}
-        for key in ("comparator", "status", "diagnostic"):
-            fields[key] = deepcopy(donor[key])
-        for key in ("solution_sha256", "challenge_sha256"):
-            fields["comparator"][key] = submission["comparator"][key]
-        if mutate:
-            mutate(fields["comparator"])
-        return self.g.store.add("science_proof", "audit", fields, parents=[fields["binding"]])
+    def forge(self, proof, edit):
+        """Copy a recorded proof chain onto a project whose proof module was edited afterwards."""
+        g = self.g
+        project = g[proof["project"]]
+        files = dict(project["files"])
+        path = next(p for p in files if p.startswith("PraxicProof_"))
+        files[path] = g.store.put_blob(edit(g.store.blob(files[path]).decode()).encode())
+        copy = {k: v for k, v in project.items() if k not in METADATA}
+        forged = g.store.add("lean_project", "audit", {**copy, "files": files}, parents=[])["id"]
+        moved = {project["id"]: forged}
+        view = View(g.store)
+        for row in view.by_kind["lean_declaration"]:
+            if row["project"] == project["id"]:
+                fields = {k: v for k, v in row.items() if k not in METADATA}
+                moved[row["id"]] = g.store.add(
+                    "lean_declaration", "audit", {**fields, "project": forged}, parents=[forged]
+                )["id"]
+        row = g[proof["id"]]
+        fields = {k: v for k, v in row.items() if k not in METADATA}
+        declaration = moved[row["declaration"]]
+        parents = sorted({declaration, *row["using"]})
+        new = g.store.add(
+            "lean_proof", "audit", {**fields, "declaration": declaration}, parents=parents
+        )["id"]
+        row = g[proof["justification"]]
+        fields = {k: v for k, v in row.items() if k not in METADATA}
+        g.store.add(
+            "science_justification",
+            "audit",
+            {**fields, "proof": new},
+            parents=sorted({row["target"], new}),
+        )
+        return new
 
     def test_handoff_includes_history_excludes_logs_and_checks_file_bytes(self):
         destination = self.root.parent / "handoff"
@@ -180,13 +203,15 @@ class RealReplay(unittest.TestCase):
         self.assertEqual(result["snapshot"], self.snapshot)
         copy = Science(destination)
         self.assertEqual(copy.store.ids(), self.g.store.ids())
-        self.assertEqual(copy[self.rejected["id"]], self.rejected)
+        self.assertEqual(copy[self.rejected["id"]], self.g[self.rejected["id"]])
         self.assertEqual(copy.status(self.old)["status"], "superseded")
         self.assertFalse((destination / "manifest.json").exists())
         self.assertEqual((destination / "conclusion.id").read_text().strip(), self.downstream)
         with self.assertRaises(Error):
             export(self.root, self.downstream, destination, snapshot=self.snapshot)
-        damaged = self.g.store.path / "blobs" / self.rejected["solution"]
+        attempt = self.g[self.rejected["id"]]["files"]
+        module = next(v for k, v in attempt.items() if k.startswith("PraxicProof_"))
+        damaged = self.g.store.path / "blobs" / module
         damaged.unlink()
         damaged.write_bytes(b"damaged")
         with self.assertRaises(Error):
@@ -216,12 +241,10 @@ class RealReplay(unittest.TestCase):
         proofs = {p["id"]: p for p in audit["proofs"]}
         for record in (self.first, self.second, self.alternative):
             proof = proofs[record["id"]]
-            binding = g[record["binding"]]
-            self.assertEqual(proof["target"], binding["target"])
-            self.assertEqual(proof["using"], binding["using"])
-            self.assertEqual(proof["term"], record["term"])
-            self.assertEqual(proof["solution"], record["solution"])
-            self.assertEqual(proof["challenge"], binding["challenge"])
+            self.assertEqual(proof["target"], record["target"])
+            self.assertEqual(proof["justification"], record["justification"])
+            self.assertEqual(proof["project"], record["project"])
+            self.assertEqual(proof["using"], g[record["id"]]["using"])
             self.assertEqual(proof["outcome"], "confirmed_accepted")
             self.assertTrue(all(v == "success" for v in proof["checks"].values()))
         self.assertEqual(proofs[self.first["id"]]["blocked_by"], [self.old])
@@ -239,32 +262,28 @@ class RealReplay(unittest.TestCase):
         self.assertEqual(old["excluded_siblings"], [self.alternative["id"]])
         self.assertEqual(old["live"]["status"], "unsupported")
         self.assertEqual(old["proofs"][0]["outcome"], "confirmed_accepted")
+        # A rejected term is diagnostic history only. There is no proof to replay.
+        self.assertEqual(self.g[self.rejected["id"]]["kind"], "lean_attempt")
         run = cli(self.root, self.tc, self.false)
         self.assertEqual(run.returncode, 0, run.stderr)
         negative = json.loads(run.stdout)
         self.assertTrue(negative["ok"])
-        self.assertEqual(negative["proofs"][0]["outcome"], "confirmed_rejected")
-        self.assertEqual(negative["proofs"][0]["checks"]["build_solution"], "failure")
+        self.assertEqual(negative["replayed_proofs"], 0)
         self.assertFalse(negative["live"]["supported"])
         self.assertEqual(negative["live"]["role"], "Hypothesis")
         self.assertEqual(inventory(self.root), before)
 
-    def test_manufactured_acceptance_cannot_supply_or_mask_live_support(self):
+    def test_edited_project_files_cannot_supply_or_mask_live_support(self):
         g = self.g
-        binding = g.bind(self.h, using=[])
-        actual = g.check(binding, "by decide", toolchain=self.tc)
-        self.assertEqual(actual["status"], "rejected")
-        forged = self.append_receipt(actual, self.alternative)
-        # Both packets refer to the same reconstructed Lean files.
-        self.assertIn(forged["id"], g.status(self.h)["supports"])
+        # The edited module no longer compiles, but the copied records claim it did.
+        broken = self.forge(self.alternative, lambda text: text.replace("decide", "rfl"))
+        self.assertIn(broken, g.status(self.h)["supports"])
         mixed = g.replay(self.h, toolchain=self.tc)
         self.assertFalse(mixed["ok"])
         self.assertEqual(mixed["live"]["supports"], [self.alternative["id"]])
-        self.assertEqual(mixed["replayed_proofs"], 4)
+        self.assertEqual(len(mixed["proofs"]), 3)
+        self.assertEqual(mixed["replayed_proofs"], 2)
         self.assertEqual(mixed["lean_runs"], 3)
-        g.retract(self.upper, reason="No remaining empirical support")
-        self.assertEqual(g.status(self.h)["supports"], [forged["id"]])
-        self.assertEqual(g.status(self.downstream)["status"], "supported")
         before = inventory(self.root)
         pin = cli(self.root, self.tc, self.h, "--snapshot", self.snapshot)
         self.assertEqual(pin.returncode, 2)
@@ -274,31 +293,26 @@ class RealReplay(unittest.TestCase):
         audit = json.loads(run.stdout)
         self.assertFalse(audit["ok"])
         self.assertTrue(audit["recorded"]["supported"])
-        self.assertFalse(audit["live"]["supported"])
-        self.assertEqual(audit["live"]["supports"], [])
         paths = {p["id"]: p for p in audit["proofs"]}
-        self.assertEqual(paths[forged["id"]]["outcome"], "changed_outcome")
-        self.assertEqual(paths[forged["id"]]["recorded"], "accepted")
-        self.assertEqual(paths[forged["id"]]["fresh"], "rejected")
-        self.assertEqual(paths[actual["id"]]["outcome"], "confirmed_rejected")
-        self.assertEqual(paths[self.second["id"]]["blocked_by"], [self.h])
+        self.assertEqual(paths[broken]["outcome"], "inconclusive")
+        self.assertEqual(paths[broken]["recorded"], "accepted")
+        self.assertEqual(paths[self.alternative["id"]]["outcome"], "confirmed_accepted")
         self.assertEqual(inventory(self.root), before)
+        # Without the honest alternative, only the edited project would remain.
+        g.retract(self.alternative["justification"], reason="Audit the edited copy alone")
+        self.assertEqual(g.status(self.h)["supports"], [broken])
+        alone = g.replay(self.downstream, toolchain=self.tc)
+        self.assertTrue(alone["recorded"]["supported"])
+        self.assertFalse(alone["live"]["supported"])
+        self.assertEqual(alone["live"]["supports"], [])
 
-    def test_flipped_rejection_and_changed_judgement_cannot_count(self):
-        flipped = self.append_receipt(self.alternative, self.rejected)
-        audit = self.g.replay(flipped["id"], toolchain=self.tc)
-        self.assertFalse(audit["ok"])
-        self.assertEqual(audit["proofs"][0]["fresh"], "accepted")
-        self.assertEqual(audit["proofs"][0]["outcome"], "changed_outcome")
-        self.assertFalse(audit["live"]["supported"])
-
-        def change(report):
-            report["report"]["report"]["check_axioms"]["judgement"] = "failure"
-
-        altered = self.append_receipt(self.rejected, self.rejected, mutate=change)
-        audit = self.g.replay(altered["id"], toolchain=self.tc)
+    def test_changed_declarations_are_a_report_mismatch(self):
+        extra = "theorem unrelated : True := trivial\n"
+        added = self.forge(self.alternative, lambda text: text.replace("end ", extra + "end ", 1))
+        audit = self.g.replay(added, toolchain=self.tc)
         self.assertFalse(audit["ok"])
         self.assertEqual(audit["proofs"][0]["outcome"], "report_mismatch")
+        self.assertFalse(audit["live"]["supported"])
 
     def test_budget_missing_source_and_unavailable_toolchain(self):
         g = self.g
@@ -308,7 +322,9 @@ class RealReplay(unittest.TestCase):
         with self.assertRaises(Error) as caught:
             g.replay(self.h, toolchain=self.root / "no-such-toolchain")
         self.assertEqual(caught.exception.code, "lean_unavailable")
-        (g.store.path / "blobs" / self.alternative["term"]).unlink()
+        files = g[self.alternative["project"]]["files"]
+        module = next(v for k, v in files.items() if k.startswith("PraxicProof_"))
+        (g.store.path / "blobs" / module).unlink()
         audit = g.replay(self.alternative["id"], toolchain=self.tc, snapshot=self.snapshot)
         self.assertFalse(audit["ok"])
         self.assertEqual(audit["lean_runs"], 0)

@@ -45,7 +45,7 @@ class FileResultTest(unittest.TestCase):
             g.hypothesis("No implicit number", f"{readout(self.file)} = 2", scope=self.scope)
         target = g.hypothesis("Field quality", self.p, scope=self.scope)
         with self.assertRaises(Error):
-            g.bind(target, using=[self.file])
+            g.proof_source(target, "by trivial", using=[self.file])
         for bad in (
             {},
             {"source": self.source, "artifact": artifact},

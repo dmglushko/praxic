@@ -4,16 +4,17 @@ IDs always name immutable records. A hypothesis becomes a conclusion by acquirin
 a checked proof, never by rewriting the statement or assigning a status field.
 """
 
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 
 from . import (
     capture,
-    comparator,
     experiments,
     lean_exchange,
     lean_graph,
     lean_project,
+    lean_sandbox,
     lineage,
     measurements,
     records,
@@ -31,8 +32,6 @@ __all__ = ["Science", "fact", "quantity", "readout"]
 _DECISIONS = {"occurrence_discredited", "interpretation_withdrawn"}
 _STATEMENT = "science_statement"
 _ASSUMPTION = "science_assumption"
-_BINDING = "science_binding"
-_PROOF = "science_proof"
 _CHANGE = "science_change"
 _REFERENCE = "science_reference"
 _JUSTIFICATION = lean_graph.JUSTIFICATION
@@ -260,10 +259,10 @@ def _file_measurement(store, key, *, case, metric, pointer, scale, unit, roundin
     }
 
 
-def _terms(store, target, using):
-    """Define the entire logical context independently of any proof source."""
+def _proof_rows(store, target, using):
+    """The target and its ordered direct premises, all in one scope."""
     claim = typed(store, target, _STATEMENT)
-    require(isinstance(using, list) and len(using) <= 128, "Expected up to 128 premises")
+    require(isinstance(using, (list, tuple)) and len(using) <= 128, "Expected up to 128 premises")
     require(all(isinstance(key, str) for key in using), "Expected premise IDs")
     require(target not in using and len(set(using)) == len(using), "Self or repeated premise")
     premises = []
@@ -278,53 +277,7 @@ def _terms(store, target, using):
         ),
         "Use export_lean and import_lean for a Lean project proposition",
     )
-    return lean.statement(claim, premises)
-
-
-def _header(store, binding):
-    require(
-        binding["protocol"] == lean.PROTOCOL
-        and binding["toolchain"] == comparator.TOOLCHAIN
-        and binding["parents"] == sorted([binding["target"], *binding["using"]]),
-        "Incorrect proof binding",
-    )
-    header = _terms(store, binding["target"], binding["using"])
-    require(
-        store.blob(binding["challenge"]) == lean.challenge(header).encode(),
-        "Challenge differs from the fixed statement and premises",
-        "challenge_mismatch",
-    )
-    return header
-
-
-def _sources(view, binding, row):
-    """Read the exact proof term and reconstruct both files without trusting a receipt."""
-    header = _header(view, binding)
-    require(row["parents"] == [binding["id"]], "Proof does not match the binding")
-    term = view.blob(row["term"]).decode()
-    candidate = lean.solution(header, len(binding["using"]), term)
-    require(
-        view.blob(row["solution"]) == candidate.encode(),
-        "Solution differs from the submitted term",
-        "source_mismatch",
-    )
-    return lean.challenge(header), candidate, term
-
-
-def _verdict(checked, binding, solution_id, term):
-    """Use exactly the same source and placeholder policy at submission and replay."""
-    require(
-        isinstance(checked, dict)
-        and checked.get("challenge_sha256") == binding["challenge"]
-        and checked.get("solution_sha256") == solution_id,
-        "Comparator checked different sources",
-        "source_mismatch",
-    )
-    accepted = comparator.valid_result(checked) and not lean.has_placeholder(term)
-    return {
-        "status": "accepted" if accepted else "rejected",
-        "diagnostic": checked["diagnostic"] or ("" if accepted else "inadmissible_proof"),
-    }
+    return [claim, *premises]
 
 
 class Science:
@@ -703,64 +656,87 @@ class Science:
         parents = [key] if replacement is None else [key, replacement]
         return self.store.add(_CHANGE, self.study, fields, parents=parents)["id"]
 
-    def bind(self, target, *, using):
-        """Commit the target, scope and ordered direct premises before accepting a proof."""
+    def proof_source(self, target, proof, *, using):
+        """The module ``prove`` would compile for this term, without writing or running Lean."""
+        module, export, _, source = self._proof_module(target, using, proof)
+        return {"module": module, "export": export, "source": source}
+
+    def _proof_module(self, target, using, proof):
+        rows = _proof_rows(self.store, target, using)
         review = _Review(self.store)
-        header = _terms(review.view, target, using)
         review.require_current(target, using)
-        fields = {
-            "protocol": lean.PROTOCOL,
-            "toolchain": comparator.TOOLCHAIN,
-            "target": target,
-            "using": using,
-            "challenge": self.store.put_blob(lean.challenge(header).encode()),
-        }
-        return self.store.add(_BINDING, self.study, fields, parents=[target, *using])["id"]
-
-    def inputs(self, binding):
-        """Inspect the exact question, never executing any Lean or workflow code."""
-        row = typed(self.store, binding, _BINDING)
-        header = _header(self.store, row)
-        return {
-            "target": self[row["target"]],
-            "using": [self[key] for key in row["using"]],
-            "challenge": lean.challenge(header),
-            "toolchain": row["toolchain"],
-        }
-
-    def check(self, binding, proof, *, toolchain):
-        """Run the pinned paranoid comparator. Only its positive report can promote a proposal."""
-        review = _Review(self.store)
-        bound = typed(review.view, binding, _BINDING)
-        header = _header(review.view, bound)
-        review.require_current(bound["target"], bound["using"])
-        candidate = lean.solution(header, len(bound["using"]), proof)
-        solution = self.store.put_blob(candidate.encode())
-        checked = comparator.verify(Path(toolchain), lean.challenge(header), candidate)
-        fields = {
-            **_verdict(checked, bound, solution, proof),
-            "binding": binding,
-            "term": self.store.put_blob(proof.encode()),
-            "solution": solution,
-            "snapshot": review.view.snapshot,
-            "comparator": checked,
-        }
-        return self.store.add(_PROOF, self.study, fields, parents=[binding])
+        # The export embeds the current proof of each conclusion premise, so the
+        # module name must change when that proof does.
+        chosen = [
+            next((p["id"] for p in review.status(key).get("proofs", []) if p["current"]), None)
+            for key in using
+        ]
+        tag = digest(canonical([self.study, target, list(using), chosen, proof]))[:16]
+        module, export = f"PraxicProof_{tag}", f"PraxicGoal_{tag}"
+        names = {f"p{i}": key for i, key in enumerate(using)}
+        source = lean.proof_module(module, export, rows[0], rows[1:], proof)
+        return module, export, names, source
 
     def prove(self, target, proof, *, using, toolchain):
-        return self.check(self.bind(target, using=using), proof, toolchain=toolchain)
+        """Prove a statement from ordered premises with one Lean term.
 
-    def replay(self, key, *, toolchain, snapshot=None, max_proofs=None, timeout=comparator.TIMEOUT):
+        This is a shortcut onto the Lean project path. Praxic exports the target
+        as ``goal`` and each premise as ``p<i>``, writes one theorem that applies
+        the term to them and imports the module like any other project. The
+        result is a Lean proof and a justification of the target. A term that
+        Lean rejects returns ``rejected`` and one that runs out of time returns
+        ``inconclusive``. Both keep only a diagnostic attempt, whose ID is ``id``.
+        A missing or wrong toolchain raises before anything is recorded.
+        """
+        module, export, names, source = self._proof_module(target, using, proof)
+        scope = self[target]["scope"]
+        lean_project.require_toolchain(toolchain)
+        with tempfile.TemporaryDirectory(prefix="praxic-proof-") as work:
+            self.export_lean(work, names, module=export, targets={"goal": target})
+            (Path(work) / f"{module}.lean").write_text(source)
+            try:
+                imported = self.import_lean(
+                    work,
+                    toolchain=toolchain,
+                    scope=scope,
+                    targets={f"{module}.proof": target},
+                    reasoning={f"{module}.proof": "Lean proof term"},
+                    record_failure=True,
+                )
+            except Error as failure:
+                if not hasattr(failure, "attempt"):
+                    raise
+                return {
+                    "id": failure.attempt,
+                    "status": "inconclusive" if failure.code == "lean_timeout" else "rejected",
+                    "target": target,
+                    "code": failure.code,
+                    "diagnostics": failure.diagnostics,
+                }
+        proof_id = imported["proofs"][f"{module}.proof"]
+        return {
+            "id": proof_id,
+            "status": self[proof_id]["status"],
+            "target": target,
+            "project": imported["project"],
+            "justification": imported["justifications"][f"{module}.proof"],
+        }
+
+    def replay(
+        self, key, *, toolchain, snapshot=None, max_proofs=None, timeout=lean_sandbox.TIMEOUT
+    ):
         """Recheck a statement's proof history or one proof path without writing to the project.
 
         Check both result["ok"] (integrity) and result["live"]["supported"]
-        (current support). A correctly reproduced rejection supplies no support.
+        (current support). A historical proof can check while its use is blocked.
         """
         require(nonempty(key), "Supply a statement or proof ID")
         return _replay(self.store, key, Path(toolchain), snapshot, max_proofs, timeout)
 
-    def replay_all(self, *, toolchain, snapshot=None, max_proofs=None, timeout=comparator.TIMEOUT):
-        """Check every science proof, including separate controls and unrelated statements."""
+    def replay_all(
+        self, *, toolchain, snapshot=None, max_proofs=None, timeout=lean_sandbox.TIMEOUT
+    ):
+        """Check every recorded Lean proof, including unrelated statements."""
         return _replay(self.store, None, Path(toolchain), snapshot, max_proofs, timeout)
 
     def catalog(
@@ -829,6 +805,7 @@ class Science:
             objects.append(info)
         return {
             "snapshot": review.view.snapshot,
+            **review.view.notice(),
             "provenance": "recorded_receipts",
             "objects": objects,
         }
@@ -919,14 +896,6 @@ class _Review:
         for row in view.by_kind["note"]:
             for key in row["parents"]:
                 self.notes[key].append(row)
-        for row in view.by_kind[_PROOF]:
-            key = row.get("binding")
-            require(key in row["parents"], "Invalid proof binding", "corrupt")
-            binding = view.records.get(key)
-            if binding and binding["kind"] == _BINDING:
-                target = binding.get("target")
-                require(target in binding["parents"], "Invalid proof target", "corrupt")
-                self.paths[target].append((binding, row))
         for row in view.by_kind[_JUSTIFICATION]:
             target = row["target"]
             require(target in row["parents"], "Invalid justification target", "corrupt")
@@ -953,8 +922,8 @@ class _Review:
                 self.issues[key] = str(exc)
                 self.issue_codes[key] = getattr(exc, "code", "corrupt")
             pending.extend(j["id"] for j in self.justifications[key])
-            for binding, verification in self.paths[key]:
-                proof = self._proof(binding, verification)
+            for justification, row in self.paths[key]:
+                proof = self._proof(justification, row)
                 self.proofs[key].append(proof)
                 pending.extend(proof["using"])
         self.live = self._supported()
@@ -1200,46 +1169,18 @@ class _Review:
             "interpretation_withdrawn",
         )
 
-    def _proof(self, binding, row):
+    def _proof(self, justification, row):
         result = {
             "id": row["id"],
-            "binding": binding["id"],
-            "using": [],
+            "justification": justification["id"],
+            "reasoning": justification["reasoning"],
+            "using": row.get("using", []),
             "status": "unknown",
             "provenance": "recorded_receipts",
         }
         try:
-            if row["kind"] == lean_graph.PROOF:
-                result.update(
-                    justification=binding["id"], reasoning=binding["reasoning"], using=row["using"]
-                )
-                self._inspect(binding)
-                result.update(self.lean.verify(row, binding["target"]))
-                return result
-            using = binding["using"]
-            require(
-                isinstance(using, list) and all(isinstance(k, str) for k in using),
-                "Invalid proof premises",
-            )
-            # Keep inspecting upstream history even if this receipt is damaged.
-            result["using"] = using
-            result.update(
-                challenge=binding["challenge"],
-                toolchain=binding["toolchain"],
-                solution=row["solution"],
-                term=row["term"],
-            )
-            _, _, term = _sources(self.view, binding, row)
-            checked = row["comparator"]
-            require(
-                _verdict(checked, binding, row["solution"], term)
-                == {"status": row["status"], "diagnostic": row["diagnostic"]},
-                "Saved proof outcome differs from the comparator report",
-            )
-            if row["status"] == "rejected":
-                result.update(status="rejected", diagnostic=row["diagnostic"])
-            else:
-                result["status"] = "accepted"
+            self._inspect(justification)
+            result.update(self.lean.verify(row, justification["target"]))
         except (Error, KeyError, TypeError, UnicodeDecodeError) as exc:
             result["diagnostic"] = str(exc)
         return result
@@ -1251,7 +1192,7 @@ class _Review:
             and proof["id"] not in self.disputed
             and proof["status"] == "accepted"
             and live.issuperset(proof["using"])
-            and ("justification" not in proof or proof["justification"] in live)
+            and proof["justification"] in live
         )
 
     def _supported(self, omitted=frozenset()):
@@ -1325,6 +1266,7 @@ class _Review:
                 "role": info["category"].title(),
                 "status": "recorded",
                 "snapshot": self.view.snapshot,
+                **self.view.notice(),
                 "notes": self.notes[key],
             }
         require(kind in _ROLES, "Expected a scientific object")
@@ -1338,6 +1280,7 @@ class _Review:
             "notes": self.notes[key],
             "usable": kind in _PREMISES and key in self.live,
             "snapshot": self.view.snapshot,
+            **self.view.notice(),
         }
         if "declaration" in row:
             d = self.view.records.get(row["declaration"])
@@ -1397,41 +1340,35 @@ class _Review:
             result["status"] = "superseded" if replaced else "retracted"
         if key in self.issues:
             result["issue"] = self.issues[key]
+        drift = self._cache_drift(key)
+        if drift:
+            result["cache_drift"] = drift
         if self.view.errors:
             result["unreadable_records"] = sorted(self.view.errors)
         return result
 
+    def _cache_drift(self, key):
+        """Disclose reuse by name whose current inputs differ from the original producer's."""
+        drifted = [row for row in self.view.by_kind["cache_hit"] if row["drift"]]
+        if not drifted:
+            return []
+        sources = set(self.view.walk(key)["records"])
+        return [
+            {
+                "hit": row["id"],
+                "name": row["cache_name"],
+                "fields": row["drift"],
+                "execution": row["execution"],
+            }
+            for row in drifted
+            if row["id"] in sources
+        ]
+
     def walk(self, key, forward=False, *, files=False, by_digest=False):
-        """Orient proof paths by logical dependency, independent of record creation order."""
+        """Follow the view's logical dependencies, independent of record creation order."""
         view = self.view
         if not by_digest:
             view.get(key)
-        dependencies = view.dependencies
-        self.lean.link()
-        for binding in view.by_kind[_BINDING]:
-            dependencies[binding["id"]].discard(binding.get("target"))
-        for target, paths in self.paths.items():
-            dependencies[target].update(row["id"] for _, row in paths if row["kind"] == _PROOF)
-        for target, justifications in self.justifications.items():
-            for row in justifications:
-                dependencies[row["id"]].discard(target)
-                dependencies[target].add(row["id"])
-        for row in view.by_kind[_DISCREDIT]:
-            # A discredit applies to every use of its original artifact.
-            dependencies[row["id"]].clear()
-            dependencies[row["target"]].add(row["id"])
-        for row in view.by_kind["external_file"]:
-            dependencies[row["id"]].clear()
-            dependencies[row["target"]].add(row["id"])
-        for row in view.by_kind[_CHANGE]:
-            dependencies[row["target"]].add(row["id"])
-            dependencies[row["id"]].clear()
-        if forward:
-            consumers = defaultdict(set)
-            for child, parents in dependencies.items():
-                for parent in parents:
-                    consumers[parent].add(child)
-            view.consumers = consumers
         graph = view.walk(key, forward=forward, by_digest=by_digest)
         graph["external"] = [
             r for r in view.by_kind["external_file"] if r["id"] in graph["records"]
@@ -1462,34 +1399,29 @@ def _selection(review, key):
         review._assess(review.view.records)
         require(
             {p["id"] for proofs in review.proofs.values() for p in proofs}
-            == {p["id"] for kind in (_PROOF, lean_graph.PROOF) for p in review.view.by_kind[kind]},
-            "A proof is missing its scientific target or binding",
+            == {p["id"] for p in review.view.by_kind[lean_graph.PROOF]},
+            "A proof is missing its scientific target or justification",
             "corrupt",
         )
         return None, []
     row = review.view.get(key)
     excluded = []
-    if row["kind"] in {_PROOF, lean_graph.PROOF, _JUSTIFICATION}:
-        choices = None
-        if row["kind"] == _PROOF:
-            binding = typed(review.view, row["binding"], _BINDING)
-        elif row["kind"] == _JUSTIFICATION:
-            binding = row
-            require(binding["method"] == "lean", "Select a Lean proof justification")
-            row = typed(review.view, binding["proof"], lean_graph.PROOF)
+    if row["kind"] in {lean_graph.PROOF, _JUSTIFICATION}:
+        if row["kind"] == _JUSTIFICATION:
+            require(row["method"] == "lean", "Select a Lean proof justification")
+            selected = [row]
+            row = typed(review.view, row["proof"], lean_graph.PROOF)
         else:
             d = review.view.get(row["declaration"])
             original = review.lean.objects[d["project"]][d["name"]]
-            choices = [j for j in review.justifications[original] if j.get("proof") == key]
-            require(choices, "Proof has no justification")
-            binding = choices[0]
-        target = binding["target"]
+            selected = [j for j in review.justifications[original] if j.get("proof") == key]
+            require(selected, "Proof has no justification")
+        target = selected[0]["target"]
         excluded = [p["id"] for _, p in review.paths[target] if p["id"] != row["id"]]
         # A proof gate allows any live application of that proof to its original target.
         # A justification root requires just that application.
-        selected = choices or [binding]
         review.paths[target] = [(candidate, row) for candidate in selected]
-        review.justifications[target] = [j for j in selected if j["kind"] == _JUSTIFICATION]
+        review.justifications[target] = selected
     else:
         target = key
     typed(review.view, target, _STATEMENT)
@@ -1498,56 +1430,17 @@ def _selection(review, key):
 
 
 def _replay_one(review, proof, toolchain, timeout, runs):
-    """Audit the original conditional theorem even if its application is now blocked."""
-    view = review.view
-    row = view.get(proof["id"])
-    binding = view.get(proof["binding"])
+    """Audit the original theorem even if its application is now blocked."""
+    justification = review.view.get(proof["justification"])
     result = {
-        "id": row["id"],
-        "binding": binding["id"],
-        "target": binding["target"],
+        "id": proof["id"],
+        "justification": justification["id"],
+        "target": justification["target"],
         "using": proof["using"],
-        "challenge": binding.get("challenge"),
-        "solution": row.get("solution"),
-        "term": row.get("term"),
-        "recorded": row.get("status"),
+        "recorded": review.view.get(proof["id"]).get("status"),
         "fresh": None,
     }
-    if row["kind"] == lean_graph.PROOF:
-        return review.lean.replay(result, row, toolchain, timeout, runs)
-    try:
-        challenge, solution, term = _sources(view, binding, row)
-    except (Error, KeyError, TypeError, UnicodeDecodeError) as exc:
-        return {**result, "outcome": "unreplayable", "diagnostic": str(exc)}
-
-    # Two receipts for identical files still get two independent comparisons
-    # to the same fresh run. Never cache by a hash taken from a saved report.
-    pair = digest(challenge.encode()), digest(solution.encode())
-    if pair not in runs:
-        try:
-            runs[pair] = comparator.verify(toolchain, challenge, solution, timeout=timeout)
-        except Error as exc:
-            if exc.code not in ("lean_timeout", "lean_output_limit"):
-                raise
-            runs[pair] = exc
-    checked = runs[pair]
-    if isinstance(checked, Error):
-        return {**result, "outcome": "inconclusive", "diagnostic": checked.code}
-
-    verdict = _verdict(checked, binding, row["solution"], term)
-    fresh = comparator.outcome(checked)
-    result.update(fresh=verdict["status"], diagnostic=verdict["diagnostic"], checks=fresh["checks"])
-    try:
-        saved = comparator.outcome(row.get("comparator"))
-    except Error:
-        saved = None
-    if row.get("status") != verdict["status"]:
-        result["outcome"] = "changed_outcome"
-    elif proof["status"] != verdict["status"] or canonical(saved) != canonical(fresh):
-        result["outcome"] = "report_mismatch"
-    else:
-        result["outcome"] = "confirmed_" + verdict["status"]
-    return result
+    return review.lean.replay(result, review.view.get(proof["id"]), toolchain, timeout, runs)
 
 
 def _support_summary(review, key):
@@ -1572,7 +1465,7 @@ def _apply_replay(after, audited):
     for statement, proofs in after.proofs.items():
         confirmed = []
         for proof in proofs:
-            audit = audited[proof["id"], proof["binding"]]
+            audit = audited[proof["id"], proof["justification"]]
             if proof["status"] == "unknown" and audit["outcome"].startswith("confirmed_"):
                 audit.update(outcome="unreplayable", diagnostic=proof["diagnostic"])
             if audit["outcome"] == "confirmed_accepted":
@@ -1587,15 +1480,15 @@ def _apply_replay(after, audited):
             and audit["id"] not in after.external_blockers
             and audit["id"] not in after.disputed
             and audit["target"] in after.live
-            and ("justification" not in audit or audit["justification"] in after.live)
+            and audit["justification"] in after.live
             and not blocked,
         )
 
 
 def _replay(store, key, toolchain, snapshot, max_proofs, timeout, *, resolved=()):
     require(
-        type(timeout) is int and 1 <= timeout <= comparator.TIMEOUT,
-        f"Lean timeout must be between 1 and {comparator.TIMEOUT} seconds",
+        type(timeout) is int and 1 <= timeout <= lean_sandbox.TIMEOUT,
+        f"Lean timeout must be between 1 and {lean_sandbox.TIMEOUT} seconds",
         "invalid_argument",
     )
     before = _Review(store, snapshot, resolved=resolved)
@@ -1610,7 +1503,7 @@ def _replay(store, key, toolchain, snapshot, max_proofs, timeout, *, resolved=()
         )
     runs = {}
     audited = {
-        (p["id"], p["binding"]): _replay_one(before, p, toolchain, timeout, runs)
+        (p["id"], p["justification"]): _replay_one(before, p, toolchain, timeout, runs)
         for p in sorted(paths, key=lambda p: p["id"])
     }
 
@@ -1631,7 +1524,7 @@ def _replay(store, key, toolchain, snapshot, max_proofs, timeout, *, resolved=()
         "excluded_siblings": excluded,
         "snapshot": after.view.snapshot,
         "pinned": snapshot is not None,
-        "toolchain": comparator.TOOLCHAIN,
+        "toolchain": lean_sandbox.TOOLCHAIN,
         "toolchain_checked": any(isinstance(run, dict) for run in runs.values()),
         "provenance": "fresh_lean_replay" if paths else "no_proofs",
         "ok": ok,
@@ -1660,4 +1553,5 @@ def _replay(store, key, toolchain, snapshot, max_proofs, timeout, *, resolved=()
             for k, row in after.objects.items()
             if row["kind"] in {"result", _FILE}
         ],
+        **after.view.notice(),
     }

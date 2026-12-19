@@ -1,7 +1,7 @@
 """Build an ordinary Lean source tree and inspect its checked declarations.
 
 Only explicit import and replay call Lean. Both start from the captured bytes
-in a fresh copy of the same offline sandbox used by the term comparator.
+in a fresh copy of the offline Lean sandbox.
 """
 
 import os
@@ -12,7 +12,7 @@ import time
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
-from . import comparator
+from . import lean_sandbox
 from .records import require
 from .store import Error, canonical, parse
 
@@ -283,14 +283,39 @@ def _plain(text):
     return "\n".join(line for line in text.splitlines() if not line.startswith(_STAGE))
 
 
-def inspect(files, toolchain, *, goals=(), timeout=comparator.TIMEOUT):
+def require_toolchain(toolchain):
+    """Check the pinned release before a caller records anything. Runs no project code."""
+    with tempfile.TemporaryDirectory(prefix="praxic-lean-") as directory:
+        try:
+            sandbox = lean_sandbox.command(
+                Path(toolchain).resolve(strict=True), Path(directory), {}
+            )
+            proc = subprocess.run(
+                [*sandbox, "lean", "--version"],
+                check=False,
+                cwd=directory,
+                stdin=subprocess.DEVNULL,
+                env=lean_sandbox.ENV,
+                capture_output=True,
+                timeout=lean_sandbox.TIMEOUT,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise Error("lean_unavailable", f"Cannot start Lean. {exc}") from exc
+    if proc.returncode:
+        detail = proc.stderr.decode(errors="replace").strip()[:1024]
+        raise Error("lean_unavailable", f"Lean sandbox exited with {proc.returncode}. {detail}")
+    if proc.stdout.strip() != lean_sandbox.VERSION:
+        raise Error("lean_version", f"Expected {lean_sandbox.TOOLCHAIN}")
+
+
+def inspect(files, toolchain, *, goals=(), timeout=lean_sandbox.TIMEOUT):
     names = modules(files)
     deadline = time.monotonic() + timeout
     with tempfile.TemporaryDirectory(prefix="praxic-import-") as directory:
         project = Path(directory)
         try:
             roots = {_library_root(Path(p)) for p in files if p.startswith(".lake/")}
-            sandbox = comparator._sandbox(
+            sandbox = lean_sandbox.command(
                 Path(toolchain).resolve(strict=True),
                 project,
                 {
@@ -307,7 +332,7 @@ def inspect(files, toolchain, *, goals=(), timeout=comparator.TIMEOUT):
                     cwd=project,
                     stdin=subprocess.DEVNULL,
                     env={
-                        **comparator._ENV,
+                        **lean_sandbox.ENV,
                         "LEAN_PATH": ":".join(["/lean/lib/lean", ".", *sorted(roots)]),
                     },
                     capture_output=True,
@@ -323,8 +348,8 @@ def inspect(files, toolchain, *, goals=(), timeout=comparator.TIMEOUT):
                     raise failure
                 return proc.stdout
 
-            if run("lean", "--version", stage="toolchain").strip() != comparator._VERSION:
-                failure = Error("lean_version", f"Expected {comparator.TOOLCHAIN}")
+            if run("lean", "--version", stage="toolchain").strip() != lean_sandbox.VERSION:
+                failure = Error("lean_version", f"Expected {lean_sandbox.TOOLCHAIN}")
                 failure.diagnostics = {**_summary("toolchain", []), "outcome": "toolchain"}
                 raise failure
             headers = run("lean", "--deps-json", *names.values(), stage="imports")

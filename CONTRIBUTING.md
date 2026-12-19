@@ -17,13 +17,16 @@ The default suite uses temporary directories and local commands. It needs no
 network access, services or external datasets. To lint, run
 `ruff check praxic_evidence tests examples`. Packaging uses setuptools.
 
-Run optional real [Lean checks](docs/formal.md) on a supported host with
+Run optional real Lean checks on a [supported host](docs/lean-projects.md#lean-release-and-sandbox) with
 `PRAXIC_LEAN_TOOLCHAIN=/path/to/lean-4.37.0-linux python3 -B -m unittest discover -s tests`.
 Without this setting the toolchain-dependent tests skip. Optional evidence and
 instrument tests have separate switches. The [field trial guide](examples/engines/README.md)
 describes their environments and [test driver](examples/engines/check.sh).
 
-For a two-agent usability study, see the [field study guide](examples/field_studies/README.md).
+Before changing scheduling or recovery, run the [workflow evaluation](examples/workflow_evaluation/README.md).
+It compares payload launches and outputs independently of manager reports.
+
+For a staged research usability study, see the [field study guide](examples/field_studies/README.md).
 It uses a separate local data library and runs outside the automated test suite.
 
 Keep scientific examples under `examples/`. For a new checker, name the

@@ -307,7 +307,7 @@ class WorkerTest(unittest.TestCase):
 
     def test_state_detects_an_execution_newer_than_the_view(self):
         attempt = worker.launch(self.store, self.request("print(1)"), None)
-        stale = View(self.store, None)
+        stale = View(self.store)
         stale.by_kind["execution"] = []
         stale.inventory = [i for i in stale.inventory if i != self.execution(attempt)["id"]]
         self.assert_error("has_outcome", worker.state, stale, attempt)

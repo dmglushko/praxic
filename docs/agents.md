@@ -51,6 +51,14 @@ of modules. Run imports and replay only with trusted code and libraries.
    the assumption on trust with `science accept ID --reason TEXT`. Check the
    affected statements again. An incomplete proof still requires a proof.
 
+For one statement and a single proof term, skip writing the project:
+`science prove STATEMENT --using ID ... --proof FILE --toolchain PATH`
+records the same Lean project, proof and justification. Repeat `--using`
+once per premise, in order. The term sees them as `h0`, `h1` and so on.
+A rejected term exits 1 and is kept only as a diagnostic attempt.
+`science proof-source` with the same arguments, minus the toolchain, prints
+the generated module without running Lean.
+
 ## Run a saved experiment
 
 Find the plan ID in `science catalog`. Check `science history PLAN_ID` for
@@ -63,43 +71,12 @@ finish and repeat the original command. Check `placement.peak_jobs` in
 version 2 local reports for actual stage overlap. Cached and recovered
 results keep the original producer and supply no fresh timing.
 
-## Work with the calibration records
-
-The commands below also cover the original calibration and comparison
-checkers. Their narrower claims use `use`, `trace` and `impact` without
-the `science` prefix.
-
-## First observation
-
-```bash
-project=$(mktemp -d)
-record() { praxic --root "$project" --study trial --json "$@"; }
-field() { python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"; }
-record init
-out=$(record run --timeout 5 -- "$(command -v python3)" -c 'print("[102,100]")' | field stdout)
-measure() { record measure --artifact "$out" --case A --date 2026-03-01 --unit mm "$@" | field id; }
-x=$(measure --subject sensor --pointer /0)
-r=$(measure --subject reference --pointer /1)
-a=$(record assume --subject reference --unit mm --bound 1 --reason 'First certificate' | field id)
-c=$(record claim "$x" --limit 3 | field id)
-record justify "$c" --reference "$r" --assumption "$a"
-before=$(record save "$c" | field id)
-change=$(record audit --subject reference --unit mm --case A --bound 2 --reason 'Batch A correction' | field id)
-record use "$c"
-record impact "$change" --since "$before"
-record use "$c" --at "$before"
-```
-
-The live claim is now `open`. The earlier snapshot reports `supported`.
-The original verdict and its inventory are accessible using `show "$before"`.
-
 ## Command reference
 
-Use `brief CLAIM [--at VERDICT]` for a short text summary. `read ARTIFACT` emits
-the raw bytes. Other commands emit JSON by default. `--json` selects compact
+`read ARTIFACT` emits the raw bytes. Other commands emit JSON by default. `--json` selects compact
 JSON and encodes artifact bytes as Base64.
 Successful inspection exits 0 even for a negative or unresolved result.
-Read `status` and `issues`. An unsuccessful `run`, `trial` or `flow run` exits 1 with
+Read `status` and `issues`. An unsuccessful `run` or `flow run` exits 1 with
 the execution result on stdout. Invalid requests exit 2 with a JSON
 diagnostic on stderr. Use `COMMAND --help` for the argument list.
 
@@ -109,19 +86,14 @@ diagnostic on stderr. Use `COMMAND --help` for the argument list.
 | Record a process | `run [--cwd DIR] [--code FILE] [--input FILE] [--conditions JSON] [--timeout SECONDS] [--token KEY] [--retry-of EXECUTION] -- /path/to/program ARG ...` |
 | Add external evidence | `import FILE` |
 | Record a finding or failed idea | `note TEXT [--about ID ...]` |
-| Extract or declare an integer | `measure --subject NAME --case CASE --date YYYY-MM-DD --unit UNIT [--artifact ID] [--pointer POINTER] [--value INT]` |
-| Bound a reference | `assume --subject NAME --unit UNIT --bound INT --reason TEXT` |
-| Correct a bound or raise a challenge | `audit --subject NAME --unit UNIT [--bound INT] [--uncertain] --reason TEXT` |
-| State a claim | `claim MEASUREMENT --limit INT`, `equals MEASUREMENT INT`, `all CLAIM ...` |
-| Supply another sufficient argument | `justify CLAIM --reference MEASUREMENT --assumption ID` |
+| Select readings from a file | `capture FILE --scope SCOPE`, `select FILE_ID --spec SPEC_FILE` |
 | Dispute a particular record | `object ID --reason TEXT` |
 | Record a trusted resolution | `dispose OBJECTION --reason TEXT` |
-| Explicitly save an evaluation | `save CLAIM [--at VERDICT]` |
 | Inspect the catalog | `list [--kind KIND] [--in-study NAME]`, `show ID` |
 | Retrieve verified bytes | `read ARTIFACT`, `read ARTIFACT --diagnostic` for failed or partial process logs, `read --blob DIGEST` for stored bytes alone |
 | Preview, run or resume a workflow | `flow plan PLAN [--run-id NAME]`, `flow run PLAN --run-id NAME`, `flow status NAME` |
-| Recheck using the current checker | `use CLAIM [--at VERDICT]` |
-| Follow dependencies | `trace ID [--files] [--at VERDICT]`, `impact ID [--at VERDICT] [--since VERDICT]`, `impact --digest DIGEST` |
+| Review or check a finding | `review ID --snapshot PIN`, `verify ID --snapshot PIN [--lean PATH]` |
+| Follow dependencies | `trace ID [--files] [--snapshot PIN]`, `impact ID [--snapshot PIN]`, `impact DIGEST --digest` |
 
 Repeat `--code`, `--input` or `--about` once per item. File paths for
 `run` resolve relative to the child's working directory. Supply the actual
@@ -129,16 +101,9 @@ interpreter explicitly, including for scripts with a shebang. Other commands
 resolve paths from the CLI working directory. Only use `run` with trusted
 programs. A submitted command can modify the filesystem.
 
-A JSON pointer selects an integer from the artifact. Use the empty string
-for a single integer, `/0` for the first array item and `/A` for object key A.
-Escape a tilde as `~0` and slash as `~1`. A supplied value must agree.
-Without a pointer the value is declared and cannot pass extraction checks.
-
-Assumptions and audits accept optional `--case`, `--since` and `--until`
-(inclusive ISO dates). Use stable project-wide subject identities across
-studies. Omitting the case or dates extends coverage to all cases or times.
-An audit of the estimate calls its use in an accuracy argument into question.
-An exact equality describes the bytes observed, irrespective of calibration.
+A JSON pointer selects a value from a file. Use the empty string for the
+whole document, `/0` for the first array item and `/A` for object key A.
+Escape a tilde as `~0` and slash as `~1`. See [selections](selections.md).
 
 ## Continue an experiment
 
@@ -148,55 +113,48 @@ can use earlier files or measurements and record why it chose the next step.
 Use the same run ID to resume. Use a new ID for a separate experiment.
 Inspect `cached` and `drift` before relying on reused outputs.
 
-Use `list --kind verdict` to find historical checks. `show VERDICT` returns the
-saved assessment. `brief CLAIM --at VERDICT` rechecks that inventory against
-the files available now. A missing blob can change the answer even if the
-inventory digest is unchanged.
+Pass a separately kept inventory digest with `--snapshot` to check a
+question against a known history. A missing blob can change the answer even
+if the inventory digest is unchanged.
 
 ## Find the studies behind a file version
 
-1. Run `trace CLAIM --files` and select the entry by role and path.
-   The `record` field identifies the request, target or artifact declaring it.
+1. Run `trace ID --files` and select the entry by role and path.
+   The `record` field identifies the request or artifact declaring it.
 2. Use `read --blob DIGEST` to retrieve archived code or data. This checks
    the bytes against the digest only. Use `read ARTIFACT` to check origin
    and execution success as well. Executables are recorded by digest only.
 3. Use `impact --digest DIGEST` to find all references to those bytes, even
-   under other names or in other studies. Add `--at VERDICT` to restrict the
-   search to a historical inventory. A reference can be a planned invocation
+   under other names or in other studies. Add `--snapshot PIN` to require a
+   known inventory. A reference can be a planned invocation
    or a cache request. Check the execution ID to see what actually ran.
 
 `missing` lists absent record IDs. `missing_blobs` lists absent stored files
-on the paths inspected, including premises of affected claims. A file marked
-`present` still needs its hash checked. `use` checks the evidence required
-by the predicate. A missing script might prevent replay while leaving an
-exact observation of the original output supported.
-
-## Compare repeated trials
-
-See [process comparisons](comparisons.md) for `target`, `approve`, `trial`,
-`reuse`, `exclude`, `inventory` and `compare`. Trials execute trusted plans.
-The `fresh` scope has stricter requirements than `recorded`.
-
-## Verify a formal target
-
-[Seal a set of arguments](formal.md) with `lean-target`, inspect its
-`lean-inputs` and explicitly run `verify-lean` in isolation. Only the last
-command launches Lean. A rejected proof is recorded and exits 1. Pass
-the target ID to `use` to see the proof and its current applicability.
+on the paths inspected, including premises of affected statements. A file
+marked `present` still needs its hash checked. `review` checks the evidence
+a finding requires. A missing script might prevent reproduction while
+leaving an exact observation of the original output supported.
 
 ## Reading an answer
 
-- `supported` means at least one sufficient argument or the direct predicate
-  passed under its stated premises. Check the surviving IDs and assumptions.
-- `open` means the current arguments fall short. Seek a tighter bound or
-  an independent reference. The claim might still be true.
-- `unknown` means evidence is unavailable, corrupt, unverified or challenged.
-  Inspect the relevant record IDs. Restore the original bytes or supply a
-  separate justification. Never replace existing evidence in place.
-- `refuted` means a direct test such as exact equality or a fully observed timing threshold is false.
+`science status ID` separates whether a deduction checked from whether it
+currently holds.
 
-An unreadable metadata file could be an unlinked audit. It blocks a positive
-verdict. A corrupt data blob affects only arguments that read that blob.
-A missing file without an independent inventory may be undetectable. Follow
-`trace` and `impact` edges from the supplied root to the next record. See
+- A statement with an accepted proof is a Conclusion with `deduction`
+  `verified`. Its `status` is `supported` while at least one proof has every
+  premise live, and `unsupported` otherwise. Without a proof it stays a
+  Hypothesis with status `proposed`.
+- An assumption is `unchecked` until a justification accepts it, then
+  `accepted`. A Lean axiom or a premise awaiting a decision is `unresolved`.
+- `retracted` and `superseded` mark withdrawn versions. A record whose
+  evidence bytes are missing or corrupt becomes `unavailable`.
+- An `archived` field counts records this version no longer reads, such as
+  proofs from the retired checker or runs from a cluster manager. They grant
+  nothing. Check them with the revision named in `check_with`.
+
+Each proof lists `blocked_by` and `current`. A checked deduction survives
+the withdrawal of a premise even when it loses all current support. A
+corrupt data blob affects only paths that read that blob. A missing file
+without an independent inventory may be undetectable. Follow `trace` and
+`impact` edges from the supplied root to the next record. See
 [limitations](architecture.md) before relying on a result outside its scope.

@@ -1,64 +1,73 @@
-# Two-agent field studies
+# Praxic field studies
 
-Use a real investigation to find where Praxic helps, where agents work around it and
-what survives a handoff. Each run uses two fresh conversations. The second researcher
-checks one result and answers a new question with the first researcher's work.
-The coordinator keeps the solutions and both feedback forms separate.
+Ask an agent with the shared `$praxic-field-studies` skill to “run the field
+studies” or name a case. Without the skill, give it the [coordinator prompt](coordinator.md).
+The coordinator delegates one [arbiter](arbiter.md) per case. Each arbiter sends
+the same [launch prompt](researcher.md) to a fresh researcher for each stage.
+The first researcher [installs Praxic](install.md) and starts with no project.
+The others get the same source version already installed in fresh environments.
 
-| Case | First investigation | Independent extension |
-| --- | --- | --- |
-| [Orbit](cases/orbit/first.md) | Compare two orbit integrators at equal work | [Test a final-reading shortcut](cases/orbit/second.md) |
-| [Activity](cases/activity/first.md) | Compare three classifiers under two splits | [Give each participant equal weight](cases/activity/second.md) |
-| [Pendulum](cases/pendulum/first.md) | Validate a model and submit a forecast | [Score it on newly released outcomes](cases/pendulum/second.md) |
+| Case | A | B | C |
+| --- | --- | --- | --- |
+| Orbit | [Accuracy versus work and time](cases/orbit/first.md) | [Test a final-reading shortcut](cases/orbit/second.md) | |
+| Activity | [Three models, two populations](cases/activity/first.md) | [Investigate other models](cases/activity/second.md) | [Weight each participant equally](cases/activity/third.md) |
+| Pendulum | [Forecast a hidden disturbance's effects](cases/pendulum/first.md) | [Balance a double pendulum](cases/pendulum/second.md) | [Compare decision latency and balance](cases/pendulum/third.md) |
 
-## Run one case
+Use the [evaluation guide](evaluation.md) to assess each stage. The separate
+[workflow evaluation](../workflow_evaluation/README.md) covers scheduling and recovery.
 
-Use Python 3.11+ on Linux. From the Praxic repository root, choose an unused run folder.
-The local library defaults to `../praxic-lab/field-studies` beside this checkout. Supply
-`--library PATH` on start to use a private copy elsewhere. Only the coordinator needs it.
-Keep all runs and library files outside Git.
+## Run one case manually
 
-```sh
-tool=examples/field_studies/prepare.py
-run=../praxic-lab/field-runs/orbit-01
-python3 -B "$tool" start orbit "$run"
-```
-
-1. Provide the installed Praxic version under study, its public docs and CPU environment.
-   Orbit needs only standard Python for the calculation. Activity needs a worker Python
-   with the supplied lockfile. Pendulum needs NumPy. Offer Lean if available. Use the
-   same tools and budget for both agents. Record them in `coordinator/notes.md`.
-2. Give a fresh agent just `first/` as its working directory. Send “Read TASK.md,
-   conduct the study, and complete FEEDBACK.md.” Avoid hints about expected difficulties.
-   Let it finish before proceeding. Check the handoff for portability and sensitive files.
-   For Pendulum, confirm one valid forecast with the public reader and that its source
-   is present before releasing outcomes. If blocked, record why and keep the feedback.
-3. Transfer the handoff with the following command.
+Use Linux with Bubblewrap, Python 3.11+ with venv and pip, and a Python version
+with wheels for the selected dependencies. Local Activity runs use Python 3.14.
+The private library defaults to `../praxic-lab/field-studies`. Supply `--library PATH`
+to start for a different library. Use a new run directory outside Git.
 
 ```sh
-python3 -B "$tool" follow "$run"
+tools=examples/field_studies
+run=../praxic-lab/field-runs/activity-02
+python3 -B "$tools/prepare.py" start activity "$run"
+python3 -B "$tools/lab.py" setup "$run/first"
+python3 -B "$tools/lab.py" exec "$run/first" cat TASK.md
 ```
 
-4. Give another fresh agent just `second/`, with the same one-line instruction. It gets
-   the original task for context, a separate copy of the handoff under `inherited/`,
-   its file hashes in `FROZEN.json`, the pinned inputs and any second-phase data.
-   No conversation, first-agent feedback or private reference is transferred.
-5. Compare both reports with `LIBRARY/CASE/reference/README.md`. Record the scientific
-   outcome, reused evidence, avoidable work and one improvement to try in
-   `coordinator/notes.md`. Retain both feedback files, including unsuccessful runs.
-   Revisit similar studies after changes, checking whether the same obstacle recurs.
+Launch researcher A. After the arbiter checks the submission, run the following
+for B. Repeat for C where applicable, changing `second` to `third` in setup.
 
-The helper stages files only. It never launches agents, runs a submission or grades answers.
-The study folders separate what is given to each agent. On a shared account they provide
-no access control. For blind work, expose only the assigned folder, tools and public docs
-in a separate environment. Exclude the source checkout, past studies, library, other
-phase and chat history. Keep a coordinator copy of the first handoff. A reused dataset
-can measure usability, but cannot establish a fresh blind result for a participant who
-already knows the answers.
+```sh
+python3 -B "$tools/prepare.py" follow "$run"
+python3 -B "$tools/evaluate.py" handoff "$run"
+python3 -B "$tools/lab.py" setup "$run/second"
+```
+
+The agent host launches researchers. The scripts stage workspaces, freeze
+handoffs and run individual commands. B receives A's handoff in `inherited/`.
+C receives B's in `inherited/` and A's in `original/`. The prior tasks are
+background only. Each transfer has a SHA-256 inventory. Keep private copies
+and all feedback outside the handoffs. Earlier two-stage runs retain their
+original assignments. Never resume one as a new three-stage experiment.
+
+## Environment and limits
+
+Setup copies package sources and public guides from the checkout, including local
+edits. It excludes the decision log because it describes the pilot. It obtains dependency wheels from `~/.cache/praxic/field-wheels`, using
+pip's configured index on cache misses, and records file hashes under
+`coordinator/environment.json`. Researchers work offline in /work. Use
+`distribution/README.md` and `distribution/docs/` for documentation. The optional
+local Lean toolchain is mounted at /lean when present. The host's Praxic
+installation and prior projects are outside the sandbox.
+
+Bubblewrap confines commands launched through lab.py. It hides the checkout,
+other workspaces and the private library, clears the environment, isolates the
+network and mounts inputs and inherited submissions read-only. An agent with
+other host tools can bypass this boundary. For enforced blind runs restrict its
+executor to this workspace at the host level. Record instruction-only routing
+as such. A reused dataset cannot establish fresh blindness for someone familiar
+with the answers.
 
 ## Add a case
 
-Copy [template](template) to `cases/NAME`. Edit the two questions. Pick a follow-up that
+Copy [template](template) to `cases/NAME`. Edit the two questions. Add `third.md` and `second-required.txt` for a third stage. Add an optional `case.json` to declare extra Python packages (`requirements`), stage-specific helper files (`stage_files`), per-file release stages (`release_phase`), per-stage generated seeds (`stage_seeds`), or pre-release checks (`pre_release_check`). Pick a follow-up that
 requires something tangible from the first handoff, such as saved predictions. List
 only indispensable files in `required.txt`, one relative path per line. In the private
 library create `NAME/input/`, optional `NAME/release/` and `NAME/reference/`. Move the

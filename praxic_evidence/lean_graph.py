@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 
-from . import comparator, lean_exchange, lean_project
+from . import lean_exchange, lean_project, lean_sandbox
 from .records import nonempty, require, typed
 from .store import Error, canonical, digest
 
@@ -149,6 +149,37 @@ def _bound_objects(bindings):
     return {n: b["object"] for n, b in bindings.items() if b["role"] not in _THROUGH}
 
 
+def declaration_edges(by_kind, records):
+    """Yield (declaration, dependency) pairs from saved records alone.
+
+    A declaration depends on the declarations it names in its own project
+    version and on the scientific objects bound to the names it uses.
+    """
+    names = defaultdict(dict)
+    objects = defaultdict(dict)
+    for row in by_kind[DECLARATION]:
+        names[row["project"]].setdefault(row["name"], row["id"])
+    for row in by_kind[PROJECT]:
+        objects[row["id"]].update(_bound_objects(row["bindings"]) | row["targets"])
+    for kind in ("science_statement", "science_assumption"):
+        for row in by_kind[kind]:
+            decl = records.get(row.get("declaration"))
+            if decl and decl["kind"] == DECLARATION:
+                objects[decl["project"]].setdefault(decl["name"], row["id"])
+    for project, rows in names.items():
+        bindings = records[project]["bindings"] if project in records else {}
+        bound = objects[project]
+        for name, key in rows.items():
+            info = records[key]["info"]
+            if name in bindings and name in bound:
+                yield key, bound[name]
+            for ref in info["type_uses"] + info["body_uses"]:
+                if ref in rows:
+                    yield key, rows[ref]
+                if ref in bound:
+                    yield key, bound[ref]
+
+
 def _proof(report, name, declaration, using):
     info = report[name]
     return {
@@ -204,7 +235,7 @@ def publish(graph, view, files, scope, toolchain, targets, reasoning):
         {
             "scope": scope,
             "protocol": lean_project.PROTOCOL,
-            "toolchain": comparator.TOOLCHAIN,
+            "toolchain": lean_sandbox.TOOLCHAIN,
             "files": {p: store.put_blob(data) for p, data in files.items()},
             "report": digest(canonical(report)),
             "exports": exports,
@@ -275,7 +306,7 @@ def attempt(graph, view, files, scope, targets, failure):
         "status": "diagnostic",
         "scope": scope,
         "protocol": lean_project.PROTOCOL,
-        "toolchain": comparator.TOOLCHAIN,
+        "toolchain": lean_sandbox.TOOLCHAIN,
         "files": {p: store.put_blob(data) for p, data in files.items()},
         "targets": targets,
         "code": failure.code,
@@ -315,28 +346,10 @@ def usage(view, proof, index=None):
     ``value`` means the derivation reaches the reading's generated equality axiom.
     ``mention`` means it names the readout or quantity without reaching that equality.
     Earlier theorems and assumptions are listed separately. Their own proofs are
-    separate derivations. A fixed-language proof reports declared premises only.
+    separate derivations.
     """
     row = view.get(proof)
-    if row["kind"] == "science_proof":
-        binding = typed(view, row["binding"], "science_binding")
-        using = binding["using"]
-        kinds = {key: view.get(key)["kind"] for key in using}
-        return {
-            "proof": proof,
-            "target": binding["target"],
-            "source": "declared_premises",
-            "readings": {
-                key: {"usage": "declared", "roles": ["declared_premise"]}
-                for key in using
-                if kinds[key] == "result"
-            },
-            "statements": {k: {} for k in using if kinds[k] == "science_statement"},
-            "assumptions": {k: {} for k in using if kinds[k] == "science_assumption"},
-            "groups": {},
-            "agreements": [],
-        }
-    require(row["kind"] == PROOF, "Select a Lean proof or a fixed-language proof")
+    require(row["kind"] == PROOF, "Select a Lean proof")
     index = index or Index(view)
     decl = typed(view, row["declaration"], DECLARATION)
     project, _, report = index.project(decl["project"])
@@ -432,7 +445,7 @@ class Index:
             report = {name: d["info"] for name, d in self.declarations[key].items()}
             require(
                 project["protocol"] == lean_project.PROTOCOL
-                and project["toolchain"] == comparator.TOOLCHAIN
+                and project["toolchain"] == lean_sandbox.TOOLCHAIN
                 and project["exports"] == exports
                 and project["bindings"] == bindings
                 and digest(canonical(report)) == project["report"]
@@ -524,7 +537,7 @@ class Index:
             "negates": negations(info, project["bindings"]),
             "project": key,
             "name": name,
-            "toolchain": comparator.TOOLCHAIN,
+            "toolchain": lean_sandbox.TOOLCHAIN,
             "file": info["file"],
             "range": info.get("range"),
         }
@@ -541,7 +554,6 @@ class Index:
             project=key,
             declaration=proof["declaration"],
             name=data["name"],
-            justification=audit["binding"],
         )
         if key not in runs:
             try:
@@ -567,21 +579,6 @@ class Index:
             "outcome": "confirmed_" + data["status"],
             "checks": {"kernel": "success", "dependencies": "success"},
         }
-
-    def link(self):
-        for project, rows in self.declarations.items():
-            bindings = self.view.get(project)["bindings"]
-            for name, d in rows.items():
-                deps = self.view.dependencies[d["id"]]
-                if name in bindings and name in self.objects[project]:
-                    deps.add(self.objects[project][name])
-                for ref in d["info"]["type_uses"] + d["info"]["body_uses"]:
-                    if ref in rows:
-                        deps.add(rows[ref]["id"])
-                    if ref in self.objects[project]:
-                        deps.add(self.objects[project][ref])
-                for dep in deps:
-                    self.view.consumers[dep].add(d["id"])
 
     def source(self, key):
         row = self.view.get(key)

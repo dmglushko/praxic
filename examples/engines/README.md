@@ -6,7 +6,6 @@ The shortest path is to inspect the saved handoff. A fresh five-mesh study
 runs with the local Praxic runner and needs the Poisson programs, three
 instruments and Lean. The [comparison guide](../../docs/evaluation.md#reopen-a-comparison-implementation) identifies
 the revision containing the six managers’ launchers and Slurm fixture.
-You can audit the saved comparison without running a solver or a manager.
 Run these commands in Bash from a trusted Praxic checkout on Linux. Use a new
 directory for each study.
 
@@ -17,6 +16,14 @@ On the machine used for the trial the revised study is under
 in the [evaluation](../../docs/evaluation.md), or one obtained separately
 from your research partner. For a different run, substitute its digest.
 Read-only review needs no Poisson checkout, manager, active job or network.
+
+That saved study predates [D26](../../docs/decisions.md#d26-keep-one-evidence-graph-one-lean-route-and-one-runner).
+Its proofs use the retired fixed comparator, so this version reports the
+conclusion as a Hypothesis and adds an `archived` notice that counts the old
+proofs and manager runs.
+Run the commands below from a checkout of Praxic revision d50d0d5 to check
+it as recorded, or run the study again with this version as described in
+the next section.
 
 ```bash
 study="$HOME/praxic-lab/verified/revised"
@@ -53,6 +60,12 @@ fresh observations and the earlier conclusion in a new Lean proof. The
 output includes each history, its inventory digest and a fresh proof replay.
 The saved trial ran the five meshes through Parsl. The script now uses the
 local runner for the same stages.
+
+The trial harness in the Poisson checkout (`scripts/praxic_trial/study.py`
+and `compare.py` at `c71f6d0`) still gates each solve with the retired claim
+records (`records.equals`, `measurements.measure` and `Evaluator`). Until
+that harness reads its gate through `Science.measure` instead, run
+`study.sh` from Praxic revision d50d0d5.
 
 ```bash
 base=$(mktemp -d)
@@ -108,46 +121,16 @@ test, set `PRAXIC_PARALLEL` to the trial directory and
 
 ## Audit the saved comparison
 
-The trial machine keeps the full comparison under
-`$HOME/praxic-lab/verified`. [The audit](audit.py) reopens every store and
-native receipt there and checks recorded file identities, measurements,
-recovery and the original conditional proof. It needs the private attempt
-directories and the native reference named in `matrix/campaign.json`. Use
-`--parallel four-mesh` for the final paired experiment. An earlier pilot is
-in `parallel`. [publish.py](publish.py) then builds the path-free comparison
-data from the saved `results.json`.
+The saved comparison under `$HOME/praxic-lab/verified` holds runs from six
+managers and proofs in the retired fixed-comparator format. Its audit,
+`examples/engines/audit.py`, and the task-level Slurm check,
+`examples/engines/slurm/tasks.py`, need Praxic revision d50d0d5, which still
+verifies those receipts and proofs. Run them from a checkout of that
+revision. [publish.py](publish.py) still builds the path-free comparison
+data from the audit's `results.json`:
 
 ```bash
-saved="$HOME/praxic-lab/verified"
-py="$HOME/.venvs/poisson-praxic/bin/python"
-out=$(mktemp -d)
-OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 "$py" -B -m examples.engines.audit "$saved" \
-  --extra --parallel four-mesh --grouped --cost --hdf5 --toolchain "$lean" \
-  --output "$out/recheck.json"
 "$py" -B -m examples.engines.publish "$saved" "$out/comparison.json"
-```
-
-| Directory | What the audit checks |
-| --- | --- |
-| `switch` | Managers switched within one study. Every reused step points to the first successful execution. |
-| `matrix` | Six adapters times all 16 subsets of four instruments. Each pair includes a cold graph, a new warm graph and five deliberately crossed sets of inputs. |
-| `acceptance` | Threshold, executable, library and CPU changes, three fresh repetitions, adaptive mesh selection and recovery after killing a node coordinator. |
-| `batch` | One P2 graph per adapter under a private one-node Slurm controller, including a killed and reconnected client. |
-| `overlap` | Three independent two-degree graphs per adapter. Actual solver intervals on separate CPU masks. |
-| `timing` | Eight order rotations on one CPU, one manager at a time. Local Praxic and the original runner are controls. |
-| `four-mesh` | Eight order-balanced pairs at one and four requested slots per engine, four independent P2 meshes and an integer reduction. |
-| `grouped` | The same four meshes and native analysis inside a single fresh Praxic stage. |
-| `cost` | Twelve pairs of fresh P2 solves with and without the Adiak exit probe, plus timers for hwloc, Spack and ReFrame. |
-
-[slurm/tasks.py](slurm/tasks.py) rechecks one saved task-level Slurm trial:
-controller and worker logs, scheduler receipts, ReFrame decisions and the
-Lean conclusion. Pass the Poisson worktree recorded in its `launch.json`.
-
-```bash
-native=$("$py" -c 'import json, sys; print(json.load(open(sys.argv[1]))["settings"]["native"])' \
-  "$saved/matrix/campaign.json")
-"$py" -B examples/engines/slurm/tasks.py "$saved/task-slurm/local" \
-  --project "$HOME/praxic-lab/poisson" --native "$native"
 ```
 
 To launch any of these campaigns again, check out the archive branch with
@@ -192,7 +175,7 @@ meshes. Use the independent integral analysis for claims about the field.
   [hwloc](../../docs/instruments/hwloc.md) on the host, a
   [Spack](../../docs/instruments/spack.md) manifest at `spack/manifest.json`
   bound to the exact solver and [ReFrame](../../docs/instruments/reframe.md)
-  in `reframe/venv`. [Lean 4.37.0](../../docs/formal.md#verify-the-proof)
+  in `reframe/venv`. [Lean 4.37.0](../../docs/lean-projects.md#lean-release-and-sandbox)
   is in `lean/lean-4.37.0-linux`. `PRAXIC_LEAN_TOOLCHAIN` overrides this
   location for `study.sh`.
 - The grouped sweep checks the pinned runner sources in
@@ -212,6 +195,9 @@ meshes. Use the independent integral analysis for claims about the field.
 Use a P1 assembled problem from the native reference. The Adiak tests run
 a solver on it. Setting `PRAXIC_TRIAL_DATA` also enables read-only tests
 against saved scientific data. Some of them run in the Poisson interpreter.
+Point it at a study recorded by the local runner, for example the output of
+[study.sh](study.sh). The archived campaign in `$HOME/praxic-lab/verified`
+ran under Parsl, so its checks need Praxic revision d50d0d5.
 
 ```bash
 problem="$(dirname "$native")/cold/run/objects/c3a460b51d50e91a4fd85b41a29108afcee4142a29c9ebdb29ebb96f06e8675d.h5"

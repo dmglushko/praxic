@@ -24,8 +24,9 @@ measurements. It never runs Lean or a numerical worker. Read three parts of the
 answer separately.
 
 * **Deduction** describes saved proof outcomes. Each `paths` entry names a
-  checker, proof, target, direct premises and any conditions. Rejected,
-  incomplete and unavailable proofs have no force.
+  proof, its justification, target, direct premises and any conditions.
+  Incomplete and unavailable proofs have no force. A rejected proof term is
+  only a diagnostic attempt and never appears as a path.
 * **Support** asks whether the requested root has a live argument at this pin.
   Objections, withdrawn premises and missing decisions can disable an accepted
   deduction. Check `blocked_by`, `blockers`, `decisions` and `assumptions`.
@@ -41,9 +42,9 @@ Expand with `--include paths,legend,source,evidence` or `--include all`.
 `paths` adds upstream arguments and transitive readings. For ordinary Lean,
 `reading_roles.readings` distinguishes a path to the generated value equality
 from a mention of its symbol. A previous theorem is a separate argument.
-The fixed comparator gives only declared premises. `legend` explains each
-reading and its source. `source` retrieves the exact checked text, including
-the challenge and solution separately for a fixed binding. `evidence` lists
+Proofs from `p.prove` are Lean projects too and report the same roles.
+`legend` explains each reading and its source. `source` retrieves the exact
+checked Lean module. `evidence` lists
 file references and unexamined digests. In `symbols`, `results` lists explicit
 readout and quantity symbols and `groups` lists ordered group references
 in a theorem type. The proof body can use further readings. A file in the archive or a note about
@@ -125,7 +126,6 @@ Use `fresh_outcome` and `fresh_current` for the replay of that exact application
 If the checker is unavailable, the report preserves `recorded_support` and
 returns `support="unconfirmed"`. Supplied external files are checked both
 before and after replay. A change can invalidate support even when the proof checks.
-A reproduced rejection is a successful audit and fails a support gate.
 A failed tactic or timeout establishes no negation. A theorem proving the
 negation of a proposition is a separate finding with its own premises.
 For a target exported through `targets`, check the negative theorem's proof ID
@@ -208,7 +208,9 @@ print(source.provenance())
   `p.lean.import_project` returns the declaration details, proof handles,
   assumptions and justifications. `record_failure=True` preserves diagnostics.
 * `p.state(text, proposition, scope=...)` and `p.assume(...)` take ordinary Lean
-  propositions. Pass `lean=False` for the [fixed comparator](science.md).
+  propositions. Pass `lean=False` for the restricted [proposition language](science.md#formal-language-and-trust),
+  which `p.prove(target, term, using=[...], toolchain=...)` can check with a
+  single Lean term. `p.proof_source(...)` shows the generated module.
   `px.readout(reading)` names a recorded integer. `px.quantity(reading)` names
   an interpreted quantity. Supply the premise that relates them explicitly.
 * New assumptions require `p.accept(a, reasoning=...)` or

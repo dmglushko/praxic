@@ -1,16 +1,16 @@
-"""Generate the *trusted* side of a scientific Lean comparison.
+"""Spell Praxic propositions in Lean and wrap a short proof term in an ordinary module.
 
-Only a small vocabulary of terms can appear in the challenge. Proofs may use
-Lean tactics, but are only ever inserted into the separate, untrusted solution.
+Only a small vocabulary of terms can appear in a proposition. A proof term may
+use Lean tactics, but it is only ever placed inside one theorem of a generated
+module that Praxic imports like any other Lean project.
 """
 
 import re
 from textwrap import indent
 
 from .records import nonempty, require
-from .store import canonical, digest
+from .store import digest
 
-PROTOCOL = "science-lean/v1"
 LIMIT = 1 << 20
 _ID = r"[0-9a-f]{64}"
 _SYMBOL = re.compile(rf"(readout|quantity|fact)_({_ID})")
@@ -77,40 +77,22 @@ def proposition(text: str) -> tuple[str, list[str]]:
     return " ".join(tokens), sorted(references)
 
 
-def statement(target: dict, premises: list[dict]) -> str:
-    """Pin ordered IDs even when two papers or results assert equal values."""
-    tag = int(digest(canonical([PROTOCOL, target["id"], [row["id"] for row in premises]])), 16)
-    clauses = []
-    for row in [*premises, target]:
-        if row["kind"] == "result":
-            require(type(row["value"]) is int, "A result must contain an exact integer")
-            text = f"{readout(row['id'])} = {row['value']}"
-        else:
-            text = row["proposition"]
-        term, _ = proposition(text)
-        clauses.append(f"(({term}) : Prop)")
-    implication = " →\n    ".join(clauses)
-    # The comparator's fixed entry point is named calibrate. A reflexive
-    # conjunct commits the full binding without assuming anything about it.
-    return (
-        "set_option autoImplicit false\n"
-        "theorem calibrate (readout quantity : Nat → Int) (fact : Nat → Prop) :\n"
-        f"    ({tag} : Nat) = {tag} ∧\n"
-        f"    ({implication}) :=\n"
-    )
-
-
-def challenge(header: str) -> str:
-    source = header + "  by sorry\n"
-    require(len(source.encode()) <= LIMIT, "Challenge exceeds 1 MiB")
-    return source
+def clause(row: dict) -> str:
+    """The Lean proposition a premise or target contributes, over PraxicData symbols."""
+    if row["kind"] == "result":
+        require(type(row["value"]) is int, "A result must contain an exact integer")
+        text = f"{readout(row['id'])} = {row['value']}"
+    else:
+        text = row["proposition"]
+    term, _ = proposition(text)
+    return term
 
 
 def _proof_term(proof: str):
-    # The comparator audits the dependencies of its entry point. Do not let
-    # a proof close the surrounding term and add unrelated declarations,
-    # which would be outside that audit. Keep delimiters literal by excluding
-    # comments, strings, escaped identifiers and quotations.
+    # The generated module holds exactly one theorem. Do not let a proof close
+    # the surrounding term and add declarations or commands of its own. Keep
+    # delimiters literal by excluding comments, strings, escaped identifiers
+    # and quotations.
     require(nonempty(proof) and len(proof) <= LIMIT, "Supply a bounded Lean proof term")
     require(
         not any(token in proof for token in ("'", '"', "`", "«", "»", "#", "--", "/-", "-/"))
@@ -132,10 +114,33 @@ def has_placeholder(proof: str) -> bool:
     return bool(re.search(r"\b(?:sorry|sorryAx|admit|axiom|axioms)\b", proof))
 
 
-def solution(header: str, count: int, proof: str) -> str:
-    _proof_term(proof)
-    names = " ".join(f"h{i}" for i in range(count))
-    binder = f"fun {names} =>" if count else ""
-    source = header + f"  And.intro rfl ({binder}\n" + indent(proof, "    ") + "\n  )\n"
-    require(len(source.encode()) <= LIMIT, "Solution exceeds 1 MiB")
+def proof_module(module: str, export: str, target: dict, premises: list[dict], term: str) -> str:
+    """One theorem ``module.proof`` of ``export.goal`` from the exported premises ``export.p<i>``.
+
+    The term sees each premise as ``h<i>`` with its proposition spelled out,
+    exactly as the target and premises were recorded. Lean checks that the
+    theorem's type is the exported target.
+    """
+    _proof_term(term)
+    require(
+        not has_placeholder(term), "A proof cannot contain sorry or axioms", "inadmissible_proof"
+    )
+    binders = " ".join(f"(h{i} : ({clause(row)}))" for i, row in enumerate(premises))
+    facts = " ".join(
+        f"{export}.p{i}_eq" if row["kind"] == "result" else f"{export}.p{i}"
+        for i, row in enumerate(premises)
+    )
+    body = f"(show ({clause(target)}) from (\n{indent(term, '      ')}\n    ))"
+    if premises:
+        body = f"(fun {binders} =>\n    {body}) {facts}"
+    source = (
+        f"import {export}\n"
+        "set_option autoImplicit false\n"
+        f"namespace {module}\n"
+        "open PraxicData in\n"
+        f"theorem proof : {export}.goal :=\n"
+        f"  {body}\n"
+        f"end {module}\n"
+    )
+    require(len(source.encode()) <= LIMIT, "Proof module exceeds 1 MiB")
     return source

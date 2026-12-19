@@ -5,6 +5,7 @@ import sys
 import warnings
 from pathlib import Path
 
+from . import research
 from .assessment import SCHEMA
 from .display import plain, support_label
 from .project import Project
@@ -135,10 +136,6 @@ def _request(command, args):
         path = args["request"]
         return parse(sys.stdin.buffer.read() if path == "-" else Path(path).read_bytes())
     if command in {"trace", "impact"}:
-        require(
-            not args.pop("at", None) and not args.pop("since", None),
-            "A scientific inventory and a saved verdict are different pins",
-        )
         args["root"] = args.pop("key")
         if command == "impact":
             args["by_digest"] = args.pop("digest")
@@ -242,14 +239,15 @@ def _short(item):
     if item.root != item.target and not any(p.proof == item.root for p in item.paths):
         print(f"Application  {plain(item.root)}")
     print(f"Scope      {_field(item.scope)}")
+    if item.get("archived"):
+        print(plain(research.archived_line(item.archived)))
     if item.get("display_name"):
         print(f"Resolved {_field(item.display_name)} to {plain(item.root)}")
     for path in item.paths:
         outcome = plain(path.get("fresh_outcome", path.outcome)).replace("_", " ")
         current = path.get("fresh_current", path.current)
-        checker = "Lean project" if path.checker == "lean_project" else "Lean comparator"
         print(f"Proof      {plain(path.proof)}")
-        print(f"           {checker}, {outcome}, {'live' if current else 'inactive'}")
+        print(f"           Lean project, {outcome}, {'live' if current else 'inactive'}")
         if path.blocked_by:
             print("    Blocked by " + ", ".join(map(plain, path.blocked_by)))
         if path.get("conditions"):

@@ -36,8 +36,9 @@ question = science.hypothesis(
     f"{readout(eligible)} = 1 ∧ {readout(count)} = 2 ∧ {readout(elapsed)} < 1000000000",
     scope=scope,
 )
-binding = science.bind(question, using=[eligible, count, elapsed])
 print(science.status(question)["role"])  # Hypothesis until a proof succeeds
+term = "by rw [h0, h1, h2]; decide"
+print(science.proof_source(question, term, using=[eligible, count, elapsed])["source"])
 
 stricter = assess([*fixed, "hostname"])
 print(science.manifest(stricter)["provenance"]["decision"])

@@ -3,10 +3,10 @@
 import json
 from collections import defaultdict
 
-from . import lineage
+from . import lean_graph, lineage
 from .display import plain
 from .records import nonempty, require
-from .science import _ASSUMPTION, _CHANGE, _FILE, _PROOF, _ROLES, _STATEMENT
+from .science import _ASSUMPTION, _CHANGE, _FILE, _ROLES, _STATEMENT
 from .science_lean import _SYMBOL
 
 
@@ -132,7 +132,7 @@ def brief(review, key):
             assumptions.append(premise)
     # Compute the proof summary before opening records linked only by notes.
     lean = None
-    if any("justification" in proof for group in review.proofs.values() for proof in group):
+    if any(review.proofs.values()):
         lean = _lean_summary(review, root)
     notes = []
     for note in root["notes"]:
@@ -142,6 +142,7 @@ def brief(review, key):
         **_label(review, key),
         "scope": root["scope"],
         "snapshot": review.view.snapshot,
+        **review.view.notice(),
         "provenance": "recorded_receipts",
         "proofs": paths,
         "assumptions": assumptions,
@@ -203,6 +204,12 @@ def _lean_summary(review, root):
     }
 
 
+def archived_line(archived):
+    """One line naming records that only an older revision can check."""
+    counts = ", ".join(f"{n} {kind}" for kind, n in archived["records"].items())
+    return f"Archived  {counts}. They grant nothing here. Check them with revision {archived['check_with']}."
+
+
 def render(info):
     """Keep long formal expressions out of the first human-readable view."""
 
@@ -229,6 +236,8 @@ def render(info):
         info["id"],
         "Scope  " + (scope if isinstance(scope, str) else json.dumps(scope, ensure_ascii=False)),
     ]
+    if info.get("archived"):
+        lines.append(archived_line(info["archived"]))
     if lean:
         lines += [f"Deduction  {lean['deduction']}", f"Proposition  {formula(lean['proposition'])}"]
         direct = {p["id"] for path in info["proofs"] for p in path["using"]}
@@ -291,7 +300,6 @@ def render(info):
 
 def _affected(review, roots):
     """Propagate raw data dependencies only until a scientific decision is reached."""
-    review.lean.link()
     seen, stop, pending = set(), set(), list(roots)
     while pending:
         key = pending.pop()
@@ -301,7 +309,7 @@ def _affected(review, roots):
         kind = review.view.get(key)["kind"]
         if kind in (_CHANGE, "note"):
             continue
-        if kind in _ROLES or kind == _PROOF:
+        if kind in _ROLES or kind == lean_graph.PROOF:
             stop.add(key)
         else:
             pending.extend(review.view.consumers[key])

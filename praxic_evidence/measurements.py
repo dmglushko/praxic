@@ -1,15 +1,10 @@
-"""Record integer measurements and recheck their cited evidence on every read."""
+"""Read exact decimals from JSON documents and convert them to scaled integers."""
 
 import json
 import re
-from datetime import date
 from decimal import Decimal, InvalidOperation
 
-from .capture import read_artifact
-from .store import Error, Store, _no_duplicates, _reject_constant, parse
-
-_EXTRACTOR = "json-pointer/v1"
-_FIELDS = {"subject", "case", "unit", "date", "artifact", "extractor", "pointer", "value"}
+from .store import Error, _no_duplicates, _reject_constant
 
 
 def _at(document, pointer: str):
@@ -32,13 +27,6 @@ def _at(document, pointer: str):
             node = node[int(token)]
         else:
             raise Error("invalid_pointer", f"Cannot resolve {token!r} in {pointer!r}")
-    return node
-
-
-def _select(document, pointer: str) -> int:
-    node = _at(document, pointer)
-    if type(node) is not int:
-        raise Error("invalid_measurement", f"Expected an integer at JSON Pointer {pointer!r}")
     return node
 
 
@@ -108,82 +96,3 @@ def scaled_value(doc, pointer: str, scale: int, rounding: str) -> int:
 def scaled(data: bytes, pointer: str, scale: int, rounding: str) -> int:
     """Read an exact decimal from a JSON file without changing the project's integer format."""
     return scaled_value(numeric_document(data), pointer, scale, rounding)
-
-
-def _checked_value(store: Store, fields: dict) -> int:
-    for key in ("subject", "case", "unit"):
-        if not isinstance(fields[key], str) or not fields[key].strip():
-            raise Error("invalid_measurement", f"{key} must be a nonempty string")
-    try:
-        if date.fromisoformat(fields["date"]).isoformat() != fields["date"]:
-            raise ValueError
-    except (TypeError, ValueError):
-        raise Error("invalid_measurement", "Expected a calendar date in YYYY-MM-DD form") from None
-
-    value, artifact = fields["value"], fields["artifact"]
-    pointer, extractor = fields["pointer"], fields["extractor"]
-    if value is not None and type(value) is not int:
-        raise Error("invalid_measurement", "Measurement value must be an integer")
-    if extractor not in (None, _EXTRACTOR):
-        raise Error("unknown_extractor", f"Unsupported measurement extractor {extractor!r}")
-
-    data = None
-    if artifact is not None:
-        source = store.get(artifact)
-        if source["kind"] != "artifact":
-            raise Error("invalid_measurement", f"{artifact} is not an artifact")
-        data = read_artifact(store, source)
-    if extractor is None:
-        if pointer is not None or value is None:
-            raise Error("invalid_measurement", "A declaration requires a value and no pointer")
-        return value
-
-    if data is None or pointer is None:
-        raise Error("invalid_measurement", f"{_EXTRACTOR} requires an artifact and pointer")
-    result = _select(parse(data), pointer)
-    if value is not None and value != result:
-        raise Error("measurement_mismatch", f"Recorded {value}, found {result} at {pointer!r}")
-    return result
-
-
-def measure(
-    store: Store,
-    study: str,
-    *,
-    subject: str,
-    case: str,
-    unit: str,
-    date: str,
-    artifact: str | None = None,
-    pointer: str | None = None,
-    value: int | None = None,
-) -> dict:
-    """Supply a pointer to extract an integer, or omit it to declare a value."""
-    fields = {
-        "subject": subject,
-        "case": case,
-        "unit": unit,
-        "date": date,
-        "artifact": artifact,
-        "extractor": _EXTRACTOR if pointer is not None else None,
-        "pointer": pointer,
-        "value": value,
-    }
-    fields["value"] = _checked_value(store, fields)
-    parents = [] if artifact is None else [artifact]
-    return store.add("measurement", study, fields, parents=parents)
-
-
-def read_measurement(store: Store, record: dict) -> int:
-    """Verify a stored measurement, including any artifact cited by a declaration."""
-    if (
-        not isinstance(record, dict)
-        or record.get("kind") != "measurement"
-        or not _FIELDS <= record.keys()
-        or record["value"] is None
-    ):
-        raise Error("invalid_measurement", "Expected a complete measurement record")
-    artifact = record["artifact"]
-    if record.get("parents") != ([] if artifact is None else [artifact]):
-        raise Error("invalid_measurement", "Measurement parents must match its cited artifact")
-    return _checked_value(store, record)

@@ -7,7 +7,7 @@ including withdrawals and competing proofs, the reviewer should see.
 ## A complete local example
 
 From a trusted checkout on Linux, set `PRAXIC_LEAN_TOOLCHAIN` to the
-[Lean 4.37.0 release directory](formal.md#verify-the-proof). This example runs
+[Lean 4.37.0 release directory](lean-projects.md#lean-release-and-sandbox). This example runs
 three small commands, checks a conditional deduction, then exports the project
 and tests a withdrawal on the copy.
 
@@ -49,13 +49,13 @@ Omit `--json` for a readable `brief`. Commands below accept full record IDs.
 | Question | Command after `science` |
 | --- | --- |
 | What did the author conclude, and on which assumptions? | `brief ID` |
-| What formal expression did Lean check? | `status ID` for the source, `symbols ID` for a numbered legend |
+| What formal expression did Lean check? | `lean-source PROOF_ID` for the module, `symbols ID` for a numbered legend |
 | Which proposals still have no accepted proof? | `catalog --role Hypothesis` |
 | Where did this number come from? | `catalog --role Result --metric NAME` then `trace ID --files` |
 | Which claims use a file version? | `impact SHA256 --digest` |
 | Would support survive losing two premises or one program? | `what-if ID1 ID2` or `what-if --digest SHA256` |
 | Can I read the actual paper or data file? | `file FILE_RESULT_ID --output NEW_PATH` |
-| Can I check every recorded proof, including separate controls? | `replay --all --snapshot PIN --toolchain PATH` |
+| Can I check every recorded proof, including unrelated statements? | `replay --all --snapshot PIN --toolchain PATH` |
 | Which attempts ran this plan? | `history PLAN_ID` |
 | How can I change the policy without running the plan? | `configure PLAN_ID --policy PROFILE.json` |
 
@@ -69,10 +69,10 @@ related analyses and objections without becoming proof premises.
 selected evidence together, follows its dependencies and recomputes which
 proofs still work. It distinguishes conclusions lost from those that retain
 another proof. To check a claimed proof, run `replay` with a trusted Lean
-toolchain. An accurately reproduced rejection counts as a successful audit
-and supplies no support. Use `--require-supported` with one statement to
-require a live argument. The project-wide audit includes unrelated claims
-and negative controls that a single statement trace can omit.
+toolchain. A rejected proof term is kept as a diagnostic attempt and has no
+proof to replay. Use `--require-supported` with one statement to
+require a live argument. The project-wide audit includes unrelated statements
+that a single statement trace can omit.
 
 ## Share or continue a project
 

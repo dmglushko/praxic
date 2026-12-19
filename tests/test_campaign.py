@@ -6,8 +6,8 @@ from copy import deepcopy
 from pathlib import Path
 
 from examples.engines import grouped, publish
-from examples.engines.audit import MANAGERS, profiles
 from examples.engines.parallel import peak, verify_local
+from examples.engines.publish import MANAGERS, profiles
 from praxic_evidence.store import Error
 
 

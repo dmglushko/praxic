@@ -150,7 +150,7 @@ def prove(g, prior, data, toolchain):
     checked = g.prove(
         evidence, f"by rw [{rewrites}] <;> decide", using=observed, toolchain=toolchain
     )
-    require(checked["status"] == "accepted", f"Rejected evidence check {checked['diagnostic']}")
+    require(checked["status"] == "accepted", f"Rejected evidence check {checked.get('code')}")
     x = quantity(left["outside"])
     assumption = g.assume(
         "The 0/1 indicator of a field leaving [0,1] is bounded by the reported violation count.",
@@ -180,7 +180,7 @@ def prove(g, prior, data, toolchain):
         using=[prior, evidence, assumption],
         toolchain=toolchain,
     )
-    require(proof["status"] == "accepted", f"Rejected combined check {proof['diagnostic']}")
+    require(proof["status"] == "accepted", f"Rejected combined check {proof.get('code')}")
     g.note(
         "The interpretation of coefficients is conditional. This is a sufficient range "
         "test limited to the five saved fields. The recovered attempt was excluded.",

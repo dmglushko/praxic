@@ -1,10 +1,9 @@
 ## How to work
 
-Use the installed Praxic and its public documentation as a researcher would. Choose your own
+Use Praxic and its public documentation as a researcher would. Choose your own
 approach. Use other tools wherever useful and say which work happened outside Praxic.
 Read and write study materials only in the assigned workspace. Do not look up earlier solutions,
-the other phase, private data or the
-study coordinator's files. Keep the research local.
+other workspaces, private data or the study coordinator's files. Keep the research local.
 
 Put the deliverable in `handoff/`. Include a short `REPORT.md` with the answer, scope and
 limitations, the Praxic project or export, and enough code, evidence and instructions for
@@ -15,5 +14,5 @@ successor. Use relative paths where possible and keep virtual environments outsi
 
 If blocked, preserve partial work and explain what remains uncertain. Complete
 `FEEDBACK.md` separately, even on a partial result. If you received an inherited study,
-treat `ORIGINAL.md` as background.
-Keep `inherited/` intact and work on a copy if you need to change it.
+Praxic is installed already. Treat `ORIGINAL.md` and any `PREVIOUS.md` as background.
+Keep inherited files intact and work on a copy if you need to change them.

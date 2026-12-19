@@ -40,7 +40,7 @@ def example(project, paper, toolchain):
 
     def prove(target, proof, using):
         result = graph.prove(target, proof, using=using, toolchain=toolchain)
-        require(result["status"] == "accepted", f"Lean rejected the proof: {result['diagnostic']}")
+        require(result["status"] == "accepted", f"Lean rejected the proof: {result.get('code')}")
         return result["id"]
 
     conditional = prove(lemma, "h0", [source])

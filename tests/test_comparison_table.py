@@ -10,12 +10,12 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic_evidence import bindings, dispatch, performance, tables
+from praxic_evidence import bindings, dispatch, tables
 from praxic_evidence.graph import View
 from praxic_evidence.policy import Policy
 from praxic_evidence.science import Science, readout
 from praxic_evidence.selection import metric, select
-from praxic_evidence.store import METADATA, Error, Store, canonical, parse
+from praxic_evidence.store import METADATA, Error, Store, canonical
 
 
 def saved_runs(case, source):
@@ -194,8 +194,9 @@ class ComparisonTableTest(unittest.TestCase):
             f"{readout(eligibility)} = 1 ∧ {readout(count)} = 2",
             scope="trial",
         )
-        binding = g.bind(statement, using=[eligibility, count])
-        self.assertEqual([i["value"] for i in g.inputs(binding)["using"]], [1, 2])
+        source = g.proof_source(statement, "by decide", using=[eligibility, count])["source"]
+        self.assertIn(f"(h0 : ((readout {int(eligibility, 16)}) = 1))", source)
+        self.assertIn(f"(h1 : ((readout {int(count, 16)}) = 2))", source)
         self.assertEqual(g.status(statement)["role"], "Hypothesis")
         self.assertFalse(g.status(statement)["usable"])
         trace = g.trace(statement)["records"]
@@ -334,136 +335,3 @@ class ComparisonTableTest(unittest.TestCase):
         worker = self.first["nodes"]["square"]["worker"]
         (self.store.path / "records" / f"{worker}.json").unlink()
         self.assertFalse(self.science.status(result)["usable"])
-
-
-@unittest.skipUnless(os.getenv("PRAXIC_COMPARISON_BENCHMARK"), "requires saved Parsl benchmark")
-class SavedSolverComparisonTest(unittest.TestCase):
-    def setUp(self):
-        self.store, runs = saved_runs(self, Path(os.environ["PRAXIC_COMPARISON_BENCHMARK"]))
-        self.repeats = [runs[f"repeat-{i}"] for i in range(1, 4)]
-        self.plain = runs["plain"]
-        self.match = [k for k in performance.MATCH if k != "software"]
-        self.policy = Policy(comparison={"match": self.match, "repetitions": 3})
-        self.selection = projection(self.policy, "p2_solve_native", "poisson-solver")
-
-    def test_real_solver_timing_and_absent_probe(self):
-        def record(runs, policy):
-            table = tables.record(
-                self.store, runs, projection=self.selection | {"comparison": asdict(policy)}
-            )
-            return tables.read(self.store, table["id"])
-
-        with patch("subprocess.Popen", side_effect=AssertionError("unexpected solver launch")):
-            doc = record(self.repeats, self.policy)
-            strict = record(self.repeats, Policy(comparison={"match": list(performance.MATCH)}))
-            mixed = record([*self.repeats, self.plain], self.policy)
-        self.assertEqual(
-            doc["metrics"][0], {"case_id": "comparison", "executions": 3, "eligible": 1}
-        )
-        self.assertIn("sample 0 lacks software", strict["provenance"]["decision"]["reasons"])
-        self.assertIn(
-            "sample 3 differs on instrumentation", mixed["provenance"]["decision"]["reasons"]
-        )
-        self.assertEqual(doc["metrics"][1:], strict["metrics"][1:])
-        for sample, row in zip(doc["provenance"]["samples"], doc["metrics"][1:], strict=True):
-            job = dispatch.inspect_run(self.store, row["case_id"])["nodes"]["p2_solve_native"]
-            artifact = self.store.get(job["outputs"]["solver-meta.json"])
-            meta = parse(self.store.blob(artifact["blob"]))
-            self.assertEqual(row["elapsed_ns"], meta["elapsed_ns"])
-            self.assertNotEqual(row["elapsed_ns"], job["elapsed_ns"])
-            self.assertEqual(sample["measurement"], artifact["id"])
-            self.assertEqual(sample["facts"]["solver"], meta["executable_digest"])
-            self.assertEqual(sample["facts"]["degree"], 2)
-            self.assertIsNone(sample["facts"]["software"])
-            self.assertEqual(sample["missing"], ["software"])
-
-    def test_wrong_solver_labels_and_substituted_samples(self):
-        for node in (
-            "p1_solve_native",
-            "p2_assemble_native",
-            "p02_solve_native",
-            "x_p2_solve_native",
-        ):
-            with self.subTest(node=node), self.assertRaises(Error):
-                tables.record(
-                    self.store, self.repeats[:1], projection=self.selection | {"node": node}
-                )
-        report = dispatch.inspect_run(self.store, self.repeats[0])
-        sample = performance.sample(self.store, report)
-        for change in (
-            {"manager_run": self.plain},
-            {"scheduled_step": sample["request"]},
-            {"execution": sample["measurement"]},
-            {"measurement": sample["execution"]},
-            {"fresh": False},
-            {"elapsed_ns": 10},
-            {"facts": sample["facts"] | {"degree": 1}},
-            {"facts": sample["facts"] | {"solver": "other"}},
-            {"facts": sample["facts"] | {"configuration": "other"}},
-            {"facts": sample["facts"] | {"problem": "other"}},
-        ):
-            with (
-                self.subTest(change=change),
-                patch.object(performance, "sample", return_value=sample | change),
-                self.assertRaises(Error),
-            ):
-                tables.record(self.store, self.repeats[:1], projection=self.selection)
-
-    def test_degree_and_inner_timer_must_agree_with_their_surroundings(self):
-        nodes = dispatch.inspect_run(self.store, self.repeats[0])["nodes"]
-        assembly = self.store.get(nodes["p2_assemble_native"]["producer"])
-        config = assembly["argv"][assembly["argv"].index("--config") + 1]
-        degree = next(f["blob"] for f in assembly["inputs"] if f["path"] == config)
-        job = nodes["p2_solve_native"]
-        start = self.store.get(job["execution"])["started_monotonic_ns"]
-        timer = self.store.get(job["outputs"]["solver-meta.json"])["blob"]
-        blob = self.store.blob
-        # Isolate the semantic checks even if the altered bytes are trusted by the store.
-        for key, update, message in (
-            (degree, {"degree": 1}, "Assembly degree"),
-            (timer, {"started_monotonic_ns": start - 1}, "Solver interval"),
-            (timer, {"elapsed_ns": job["elapsed_ns"] + 1}, "Solver interval"),
-            (timer, {"executable_digest": "0" * 64}, "recorded solver"),
-        ):
-            altered = canonical(parse(blob(key)) | update)
-
-            def substitute(k, key=key, altered=altered):
-                return altered if k == key else blob(k)
-
-            with (
-                self.subTest(update=update),
-                patch.object(self.store, "blob", side_effect=substitute),
-                self.assertRaisesRegex(Error, message),
-            ):
-                tables.record(self.store, self.repeats[:1], projection=self.selection)
-
-
-@unittest.skipUnless(os.getenv("PRAXIC_POISSON_MATRIX"), "requires a saved two-degree matrix")
-class SavedDegreeComparisonTest(unittest.TestCase):
-    def test_select_each_degree_and_preserve_the_cached_worker(self):
-        source = Path(os.environ["PRAXIC_POISSON_MATRIX"]) / "parsl/adiak+hwloc+reframe+spack"
-        store, runs = saved_runs(self, source)
-        policy = Policy(comparison={"match": list(performance.MATCH), "fresh": False})
-        report = dispatch.inspect_run(store, runs["cold"])
-        for degree in (1, 2):
-            node = f"p{degree}_solve_native"
-            original = performance.sample(store, report, degree)
-            table = tables.record(
-                store,
-                [runs["cold"], runs["warm"]],
-                projection=projection(policy, node, "poisson-solver"),
-            )
-            doc = tables.read(store, table["id"])
-            summary, cold, warm = doc["metrics"]
-            self.assertEqual(summary, {"case_id": "comparison", "eligible": 0, "executions": 1})
-            self.assertEqual(cold, {"case_id": runs["cold"], "elapsed_ns": original["elapsed_ns"]})
-            self.assertEqual(warm, {"case_id": runs["warm"]})
-            fresh, cached = doc["provenance"]["samples"]
-            self.assertTrue(cached["cached"])
-            self.assertEqual(cached["worker"], fresh["worker"])
-            self.assertEqual(cached["execution"], original["execution"])
-            self.assertEqual(cached["facts"]["degree"], degree)
-            self.assertEqual(store.get(cached["measurement"])["original"], original["measurement"])
-            self.assertEqual(
-                doc["provenance"]["decision"]["reasons"], ["sample 1 has no unique producer"]
-            )

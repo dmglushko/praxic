@@ -608,18 +608,18 @@ class Exchange(unittest.TestCase):
         self.assertEqual(exc.diagnostics["category"], "theorem")
         self.assertEqual(len(attempts(g)), 1)
 
-    def test_previous_protocol_and_fixed_language_proofs_still_work(self):
+    def test_unversioned_export_and_proof_shortcut_still_work(self):
         g = self.g
         east = readings(g, self.home, {"east": 25})["east"]
         interp = g.assume("Interpret", f"{quantity(east)} = {readout(east)}", scope=SCOPE)
         goal = g.hypothesis("Below 26", f"{quantity(east)} < 26", scope=SCOPE)
         old = g.prove(goal, "by rw [h0, h1]; decide", using=[interp, east], toolchain=TOOLCHAIN)
         self.assertEqual(old["status"], "accepted")
-        declared = lean_graph.usage(View(g.store), old["id"])
-        self.assertEqual(declared["source"], "declared_premises")
-        self.assertEqual(
-            declared["readings"], {east: {"usage": "declared", "roles": ["declared_premise"]}}
-        )
+        used = lean_graph.usage(View(g.store), old["id"])
+        # The shortcut is an ordinary Lean project, so usage comes from elaboration.
+        self.assertEqual(used["source"], "elaborated_dependencies")
+        self.assertEqual(used["readings"][east]["usage"], "value")
+        self.assertEqual(list(used["assumptions"]), [interp])
         spec = g.store.add(
             "lean_export",
             g.study,
@@ -641,7 +641,7 @@ class Exchange(unittest.TestCase):
         )
         ids = g.import_lean(work, toolchain=TOOLCHAIN)
         later = ids["statements"]["later"]
-        self.assertEqual(g[ids["project"]]["exports"], [spec["id"]])
+        self.assertIn(spec["id"], g[ids["project"]]["exports"])
         self.assertTrue(g.status(later)["usable"])
         self.assertIn(goal, lean_graph.usage(View(g.store), ids["proofs"]["later"])["statements"])
         self.assertTrue(g.replay(later, toolchain=TOOLCHAIN)["live"]["supported"])

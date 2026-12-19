@@ -240,9 +240,9 @@ so withdrawing the reading removes its support. It does not use the value.
 `(25 : Int) < 26` uses no reading. A reached equality is a fact about this
 recorded derivation. Another proof of the same proposition may not need it.
 
-For a fixed-language proof, `source` is `declared_premises` and each Result
-it was bound to has `usage: "declared"`. Praxic does not claim finer usage
-for those proofs.
+A proof from `science prove` is an ordinary project, so its readings get the
+same elaborated roles. Every premise passed with `--using` appears in the
+proof body, because the generated theorem applies the term to all of them.
 
 ## Tested behavior
 

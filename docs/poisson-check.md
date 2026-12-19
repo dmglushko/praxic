@@ -103,6 +103,6 @@ Set `PRAXIC_POISSON_HANDOFF` to a saved project containing one measurement
 table to include the five-mesh CLI and binary tampering tests. These need
 the numerical dependencies. The optional tests modify only in-memory copies.
 
-Set `PRAXIC_POISSON_MATRIX` to the optional campaign root to exercise the
-fresh and cached P1 and P2 branches under each `manager/profile/.praxic`.
-The matrix test expects the trial's original 1000 ppm threshold.
+The handoff must come from the local runner. Studies recorded under the
+retired workflow managers, including the saved manager matrix, are checked
+by Praxic revision d50d0d5.

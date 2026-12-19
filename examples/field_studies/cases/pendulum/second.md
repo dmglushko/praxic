@@ -1,16 +1,17 @@
-# Does the validation result carry over to held-out paths?
+# Can knowledge of a disturbance help balance two links on a moving cart?
 
-Recover the model choice and validation claim from `inherited/`. Check the submitted
-forecast against its entry in `FROZEN.json` before scoring. Leave predictions and model
-selection fixed. If the submission cannot be scored, explain the blocker.
+The previous researcher studied a disturbance acting on one pendulum and submitted
+a frozen forecast before seeing the outcomes. First, check `inherited/forecast.csv`
+against the newly released outcomes in `release/targets.csv` and `input/baseline.csv`
+using `input/benchmark.py`. Verify whether the forecast beat the baseline on unseen
+paths and note where its predictions or uncertainty intervals held up or struggled.
 
-Use `release/targets.csv` to score the inherited forecast and `input/baseline.csv`.
-Recount at least one horizon independently of the supplied scorer. For integer target
-$y$, prediction $q$ and $p$ in $\{25,500,975\}$, the contribution is
-$\max(p(y-q),(p-1000)(y-q))$. Sum over paths, horizons and quantiles.
+Now a related disturbance pushes a cart carrying two inverted links. Can you keep
+both upright without hitting either end of the track? Does anything learned from
+the inherited disturbance study and your forecast check help beyond ordinary feedback?
 
-Report total and per-horizon losses, relative changes, inclusive 95% interval hit counts
-and mean widths in rad/s at each horizon. Does the aggregate result hold at both
-horizons? Discuss what this sample can establish about calibration. Separate the prior
-prediction from observations made after seeing the outcomes. Link the new evidence
-to the exact submission you evaluated.
+Use the supplied `cart.py` and [experiment conditions](CONTROL.md). Compare a simple
+controller with at least one alternative that tests an idea from the inherited work.
+Explain what you reused and what had to change. An unsuccessful idea is useful too.
+Leave runnable controllers and the evidence behind your recommendation. Someone
+else will test your fixed choices under unseen pushes from the same disturbance process.

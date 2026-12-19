@@ -86,9 +86,9 @@ explaining how the reading determined the next command.
 
 Replay the controller with stable names and decision inputs to resume.
 Status covers only submitted Python steps. Record the stopping decision
-explicitly, as the example does with a note. Use `evidence use CLAIM_ID` to
-check the final claim, `evidence trace CLAIM_ID` to follow its inputs and
-`evidence impact ARTIFACT_ID` to find downstream dependencies.
+explicitly, as the example does with a note. Use `evidence science status ID`
+to check the final statement, `evidence science trace ID` to follow its inputs
+and `evidence science impact ARTIFACT_ID` to find downstream dependencies.
 
 ## Choose reuse per step
 
@@ -105,14 +105,14 @@ timeout, output limit and declared outputs. Identical bytes under the same
 paths can match across artifact IDs. A hit checks the producer's archived
 code, inputs and output bytes,
 records the original execution and creates no attempt or new timing.
-Use [benchmark trials](comparisons.md) for fresh timings.
+Use a [comparison table](comparison-table.md) to select fresh timings.
 
 **A cache name can return old bytes after inputs change.** Suppose the first
 example step uses `"cache": "use", "cache_name": "baseline"` with 128 mK.
 After changing the input to 256 mK, preview a new run. Content lookup alone
 would miss. The named binding still gives 64 mK with `drift: ["inputs"]`.
-A claim about those 64 mK may stand, but the new input was never processed.
-Check `cache_drift` on dependent claims. To recompute, use `refresh` with
+A statement about those 64 mK may stand, but the new input was never processed.
+Check `cache_drift` in `science status` for dependent statements. To recompute, use `refresh` with
 the same name and explain the change. Earlier bindings remain traceable.
 Lookup refuses incompatible output names, competing heads or unverifiable data.
 

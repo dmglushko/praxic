@@ -70,8 +70,9 @@ def run(root, toolchain):
         f"Int.natAbs (3 * {quantity(reading)} - 500000) < 150",
         scope=scope,
     )
-    binding = science.bind(statement, using=[assumption, reading])
-    proof = science.check(binding, "by rw [h0, h1]; decide", toolchain=toolchain)
+    proof = science.prove(
+        statement, "by rw [h0, h1]; decide", using=[assumption, reading], toolchain=toolchain
+    )
     require(proof["status"] == "accepted", "Lean rejected the conditional bound")
     note = science.note(
         "Lean checks the scaled integer inequality. The quadrature implementation remains an assumption.",

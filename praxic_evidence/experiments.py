@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import capture, dispatch
+from . import capture, dispatch, flow_spec
 from .graph import View
 from .policy import Policy
 from .records import nonempty, require, typed
@@ -56,7 +56,7 @@ def _resolve(store, stages, scope):
             inputs[path] = key
         for key in step.get("about", []):
             require(
-                store.get(key)["kind"] in {"note", "measurement", "claim", "artifact"},
+                store.get(key)["kind"] in flow_spec.EXPLANATIONS,
                 "Invalid explanation for a step",
             )
             parents.add(key)

@@ -13,20 +13,14 @@ export PRAXIC_SPACK_MANIFEST="$cache/spack/manifest.json"
 export PRAXIC_SPACK_EXECUTABLE="$PRAXIC_ADIAK_SOLVER"
 export PRAXIC_REFRAME_PYTHON="$cache/reframe/venv/bin/python"
 export PRAXIC_LEAN_TOOLCHAIN="$cache/lean/lean-4.37.0-linux"
-unset PRAXIC_POISSON_MATRIX PRAXIC_POISSON_HANDOFF PRAXIC_GROUPED PRAXIC_SLURM_TRIALS
-unset PRAXIC_CUDA_HANDOFF PRAXIC_COMPARISON_BENCHMARK
+unset PRAXIC_POISSON_HANDOFF PRAXIC_GROUPED
+unset PRAXIC_CUDA_HANDOFF
 python3 -B -m unittest discover -s tests -v
 [[ -n ${PRAXIC_TRIAL_DATA:-} ]] || exit 0
 
-# Read-only checks of a saved study. The comparison folders come from the archived campaign.
+# Read-only checks of a saved study recorded by the local runner.
 export PRAXIC_POISSON_HANDOFF="$PRAXIC_TRIAL_DATA/handoff"
-export PRAXIC_POISSON_MATRIX="$PRAXIC_TRIAL_DATA/matrix"
-export PRAXIC_COMPARISON_BENCHMARK="$PRAXIC_TRIAL_DATA/acceptance/parsl/benchmark"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
-if [[ -d "$PRAXIC_TRIAL_DATA/task-slurm" ]]; then
-    export PRAXIC_SLURM_TRIALS="$PRAXIC_TRIAL_DATA/task-slurm"
-    python3 -B -m unittest discover -s tests -p test_scheduler_receipts.py -v
-fi
 if [[ ${PRAXIC_TEST_CUDA:-} == 1 ]]; then
     export PRAXIC_CUDA_HANDOFF="$PRAXIC_TRIAL_DATA/corroborated/handoff"
     "$py" -B -m unittest discover -s tests -p test_instrument_cuda.py -v

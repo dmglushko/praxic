@@ -1,5 +1,6 @@
 """A worked conditional deduction over one five-case Poisson workflow manifest."""
 
+import json
 import re
 from decimal import Decimal
 
@@ -144,21 +145,20 @@ def poisson_trial(
         result = graph.prove(target, proof, using=using, toolchain=toolchain)
         require(
             result["status"] == expected,
-            f"Unexpected proof outcome at {result['id']}. {result['diagnostic']}",
+            f"Unexpected proof outcome at {result['id']}: {result.get('code', result['status'])}",
             "unexpected_proof",
         )
         if expected == "rejected":
             # A broken build or changed interface is not a negative control.
-            steps = result["comparator"]["report"]["report"]
-            output = steps["build_solution"].get("output", {}).get("proc", {}).get("stdout", "")
+            output = graph[result["id"]]["message"] + json.dumps(result["diagnostics"])
             require(
-                steps["build_challenge"]["judgement"] == "success"
+                result["code"] == "lean_import"
                 and "Tactic `decide` proved that the proposition" in output
                 and "is false" in output,
                 f"Lean did not identify a false arithmetic obligation at {result['id']}",
                 "inconclusive_control",
             )
-        return {key: result[key] for key in ("id", "binding", "status", "diagnostic")}
+        return {key: result[key] for key in ("id", "status", "target")}
 
     exact = graph.assume(
         "Each reported ceiling equals the intended scaled error ceiling for its case.",

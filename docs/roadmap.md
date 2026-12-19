@@ -30,11 +30,15 @@
     keyed CSV and a checked handoff index. Ordinary Lean has local tests on
     preserved studies. A new independent comparison with the earlier interface
     remains open.
+11. **One evidence graph.** Retire the calibration claim graph, the fixed
+    proof comparator and the manager verifiers. Science statements, Lean
+    projects and the local runner are the only remaining routes. A single
+    proof term becomes a one-theorem Lean project. See
+    [decision D26](decisions.md#d26-keep-one-evidence-graph-one-lean-route-and-one-runner).
 
-All ten milestones have local checks. The core workflow, proof and
-[handoff](handoff.md) run locally. This checkout retains the evidence checks
-for the [manager comparison and single-host Slurm trial](evaluation.md#reopen-a-comparison-implementation).
-Their launchers are in the historical comparison revision.
+Milestones 1 to 3 and 7 were retired in milestone 11. Their checks, data
+formats and the manager receipt verifiers remain in Praxic revision d50d0d5.
+The core workflow, proof and [handoff](handoff.md) run locally.
 
 Production clusters, a graphical interface and automatic resolution of
 nested disputes remain outside this trial.

@@ -8,7 +8,8 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from praxic_evidence.store import Store
+from praxic_evidence.science import Science
+from praxic_evidence.store import Error, Store
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -95,14 +96,17 @@ with open({str(self.log)!r}, 'a') as log:
         levels = original["levels"]
         self.assertEqual([x["excess"] for x in levels], [64, 16, 4, 2])
         self.assertFalse(any(x["cached"] for x in levels))
-        claim = original["claim"]
-        self.assertEqual(self.cli("use", claim)["status"], "supported")
-        traced = self.cli("trace", claim)["records"]
+        claim = original["statement"]
+        final = self.cli("science", "status", levels[-1]["result"])
+        self.assertEqual((final["value"], final["status"]), (2, "available"))
+        self.assertEqual(self.cli("science", "status", claim)["status"], "proposed")
+        traced = self.cli("science", "trace", claim)["records"]
         for level in levels:
-            for role in ("measurement", "execution", "artifact"):
+            for role in ("result", "execution", "artifact"):
                 self.assertIn(level[role], traced)
-        impact = self.cli("impact", levels[0]["measurement"])
-        self.assertIn(claim, [c["id"] for c in impact["claims"]])
+        # Each decision cites the reading before it, so the first reading reaches the claim.
+        impact = self.cli("science", "impact", levels[0]["result"])["records"]
+        self.assertIn(claim, impact)
 
         self.assertEqual(simulate("study"), original)
         replay = simulate("replay")
@@ -148,21 +152,9 @@ with open({str(self.log)!r}, 'a') as log:
         self.assertEqual(self.log.read_text().splitlines(), ["copy.py", "double.py"] * 2)
 
     def measure(self, step):
-        return self.cli(
-            "measure",
-            "--subject",
-            "report",
-            "--case",
-            "A",
-            "--unit",
-            "count",
-            "--date",
-            "2024-01-01",
-            "--artifact",
-            step["stdout"],
-            "--pointer",
-            "",
-        )
+        science = Science(Store(self.root), study="report")
+        file = science.file_result(text="Doubled count", scope="test", artifact=step["stdout"])
+        return science[science.measure(file, metric="count", pointer="", unit="count")]
 
     def test_named_hit_discloses_drift_until_refresh(self):
         self.double["cache_name"] = "report"
@@ -175,9 +167,8 @@ with open({str(self.log)!r}, 'a') as log:
         self.assertTrue(stale["drift"])
         measurement = self.measure(stale)
         self.assertEqual(measurement["value"], 6)
-        claim = self.cli("equals", measurement["id"], "6")
-        assessment = self.cli("use", claim["id"])
-        self.assertEqual(assessment["status"], "supported")
+        assessment = self.cli("science", "status", measurement["id"])
+        self.assertEqual(assessment["status"], "available")
         self.assertIn(stale["hit"], [entry["hit"] for entry in assessment["cache_drift"]])
 
         self.double.update(cache="refresh", refresh_reason="Source changed")
@@ -260,22 +251,9 @@ with open({str(self.log)!r}, 'a') as log:
         self.assertTrue(diagnostic["diagnostic"])
         self.assertFalse(diagnostic["truncated"])
         self.assertEqual(base64.b64decode(diagnostic["base64"]), b"17\n")
-        self.cli(
-            "measure",
-            "--artifact",
-            log,
-            "--pointer",
-            "",
-            "--case",
-            "A",
-            "--subject",
-            "result",
-            "--date",
-            "2024-01-01",
-            "--unit",
-            "u",
-            error="unsuccessful_execution",
-        )
+        with self.assertRaises(Error) as caught:
+            Science(Store(self.root)).file_result(text="Log", scope="test", artifact=log)
+        self.assertEqual(caught.exception.code, "unsuccessful_execution")
 
     def test_named_drift_propagates_through_a_second_content_hit(self):
         self.copy.update(cache_name="frozen")
@@ -285,15 +263,12 @@ with open({str(self.log)!r}, 'a') as log:
         reused, downstream = self.execute("drift")
         self.assertTrue(downstream["cached"])
         self.assertEqual(downstream["drift"], [])
-        measurement = self.measure(downstream)
-        claim = self.cli("equals", measurement["id"], "6")["id"]
-        self.assertEqual([r["hit"] for r in self.cli("use", claim)["cache_drift"]], [reused["hit"]])
-        self.assertIn(original["execution"], self.cli("trace", claim)["records"])
-        self.assertIn(claim, self.cli("impact", reused["hit"])["records"])
-        self.assertIn("inputs", self.cli("brief", claim)["text"])
-        # A note about a saved verdict is a valid parent in a complete store.
-        saved = self.cli("save", claim)["id"]
-        self.cli("note", "Check this verdict again", "--about", saved)
+        reading = self.measure(downstream)["id"]
+        status = self.cli("science", "status", reading)
+        self.assertEqual([r["hit"] for r in status["cache_drift"]], [reused["hit"]])
+        self.assertIn(original["execution"], self.cli("science", "trace", reading)["records"])
+        self.assertIn(reading, self.cli("science", "impact", reused["hit"])["records"])
+        self.cli("note", "Check this reading again", "--about", reading)
         self.assertEqual(self.execute("after-note")[0]["execution"], original["execution"])
 
     def test_untracked_script_cannot_silently_key_the_cache(self):

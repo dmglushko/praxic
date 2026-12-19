@@ -13,7 +13,7 @@ Add `--require supported` to gate a decision. Add `--include paths,legend` to
 trace accepted and blocked arguments to individual readings. The same operations
 are available in Python through `from praxic_evidence import client as px` and `px.open("copy")`.
 
-For the fixed comparator, see the [local workflow, Lean proof and withdrawal walkthrough](docs/handoff.md).
+For a Lean proof and a withdrawal end to end, see the [local walkthrough](docs/handoff.md).
 An [**Experiment**](docs/experiments.md) saves a runnable plan or records
 how data were produced. A **Result** names a file or selects a
 specific observation. A **Hypothesis** becomes a **Conclusion** when Lean
@@ -29,8 +29,8 @@ definitions and experiments. An unfamiliar axiom starts unresolved.
 Praxic runs [independent stages in parallel on one Linux host](docs/engines.md).
 New plans use up to four slots by default. Set `jobs=1` for serial execution.
 Placement, recording, reuse and comparison have separate policies.
-You can still inspect results from the [Poisson manager comparison](docs/evaluation.md)
-without installing the original schedulers. See the [comparison guide](docs/evaluation.md#reopen-a-comparison-implementation)
+Runs from the [Poisson manager comparison](docs/evaluation.md) stay in their
+stores. Praxic revision d50d0d5 still checks them. See the [comparison guide](docs/evaluation.md#reopen-a-comparison-implementation)
 for the source revision of the original launchers and Slurm fixtures.
 
 ## Try it
@@ -40,23 +40,25 @@ example run without installation or network access.
 
 ```bash
 work=$(mktemp -d)
-python3 examples/calibration/demo.py "$work/project" > "$work/ids.json"
-key() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$work/ids.json" "$1"; }
-evidence() { python3 -m praxic_evidence --root "$work/project" "$@"; }
+python3 -B -m examples.workflow.adaptive "$work/project" > "$work/ids.json"
+field() { python3 -c "import json, sys; print(json.load(sys.stdin)$1)" < "$work/ids.json"; }
+evidence() { python3 -B -m praxic_evidence --root "$work/project" --json "$@"; }
 
-evidence use "$(key A)" --at "$(key intermediate)"
-evidence use "$(key A)"
-evidence impact "$(key correction)" --since "$(key original)"
-evidence trace "$(key decision)" --files
+statement=$(field '["statement"]')
+evidence science status "$statement"
+evidence science trace "$statement" --files
+evidence science what-if "$(field '["levels"][1]["result"]')"
 ```
 
-The example runs a generator, captures its output and imports two simulated
-references. The error limit is 3 units. A correction raises the first bound for
-case A from 3 to 4, so that argument can no longer establish the claim. A
-second reference gives a bound of 2. The downstream decision regains support
-without repeating the experiment. Case B stays supported throughout.
-To find all the studies that used that version of the generator, take its
-code digest from the trace and run `evidence impact --digest DIGEST`.
+The example simulates cooling in four steps. Each step reads the previous
+file, and the controller records why it chose the next interval. The final
+statement says the last file reports 2 mK. It stays a Hypothesis until Lean
+checks it. The trace follows it back through every result, execution and
+code file. The preview shows which objects would be lost if the second
+reading were withdrawn, without changing any record. To find all the studies
+that used that version of the simulation code, take its digest from the
+trace and run `evidence science impact DIGEST --digest`. The
+[workflow example](examples/workflow/README.md) continues with the proof.
 
 For a separate installation use `python3 -m venv /path/to/venv` and
 `/path/to/venv/bin/python -m pip install .`. The console command is
@@ -72,9 +74,8 @@ Install Lean separately for proofs.
 - [Run a file graph, set CPU masks, track libraries and inspect recorded evidence](docs/engines.md)
 - [Reproduce the screened-slab experiments](examples/engines/README.md)
 - [Plan, run, cache and resume a workflow](docs/workflows.md)
-- [Compare repeated solver runs and audit timing reuse](docs/comparisons.md)
+- [Compare repeated runs under an explicit policy](docs/comparison-table.md)
 - [Agent commands and examples](docs/agents.md)
-- [Verify a calibrated bound with optional Lean](docs/formal.md)
 - [Data model, checks and trust assumptions](docs/architecture.md)
 - [Milestones](docs/roadmap.md) and [design decisions](docs/decisions.md)
 - [What a new agent recovered from the records alone](docs/verification.md)

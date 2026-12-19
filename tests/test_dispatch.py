@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from praxic_evidence.dispatch import Stage, inspect_run, prepare
 from praxic_evidence.engines import read_plan, receipts
+from praxic_evidence.graph import View
 from praxic_evidence.policy import Policy
 from praxic_evidence.store import METADATA, Error, Store, canonical
 
@@ -239,20 +240,23 @@ class DispatchTests(unittest.TestCase):
             inspect_run(self.store, warm["id"])
 
     def test_native_task_values_are_required(self):
-        for engine in ("local", "poisson", "parsl", "snakemake", "redun", "aiida", "nextflow"):
+        sub = {"engine": "local", "dispatcher": {}, "stages": {"job": {"step": {}}}}
+        for item in (None, {}, {"elapsed_ns": 0}, {"elapsed_ns": "1"}):
+            raw = canonical({"engine": "local", "version": "1", "nodes": {"job": item}})
+            with self.subTest(item=item), self.assertRaisesRegex(Error, "unsuccessful"):
+                receipts.inventory(raw, sub)
+
+    def test_retired_manager_receipts_name_the_checking_revision(self):
+        for engine in ("poisson", "parsl", "snakemake", "redun", "aiida", "nextflow"):
             sub = {"engine": engine, "stages": {"job": {"step": {}}}}
-            for item in (None, {}, {"task_id": 1, "status": "failed"}):
-                raw = canonical({"engine": engine, "version": "1", "nodes": {"job": item}})
-                with (
-                    self.subTest(engine=engine, item=item),
-                    self.assertRaisesRegex(Error, "unsuccessful"),
-                ):
-                    receipts.inventory(raw, sub)
-        sub = {"engine": "parsl", "stages": {key: {"step": {}} for key in ("x", "y")}}
-        item = {"task_id": 1, "status": "exec_done"}
-        raw = canonical({"engine": "parsl", "version": "1", "nodes": {"x": item, "y": item}})
-        with self.assertRaisesRegex(Error, "Repeated task_id"):
-            receipts.inventory(raw, sub)
+            raw = canonical({"engine": engine, "version": "1", "nodes": {"job": {}}})
+            with self.subTest(engine=engine), self.assertRaisesRegex(Error, "d50d0d5") as caught:
+                receipts.inventory(raw, sub)
+            self.assertEqual(caught.exception.code, "archived_engine")
+        sub = {"engine": "local", "stages": {"job": {"step": {}}}}
+        with self.assertRaises(Error) as caught:
+            receipts.inventory(canonical({"engine": "local", "version": "1", "nodes": {}}), sub)
+        self.assertEqual(caught.exception.code, "archived_engine")
 
     def test_reject_rehashed_native_edge_and_command(self):
         cold = self.graph("cold").run()
@@ -280,6 +284,27 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(receipts.check(self.store, cold, Path(cold["directory"])), 1)
         self.assertEqual(cold["placement"]["effective_jobs"], min(2, len(os.sched_getaffinity(0))))
         self.assertEqual(cold["placement"]["peak_jobs"], 1)
+
+    def test_retired_manager_run_is_counted_but_not_inspected(self):
+        cold = self.graph("cold").run()
+        run, sub = self.store.get(cold["id"]), self.store.get(cold["submission"])
+        fields = {k: v for k, v in sub.items() if k not in METADATA}
+        old = self.store.add(
+            "submission", sub["study"], {**fields, "engine": "parsl"}, parents=sub["parents"]
+        )
+        fields = {k: v for k, v in run.items() if k not in METADATA}
+        parents = [old["id"] if k == sub["id"] else k for k in run["parents"]]
+        moved = self.store.add(
+            "manager_run", run["study"], {**fields, "submission": old["id"]}, parents=parents
+        )
+        with self.assertRaisesRegex(Error, "d50d0d5") as caught:
+            inspect_run(self.store, moved["id"])
+        self.assertEqual(caught.exception.code, "archived_engine")
+        self.assertEqual(inspect_run(self.store, cold["id"])["nodes"], cold["nodes"])
+        notice = View(self.store).archived
+        self.assertEqual(notice["records"], {"retired_manager_submission": 1})
+        # Supplied engine names are counted, not echoed.
+        self.assertNotIn("parsl", canonical(notice).decode())
 
     def test_identity_required_even_on_warm_reads(self):
         original = self.graph("cold").run()

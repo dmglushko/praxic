@@ -24,7 +24,7 @@ The [project client](core.md) translates handles to record IDs.
 selects roots and reads the scientific fixed point. Each assessment has a
 bounded `EvidenceView` for verified blobs and parsed sources. Independent
 replay passes have independent views. `selection` recomputes readings,
-`bindings` interprets manager receipts, and `package` rebuilds the derived
+`bindings` interprets local scheduler receipts, and `package` rebuilds the derived
 handoff index. None of those indexes grants support.
 
 ## What ran
@@ -36,7 +36,7 @@ exit code or signal, and captured streams. Artifacts link streams to that
 execution. Imported files are separate artifacts with a declared origin.
 Two executions can have identical output bytes and different IDs.
 
-For foreground `run` and `trial`, a request without a submission token always
+For a foreground `run`, a request without a submission token always
 starts new work. Resubmitting the
 same token and request returns the first execution. A different request with
 the same token is rejected. An unfinished attempt under that token is reported
@@ -71,7 +71,7 @@ the original artifacts. Reused files carry both links. Replacing a binding
 preserves the old one for audit without treating it as an input of the new
 computation. A result reused by name can be valid evidence of a past value
 even when the new inputs differ. The checker lists such differences on
-downstream claims. Reuse creates no fresh execution or timing.
+downstream statements. Reuse creates no fresh execution or timing.
 
 ## File graphs and scientific objects
 
@@ -84,7 +84,7 @@ after applying placement, and runs an isolated step of the local workflow.
 This keeps cache binding and interrupted attempts in one implementation.
 Concurrent stages can publish a parent and its child during one directory
 scan. A live graph view follows any omitted parent IDs back to the immutable
-records. A view pinned to a verdict reads only its saved inventory.
+records.
 
 On successful completion Praxic checks the scheduler's records against
 the graph. A `manager_run` ties the submission to the scheduled steps and
@@ -94,9 +94,10 @@ overlap and checks it against the saved limit. Version 1 remains serial
 even if the original submission requested several slots.
 
 Code, inputs and selected library identities can outlive the working
-directory. Past runs from other schedulers
-use their original evidence checks. Their saved plans are read-only until
-the researcher derives a separate local plan with `configure`.
+directory. Runs recorded under the retired workflow managers can no longer
+be inspected by this version. Check them with Praxic revision d50d0d5.
+Their saved plans stay readable, and `configure` derives a separate local
+plan from one.
 
 An [experiment](experiments.md) can preserve a runnable plan or describe
 observations from a completed study. Reopening a plan checks the code and
@@ -109,8 +110,8 @@ when the observation is checked.
 An [assumption](science.md) can cite a named paper version and locator. It
 stays unchecked. A hypothesis gains the role of conclusion when Lean accepts
 a proof of its formal proposition. The statement ID remains unchanged.
-A proof binds that statement to its ordered premises. Its generated Lean
-challenge and submitted solution are distinct hashed files.
+A single proof term for one statement becomes a generated one-theorem Lean
+project, so every proof takes the project route below.
 
 For [ordinary Lean projects](lean-projects.md), a project record pins the
 source files, toolchain, generated bindings and inspection report. Each
@@ -133,55 +134,23 @@ review use the [inventory pin and explicit Lean replay](science.md#verify-a-hand
 The replay checks the mathematical deductions again. A verified proof
 can still describe a poor model, an inaccurate solver or an incomplete study.
 
-## What follows
-
-A measurement names a subject, case, date, unit and artifact selection. The
-built-in JSON Pointer extractor reads the actual integer both when recording
-and when evaluating. A value with no extractor is a declaration. It cannot
-establish an independently extracted observation. Subject labels, dates,
-units, the physical meaning of a pointer and imported data remain trusted.
-
-A claim specifies a predicate and its operands. A separate justification
-binds a reference observation and a scoped assumption to an absolute error
-claim. Multiple sufficient arguments can coexist. An exact equality can
-check a recorded integer directly. A conjunction requires every named claim
-and can draw from multiple studies.
-
-For the bounded-reference rule the estimate and reference share the same
-case, unit and date. The user supplies a bound on the reference's error.
-The triangle inequality gives
-
-$$
-|x-t| \le |x-r| + |r-t| \le |x-r| + b.
-$$
-
-Here $x$ is the estimate, $r$ the reference, $t$ the unknown truth and $b$
-the applicable reference bound. The arithmetic uses exact integers. A bound
-larger than the limit leaves the question open. It does not show the actual
-error exceeded the limit.
-
-The checker scans all visible audits by estimate or reference subject, case and inclusive
-effective dates, independent of links chosen by contributors. Matching
-corrections can only widen a bound. The largest applicable bound wins.
-A tighter certificate needs a separate argument. An uncertain scope, unit
-mismatch or unresolved challenge blocks that route. A reasoned disposition
-is an explicit trusted decision. A nested objection alone never clears a
-challenge. No automatic dispute solver is included.
-
 ## Reassessment
 
-A view fixes the sorted inventory of visible evidence records, excluding
-saved verdicts. Its snapshot ID is the digest of that inventory. A verdict
-stores the actual inventory and assessment, including checker identity.
-`show` retrieves that record. `use --at` applies today's installed checker to
-the saved inventory and rechecks available bytes. A missing blob can block
-that recheck while leaving the historical verdict readable.
+A view fixes the sorted inventory of visible records. Its snapshot ID is the
+digest of that inventory. Verdict records saved by earlier versions stay in
+the store but are left out of the inventory, so pins taken before their
+retirement still match. Pass a separately kept snapshot to reject any other
+history.
 
-In the dependency graph a claim depends on its justifications. Each
-justification depends on the evidence, premises and applicable audits.
-`trace` follows prerequisites. `impact` follows consumers and reports affected
-claims even if another argument keeps their status unchanged. An incomplete
-export can omit entire paths. Coverage of unobserved work is unknown.
+The view orients every edge once. An annotation, such as an objection, a
+withdrawal or an external file declaration, makes its target depend on it.
+A justification makes its target depend on it and depends on its own
+evidence. A replaced cache binding drops the superseded one from its inputs.
+Lean declarations depend on the declarations their types and values use.
+Every other record depends on its parents. `trace` follows prerequisites.
+`impact` follows consumers and reports affected statements even if another
+proof keeps their status unchanged. An incomplete export can omit entire
+paths. Coverage of unobserved work is unknown.
 
 The [file queries](agents.md#find-the-studies-behind-a-file-version) keep
 file digests distinct from record IDs. Looking up a digest starts at every

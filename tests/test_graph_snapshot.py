@@ -1,4 +1,4 @@
-"""Test live parent lookup during concurrent publication and fixed verdict inventories."""
+"""Test live parent lookup during concurrent publication and archived verdict records."""
 
 import os
 import tempfile
@@ -150,49 +150,6 @@ class GraphSnapshotTest(unittest.TestCase):
         view = View(Ghost(self.root))
         self.assertIn("f" * 64, view.errors)
         self.assertIn(root, view.records)
-
-    def test_pinned_view_reads_exactly_its_inventory(self):
-        root, left, right, join, leaf, alone = self.chain()
-        # A verdict that deliberately lists only part of the ancestry.
-        verdict = self.verdict([leaf, alone], leaf)
-        later = self.add("note", "later", leaf)
-        self.store.hidden = {root, left, right, join, leaf, alone, later}
-        before = self.store.listings
-        pinned = View(self.store, at=verdict)
-        self.assertEqual(self.store.listings, before)
-        self.assertEqual(pinned.inventory, sorted([leaf, alone]))
-        self.assertEqual(list(pinned.records), sorted([leaf, alone]))
-        self.assertEqual(pinned.snapshot, digest(canonical(sorted([leaf, alone]))))
-        self.assertEqual(pinned.verdict_ids, set())
-        self.assertNotIn(later, pinned.records)
-        with self.assertRaises(Error) as ctx:
-            pinned.require_complete()
-        self.assertIn(f"cites missing {join}", str(ctx.exception))
-        with self.assertRaises(Error) as ctx:
-            pinned.get(join)
-        self.assertEqual(ctx.exception.code, "not_found")
-
-    def test_pinned_view_matches_the_view_it_recorded(self):
-        root, _, _, join, leaf, _ = self.chain()
-        self.store.hidden = {root, join}
-        live = View(self.store)
-        verdict = self.verdict(live.inventory)
-        self.add("note", "later", leaf)
-        pinned = View(self.store, at=verdict)
-        self.assertEqual(pinned.snapshot, live.snapshot)
-        self.assertEqual(index(pinned), index(live))
-        pinned.require_complete()
-
-    def test_pinned_missing_member_stays_unreadable(self):
-        root, left, *_ = self.chain()
-        verdict = self.verdict([root, left])
-        os.unlink(self.path(root))
-        pinned = View(self.store, at=verdict)
-        self.assertIn(root, pinned.errors)
-        self.assertEqual(pinned.inventory, sorted([root, left]))
-        with self.assertRaises(Error) as ctx:
-            pinned.require_complete()
-        self.assertIn("Unreadable records", str(ctx.exception))
 
 
 if __name__ == "__main__":

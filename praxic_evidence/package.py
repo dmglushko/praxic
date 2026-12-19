@@ -129,11 +129,11 @@ def _derive(project, key, pin):
     included = set()
     for route in review.paths:
         lines.append(
-            f"* {_text(route.checker)} {_code(route.proof)} ({_text(route.outcome)}, "
+            f"* Lean proof {_code(route.proof)} ({_text(route.outcome)}, "
             f"{'live' if route.current else 'inactive'})"
         )
         source = route.get("source", {})
-        text = source.get("module_source") or source.get("source") or source.get("solution")
+        text = source.get("module_source") or source.get("source")
         if "module_source" in source:
             lines.append(
                 f"  * {_code(source.file)} in project {_code(source.project)}, "

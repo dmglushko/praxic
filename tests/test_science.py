@@ -7,7 +7,7 @@ from decimal import localcontext
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic_evidence import capture
+from praxic_evidence import capture, research
 from praxic_evidence import science_lean as lean
 from praxic_evidence.poisson import ceil_ppb, poisson_trial
 from praxic_evidence.science import Science, fact, quantity, readout
@@ -152,12 +152,12 @@ class ScienceTest(unittest.TestCase):
         self.assertEqual(item["citation"]["sha256"], digest(raw))
         self.assertEqual(g.store.blob(item["citation"]["sha256"]), raw)
         with self.assertRaisesRegex(Error, "science_statement"):
-            g.bind(a, using=[])
+            g.proof_source(a, "by trivial", using=[])
         (g.store.path / "blobs" / digest(raw)).unlink()
         self.assertFalse(g.status(a)["usable"])
         self.assertEqual(g.status(a)["deduction"], "unchecked")
 
-    def test_bind_fixes_exact_sources_and_cannot_use_unchecked_proposals_or_notes(self):
+    def test_proof_source_fixes_exact_premises_and_cannot_use_proposals_or_notes(self):
         g = self.graph
         exp = self.import_doc(self.doc)
         a, b = [g.result(exp, case, "q") for case in ("left", "right")]
@@ -167,20 +167,20 @@ class ScienceTest(unittest.TestCase):
         self.assertEqual(g.status(h)["role"], "Hypothesis")
         self.assertEqual(g.status(h)["deduction"], "unverified")
         self.assertNotEqual(h, other)
-        inputs = g.inputs(g.bind(h, using=[a]))
-        self.assertNotIn("#eval", inputs["challenge"])
-        self.assertIn(str(int(a, 16)), inputs["challenge"])
-        challenges = {
-            g.inputs(g.bind(target, using=using))["challenge"]
+        source = g.proof_source(h, "h0", using=[a])["source"]
+        self.assertNotIn("#eval", source)
+        self.assertIn(f"(h0 : ((readout {int(a, 16)}) = - 5))", source)
+        sources = {
+            g.proof_source(target, "h0", using=using)["module"]
             for target, using in ((h, [a]), (other, [a]), (h, [b]), (h, [a, b]), (h, [b, a]))
         }
-        self.assertEqual(len(challenges), 5)
+        self.assertEqual(len(sources), 5)
         for using in ([other], [h], [a, a], [exp], [g.note("checked!", about=[h])]):
             with self.subTest(using=using), self.assertRaises(Error):
-                g.bind(h, using=using)
+                g.proof_source(h, "h0", using=using)
         wrong = g.assume("Other scope", fact("p"), scope={"units": "u", "run": True})
         with self.assertRaisesRegex(Error, "scopes"):
-            g.bind(h, using=[wrong])
+            g.proof_source(h, "h0", using=[wrong])
         with self.assertRaisesRegex(Error, "scopes"):
             g.hypothesis("Other scope", g[h]["proposition"], scope="elsewhere")
         with self.assertRaisesRegex(Error, "not found"):
@@ -191,15 +191,14 @@ class ScienceTest(unittest.TestCase):
         a = g.assume("Observed in A", fact("p"), scope="x")
         b = g.assume("Observed in B", fact("p"), scope="x")
         h = g.hypothesis("To check", fact("p"), scope="x")
-        bound = g.bind(h, using=[a])
         change = g.retract(a, replacement=b, reason="Correction issued")
         self.assertEqual(g.status(a)["status"], "superseded")
         self.assertEqual(g.status(a)["changes"][0]["id"], change)
-        self.assertEqual(g.inputs(bound)["using"][0]["id"], a)
+        ids = g.store.ids()
         with patch("subprocess.run", side_effect=AssertionError("unexpected command")):
             with self.assertRaisesRegex(Error, "unavailable premise"):
-                g.check(bound, "h0", toolchain=self.root)
-            self.assertNotEqual(g.bind(h, using=[b]), bound)
+                g.prove(h, "h0", using=[a], toolchain=self.root)
+            self.assertEqual(g.store.ids(), ids)
             g.retract(b, reason="All withdrawn")
             self.assertEqual(g.status(b)["status"], "retracted")
             self.assertFalse(g.status(h)["usable"])
@@ -233,47 +232,74 @@ class ScienceTest(unittest.TestCase):
             "\n",
         ):
             with self.subTest(proof=proof), self.assertRaises(Error):
-                lean.solution("header", 0, proof)
+                lean.proof_module(
+                    "M", "E", {"kind": "science_statement", "proposition": "True"}, [], proof
+                )
         for placeholder in ("by sorry", "by admit", "sorryAx _ false", "axiom untrusted"):
             self.assertTrue(lean.has_placeholder(placeholder))
 
-    def test_accepted_label_and_successful_exit_are_not_a_report(self):
+    def test_retired_proof_records_are_disclosed_but_grant_nothing(self):
         g = self.graph
-        h = g.hypothesis("Yes", "False", scope="x")
-        binding = g.bind(h, using=[])
-        header = lean.statement(g[h], [])
-        term = "by trivial"
-        solution = g.store.put_blob(lean.solution(header, 0, term).encode())
-        g.store.add(
-            "science_proof",
-            "unit",
-            {
-                "binding": binding,
-                "term": g.store.put_blob(term.encode()),
-                "solution": solution,
-                "status": "accepted",
-                "comparator": {
-                    "exit_code": 0,
-                    "accepted": True,
-                    "solution_sha256": solution,
-                    "challenge_sha256": g[binding]["challenge"],
-                },
-            },
-            parents=[binding],
-        )
+        h = g.hypothesis("Yes", "True", scope="x")
+        fields = {"target": h, "using": [], "protocol": "science-lean/v1", "challenge": "0" * 64}
+        binding = g.store.add("science_binding", "old", fields, parents=[h])["id"]
+        receipt = {"binding": binding, "status": "accepted", "comparator": {"accepted": True}}
+        proof = g.store.add("science_proof", "old", receipt, parents=[binding])["id"]
+        g.store.add("science_proof", "old", {**receipt, "status": "rejected"}, parents=[binding])
+        notice = {"records": {"science_binding": 1, "science_proof": 2}, "check_with": "d50d0d5"}
         state = g.status(h)
-        self.assertEqual(state["role"], "Hypothesis")
-        self.assertFalse(state["usable"])
-        self.assertEqual(state["proofs"][0]["status"], "unknown")
+        self.assertEqual(
+            (state["role"], state["status"], state["proofs"]), ("Hypothesis", "proposed", [])
+        )
+        snapshot = state["snapshot"]
+        self.assertEqual(state["archived"], notice)
+        self.assertEqual(g.brief(h)["archived"], notice)
+        self.assertEqual(g.trace(h)["archived"], notice)
+        self.assertEqual(g.catalog()["archived"], notice)
+        self.assertEqual(g.store.get(proof)["kind"], "science_proof")
+        # Old proofs are not Lean proofs, so replay finds nothing to run and never calls Lean.
+        missing = self.root / "no-toolchain"
+        for replayed in (
+            g.replay(h, toolchain=missing, snapshot=snapshot),
+            g.replay_all(toolchain=missing, snapshot=snapshot),
+        ):
+            self.assertEqual((replayed["ok"], replayed["integrity"]), (True, "no_proofs"))
+            self.assertEqual(replayed["archived"], notice)
+            self.assertFalse(replayed["live"].get("supported", False))
+        self.assertEqual(g.status(h)["snapshot"], snapshot)
+        line = research.archived_line(notice)
+        self.assertIn("1 science_binding", line)
+        self.assertIn("d50d0d5", line)
+        fresh = Science(self.root / "fresh")
+        self.assertNotIn("archived", fresh.status(fresh.hypothesis("New", "True", scope="x")))
 
     def test_missing_toolchain_leaves_hypothesis_unverified(self):
         g = self.graph
         h = g.hypothesis("A tautology", "True", scope="math")
+        before = g.store.ids()
         with self.assertRaises(Error) as caught:
             g.prove(h, "by trivial", using=[], toolchain=self.root / "no-toolchain")
         self.assertEqual(caught.exception.code, "lean_unavailable")
+        # The release is checked before export, so no project or attempt is written.
+        self.assertEqual(g.store.ids(), before)
         self.assertEqual(g.status(h)["role"], "Hypothesis")
         self.assertEqual(g.status(h)["proofs"], [])
+
+    def test_cli_refuses_an_oversized_proof_file_before_reading_it_whole(self):
+        h = self.graph.hypothesis("A tautology", "True", scope="math")
+        proof = self.root / "proof.lean"
+        proof.write_bytes(b"by trivial" + b" " * lean.LIMIT)
+        before = self.graph.store.ids()
+        for action in ("proof-source", "prove"):
+            command = [sys.executable, "-B", "-m", "praxic_evidence", "--root", str(self.root)]
+            command += ["science", action, h, "--proof", str(proof)]
+            if action == "prove":
+                command += ["--toolchain", str(self.root / "no-toolchain")]
+            with self.subTest(action=action):
+                done = subprocess.run(command, capture_output=True, text=True, check=False)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("bounded Lean proof term", done.stderr + done.stdout)
+        self.assertEqual(self.graph.store.ids(), before)
 
     def test_missing_retraction_changes_the_inventory_even_without_dangling_links(self):
         g = self.graph
@@ -309,9 +335,11 @@ class ScienceTest(unittest.TestCase):
     def test_read_only_cli(self):
         g = self.graph
         h = g.hypothesis("Lemma", "∀ (x : Nat), x + 0 = x", scope="math")
-        binding = g.bind(h, using=[])
+        term = self.root / "term.lean"
+        term.write_text("fun x => rfl")
         ids = g.store.ids()
-        for action, key in (("status", h), ("inputs", binding), ("trace", h), ("impact", h)):
+        proof_source = ("proof-source", h, "--proof", str(term))
+        for action, key, *extra in (("status", h), ("trace", h), ("impact", h), proof_source):
             result = subprocess.run(
                 [
                     sys.executable,
@@ -324,6 +352,7 @@ class ScienceTest(unittest.TestCase):
                     "science",
                     action,
                     key,
+                    *extra,
                 ],
                 check=True,
                 capture_output=True,

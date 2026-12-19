@@ -221,7 +221,8 @@ class ProofPathsTest(unittest.TestCase):
         p = fact("calibration")
         a, b = [g.assume(name, p, scope="test") for name in ("source a", "source b")]
         target = g.hypothesis("Calibrated", p, scope="test")
-        proofs = [g.prove(target, "h0", using=[key], toolchain=toolchain)["id"] for key in (a, b)]
+        results = [g.prove(target, "h0", using=[key], toolchain=toolchain) for key in (a, b)]
+        proofs = [result["id"] for result in results]
         downstream = g.hypothesis("Twice", f"{p} ∧ {p}", scope="test")
         last = g.prove(downstream, "⟨h0, h0⟩", using=[target], toolchain=toolchain)
         control = g.hypothesis("False", "False", scope="test")
@@ -231,26 +232,31 @@ class ProofPathsTest(unittest.TestCase):
         detail = g.brief(downstream)
         self.assertEqual({row["id"] for row in detail["assumptions"]}, {a, b})
         self.assertFalse(any(row["required"] for row in detail["assumptions"]))
-        for exclude in (a, proofs[0], g[proofs[0]]["binding"]):
+        for exclude in (a, proofs[0], results[0]["justification"]):
             preview = {row["id"]: row for row in g.what_if(exclude)["conclusions"]}
             self.assertEqual(preview[target]["lost_proofs"], proofs[:1])
             self.assertEqual(preview[target]["remaining_proofs"], proofs[1:])
             self.assertEqual(preview[downstream]["outcome"], "retained")
             self.assertEqual(preview[downstream]["remaining_proofs"], [last["id"]])
-        self.assertEqual(set(g.what_if(a, b)["lost_objects"]), {a, b, target, downstream})
+        applications = {last["justification"], *(r["justification"] for r in results)}
         self.assertEqual(
-            g.what_if(proofs[0], proofs[1])["lost_objects"], sorted([target, downstream])
+            set(g.what_if(a, b)["lost_objects"]), {a, b, target, downstream, *applications}
+        )
+        self.assertEqual(
+            set(g.what_if(proofs[0], proofs[1])["lost_objects"]),
+            {target, downstream, *proofs, *applications},
         )
         self.assertEqual(View(g.store).snapshot, snap)
         copy = work / "transfer"
         transfer = command(src, "export", downstream, copy, "--snapshot", snap)
         self.assertEqual(transfer["snapshot"], snap)
         self.assertEqual({p.name for p in (copy / ".praxic").iterdir()}, {"records", "blobs"})
-        with self.assertRaisesRegex(Error, "limit is 3"):
-            Science(copy).replay_all(toolchain=toolchain, max_proofs=3)
+        with self.assertRaisesRegex(Error, "limit is 2"):
+            Science(copy).replay_all(toolchain=toolchain, max_proofs=2)
         audit = command(copy, "replay", "--all", "--snapshot", snap, "--toolchain", toolchain)
         self.assertTrue(audit["ok"])
-        self.assertEqual(audit["replayed_proofs"], 4)
+        # The rejected control is a diagnostic attempt, not a proof to replay.
+        self.assertEqual(audit["replayed_proofs"], 3)
         self.assertFalse(audit["live"][control]["supported"])
         self.assertTrue(audit["live"][downstream]["supported"])
         self.assertEqual({p.name for p in (copy / ".praxic").iterdir()}, {"records", "blobs"})

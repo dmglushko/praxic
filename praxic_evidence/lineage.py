@@ -1,6 +1,6 @@
 """Queries across declared file versions. A digest identifies bytes, not a launch."""
 
-from .records import FORMAL, require
+from .records import require
 from .store import Error
 
 _DIGEST_ONLY = {"executable", "library"}
@@ -26,10 +26,6 @@ def _references(row):
     elif kind == "experiment_plan":
         for material in row["materials"].values():
             yield from _invocation(material)
-    elif kind == "target":
-        for methods in row.get("cases", {}).values():
-            for command in methods.values():
-                yield from _invocation(command)
     elif kind == "execution":
         for stream in ("stdout", "stderr"):
             if row.get(stream + "_blob"):
@@ -38,15 +34,8 @@ def _references(row):
             yield "output", path, key
     elif kind == "artifact":
         yield "artifact", row.get("source"), row["blob"]
-    elif kind == "claim" and row.get("predicate") == FORMAL:
-        yield "challenge", None, row["challenge"]
     elif kind == "measurement_table":
         yield "measurement_table", None, row["blob"]
-    elif kind == "science_binding":
-        yield "challenge", None, row["challenge"]
-    elif kind == "science_proof":
-        for field in ("term", "solution"):
-            yield field, None, row[field]
     elif kind in {"lean_project", "lean_attempt"}:
         for path, key in row["files"].items():
             role = (
@@ -62,13 +51,6 @@ def _references(row):
             else ("input", "output", "native")
         )
         for field in fields:
-            if row.get(field):
-                yield field, None, row[field]
-    elif kind == "batch_job":
-        for path, key in row["receipts"].items():
-            yield "batch_receipt", path, key
-    elif kind == "verification":
-        for field in ("solution", "table"):
             if row.get(field):
                 yield field, None, row[field]
 

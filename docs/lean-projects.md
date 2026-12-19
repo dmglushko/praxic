@@ -8,9 +8,41 @@ support together.
 For the project client, target-only repair, grouped readings, per-reading
 proof dependencies and import diagnostics, see [Lean exchange](exchange.md).
 
-Use Python 3.11+ on Linux and the [Lean 4.37.0 release and sandbox](formal.md#verify-the-proof).
+Use Python 3.11+ on Linux and the [Lean 4.37.0 release and sandbox](#lean-release-and-sandbox).
 Only import and replay code and dependencies you trust. Lean can run code
 while compiling a module. No change to Lean, server or custom syntax is needed.
+
+## Lean release and sandbox
+
+Use a trusted, unpacked official Lean 4.37.0 Linux x86_64 release. Pass the
+root directory that contains `bin` and `lib`. Run as a non-root user with
+working unprivileged user namespaces, `/usr/bin/bwrap`, `/usr/bin/prlimit`,
+Git, `which`, `env` and `/bin/sh`. Praxic checks the release version string
+and compiles in a fresh read-only copy of the sources, without network
+access. Trust the toolchain's provenance separately from its version string.
+
+## Prove one statement with a term
+
+For a single statement over recorded results and premises, you need not
+write the project yourself:
+
+```sh
+praxic_demo science prove "$statement" --using "$assumption" --using "$reading" \
+    --proof term.lean --toolchain /path/to/lean-4.37.0-linux
+```
+
+Praxic exports the statement as `goal` and each premise in order as `p0`,
+`p1` and so on. It then writes one module whose theorem applies your term to
+the premises, which the term sees as `h0`, `h1` and so on, and imports that
+module as an ordinary project. The result is the same Lean project, proof and
+justification records as any other import, so dependency inspection, replay
+and handoffs treat both routes alike. `science proof-source` prints the module
+without running Lean. A term Lean rejects returns `status: rejected`, and a
+build that runs out of time returns `status: inconclusive`. Either way Praxic
+keeps a diagnostic attempt that supplies no support, and the command exits
+with 1. A missing or wrong Lean release fails before anything is recorded.
+The Python client reports a rejection with exit 3 and the other outcomes with
+exit 4, with the attempt ID in the error cause.
 
 ## Run a complete example
 
@@ -192,8 +224,8 @@ and replay compile captured sources offline, run the release's `leanchecker`
 on the local modules, and inspect Lean's private environment. Replay compares
 the fresh declaration graph against the saved one and re-evaluates support.
 Use a separately trusted [inventory digest](science.md#verify-a-handoff)
-and `--require-supported` for a handoff. The fixed proof term workflow
-continues to use the existing comparator.
+and `--require-supported` for a handoff. Proofs made with `science prove`
+replay the same way.
 
 This prototype accepts one standalone file or a directory rooted at the
 module search path. It rebuilds all local Lean modules and ignores stale

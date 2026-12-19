@@ -51,6 +51,10 @@ including separate negative controls.
 
 ## Earlier calibration release
 
+The calibration checker, the benchmark targets and the fixed comparator were
+retired by [D26](decisions.md#d26-keep-one-evidence-graph-one-lean-route-and-one-runner).
+The examples and tests named below remain in revision d50d0d5.
+
 The implementation at `d0c021b` passed 149 tests on Linux with Python 3.14.4
 and a temporary Lean 4.37.0 toolchain. From a clean Git archive, 147 passed
 without Lean and the two real comparator tests skipped. Ruff checks and
@@ -74,9 +78,9 @@ sizes, modification times and SHA-256 digests.
 
 | Project | Findings recovered from the records |
 | --- | --- |
-| [Calibration](../examples/calibration/demo.py) | A correction moved A's bound from 3 to 4, leaving the joint decision open. A second reference gave a bound of 2. B stayed supported. |
+| Calibration (`examples/calibration/demo.py`) | A correction moved A's bound from 3 to 4, leaving the joint decision open. A second reference gave a bound of 2. B stayed supported. |
 | Calibration copy | Removing the second reference's blob left the stored proof accepted. A's application and the joint decision became unknown. B and the row count remained supported. |
-| [Solver comparison](../examples/solver/demo.py) | Ten pairs met the synthetic threshold. Reusing the first pair supported a recorded comparison only. The expanded target lacked both hard-case timings. |
+| Solver comparison (`examples/solver/demo.py`) | Ten pairs met the synthetic threshold. Reusing the first pair supported a recorded comparison only. The expanded target lacked both hard-case timings. |
 | [Adaptive cooling](../examples/workflow/README.md) | The four observations were 64, 16, 4 and 2 mK. Replay shared all four producer executions and contributed no independent replication. |
 
 The second review found that a complete record inventory could hide a missing
@@ -96,7 +100,7 @@ copy. [Boundary tests](../tests/test_flow_boundaries.py) also cover a request
 interrupted before submission, interruption after cache publication and a
 wall-time refusal.
 
-The [Lean checks](formal.md) exercised the real comparator and a later
+The Lean checks of that release exercised the real comparator and a later
 change to a premise. The implication remained verified when the revised
 uncertainty made case A's application unknown. Physical assumptions, the
 trusted toolchain and the completeness of any external inventory remain

@@ -101,6 +101,13 @@ def _include(files, path, data):
     require(files.setdefault(path, data) == data, f"Two versions of {path} in the same project")
 
 
+def _text(row):
+    """Lean syntax of a proposition. Lean reads ASCII != as Boolean inequality."""
+    text = row["proposition"]
+    # Leave every other proposition byte for byte, so recorded projects still match.
+    return text if row.get("language") == "lean" else text.replace("!=", "≠")
+
+
 def _term(row):
     """Elaborate the target separately so an alias in another file cannot change its meaning."""
     require(
@@ -123,7 +130,7 @@ def _term(row):
         lines.append(f"abbrev {symbol} := PraxicData.{kind} {int(rid, 16)}")
         if kind != "fact":
             bindings[f"{module}.{symbol}"] = {"object": rid, "role": kind}
-    lines.extend([f"def claim : Prop := ({row['proposition']})", f"end {module}", ""])
+    lines.extend([f"def claim : Prop := ({_text(row)})", f"end {module}", ""])
     role = "hypothesis" if row["kind"] == "science_statement" else "assumption_type"
     bindings[f"{module}.claim"] = {"object": key, "role": role}
     source = _TERM + key.encode() + b"\n" + "\n".join(lines).encode()
@@ -240,30 +247,15 @@ def _module(view, spec, origins=None):
                 role = "hypothesis"
             else:
                 proof = view.get(spec["proofs"][key])
-                if proof["kind"] == "lean_proof":
-                    require(
-                        any(
-                            j["target"] == key and j.get("proof") == proof["id"]
-                            for j in view.by_kind["science_justification"]
-                        ),
-                        "Wrong conclusion in imported proof",
-                    )
-                    lines.append(f"abbrev {name} := @{original(proof['declaration'])}")
-                else:
-                    # Reuse the checked conditional proof, specialized to these exact
-                    # readouts, quantities, facts and premises. Never assert its conclusion.
-                    binding = typed(view, proof["binding"], "science_binding")
-                    require(binding["target"] == key, "Wrong conclusion in saved proof")
-                    args = " ".join(emit(parent) for parent in binding["using"])
-                    imports.add("PraxicData")
-                    checked = f"checked_{key}"
-                    source = view.blob(proof["solution"]).decode()
-                    lines.append(source.replace("theorem calibrate ", f"theorem {checked} ", 1))
-                    link(checked, key, "conditional")
-                    lines.append(
-                        f"theorem {name} : ({proposition(row)}) :=\n"
-                        f"  ({checked} PraxicData.readout PraxicData.quantity PraxicData.fact).2 {args}"
-                    )
+                require(
+                    proof["kind"] == "lean_proof"
+                    and any(
+                        j["target"] == key and j.get("proof") == proof["id"]
+                        for j in view.by_kind["science_justification"]
+                    ),
+                    "Wrong conclusion in imported proof",
+                )
+                lines.append(f"abbrev {name} := @{original(proof['declaration'])}")
                 role = "conclusion"
         else:
             raise Error("invalid_record", "Export an integer Result, Assumption or statement")
@@ -375,7 +367,7 @@ def _additions(view, spec, module, lines, bindings, imports, link, original, pro
         role = bindings[prefix + alias]["role"]
         if "declaration" in row or role not in {"assumption", "hypothesis"}:
             continue
-        text = _restate(row["proposition"], symbols, reserved)
+        text = _restate(_text(row), symbols, reserved)
         if text is None:
             continue
         imports.add("PraxicData")
@@ -528,11 +520,7 @@ def export(graph, review, directory, names, module, *, targets=None, groups=None
         )
         if state["role"] == "Conclusion":
             require(state["supports"], "Cannot export an unsupported conclusion")
-            proof = next(p for p in state["proofs"] if p["current"])
-            proofs[key] = proof["id"]
-            if "declaration" not in proof:
-                for parent in proof["using"]:
-                    select(parent)
+            proofs[key] = next(p for p in state["proofs"] if p["current"])["id"]
         else:
             require(
                 state["status"] in {"available", "unchecked", "proposed", "unresolved", "accepted"},

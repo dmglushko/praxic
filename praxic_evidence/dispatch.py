@@ -2,7 +2,7 @@
 
 The submitted graph is immutable. Every scheduler attempt gets a separate
 directory, while the same submission and node reuse a durable Workflow receipt.
-Older submissions from the manager comparison remain readable offline.
+Plans saved by the retired managers can be configured as new local plans.
 """
 
 from __future__ import annotations
@@ -63,7 +63,7 @@ def _receipt(store, submission, directory, node):
     return _load_node(store, submission, node, token)
 
 
-def _worker(store, execution, producer, *, legacy):
+def _worker(store, execution, producer):
     """Check the successful process, including its link back to the original request."""
     attempt = typed(store, execution["attempt"], "attempt")
     require(
@@ -81,15 +81,8 @@ def _worker(store, execution, producer, *, legacy):
         "Inconsistent successful execution",
         "corrupt",
     )
-    if legacy and "worker" not in execution:
-        # Early stores indexed the claim by attempt only.
-        view = store if isinstance(store, View) else View(store)
-        claims = [w for w in view.by_kind["worker"] if w["attempt"] == attempt["id"]]
-        require(len(claims) == 1, "Missing or ambiguous worker identity", "corrupt")
-        worker = claims[0]
-    else:
-        require(execution.get("worker") in execution["parents"], "Unlinked worker", "corrupt")
-        worker = typed(store, execution["worker"], "worker")
+    require(execution.get("worker") in execution["parents"], "Unlinked worker", "corrupt")
+    worker = typed(store, execution["worker"], "worker")
     require(
         worker["attempt"] == attempt["id"]
         and worker["parents"] == [attempt["id"]]
@@ -126,7 +119,7 @@ def _load_node(store, submission, node, token):
     )
     execution = typed(store, result["execution"], "execution")
     producer = typed(store, execution["request"], "request")
-    worker_id = _worker(store, execution, producer, legacy="dispatcher" not in submission)
+    worker_id = _worker(store, execution, producer)
     require(
         flow_cache.key(producer) == flow_cache.key(request)
         and producer["study"] == request["study"] == run["study"] == result["study"]
@@ -222,22 +215,19 @@ def _placement(native, jobs, cpus):
         "Invalid coordinator CPU affinity",
         "corrupt",
     )
-    engine = native["engine"]
-    serial = engine in ("poisson", "aiida") or (engine == "local" and native["version"] == "1")
+    serial = native["version"] == "1"
     placement = {
         "coordinator_affinity": cpus,
         "requested_jobs": jobs,
         "effective_jobs": 1 if serial else jobs,
     }
-    if engine == "local" and native["version"] == "2":
+    if not serial:
         placement["peak_jobs"] = receipts.peak(native["nodes"].values())
     return placement
 
 
 def _check_times(store, native, nodes, run):
     """Tie fresh computations to this scheduler attempt on the same host clock."""
-    if native["engine"] != "local":
-        return
     if native["version"] == "1":
         require("started_monotonic_ns" not in run, "Unexpected serial scheduler timing", "corrupt")
         return
@@ -275,24 +265,15 @@ def inspect_run(store: Store, run_id: str) -> dict:
     run = typed(store, run_id, "manager_run")
     sub = typed(store, run["submission"], "submission")
     native = receipts.inventory(store.blob(run["native"]), sub)
-    if "dispatcher" in sub:
-        receipts.verify(store, run, sub, native)
-        placement = run.get("placement")
-        require(
-            isinstance(placement, dict)
-            and canonical(placement)
-            == canonical(_placement(native, sub["jobs"], placement.get("coordinator_affinity"))),
-            "Inconsistent manager placement",
-            "corrupt",
-        )
-    else:
-        require(
-            not {"plan", "receipts", "placement"}.intersection(run),
-            "Missing dispatcher identity",
-            "corrupt",
-        )
-        if not isinstance(store, View):
-            store = View(store)
+    receipts.verify(store, run, sub, native)
+    placement = run.get("placement")
+    require(
+        isinstance(placement, dict)
+        and canonical(placement)
+        == canonical(_placement(native, sub["jobs"], placement.get("coordinator_affinity"))),
+        "Inconsistent manager placement",
+        "corrupt",
+    )
     require(
         run["study"] == sub["study"]
         and set(run["nodes"]) == set(sub["stages"])
@@ -302,7 +283,6 @@ def inspect_run(store: Store, run_id: str) -> dict:
     )
     nodes = {k: _load_node(store, sub, k, v) for k, v in run["nodes"].items()}
     policy = Policy(**sub["policy"])
-    receipts.check_workers(native, nodes, policy.record)
     _check_times(store, native, nodes, run)
     require(
         policy.placement.get("nodes", {}).keys() <= nodes.keys(),

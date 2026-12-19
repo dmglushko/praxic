@@ -21,7 +21,8 @@ For an [ordinary Lean project](lean-projects.md), export these same objects
 as Lean modules or import a project directly. Each new axiom starts as
 an unresolved Assumption. A Justification records the decision to accept
 it on trust or on the strength of evidence, such as a Result or Reference.
-The examples below use the original fixed challenge and proof term interface.
+The examples below use `prove`, which writes a one-theorem Lean project for
+a single proof term and imports it the same way.
 
 Use the [local walkthrough](handoff.md) to review a finding, check Lean
 again and preview the effect of a withdrawal before recording it.
@@ -48,7 +49,7 @@ to trace individual files and check the recorded history.
 
 [The midpoint example](../examples/science/workflow.py) submits two independent
 sums and a reduction to the local scheduler. From a
-trusted checkout on Linux, supply the [Lean release root](formal.md#verify-the-proof).
+trusted checkout on Linux, supply the [Lean release root](lean-projects.md#lean-release-and-sandbox).
 
 ```sh
 export PRAXIC_LEAN_TOOLCHAIN=/path/to/lean-4.37.0-linux
@@ -72,7 +73,7 @@ The example uses a policy decision and new observations in a second Lean proof.
 
 ## Try five synthetic Poisson cases
 
-Use Linux, Python 3.11+ and the [pinned Lean sandbox](formal.md#verify-the-proof).
+Use Linux, Python 3.11+ and the [pinned Lean sandbox](lean-projects.md#lean-release-and-sandbox).
 No third-party Python packages or workflow engine are required.
 
 ```sh
@@ -155,11 +156,10 @@ a = g.assume("This reading bounds the intended ceiling",
              f"{quantity(r)} ≤ {readout(r)}", scope=scope)
 h = g.hypothesis("Case one clears the threshold",
                  f"{quantity(r)} < 1000000", scope=scope)
-binding = g.bind(h, using=[a, r])
-print(g.status(h)["role"], g.inputs(binding)["challenge"])
-check = g.check(binding, "Int.lt_of_le_of_lt h0 (by rw [h1]; decide)",
-                toolchain=os.environ["PRAXIC_LEAN_TOOLCHAIN"])
-print(check["status"], g.status(h)["role"], g.trace(h))
+term = "Int.lt_of_le_of_lt h0 (by rw [h1]; decide)"
+print(g.status(h)["role"], g.proof_source(h, term, using=[a, r])["source"])
+proof = g.prove(h, term, using=[a, r], toolchain=os.environ["PRAXIC_LEAN_TOOLCHAIN"])
+print(proof["status"], g.status(h)["role"], g.trace(h))
 ```
 
 For a paper or dataset, pass all three citation fields to `assume`.
@@ -167,11 +167,15 @@ For example, `source="reference.pdf", locator="Table 2, row 4",
 explanation="The reported bound covers this mesh"`. The artifact and its
 SHA-256 are retained. The source and interpretation are unchecked.
 
-- `g.prove(h, proof, using=[...], toolchain=...)` combines binding and
-  checking. The ordered premises become `h0`, `h1`, etc. Use a single
-  Lean term, including a `by` tactic block if useful. An integer result contributes
+- `g.prove(h, proof, using=[...], toolchain=...)` checks one Lean term.
+  The ordered premises become `h0`, `h1`, etc. Use a single Lean term,
+  including a `by` tactic block if useful. An integer result contributes
   `readout(result_id) = stored_integer`. A supported conclusion contributes
   its exact proposition, and its own proof paths remain visible in the graph.
+  The result names the Lean proof, its project and the justification. A term
+  Lean rejects returns `status: rejected` with the diagnostic attempt and
+  Lean's messages. A build that runs out of time returns `status:
+  inconclusive`, which says nothing about the term. `g.proof_source(...)` shows the module without running Lean.
 - `g.note(text, about=[h, r])` records context. `g.retract(a, reason=...)`
   withdraws a version. With `replacement=new_id` it marks that version
   superseded. No checked implication silently changes its premises.
@@ -180,10 +184,10 @@ SHA-256 are retained. The source and interpretation are unchecked.
 - `g.status(h)` separates `deduction` from current `status`. Each proof
   needs every one of its premises. One live proof suffices. Cyclic paths
   alone give no support. `g.trace(h)` follows dependencies and `g.impact(a)`
-  follows consumers. The CLI exposes the same `science status`, `trace`,
-  `impact` and `inputs` queries. Inspection launches no commands.
-  `science check BINDING --proof FILE --toolchain PATH` checks a new term
-  and appends the outcome. Use `science replay` for a read-only audit.
+  follows consumers. The CLI exposes the same `science status`, `trace`
+  and `impact` queries. Inspection launches no commands.
+  `science prove STATEMENT --using ID --proof FILE --toolchain PATH` checks
+  a new term and records the outcome. Use `science replay` for a read-only audit.
 
 ## Keep a file as a result
 
@@ -295,29 +299,27 @@ logs. Keep the separately supplied statement ID and snapshot. The snapshot
 covers scientific records, excluding saved verdicts. Individual records
 identify their blobs by digest.
 
-`Science.replay(key, toolchain=path, snapshot=pin)` reconstructs each bound
-theorem and submitted solution from its term, invokes the pinned comparator,
-and recomputes current support using only confirmed acceptances. It rereads
+`Science.replay(key, toolchain=path, snapshot=pin)` rebuilds each captured
+Lean project offline, compares its declaration graph with the saved one, and
+recomputes current support using only confirmed proofs. It rereads
 results from the stored evidence. It never schedules a numerical run. A
 statement selects all its proofs and their dependencies. A proof ID selects
 just that proof at the root and still checks upstream alternatives. The
-negative control is a separate statement. Supply its ID to audit it too.
+negative control is a separate statement. A rejected term is kept only as a
+diagnostic attempt, so it has no proof to replay.
 
-Read `ok` and `live.supported` together. A correctly reproduced rejection
-can pass the integrity check and supply no support. A historical proof can
+Read `ok` and `live.supported` together. A historical proof can
 still check while a withdrawn assumption blocks its use. A disagreement, an
 unavailable source or a timeout cannot supply a newly confirmed proof.
 `--require-supported` makes either a failed audit or missing current support
 give a nonzero exit. Use `--max-proofs` and `--timeout` to limit the number
-of submissions and the seconds per comparison. Identical pairs of files
-share a fresh comparison within one invocation. For imported Lean proofs,
-the same command rebuilds the captured project, checks it with
-`leanchecker` and compares its full declaration graph. See
+of proofs and the seconds per project build. Proofs from the same project
+share one build within an invocation. See
 [project replay](lean-projects.md#what-replay-checks) for the trust boundary.
 
 ## Formal language and trust
 
-The following syntax restrictions apply to `Science.bind` and
+The following syntax restrictions apply to statements written for
 `Science.prove`. Ordinary Lean projects use Lean's own parser.
 
 The same API checks pure mathematics. For example, use the proposition
@@ -331,16 +333,14 @@ disjunction, negation, implication and equivalence. There are also
 for a stored result and `quantity(id)` for a separate, interpreted integer.
 Scopes must match exactly. A scope is a nonempty string or JSON object.
 
-Praxic tokenizes propositions and generates a closed Lean challenge before
-reading the proof. Result IDs become distinct natural-number indices.
-A reflexive equality in the theorem fixes a digest of the statement and
-ordered premise IDs, including their scopes. The existing comparator uses
-the internal theorem name `calibrate`. The `by sorry` in the challenge marks
-the obligation. Solutions cannot use placeholders, extra axioms, imports
-or additional commands. Omit comments, quotes and apostrophes in proof terms.
-The pinned comparator checks statement equality, allowed axioms and all
-kernel reports inside an isolated project. A zero exit code alone is
-insufficient.
+Praxic tokenizes propositions before reading the proof. Result IDs become
+distinct natural-number indices. The generated module is named after a digest
+of the statement, the ordered premise IDs and the term. Its one theorem has
+the exported statement as its type, so Lean itself checks that the term
+proves this statement from these premises. Terms cannot use placeholders,
+axioms, imports or additional commands. Omit comments, quotes and apostrophes.
+An axiom a tactic introduces, such as the one `native_decide` adds, becomes
+an unchecked premise of the proof, as in any imported project.
 
 Routine status and trace queries use saved reports, marked
 `recorded_receipts`. They check the stored sources, reports, references and

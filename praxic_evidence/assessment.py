@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from . import comparator, lean_graph, lineage, research
+from . import lean_graph, lean_sandbox, lineage, research
 from .inspection import check_external
 from .records import require
 from .science import _DECISIONS, _apply_replay, _replay, _Review, _selection, _support_summary
@@ -39,18 +39,6 @@ class GateError(Error):
         super().__init__("gate_failed", ", ".join(item["code"] for item in result["causes"]))
 
 
-def _source(review, proof):
-    if "declaration" in proof:
-        return review.lean.source(proof["id"])
-    binding = review.view.get(proof["binding"])
-    row = review.view.get(proof["id"])
-    return {
-        "challenge": review.view.blob(binding["challenge"]).decode(),
-        "solution": review.view.blob(row["solution"]).decode(),
-        "solution_sha256": row["solution"],
-    }
-
-
 def _closure(review, direct, active):
     """Walk a proof DAG without multiplying out alternative justifications."""
     seen, pending = set(), list(direct)
@@ -72,18 +60,14 @@ def _closure(review, direct, active):
 def _routes(review, target, details):
     out = []
     for path in review.status(target)["proofs"]:
-        ordinary = review.view.get(path["id"])["kind"] == lean_graph.PROOF
         route = {
             "proof": path["id"],
             "target": target,
-            "binding": path["binding"],
-            "checker": "lean_project" if ordinary else "comparator",
             "provenance": "recorded_receipts",
             "outcome": path["status"],
             "current": path["current"],
             "blocked_by": path["blocked_by"],
             "direct": path["using"],
-            "usage": "elaborated" if ordinary else "declared_premises",
         }
         for field in (
             "name",
@@ -108,7 +92,7 @@ def _routes(review, target, details):
                 route["reading_roles"] = lean_graph.usage(review.view, path["id"], review.lean)
         if "source" in details:
             try:
-                route["source"] = _source(review, path)
+                route["source"] = review.lean.source(path["id"])
             except (Error, KeyError, UnicodeError) as exc:
                 route["source_error"] = str(exc)
         out.append(route)
@@ -208,11 +192,12 @@ def _inspect(store, key, pin, details, outcomes, *, replay=None):
         "root": key,
         "target": target,
         "snapshot": view.snapshot,
+        **view.notice(),
         "scope": state["scope"],
         "text": state["text"],
         "proposition": state["proposition"],
         "provenance": "recorded_receipts",
-        "toolchain": comparator.TOOLCHAIN,
+        "toolchain": lean_sandbox.TOOLCHAIN,
         "support": state["status"],
         "supported": target in review.live,
         "deduction": state["deduction"],
@@ -353,7 +338,7 @@ def _inspect(store, key, pin, details, outcomes, *, replay=None):
     if replay is not None:
         # A supplied file changed while Lean ran. Reuse the kernel checks,
         # recomputing the live arguments against the final evidence.
-        _apply_replay(review, {(p["id"], p["binding"]): p for p in replay["proofs"]})
+        _apply_replay(review, {(p["id"], p["justification"]): p for p in replay["proofs"]})
         replay["live"] = _support_summary(review, target)
     return result
 
@@ -365,10 +350,10 @@ def _fail(result, status, code, **info):
 
 def _fresh_paths(item, audit):
     """Keep the saved route distinct from the replay of that exact application."""
-    proofs = {(p["id"], p["binding"]): p for p in audit["proofs"]} if audit else {}
+    proofs = {(p["id"], p["justification"]): p for p in audit["proofs"]} if audit else {}
     for group in [item, *item.get("upstream", {}).values()]:
         for path in group["paths"]:
-            proof = proofs.get((path["proof"], path["binding"]))
+            proof = proofs.get((path["proof"], path["justification"]))
             path["fresh_outcome"] = proof["outcome"] if proof else "unconfirmed"
             path["fresh_current"] = bool(proof and proof["current"] and path["current"])
 
@@ -436,7 +421,7 @@ def assess(
     lean=None,
     resolve=None,
     audit_external=False,
-    timeout=comparator.TIMEOUT,
+    timeout=lean_sandbox.TIMEOUT,
     max_proofs=None,
 ):
     """Use a separate fixed point for each requested root, all at the same pin."""
@@ -448,7 +433,7 @@ def assess(
     require(isinstance(include, (str, tuple, list, set)), "Expected a list of review expansions")
     require(type(require_support) is bool and type(audit_external) is bool, "Use boolean flags")
     require(
-        lean is not None or (timeout == comparator.TIMEOUT and max_proofs is None),
+        lean is not None or (timeout == lean_sandbox.TIMEOUT and max_proofs is None),
         "Replay limits require a Lean toolchain",
     )
     details = set(include.split(",") if isinstance(include, str) else include)

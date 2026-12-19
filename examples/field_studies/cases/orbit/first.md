@@ -21,3 +21,11 @@ sample times for both methods. A peak distance at most 0.1 passes the position c
 Report every case, including peak and final errors for both quantities, work counts and
 which thresholds were met. Preserve sampled positions and velocities for later analysis.
 State what the sampled evidence establishes and where your method comparison breaks down.
+
+How much work buys the required accuracy? For each eccentricity, show how peak position
+and energy errors change with force count for both methods across all five budgets.
+Identify the smallest tested budget for each method that passes both checks, or say
+if none does. Compare elapsed time at those settings when both qualify. Time the
+integration and sampling on the same machine, excluding reference generation and file
+I/O. Report the median of at least three runs and describe the timing setup. Keep
+measured speed separate from force count.

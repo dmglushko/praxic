@@ -5,7 +5,8 @@ import json
 import sys
 from pathlib import Path
 
-from praxic_evidence import measurements, records, workflow
+from praxic_evidence import workflow
+from praxic_evidence.science import Science, readout
 from praxic_evidence.store import Store
 
 
@@ -14,6 +15,8 @@ def simulate(root, run_id):
     store = Store(root)
     store.init()
     study = "cooling"
+    science = Science(store, study=study)
+    scope = {"model": "Newtonian cooling", "date": "2026-03-01"}
     flow = workflow.Workflow(
         store, study, run_id, cwd=Path(__file__).parent, max_steps=4, wall_seconds=30
     )
@@ -33,35 +36,31 @@ def simulate(root, run_id):
         if step["status"] != "succeeded":
             raise SystemExit(f"{name}: {step['status']}")
         artifact = step["outputs"]["next.json"]
-        reading = measurements.measure(
-            store,
-            study,
-            subject="temperature above ambient",
-            case=name,
-            unit="mK",
-            date="2026-03-01",  # Fixed simulated date keeps decision inputs stable on resume.
-            artifact=artifact,
-            pointer="/excess",
+        file = science.file_result(text=f"State after {name}", scope=scope, artifact=artifact)
+        reading = science.measure(
+            file, metric="temperature above ambient", pointer="/excess", unit="mK", case=name
         )
-        excess = reading["value"]
+        excess = science[reading]["value"]
         levels.append(
             {
                 "execution": step["execution"],
                 "artifact": artifact,
-                "measurement": reading["id"],
+                "result": reading,
                 "excess": excess,
                 "cached": step["cached"],
             }
         )
         if excess <= 2:
-            claim = records.equals(store, study, reading["id"], 2)
-            stop = records.note(store, study, "Stop at or below 2 mK.", about=[reading["id"]])
-            return {"run_id": run_id, "levels": levels, "stop": stop["id"], "claim": claim["id"]}
+            statement = science.hypothesis(
+                "The final state is 2 mK above ambient", f"{readout(reading)} = 2", scope=scope
+            )
+            stop = science.note("Stop at or below 2 mK.", about=[reading])
+            return {"run_id": run_id, "levels": levels, "stop": stop, "statement": statement}
 
         half_lives = 2 if excess > 8 else 1
         sources = {
             "inputs": {"state.json": artifact},
-            "about": [reading["id"]],
+            "about": [reading],
             "reason": f"Observed {excess} mK. Advance two half-lives above 8 mK, one otherwise.",
         }
     raise SystemExit("Still above 2 mK after four levels")

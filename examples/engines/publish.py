@@ -1,6 +1,11 @@
-"""Build the portable, path-free comparison data from the private field-trial audit."""
+"""Build the portable, path-free comparison data from the private field-trial audit.
+
+The audit that produced ``results.json`` reopened receipts from six retired
+managers. It and the Slurm task check live in Praxic revision d50d0d5.
+"""
 
 import argparse
+import itertools
 import json
 from pathlib import Path
 from statistics import median
@@ -10,7 +15,20 @@ from praxic_evidence.records import require
 from praxic_evidence.science import Science
 from praxic_evidence.store import Store, digest
 
-from .audit import MANAGERS, profiles, read
+# Managers in the saved comparison.
+MANAGERS = ("poisson", "parsl", "snakemake", "redun", "nextflow", "aiida")
+TOOLS = ("adiak", "hwloc", "reframe", "spack")
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def profiles():
+    for k in range(len(TOOLS) + 1):
+        for names in itertools.combinations(TOOLS, k):
+            yield "+".join(names) or "bare", set(names)
+
 
 # Order of the saved timing, parallel and grouped campaigns.
 ENGINES = (*MANAGERS, "local", "native")

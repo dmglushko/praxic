@@ -114,7 +114,7 @@ def alternate(project, prior, manifest, toolchain):
     def prove(key, proof, using):
         result = graph.prove(key, proof, using=using, toolchain=toolchain)
         require(
-            result["status"] == "accepted", f"Lean rejected {result['id']}: {result['diagnostic']}"
+            result["status"] == "accepted", f"Lean rejected {result['id']}: {result.get('code')}"
         )
         return result["id"]
 
@@ -202,8 +202,9 @@ def demonstrate(revised, output, pin, toolchain):
         replay["ok"]
         and replay["live"]["supported"]
         and len(live) == 6
-        and live[added["proof"]]["using"] == [added["ceilings"]]
-        and live[prior["proof"]]["using"] == [prior["premise"], prior["gate"]]
+        # Lean reports premises sorted by ID, with results the target names.
+        and added["ceilings"] in live[added["proof"]]["using"]
+        and set(live[prior["proof"]]["using"]) >= {prior["premise"], prior["gate"]}
         and graph.status(added["assumption"])["status"] == "unchecked",
         "Replay did not establish both deductions",
     )

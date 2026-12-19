@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import bindings, comparator, dispatch, inspection, lean_graph, science_lean, selection
+from . import bindings, dispatch, inspection, lean_graph, lean_sandbox, science_lean, selection
 from .assessment import assess, report
 from .inspection import EvidenceView
 from .policy import Policy
@@ -152,7 +152,6 @@ _TYPES = {
     "manager_run": Run,
     "science_statement": Statement,
     "science_assumption": Assumption,
-    "science_proof": Proof,
     lean_graph.PROOF: Proof,
     "science_change": Decision,
     lean_graph.JUSTIFICATION: Decision,
@@ -416,7 +415,7 @@ class Project:
         resolve=None,
         audit_external=False,
         handoff=False,
-        timeout=comparator.TIMEOUT,
+        timeout=lean_sandbox.TIMEOUT,
         max_proofs=None,
     ):
         """Check evidence, optionally compiling trusted saved Lean or hashing supplied files."""
@@ -703,7 +702,7 @@ class Project:
         key = self._id(root)
         row = self._science[key]
         require(
-            row["kind"] in (_ROLES.keys() | {"science_proof"}) - {"note"}
+            row["kind"] in (_ROLES.keys() | {lean_graph.PROOF}) - {"note"}
             or (row["kind"] == "manager_run" and list(required_for) == ["reproduce"]),
             "Attach an external to a scientific dependency",
         )
@@ -730,15 +729,23 @@ class Project:
         g = self._science
         return Ref(self, g.store.add(inspection.EXTERNAL, g.study, fields, parents=[key])["id"])
 
-    def bind(self, target, *, using):
-        return Ref(self, self._science.bind(self._id(target), using=[self._id(k) for k in using]))
+    def prove(self, target, proof, *, using=(), toolchain):
+        """Check one Lean term proving ``target`` from the ordered premises ``using``.
 
-    def inputs(self, binding):
-        return report(self._science.inputs(self._id(binding)))
+        Returns the Lean proof, or a rejected or inconclusive attempt with Lean's diagnostics.
+        """
+        result = self._science.prove(
+            self._id(target), proof, using=[self._id(k) for k in using], toolchain=toolchain
+        )
+        if result["status"] != "accepted":
+            return report(result)
+        return Proof(self, result["id"])
 
-    def check(self, binding, proof, *, toolchain):
-        row = self._science.check(self._id(binding), proof, toolchain=toolchain)
-        return Proof(self, row["id"])
+    def proof_source(self, target, proof, *, using=()):
+        """Show the Lean module ``prove`` would compile, without writing or running Lean."""
+        return report(
+            self._science.proof_source(self._id(target), proof, using=[self._id(k) for k in using])
+        )
 
     def pack(self, root, destination, *, snapshot):
         from .package import pack

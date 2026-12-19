@@ -122,7 +122,7 @@ class SourceFiles(unittest.TestCase):
         h = g.hypothesis("Map", "∀ xs : List Nat, xs.reverse.reverse = xs", scope=SCOPE, lean=True)
         self.assertEqual(g.status(h)["role"], "Hypothesis")
         with self.assertRaisesRegex(Error, "export_lean"):
-            g.bind(h, using=[])
+            g.proof_source(h, "by simp", using=[])
         with self.assertRaises(Error):
             g.export_lean(self.dir, {"bad name": h})
         note = g.note("This is an annotation", about=[h])

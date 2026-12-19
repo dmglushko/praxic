@@ -7,6 +7,8 @@ from .records import nonempty, require, typed
 from .store import canonical, digest, parse
 
 DEFAULT_STEPS = 100
+# Records a step may cite to explain why it was chosen.
+EXPLANATIONS = {"note", "artifact", "file_result", "result"}
 DEFAULT_SECONDS = 3600
 _OPTIONS = {
     "name",
@@ -191,7 +193,7 @@ def prepare(view, cwd, step, *, preview):
     )
     for key in fields["about"]:
         require(
-            view.get(key)["kind"] in {"note", "measurement", "claim", "artifact"},
-            "Use a note, measurement, artifact or claim to explain the choice",
+            view.get(key)["kind"] in EXPLANATIONS,
+            "Use a note, artifact, file Result or Result to explain the choice",
         )
     return fields

@@ -18,8 +18,9 @@ correction even if the author omitted the objection link. Preserve prior
 assessments, independent support and unrelated results. Validate blobs
 per query so one corrupt file cannot disable all inspection.
 
-The [benchmark](comparisons.md) and [optional Lean verifier](formal.md)
-share the store. Tie local approval
+The benchmark and the optional Lean verifier shared the store until
+[D26](#d26-keep-one-evidence-graph-one-lean-route-and-one-runner) retired
+both. Tie local approval
 order to snapshot and approval IDs. Independent coverage remains unknown
 without an external inventory or witness. See [D13](#d13-keep-workflow-resume-separate-from-result-reuse)
 for local execution. Defer remote scheduling and automatic
@@ -28,13 +29,15 @@ case requiring resolution of nested objections justify the added scope.
 
 ## D11. Count original executions and separate chronology from coverage
 
-**Adopted.** A replayed timing can be linked after approval even though its
+**Retired by [D26](#d26-keep-one-evidence-graph-one-lean-route-and-one-runner).**
+The benchmark targets and their tests remain in revision d50d0d5. A replayed
+timing can be linked after approval even though its
 source predates the target. During review a single run could also fill
 multiple repetitions. Each comparison now follows the timing to its original
 execution, counts it at most once and checks the approval against that
-origin. Reuse remains useful for checking the output bytes. See
-[comparison controls](../tests/test_ratio.py) and [approval, retry and
-coverage tests](../tests/test_reconciliation.py).
+origin. Reuse remains useful for checking the output bytes. The comparison
+controls and the approval, retry and coverage tests were
+`tests/test_ratio.py` and `tests/test_reconciliation.py`.
 
 The first version only compares process elapsed time. It does not infer a
 distribution of future runtimes. Excluding a timeout may remove the slowest
@@ -43,14 +46,17 @@ specific analysis that models censored measurements.
 
 ## D12. Check a conditional theorem separately from its application
 
-**Adopted.** A proof of a weaker statement is of little use to a reviewer.
+**Retired by [D26](#d26-keep-one-evidence-graph-one-lean-route-and-one-runner).**
+The principle stands: Lean projects keep the theorem and its application
+as separate proof and justification records. A proof of a weaker statement
+is of little use to a reviewer.
 A correct theorem applied to an invented observation is equally misleading.
-Seal a separate [Lean target](formal.md), including exact evidence IDs and
+Seal a separate Lean target, including exact evidence IDs and
 a case mapping, then run the comparator explicitly. Each proof check has a
 permanent result. Current application still depends on the referenced
 artifacts and effective assumptions.
 
-The [controls](../tests/test_formal.py) reject swapped IDs with equal values
+The controls in `tests/test_formal.py` rejected swapped IDs with equal values
 and preserve a successful deduction when later evidence stops supporting
 one case. Ordinary integer checks remain usable without Lean. Revisit the
 current one-rule integration when a second inference warrants formalization.
@@ -86,8 +92,8 @@ claims. Keep file presence distinct from a successful integrity check.
 
 Two requests can use the same generator. Allow a [digest lookup](agents.md#find-the-studies-behind-a-file-version)
 to find all references, including in another study. Keep the specific request
-ID on each match. [Calibration tests](../tests/test_calibration.py) change
-the working script, retrieve the original version and follow its claims.
+ID on each match. The calibration tests in revision d50d0d5 changed
+the working script, retrieved the original version and followed its claims.
 Lookups scan the visible inventory. Revisit indexing when the cost of a
 scan limits a real study.
 
@@ -124,6 +130,8 @@ and reuse already belong to Praxic. Maintaining six launch paths adds
 setup and validation work to every change in that protocol. Keep one
 local execution path and retain the independent evidence readers. This
 supersedes D16's recommendation to keep all launchers available.
+[D26](#d26-keep-one-evidence-graph-one-lean-route-and-one-runner) later
+retired the evidence readers too.
 
 A [saved plan](experiments.md) names the scheduler that produced its runs.
 Inspect those runs with their original checks. To run the computation
@@ -272,6 +280,86 @@ independent handoff. The longer import keeps ownership of the two packages
 separate. Revisit it if the runtime moves to a different namespace. The
 command remains `praxic`.
 
+## D25. Check workflow performance against independently observed work
+
+**Adopted for evaluation.** The Q4 field review found a completed allocation
+with zero timing tasks. In the [local comparison](../examples/workflow_evaluation/README.md)
+both complete runners returned the right files on a warm request without
+launching a payload. A success code alone cannot distinguish those cases.
+Use an independent task inventory, output calculation and launch journal.
+Keep correctness gates separate from timing, idle capacity and effort.
+
+The journal adds I/O and assumes trusted code on one host. The virtual
+allocation trial gives repeatable resource and loss scenarios but cannot
+establish multi-host recovery. Revisit the measurements when a real cluster
+trial can compare worker histories against independent allocation accounting.
+No backend selection follows from these checks.
+
+**Cluster evaluation target.** Require [Poisson's pool and resource
+capabilities](../examples/workflow_evaluation/README.md#cluster-requirements)
+for a replacement. Eight local Poisson workers completed 72 tasks across
+55 final branches. The eight-job cluster limit makes it important to let
+each worker handle many tasks. Doing so adds coordination and recovery
+work. Compare scheduling quality and maintenance effort after gathering
+results, without preset weights or performance thresholds. Revisit the
+target if allocation limits or representative workloads change.
+
+## D26. Keep one evidence graph, one Lean route and one runner
+
+**Adopted.** Three generations of the same ideas lived side by side. The
+calibration records (`claim`, `measurement`, `audit`, `justification`,
+`verdict`) had their own rules and edge orientation, and the science review
+rewrote the shared dependency index in place to fit its newer records. Lean
+proofs had three routes: sealed calibration targets, a fixed challenge and
+solution checked by Lake's comparator, and imported Lean projects. Six
+manager receipt verifiers and four Slurm bridges stayed after
+[D17](#d17-run-new-file-graphs-with-the-praxic-scheduler) chose the local
+runner. Every change to the science graph had to be checked against all of
+them.
+
+Keep only the science records, Lean projects and the local runner:
+
+- `graph.View` orients every edge once, from small tables of annotation,
+  argument and supersession kinds plus the Lean declaration edges. Nothing
+  rewrites the index after it is built.
+- `science prove` writes a one-theorem module over an export of the target
+  and its premises and imports it as an ordinary project. It is a shortcut
+  onto the project route and records the same project, proof and
+  justification. A rejected term is kept only as a diagnostic attempt.
+- Local scheduler receipts are the only receipts the runner checks. Saved
+  plans from other managers stay readable and can still be configured into
+  a local plan.
+
+The package lost 3,400 lines net. The Poisson trial still gets two accepted
+proof chains, an alternative proof and a negative control that Lean rejects
+with its `decide` diagnostic. Withdrawal and restoration propagate as before.
+Shortcut proofs now report each reading's role from Lean's elaboration, such
+as a value equality or a symbol in the type. Every premise passed to the term
+still counts as used. New replay tests copy a
+recorded proof chain onto edited project files and check that replay reports
+an inconclusive build or a report mismatch and withdraws the support.
+Afterwards the suite passed 335 tests without Lean and 383 with the Lean
+4.37.0 release, with no failures.
+
+The cost: on the five-case Poisson trial, measured once on one host while
+other tests ran, the old comparator route took 8.3 seconds and wrote 27
+records (30 KB). The project route took 14.7 seconds and wrote 986 records
+(730 KB), 953 of them per-declaration records that every project import
+creates. Records written by the retired code stay in the store untouched,
+but this version cannot check them: claims, verdicts, sealed targets,
+`science_proof` and `science_binding` records, handoffs built on them, and
+runs and comparison tables from the retired managers. Check those with
+revision d50d0d5. The Poisson trial harness in its separate checkout still
+gates solves with the retired claim records, so `study.sh` needs that
+revision until the harness is ported. Saved verdicts stay out of the
+inventory digest so earlier pins still match. Status, brief, review and trace
+report an `archived` notice counting such records, so a reader of an old study
+learns that it holds proofs or runs this version cannot check.
+
+Revisit the declaration records if proof-heavy studies make the store or
+import time a bottleneck, for example by sharing library declarations across
+projects. Revisit a second runner only under the conditions in D17.
+
 ## Other options under consideration
 
 - **Require a separate language for research arguments.** Leave this
@@ -289,3 +377,22 @@ command remains `praxic`.
   can flag affected work. Whether a conclusion survives depends on the
   scientific criterion. Revisit automation for a specific declared check
   with examples of both harmless and consequential changes.
+
+## D27. Test research handoffs across changes of question
+
+Keep the [field studies](../examples/field_studies/README.md) outside the
+product. A first researcher installs the local package. Successors receive
+a fresh installation and frozen submissions. This separates initial setup
+friction from the cost of continuing research. Add a third researcher when
+there is a new decision to make, such as ranking additional classifiers by
+participant or choosing a controller within a decision-time budget.
+
+Use near-upright balance on a bounded cart. In a development pilot a
+linear feedback controller completed 64 of 64 five-second trials with one
+newton per unit of inferred disturbance and 38 of 64 with three. Use three
+to expose failures. This is a chosen stress level, not a physical conversion.
+The pilot used the first 128 training paths, seed 42, discrete linearization
+at upright and LQR state weights (10,100,100,1,1,1), input weight 0.01,
+with commands clipped at 20 N. Revisit if performance saturates or failures
+dominate. Testing swing-up or applying commands after measured delays remains
+untested. The current timing comparison only screens candidates by latency.

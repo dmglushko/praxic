@@ -173,12 +173,14 @@ The command plan format remains version 1. Scheduling evidence is versioned
 per attempt, so the same saved plan can have runs from both versions.
 
 The [comparison](evaluation.md) covered Parsl, Snakemake, redun, Nextflow,
-AiiDA and the original Poisson adapter. Praxic can still verify their
-portable records and, when retained, their raw logs, databases and
-archives. Inspection needs no installed scheduler. To continue working
-from one of those plans, [derive a local copy](experiments.md#reopen-and-run).
-See the [comparison guide](evaluation.md#reopen-a-comparison-implementation) for the original adapters and
-Slurm fixtures at commit `1693c41`.
+AiiDA and the original Poisson adapter. This version no longer verifies their
+receipts. Inspecting one of their runs fails with `archived_engine` and names
+revision d50d0d5, which still checks their portable records and, when
+retained, their raw logs, databases and archives. The records stay in the
+store. To continue working from one of those plans,
+[derive a local copy](experiments.md#reopen-and-run). See the
+[comparison guide](evaluation.md#reopen-a-comparison-implementation) for the
+original adapters and Slurm fixtures at commit `1693c41`.
 
 A digest can detect a change relative to a trusted record. It cannot prove
 who ran a process. Keep a separate inventory digest when transferring a

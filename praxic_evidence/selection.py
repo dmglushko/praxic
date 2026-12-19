@@ -1146,67 +1146,53 @@ _LEGEND = ("case_id", "metric", "unit", "scale", "rounding", "extractor")
 def legend(view, result_id):
     """Describe one reading from its saved records. This reads no blob."""
     row = view.get(result_id)
-    require(row["kind"] in ("result", "measurement"), f"Expected a result at {result_id}")
-    if row["kind"] == "measurement":
-        meta = {
-            "case_id": row.get("case"),
-            "metric": row.get("subject"),
-            "unit": row.get("unit"),
-            "scale": None,
-            "rounding": None,
-            "extractor": row.get("extractor"),
-        }
-        source = {"kind": "artifact" if row.get("artifact") else "declaration"}
-        if row.get("artifact"):
-            source.update(_occurrence(view, row["artifact"]))
+    require(row["kind"] == "result", f"Expected a result at {result_id}")
+    meta = {k: row.get(k) for k in _LEGEND}
+    if "file" in row:
+        source = {"kind": _FILE, "id": row["file"], "sha256": row.get("sha256")}
+        try:
+            file = view.get(row["file"])
+            source["text"] = file.get("text")
+            for key in ("run", "node", "output"):
+                if key in file:
+                    source[key] = file[key]
+            source.update(_occurrence(view, file.get("artifact")))
+        except Error as exc:
+            source["available"] = False
+            source["issue"] = str(exc)
+        if row.get("extractor") == CSV:
+            source["locator"] = {
+                "column": row.get("column"),
+                "key": row.get("key"),
+                "row": row.get("row"),
+            }
+            source["coverage"] = row.get("coverage")
+            roster = (row.get("table") or {}).get("roster")
+            source["roster"] = roster["file"] if roster else None
+        else:
             source["locator"] = {"pointer": row.get("pointer")}
     else:
-        meta = {k: row.get(k) for k in _LEGEND}
-        if "file" in row:
-            source = {"kind": _FILE, "id": row["file"], "sha256": row.get("sha256")}
-            try:
-                file = view.get(row["file"])
-                source["text"] = file.get("text")
-                for key in ("run", "node", "output"):
-                    if key in file:
-                        source[key] = file[key]
-                source.update(_occurrence(view, file.get("artifact")))
-            except Error as exc:
-                source["available"] = False
-                source["issue"] = str(exc)
-            if row.get("extractor") == CSV:
-                source["locator"] = {
-                    "column": row.get("column"),
-                    "key": row.get("key"),
-                    "row": row.get("row"),
-                }
-                source["coverage"] = row.get("coverage")
-                roster = (row.get("table") or {}).get("roster")
-                source["roster"] = roster["file"] if roster else None
+        source = {
+            "kind": _EXPERIMENT,
+            "id": row.get("experiment"),
+            "manifest": row.get("manifest"),
+            "locator": {"index": row.get("index"), "case_id": row.get("case_id")},
+        }
+        try:
+            exp = view.get(row["experiment"])
+            source["text"] = exp.get("text")
+            if "table" in exp:
+                # A measurement table is derived from many runs. It is not
+                # an acquisition, so it never stands in for an occurrence.
+                source.update(occurrence=None, derivation="measurement_table")
+                source["table"] = exp["table"]
+                source["runs"] = view.get(exp["table"]).get("runs")
             else:
-                source["locator"] = {"pointer": row.get("pointer")}
-        else:
-            source = {
-                "kind": _EXPERIMENT,
-                "id": row.get("experiment"),
-                "manifest": row.get("manifest"),
-                "locator": {"index": row.get("index"), "case_id": row.get("case_id")},
-            }
-            try:
-                exp = view.get(row["experiment"])
-                source["text"] = exp.get("text")
-                if "table" in exp:
-                    # A measurement table is derived from many runs. It is not
-                    # an acquisition, so it never stands in for an occurrence.
-                    source.update(occurrence=None, derivation="measurement_table")
-                    source["table"] = exp["table"]
-                    source["runs"] = view.get(exp["table"]).get("runs")
-                else:
-                    source["artifact"] = exp.get("artifact")
-                    source.update(_occurrence(view, exp.get("artifact")))
-            except (Error, KeyError) as exc:
-                source["available"] = False
-                source["issue"] = str(exc)
+                source["artifact"] = exp.get("artifact")
+                source.update(_occurrence(view, exp.get("artifact")))
+        except (Error, KeyError) as exc:
+            source["available"] = False
+            source["issue"] = str(exc)
     unrecorded = sorted(k for k, v in meta.items() if v is None)
     if (
         source.get("occurrence") is None

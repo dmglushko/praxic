@@ -42,7 +42,6 @@ __all__ = [
     "PINNED",
     "STREAMS",
     "import_file",
-    "pinned_equal",
     "prepare",
     "read_artifact",
     "run",
@@ -78,7 +77,7 @@ def worker_environment(cuda_devices=None):
 
 
 STREAMS = ("stdout", "stderr")
-# Request fields fixed by what runs; ``token``, ``nonce``, ``retry_of`` and ``trial`` vary.
+# Request fields fixed by what runs; ``token``, ``nonce`` and ``retry_of`` vary.
 PINNED = (
     "argv",
     "cwd",
@@ -149,8 +148,6 @@ def run(
     token=None,
     retry_of=None,
     timeout=None,
-    trial=None,
-    expected=None,
 ) -> dict:
     """Run ``argv`` once and record it. Return the run result described in ``_result``.
 
@@ -161,21 +158,10 @@ def run(
     attempt never recorded an outcome is marked ``unknown_outcome`` rather than
     run again. ``retry_of`` names an earlier execution this one deliberately
     repeats.
-
-    ``trial`` (a JSON object naming ``target`` and optional ``approval``
-    records) is stored in the request, which then cites those records as
-    parents. ``expected`` holds ``PINNED`` fields the prepared request must
-    equal exactly; otherwise ``target_changed`` is raised before anything is
-    recorded. Without these arguments the request is unchanged.
     """
     fields = prepare(
         store, argv, cwd=cwd, code=code, inputs=inputs, conditions=conditions, timeout=timeout
     )
-    if expected is not None and not pinned_equal(fields, expected):
-        changed = [k for k in PINNED if _differs(fields, expected, k)]
-        raise Error(
-            "target_changed", f"command differs from its pinned target: {', '.join(changed)}"
-        )
     if retry_of is not None:
         _expect(store, retry_of, "execution")
     token_digest = _token(token)
@@ -185,39 +171,10 @@ def run(
         nonce=None if token is not None else secrets.token_hex(16),
     )
     parents = [retry_of] if retry_of is not None else []
-    if trial is not None:
-        if not isinstance(trial, dict) or not isinstance(trial.get("target"), str):
-            raise Error("invalid_argument", "trial must be a JSON object naming a target")
-        canonical(trial)
-        fields["trial"] = trial
-        parents += [trial["target"]] + ([trial["approval"]] if trial.get("approval") else [])
     if token_digest is None:
         return _execute(store, study, store.add("request", study, fields, parents=parents))
     with store.lock("token:" + token_digest):
         return _submit(store, study, fields, parents, token_digest)
-
-
-def pinned_equal(request: dict, expected: dict) -> bool:
-    """Return whether both dicts hold every ``PINNED`` field with canonically equal values."""
-    if not isinstance(request, dict) or not isinstance(expected, dict):
-        return False
-    if any(k not in request or k not in expected for k in PINNED):
-        return False
-    try:
-        return canonical({k: request[k] for k in PINNED}) == canonical(
-            {k: expected[k] for k in PINNED}
-        )
-    except Error:
-        return False
-
-
-def _differs(fields, expected, key):
-    if not isinstance(expected, dict):
-        return True
-    try:
-        return key not in expected or canonical(fields[key]) != canonical(expected[key])
-    except Error:
-        return True
 
 
 def import_file(store: Store, study: str, path: Path) -> dict:
