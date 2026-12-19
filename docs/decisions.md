@@ -600,6 +600,9 @@ linear scan if it dominates ordinary reviews in representative projects.
 
 ## D30. Run the offline suite by file in CI
 
+[D31](#d31-share-saved-runs-and-schedule-independent-tests) revises the worker
+count and how CI distributes tests.
+
 **Adopted.** Keep one [unittest suite](../CONTRIBUTING.md) that runs
 without third-party packages. CI uses pytest and four xdist workers,
 keeping each file together so expensive class fixtures run once. Exercise
@@ -617,3 +620,34 @@ Run CI on 3.11 and 3.14 and lint once. This saves one full run at the
 cost of missing regressions specific to intermediate versions. Keep
 Python 3.11+ support. Revisit the matrix if a version-specific failure
 appears, and the worker count if contention makes timing tests unreliable.
+
+## D31. Share saved runs and schedule independent tests
+
+**Experimental.** Five dispatch tests inspect separate copies of the same
+cold, duplicate and warm runs. Keep real processes for execution, timeouts
+and recovery. Check exact launch counts in the existing seven-node workflow
+and exercise incorrect task names directly in the verifier.
+
+The [pytest hook](../tests/conftest.py) groups classes that define
+`setUpClass` and starts the long workflow and timeout tests early. Work
+stealing repeated the comparison table setup. Scheduling by class sometimes
+left the four-second timeout until the end. Use up to eight workers. Twelve
+saved only 0.3 seconds in one trial and increased contention.
+
+On a 16-CPU Linux host, the median of three Python 3.14 runs fell from
+19.68 seconds at `015bedf` to 12.37 seconds. With affinity limited to two
+CPUs, one run of each took 35.12 and 33.15 seconds respectively. A single
+serial comparison took 58.6 and 57.0 seconds. These times exclude installation.
+The largest gain came from scheduling. Revisit the two test names when
+timings change, or return to file grouping if shared fixtures run twice or
+timing tests become unreliable.
+
+All 472 cases had matching outcomes on Python 3.11 through 3.14 in local
+runs, including 86 optional skips. Keep the two CI versions from D30.
+
+In isolated copies, focused tests detected 13 of 30 deliberately introduced
+faults before these changes and all 30 afterward. Cases included ignoring
+an executable change, accepting a truncated stream, trusting a substituted
+task and allowing a payload to finish outside its recorded interval. These
+handpicked cases cover cache, dispatch, receipts and workflow evaluation
+only.

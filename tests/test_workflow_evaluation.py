@@ -16,10 +16,17 @@ from examples.workflow_evaluation.scheduling import (
 
 
 class GraphChecks(unittest.TestCase):
-    def test_real_partial_reuse(self):
+    def test_partial_reuse_checks_which_tasks_ran(self):
         graph = {"a": (), "b": (), "c": ("a",), "d": ("a", "b", "c")}
-        result = graphs.evaluate(adapters.praxic, graph)
-        self.assertEqual([row["launches"] for row in result.values()], [4, 0, 3, 4])
+        seeds = dict.fromkeys(graph, "0")
+        previous = graphs.expected(graph, seeds)
+        values = graphs.expected(graph, {**seeds, "a": "1"})
+        outputs = {k: (v, k != "b") for k, v in values.items()}
+        events = [("a", 1, 2), ("c", 2, 3), ("d", 3, 4)]
+        graphs.verify(graph, 1, values, previous, outputs, events, 0)
+        # Replacing a launch with a cached sibling keeps the total unchanged.
+        with self.assertRaisesRegex(ValueError, "launch"):
+            graphs.verify(graph, 1, values, previous, outputs, [*events[:2], ("b", 3, 4)], 0)
 
     def test_real_scheduling(self):
         for shape in ("wide", "chain", "fan", "diamonds", "random"):
@@ -54,6 +61,9 @@ class LiveSuiteChecks(unittest.TestCase):
     def test_praxic_adapter_capability_matrix(self):
         report = suite.run_suite(adapters.PraxicAdapter(), probes=4, jobs=2, delay=10)
         self.assertEqual(report["static"]["status"], "pass")
+        # In the seeded seven-node graph, changing n0 affects n0, n2, n3 and n5.
+        launches = {k: v["launches"] for k, v in report["static"]["passes"].items()}
+        self.assertEqual(launches, {"cold": 7, "warm": 0, "change": 4, "fresh": 7})
         self.assertEqual(report["adaptive"]["status"], "pass")
         self.assertGreater(report["adaptive"]["steps"], 1)
         self.assertEqual(report["fail_fast"]["status"], "pass")

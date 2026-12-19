@@ -364,7 +364,6 @@ class ReproduceTest(Base):
         )
         self.plan_ = self.plan([stage])
         self.cold = bindings.launch(self.plan_, "cold")
-        self.warm = bindings.launch(self.plan_, "warm")
 
     @unittest.skipUnless(os.environ.get("PRAXIC_LEAN_TOOLCHAIN"), "needs Lean")
     def test_missing_sibling_explains_blocked_run(self):
@@ -385,10 +384,11 @@ class ReproduceTest(Base):
         self.assertIn("clock", [f.path for f in evidence.files if f.state == "missing"])
 
     def test_fresh_run_on_a_copy_compares_each_output(self):
+        warm = bindings.launch(self.plan_, "warm")
         snapshot = View(self.g.store).snapshot
         before = self.g.store.ids()
         result = bindings.reproduce(
-            self.g, self.warm, self.home / "scratch", snapshot=snapshot, name="repeat"
+            self.g, warm, self.home / "scratch", snapshot=snapshot, name="repeat"
         )
         json.dumps(result)
         self.assertTrue(result["fresh"])

@@ -1,7 +1,6 @@
 import os
 import tempfile
 import unittest
-from pathlib import Path
 
 from praxic_evidence import capture, flow_cache
 from praxic_evidence.graph import View
@@ -13,14 +12,10 @@ STUDY = "s1"
 
 class FlowCacheTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.store = Store(Path(self.tmp.name))
+        self.store = Store(self.enterContext(tempfile.TemporaryDirectory()))
         self.store.init()
         self.run_id = self.store.add("workflow_run", STUDY, {"run": "r1"})["id"]
         self.clock = 0
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def assert_error(self, code, fn, *args):
         with self.assertRaises(Error) as caught:
@@ -64,7 +59,7 @@ class FlowCacheTest(unittest.TestCase):
         del fields["study"]
         return self.store.add("request", study, fields, parents=[self.run_id])
 
-    def produce(self, request, *, status="succeeded", truncated=False, data=b"42"):
+    def produce(self, request, *, truncated_artifact=None, **changes):
         study = request["study"]
         self.clock += 1
         attempt = self.store.add(
@@ -73,46 +68,53 @@ class FlowCacheTest(unittest.TestCase):
             {"request": request["id"], "started_ns": self.clock, "nonce": str(self.clock)},
             parents=[request["id"]],
         )
-        outputs = {name: self.store.put_blob(data + name.encode()) for name in request["outputs"]}
+        outputs = {name: self.store.put_blob(b"42" + name.encode()) for name in request["outputs"]}
         execution = {
             "request": request["id"],
             "attempt": attempt["id"],
-            "status": status,
-            "exit_code": 0 if status == "succeeded" else 1,
+            "status": "succeeded",
+            "exit_code": 0,
             "signal": None,
             "error": None,
-            "elapsed_ns": 5,
-            "finished_ns": self.clock,
+            "finished_ns": self.clock + 5,
             "outputs": outputs,
         }
         for name in capture.STREAMS:
-            execution[name + "_blob"] = self.store.put_blob(name.encode() + data)
-            execution[name + "_bytes"] = 4
-            execution[name + "_truncated"] = truncated
+            data = name.encode() + b"42"
+            execution[name + "_blob"] = self.store.put_blob(data)
+            execution[name + "_bytes"] = len(data)
+            execution[name + "_truncated"] = False
+        execution.update(changes)
+        execution["elapsed_ns"] = execution["finished_ns"] - attempt["started_ns"]
         execution = self.store.add(
             "execution", study, execution, parents=[request["id"], attempt["id"]]
         )
-        artifacts = capture._artifacts(self.store, study, execution, {})
-        for name, blob in outputs.items():
+        # Check each artifact independently of its execution flag.
+        artifacts = {}
+        streams = {name: execution[name + "_blob"] for name in capture.STREAMS}
+        for name, blob in (streams | outputs).items():
             artifacts[name] = self.store.add(
                 "artifact",
                 study,
                 {
                     "origin": "captured",
                     "execution": execution["id"],
-                    "stream": "file",
-                    "source": name,
+                    "stream": name if name in streams else "file",
+                    "source": None if name in streams else name,
                     "blob": blob,
-                    "truncated": False,
+                    "truncated": name == truncated_artifact,
                     "imported_ns": None,
                 },
                 parents=[execution["id"]],
             )["id"]
         return execution, artifacts
 
+    def publish(self, request, execution, artifacts):
+        return flow_cache.publish(self.store, self.view(), request, execution, artifacts)
+
     def bind(self, request, **kwargs):
         execution, artifacts = self.produce(request, **kwargs)
-        binding = flow_cache.publish(self.store, self.view(), request, execution, artifacts)
+        binding = self.publish(request, execution, artifacts)
         return binding, execution, artifacts
 
     def path(self, sub, name):
@@ -121,7 +123,9 @@ class FlowCacheTest(unittest.TestCase):
     # Identity ---------------------------------------------------------------
 
     def test_identity_ignores_non_computational_fields(self):
-        a = self.fields("a")
+        a = self.fields("a", outputs=["one", "two"])
+        a["code"].append({"path": "extra.py", "blob": "c" * 64})
+        a["inputs"].append({"path": "more.csv", "blob": "e" * 64})
         b = self.fields(
             "b",
             cwd="/elsewhere",
@@ -132,19 +136,21 @@ class FlowCacheTest(unittest.TestCase):
             reason="why",
             token="t",
             nonce="n",
-            inputs=[dict(a["inputs"][0], artifact="d" * 64)],
-            code=list(reversed(a["code"])),
+            inputs=[a["inputs"][1], dict(a["inputs"][0], artifact="d" * 64)],
+            code=a["code"][::-1],
+            outputs=a["outputs"][::-1],
         )
         self.assertEqual(flow_cache.identity(a), flow_cache.identity(b))
         self.assertEqual(flow_cache.key(a), flow_cache.key(b))
         for field, value in [
             ("argv", ["/usr/bin/python3", "other.py"]),
+            ("executable", "/usr/local/bin/python3"),
             ("executable_digest", "b" * 64),
             ("executable_target", "/usr/bin/python3.12"),
             ("environment", {"LC_ALL": "C"}),
             ("conditions", {"seed": 2}),
-            ("inputs", [{"path": "data.csv", "blob": "e" * 64}]),
-            ("code", [{"path": "renamed.py", "blob": a["code"][0]["blob"]}]),
+            ("inputs", [dict(a["inputs"][0], blob="f" * 64), a["inputs"][1]]),
+            ("code", [dict(a["code"][0], path="renamed.py"), a["code"][1]]),
             ("outputs", ["other.dat"]),
             ("timeout_ms", 2000),
             ("output_limit", 10),
@@ -181,7 +187,7 @@ class FlowCacheTest(unittest.TestCase):
         self.assertNotIn("elapsed_ns", record)
         self.assertEqual(flow_cache.hit(self.store, second, match)["id"], record["id"])
         # A crash after publish: replaying it on resume returns the same binding.
-        again = flow_cache.publish(self.store, self.view(), first, execution, artifacts)
+        again = self.publish(first, execution, artifacts)
         self.assertEqual(again["id"], binding["id"])
         self.assertEqual(len(self.view().by_kind["cache_binding"]), 1)
 
@@ -211,6 +217,7 @@ class FlowCacheTest(unittest.TestCase):
         self.assertEqual(flow_cache.hit(self.store, changed, match)["drift"], match["drift"])
         # The named binding is not a content binding.
         self.assertIsNone(flow_cache.lookup(self.view(), self.fields("third")))
+        self.assertIsNone(flow_cache.lookup(self.view(), self.fields("x", cache_name="other")))
         wrong = self.fields("x", cache_name="baseline", outputs=["other.dat"])
         self.assert_error("cache_incompatible", flow_cache.lookup, self.view(), wrong)
 
@@ -218,9 +225,19 @@ class FlowCacheTest(unittest.TestCase):
         binding, _, _ = self.bind(self.request("first", cache_name="n"))
         second = self.request("second", cache_name="n", conditions={"seed": 9})
         match = flow_cache.lookup(self.view(), second)
-        self.assert_error(
-            "invalid_argument", flow_cache.hit, self.store, second, {**match, "drift": []}
+        for change in ({"drift": []}, {"artifacts": {}}):
+            with self.subTest(change=change):
+                self.assert_error(
+                    "invalid_argument", flow_cache.hit, self.store, second, match | change
+                )
+        refresh = self.request(
+            "refresh",
+            cache="refresh",
+            cache_name="n",
+            refresh_reason="rerun",
+            conditions=second["conditions"],
         )
+        self.assert_error("invalid_argument", flow_cache.hit, self.store, refresh, match)
         other = self.request("third")
         self.assert_error("invalid_argument", flow_cache.hit, self.store, other, match)
         forged = {**match, "binding": {**binding, "execution": "0" * 64}}
@@ -244,15 +261,14 @@ class FlowCacheTest(unittest.TestCase):
     def test_refresh_supersedes_and_replay_does_not_rebind(self):
         old, old_execution, old_artifacts = self.bind(self.request("a", cache_name="n"))
         refresh = self.request("b", cache_name="n", cache="refresh", refresh_reason="new data")
-        new, _, _ = self.bind(refresh)
+        # Equal finish timestamps are possible. Only an older producer is stale.
+        new, _, _ = self.bind(refresh, finished_ns=old_execution["finished_ns"])
         self.assertEqual((new["supersedes"], new["reason"]), (old["id"], "new data"))
         self.assertEqual(
             flow_cache.lookup(self.view(), self.fields("c", cache_name="n"))["binding"]["id"],
             new["id"],
         )
-        replay = flow_cache.publish(
-            self.store, self.view(), self.store.get(old["request"]), old_execution, old_artifacts
-        )
+        replay = self.publish(self.store.get(old["request"]), old_execution, old_artifacts)
         self.assertEqual(replay["id"], old["id"])
         self.assertEqual(
             flow_cache.lookup(self.view(), self.fields("c", cache_name="n"))["binding"]["id"],
@@ -262,42 +278,17 @@ class FlowCacheTest(unittest.TestCase):
     def test_use_never_supersedes_and_stale_refresh_refused(self):
         self.bind(self.request("a", cache_name="n"))
         late = self.request("b", cache_name="n")
-        execution, artifacts = self.produce(late)
-        self.assert_error(
-            "binding_exists",
-            flow_cache.publish,
-            self.store,
-            self.view(),
-            late,
-            execution,
-            artifacts,
-        )
+        self.assert_error("binding_exists", self.publish, late, *self.produce(late))
         # A refresh that finished before the current head must not replace it.
         slow = self.request("c", cache_name="n", cache="refresh", refresh_reason="r1")
         slow_result = self.produce(slow)
         self.bind(self.request("d", cache_name="n", cache="refresh", refresh_reason="r2"))
-        self.assert_error(
-            "stale_producer", flow_cache.publish, self.store, self.view(), slow, *slow_result
-        )
+        self.assert_error("stale_producer", self.publish, slow, *slow_result)
         blank = self.request("e", cache_name="n", cache="refresh", refresh_reason=" ")
-        self.assert_error(
-            "invalid_argument",
-            flow_cache.publish,
-            self.store,
-            self.view(),
-            blank,
-            *self.produce(blank),
-        )
+        self.assert_error("invalid_argument", self.publish, blank, *self.produce(blank))
         for mode in ("off", "read_only"):
             request = self.request("f" + mode, cache=mode)
-            self.assert_error(
-                "invalid_argument",
-                flow_cache.publish,
-                self.store,
-                self.view(),
-                request,
-                *self.produce(request),
-            )
+            self.assert_error("invalid_argument", self.publish, request, *self.produce(request))
 
     def test_competing_heads_are_refused(self):
         root, _, _ = self.bind(self.request("a", cache_name="n"))
@@ -322,47 +313,32 @@ class FlowCacheTest(unittest.TestCase):
     # Producer verification and tampering -------------------------------------------
 
     def test_publish_refuses_unsuitable_producers(self):
-        cases = {
-            "failed": {"status": "failed"},
-            "truncated": {"truncated": True},
-        }
-        for label, kwargs in cases.items():
-            with self.subTest(label):
-                request = self.request(label)
-                execution, artifacts = self.produce(request, **kwargs)
+        for change in (
+            {"status": "failed", "exit_code": 1},
+            {"status": "failed"},
+            {"exit_code": 1},
+            {"stdout_truncated": True},
+            {"stderr_truncated": True},
+            {"truncated_artifact": "stdout"},
+            {"stdout_truncated": True, "truncated_artifact": "stdout"},
+        ):
+            with self.subTest(change=change):
+                request = self.request("bad")
                 self.assert_error(
-                    "corrupt",
-                    flow_cache.publish,
-                    self.store,
-                    self.view(),
-                    request,
-                    execution,
-                    artifacts,
+                    "corrupt", self.publish, request, *self.produce(request, **change)
                 )
         request = self.request("partial")
         execution, artifacts = self.produce(request)
         del artifacts["result.dat"]
-        self.assert_error(
-            "corrupt", flow_cache.publish, self.store, self.view(), request, execution, artifacts
-        )
+        self.assert_error("corrupt", self.publish, request, execution, artifacts)
         other = self.request("other")
-        self.assert_error(
-            "corrupt", flow_cache.publish, self.store, self.view(), other, execution, artifacts
-        )
+        self.assert_error("corrupt", self.publish, other, execution, artifacts)
 
     def test_cache_hit_is_never_a_producer(self):
         _, execution, artifacts = self.bind(self.request("a"))
         reused = self.request("b")
         flow_cache.hit(self.store, reused, flow_cache.lookup(self.view(), reused))
-        self.assert_error(
-            "cache_hit_producer",
-            flow_cache.publish,
-            self.store,
-            self.view(),
-            reused,
-            execution,
-            artifacts,
-        )
+        self.assert_error("cache_hit_producer", self.publish, reused, execution, artifacts)
         # Artifacts re-materialized under the hit are not the original capture.
         request = self.request("c", cache_name="m")
         fresh, originals = self.produce(request)
@@ -372,13 +348,7 @@ class FlowCacheTest(unittest.TestCase):
         hit_id = self.view().by_kind["cache_hit"][0]["id"]
         rebound = self.store.add("artifact", STUDY, fields, parents=[fresh["id"], hit_id])
         self.assert_error(
-            "corrupt",
-            flow_cache.publish,
-            self.store,
-            self.view(),
-            request,
-            fresh,
-            {**originals, "result.dat": rebound["id"]},
+            "corrupt", self.publish, request, fresh, {**originals, "result.dat": rebound["id"]}
         )
 
     def test_tampered_or_missing_bytes_refuse_lookup(self):

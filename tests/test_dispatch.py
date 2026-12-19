@@ -79,33 +79,37 @@ class PolicyTests(unittest.TestCase):
             Policy(placement={"cpus": [2]}).observe()
 
 
+def writer_stages(root):
+    (root / "writer.py").write_text('open("out", "w").write("value")\n')
+    return [
+        Stage(
+            "write",
+            {
+                "name": "make",
+                "argv": [sys.executable, "-B", "writer.py"],
+                "code": ["writer.py"],
+                "outputs": ["out"],
+            },
+        ),
+        Stage(
+            "copy",
+            {
+                "name": "copy",
+                "argv": ["/bin/cp", "data", "result"],
+                "inputs": {"data": {"step": "write", "output": "out"}},
+                "outputs": ["result"],
+            },
+        ),
+    ]
+
+
 class DispatchTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="work space ")))
         self.store = Store(self.root)
         self.store.init()
         self.source = self.root / "writer.py"
-        self.source.write_text('open("out", "w").write("value")\n')
-        self.nodes = [
-            Stage(
-                "write",
-                {
-                    "name": "make",
-                    "argv": [sys.executable, "-B", "writer.py"],
-                    "code": ["writer.py"],
-                    "outputs": ["out"],
-                },
-            ),
-            Stage(
-                "copy",
-                {
-                    "name": "copy",
-                    "argv": ["/bin/cp", "data", "result"],
-                    "inputs": {"data": {"step": "write", "output": "out"}},
-                    "outputs": ["result"],
-                },
-            ),
-        ]
+        self.nodes = writer_stages(self.root)
         self.policy = Policy(reuse={"*": {"mode": "content"}})
 
     def graph(self, name, policy=None, stages=None):
@@ -214,38 +218,16 @@ class DispatchTests(unittest.TestCase):
             self.graph("bad", stages=self.nodes[::-1])
         self.assertEqual(self.store.ids(), [])
 
-    def test_resume_reuse_and_handoff(self):
-        cold = self.graph("cold").run()
-        duplicate = self.graph("cold").run()
-        warm = self.graph("warm").run()
-        for key in ("write", "copy"):
-            fresh = cold["nodes"][key]
-            self.assertTrue(fresh["fresh"])
-            self.assertTrue(warm["nodes"][key]["cached"])
-            self.assertTrue(duplicate["nodes"][key]["duplicate"])
-            for report in (warm, duplicate):
-                node = report["nodes"][key]
-                self.assertEqual(node["execution"], fresh["execution"])
-                self.assertIsNone(node["elapsed_ns"])
-        with self.assertRaisesRegex(Error, "different graph"):
-            self.graph("cold", policy=Policy())
-        self.source.unlink()
-        shutil.rmtree(self.root / "dispatch")
-        with patch("subprocess.Popen", side_effect=AssertionError("unexpected execution")):
-            self.assertEqual(inspect_run(self.store, warm["id"])["nodes"], warm["nodes"])
-        artifact = self.store.get(cold["nodes"]["copy"]["outputs"]["result"])
-        blob = self.store.path / "blobs" / artifact["blob"]
-        blob.chmod(0o600)
-        blob.write_bytes(b"bad")
-        with self.assertRaises(Error):
-            inspect_run(self.store, warm["id"])
-
     def test_native_task_values_are_required(self):
         sub = {"engine": "local", "dispatcher": {}, "stages": {"job": {"step": {}}}}
         for item in (None, {}, {"elapsed_ns": 0}, {"elapsed_ns": "1"}):
             raw = canonical({"engine": "local", "version": "1", "nodes": {"job": item}})
             with self.subTest(item=item), self.assertRaisesRegex(Error, "unsuccessful"):
                 receipts.inventory(raw, sub)
+
+        raw = canonical({"engine": "local", "version": "1", "nodes": {"other": {"elapsed_ns": 1}}})
+        with self.assertRaisesRegex(Error, "task inventory"):
+            receipts.inventory(raw, sub)
 
     def test_retired_manager_receipts_name_the_checking_revision(self):
         for engine in ("poisson", "parsl", "snakemake", "redun", "aiida", "nextflow"):
@@ -259,87 +241,11 @@ class DispatchTests(unittest.TestCase):
             receipts.inventory(canonical({"engine": "local", "version": "1", "nodes": {}}), sub)
         self.assertEqual(caught.exception.code, "archived_engine")
 
-    def test_reject_rehashed_native_edge_and_command(self):
-        cold = self.graph("cold").run()
-        run = self.store.get(cold["id"])
-
-        def changed(field, data):
-            fields = {k: v for k, v in run.items() if k not in METADATA}
-            fields[field] = self.store.put_blob(canonical(data))
-            altered = self.store.add("manager_run", run["study"], fields, parents=run["parents"])
-            return inspect_run(self.store, altered["id"])
-
-        saved = json.loads(self.store.blob(run["receipts"]))
-        self.assertEqual(saved["tasks"]["copy"]["parents"], ["write"])
-        saved["tasks"]["copy"]["parents"] = []
-        with self.assertRaisesRegex(Error, "Saved native task evidence"):
-            changed("receipts", saved)
-        plan = json.loads(self.store.blob(run["plan"]))
-        plan["nodes"][0]["argv"][4] = "print(0)"
-        with self.assertRaisesRegex(Error, "Worker command changed"):
-            changed("plan", plan)
-        raw = json.loads(self.store.blob(run["native"]))
-        raw["nodes"]["copy"] = None
-        with self.assertRaisesRegex(Error, "unsuccessful"):
-            changed("native", raw)
-        self.assertEqual(receipts.check(self.store, cold, Path(cold["directory"])), 1)
-        self.assertEqual(cold["placement"]["effective_jobs"], min(2, len(os.sched_getaffinity(0))))
-        self.assertEqual(cold["placement"]["peak_jobs"], 1)
-
-    def test_retired_manager_run_is_counted_but_not_inspected(self):
-        cold = self.graph("cold").run()
-        run, sub = self.store.get(cold["id"]), self.store.get(cold["submission"])
-        fields = {k: v for k, v in sub.items() if k not in METADATA}
-        old = self.store.add(
-            "submission", sub["study"], {**fields, "engine": "parsl"}, parents=sub["parents"]
-        )
-        fields = {k: v for k, v in run.items() if k not in METADATA}
-        parents = [old["id"] if k == sub["id"] else k for k in run["parents"]]
-        moved = self.store.add(
-            "manager_run", run["study"], {**fields, "submission": old["id"]}, parents=parents
-        )
-        with self.assertRaisesRegex(Error, "d50d0d5") as caught:
-            inspect_run(self.store, moved["id"])
-        self.assertEqual(caught.exception.code, "archived_engine")
-        self.assertEqual(inspect_run(self.store, cold["id"])["nodes"], cold["nodes"])
-        notice = View(self.store).archived
-        self.assertEqual(notice["records"], {"retired_manager_submission": 1})
-        # Supplied engine names are counted, not echoed.
-        self.assertNotIn("parsl", canonical(notice).decode())
-
-    def test_identity_required_even_on_warm_reads(self):
-        original = self.graph("cold").run()
-        warm = self.graph("warm").run()
-        worker = original["nodes"]["write"]["worker"]
-        self.assertEqual(warm["nodes"]["write"]["worker"], worker)
-        remove_record(self.store, worker)
-        for row in (original, warm):
-            with self.assertRaises(Error):
-                inspect_run(self.store, row["id"])
-
-    def test_inconsistent_exit_is_not_a_producer(self):
-        cold = self.graph("cold").run()
-        target = cold["nodes"]["write"]["execution"]
-        original = self.store.get
-        for changes in (
-            {"exit_code": 9},
-            {"exit_code": False},
-            {"signal": 15},
-            {"error": "aborted"},
-        ):
-
-            def modified(key, changes=changes):
-                return {**original(key), **changes} if key == target else original(key)
-
-            with (
-                self.subTest(changes=changes),
-                patch.object(self.store, "get", modified),
-                self.assertRaisesRegex(Error, "Inconsistent successful execution"),
-            ):
-                inspect_run(self.store, cold["id"])
-
     def test_modified_helper_equal_bytes_and_explicit_reuse(self):
         one = self.graph("one").run()
+        self.assertEqual(receipts.check(self.store, one, Path(one["directory"])), 1)
+        with self.assertRaisesRegex(Error, "different graph"):
+            self.graph("one", policy=Policy())
         self.source.write_text(self.source.read_text() + "# one edit\n")
         two = self.graph("two").run()
         self.assertTrue(all(v["fresh"] for v in two["nodes"].values()))
@@ -377,3 +283,127 @@ class DispatchTests(unittest.TestCase):
         node = self.graph("third", strict, self.nodes[:1]).run()["nodes"]["write"]
         self.assertTrue(node["fresh"])
         self.assertEqual(node["facts"]["affinity"], cpus)
+
+
+class SavedDispatchTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        root = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix="work space ")))
+        cls.archive = Store(root)
+        cls.archive.init()
+        stages = writer_stages(root)
+        policy = Policy(reuse={"*": {"mode": "content"}})
+
+        def run(name):
+            return prepare(cls.archive, "test", name, stages, cwd=root, policy=policy).run()
+
+        cls.cold = run("cold")
+        cls.duplicate = run("cold")
+        cls.warm = run("warm")
+        # A handoff carries only the saved evidence, with no live source or scheduler files.
+        (root / "writer.py").unlink()
+        shutil.rmtree(root / "dispatch")
+
+    def setUp(self):
+        # Each damage scenario gets its own database and blobs.
+        self.store = Store(self.enterContext(tempfile.TemporaryDirectory()))
+        shutil.copytree(self.archive.path, self.store.path)
+
+    def test_resume_reuse_and_handoff(self):
+        cold, duplicate, warm = self.cold, self.duplicate, self.warm
+        for key in ("write", "copy"):
+            fresh = cold["nodes"][key]
+            self.assertTrue(fresh["fresh"])
+            self.assertTrue(warm["nodes"][key]["cached"])
+            self.assertTrue(duplicate["nodes"][key]["duplicate"])
+            for report in (warm, duplicate):
+                node = report["nodes"][key]
+                self.assertEqual(node["execution"], fresh["execution"])
+                self.assertIsNone(node["elapsed_ns"])
+        with patch("subprocess.Popen", side_effect=AssertionError("unexpected execution")):
+            self.assertEqual(inspect_run(self.store, warm["id"])["nodes"], warm["nodes"])
+        artifact = self.store.get(cold["nodes"]["copy"]["outputs"]["result"])
+        blob = self.store.path / "blobs" / artifact["blob"]
+        blob.chmod(0o600)
+        blob.write_bytes(b"bad")
+        with self.assertRaises(Error):
+            inspect_run(self.store, warm["id"])
+
+    def test_reject_rehashed_native_edge_and_command(self):
+        cold = self.cold
+        run = self.store.get(cold["id"])
+
+        def changed(field, data):
+            fields = {k: v for k, v in run.items() if k not in METADATA}
+            fields[field] = self.store.put_blob(canonical(data))
+            altered = self.store.add("manager_run", run["study"], fields, parents=run["parents"])
+            return inspect_run(self.store, altered["id"])
+
+        saved = json.loads(self.store.blob(run["receipts"]))
+        self.assertEqual(saved["tasks"]["copy"]["parents"], ["write"])
+        saved["tasks"]["copy"]["parents"] = []
+        with self.assertRaisesRegex(Error, "Saved native task evidence"):
+            changed("receipts", saved)
+        plan = json.loads(self.store.blob(run["plan"]))
+        plan["nodes"][0]["argv"][4] = "print(0)"
+        with self.assertRaisesRegex(Error, "Worker command changed"):
+            changed("plan", plan)
+        raw = json.loads(self.store.blob(run["native"]))
+        raw["nodes"]["copy"] = None
+        with self.assertRaisesRegex(Error, "unsuccessful"):
+            changed("native", raw)
+        self.assertEqual(cold["placement"]["effective_jobs"], min(2, len(os.sched_getaffinity(0))))
+        self.assertEqual(cold["placement"]["peak_jobs"], 1)
+
+    def test_retired_manager_run_is_counted_but_not_inspected(self):
+        cold = self.cold
+        run, sub = self.store.get(cold["id"]), self.store.get(cold["submission"])
+        fields = {k: v for k, v in sub.items() if k not in METADATA}
+        old = self.store.add(
+            "submission", sub["study"], {**fields, "engine": "parsl"}, parents=sub["parents"]
+        )
+        fields = {k: v for k, v in run.items() if k not in METADATA}
+        parents = [old["id"] if k == sub["id"] else k for k in run["parents"]]
+        moved = self.store.add(
+            "manager_run", run["study"], {**fields, "submission": old["id"]}, parents=parents
+        )
+        with self.assertRaisesRegex(Error, "d50d0d5") as caught:
+            inspect_run(self.store, moved["id"])
+        self.assertEqual(caught.exception.code, "archived_engine")
+        self.assertEqual(inspect_run(self.store, cold["id"])["nodes"], cold["nodes"])
+        notice = View(self.store).archived
+        self.assertEqual(notice["records"], {"retired_manager_submission": 1})
+        # Supplied engine names are counted, not echoed.
+        self.assertNotIn("parsl", canonical(notice).decode())
+
+    def test_identity_required_even_on_warm_reads(self):
+        original, warm = self.cold, self.warm
+        worker = original["nodes"]["write"]["worker"]
+        self.assertEqual(warm["nodes"]["write"]["worker"], worker)
+        remove_record(self.store, worker)
+        for row in (original, warm):
+            with self.assertRaises(Error):
+                inspect_run(self.store, row["id"])
+
+    def test_inconsistent_producer_records_are_rejected(self):
+        node = self.cold["nodes"]["write"]
+        original = self.store.get
+        inconsistent = "Inconsistent successful execution"
+        for field, changes, message in (
+            ("execution", {"status": "failed"}, inconsistent),
+            ("execution", {"exit_code": 9}, inconsistent),
+            ("execution", {"exit_code": False}, inconsistent),
+            ("execution", {"signal": 15}, inconsistent),
+            ("execution", {"error": "aborted"}, inconsistent),
+            ("worker", {"study": "other"}, "Worker identity"),
+        ):
+
+            def modified(key, target=node[field], changes=changes):
+                return original(key) | changes if key == target else original(key)
+
+            with (
+                self.subTest(field=field, changes=changes),
+                patch.object(self.store, "get", modified),
+                self.assertRaisesRegex(Error, message),
+            ):
+                inspect_run(self.store, self.cold["id"])

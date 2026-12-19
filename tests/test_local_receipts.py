@@ -53,9 +53,6 @@ class LocalReceiptTests(unittest.TestCase):
         }
         self.stages = [Stage("a", writer("a")), Stage("b", writer("b")), Stage("c", copy_step)]
 
-    def graph(self, name, jobs):
-        return prepare(self.store, "test", name, self.stages, cwd=self.root, jobs=jobs)
-
     def forge(self, run, native, **fields):
         """Save a consistently rehashed run around other native bytes and fields."""
         raw = native if isinstance(native, bytes) else canonical(native)
@@ -70,7 +67,10 @@ class LocalReceiptTests(unittest.TestCase):
         return inspect_run(self.store, altered["id"])
 
     def current(self, jobs):
-        report = self.graph(f"jobs{jobs}", jobs).run()
+        submission = prepare(
+            self.store, "test", f"jobs{jobs}", self.stages, cwd=self.root, jobs=jobs
+        )
+        report = submission.run()
         run = self.store.get(report["id"])
         return report, run, parse(self.store.blob(run["native"]))
 
@@ -130,17 +130,21 @@ class LocalReceiptTests(unittest.TestCase):
                 self.forge(run, edit(change), **extra)
 
     def test_slot_limit_counts_touching_intervals_as_sequential(self):
-        rows = [
-            {"started_monotonic_ns": 1, "elapsed_ns": 1},
-            {"started_monotonic_ns": 2, "elapsed_ns": 1},
-        ]
-        self.assertEqual(receipts.peak(rows), 1)
-        self.assertEqual(receipts.peak([*rows, {"started_monotonic_ns": 1, "elapsed_ns": 2}]), 2)
         _, run, native = self.current(1)
-        nodes = copy.deepcopy(native)["nodes"]
+        touching = copy.deepcopy(native)
+        nodes = touching["nodes"]
+        # a and c are directly dependent. Their intervals may touch but never overlap.
+        for start, key in enumerate(("a", "c", "b"), 1):
+            nodes[key].update(started_monotonic_ns=start, elapsed_ns=1)
+        self.assertEqual(receipts.peak(nodes.values()), 1)
+        receipts.inventory(canonical(touching), self.store.get(run["submission"]))
+        nodes["b"].update(started_monotonic_ns=1, elapsed_ns=2)
+        self.assertEqual(receipts.peak(nodes.values()), 2)
+        # Check the job limit through the saved run with real scheduler timestamps.
+        nodes = native["nodes"]
         nodes["b"]["started_monotonic_ns"] = nodes["a"]["started_monotonic_ns"]
         with self.assertRaisesRegex(Error, "Local job limit exceeded"):
-            self.forge(run, {**native, "nodes": nodes})
+            self.forge(run, native)
 
     def test_stale_hashes_and_timing_outside_the_attempt(self):
         report, run, native = self.current(2)
@@ -163,16 +167,20 @@ class LocalReceiptTests(unittest.TestCase):
         ):
             with self.subTest(fields), self.assertRaisesRegex(Error, message):
                 self.forge(run, native, **fields)
-        launched = self.store.get(report["nodes"]["a"]["execution"])["started_monotonic_ns"]
-        moved = copy.deepcopy(native)
-        row = moved["nodes"]["a"]
-        end = row["started_monotonic_ns"] + row["elapsed_ns"]
-        row.update(started_monotonic_ns=launched + 1, elapsed_ns=end - launched - 1)
-        # Shortening a can also remove its overlap with b. Keep placement
-        # consistent so only the containment of the fresh execution is wrong.
-        placement = {**run["placement"], "peak_jobs": receipts.peak(moved["nodes"].values())}
-        with self.assertRaisesRegex(Error, "Fresh execution outside the task interval at a"):
-            self.forge(run, moved, placement=placement)
+        execution = self.store.get(report["nodes"]["a"]["execution"])
+        start = execution["started_monotonic_ns"]
+        end = start + execution["elapsed_ns"]
+        # Cut one nanosecond from either end. Recompute peak overlap so the
+        # only error is that the payload no longer fits inside its wrapper.
+        for begin, finish in ((start + 1, end), (start, end - 1)):
+            moved = copy.deepcopy(native)
+            moved["nodes"]["a"].update(started_monotonic_ns=begin, elapsed_ns=finish - begin)
+            placement = {**run["placement"], "peak_jobs": receipts.peak(moved["nodes"].values())}
+            with (
+                self.subTest(begin=begin),
+                self.assertRaisesRegex(Error, "Fresh execution outside the task interval at a"),
+            ):
+                self.forge(run, moved, placement=placement)
 
     def test_malformed_current_reports_fail_before_a_run_is_saved(self):
         fake = self.root / "fake-python"
@@ -184,7 +192,8 @@ class LocalReceiptTests(unittest.TestCase):
             ("late", "outside the scheduler interval"),
         ):
             with self.subTest(mode), self.assertRaisesRegex(Error, message):
-                self.graph(mode, 2).run(python=fake, env={"FAKE_MODE": mode})
+                attempt = prepare(self.store, "test", mode, self.stages[:1], cwd=self.root, jobs=2)
+                attempt.run(python=fake, env={"FAKE_MODE": mode})
         kinds = [self.store.get(k)["kind"] for k in self.store.ids()]
         self.assertNotIn("manager_run", kinds)
         self.assertEqual(kinds.count("manager_failure"), 3)

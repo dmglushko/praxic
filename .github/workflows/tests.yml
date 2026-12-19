@@ -19,7 +19,7 @@ jobs:
         run: |
           python -m pip install ruff
           ruff check praxic_evidence tests examples
-      - run: python -m pytest -q -n 4 --dist=loadfile tests
+      - run: python -m pytest -q -n logical --maxprocesses=8 --dist=loadgroup tests
       - run: |
           cd "$RUNNER_TEMP"
           praxic --version
