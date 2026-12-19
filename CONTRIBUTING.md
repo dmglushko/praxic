@@ -20,13 +20,12 @@ new workers can reuse it. For a focused check, run
 
 CI runs the same tests on Python 3.11 and 3.14. For a faster local run,
 install the optional test tools in a virtual environment and use the CI
-command. This uses up to eight workers. The [pytest hook](tests/conftest.py)
-keeps each class that defines `setUpClass` on one worker and starts the two
-longest tests early.
+command. It uses up to eight workers and keeps each file on one worker
+so shared class fixtures run once.
 
 ```sh
 python3 -m pip install 'pytest>=9' pytest-xdist
-python3 -m pytest -q -n logical --maxprocesses=8 --dist=loadgroup tests
+python3 -m pytest -q -n logical --maxprocesses=8 --dist=loadfile tests
 ```
 
 Keep tests compatible with standard-library `unittest`. For text commands,
