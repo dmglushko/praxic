@@ -4,8 +4,6 @@ import contextlib
 import io
 import json
 import re
-import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +12,7 @@ from praxic_evidence import client as px
 from praxic_evidence import core_cli, display
 from praxic_evidence.assessment import report
 from praxic_evidence.project import Project
+from tests.cli import run_cli
 
 try:
     from markdown_it import MarkdownIt
@@ -49,12 +48,7 @@ class ReviewDisplayTest(unittest.TestCase):
         return self.p.state(text, proposition, scope=self.scope, lean=False)
 
     def cli(self, *args):
-        proc = subprocess.run(
-            [sys.executable, "-B", "-m", "praxic_evidence", "--root", str(self.p.root), *args],
-            text=True,
-            capture_output=True,
-            check=False,
-        )
+        proc = run_cli(self.p.root, *args)
         self.assertTrue(proc.stdout, proc.stderr)
         return proc
 

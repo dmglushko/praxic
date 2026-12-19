@@ -4,7 +4,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,6 +12,7 @@ from unittest.mock import patch
 from praxic_evidence import lean_project
 from praxic_evidence.science import Science, quantity, readout
 from praxic_evidence.store import METADATA, Error, digest, parse
+from tests.cli import cli_process
 
 TOOLCHAIN = os.environ.get("PRAXIC_LEAN_TOOLCHAIN")
 SCOPE = {"batch": "A", "unit": "ticks"}
@@ -27,21 +27,9 @@ def reading(graph, path, case):
 
 
 def cli(root, *args):
-    return parse(
-        subprocess.check_output(
-            [
-                sys.executable,
-                "-B",
-                "-m",
-                "praxic_evidence",
-                "--root",
-                str(root),
-                "--json",
-                "science",
-                *map(str, args),
-            ]
-        )
-    )
+    result = cli_process(root, "--json", "science", *args)
+    result.check_returncode()
+    return parse(result.stdout)
 
 
 class SourceFiles(unittest.TestCase):

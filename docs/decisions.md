@@ -597,3 +597,23 @@ inventory scans and exercise replacement, concurrent writes and missing
 links. The [client tests](../tests/test_core.py) cover invalid requests
 and a Lean conclusion with a withdrawn premise. Revisit the remaining
 linear scan if it dominates ordinary reviews in representative projects.
+
+## D30. Run the offline suite by file in CI
+
+**Adopted.** Keep one [unittest suite](../CONTRIBUTING.md) that runs
+without third-party packages. CI uses pytest and four xdist workers,
+keeping each file together so expensive class fixtures run once. Exercise
+text commands through the CLI parser in process. Keep fresh processes for
+stdin, binary output, workflow execution, recovery and installed CLI checks.
+
+On one 16-CPU Linux host the original Python 3.14 command took 97 seconds
+on a clean copy of `e2ce760`. With bytecode caching, shared CLI helpers and
+parallel execution, local runs took 21 to 29 seconds. Limiting the process
+to two CPUs took 48 seconds. These runs had different levels of host load.
+All 472 test names and their outcomes matched across Python 3.11, 3.12
+and 3.14, including 86 optional skips.
+
+Run CI on 3.11 and 3.14 and lint once. This saves one full run at the
+cost of missing regressions specific to intermediate versions. Keep
+Python 3.11+ support. Revisit the matrix if a version-specific failure
+appears, and the worker count if contention makes timing tests unreliable.

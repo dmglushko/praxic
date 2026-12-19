@@ -2,7 +2,6 @@
 
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,6 +12,7 @@ from praxic_evidence import dispatch, experiments
 from praxic_evidence.policy import Policy
 from praxic_evidence.science import Science, readout
 from praxic_evidence.store import METADATA, Error, digest, parse
+from tests.cli import cli_process
 
 
 class ExperimentTest(unittest.TestCase):
@@ -201,18 +201,9 @@ class ExperimentTest(unittest.TestCase):
         note = g.note("Retain raw output", about=[plan.id])
 
         def invoke(*args):
-            command = [
-                sys.executable,
-                "-B",
-                "-m",
-                "praxic_evidence",
-                "--root",
-                str(g.store.root),
-                "--json",
-                "science",
-                *args,
-            ]
-            return parse(subprocess.check_output(command))
+            result = cli_process(g.store.root, "--json", "science", *args)
+            result.check_returncode()
+            return parse(result.stdout)
 
         catalog = invoke("catalog")
         entries = {item["id"]: item for item in catalog["objects"]}

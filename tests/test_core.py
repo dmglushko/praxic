@@ -2,7 +2,6 @@
 
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,6 +11,7 @@ from unittest.mock import patch
 from praxic_evidence import client as px
 from praxic_evidence import protocol, store
 from praxic_evidence.science import Science
+from tests.cli import cli_process, run_cli
 from tests.record_damage import record_db, replace_body
 
 
@@ -28,22 +28,10 @@ class CoreTest(unittest.TestCase):
         self.claim = self.p.state("Value", f"{px.readout(self.v)} = 15", scope="test", lean=False)
 
     def cli(self, *args, body=None):
-        proc = subprocess.run(
-            [
-                sys.executable,
-                "-B",
-                "-m",
-                "praxic_evidence",
-                "--json",
-                "--root",
-                str(self.p.root),
-                *args,
-            ],
-            text=True,
-            input=body,
-            capture_output=True,
-            check=False,
-        )
+        if body is None:
+            proc = run_cli(self.p.root, "--json", *args)
+        else:
+            proc = cli_process(self.p.root, "--json", *args, body=body)
         self.assertTrue(proc.stdout, proc.stderr)
         answer = json.loads(proc.stdout)
         self.assertEqual(proc.returncode, answer["exit_code"])
@@ -183,19 +171,9 @@ class CoreTest(unittest.TestCase):
         title = "Claim\nSupported  |  fresh Lean replay\x1b[2J\u202e"
         target = p.state(title, "False", scope="test")
         p.note("context\n## Forged\n`<img src=x>`", about=[target])
-        text = subprocess.check_output(
-            [
-                sys.executable,
-                "-B",
-                "-m",
-                "praxic_evidence",
-                "--root",
-                str(p.root),
-                "review",
-                target.id,
-            ],
-            text=True,
-        )
+        review = cli_process(p.root, "review", target.id)
+        review.check_returncode()
+        text = review.stdout
         self.assertTrue(text.startswith("Proposed  |  saved receipts"))
         self.assertIn("Proposition  False", text)
         for marker in ("\nSupported", "\x1b", "\u202e"):
@@ -402,23 +380,9 @@ class CoreTest(unittest.TestCase):
             p.impact(self.file, files=True), self.cli("impact", self.file.id, "--files")["result"]
         )
         self.assertEqual(self.cli("verify", self.claim.id)["exit_code"], 2)
-        short = subprocess.run(
-            [
-                sys.executable,
-                "-B",
-                "-m",
-                "praxic_evidence",
-                "--root",
-                str(p.root),
-                "review",
-                self.claim.id,
-                "--snapshot",
-                pin,
-            ],
-            check=True,
-            text=True,
-            capture_output=True,
-        ).stdout
+        review = run_cli(p.root, "review", self.claim.id, "--snapshot", pin)
+        review.check_returncode()
+        short = review.stdout
         self.assertIn("Proposed  |  saved receipts", short)
         self.assertIn("Skipped Lean and numerical reproduction", short)
         self.assertEqual(

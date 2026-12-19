@@ -2,8 +2,6 @@
 
 import json
 import os
-import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +12,7 @@ from praxic_evidence.graph import View
 from praxic_evidence.poisson import poisson_trial
 from praxic_evidence.science import Science, fact, readout
 from praxic_evidence.store import METADATA, Error, digest
+from tests.cli import cli_process
 
 DEMO = Path(__file__).resolve().parents[1] / "examples" / "science" / "manifest.json"
 
@@ -86,28 +85,18 @@ class RealScienceTest(unittest.TestCase):
             self.assertEqual(g.status(first)["deduction"], "verified")
             self.assertEqual(g.status(second)["deduction"], "verified")
 
+    def prove_cli(self, key, proof, *args):
+        options = ["--proof", proof, "--toolchain", self.toolchain]
+        return cli_process(self.root, "--json", "science", "prove", key, *args, *options)
+
     def test_general_theorem_cli_and_unavailable_source(self):
         g = self.graph
         key = g.hypothesis("Addition commutes", "∀ (m n : Nat), m + n = n + m", scope="math")
         proof = self.root / "proof.lean"
         proof.write_text("by intro m n; exact Nat.add_comm m n\n")
-        invocation = [
-            sys.executable,
-            "-B",
-            "-m",
-            "praxic_evidence",
-            "--root",
-            str(self.root),
-            "--json",
-            "science",
-            "prove",
-            key,
-            "--proof",
-            str(proof),
-            "--toolchain",
-            str(self.toolchain),
-        ]
-        checked = json.loads(subprocess.run(invocation, check=True, capture_output=True).stdout)
+        result = self.prove_cli(key, proof)
+        result.check_returncode()
+        checked = json.loads(result.stdout)
         self.assertEqual(checked["status"], "accepted")
         self.assertEqual(g.status(key)["id"], key)
         self.assertEqual(g.status(key)["role"], "Conclusion")
@@ -127,10 +116,7 @@ class RealScienceTest(unittest.TestCase):
 
         def prove(term):
             proof.write_text(term)
-            command = [sys.executable, "-B", "-m", "praxic_evidence", "--root", str(self.root)]
-            command += ["--json", "science", "prove", key, "--using", a, "--using", b]
-            command += ["--proof", str(proof), "--toolchain", str(self.toolchain)]
-            done = subprocess.run(command, capture_output=True, text=True, check=False)
+            done = self.prove_cli(key, proof, "--using", a, "--using", b)
             return done.returncode, json.loads(done.stdout)
 
         # The order of --using decides which premise is h0.

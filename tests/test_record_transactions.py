@@ -15,6 +15,7 @@ from praxic_evidence import assessment, client
 from praxic_evidence.graph import View
 from praxic_evidence.handoff import rebuild
 from praxic_evidence.store import Error, Store, canonical, digest
+from tests.cli import cli_process
 from tests.record_damage import record_db, remove_record, replace_body
 
 
@@ -102,22 +103,9 @@ with s.batch(), s.connection() as db:
         result = client.open(copy).verify(claim.id, snapshot=pin, handoff=True)
         self.assertEqual(result.support, "retracted")
         destination = self.home / "trusted"
-        output = subprocess.check_output(
-            [
-                sys.executable,
-                "-B",
-                "-m",
-                "praxic_evidence",
-                "--root",
-                copy,
-                "--json",
-                "rebuild",
-                destination,
-                "--snapshot",
-                pin,
-            ]
-        )
-        self.assertEqual(json.loads(output)["records"], 2)
+        rebuild_cmd = cli_process(copy, "--json", "rebuild", destination, "--snapshot", pin)
+        rebuild_cmd.check_returncode()
+        self.assertEqual(json.loads(rebuild_cmd.stdout)["records"], 2)
         trusted = client.open(destination)
         self.assertEqual(trusted.review(claim.id, snapshot=pin).support, "retracted")
         self.assertIn(withdrawal.id, trusted.trace(claim.id).records)

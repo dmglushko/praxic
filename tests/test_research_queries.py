@@ -1,8 +1,6 @@
 """A new reader can inspect and extend a copy without changing the handed-off inventory."""
 
 import os
-import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,28 +10,16 @@ from praxic_evidence.dispatch import Stage
 from praxic_evidence.graph import View
 from praxic_evidence.science import Science, fact, quantity, readout
 from praxic_evidence.store import Error, digest, parse
+from tests.cli import run_cli
 
 
 def command(root, *args, compact=True, success=True):
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-B",
-            "-m",
-            "praxic_evidence",
-            "--root",
-            str(root),
-            *(["--json"] if compact else []),
-            "science",
-            *map(str, args),
-        ],
-        capture_output=True,
-        check=False,
-    )
+    flags = ["--json"] if compact else []
+    result = run_cli(root, *flags, "science", *args)
     if success:
         if result.returncode:
             raise AssertionError(result.stderr)
-        return parse(result.stdout) if compact else result.stdout.decode()
+        return parse(result.stdout) if compact else result.stdout
     if not result.returncode:
         raise AssertionError(result.stdout)
     return parse(result.stderr)["error"]

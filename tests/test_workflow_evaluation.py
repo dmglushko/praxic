@@ -1,5 +1,6 @@
 """The evaluator has to fail even when a manager claims success."""
 
+import os
 import subprocess
 import unittest
 
@@ -56,7 +57,10 @@ class LiveSuiteChecks(unittest.TestCase):
         self.assertEqual(report["adaptive"]["status"], "pass")
         self.assertGreater(report["adaptive"]["steps"], 1)
         self.assertEqual(report["fail_fast"]["status"], "pass")
-        for key in ("dynamic", "dedup", "resources", "continue_on_error", "takeover"):
+        # The resource probe needs four CPUs before it can ask the adapter to run.
+        expected = "unmeasured" if len(os.sched_getaffinity(0)) < 4 else "unsupported"
+        self.assertEqual(report["resources"]["status"], expected)
+        for key in ("dynamic", "dedup", "continue_on_error", "takeover"):
             self.assertEqual(report[key]["status"], "unsupported", msg=key)
 
     def test_dynamic_verifier_catches_bad_outputs_and_collection_launches(self):
@@ -74,7 +78,9 @@ class LiveSuiteChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "output"):
             suite.verify_dynamic(3, 2, {**leaves, first_leaf: b"bad"}, events, 0)
         with self.assertRaisesRegex(ValueError, "output"):
-            suite.verify_dynamic(3, 2, {k: v for k, v in leaves.items() if k != first_leaf}, events, 0)
+            suite.verify_dynamic(
+                3, 2, {k: v for k, v in leaves.items() if k != first_leaf}, events, 0
+            )
         with self.assertRaisesRegex(ValueError, "launch"):
             suite.verify_dynamic(3, 2, leaves, [*events, events[0]], 0)
 
@@ -260,7 +266,9 @@ class PolicyChecks(unittest.TestCase):
     def test_idle_slot_with_ready_work(self):
         tasks = {"a": Task("small", 2), "b": Task("small", 2)}
         slots = [Allocation(0, 4, 2, 2)]
-        result = simulate(tasks, slots, lambda state: {0: [(0, "a")], 2: [(0, "b")]}.get(state.now, []))
+        result = simulate(
+            tasks, slots, lambda state: {0: [(0, "a")], 2: [(0, "b")]}.get(state.now, [])
+        )
         self.assertEqual(result["seconds_with_unused_fit"], 2)
         self.assertEqual(result["memory_utilization"], 0.5)
         self.assertEqual(simulate(tasks, slots)["seconds_with_unused_fit"], 0)

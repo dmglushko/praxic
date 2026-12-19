@@ -9,16 +9,31 @@ data intact unless the user asks for migration or removal.
 Use a trusted checkout and Python 3.11+ on Linux. Run from the repository root.
 
 ```sh
-python3 -B -m unittest discover -s tests
+python3 -m unittest discover -s tests
 python3 -B -m praxic_evidence --help
 ```
 
-The default suite uses temporary directories and local commands. It needs no
-network access, services or external datasets. To lint, run
-`ruff check praxic_evidence tests examples`. Packaging uses setuptools.
+The offline suite uses temporary directories and local commands. It needs no
+network access, services or external datasets. Let Python cache bytecode so
+new workers can reuse it. For a focused check, run
+`python3 -m unittest tests.test_workflow`.
+
+CI runs the same tests on Python 3.11 and 3.14. For a faster local run,
+install the optional test tools in a virtual environment and use the CI
+command. Each file stays on one worker so its class fixtures run once.
+
+```sh
+python3 -m pip install 'pytest>=9' pytest-xdist
+python3 -m pytest -q -n 4 --dist=loadfile tests
+```
+
+Keep tests compatible with standard-library `unittest`. For text commands,
+[run_cli](tests/cli.py) calls the CLI in process. Use `cli_process` when
+the test depends on startup, stdin or isolation across calls. To lint,
+run `ruff check praxic_evidence tests examples`. Packaging uses setuptools.
 
 Run optional real Lean checks on a [supported host](docs/lean-projects.md#lean-release-and-sandbox) with
-`PRAXIC_LEAN_TOOLCHAIN=/path/to/lean-4.37.0-linux python3 -B -m unittest discover -s tests`.
+`PRAXIC_LEAN_TOOLCHAIN=/path/to/lean-4.37.0-linux python3 -m unittest discover -s tests`.
 Without this setting the toolchain-dependent tests skip. Optional evidence and
 instrument tests have separate switches. The [field trial guide](examples/engines/README.md)
 describes their environments and [test driver](examples/engines/check.sh).

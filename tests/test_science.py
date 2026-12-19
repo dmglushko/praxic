@@ -1,6 +1,5 @@
 import json
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,6 +12,7 @@ from praxic_evidence import science_lean as lean
 from praxic_evidence.poisson import ceil_ppb, poisson_trial
 from praxic_evidence.science import Science, fact, quantity, readout
 from praxic_evidence.store import Error, canonical, digest
+from tests.cli import run_cli
 
 DEMO = Path(__file__).resolve().parents[1] / "examples" / "science" / "manifest.json"
 
@@ -292,12 +292,9 @@ class ScienceTest(unittest.TestCase):
         proof.write_bytes(b"by trivial" + b" " * lean.LIMIT)
         before = self.graph.store.ids()
         for action in ("proof-source", "prove"):
-            command = [sys.executable, "-B", "-m", "praxic_evidence", "--root", str(self.root)]
-            command += ["science", action, h, "--proof", str(proof)]
-            if action == "prove":
-                command += ["--toolchain", str(self.root / "no-toolchain")]
+            options = ["--toolchain", self.root / "no-toolchain"] if action == "prove" else []
             with self.subTest(action=action):
-                done = subprocess.run(command, capture_output=True, text=True, check=False)
+                done = run_cli(self.root, "science", action, h, "--proof", proof, *options)
                 self.assertNotEqual(done.returncode, 0)
                 self.assertIn("bounded Lean proof term", done.stderr + done.stdout)
         self.assertEqual(self.graph.store.ids(), before)
@@ -318,20 +315,7 @@ class ScienceTest(unittest.TestCase):
             with self.assertRaises(Error) as failure:
                 query(key, snapshot=snapshot)
             self.assertEqual(failure.exception.code, "snapshot_mismatch")
-        command = [
-            sys.executable,
-            "-B",
-            "-m",
-            "praxic_evidence",
-            "--root",
-            earlier,
-            "science",
-            "trace",
-            key,
-            "--snapshot",
-            snapshot,
-        ]
-        run = subprocess.run(command, capture_output=True, check=False)
+        run = run_cli(earlier, "science", "trace", key, "--snapshot", snapshot)
         self.assertEqual(run.returncode, 2)
         self.assertEqual(json.loads(run.stderr)["error"], "snapshot_mismatch")
 
@@ -343,23 +327,8 @@ class ScienceTest(unittest.TestCase):
         ids = g.store.ids()
         proof_source = ("proof-source", h, "--proof", str(term))
         for action, key, *extra in (("status", h), ("trace", h), ("impact", h), proof_source):
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "-B",
-                    "-m",
-                    "praxic_evidence",
-                    "--root",
-                    str(self.root),
-                    "--json",
-                    "science",
-                    action,
-                    key,
-                    *extra,
-                ],
-                check=True,
-                capture_output=True,
-            )
+            result = run_cli(self.root, "--json", "science", action, key, *extra)
+            result.check_returncode()
             self.assertTrue(json.loads(result.stdout))
         self.assertEqual(g.store.ids(), ids)
 

@@ -3,8 +3,6 @@
 import json
 import os
 import shutil
-import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +13,7 @@ from praxic_evidence import lean_project
 from praxic_evidence.graph import View
 from praxic_evidence.science import Science, _Review, fact, quantity, readout
 from praxic_evidence.store import METADATA, Error, canonical, digest
+from tests.cli import cli_process
 from tests.record_damage import remove_record
 
 
@@ -27,25 +26,7 @@ def inventory(root):
 
 
 def cli(root, toolchain, key, *args):
-    return subprocess.run(
-        [
-            sys.executable,
-            "-B",
-            "-m",
-            "praxic_evidence",
-            "--root",
-            root,
-            "--json",
-            "science",
-            "replay",
-            key,
-            "--toolchain",
-            toolchain,
-            *args,
-        ],
-        capture_output=True,
-        check=False,
-    )
+    return cli_process(root, "--json", "science", "replay", key, "--toolchain", toolchain, *args)
 
 
 class ReplayPreflight(unittest.TestCase):

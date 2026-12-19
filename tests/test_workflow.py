@@ -1,4 +1,4 @@
-"""Exercise static plans through fresh CLI processes and observe actual launches."""
+"""Run static plans in fresh CLI processes and observe actual launches."""
 
 import base64
 import json
@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 from praxic_evidence.science import Science
 from praxic_evidence.store import Error, Store
+from tests.cli import cli_process, run_cli
 from tests.record_damage import remove_record
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,10 +53,10 @@ with open({str(self.log)!r}, 'a') as log:
         self.cli("init")
 
     def cli(self, *args, error=None):
-        command = [sys.executable, "-B", "-m", "praxic_evidence", "--root", self.root, "--json"]
-        result = subprocess.run(
-            [*command, *args], cwd=ROOT, check=False, capture_output=True, timeout=30
-        )
+        if args[:2] == ("flow", "run"):
+            result = cli_process(self.root, "--json", *args, timeout=30)
+        else:
+            result = run_cli(self.root, "--json", *args)
         self.assertEqual(result.returncode, 2 if error else 0, result)
         if error:
             self.assertEqual(json.loads(result.stderr)["error"], error)
@@ -225,25 +226,8 @@ with open({str(self.log)!r}, 'a') as log:
         self.plan.write_text(
             json.dumps({"steps": [{"name": "bad", "argv": [sys.executable, "-c", script]}]})
         )
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-B",
-                "-m",
-                "praxic_evidence",
-                "--root",
-                self.root,
-                "--json",
-                "flow",
-                "run",
-                self.plan,
-                "--run-id",
-                "bad",
-            ],
-            check=False,
-            cwd=ROOT,
-            timeout=10,
-            capture_output=True,
+        result = cli_process(
+            self.root, "--json", "flow", "run", self.plan, "--run-id", "bad", timeout=10
         )
         self.assertEqual(result.returncode, 1, result)
         log = json.loads(result.stdout)["steps"][0]["stderr"]
