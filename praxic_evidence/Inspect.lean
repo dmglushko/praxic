@@ -4,6 +4,39 @@ import Lean
    commands, annotations or imports from this inspector. -/
 open Lean Meta
 
+/- Adapted from Lean 4.37.0's LeanChecker.lean, replayFromImports.
+   Copyright (c) 2023 Kim Morrison. Apache 2.0, see LICENSE.
+   Authors: Kim Morrison, Sebastian Ullrich.
+   Check the exact file we compiled, including its private declarations.
+   Review this function against LeanChecker when changing the pinned release. -/
+private unsafe def replayLocal (mod : Name) : IO Unit := do
+  let file := modToFilePath "." mod "olean"
+  unless (← findOLean mod) == file do
+    throw <| IO.userError s!"Local module {mod} is shadowed on the Lean search path"
+  let server := OLeanLevel.server.adjustFileName file
+  let files := if ← server.pathExists then
+    #[file, server, OLeanLevel.private.adjustFileName file]
+  else #[file]
+  let parts ← readModuleDataParts files
+  if h : parts.size = 0 then throw <| IO.userError s!"Missing module data for {mod}" else
+  let (header, _) := parts[0]
+  if header.isModule && parts.size != 3 then
+    throw <| IO.userError s!"Missing private declarations for {mod}"
+  let (_, state) ← importModulesCore header.imports |>.run
+  let env ← finalizeImport state header.imports {} 0 false false (isModule := true)
+  let mut decls := {}
+  for ci in parts[parts.size-1].1.constants do
+    decls := decls.insert ci.name ci
+  discard <| env.toKernelEnv.replay decls
+  env.freeRegions
+
+private unsafe def checkModules (mods : List String) : IO Unit := do
+  if mods.isEmpty then throw <| IO.userError "No local modules to check"
+  let tasks ← mods.mapM fun m => IO.asTask (replayLocal m.toName)
+  for m in mods, task in tasks do
+    if let .error e := task.get then
+      throw <| IO.userError s!"Kernel replay failed in {m}: {e}"
+
 private def category : ConstantInfo → String
   | .axiomInfo _ => "axiom"
   | .thmInfo _ => "theorem"
@@ -96,6 +129,8 @@ private def inspectDecls (mods goals : Array Name) : MetaM Json := do
 
 unsafe def main (args : List String) : IO Unit := do
   initSearchPath (← findSysroot)
+  if let "--check" :: mods := args then
+    return ← checkModules mods
   enableInitializersExecution
   let mods := args.toArray.map String.toName
   let env ← importModules (mods.map fun m => { module := m }) {} (loadExts := true)

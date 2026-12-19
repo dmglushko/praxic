@@ -360,6 +360,34 @@ Revisit the declaration records if proof-heavy studies make the store or
 import time a bottleneck, for example by sharing library declarations across
 projects. Revisit a second runner only under the conditions in D17.
 
+### D26 follow-up. Compile the verifier and replay the local module list
+
+The local Lean verification study at `deec64a` found that each project
+paid to interpret the same inspector and that
+`leanchecker` walked the entire library search path for each module prefix.
+Compile the installed inspector in its own sandbox and keep one executable
+in process memory. Use the build order to select every local module, even
+those unrelated to the requested theorem. Keep kernel replay and dependency
+inspection in separate processes. The [project guide](lean-projects.md#what-replay-checks)
+describes the boundary around trusted libraries.
+
+On one Linux host under WSL with Lean 4.37.0 and Python 3.14, the median
+five-case Poisson trial fell from 15.50 s on `8b3fae0` to 9.66 s. Replay of
+the downstream statement fell from 13.41 s to 7.60 s. A hand-written pair
+of modules with a private lemma, `omega` and `simp` took 3.36 s and 3.04 s
+to import, and 3.25 s and 2.91 s to replay. Each figure covers three runs
+using temporary stores. Import and replay each started in a fresh Python
+process. Timings include helper compilation and exclude interpreter startup.
+With the manifest import timestamp held fixed, all 986 Poisson records and
+15 blobs matched byte for byte.
+
+The cost is a compiler dependency and a small adaptation of LeanChecker's
+`replayFromImports` to review at each Lean upgrade. The study also tried
+keeping Lean alive across projects. That required rules for resetting
+state and recognizing generated proofs. Keep one route for ordinary and
+generated modules. Revisit setup costs if representative short CLI runs
+remain slow, and use an upstream exact-module checker if one becomes available.
+
 ## Other options under consideration
 
 - **Require a separate language for research arguments.** Leave this

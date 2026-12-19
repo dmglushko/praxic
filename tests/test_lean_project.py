@@ -634,6 +634,33 @@ theorem useIt : False := bogus
             self.g.import_lean(source, toolchain=TOOLCHAIN)
         self.assertEqual(self.g.catalog()["objects"], [])
 
+    def test_kernel_checks_unreferenced_modules_including_private_declarations(self):
+        project = self.home / "lean"
+        nested = project / "Other"
+        nested.mkdir(parents=True)
+        (project / "Main.lean").write_text("theorem good : True := trivial\n")
+        (nested / "Bad.lean").write_text("""module
+public meta import Lean
+open Lean
+set_option debug.skipKernelTC true in
+run_meta do
+  addDecl (.thmDecl { name := `bogus, levelParams := [], type := mkConst ``False,
+                      value := mkConst ``True.intro })
+""")
+        with self.assertRaisesRegex(Error, "type mismatch") as caught:
+            self.g.import_lean(project, toolchain=TOOLCHAIN)
+        self.assertIn("Other.Bad", str(caught.exception))
+        self.assertEqual(caught.exception.diagnostics["outcome"], "kernel_rejected")
+        self.assertEqual(self.g.catalog()["objects"], [])
+
+    def test_a_release_module_cannot_stand_in_for_a_local_file(self):
+        source = self.home / "Lean.lean"
+        source.write_text("theorem localResult : True := trivial\n")
+        with self.assertRaisesRegex(Error, "shadowed") as caught:
+            self.g.import_lean(source, toolchain=TOOLCHAIN)
+        self.assertEqual(caught.exception.diagnostics["stage"], "kernel")
+        self.assertEqual(self.g.catalog()["objects"], [])
+
     def test_legacy_proof_travels_as_an_actual_conditional_theorem(self):
         g = self.g
         r = reading(g, self.home / "data", "east")

@@ -1,10 +1,11 @@
+import subprocess
 import tempfile
 import unittest
 from itertools import pairwise
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic_evidence import lean_sandbox
+from praxic_evidence import lean_project, lean_sandbox
 from praxic_evidence.store import Error
 
 
@@ -21,13 +22,71 @@ class SandboxTest(unittest.TestCase):
             self.assertIn("--unshare-all", command)
             for flag in ("--share-net", "--bind", "--dev-bind"):
                 self.assertNotIn(flag, command)
-            self.assertEqual(command[-3:], ["--chdir", "/tmp/project", "--"])
             self.assertEqual((project / "Main.lean").read_bytes(), files["Main.lean"])
             pairs = list(pairwise(command))
+            self.assertIn(("--chdir", "/tmp/project"), pairs)
             self.assertIn(("--ro-bind", str(project / "Main.lean")), pairs)
             self.assertIn(("--ro-bind", str(project / ".lake")), pairs)
             self.assertIn(("--ro-bind", str(toolchain / "bin")), pairs)
         self.assertNotIn("LEAN_PATH", lean_sandbox.ENV)
+        self.assertEqual(lean_sandbox.ENV["LEAN_SYSROOT"], "/lean")
+
+    def test_only_the_installed_helper_is_compiled_and_reused(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source = root / "Inspect.lean"
+        source.write_bytes(b"installed")
+        toolchain = root / "release"
+        with (
+            patch.object(lean_sandbox, "_compiled", None),
+            patch.object(lean_sandbox, "_INSPECTOR", source),
+            patch("time.monotonic", return_value=10),
+            patch("subprocess.run") as run,
+        ):
+            run.return_value = subprocess.CompletedProcess([], 0, b"\x7fELFtool", b"")
+            for deadline in (13, 30):
+                self.assertEqual(lean_sandbox.inspector(toolchain, deadline), b"\x7fELFtool")
+            run.assert_called_once()
+            args, kwargs = run.call_args
+            self.assertEqual(kwargs["timeout"], 3)
+            self.assertEqual(kwargs["input"], b"installed")
+            self.assertNotIn("LEAN_PATH", kwargs["env"])
+            self.assertIn("--unshare-all", args[0])
+            self.assertNotIn("--bind", args[0])
+            self.assertIn(str(toolchain / "include"), args[0])
+            self.assertNotIn(str(source), args[0])
+            source.write_bytes(b"updated")
+            lean_sandbox.inspector(toolchain, 30)
+            self.assertEqual(run.call_args.kwargs["input"], b"updated")
+            lean_sandbox.inspector(root / "other", 30)
+            self.assertEqual(run.call_count, 3)
+
+    def test_helper_build_failure_is_operational_and_can_be_retried(self):
+        with patch.object(lean_sandbox, "_compiled", None), patch("subprocess.run") as run:
+            run.side_effect = [
+                subprocess.CompletedProcess([], 1, b"", b"compiler failed"),
+                subprocess.CompletedProcess([], 0, b"", b""),
+                subprocess.CompletedProcess([], 0, b"\x7fELFok", b""),
+            ]
+            for _ in range(2):
+                with self.assertRaises(Error) as caught:
+                    lean_sandbox.inspector(Path("/release"), 90)
+                self.assertEqual(caught.exception.code, "lean_unavailable")
+            self.assertEqual(lean_sandbox.inspector(Path("/release"), 90), b"\x7fELFok")
+
+    def test_setup_timeout_does_not_publish_executable_bytes_as_diagnostics(self):
+        headers = b'{"imports":[{"errors":[],"result":{"imports":[]}}]}'
+        with patch.object(lean_sandbox, "_compiled", None), patch("subprocess.run") as run:
+            run.side_effect = [
+                subprocess.CompletedProcess([], 0, lean_sandbox.VERSION, b""),
+                subprocess.CompletedProcess([], 0, headers, b""),
+                subprocess.TimeoutExpired("leanc", 1, output=b"\x7fELFpartial"),
+            ]
+            with self.assertRaises(Error) as caught:
+                lean_project.inspect({"Main.lean": b""}, Path.cwd(), timeout=1)
+            self.assertEqual(caught.exception.code, "lean_timeout")
+            self.assertEqual(caught.exception.diagnostics["outcome"], "timeout")
+            self.assertNotIn("output", caught.exception.diagnostics)
+            self.assertIsNone(lean_sandbox._compiled)
 
     def test_refuses_to_run_lean_as_root(self):
         with tempfile.TemporaryDirectory() as work:

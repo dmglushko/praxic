@@ -1,6 +1,9 @@
 """The pinned Lean release and the sandbox every Lean run in Praxic uses."""
 
 import os
+import subprocess
+import time
+from pathlib import Path
 
 from .store import Error
 
@@ -14,11 +17,11 @@ ENV = {
     "PATH": "/lean/bin:/usr/bin",
     "HOME": "/tmp/home",
     "LEAN_NUM_THREADS": "2",
+    "LEAN_SYSROOT": "/lean",
 }
 
 
-def command(toolchain, project, files):
-    """A bwrap prefix that runs the release in ``toolchain`` over ``files`` written to ``project``."""
+def _base(toolchain):
     # Lake's own sandbox exposes the host root read-only and allows networking
     # during dependency resolution. Give it a minimal root and no network at all.
     if os.getuid() == 0 or os.geteuid() == 0:
@@ -56,6 +59,12 @@ def command(toolchain, project, files):
         command.extend(["--ro-bind", path, path])
     for name in ("bin", "lib"):
         command.extend(["--ro-bind", str(toolchain / name), f"/lean/{name}"])
+    return command + ["--chdir", "/tmp/project"]
+
+
+def command(toolchain, project, files):
+    """Prepare a fresh project. Append any extra mounts, then -- and the command."""
+    command = _base(toolchain)
     for name, data in files.items():
         path = project / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -64,4 +73,45 @@ def command(toolchain, project, files):
             command.extend(["--ro-bind", str(path), f"/tmp/project/{name}"])
     if (project / ".lake").is_dir():
         command.extend(["--ro-bind", str(project / ".lake"), "/tmp/project/.lake"])
-    return command + ["--chdir", "/tmp/project", "--"]
+    return command
+
+
+# Only the installed source and trusted release enter this build. Keep the last
+# executable in this process, never in the evidence store or a shared disk cache.
+_INSPECTOR = Path(__file__).with_name("Inspect.lean")
+_COMPILE = """
+lean -c Inspect.c Inspect.lean >&2
+exec leanc -o - -leanshared Inspect.c -lleanshared -Wl,-rpath,/lean/lib/lean
+"""
+_compiled = None
+
+
+def inspector(toolchain, deadline):
+    """Build the verifier in isolation. Bubblewrap reads source from stdin, leanc emits ELF."""
+    global _compiled
+    source = _INSPECTOR.read_bytes()
+    key = (toolchain, source)
+    cached = _compiled
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    command = _base(toolchain)
+    command.extend(["--ro-bind", str(toolchain / "include"), "/lean/include"])
+    command.extend(["--ro-bind-data", "0", "/tmp/project/Inspect.lean"])
+    try:
+        proc = subprocess.run(
+            [*command, "--", "/bin/sh", "-ec", _COMPILE],
+            check=False,
+            input=source,
+            env=ENV,
+            capture_output=True,
+            timeout=max(0, deadline - time.monotonic()),
+        )
+    except subprocess.TimeoutExpired as exc:
+        # A partial executable is not diagnostic text.
+        exc.output = None
+        raise
+    if proc.returncode or not proc.stdout.startswith(b"\x7fELF"):
+        detail = proc.stderr.decode(errors="replace").strip()[-2048:]
+        raise Error("lean_unavailable", f"Cannot build Praxic's Lean inspector. {detail}")
+    _compiled = (key, proc.stdout)
+    return proc.stdout
