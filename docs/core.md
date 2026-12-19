@@ -81,6 +81,8 @@ local inventory. They cannot authenticate the sender.
 When a Lean declaration, its proof and its statement share a name, lookup
 selects the statement. Distinct declarations remain ambiguous. Named lookups
 through `get`, `trace`, `impact` and `status` return both `display_name` and `id`.
+Name resolution and the following query share one view. A name search
+still scans record bodies, so keep the ID for subsequent calls.
 
 A short review prints the current verdict and any failed gate first. The claim
 and formal proposition follow under their own labels. The terminal escapes

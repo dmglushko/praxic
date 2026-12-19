@@ -170,7 +170,7 @@ Revisit that assumption before scheduling work across machines.
 
 **Adopted for the experiment.** Let researchers write ordinary Lean and
 import generated modules when they need Praxic observations. Give every
-declaration its own immutable file, including intermediate lemmas. Follow
+declaration its own immutable record, including intermediate lemmas. Follow
 the elaborated type and proof separately. A [worked example](lean-projects.md)
 traces a conclusion through a helper theorem to three workers. Withdrawing
 the interpretation leaves the numerical observation and its proof intact.
@@ -182,9 +182,11 @@ axiom records an unresolved Assumption. Accepting it is a separate decision
 with its own reasoning and evidence.
 
 The [tests](../tests/test_lean_project.py) cover equal readings, private
-lemmas, missing premises and competing justifications. This stores many
-files and rebuilds the project on replay. Revisit storage after measuring
-a larger development. Full Mathlib builds remain untested.
+lemmas, missing premises and competing justifications. The original design
+wrote one file per declaration. [D28](#d28-batch-records-and-index-direct-links)
+keeps the individual declaration IDs and publishes a project's records in
+one transaction. Replay still rebuilds the project. Full Mathlib builds
+remain untested.
 
 ## D20. Separate withdrawing an interpretation from discrediting its source
 
@@ -241,8 +243,10 @@ identical copies even if acquired independently. A differently encoded copy
 can still pass. Revisit this rule if a study requires authenticated inventory
 provenance. Keys and arithmetic alone cannot expose a
 mislabeled timer. Require a trusted source digest when exact bytes matter.
-A new selection publishes its group last. Cache verified data within one
-request and recheck in the next. See [selection tests](../tests/test_selection.py).
+A new selection originally published its group last. Under
+[D28](#d28-batch-records-and-index-direct-links) the members and group
+become visible together. Cache verified data within one request and
+recheck in the next. See [selection tests](../tests/test_selection.py).
 
 A comparison from a cache hit remained usable after its original output
 was discredited because the table only checked its plan. Follow the actual
@@ -409,10 +413,15 @@ by a query. Keep scientific interpretation in the readers.
 
 The storage study at `656ccc5` on `dm/storage-lab` isolated the cost of
 syncing each record separately and decoding the project for every query.
-The local check on WSL with Python 3.14 used a keyed CSV with 5,000
-readings, an unrelated study and a cached workflow step. One in-process
-run on `8b3fae0` took 67.9 s to select the readings, 944 ms to review a
-pinned claim about one reading and 398 ms to withdraw the file and read
+For 250 prepared readings and their group, committing each SQLite row
+separately took 2.94 s. Committing the same rows together took 36.8 ms.
+On 5,000 readings, remembering just the last parent saved 4,999 checks.
+Remembering all 5,001 parents saved only one more.
+
+A separate check of the implementation on WSL with Python 3.14 used a
+keyed CSV with 5,000 readings, an unrelated study and a cached workflow
+step. One run on `8b3fae0` took 67.9 s to select the readings, 944 ms to
+review a pinned claim about one reading and 398 ms to withdraw the file and read
 its status. Three runs during development took 0.75 to 0.94 s, 18 to 19 ms
 and 18 to 30 ms respectively. These timings exclude interpreter startup,
 initial capture and independent verification. Other workloads and
@@ -423,13 +432,19 @@ In a separate 135 MB project, 1,024 unrelated notes each contained
 read counter increased by 386 KB, including the inventory and SQLite
 metadata. Independent verification checked the entire inventory in 1.7 s.
 
-A database fingerprint stored elsewhere would read the entire database
-on each check and could fall out of sync after a crash. It also complicates
-copying a project. Keeping blobs loose avoids the second database used in
-the study. Compression, cached CSV cells and stored Lean dependency graphs
-would add format or invalidation rules. Revisit those choices only if a
-representative study shows that disk space, parsing or project resolution
-dominates its cost.
+**Rejected.** Hashing and loading the database for every local read makes
+unrelated studies part of every lookup. Publishing an external fingerprint
+after the database commit lets a crash leave a stale fingerprint.
+Recomputing the full pin on every append and rebuilding every project's
+Lean links on an edit force small writes to process unrelated records.
+See [rejected designs](storage.md#rejected-designs) for the failure cases.
+
+**Deferred.** Compression, batching small blobs, caching CSV selections
+and reusing derived data within one Lean project could help specific
+workloads. Revisit them when storage, publication, parsing or dependency
+resolution dominates a real study. See
+[deferred optimizations](storage.md#deferred-optimizations) for the
+evidence each would need and the [lab reports](storage.md#original-measurements).
 
 Local queries check the records they reach and trust local lookups. A
 missing lookup can hide a withdrawal. The inventory pin alone cannot
@@ -450,18 +465,32 @@ project-wide `unreadable_records` list. See [storage and recovery](architecture.
 
 ## D29. Check the inventory once for a support decision
 
-**Adopted.** Deleting one withdrawal link left the record IDs and pin
-unchanged. A review requiring support then accepted a Lean conclusion
-whose premise had been withdrawn. Use the same private reconstruction
-as `verify` for `review --require supported`. The extra full record check
-is worth paying when acceptance depends on the answer. Ordinary review
-remains an indexed inspection of a trusted local project.
+**Adopted.** Use the same private reconstruction as `verify` for
+`review --require supported`. The extra full record check is worth paying
+when acceptance depends on the answer. Ordinary review remains an indexed
+inspection of a trusted local project.
+
+**Rejected.** Relying on saved indexes for a support decision is unsafe
+even at the expected pin. Deleting one withdrawal link left the record
+IDs and pin unchanged. A review requiring support then accepted a Lean
+conclusion whose premise had been withdrawn.
 
 A SQL trace showed two inventory hashes for one ordinary review and three
-for a support gate. Reuse the initial view for local inspection. For a
-decision, keep the checked pin and publication counts only for the lifetime
-of the private read-only database. Each finding still checks its own
-evidence. Check the live source for changes even when returning a failed
-gate. Tests cover an omitted withdrawal, a concurrent commit and one
-inventory hash across multiple findings. Revisit the remaining linear
-scan if it dominates ordinary reviews in representative projects.
+for a support gate. Resolving a display name and then opening a selection
+could also hash the same inventory three times. Reuse the initial view for
+name lookup, traversal and selection checks. A name search still scans
+record bodies in pages. The first page has no lower bound so even a
+corrupt empty ID reaches validation.
+
+For a decision, validate the requested IDs, expansions and support flag
+before rebuilding. Keep the checked pin and publication counts only for the
+lifetime of the private read-only database. Each finding and replay pass
+checks its own evidence. Capture the source file identity before SQLite
+opens it. Check for replacement or a concurrent commit on exit, including
+when a failed gate would return a report. A change invalidates that report.
+
+The [transaction tests](../tests/test_record_transactions.py) count
+inventory scans and exercise replacement, concurrent writes and missing
+links. The [client tests](../tests/test_core.py) cover invalid requests
+and a Lean conclusion with a withdrawn premise. Revisit the remaining
+linear scan if it dominates ordinary reviews in representative projects.

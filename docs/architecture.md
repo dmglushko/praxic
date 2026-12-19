@@ -50,6 +50,11 @@ recover the last commit. Readers open the source read-only. This format
 does not open or convert the old `.praxic/records/` directory. Inspect
 those studies with revision `8b3fae0`. Never mix layouts.
 
+The [graph storage guide](storage.md) separates
+[rejected designs](storage.md#rejected-designs) from
+[deferred optimizations](storage.md#deferred-optimizations) and
+explains which checks to use on a received project.
+
 ## Core boundary
 
 The [project client](core.md) translates handles to record IDs.

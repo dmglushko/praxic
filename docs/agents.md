@@ -47,8 +47,9 @@ Use `find` to locate a record. Retain the immutable ID for automation.
    `science impact ID` to follow a proposed correction forward, or
    `science impact SHA256 --digest` to find uses of a specific file.
    `science what-if ID1 ID2` previews the effect of losing both sources.
-4. For a handoff, obtain the expected record inventory digest separately.
-   Pass `--snapshot SHA256` to these queries. For a fresh kernel check,
+4. On a [rebuilt or trusted copy](#review-a-handoff), pass the independent
+   inventory pin to these queries with `--snapshot SHA256`. A pin alone
+   cannot check the local indexes. For a fresh kernel check,
    use `science replay ID --snapshot SHA256 --toolchain PATH --require-supported`.
    Ordinary lookups use saved reports. Check unrelated controls with
    `science replay --all --snapshot SHA256 --toolchain PATH`.

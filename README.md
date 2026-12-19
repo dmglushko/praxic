@@ -67,8 +67,9 @@ For a separate installation use `python3 -m venv /path/to/venv` and
 Install Lean separately for proofs.
 
 New projects need Python's standard `sqlite3` module. Projects with separate
-JSON record files stay untouched. Open them with revision `8b3fae0`. See
-[storage and recovery](docs/architecture.md#storage-and-identity).
+JSON record files stay untouched. Open them with revision `8b3fae0`.
+See [graph storage changes and trade-offs](docs/storage.md) and
+[recovery after an interrupted write](docs/architecture.md#storage-and-identity).
 
 ## Read the record
 
