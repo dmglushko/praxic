@@ -362,14 +362,15 @@ projects. Revisit a second runner only under the conditions in D17.
 
 ### D26 follow-up. Compile the verifier and replay the local module list
 
-The experiments on `dm/lean-verification-study` found that each project
-paid to interpret the same inspector and that `leanchecker` walked the
-entire library search path for each module prefix.
-Compile the installed inspector in its own sandbox and keep one executable
-in process memory. Use the build order to select every local module, even
-those unrelated to the requested theorem. Keep kernel replay and dependency
-inspection in separate processes. The [project guide](lean-projects.md#what-replay-checks)
-describes the boundary around trusted libraries.
+**Adopted.** Each project used to interpret the same inspector, and
+`leanchecker` walked the entire library search path for each module prefix.
+Compile the installed inspector in its own sandbox, keep one executable
+in Python process memory and set `LEAN_SYSROOT=/lean` inside the sandbox.
+Rebuild each distinct project from source. Use its build order to replay
+every local module, even those unrelated to the requested theorem. Keep
+kernel replay and dependency inspection in separate processes. The
+[project guide](lean-projects.md#what-replay-checks) describes the boundary
+around trusted libraries.
 
 On one Linux host under WSL with Lean 4.37.0 and Python 3.14, the median
 five-case Poisson trial fell from 15.50 s on `8b3fae0` to 9.66 s. Replay of
@@ -381,12 +382,86 @@ process. Timings include helper compilation and exclude interpreter startup.
 With the manifest import timestamp held fixed, all 986 Poisson records and
 15 blobs matched byte for byte.
 
-The cost is a compiler dependency and a small adaptation of LeanChecker's
-`replayFromImports` to review at each Lean upgrade. The study also tried
-keeping Lean alive across projects. That required rules for resetting
-state and recognizing generated proofs. Keep one route for ordinary and
-generated modules. Revisit setup costs if representative short CLI runs
-remain slow, and use an upstream exact-module checker if one becomes available.
+This adds a compiler dependency and a small [adaptation of LeanChecker's
+`replayFromImports`](../praxic_evidence/Inspect.lean) to review at each
+Lean upgrade. Prefer an upstream checker if it can select exact modules.
+
+#### What the study left out
+
+The experimental project verifier on `dm/lean-verification-study` took a
+median 2.06 s for Poisson creation plus fresh replay over twelve rounds.
+That result combined several changes on generated proofs. These trials
+excluded one-time builds, which took 7.36 s for the project tool and
+3.22 s for the tuned comparator. The experiments below also excluded
+helper builds. Compare times only within each experiment.
+
+**Deferred ideas**
+
+- **Persistent Lean workers.** A compiler and checker stayed alive between
+  submissions. Raising the restart limit from 64 to 512 module visits cut
+  worker starts from ten to one on a chain of 16 proofs. Median creation
+  time fell from 24.79 s to 16.42 s over four rounds, including the benefit
+  of fewer recompilations. Sessions needed resource limits, rollback after
+  failed builds, restarts to preserve warnings and separate handling for
+  crashes and proof rejections. Separate CLI calls cannot share a session.
+  Revisit if startup dominates repeated submissions in one process.
+- **Incremental compilation across projects.** The same chain made 424
+  visits to 49 distinct modules. The longer session compiled each once
+  and still ran kernel checks on every submission. A fresh audit started
+  empty. Reuse must account for source edits, changes to transitive imports
+  and toolchain changes. Each project's goal matches must be recomputed.
+  [Group known targets](exchange.md#export) in one project. Revisit reuse
+  if rebuilding earlier modules dominates sequential work and independent
+  replay reproduces each report after edits and failures. See
+  [D23](#d23-bind-lean-targets-and-groups-in-a-versioned-export).
+- **Precomputed type tables.** A worker without a compiler image loaded
+  printed types for 534 standard library declarations. Median Poisson
+  creation plus replay took 2.88 s with the table and 3.11 s without it.
+  Only four of eight planned rounds finished. A stale table can change
+  the recorded report even when the kernel verdict is correct. Revisit if
+  printing dominates and the current environment can validate the text.
+
+**Rejected for the project verifier**
+
+- **A special path for generated proofs.** The prototype reconstructed
+  generated files byte for byte and used a tactic whitelist. Hand-written
+  projects and tactics such as `simp` and `omega` took the ordinary path.
+  A wider test filter matched the ordinary importer's outcomes and record
+  IDs on eleven inputs, including deliberate failures. Both paths would
+  need retesting with each exporter or Lean change. Reconsider only with
+  a general way to establish which inputs elaboration can observe,
+  including custom syntax and other files.
+- **Extracting and patching compiler internals.** The build copied fragments
+  from four Lean source files and rewrote import and frontend code to reuse
+  selected extension state. Source edits can break the build, and changed
+  extension semantics can silently change elaboration. The study did not
+  isolate a gain from these patches. Revisit import reuse through a
+  supported Lean API with checks against ordinary compilation.
+- **Saved memory snapshots.** Over eight rounds, median Poisson creation
+  plus replay took 2.24 s with a saved image of Lean's `Init` environment
+  and 2.50 s rebuilding it. Both variants used precomputed types. Native
+  closures tie the image to the exact binary and libraries. Treat it as
+  executable code and never load it from a study or handoff. Reconsider
+  if initialization dominates and Lean provides a verifiable format.
+- **A Lean-specific record cache.** During creation the experiment reread
+  project and declaration files and reused validation for identical bytes.
+  Poisson creation took 1.85 s with ordinary reads and 1.40 s with reuse
+  in one run each. Replay used fresh reads. No support decision was cached.
+  A second implementation of record checks risks diverging from
+  [D21's inventory rules](#d21-check-a-selected-argument-at-an-independently-supplied-pin).
+  The separate storage work on `dm/graph-storage` covers batched publication
+  and independent inventory checks in D28 and D29. Revisit validation reuse
+  in the store if repeated checks still dominate.
+- **Restoring the retired comparator.** The tuned comparator overlapped
+  challenge and solution builds, reused library work and ran six checkers
+  in parallel. Across twelve rounds on eight cores, median Poisson creation
+  plus replay fell from 15.43 s with the original comparator to 2.81 s.
+  The checkers verify an implication. Praxic must still establish its
+  premises, as in [D12](#d12-check-a-conditional-theorem-separately-from-its-application).
+  Maintaining a second route would duplicate work without extending those
+  checks to ordinary Lean projects. Revisit as an explicit additional audit
+  if a study requires independent kernels and can record which implication
+  they checked.
 
 ## Other options under consideration
 
