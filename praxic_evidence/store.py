@@ -281,6 +281,17 @@ class Store:
         ):
             try:
                 info = os.stat(name, dir_fd=base, follow_symlinks=False)
+                # SQLite can unlink the rollback journal during stat(). Recheck
+                # the name so any replacement still gets validated below.
+                retries = 3
+                while (
+                    retries
+                    and name == "records.db-journal"
+                    and info.st_nlink == 0
+                    and stat.S_ISREG(info.st_mode)
+                ):
+                    retries -= 1
+                    info = os.stat(name, dir_fd=base, follow_symlinks=False)
             except FileNotFoundError:
                 if name == "records.db" and not create:
                     raise Error("not_initialized", "Missing records.db") from None

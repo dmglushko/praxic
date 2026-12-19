@@ -4,6 +4,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from praxic_evidence.store import Error, Store, canonical, digest, parse
 from tests.record_damage import record_db, replace_body
@@ -273,6 +274,28 @@ class StoreTest(unittest.TestCase):
         db.unlink()
         os.mkfifo(db)
         self.assertEqual(self.code(self.store.ids), "unsafe_path")
+
+    def test_journal_unlinked_during_stat(self):
+        journal = self.store.path / "records.db-journal"
+        real_stat = os.stat
+        with journal.open("wb") as file:
+            journal.unlink()
+            unlinked = os.fstat(file.fileno())
+
+        def race(name, **kwargs):
+            nonlocal pending
+            if name == journal.name and pending:
+                pending -= 1
+                return unlinked
+            return real_stat(name, **kwargs)
+
+        with patch("os.stat", race):
+            pending = 2
+            self.assertEqual(self.store.ids(), [])
+            self.assertFalse(pending)
+            journal.symlink_to(self.root / "outside")
+            pending = 2
+            self.assertEqual(self.code(self.store.add, "note", "s", {}), "unsafe_path")
 
     def test_database_and_sidecars_cannot_alias_other_files(self):
         secret = self.root / "outside"
