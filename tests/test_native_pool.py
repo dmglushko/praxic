@@ -641,6 +641,39 @@ class NativePool(unittest.TestCase):
         self.assertEqual(nodes["a"]["execution"], nodes["b"]["execution"])
         self.assertEqual(nodes["b"]["facts"]["affinity"], [CPUS[1]])
 
+    def test_command_overrun_is_not_charged_as_class_overhead(self):
+        from praxic_evidence.pool.state import SECOND
+
+        pool = self.pool([task("slow"), task("next", deps=["slow"])])
+        self.assertEqual(pool.run_local()["status"], "succeeded")
+        replay = pool.journal().state
+        for event in pool._read().history:
+            if event["op"] == "finish":
+                break
+            replay.apply(event)
+        # Simulate a 20s command despite a 1s estimate, with 100ms of
+        # wrapper work. The next task can still use the remaining time.
+        start = replay.running["slow"]["mono"]
+        run = event["result"]["execution"]
+        run.update(started_monotonic_ns=start, elapsed_ns=20 * SECOND)
+        end = event["result"]["end"] = start + 20 * SECOND + SECOND // 10
+        replay.apply(event)
+        self.assertEqual(replay.overheads["cpu"], SECOND // 10)
+        with patch("time.monotonic_ns", return_value=end):
+            self.assertEqual(planning.proposal(replay, event["worker"])["task"], "next")
+
+    def test_local_supplier_does_not_replan_for_a_running_task_without_demand(self):
+        pool = self.pool([task("one", "import time; time.sleep(0.2)\n" + OK)], limit=2)
+        plan = planning.plan
+
+        def check_demand(state, *args, **kwargs):
+            if "local_classes" in kwargs:
+                self.assertTrue(state.ready)
+            return plan(state, *args, **kwargs)
+
+        with patch.object(planning, "plan", side_effect=check_demand):
+            self.assertEqual(pool.run_local()["status"], "succeeded")
+
     def test_late_claim_must_cover_observed_wrapper_time_as_well_as_command_estimate(self):
         from praxic_evidence.pool.state import SECOND
 

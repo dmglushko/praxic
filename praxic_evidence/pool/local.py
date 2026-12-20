@@ -115,6 +115,7 @@ def run(pool, workers, cpus, devices, memory, *, timeout=None):
     allocations = {}
     seen = {}
     sweep = 0
+    planned_head = None
     before = set(state.workers)
     try:
         while True:
@@ -128,6 +129,7 @@ def run(pool, workers, cpus, devices, memory, *, timeout=None):
             exited = [proc for proc in allocations if proc.poll() is not None]
             if exited or now >= sweep:
                 runtime.recover(pool, journal, seen=seen)
+                planned_head = None  # exits free resources, time changes admission
                 sweep = now + min(0.5, state.manifest["lease_seconds"] / 3)
             joined = {w["pid"]: w for key, w in state.workers.items() if key not in before}
             for proc in exited:
@@ -148,7 +150,15 @@ def run(pool, workers, cpus, devices, memory, *, timeout=None):
             for proc in allocations:
                 if joined.get(proc.pid, {}).get("state") == "lost":
                     runtime._stop(proc)
-            if not (state.complete or state.stopped) and budget and len(allocations) < cap:
+            # Check subprocesses frequently. Rebuild the graph only for new
+            # demand, changed capacity or the periodic walltime check.
+            if (
+                not (state.complete or state.stopped)
+                and budget
+                and len(allocations) < cap
+                and (workers is not None or (state.ready and planned_head != journal.head))
+            ):
+                planned_head = journal.head
                 pending = [
                     wc.name
                     for proc, (wc, _, _) in allocations.items()
