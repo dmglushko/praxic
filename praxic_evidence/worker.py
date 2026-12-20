@@ -584,15 +584,25 @@ def _run(store, request, attempt, staging, launcher=None):
             error=_describe(exc),
             elapsed_ns=time.monotonic_ns() - start,
         )
+
+    def stop_launcher():
+        _block_signals()
+        if stop:
+            with suppress(Exception):
+                stop[0]()
+
     try:
         try:
             renew = getattr(store, "renew_timeout", None)
-            timed_out = capture._collect(proc, attempt["timeout_ms"], output, renew=renew)
+            timed_out = capture._collect(
+                proc,
+                attempt["timeout_ms"],
+                output,
+                renew=renew,
+                on_timeout=stop_launcher if stop else None,
+            )
         except BaseException as exc:  # noqa: BLE001 - recorded as interrupted
-            _block_signals()
-            if stop:
-                with suppress(Exception):
-                    stop[0]()
+            stop_launcher()
             capture._kill(proc)
             proc.wait()
             return _fields(

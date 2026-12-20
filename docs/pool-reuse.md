@@ -111,8 +111,16 @@ A live producer worker keeps its claim however long its command runs.
 | --- | --- |
 | Ticket written, writer died before linking its start | The fencing event takes the ticket's position. The follower writes its own ticket and runs the command. |
 | Command running, worker lost | A `repeatable` task returns to `ready` and the follower runs it. Otherwise the producer task is `unknown_outcome` and the follower records `shared_unknown_outcome` without launching. |
-| Command succeeded, decision pending or running | The follower waits for a live worker or a queued replacement. If neither appears within one producer lease, it runs the command only when both tasks are `repeatable`. Otherwise it records `shared_unknown_outcome`. |
+| Command succeeded, decision pending or running | The follower waits for the current claim, a compatible active worker or a queued replacement. If none appears within one producer lease, it runs the command only when both tasks are `repeatable`. Otherwise it records `shared_unknown_outcome`. |
 | Command succeeded, decision failed or was cancelled | A new execution requires both tasks to be `repeatable`. Otherwise the follower records `shared_unknown_outcome`. |
+| Producer queue directory removed before reuse | The follower can skip the old ticket only when the ticket and the follower both declare the work `repeatable`. Otherwise it records `shared_unknown_outcome` without executing the command. |
+
+Each pending decision gets a separate grace period. A draining worker
+can finish its own claim but cannot take a new decision. An active worker
+must meet the decision's host, node count and memory requirements.
+Keep producer queues until all followers have published. A follower that
+already accepted a result can still need that queue to import its evidence.
+A missing file in an existing queue remains an error.
 
 For a replacement to count, it must have a job ID, be able to run the
 decision and have no previous worker or cancellation request. The

@@ -116,6 +116,16 @@ from pathlib import Path
 here = Path(__file__).parent
 with (here / 'scancel.calls').open('a') as f:
     print(' '.join(sys.argv[1:]), file=f)
+# Check the launcher's state before killing its children can make it exit.
+try:
+    pid = (here / 'srun.pid').read_text()
+    alive = Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()[0] != 'Z'
+except (FileNotFoundError, ProcessLookupError):
+    alive = False
+with (here / 'scancel.srun').open('a') as f:
+    print('alive' if alive else 'ended', file=f)
+if list((here.parent / 'shared' / 'steps').glob('*/command.json')):
+    (here / 'command-present').touch()
 if (here / 'slow-cancel').exists() and '--quiet' in sys.argv:
     import time
     with (here / 'timeline').open('a') as f:
@@ -129,14 +139,6 @@ for pid in step.read_text().split() if step.exists() else ():
         os.kill(int(pid), signal.SIGKILL)
     except ProcessLookupError:
         pass
-# Was the step's srun still running, not even a zombie, when it was cancelled?
-try:
-    pid = (here / 'srun.pid').read_text()
-    alive = Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()[0] != 'Z'
-except (FileNotFoundError, ProcessLookupError):
-    alive = False
-with (here / 'scancel.srun').open('a') as f:
-    print('alive' if alive else 'ended', file=f)
 """
 
 _RANK = """
@@ -320,8 +322,10 @@ class MultiNodePool(unittest.TestCase):
         self.assertEqual(report["status"], "failed")
         cancelled = (self.bin / "scancel.calls").read_text().split()
         self.assertEqual(cancelled, ["--quiet", "412.0"])
-        # A timeout kills srun first, then cancels the step it reported.
-        self.assertEqual((self.bin / "scancel.srun").read_text().split(), ["ended"])
+        # A late rank must see a withdrawn command before srun is killed.
+        self.assertFalse((self.bin / "command-present").exists())
+        self.assertEqual((self.bin / "scancel.srun").read_text().split(), ["alive"])
+        self.assertEqual(list((self.spool / "steps").iterdir()), [])
 
     def test_rank_cpu_count_must_equal_cpus_per_rank(self):
         (self.bin / "wide").write_text("")

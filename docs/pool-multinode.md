@@ -208,14 +208,13 @@ interrupted or timed-out step can keep its CPUs after `srun` ended, until
 `scancel` takes effect. Slurm does not give those CPUs to another step
 meanwhile, but the check does not cover that interval.
 
-If the payload is interrupted, by `cancel --force`, the worker's walltime
-or the worker's death, it first withdraws the step by deleting
+If a command times out or the payload is interrupted by `cancel --force`,
+the worker's walltime or the worker's death, it first withdraws the step by deleting
 `command.json`. A rank that has written its report but not yet passed its
 final check then exits without starting the command. The payload reads the
 reports and runs `scancel --quiet JOB.STEP` with the `scancel` next to the
 pinned `srun`, while `srun` is still running, and only then kills `srun`.
-After a timeout `srun` is killed first and the step is cancelled right
-after. Only a step ID taken from a valid report of the worker's own job is
+Only a step ID taken from a valid report of the worker's own job is
 ever passed to `scancel`. A step that never wrote a report has no step ID
 to cancel, but its ranks cannot start the command after the withdrawal.
 Ending the job always ends its steps.

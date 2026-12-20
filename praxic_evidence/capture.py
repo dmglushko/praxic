@@ -464,7 +464,7 @@ def _result(request, execution, artifacts, *, duplicate):
     }
 
 
-def _collect(proc, timeout_ms, output, *, renew=None):
+def _collect(proc, timeout_ms, output, *, renew=None, on_timeout=None):
     """Read both pipes, keeping at most ``MAX_OUTPUT_BYTES`` each. Return True on timeout."""
     now = time.monotonic_ns
     limit = MAX_OUTPUT_BYTES
@@ -505,6 +505,8 @@ def _collect(proc, timeout_ms, output, *, renew=None):
                     break  # a descendant left the process group but holds a pipe open
             elif deadline is not None and moment >= deadline:
                 timed_out, killed = True, moment
+                if on_timeout is not None:
+                    on_timeout()
                 _kill(proc)
             elif exited is None:
                 if proc.poll() is not None:
@@ -532,6 +534,8 @@ def _collect(proc, timeout_ms, output, *, renew=None):
             if now() < deadline:
                 continue
             timed_out = True
+            if on_timeout is not None:
+                on_timeout()
             _kill(proc)
             break
     proc.wait()

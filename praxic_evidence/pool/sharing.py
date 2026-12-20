@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from ..records import require
-from ..store import canonical, digest, parse
+from ..store import Error, canonical, digest, parse
 from . import observers, planning, slurm
 from .journal import commit, read
 
@@ -63,7 +63,7 @@ class _Producer:
         # Heartbeat silence and idleness are timed on this worker's own clock.
         self.seen = {}
         self.swept = 0.0
-        self.stalled = None
+        self.stalled = {}
         self.queued = {}
 
     def _waiting_for_job(self, state, task, now):
@@ -93,25 +93,38 @@ class _Producer:
 
         now = time.monotonic()
         if now >= self.swept:
+            # A missing next event is also what a deleted queue looks
+            # like to an incremental reader. Check once per recovery pass.
+            self.pool.directory.stat()
             recover(self.pool, self.journal, seen=self.seen)
             self.swept = now + interval
         state = self.journal.refresh()
         verdict = _judge(state, prior, key)
         if verdict not in ("undecided", "busy"):
             return verdict
-        if state.live:
-            self.stalled = None
-            return "wait"
         if verdict == "undecided":
-            # Only the ticket's live writer could link that start.
-            return "void"
+            # A join or a lost-worker event at this position would void
+            # the ticket. Do not preempt a writer that can still link it.
+            return "wait" if state.live else "void"
+        name = prior["task"]
+        identity = name, prior["token"]
+        resources = state.resources(name)
+        if name in state.running or any(
+            w["state"] == "active"
+            and resources.host in (None, w["host"])
+            and resources.memory <= w["memory"]
+            and resources.fits(state.classes[w["class"]])
+            for w in state.live.values()
+        ):
+            # Even a draining worker can finish its current claim.
+            self.stalled.pop(identity, None)
+            return "wait"
         # A queued replacement can still run the decision. A stale Slurm
         # ledger alone must never keep another submission alive forever.
-        if self.stalled is None:
-            self.stalled = now
-        if self._waiting_for_job(state, prior["task"], now):
+        stalled = self.stalled.setdefault(identity, now)
+        if self._waiting_for_job(state, name, now):
             return "wait"
-        if now - self.stalled < state.manifest["lease_seconds"]:
+        if now - stalled < state.manifest["lease_seconds"]:
             return "wait"
         # The execution succeeded, but its stage is unfinished. Only work
         # that both queues declare repeatable may run a second time.
@@ -201,6 +214,7 @@ def _elect(journal, event, waits):
         "position": journal.length,
         "token": event.get("token"),
         "task": event["task"],
+        "repeatable": journal.state.tasks[event["task"]].repeatable,
     }
     index = 0
     while True:
@@ -239,49 +253,64 @@ def _elect(journal, event, waits):
             if position >= journal.length:
                 return event
             continue
-        producer = waits.producer(prior["directory"])
-        require(
-            producer.pool.submission == prior["submission"]
-            and producer.pool.manifest["study"] == plan["study"]
-            and producer.pool.manifest["sharing"] == plan["sharing"],
-            "Shared computation belongs to another study or directory",
-            "corrupt",
-        )
-        verdict = _judge(producer.journal.refresh(), prior, event["key"])
-        if verdict in ("undecided", "busy"):
-            repeatable = journal.state.tasks[event["task"]].repeatable
-            verdict = producer.settle(prior, event["key"], repeatable, waits.interval)
-        if verdict == "wait":
-            return None
-        if verdict == "void":
-            continue
-        if verdict == "unfinished":
-            task = journal.state.tasks[event["task"]]
-            if task.repeatable and producer.journal.state.tasks[name].repeatable:
-                continue
-            return _decline(event, prior)
-        if verdict == "decline":
-            return _decline(event, prior)
-        state = producer.journal.refresh(check=True)
-        row = state.nodes[name]
-        source = producer.pool
-        for key in row["outputs"].values():
-            pool.put_blob(source.blob(key))
-        # Pin the complete prefix before the follower can release any children.
-        # This also orders dependencies when two pools share work both ways.
-        accounting = slurm.accounting(source, workers=state.workers)
-        receipt = {"events": state.history, "slurm": accounting, "partial": True}
-        native = source.put_blob(canonical(receipt))
-        shared = {
-            "submission": source.submission,
-            "task": name,
-            "token": prior["token"],
-            "native": native,
-        }
-        result = dict(event, op="reuse", source={"shared": shared}, outputs=row["outputs"])
-        result.pop("token", None)
-        result.pop("error", None)
-        return result
+        try:
+            result = _follow(pool, event, prior, waits, ticket["repeatable"])
+        except (FileNotFoundError, Error):
+            # A discarded queue leaves its immutable ticket behind. A
+            # missing file in an existing queue is still a hard error.
+            try:
+                Path(prior["directory"]).stat()
+            except FileNotFoundError:
+                if ticket["repeatable"] and prior.get("repeatable") is True:
+                    continue
+                return _decline(event, prior)
+            else:
+                raise
+        if result != "void":
+            return result
+
+
+def _follow(pool, event, prior, waits, repeatable):
+    producer = waits.producer(prior["directory"])
+    source = producer.pool
+    require(
+        source.submission == prior["submission"]
+        and source.manifest["study"] == pool.manifest["study"]
+        and source.manifest["sharing"] == pool.manifest["sharing"],
+        "Shared computation belongs to another study or directory",
+        "corrupt",
+    )
+    name = prior["task"]
+    verdict = _judge(producer.journal.refresh(), prior, event["key"])
+    if verdict in ("undecided", "busy"):
+        verdict = producer.settle(prior, event["key"], repeatable, waits.interval)
+    if verdict == "wait":
+        return None
+    if verdict == "void":
+        return "void"
+    if verdict == "unfinished" and repeatable and producer.journal.state.tasks[name].repeatable:
+        return "void"
+    if verdict in ("decline", "unfinished"):
+        return _decline(event, prior)
+    state = producer.journal.refresh(check=True)
+    row = state.nodes[name]
+    for key in row["outputs"].values():
+        pool.put_blob(source.blob(key))
+    # Pin the complete prefix before the follower can release any children.
+    # This also orders dependencies when two pools share work both ways.
+    accounting = slurm.accounting(source, workers=state.workers)
+    receipt = {"events": state.history, "slurm": accounting, "partial": True}
+    native = source.put_blob(canonical(receipt))
+    shared = {
+        "submission": source.submission,
+        "task": name,
+        "token": prior["token"],
+        "native": native,
+    }
+    result = dict(event, op="reuse", source={"shared": shared}, outputs=row["outputs"])
+    result.pop("token", None)
+    result.pop("error", None)
+    return result
 
 
 def _decline(event, prior):

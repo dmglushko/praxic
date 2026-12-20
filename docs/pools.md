@@ -129,17 +129,20 @@ records a reservation at claim time and any later grants to that attempt.
 * `max_compute_seconds` counts core-seconds. Each command reserves its
   deadline times its cores per node times its nodes. A decision uses one
   core. When capacity is tight, workers divide the remaining time among
-  ready tasks up to the pool's CPU capacity. A command or decision can
-  reclaim unused time as peers finish, up to its original deadline.
+  ready tasks up to the pool's CPU capacity. When a peer finishes, new
+  tasks share the returned time with running commands and decisions
+  whose deadlines were shortened. Each can reclaim time up to its
+  original deadline.
   A command checks near its reserved deadline and can check again at
   expiry if another claim released capacity in the meantime.
   The estimate can still shorten a task's timeout. Command time excludes
   scheduler waits and idle workers. Cleanup after a deadline can take
   additional time. This limit cannot predict the cluster bill.
 * `max_storage_bytes` bounds new captures of declared outputs and the two
-  diagnostic streams. When reserving the maximum for every command would
-  prevent peers from starting, a worker requests the actual byte count
-  before writing each blob. Repeated bytes count again for each capture. It
+  diagnostic streams. In a parallel pool, a worker reserves the maximum
+  only if there is room for that amount on every CPU slot in the pool.
+  Otherwise it requests the actual byte count before writing each blob.
+  Repeated bytes count again for each capture. The limit
   excludes staged inputs, reused results, scratch space, logs and journal
   metadata. Use a filesystem quota to limit total disk use.
 

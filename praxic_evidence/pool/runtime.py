@@ -234,7 +234,7 @@ def recover(pool, journal, *, finished_jobs=(), seen=None):
         ended = job["job_id"] in finished_jobs
         cluster = job.get("cluster")
         if ended or (cluster and cluster == os.environ.get("SLURM_CLUSTER_NAME")):
-            _release(pool, state, a, cancel=not ended)
+            ranks.release(*_step_args(pool, state, a), cancel=not ended)
         else:
             # Keep the reports for a peer on the original cluster or a
             # later sync that confirms the job has ended.
@@ -455,18 +455,15 @@ def _claim(state, name, token):
     return next((c for c in state.nodes[name]["attempts"] if c["token"] == token), None)
 
 
-def _release(pool, state, a, *, cancel=True):
-    """Clean up after a multi-node wrapper that died before removing its step directory."""
-    if a is None or a["action"] != "execute" or "launch" not in a["request"]["conditions"]:
-        return
+def _step_args(pool, state, a):
+    """Snapshot the step identity before handing cleanup to a background thread."""
     w = state.workers[a["worker"]]
-    ranks.release(
+    return (
         ranks.step_folder(pool.directory, a["token"]),
-        w["launcher"],
+        dict(w["launcher"]),
         w["slurm"]["job_id"],
         a["request"]["conditions"]["launch"]["nodes"],
         ranks.srun_environment(),
-        cancel=cancel,
     )
 
 
@@ -475,10 +472,12 @@ def _shutdown(cleaner, pool, state, claim, proc):
     multi = claim and claim["action"] == "execute" and "launch" in claim["request"]["conditions"]
     if proc.poll() is None:
         proc.terminate()
+    step = _step_args(pool, state, claim) if multi else None
 
     def finish():
-        _reap(proc, ranks.STOP_SECONDS if multi else 2)
-        _release(pool, state, claim)
+        _reap(proc, ranks.STOP_SECONDS if step else 2)
+        if step:
+            ranks.release(*step)
 
     return cleaner.submit(finish)
 

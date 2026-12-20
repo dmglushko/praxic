@@ -14,20 +14,20 @@ from unittest.mock import patch
 
 from praxic_evidence import dispatch, worker
 from praxic_evidence.graph import View
-from praxic_evidence.pool import prepare, sharing, slurm
+from praxic_evidence.pool import Resources, prepare, sharing, slurm
 from praxic_evidence.store import Error, Store
 from tests.test_native_evidence import CONTENT
 from tests.test_native_pool import CPU, CPUS, OK, task, wait_until
 
 
-def ghost(pool, pid=2**30):
+def ghost(pool, pid=2**30, *, host=None):
     """Join a worker for a process that is already gone, as after SIGKILL."""
     journal = pool.journal()
     journal.refresh(check=True)
     me = worker._identity(os.getpid())
     wid = secrets.token_hex(16)
     info = {
-        "host": os.uname().nodename,
+        "host": host or os.uname().nodename,
         "pid": pid,
         "class": "cpu",
         "slurm": None,
@@ -55,7 +55,7 @@ class Sharing(unittest.TestCase):
         self.store = Store(self.root)
         self.store.init()
 
-    def plan(self, run, *tasks, **options):
+    def plan(self, run, *tasks, limit=1, **options):
         return prepare(
             self.store,
             "experiment",
@@ -64,7 +64,7 @@ class Sharing(unittest.TestCase):
             cwd=self.root,
             directory=self.root / run,
             classes=[CPU],
-            allocation_limit=1,
+            allocation_limit=limit,
             sharing=self.root / "shared",
             policy=CONTENT,
             **options,
@@ -182,6 +182,57 @@ class Sharing(unittest.TestCase):
         marker = self.root / name
         command = f"open({str(marker)!r},'a').write('!')\n" + OK
         return marker, command
+
+    def test_removed_queue_cannot_crash_followers_or_authorize_an_unsafe_repeat(self):
+        for owner, peer in ((False, True), (True, False), (True, True)):
+            with self.subTest(owner=owner, peer=peer):
+                tag = f"{owner}-{peer}"
+                marker, command = self.counted(f"launched-{tag}")
+                left = self.plan(f"left-{tag}", task("first", command, repeatable=owner))
+                self.assertEqual(left.run_local()["status"], "succeeded")
+                shutil.rmtree(left.directory)
+                right = self.plan(
+                    f"right-{tag}",
+                    task("again", command, repeatable=peer),
+                    task("other", OK + f"\n# {tag}"),
+                    failure_mode="continue_on_error",
+                )
+                result = right.run_local(timeout=15)
+                self.assertEqual(result["statuses"]["other"], "succeeded")
+                self.assertEqual(len(result["workers"]), 1)
+                if owner and peer:
+                    self.assertEqual(result["status"], "succeeded")
+                    self.assertEqual(marker.read_text(), "!!")
+                else:
+                    self.assertEqual(result["failures"], {"again": "shared_unknown_outcome"})
+                    self.assertEqual(marker.read_text(), "!")
+                report = right.publish(self.store)
+                self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
+    def test_missing_plan_in_an_existing_queue_is_not_permission_to_repeat(self):
+        left = self.plan("producer", task("first", repeatable=True))
+        self.assertEqual(left.run_local()["status"], "succeeded")
+        (left.directory / "plan.json").unlink()
+        right = self.plan("follower", task("again", repeatable=True))
+        journal, wid = ghost(right)
+        with self.assertRaises(FileNotFoundError):
+            sharing.propose(journal, wid, (), sharing.Waits(0))
+
+    def test_removed_queue_while_the_follower_is_already_waiting(self):
+        producer = self.plan("producer", task("first"))
+        journal, wid = ghost(producer, pid=os.getpid())
+        event, _ = sharing.propose(journal, wid, (), sharing.Waits(0))
+        self.assertTrue(journal.append(event))
+        follower = self.plan("follower", task("second"))
+        mine, me = ghost(follower, pid=os.getpid())
+        waits = sharing.Waits(0)
+        self.assertEqual(sharing.propose(mine, me, (), waits), (None, True))
+        shutil.rmtree(producer.directory)
+        refusal, waiting = sharing.propose(mine, me, (), waits)
+        self.assertFalse(waiting)
+        self.assertEqual(refusal["error"], "shared_unknown_outcome")
+        self.assertTrue(mine.append(refusal))
+        self.assertFalse(mine.state.nodes["second"]["attempts"])
 
     def test_follower_voids_a_ticket_whose_writer_died_before_start(self):
         marker, command = self.counted("launched")
@@ -310,6 +361,63 @@ class Sharing(unittest.TestCase):
         other = self.plan("other", task("second", command))
         self.assertEqual(other.run_local()["failures"], {"second": "shared_unknown_outcome"})
         self.assertEqual(marker.read_text(), "!")
+
+    @unittest.skipUnless(len(CPUS) >= 2, "requires two logical CPUs")
+    def test_pending_decisions_have_separate_grace_periods_and_compatible_workers(self):
+        release = self.root / "release"
+        command = (
+            "from pathlib import Path\nimport time\n"
+            f"while not Path({str(release)!r}).exists(): time.sleep(.01)\n" + OK
+        )
+        decision = self.root / "decision.py"
+        decision.write_text("def expand(task, outputs): return []\n")
+        host = Resources(host=os.uname().nodename)
+        pool = self.plan(
+            "producer",
+            task("here", command, expand=True, resources=host),
+            task("any", command + "\n# any", expand=True),
+            limit=2,
+            expand=decision,
+            lease_seconds=10,
+        )
+        owners = []
+        for cpu in CPUS[:2]:
+            proc = pool.start_worker("cpu", cpus=[cpu])
+            self.addCleanup(lambda p=proc: p.poll() is None and p.kill())
+            owners.append(proc)
+        wait_until(lambda: len(pool.status()["running"]) == 2)
+        for proc in owners:
+            proc.send_signal(signal.SIGUSR1)
+        wait_until(lambda: all(w["state"] == "draining" for w in pool.status()["workers"].values()))
+        release.touch()
+        for proc in owners:
+            self.assertEqual(proc.wait(timeout=10), 0)
+        self.assertEqual(pool.status()["statuses"], {"here": "deciding", "any": "deciding"})
+        journal, wid = ghost(pool, os.getpid(), host="another-host")
+        peer = sharing._Producer(pool.directory)
+        tickets = {
+            e["task"]: dict(e, position=i)
+            for i, e in enumerate(peer.journal.state.history)
+            if e["op"] == "start"
+        }
+
+        def settle(name, now):
+            ticket = tickets[name]
+            with patch.object(sharing, "time") as clock:
+                clock.monotonic.return_value = now
+                return peer.settle(ticket, ticket["key"], False, 0)
+
+        self.assertEqual(settle("here", 100), "wait")
+        self.assertEqual(settle("here", 111), "decline")
+        self.assertEqual(settle("any", 111), "wait")
+        self.assertTrue(
+            journal.append(
+                {"op": "drain", "at": time.time_ns(), "worker": wid, "reason": "walltime"}
+            )
+        )
+        self.assertEqual(settle("here", 112), "decline")
+        self.assertEqual(settle("any", 112), "wait")
+        self.assertEqual(settle("any", 123), "decline")
 
     def test_follower_waits_for_a_live_producer_beyond_its_lease(self):
         marker, go = self.root / "launches", self.root / "release"

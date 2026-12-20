@@ -211,6 +211,7 @@ class State:
         self.budget_skipped = None
         self.policy = spec.check_config(manifest)
         self.classes = {k: WorkerClass(**v) for k, v in manifest["classes"].items()}
+        self.slots = manifest["allocation_limit"] * max(w.cores for w in self.classes.values())
         self.tasks = {}
         self.nodes = {}
         self.outputs = {}
@@ -472,11 +473,10 @@ class State:
         )
 
     def _parallelism(self, claim):
-        if (self.budget.compute is None and self.budget.storage is None) or not self.ready:
+        if self.budget.compute is None or not self.ready:
             return 1
         # Bound competing reservations by the worker capacity of the pool.
-        slots = self.manifest["allocation_limit"] * max(w.cores for w in self.classes.values())
-        free = slots - sum(len(a["cpus"]) for a in self.running.values())
+        free = self.slots - sum(len(a["cpus"]) for a in self.running.values())
         return max(1, min(len(self.ready) + 1, free // len(claim["cpus"])))
 
     @property
@@ -1046,7 +1046,7 @@ class State:
         limit = 30000 if decision else row["request"]["timeout_ms"]
         claim["timeout_ms"] = min(limit, (claim["deadline"] - event["mono"]) // 10**6)
         self.budget.reserve(
-            claim, self.tasks[name].resources, self._parallelism(claim), active=len(self.running)
+            claim, self.tasks[name].resources, self._parallelism(claim), slots=self.slots
         )
         row["decisions" if decision else "attempts"].append(claim)
         self.running[name] = claim
@@ -1189,7 +1189,7 @@ class State:
 
     def _end(self, name, outcome, now, result=None, children=None):
         a = self.running.pop(name)
-        self.budget.settle(a, result)
+        self.budget.settle(a, result, self.running)
         if outcome in ("storage_budget", "compute_budget"):
             self.exhausted = outcome
         row, task = self.nodes[name], self.tasks[name]

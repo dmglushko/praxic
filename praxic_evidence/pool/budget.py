@@ -19,6 +19,7 @@ class Budget:
         self.storage = plan.get("max_storage_bytes")
         self.used_ns = self.reserved_ns = 0
         self.used_bytes = self.reserved_bytes = 0
+        self._renewing = set()
         self.max_allocations = plan["max_allocations"]
         self.extensions = []
 
@@ -51,14 +52,16 @@ class Budget:
     def free_bytes(self):
         return self.storage - self.used_bytes - self.reserved_bytes
 
-    def reserve(self, claim, resources, parallelism, *, active):
+    def reserve(self, claim, resources, parallelism, *, slots):
         weight = 1 if claim["action"] == "expand" else resources.cores * resources.nodes
         claim["compute_weight"] = weight
         if self.compute is not None:
-            # Share remaining time with peers. A long-running process can
-            # reclaim unused time up to its original deadline as peers exit.
+            # The first wave already divides its time across ready peers.
+            # When a peer returns time, new arrivals must also share it
+            # with the running claims that still need a renewal.
+            shares = parallelism + len(self._renewing)
             left = max(
-                1, (self.compute - self.used_ns - self.reserved_ns) // (parallelism * weight * MS)
+                1, (self.compute - self.used_ns - self.reserved_ns) // (shares * weight * MS)
             )
             if left < claim["timeout_ms"]:
                 claim.update(
@@ -74,8 +77,7 @@ class Budget:
             # tiny output cannot tie up the whole study's storage.
             claim["storage_limit"] = (
                 min(maximum, self.free_bytes)
-                if (parallelism == 1 and not active)
-                or self.free_bytes >= maximum * (parallelism + active)
+                if slots == 1 or self.free_bytes >= maximum * slots
                 else 0
             )
             self.reserved_bytes += claim["storage_limit"]
@@ -84,7 +86,8 @@ class Budget:
         if not claim.get("compute_limited"):
             return 0
         left = (self.compute - self.used_ns - self.reserved_ns) // (claim["compute_weight"] * MS)
-        return min(left, claim["timeout_ceiling_ms"] - claim["timeout_ms"])
+        shares = len(self._renewing) + (claim["token"] not in self._renewing)
+        return min((left + shares - 1) // shares, claim["timeout_ceiling_ms"] - claim["timeout_ms"])
 
     def grant(self, claim, unit, amount):
         """Validate against the current prefix before a writer races for the grant."""
@@ -116,8 +119,10 @@ class Budget:
             self.reserved_ns += amount * claim["compute_weight"] * MS
             claim["timeout_ms"] += amount
             claim["compute_limited"] = claim["timeout_ms"] < claim["timeout_ceiling_ms"]
+            if not claim["compute_limited"]:
+                self._renewing.discard(claim["token"])
 
-    def settle(self, claim, result):
+    def settle(self, claim, result, running):
         reserved = claim["timeout_ms"] * MS
         elapsed = reserved
         if result is not None:
@@ -128,6 +133,8 @@ class Budget:
         self.reserved_ns -= weight * reserved
         # The subprocess can take longer to reap than the deadline it was given.
         self.used_ns += weight * min(reserved, elapsed)
+        if self.compute is not None:
+            self._renewing = {a["token"] for a in running.values() if a.get("compute_limited")}
         size = claim.get("storage_limit", 0)
         self.reserved_bytes -= size
         # A failed capture may already have written some files whose hashes

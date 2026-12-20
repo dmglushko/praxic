@@ -842,3 +842,25 @@ shared submissions with a replacement job, polling adds a ledger write
 while Slurm confirms that the job is queued. This lets a follower wait
 through queue delays and still detect abandoned submissions. Revisit
 that cost if scheduler polling dominates filesystem traffic.
+
+### D34 follow-up. Make room for renewals and handle discarded producer queues
+
+With six core-seconds available, a newly released child took all the
+returned time. An older two-second reservation expired even though the
+commands needed less than five core-seconds in total. Share returned
+time with unfinished claims whose deadlines were shortened. The same
+four commands finished in three local trials using about 4.86 core-seconds
+each. A parallel pool also reserves small captures on demand even if
+only one task is ready. This can add journal writes for a serial chain.
+Revisit the estimates if those writes or short renewals dominate runs.
+
+A deleted producer directory used to crash the next worker that found
+its ticket. Store the producer's permission to repeat in the immutable
+ticket. Without both parties' permission a missing queue leaves an
+uncertain outcome. This assumes trusted writers and does not replace
+retention of a queue needed to publish a result. Revisit the protocol
+if sharing must outlive the group of concurrent submissions.
+
+The journal reader derives initial reservations from the plan and the
+event order. Use revision `5b56999` to replay budgeted trials made before
+this change. No queues were rewritten.

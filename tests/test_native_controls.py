@@ -339,6 +339,61 @@ class Controls(unittest.TestCase):
             kill.assert_not_called()
         self.assertEqual(checks, [910, 1000])
 
+    @unittest.skipUnless(len(CPUS) >= 3, "requires three logical CPUs")
+    def test_newly_released_child_leaves_time_for_an_older_claim_to_renew(self):
+        release, first, second = (self.root / name for name in ("release", "first", "second"))
+
+        def gated(path):
+            return (
+                "import time\nfrom pathlib import Path\n"
+                f"while not Path({str(path)!r}).exists(): time.sleep(.01)\n" + OK
+            )
+
+        pool = self.plan(
+            task("long", gated(release)),
+            task("early", gated(first)),
+            task("parent", gated(second)),
+            task("child", gated(release), deps=["parent"]),
+            classes=[WorkerClass("cpu", 3, 256, walltime=120)],
+            max_compute_seconds=60,
+        )
+        with ThreadPoolExecutor(1) as threads:
+            worker = threads.submit(pool.run_local, timeout=30)
+            try:
+                wait_until(lambda: set(pool._read().running) == {"early", "long", "parent"})
+                first.touch()
+                wait_until(lambda: set(pool._read().running) == {"long", "parent"})
+                second.touch()
+                wait_until(lambda: "child" in pool._read().running)
+                state = pool._read()
+                self.assertEqual(set(state.running), {"long", "child"})
+                self.assertFalse(state.ready)
+                self.assertGreater(state.budget.extra_ms(state.running["long"]), 1000)
+                self.assertGreater(state.running["child"]["timeout_ms"], 1000)
+            finally:
+                first.touch()
+                second.touch()
+                release.touch()
+            self.assertEqual(worker.result()["status"], "succeeded")
+        report = pool.publish(self.store)
+        self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
+    def test_one_ready_parent_does_not_reserve_all_capture_space_in_a_parallel_pool(self):
+        pool = self.plan(
+            task("parent"), task("child", deps=["parent"]), limit=4, max_storage_bytes=100
+        )
+        self.assertEqual(pool.run_local(timeout=15)["status"], "succeeded")
+        state = State(pool.manifest)
+        for event in pool._read().history:
+            state.apply(event)
+            if event["op"] == "start" and event["task"] == "parent":
+                self.assertEqual(state.budget.free_bytes, 100)
+                self.assertFalse(state.ready)
+                self.assertIn("child", state.waiting)
+        self.assertEqual(state.budget.used_bytes, 4)
+        self.assertEqual(state.budget.reserved_bytes, 0)
+        self.assertEqual(pool.publish(self.store)["budget"]["storage_used_bytes"], 4)
+
     def test_failed_output_set_cannot_refund_untracked_bytes(self):
         first = task("first")
         first.step["outputs"].append("z-missing")
