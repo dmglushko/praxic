@@ -7,8 +7,8 @@ failure history and per-reading usage. See [Lean projects](lean-projects.md)
 for the basic route and [replay](lean-projects.md#what-replay-checks) for the
 trust boundary.
 
-Export never runs Lean. Import compiles trusted sources offline with the
-Lean 4.37.0 release. Lean compilation can execute code.
+Export never runs Lean. Draft checks and imports compile trusted sources
+offline with Lean 4.37.0. Lean compilation can execute code.
 
 ## Start with the project client
 
@@ -29,6 +29,93 @@ The Lean kernel compares the type with the negative target. Inspect
 to require current support for this exact refutation. The claim itself does
 not acquire support or a withdrawal. The [core tests](../tests/test_core.py)
 check that an application to the positive target fails.
+
+## Try several proofs or group known targets
+
+If you know several targets up front, export them together and write the
+theorems in dependency order. A single import gives each theorem its own
+proof and justification. They share a project and a fresh replay build.
+Use separate imports if you need to publish each intermediate step.
+
+To try several proofs, check a batch of complete modules before writing
+the one you want. Use a new directory with the project client above.
+
+```python
+from pathlib import Path
+
+directory = Path("Pair")
+first = p.state("First", "True", scope="logic", lean=False)
+second = p.state("Second", "True ∧ True", scope="logic", lean=False)
+p.lean.export(directory, targets={"one": first, "two": second})
+
+prefix = """import Praxic
+open Praxic
+theorem a : one := True.intro
+theorem b : two := """
+candidates = [prefix + term for term in ("a", "⟨a, a⟩")]
+feedback = p.lean.check_drafts(directory, candidates, toolchain=lean)
+for draft in feedback:
+    print(draft.compiled, draft.output)
+
+# After reviewing the diagnostics, submit the second source for a fresh build.
+with (directory / "Draft.lean").open("x") as f:
+    f.write(candidates[1])
+result = p.lean.import_project(directory, toolchain=lean)
+assert result.statements["a"].id == first.id
+assert result.statements["b"].id == second.id
+```
+
+Skip `check_drafts` if you already know which source to import. It adds
+work for a first-try success. The JSON operation `lean.check_drafts` takes
+the same arguments. A successful request means the batch ran. Inspect each
+`compiled` flag and its `output` (up to 4096 characters plus a truncation
+marker). A module with `sorry` can compile.
+
+## Adapt a proof after each diagnostic
+
+Use a draft session when the next proof depends on Lean's response. Keep
+the Python process alive while editing. For example, start with the exported
+`Pair` directory and `prefix` above, before writing `Draft.lean`.
+
+```python
+with p.lean.draft_session(directory, toolchain=lean) as session:
+    source = prefix + "a"
+    diagnostic = session.check(source)
+    if not diagnostic.compiled:
+        print(diagnostic.output)
+        # The goal is a conjunction. Supply a proof of each side.
+        source = prefix + "⟨a, a⟩"
+        print(session.check(source).output)
+
+# Submit independently after reviewing the source.
+with (directory / "Draft.lean").open("x") as f:
+    f.write(source)
+result = p.lean.import_project(directory, toolchain=lean)
+```
+
+- Supply a complete module on each call. The base must contain at least
+  one Lean module and leave the top-level name `Draft.lean` free. Keep the
+  trusted toolchain unchanged during the session.
+- The first check builds the base. Later checks compare file names and
+  SHA-256 digests of captured inputs, including project configuration and
+  compiled Lake dependencies. A change rebuilds the entire base.
+  `session.reset()` forces a rebuild on the next call. Exiting the context
+  or calling `close()` drops the build and ends the session.
+- Each candidate gets a separate offline sandbox with read-only base
+  products and its own `Draft.lean` file. No process runs between checks.
+  The Python object belongs to one caller. Separate CLI requests cannot
+  share it. The batch API runs one disposable session per request.
+- A single check or a whole batch has a 90-second budget, including any
+  base build. Drafts require Linux memory-backed file descriptors and
+  `/usr/bin/stat` in addition to the [Lean prerequisites](lean-projects.md#lean-release-and-sandbox).
+  The base products together with their length headers must fit below
+  64 MiB. The same limit applies per captured output stream. A build or
+  operational failure stops the request and discards the base. A normal
+  compiler rejection returns feedback and leaves the base available.
+- Use only trusted sources. Drafts never publish evidence or alter your
+  files. A draft can succeed or fail differently from an import, for example
+  if a base module checks for the presence of the candidate. You can always
+  import directly. Import and replay start fresh.
 
 The operations below use the lower-level `Science` instance `g` and record IDs.
 See the [complete example](../examples/science/core.py) for a runnable project.

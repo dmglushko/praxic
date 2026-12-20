@@ -1,7 +1,7 @@
 """Build an ordinary Lean source tree and inspect its checked declarations.
 
-Only explicit import and replay call Lean. Both start from the captured bytes
-in a fresh copy of the offline Lean sandbox.
+Import and replay always start from the captured bytes in a fresh sandbox.
+Drafts use a separate sandbox for compiler feedback only.
 """
 
 import os
@@ -9,6 +9,7 @@ import re
 import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from .store import Error, canonical, parse
 
 PROTOCOL = "lean-project/v1"
 _CONFIG = {"lean-toolchain", "lakefile.toml", "lakefile.lean", "lake-manifest.json"}
-_LIBRARY = (".olean", ".olean.server", ".olean.private", ".ir")
+LIBRARY_SUFFIXES = (".olean", ".olean.server", ".olean.private", ".ir")
 
 
 def sources(path):
@@ -39,7 +40,7 @@ def sources(path):
                 files[relative] = file.read_bytes()
     for lib in path.glob(".lake/packages/*/.lake/build/lib/lean"):
         for file in lib.rglob("*"):
-            if file.name.endswith(_LIBRARY) and file.is_file():
+            if file.name.endswith(LIBRARY_SUFFIXES) and file.is_file():
                 require(file.resolve() == file.absolute(), f"Unexpected library symlink: {file}")
                 files[str(file.relative_to(path))] = file.read_bytes()
     return files
@@ -53,7 +54,7 @@ def _library_root(path):
         and parts[3:7] == (".lake", "build", "lib", "lean")
         and ".." not in parts
         and ":" not in str(path)
-        and path.name.endswith(_LIBRARY),
+        and path.name.endswith(LIBRARY_SUFFIXES),
         f"Invalid Lean library path {path}",
     )
     return str(Path(*parts[:7]))
@@ -97,7 +98,7 @@ def _order(names, headers):
                         "file": names[module],
                         "severity": "error",
                         "kind": "import_error",
-                        "message": _clip(text),
+                        "message": clip(text),
                     }
                     for text in entry["errors"]
                 ],
@@ -134,24 +135,29 @@ def _report(output, names):
 
 # File and module names are positional arguments, never shell source. Keep
 # project diagnostics (including #eval output) off the inspector's JSON stream.
-_BUILD = """
+COMPILE_MODULES = """
 while [ "$1" != -- ]; do
     printf '%s%s\\n' "praxic-stage: lean " "$1" >&2
     lean -o "${1%.lean}.olean" -i "${1%.lean}.ilean" "$1" >&2
     shift
 done
 shift
+"""
+_BUILD = (
+    COMPILE_MODULES
+    + """
 printf '%s\\n' "praxic-stage: kernel" >&2
 /inspect --check "$@" >&2
 printf '%s\\n' "praxic-stage: inspect" >&2
 exec /inspect "$@"
 """
+)
 
 # Diagnostics describe what Lean reported. A failed tactic, an unsolved goal or
 # a timeout never refutes a proposition, so every summary says so explicitly.
 _STAGE = "praxic-stage: "
 _LIMIT = 200
-_TEXT = 4096
+MESSAGE_LIMIT = 4096
 _MESSAGE = re.compile(
     r"(?P<file>[^\n:]+\.lean):(?P<line>\d+):(?P<column>\d+): "
     r"(?P<severity>error|warning|info)(?:\((?P<name>[^)\n]*)\))?: ?(?P<text>.*)"
@@ -170,8 +176,8 @@ _HEADER = re.compile(
 )
 
 
-def _clip(text):
-    return text if len(text) <= _TEXT else text[:_TEXT] + " …"
+def clip(text):
+    return text if len(text) <= MESSAGE_LIMIT else text[:MESSAGE_LIMIT] + " …"
 
 
 def _kind(severity, name, text):
@@ -230,7 +236,7 @@ def _summary(stage, messages, output=()):
         result["omitted_messages"] = len(messages) - _LIMIT
     output = [line for line in output if line.strip()]
     if output:
-        result["output"] = _clip("\n".join(output[-40:]))
+        result["output"] = clip("\n".join(output[-40:]))
     return result
 
 
@@ -261,13 +267,13 @@ def diagnostics(text, files=None, stage=None):
             "column": int(m["column"]),
             "severity": m["severity"],
             "kind": kind,
-            "message": _clip(body),
+            "message": clip(body),
         }
         if m["name"]:
             row["name"] = m["name"]
         goal = _goal(kind, body)
         if goal:
-            row["goal"] = _clip(goal)
+            row["goal"] = clip(goal)
         near = _near(files, m["file"], row["line"])
         if near:
             row["near_declaration"] = near
@@ -278,8 +284,27 @@ def diagnostics(text, files=None, stage=None):
     return result
 
 
-def _plain(text):
-    return "\n".join(line for line in text.splitlines() if not line.startswith(_STAGE))
+def compiler_failure(text, files, stage, returncode):
+    """Parse the full log before clipping the human-readable error."""
+    message = "\n".join(line for line in text.splitlines() if not line.startswith(_STAGE)).strip()
+    failure = Error("lean_import", message[-8192:] or f"Lean exited {returncode}")
+    failure.diagnostics = diagnostics(text, files, stage)
+    return failure
+
+
+def timeout_failure(message, partial, files, stage=None):
+    failure = Error("lean_timeout", message)
+    failure.diagnostics = {
+        **diagnostics(partial.decode(errors="replace"), files, stage),
+        "outcome": "timeout",
+    }
+    return failure
+
+
+def unavailable(message):
+    failure = Error("lean_unavailable", message)
+    failure.diagnostics = {**_summary("toolchain", []), "outcome": "toolchain"}
+    return failure
 
 
 def require_toolchain(toolchain):
@@ -309,22 +334,33 @@ def require_toolchain(toolchain):
             raise Error("lean_unavailable", f"Cannot start Lean. {exc}") from exc
 
 
-def inspect(files, toolchain, *, goals=(), timeout=lean_sandbox.TIMEOUT):
+def environment(files):
+    roots = {_library_root(Path(p)) for p in files if p.startswith(".lake/")}
+    return {**lean_sandbox.ENV, "LEAN_PATH": ":".join(["/lean/lib/lean", ".", *sorted(roots)])}
+
+
+def build_order(names, run):
+    """Check the pinned release and use Lean's parser to order local modules."""
+    if run("lean", "--version", stage="toolchain").strip() != lean_sandbox.VERSION:
+        failure = Error("lean_version", f"Expected {lean_sandbox.TOOLCHAIN}")
+        failure.diagnostics = {**_summary("toolchain", []), "outcome": "toolchain"}
+        raise failure
+    headers = run("lean", "--deps-json", *names.values(), stage="imports")
+    order = _order(names, parse(headers))
+    return {m: names[m] for m in order}
+
+
+@contextmanager
+def _workspace(files, toolchain, timeout, extra):
+    """Prepare a fresh sandbox and ask the pinned compiler for local build order."""
     names = modules(files)
     deadline = time.monotonic() + timeout
     with tempfile.TemporaryDirectory(prefix="praxic-import-") as directory:
         project = Path(directory)
         try:
-            roots = {_library_root(Path(p)) for p in files if p.startswith(".lake/")}
+            env = environment(files)
             toolchain = Path(toolchain).resolve(strict=True)
-            sandbox = lean_sandbox.command(
-                toolchain,
-                project,
-                {
-                    **files,
-                    ".inspector/goals.json": canonical(sorted(goals)),
-                },
-            )
+            sandbox = lean_sandbox.command(toolchain, project, {**files, **extra})
 
             def run(*args, stage=None, inspector=b""):
                 mount = ["--perms", "0555", "--ro-bind-data", "0", "/inspect"] if inspector else []
@@ -333,54 +369,34 @@ def inspect(files, toolchain, *, goals=(), timeout=lean_sandbox.TIMEOUT):
                     check=False,
                     cwd=project,
                     input=inspector,
-                    env={
-                        **lean_sandbox.ENV,
-                        "LEAN_PATH": ":".join(["/lean/lib/lean", ".", *sorted(roots)]),
-                    },
+                    env=env,
                     capture_output=True,
                     timeout=max(0, deadline - time.monotonic()),
                 )
                 if proc.returncode:
                     text = (proc.stderr + proc.stdout).decode(errors="replace")
-                    message = _plain(text).strip()
-                    failure = Error(
-                        "lean_import", message[-8192:] or f"Lean exited {proc.returncode}"
-                    )
-                    failure.diagnostics = diagnostics(text, files, stage)
-                    raise failure
+                    raise compiler_failure(text, files, stage, proc.returncode)
                 return proc.stdout
 
-            if run("lean", "--version", stage="toolchain").strip() != lean_sandbox.VERSION:
-                failure = Error("lean_version", f"Expected {lean_sandbox.TOOLCHAIN}")
-                failure.diagnostics = {**_summary("toolchain", []), "outcome": "toolchain"}
-                raise failure
-            headers = run("lean", "--deps-json", *names.values(), stage="imports")
-            order = _order(names, parse(headers))
-            try:
-                inspector = lean_sandbox.inspector(toolchain, deadline)
-            except Error as failure:
-                failure.diagnostics = {**_summary("toolchain", []), "outcome": "toolchain"}
-                raise
-            output = run(
-                "/bin/sh",
-                "-ec",
-                _BUILD,
-                "build",
-                *(names[m] for m in order),
-                "--",
-                *order,
-                inspector=inspector,
-            )
-            return _report(parse(output), names)
+            yield run, build_order(names, run), toolchain, deadline
         except subprocess.TimeoutExpired as exc:
-            failure = Error("lean_timeout", f"Lean project exceeded {timeout} seconds")
             partial = (exc.stderr or b"") + (exc.stdout or b"")
-            failure.diagnostics = {
-                **diagnostics(partial.decode(errors="replace"), files),
-                "outcome": "timeout",
-            }
-            raise failure from exc
+            raise timeout_failure(
+                f"Lean project exceeded {timeout} seconds", partial, files
+            ) from exc
         except OSError as exc:
-            failure = Error("lean_unavailable", f"Cannot start Lean project check. {exc}")
+            raise unavailable(f"Cannot start Lean project check. {exc}") from exc
+
+
+def inspect(files, toolchain, *, goals=(), timeout=lean_sandbox.TIMEOUT):
+    extra = {".inspector/goals.json": canonical(sorted(goals))}
+    with _workspace(files, toolchain, timeout, extra) as (run, names, release, deadline):
+        try:
+            inspector = lean_sandbox.inspector(release, deadline)
+        except Error as failure:
             failure.diagnostics = {**_summary("toolchain", []), "outcome": "toolchain"}
-            raise failure from exc
+            raise
+        output = run(
+            "/bin/sh", "-ec", _BUILD, "build", *names.values(), "--", *names, inspector=inspector
+        )
+        return _report(parse(output), names)

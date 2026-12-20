@@ -65,6 +65,7 @@ OPERATIONS = frozenset(
         "diff",
         "reproduce",
         "lean.export",
+        "lean.check_drafts",
         "lean.import_project",
         "lean.source",
         "lean.aliases",

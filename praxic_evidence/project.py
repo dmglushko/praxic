@@ -7,7 +7,16 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import bindings, dispatch, inspection, lean_graph, lean_sandbox, science_lean, selection
+from . import (
+    bindings,
+    dispatch,
+    inspection,
+    lean_drafts,
+    lean_graph,
+    lean_sandbox,
+    science_lean,
+    selection,
+)
 from .assessment import assess, report
 from .inspection import EvidenceView
 from .policy import Policy
@@ -198,6 +207,15 @@ class Lean:
                 groups=groups,
             )
         )
+
+    def draft_session(self, directory, *, toolchain):
+        """Reuse a disposable base build across adaptive checks in this Python process."""
+        return lean_drafts.DraftSession(directory, toolchain=toolchain)
+
+    def check_drafts(self, directory, candidates, *, toolchain):
+        """Get compiler feedback on alternative modules without creating evidence."""
+        with self.draft_session(directory, toolchain=toolchain) as session:
+            return session.check_drafts(candidates)
 
     def import_project(
         self, path, *, toolchain, scope=None, targets=None, reasoning=None, record_failure=False

@@ -142,7 +142,7 @@ scripts are in the [comparison revision](evaluation.md#reopen-a-comparison-imple
 
 The Slurm trial used a single CPU on one host. Revisit distributed execution
 with a representative workload that needs either per-stage accounting or
-shared allocations across many short tasks. [D32](#d32-share-allocations-and-publish-evidence-locally)
+shared allocations across many short tasks. [D34](#d34-share-allocations-and-publish-evidence-locally)
 adds that execution mode to Praxic.
 
 ## D18. Release ready stages under a local job limit
@@ -309,7 +309,7 @@ each worker handle many tasks. Doing so adds coordination and recovery
 work. Compare scheduling quality and maintenance effort after gathering
 results, without preset weights or performance thresholds. Revisit the
 target if allocation limits or representative workloads change. See
-[D32](#d32-share-allocations-and-publish-evidence-locally) for the first
+[D34](#d34-share-allocations-and-publish-evidence-locally) for the first
 native pool trials.
 
 ## D26. Keep one evidence graph, one Lean route and one runner
@@ -325,7 +325,7 @@ manager receipt verifiers and four Slurm bridges stayed after
 runner. Every change to the science graph had to be checked against all of
 them.
 
-The [native pool](#d32-share-allocations-and-publish-evidence-locally)
+The [native pool](#d34-share-allocations-and-publish-evidence-locally)
 extends the Praxic runner with a second scheduling mode. The retired
 manager adapters remain archived.
 
@@ -422,10 +422,11 @@ helper builds. Compare times only within each experiment.
   and still ran kernel checks on every submission. A fresh audit started
   empty. Reuse must account for source edits, changes to transitive imports
   and toolchain changes. Each project's goal matches must be recomputed.
-  [Group known targets](exchange.md#export) in one project. Revisit reuse
-  if rebuilding earlier modules dominates sequential work and independent
-  replay reproduces each report after edits and failures. See
-  [D23](#d23-bind-lean-targets-and-groups-in-a-versioned-export).
+  [Group known targets](exchange.md#try-several-proofs-or-group-known-targets)
+  in one project. Revisit reuse if rebuilding earlier modules dominates
+  sequential work and independent replay reproduces each report after
+  edits and failures. See [D23](#d23-bind-lean-targets-and-groups-in-a-versioned-export)
+  and the counterexample in [D32](#d32-share-lean-builds-only-within-a-batch-of-drafts).
 - **Precomputed type tables.** A worker without a compiler image loaded
   printed types for 534 standard library declarations. Median Poisson
   creation plus replay took 2.88 s with the table and 3.11 s without it.
@@ -654,7 +655,46 @@ task and allowing a payload to finish outside its recorded interval. These
 handpicked cases cover cache, dispatch, receipts and workflow evaluation
 only.
 
-## D32. Share allocations and publish evidence locally
+## D32. Share Lean builds only within a batch of drafts
+
+[D33](#d33-reuse-a-read-only-base-across-draft-checks) extends reuse across
+calls and isolates the candidates in a batch.
+
+**Adopted.** [Draft checks](exchange.md#try-several-proofs-or-group-known-targets)
+compile the base once for several alternatives. They return compiler messages
+and leave no records. Import still rebuilds all local modules and runs the
+kernel and inspector. Replay starts fresh too.
+
+A cache keyed by source and transitive imports reused a theorem after a file
+read by `include_str` changed. The kernel checked the old elaborated equality
+and a clean build rejected the new one. The [regression test](../tests/test_lean_drafts.py)
+changes that file after a successful draft and requires import to reject it.
+Revisit cross-project reuse only if every input to elaboration can be accounted
+for. When goals are known together, a single project already shares a build
+without depending on a cache.
+
+On a shared Linux host with Lean 4.37.0, six failed terms followed by a
+valid proof took a median 5.22 seconds with repeated imports, 2.71 with
+the experimental draft script and 2.79 with the public helper. Six rounds
+rotated all three paths. Each started with an exported goal and a prepared
+inspector, included fresh final import and produced the same project ID.
+Skip drafting for a known solution to avoid compiling it twice.
+
+## D33. Reuse a read-only base across draft checks
+
+**Adopted.** A [Python draft session](exchange.md#adapt-a-proof-after-each-diagnostic)
+builds the captured base once and checks each alternative in a fresh sandbox.
+The earlier batch let a rejected draft leave files for its successor. Separate
+sandboxes prevent that, and a real candidate file supports code that checks
+its own path. Import and replay have no access to the session.
+
+In the [prototype study](lean-incremental-study.md), reusing the base paid
+off after two failed attempts on a small example. Rebuilding the base from
+scratch on any captured change avoids tracking undeclared dependencies.
+Keep the session local to one Python process. Revisit the cost of copying
+base files if measurements on larger projects show that it dominates.
+
+## D34. Share allocations and publish evidence locally
 
 **Adopted.** The [workflow evaluation](../examples/workflow_evaluation/README.md)
 needs thousands of tasks, dynamic fan-out and a cap on jobs. The fixed
@@ -710,7 +750,7 @@ metadata costs at scale remain unmeasured. Revisit the transport if
 larger trials show lost progress or excessive contention. A network
 service for claim ordering remains an untested alternative.
 
-### D32 follow-up. Fail pinned work when its allocation ends
+### D34 follow-up. Fail pinned work when its allocation ends
 
 [Placement](pool-placement.md) adds single-node NUMA claims, worker class
 targets and `local_to` locality. A NUMA claim needs a class promise,
@@ -733,7 +773,7 @@ rule if pinned work is often lost to idle retirement on real clusters.
 An automatic upstream rerun for `repeatable` tasks remains an untested
 alternative.
 
-### D32 follow-up. Launch multi-node commands as steps from the batch host
+### D34 follow-up. Launch multi-node commands as steps from the batch host
 
 A multi-node worker is one Slurm job of the class's node count. Its worker
 stays on the batch host and starts each multi-node command as an exclusive
@@ -756,7 +796,7 @@ ranks reported left a cancelled Slurm step and an empty staging directory.
 The fake Slurm tests also kill a payload wrapper independently of its job.
 Remote memory accounting and multi-node GPU steps remain untested.
 
-## D33. Keep the local runners and use native pools for distributed work
+## D35. Keep the local runners and use native pools for distributed work
 
 The fixed local file graph has per-node locks and a small execution
 contract. The ordered workflow lets an interactive Python loop decide
@@ -795,7 +835,7 @@ The experimental native plan and receipt now include placement, budget
 and partial-publication fields. Use revision `c71f6f8` to inspect queues
 from the previous trial. Existing research data is left in place.
 
-## D34. Recover shared work and account for each active claim
+## D36. Recover shared work and account for each active claim
 
 Killing a producer between ticket creation and its journal entry left a
 follower waiting indefinitely. Let a waiting worker recover the producer
@@ -826,7 +866,7 @@ to Spack locks, worker interpreter paths and per-rank observations.
 Use revision `16483b7` to inspect the earlier trial. No existing research
 data was migrated.
 
-### D34 follow-up. Keep recovery safe across clusters
+### D36 follow-up. Keep recovery safe across clusters
 
 Two concurrent step cancellations under a slow fake controller ran
 serially and stopped the worker's heartbeats. Signal every payload
@@ -843,7 +883,7 @@ while Slurm confirms that the job is queued. This lets a follower wait
 through queue delays and still detect abandoned submissions. Revisit
 that cost if scheduler polling dominates filesystem traffic.
 
-### D34 follow-up. Make room for renewals and handle discarded producer queues
+### D36 follow-up. Make room for renewals and handle discarded producer queues
 
 With six core-seconds available, a newly released child took all the
 returned time. An older two-second reservation expired even though the
@@ -872,7 +912,7 @@ file identity before each lookup and reopen the plan when it changes.
 The extra metadata read avoids decoding the full plan on every poll.
 Revisit the check if shared filesystem metadata costs become significant.
 
-## D35. Defer the remaining Poisson scheduler and workflow comparisons
+## D37. Defer the remaining Poisson scheduler and workflow comparisons
 
 The [local workflow checks](../examples/workflow_evaluation/README.md)
 at Praxic `adf232b` and a locally modified Poisson `44ec91d` produced the
@@ -880,7 +920,7 @@ same 72 commands and 55 leaves with eight workers. Both runners recovered
 from worker loss in their respective tests. These checks establish basic
 behavior. They do not measure throughput or memory pressure at cluster scale.
 
-**Large declared outputs (resolved in D36).** A native command producing
+**Large declared outputs (resolved in D38).** A native command producing
 exactly 16 MiB succeeded. One extra byte caused `output_error`. Of 2,131
 HDF5 files in the local Poisson results, 137 exceeded that limit. The
 largest was 40,769,438 bytes.
@@ -907,9 +947,9 @@ largest was 40,769,438 bytes.
   inputs and failure scenarios. Compare verified results, utilization,
   wait times and total cost before choosing a runner on performance.
 
-## D36. Stream declared files and budget actual capture sizes
+## D38. Stream declared files and budget actual capture sizes
 
-D35 found that the diagnostic buffer size rejected real research files.
+D37 found that the diagnostic buffer size rejected real research files.
 The old implementation read complete files into memory, estimated storage
 from the same constant and loaded every output before calling an expansion
 function. These choices made file size part of scheduling and replay.
@@ -955,7 +995,7 @@ log. Keep them pending measurements. Alternatives below are untested.
 
 Step and task budgets, retries and worker walltimes already have caller
 overrides. Keep these separate from fixed implementation limits. The
-remaining Poisson comparisons in D35 stay deferred.
+remaining Poisson comparisons in D37 stay deferred.
 
 **Deferred test review.** Under concurrent suite load the live fail-fast
 check once observed `good_child`. It assumes delaying `good_root` by 250 ms
