@@ -365,6 +365,7 @@ def config(
     idle_seconds,
     starvation_seconds,
     slurm_mpi=None,
+    execution=None,
 ):
     classes = list(classes)
     if sharing is not None:
@@ -376,7 +377,7 @@ def config(
     require(len({c.name for c in classes}) == len(classes), "Duplicate worker class")
     plan = {
         "version": VERSION,
-        "execution": execution_settings(),
+        "execution": execution_settings() if execution is None else execution,
         "cache_slots": cache_slots,
         "study": study,
         "run_id": run_id,

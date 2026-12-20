@@ -63,7 +63,7 @@ _PR_SET_CHILD_SUBREAPER = 36
 # --- Public API ---------------------------------------------------------------
 
 
-def environment(cores: int, devices: list[str]) -> dict:
+def environment(cores: int, devices: list[str], *, thread_variables=None) -> dict:
     """Return the exact command environment for ``cores`` CPUs and ``devices``.
 
     The base capture environment plus every ``THREAD_VARIABLES`` entry set to
@@ -71,7 +71,12 @@ def environment(cores: int, devices: list[str]) -> dict:
     ``-1`` for none. Each device must appear verbatim in this process's
     inherited ``CUDA_VISIBLE_DEVICES``.
     """
-    env = command_environment(cores, devices, cuda_order=os.environ.get("CUDA_DEVICE_ORDER"))
+    env = command_environment(
+        cores,
+        devices,
+        cuda_order=os.environ.get("CUDA_DEVICE_ORDER"),
+        thread_variables=thread_variables,
+    )
     inherited = inherited_devices(os.environ.get("CUDA_VISIBLE_DEVICES"))
     outside = [d for d in devices if d not in inherited]
     require(
@@ -112,7 +117,9 @@ def command_environment(
     return env
 
 
-def check(request: dict, attempt: dict, cpus: list[int], devices: list[str]) -> dict:
+def check(
+    request: dict, attempt: dict, cpus: list[int], devices: list[str], *, thread_variables=None
+) -> dict:
     """Raise ``Error`` unless the placement and attempt fit this process; return the environment.
 
     Reads the inherited affinity and ``CUDA_VISIBLE_DEVICES`` of the calling
@@ -148,7 +155,7 @@ def check(request: dict, attempt: dict, cpus: list[int], devices: list[str]) -> 
     )
     outside = sorted(set(cpus) - os.sched_getaffinity(0))
     require(not outside, f"CPUs outside the inherited affinity: {outside}", "cpu_placement")
-    expected = environment(len(cpus), devices)
+    expected = environment(len(cpus), devices, thread_variables=thread_variables)
     require(
         request.get("environment") == expected,
         "request environment must equal payload.environment(len(cpus), devices)",
@@ -173,6 +180,8 @@ def run(
     staging_root=None,
     command=None,
     limits=None,
+    thread_variables=None,
+    grace_ns=None,
 ) -> dict:
     """Execute ``request`` once in this dedicated process and return its outcome.
 
@@ -198,7 +207,9 @@ def run(
         signal.signal(signum, worker._stop)
     signal.pthread_sigmask(signal.SIG_UNBLOCK, worker._STOP_SIGNALS)
     require(_threads() == 1, "run needs a single-threaded process", "invalid_runtime")
-    expected = check(request, attempt, cpus, devices)
+    expected = check(request, attempt, cpus, devices, thread_variables=thread_variables)
+    if grace_ns is None:
+        grace_ns = capture.GRACE_NS
     libc = worker._libc()
     if libc is not None:
         parent = os.getppid()
@@ -226,7 +237,8 @@ def run(
             request,
             attempt,
             environment=expected,
-            settle=_reap,
+            settle=lambda: _reap(grace_ns),
+            grace_ns=grace_ns,
             staging_root=staging_root,
             command=command,
             limits=limits,
@@ -302,10 +314,10 @@ def _children():
         return found
 
 
-def _reap():
+def _reap(grace_ns):
     """Kill and reap every remaining descendant once the command has ended."""
     worker._block_signals()
-    deadline = time.monotonic_ns() + capture.GRACE_NS
+    deadline = time.monotonic_ns() + grace_ns
     while True:
         for pid in _children():
             try:

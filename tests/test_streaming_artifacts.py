@@ -96,7 +96,8 @@ class StreamingArtifacts(unittest.TestCase):
     def test_a_file_cannot_grow_after_its_byte_grant(self):
         output = self.root / "out"
         output.write_bytes(b"a")
-        sizes = worker._output_sizes(self.root, ["out"])
+        sizes, error = worker._capture(None, self.root, {"outputs": ["out"]})
+        self.assertIsNone(error)
         output.write_bytes(b"ab")
         with patch.object(self.store, "put_stream", side_effect=AssertionError("unapproved")):
             outputs, error = worker._capture(

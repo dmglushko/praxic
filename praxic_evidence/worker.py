@@ -282,9 +282,9 @@ def _check_request(request, environment=None):
     require(outputs == sorted(outputs), "request outputs must be sorted")
     limit = request.get("output_limit")
     # Earlier local receipts pinned one shared 16 MiB limit in output_limit.
+    stream_limit = request.get("stream_limit", limit if limit == 16 << 20 else None)
     require(
-        request.get("stream_limit") == capture.MAX_STREAM_BYTES
-        or ("stream_limit" not in request and limit == 16 << 20),
+        type(stream_limit) is int and stream_limit > 0,
         "invalid diagnostic stream limit",
     )
     require(
@@ -471,6 +471,7 @@ def _execute(
     staging_root=None,
     command=None,
     limits=None,
+    grace_ns=None,
 ):
     """Stage, run and capture one request; ``store`` needs only ``blob`` and ``put_blob``.
 
@@ -502,7 +503,7 @@ def _execute(
         except (Error, OSError) as exc:
             _block_signals()
             return _fields(store, request, attempt, "launch_failed", error=_describe(exc))
-        return _run(store, request, attempt, staging, launcher, limits=limits)
+        return _run(store, request, attempt, staging, launcher, limits=limits, grace_ns=grace_ns)
     finally:
         try:
             if settle is not None:
@@ -567,7 +568,8 @@ def _child_setup(libc, worker):
         os._exit(127)  # the worker died before the request took effect
 
 
-def _run(store, request, attempt, staging, launcher=None, *, limits=None):
+def _run(store, request, attempt, staging, launcher=None, *, limits=None, grace_ns=None):
+    stream_limit = request.get("stream_limit", request.get("output_limit"))
     output = {name: [bytearray(), 0] for name in capture.STREAMS}
     setup = functools.partial(_child_setup, _libc(), os.getpid())
     argv, executable, env, *stop = launcher or (
@@ -613,6 +615,8 @@ def _run(store, request, attempt, staging, launcher=None, *, limits=None):
                 proc,
                 attempt["timeout_ms"],
                 output,
+                limit=stream_limit,
+                grace_ns=grace_ns,
                 update_timeout=limits.update_timeout if limits is not None else None,
                 on_timeout=stop_launcher if stop else None,
             )
@@ -642,17 +646,16 @@ def _run(store, request, attempt, staging, launcher=None, *, limits=None):
     outputs, error = {}, None
     truncated = [n for n in capture.STREAMS if output[n][1] > len(output[n][0])]
     sizes = None
+    if status == "succeeded" and not truncated and (reserve or len(request["outputs"]) > 1):
+        # Preflight the entire set before copying a prefix. A known-incomplete
+        # set can only contribute diagnostics to the storage budget.
+        sizes, error = _capture(None, staging, request)
     if reserve is not None:
-        sizes = (
-            _output_sizes(staging, request["outputs"])
-            if status == "succeeded" and not truncated
-            else {}
-        )
-        reserve(sum(sizes.values()) + sum(len(kept) for kept, _ in output.values()))
+        reserve(sum((sizes or {}).values()) + sum(len(kept) for kept, _ in output.values()))
     if status == "succeeded":
         if truncated:
-            error = f"{' and '.join(truncated)} exceeded {capture.MAX_STREAM_BYTES} bytes"
-        else:
+            error = f"{' and '.join(truncated)} exceeded {stream_limit} bytes"
+        elif error is None:
             outputs, error = _capture(store, staging, request, sizes=sizes)
         if error is not None:
             status = "output_error"
@@ -672,31 +675,12 @@ def _run(store, request, attempt, staging, launcher=None, *, limits=None):
     return fields
 
 
-def _output_sizes(staging, names):
-    """Measure the capturable prefix without following links or retaining open files."""
-    sizes = {}
-    root = os.open(staging, _DIR_FLAGS)
-    try:
-        for name in names:
-            *dirs, leaf = name.split("/")
-            try:
-                folder = _descend(root, dirs, create=False)
-                try:
-                    info = os.stat(leaf, dir_fd=folder, follow_symlinks=False)
-                finally:
-                    os.close(folder)
-            except OSError:
-                break  # _capture reports the exact failure on the normal read path.
-            if not stat.S_ISREG(info.st_mode):
-                break
-            sizes[name] = info.st_size
-    finally:
-        os.close(root)
-    return sizes
-
-
 def _capture(store, staging, request, *, sizes=None):
-    """Return ``({name: blob}, None)`` for every declared output, or ``({}, reason)``."""
+    """Validate all outputs, returning no entries on error.
+
+    With no store, return sizes for a single reservation. The capture pass
+    checks those sizes again before copying each file to the store.
+    """
     limit = request.get("output_limit")
     result = {}
     root = os.open(staging, _DIR_FLAGS)
@@ -733,7 +717,7 @@ def _capture(store, staging, request, *, sizes=None):
                     return {}, f"output size changed before capture: {name}"
                 if limit is not None and size > limit:
                     return {}, f"output exceeds {limit} bytes: {name}"
-                result[name] = store.put_stream(handle, size=size)
+                result[name] = size if store is None else store.put_stream(handle, size=size)
     finally:
         os.close(root)
     return result, None

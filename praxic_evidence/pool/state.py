@@ -689,7 +689,12 @@ class State:
             wc.numa_cores is None or max(len(e[1]) for e in layout) >= wc.numa_cores,
             "Allocation breaks its class NUMA promise",
         )
-        payload.command_environment(len(cpus), devices, cuda_order=w.get("cuda_order"))
+        payload.command_environment(
+            len(cpus),
+            devices,
+            cuda_order=w.get("cuda_order"),
+            thread_variables=self.manifest["execution"]["thread_variables"],
+        )
         check(
             isinstance(w["facts"], dict)
             and w["facts"].keys() <= set(self.policy.record) - observers.PER_TASK,

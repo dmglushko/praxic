@@ -93,10 +93,14 @@ def _execute(spool, data):
             libc.prctl(1, signal.SIGKILL, 0, 0, 0)
         if os.getppid() != data["parent"]:
             return
+        settings = data["execution"]
+        variables = settings["thread_variables"]
         if a["action"] == "expand":
             os.sched_setaffinity(0, a["cpus"])
             os.environ.clear()
-            os.environ.update(payload.command_environment(len(a["cpus"]), []))
+            os.environ.update(
+                payload.command_environment(len(a["cpus"]), [], thread_variables=variables)
+            )
             namespace = {"__name__": "praxic_pool_decision"}
             program = spool.blob(data["expand"])
             # The decision is a trusted program frozen by the submitter.
@@ -118,18 +122,23 @@ def _execute(spool, data):
                 a["cpus"],
                 a["devices"],
             )
+            options = {
+                "limits": limits,
+                "thread_variables": variables,
+                "grace_ns": settings["grace_ns"],
+            }
             try:
                 if "slurm" in data:
                     result = ranks.run(
                         spool,
                         spool.directory,
                         *args,
-                        limits=limits,
+                        **options,
                         memory=a["memory"],
                         **data["slurm"],
                     )
                 else:
-                    result = payload.run(spool, *args, limits=limits)
+                    result = payload.run(spool, *args, **options)
                 if limits is not None and limits.storage_exhausted:
                     result["storage_exhausted"] = True
             finally:
@@ -246,7 +255,8 @@ def recover(pool, journal, *, finished_jobs=(), seen=None, foreign=False):
             # bounded interval to publish its diagnostic or successful result.
             tokens = [a["token"] for a in state.running.values() if a["worker"] == wid]
             until = time.monotonic() + min(
-                capture.GRACE_NS / SECOND, state.manifest["lease_seconds"] / 4
+                state.manifest["execution"]["grace_ns"] / SECOND,
+                state.manifest["lease_seconds"] / 4,
             )
             while time.monotonic() < until and any(not pool.result(t).exists() for t in tokens):
                 time.sleep(0.01)
@@ -390,7 +400,9 @@ def _allocation(state, worker_class, cpus, devices, seconds, numa=None):
     if devices is None:
         devices = payload.inherited_devices(os.environ.get("CUDA_VISIBLE_DEVICES"))[: wc.gpu]
     require(len(devices) == wc.gpu, "Worker missing assigned GPUs", "cuda_placement")
-    payload.environment(len(cpus), devices)
+    payload.environment(
+        len(cpus), devices, thread_variables=state.manifest["execution"]["thread_variables"]
+    )
     os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(devices) or "-1"
     facts = state.policy.override(
         placement={**state.policy.placement, "cpus": cpus},
@@ -454,7 +466,12 @@ def _allocation(state, worker_class, cpus, devices, seconds, numa=None):
 
 def _launch(pool, state, name, log):
     a = state.running[name]
-    data = {"directory": str(pool.directory), "claim": a, "parent": os.getpid()}
+    data = {
+        "directory": str(pool.directory),
+        "claim": a,
+        "parent": os.getpid(),
+        "execution": state.manifest["execution"],
+    }
     if a["action"] == "expand":
         data.update(
             task=asdict(state.tasks[name]),
@@ -542,6 +559,10 @@ def _poll(pool, journal, processes, abort, cleaner, stopping):
     for token, (name, proc, channel) in list(processes.items()):
         a = state.running.get(name)
         current = a and token == a["token"]
+        if channel is not None and not current:
+            # A fenced wrapper can never receive another grant. Wake a pending
+            # capture before waiting for shutdown, even if it already started.
+            channel.close()
         if token in stopping:
             cause, future = stopping[token]
             if not future.done():

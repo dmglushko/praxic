@@ -5,7 +5,7 @@ import socket
 import tempfile
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -15,7 +15,7 @@ from praxic_evidence.policy import Policy
 from praxic_evidence.pool import Pool, Resources, WorkerClass, prepare, runtime
 from praxic_evidence.pool.budget import Budget, Limits
 from praxic_evidence.pool.state import State
-from praxic_evidence.store import Error, Store, parse
+from praxic_evidence.store import Error, Store, digest, parse
 from tests.test_native_evidence import CONTENT
 from tests.test_native_pool import CPU, CPUS, OK, task, wait_until
 
@@ -115,6 +115,26 @@ class Controls(unittest.TestCase):
         self.assertFalse(pool.publish(self.store)["workers"])
         with self.assertRaises(Error):
             pool.extend(20, reason="no")
+
+    def test_fenced_capture_wakes_before_shutdown_waits_for_the_wrapper(self):
+        for already_stopping in (False, True):
+            with self.subTest(already_stopping=already_stopping):
+                journal = Mock()
+                journal.state.running = {"task": {"token": "replacement"}}
+                journal.state.nodes = {"task": {"attempts": [{"token": "old"}]}}
+                cleanup = Future()
+                stopping = {"old": ("interrupted", cleanup)} if already_stopping else {}
+                channel, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
+                with channel, child, patch.object(runtime, "_shutdown", return_value=cleanup):
+                    processes = {"old": ("task", Mock(), channel)}
+                    # The wrapper sent its request before the claim was fenced.
+                    child.sendall(b"19")
+                    self.assertEqual(channel.recv(128), b"19")
+                    runtime._poll(None, journal, processes, None, None, stopping)
+                    child.setblocking(False)
+                    self.assertEqual(child.recv(128), b"")
+                    self.assertFalse(cleanup.done())
+                    self.assertIn("old", stopping)
 
     def test_force_cancel_can_still_reserve_space_for_diagnostics(self):
         started = self.root / "started"
@@ -438,16 +458,37 @@ class Controls(unittest.TestCase):
         self.assertEqual(state.budget.reserved_bytes, 0)
         self.assertEqual(pool.publish(self.store)["budget"]["storage_used_bytes"], 4)
 
-    def test_failed_output_set_cannot_refund_untracked_bytes(self):
-        first = task("first")
-        first.step["outputs"].append("z-missing")
-        pool = self.plan(first, max_storage_bytes=10)
-        self.assertEqual(pool.run_local()["budget"]["storage_used_bytes"], 2)
-        report = pool.publish(self.store)
-        (attempt,) = report["nodes"]["first"]["attempts"]
-        self.assertEqual(attempt["status"], "output_error")
-        self.assertEqual(report["budget"]["storage_reserved_bytes"], 0)
-        self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+    def test_incomplete_output_set_only_reserves_and_stores_diagnostics(self):
+        for name, setup, message, charge in (
+            ("missing", "", "missing output: z", 0),
+            ("directory", "os.mkdir('z'); print('ok')", "output is not a regular file: z", 3),
+            ("link", "os.symlink('out','z'); print(1)", "output is a symbolic link: z", 2),
+        ):
+            with self.subTest(name=name):
+                command = "import os; open('out','wb').write(b'unused output'); " + setup
+                first = task("first", command)
+                first.step["outputs"].append("z")
+                # The valid prefix may fit or exceed the remaining budget.
+                pool = self.plan(first, run=name, max_storage_bytes=10 if name == "missing" else 32)
+                result = pool.run_local(timeout=10)
+                self.assertEqual(result["budget"]["storage_used_bytes"], charge)
+                self.assertFalse((pool.directory / "blobs" / digest(b"unused output")).exists())
+                (attempt,) = pool._read().nodes["first"]["attempts"]
+                self.assertEqual(attempt["status"], "output_error")
+                self.assertEqual(attempt["result"]["execution"]["error"], message)
+                report = pool.publish(self.store)
+                self.assertEqual(report["budget"]["storage_reserved_bytes"], 0)
+                self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
+    def test_failure_after_capture_starts_cannot_refund_untracked_bytes(self):
+        budget = Budget({"max_allocations": 1, "max_storage_bytes": 10})
+        claim = {"action": "execute", "timeout_ms": 100, "timeout_ceiling_ms": 100}
+        budget.reserve(claim, Resources())
+        budget.grant(claim, "bytes", 7)()
+        result = {"execution": {"status": "output_error", "elapsed_ns": 10}, "captured_bytes": 1}
+        budget.settle(claim, result, {})
+        self.assertEqual(budget.used_bytes, 7)
+        self.assertEqual(budget.reserved_bytes, 0)
 
     def test_invalid_budget_values_are_rejected_before_staging(self):
         for field in ("max_compute_seconds", "max_storage_bytes"):

@@ -207,6 +207,23 @@ class NativeExperiments(unittest.TestCase):
         self.assertEqual((result.executor, result.extent), ("local", "saved_local_run"))
         self.assertEqual(self.project.snapshot(), pin)
 
+    def test_configure_and_launch_use_original_execution_settings(self):
+        from praxic_evidence import capture
+        from praxic_evidence.engines import payload
+
+        with (
+            patch.object(payload, "THREAD_VARIABLES", ("FROZEN_NUM_THREADS",)),
+            patch.object(capture, "MAX_STREAM_BYTES", 512),
+            patch.object(capture, "GRACE_NS", 500_000_000),
+        ):
+            plan = self.save()
+        # Real workers launch in new interpreters with today's defaults.
+        derived = plan.configure(allocation_limit=2)
+        self.assertEqual(derived.record.pool.execution, plan.record.pool.execution)
+        self.assertEqual(derived.configure().id, derived.id)
+        report = derived.run("changed")
+        self.assertEqual(report.file("child", "reading.json").read_bytes(), b'{"value":7}')
+
     def test_configure_changes_cluster_settings_but_not_frozen_materials(self):
         plan = self.save(sharing=str(self.home / "shared"))
         big = px.WorkerClass("big", 2, 256, walltime=600, python=sys.executable, account="lab")

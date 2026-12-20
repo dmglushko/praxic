@@ -25,7 +25,9 @@ def _limits(pool, cpus, devices, memory):
     )
     if devices is None:
         devices = payload.inherited_devices(os.environ.get("CUDA_VISIBLE_DEVICES"))
-    payload.environment(len(cpus), devices)
+    payload.environment(
+        len(cpus), devices, thread_variables=pool.manifest["execution"]["thread_variables"]
+    )
     bound = payload.memory_limit_mib()
     if memory is not None:
         require(type(memory) is int and memory > 0, "Invalid local memory limit")

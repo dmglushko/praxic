@@ -366,7 +366,7 @@ def _execute(store, study, request):
         )
         return _result(request, execution, _artifacts(store, study, execution, {}), duplicate=False)
     try:
-        timed_out = _collect(proc, request["timeout_ms"], output)
+        timed_out = _collect(proc, request["timeout_ms"], output, limit=request["stream_limit"])
     except BaseException:
         _kill(proc)
         proc.wait()
@@ -472,10 +472,15 @@ def _result(request, execution, artifacts, *, duplicate):
     }
 
 
-def _collect(proc, timeout_ms, output, *, update_timeout=None, on_timeout=None):
-    """Read both pipes, keeping at most ``MAX_STREAM_BYTES`` each. Return True on timeout."""
+def _collect(
+    proc, timeout_ms, output, *, limit=None, grace_ns=None, update_timeout=None, on_timeout=None
+):
+    """Drain both pipes up to the request's per-stream limit. Return True on timeout."""
     now = time.monotonic_ns
-    limit = MAX_STREAM_BYTES
+    if limit is None:
+        limit = MAX_STREAM_BYTES
+    if grace_ns is None:
+        grace_ns = GRACE_NS
     started = now()
     deadline = None if timeout_ms is None else started + timeout_ms * 1_000_000
 
@@ -501,7 +506,7 @@ def _collect(proc, timeout_ms, output, *, update_timeout=None, on_timeout=None):
         while selector.get_map():
             moment = now()
             if killed is not None:
-                if moment - killed > GRACE_NS:
+                if moment - killed > grace_ns:
                     break  # a descendant left the process group but holds a pipe open
             elif expired(moment):
                 timed_out = True
@@ -513,7 +518,7 @@ def _collect(proc, timeout_ms, output, *, update_timeout=None, on_timeout=None):
             elif exited is None:
                 if proc.poll() is not None:
                     exited = moment
-            elif moment - exited > GRACE_NS:
+            elif moment - exited > grace_ns:
                 killed = moment  # the program exited; stop descendants still holding its pipes
                 _kill(proc)
             wait = POLL_SECONDS

@@ -697,6 +697,20 @@ class NativePool(unittest.TestCase):
         # A previous scheduler could safely have admitted it without a buffer.
         replay.apply({**event, "mono": late, "timeout_ms": 1500})
 
+    def test_live_payload_enforces_the_prepared_stream_limit(self):
+        from praxic_evidence import capture
+
+        with patch.object(capture, "MAX_STREAM_BYTES", 3):
+            pool = self.pool([task("one", "print('1234')\n" + OK)])
+        self.assertEqual(pool.run_local()["status"], "failed")
+        run = pool.collect()["tasks"]["one"]["attempts"][0]["result"]["execution"]
+        self.assertEqual(run["status"], "output_error")
+        self.assertEqual(run["stdout_bytes"], 5)
+        self.assertEqual(pool.blob(run["stdout_blob"]), b"123")
+        self.assertIn("exceeded 3 bytes", run["error"])
+        report = pool.publish(self.store)
+        self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
     def test_replay_does_not_depend_on_live_policy_or_later_runner_defaults(self):
         from praxic_evidence import capture
         from praxic_evidence.engines import payload

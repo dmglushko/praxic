@@ -457,6 +457,8 @@ def run(
     srun_env,
     observe=None,
     limits=None,
+    thread_variables=None,
+    grace_ns=None,
     installed=False,
 ):
     """The multi-node counterpart of payload.run, from the worker's batch host.
@@ -497,14 +499,21 @@ def run(
             }
             data.update(environment=request["environment"], cwd=staging, observe=observe)
             (folder / "command.json").write_bytes(canonical(data))
-            args = step_arguments(
-                launcher, folder, cond, memory, memory_mode, installed=installed
-            )
+            args = step_arguments(launcher, folder, cond, memory, memory_mode, installed=installed)
             window.append(time.monotonic_ns())
             return args, launcher["executable"], srun_env, stop
 
         result = payload.run(
-            blobs, request, attempt, cpus, devices, staging_root=folder, command=command, limits=limits
+            blobs,
+            request,
+            attempt,
+            cpus,
+            devices,
+            staging_root=folder,
+            command=command,
+            limits=limits,
+            thread_variables=thread_variables,
+            grace_ns=grace_ns,
         )
         run_fields = result["execution"]
         if window:

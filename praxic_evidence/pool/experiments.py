@@ -154,10 +154,11 @@ def settings(store, row, policy, changes):
         classes,
         merged.pop("allocation_limit"),
         policy=policy,
+        execution=pool["execution"],
         **merged,
     )
     result = {k: v for k, v in config.items() if k not in {"study", "run_id", "policy"}}
-    # Keep the archived bytes and pins exactly. Only execution settings change.
+    # Deriving a plan preserves its archived bytes and original execution defaults.
     result.update({k: pool[k] for k in MATERIALS})
     return result
 
