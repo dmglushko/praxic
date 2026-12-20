@@ -68,7 +68,7 @@ launching after a failed producer. Use a [policy](policies.md) such as
 For a [multi-node step](pool-multinode.md) the allocation worker records
 the observations used to look up the request. Each launched rank also
 probes its own host and CPU mask. A missing required rank observation or
-a mismatch on a selected field prevents a successful result. A cache
+a mismatch on a matched node property prevents a successful result. A cache
 hit launches no ranks and preserves the producer's rank evidence.
 
 An unreadable library, stale Spack binding or unavailable requested hwloc

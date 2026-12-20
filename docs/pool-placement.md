@@ -105,7 +105,8 @@ fails before launch. Give producers of machine-local state the `fresh`
 [reuse policy](policies.md) to ensure a new execution.
 
 The planner holds the producer's allocation while a decision can add
-local children or an unfinished child still needs it. The worker waits
+local children or an unfinished child still needs it. This includes a
+ready alias awaiting a potential hit for a pinned child. The worker waits
 through gaps between submitter polls when another allocation can make
 progress. The local launcher checks which classes can fit alongside
 the worker. If no other work can proceed, a pin alone cannot keep an
@@ -133,7 +134,7 @@ external effects are safe to repeat.
 `pool inspect` replays the journal using only the local store. Each join
 must partition its CPUs into node groups and keep its class promise. Each
 claim must use exactly the CPUs given by the rule above, match its
-`worker_class` and, for `local_to`, use the upstream's recorded worker. A
+`worker_class` and, for `local_to`, use the original producer's worker. A
 locality failure must follow from the recorded worker states. A moved
 claim or a claim spread across nodes makes the receipt invalid.
 

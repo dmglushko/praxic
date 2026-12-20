@@ -327,6 +327,15 @@ The published snapshots matched offline inspection on a separate Linux
 host. Production-scale profiling and recovery during a network partition
 remain unmeasured.
 
+### Tight local budgets
+
+Eight single-core workers started eight commands behind a common release
+file. Every command wrote two bytes with a pool limit of 96 core-seconds.
+With 16 bytes of capture capacity all eight finished successfully. With
+13 bytes six succeeded and two exceeded the storage budget. The journal
+charged 12 bytes and released all reservations. Both published reports
+matched offline inspection.
+
 ## Baseline and remaining decisions
 
 These results came from one Linux host with Python 3.14.4, Praxic

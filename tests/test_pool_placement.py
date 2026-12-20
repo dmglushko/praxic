@@ -335,9 +335,13 @@ class PoolPlacement(unittest.TestCase):
             classes=[x, y],
             limit=2,
             policy=CONTENT,
+            idle_seconds=0,
         )
         first = self.launch(pool, "x", CPUS[:1])
         wait_until(lambda: pool.status()["statuses"]["a"] == "succeeded")
+        # The alias has not been looked up yet. Its child will need x.
+        time.sleep(0.25)
+        self.assertIsNone(first.poll())
         second = self.launch(pool, "y", CPUS[1:2])
         for proc in (first, second):
             self.assertEqual(proc.wait(timeout=10), 0)

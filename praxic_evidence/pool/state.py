@@ -230,6 +230,7 @@ class State:
         # Tasks that must share the allocation of an upstream, by upstream
         # and, once released, by the worker that ran it.
         self.local = defaultdict(list)
+        self.content_slots = defaultdict(set)
         self.expanding = set()
         self.pins = defaultdict(list)
         self.workers = {}
@@ -365,6 +366,37 @@ class State:
         for name in self.pins.get(wid, ()):
             self._check_pin(name)
 
+    def _possible_owners(self, name):
+        """A ready alias may still need the allocation that supplied its cache entry."""
+        task = self.tasks[name]
+        rule = self.policy.reuse.get(task.step["name"], self.policy.reuse.get("*", {}))
+        if rule.get("mode") not in ("content", "named", "read_only"):
+            return
+        if "cache_name" in rule:
+            cached = self.bindings.get(flow_cache.pool_slot(rule, None))
+            if cached and (origin := cached["source"].get("task")) is not None:
+                yield self._producer_worker(origin)
+            return
+        for key in self.content_slots.get(tuple(task.step["argv"]), ()):
+            origin = self.bindings[key]["source"]["task"]
+            if self.tasks[origin].resources.nodes != task.resources.nodes:
+                continue
+            attempt = self.nodes[origin]["attempts"][-1]
+            wid = attempt["worker"]
+            if self.workers[wid]["state"] != "active":
+                continue
+            # Test a possible hit using the producer's observations without
+            # probing a different worker. The actual lookup still runs there.
+            _, policy, candidate = self.identify(
+                name,
+                wid,
+                attempt["cpus"],
+                attempt["devices"],
+                observed=attempt["request"]["observed"],
+            )
+            if not policy["missing"] and candidate == key:
+                yield wid
+
     def held(self):
         """Unfinished, still viable tasks that must run on each worker.
 
@@ -392,15 +424,20 @@ class State:
             ):
                 dead.add(name)
         for upstream, consumers in self.local.items():
-            if self.nodes[upstream]["status"] != "succeeded":
+            status = self.nodes[upstream]["status"]
+            if status == "succeeded":
+                owners = [self._producer_worker(upstream)]
+            elif status == "ready":
+                owners = self._possible_owners(upstream)
+            else:
                 continue
-            wid = self._producer_worker(upstream)
-            if wid is None:
-                continue
-            for name in consumers:
-                status = self.nodes[name]["status"]
-                if status in ("waiting", "ready", "blocked") and name not in dead:
-                    result[wid].append(name)
+            for wid in owners:
+                if wid is None:
+                    continue
+                for name in consumers:
+                    status = self.nodes[name]["status"]
+                    if status in ("waiting", "ready", "blocked") and name not in dead:
+                        result[wid].append(name)
         return result
 
     @property
@@ -1031,6 +1068,8 @@ class State:
                 if "cache_name" in row["request"]:
                     entry["identity"] = flow_cache.identity(row["request"])
                     entry["observed"] = row["request"]["observed"]
+                else:
+                    self.content_slots[tuple(row["request"]["argv"])].add(slot)
                 self.bindings[slot] = entry
             # Reconsider followers after an investigated retry, even if a
             # different assignment changed the producer's observed identity.
