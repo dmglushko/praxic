@@ -12,6 +12,7 @@ from unittest.mock import patch
 from praxic_evidence import bindings, lineage
 from praxic_evidence import client as px
 from praxic_evidence.graph import View
+from praxic_evidence.pool import slurm
 from praxic_evidence.pool.experiments import verify
 from praxic_evidence.science import Science
 from praxic_evidence.store import digest
@@ -382,7 +383,8 @@ class NativeExperiments(unittest.TestCase):
             patch.dict(os.environ, {"HOLD": "1"}),
             patch("praxic_evidence.bindings.time") as clock,
         ):
-            clock.monotonic.side_effect = [0, 0, 5]
+            # The first poll submits and the second sees the pending job.
+            clock.monotonic.side_effect = [0, 0, 0.5, 5]
             with self.assertRaises(px.Error) as raised:
                 self.project.reproduce(
                     run,
@@ -397,6 +399,26 @@ class NativeExperiments(unittest.TestCase):
         self.assertIn(str(queue), str(error))
         self.assertEqual(error.diagnostics["slurm"]["jobs"][0]["state"], "PENDING")
         self.assertEqual(len((tools / "sbatch.calls").read_text().splitlines()), 1)
+
+    def test_reproduction_does_not_submit_more_jobs_after_its_deadline(self):
+        run = self.save().run("seed")
+        with (
+            patch.object(slurm, "submit", return_value={"reason": "waiting", "jobs": []}) as submit,
+            patch("praxic_evidence.bindings.time") as clock,
+        ):
+            clock.monotonic.side_effect = [0, 0.8, 1.1]
+            with self.assertRaises(px.Error) as raised:
+                self.project.reproduce(
+                    run,
+                    self.home / "copy",
+                    snapshot=self.project.snapshot(),
+                    name="late",
+                    timeout=1,
+                    slurm={"directory": str(self.home / "queue"), "poll_seconds": 0.5},
+                )
+        self.assertEqual(raised.exception.code, "manager_timeout")
+        submit.assert_called_once()
+        self.assertAlmostEqual(clock.sleep.call_args.args[0], 0.2)
 
     def test_partial_reports_and_interrupted_launch_can_be_reopened(self):
         plan = self.save()

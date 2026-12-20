@@ -226,9 +226,11 @@ def recover(pool, journal, *, finished_jobs=(), seen=None):
                         "reason": "job ended" if terminal else "worker lost",
                     }
                 )
-        # A fenced multi-node step must not keep its CPUs or staging directory.
-        for a in steps:
-            _release(pool, state, a, cancel=not terminal)
+        # A heartbeat can win the race with a proposed loss. Only a
+        # committed loss gives a peer permission to stop the worker's steps.
+        if state.workers[wid]["state"] == "lost":
+            for a in steps:
+                _release(pool, state, a, cancel=not terminal)
 
 
 @contextmanager

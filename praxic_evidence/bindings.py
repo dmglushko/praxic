@@ -931,14 +931,16 @@ def launch_slurm(plan, name, directory, *, timeout=LAUNCH_TIMEOUT, poll_seconds=
             missed = missed + 1 if state["reason"] == "unconfirmed" else 0
             if state["reason"] not in ("waiting", "submitted", "unconfirmed") or missed >= 4:
                 break
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(remaining, poll_seconds))
+            if remaining <= 0 or time.monotonic() >= deadline:
                 raise DiagnosticError(
                     "manager_timeout",
                     f"Slurm workers did not finish within {timeout} seconds. "
                     f"Jobs may still be queued for {pool.directory}.",
                     {**_diagnostics(plan, name), "slurm": state},
                 )
-            time.sleep(poll_seconds)
         if not state["complete"]:
             raise DiagnosticError(
                 "incomplete_graph",

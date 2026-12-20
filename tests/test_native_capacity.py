@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic_evidence.pool import Resources, WorkerClass, planning, prepare, slurm
+from praxic_evidence.pool import Resources, WorkerClass, planning, prepare, runtime, slurm
 from praxic_evidence.store import Store
 from tests.test_native_pool import CPU, CPUS, OK, task, wait_until
 
@@ -119,6 +119,29 @@ class Capacity(unittest.TestCase):
         }
         journal.append({"op": "join", "worker": wid, "at": time.time_ns(), "info": info})
         return pool, journal, wid
+
+    def test_heartbeat_winning_a_recovery_race_keeps_steps_alive(self):
+        pool, journal, wid = self.occupied()
+        self.assertTrue(journal.append(planning.proposal(journal.state, wid)))
+        worker = journal.state.workers[wid]
+        seen = {
+            wid: (worker["heartbeat_ns"], time.monotonic() - pool.manifest["lease_seconds"] - 1)
+        }
+        append = journal.append
+
+        def race(event):
+            self.assertEqual(event["op"], "lost")
+            self.assertTrue(append({"op": "heartbeat", "worker": wid, "at": time.time_ns()}))
+            return False
+
+        with (
+            patch.object(journal, "append", side_effect=race) as fence,
+            patch.object(runtime, "_release") as release,
+        ):
+            runtime.recover(pool, journal, seen=seen)
+            fence.assert_called_once()
+            release.assert_not_called()
+        self.assertEqual(worker["state"], "active")
 
     def check_last_seat(self, pool, journal):
         self.assertEqual(pool.plan()["remaining_allocations"], 1)
