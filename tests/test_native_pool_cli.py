@@ -11,28 +11,7 @@ from unittest.mock import patch
 
 from praxic_evidence.pool import Pool
 from tests.cli import cli_process, run_cli
-
-_SBATCH = """
-import os, subprocess, sys
-from pathlib import Path
-options = dict(arg.split('=',1) for arg in sys.argv[1:] if '=' in arg)
-job = '412'
-root = Path(options['--chdir'])
-log = root / options['--output'].replace('%j', job)
-env = dict(os.environ, SLURM_JOB_ID=job, SLURM_JOB_NAME=options['--job-name'],
-           SLURM_CPUS_PER_TASK=options['--cpus-per-task'], SLURM_MEM_PER_NODE='512')
-with log.open('x') as out:
-    subprocess.run(['/bin/sh'], input=sys.stdin.read(), text=True, env=env, cwd=root,
-                   stdout=out, stderr=subprocess.STDOUT, timeout=30, check=True)
-Path(__file__).with_name('account').write_text(
-    f"{job}|{options['--job-name']}|COMPLETED|0:0")
-print(job)
-"""
-
-_SACCT = """
-from pathlib import Path
-print(Path(__file__).with_name('account').read_text())
-"""
+from tests.fake_slurm import install
 
 _EXPAND = """
 from praxic_evidence.pool import Task
@@ -137,10 +116,7 @@ class PoolCommands(unittest.TestCase):
         self.config["tasks"][0]["expand"] = True
         self.config.update(expand="choose.py", policy={"reuse": {"*": {"mode": "content"}}})
         (self.src / "choose.py").write_text(_EXPAND)
-        for name, body in (("sbatch", _SBATCH), ("sacct", _SACCT)):
-            command = self.root / name
-            command.write_text(f"#!{sys.executable}\n" + body)
-            command.chmod(0o700)
+        install(self.root, execute=True)
         saved = self.prepare()
         self.assertEqual(saved["plan"]["launch"], ["cpu"])
 

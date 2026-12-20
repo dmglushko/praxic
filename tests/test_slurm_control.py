@@ -12,12 +12,7 @@ from unittest.mock import patch
 from praxic_evidence.pool import Pool as RealPool
 from praxic_evidence.pool import Task, WorkerClass, prepare, slurm
 from praxic_evidence.store import Error, Store, canonical, digest
-from tests.test_native_slurm import _SACCT, _SBATCH, Pool
-
-# Without -M, sbatch prints no cluster name.
-_REPLY = "str(ident) + ';cluster'"
-assert _SBATCH.count(_REPLY) == 1
-_SBATCH = _SBATCH.replace(_REPLY, "str(ident) + os.environ.get('SUFFIX', ';cluster')")
+from tests.fake_slurm import Pool, install
 
 # Old Slurm without a JSON data parser. Plain replies come from files.
 _SCONTROL = """
@@ -90,16 +85,7 @@ class Control(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        for name, body in (
-            ("sbatch", _SBATCH),
-            ("sacct", _SACCT),
-            ("scontrol", _SCONTROL),
-            ("squeue", _SQUEUE),
-            ("scancel", _SCANCEL),
-        ):
-            cmd = self.root / name
-            cmd.write_text(f"#!{sys.executable}\n" + body)
-            cmd.chmod(0o700)
+        install(self.root, execute=False, scontrol=_SCONTROL, squeue=_SQUEUE, scancel=_SCANCEL)
         env = {
             "PATH": str(self.root),
             "SCANCEL_INTERACTIVE": "1",

@@ -17,6 +17,7 @@ from praxic_evidence.pool.experiments import verify
 from praxic_evidence.science import Science
 from praxic_evidence.store import digest
 from tests.cli import run_cli
+from tests.fake_slurm import install
 
 BRANCH = """
 from praxic_evidence.pool import Task
@@ -32,36 +33,6 @@ def expand(task, outputs):
     })
 """
 CPU = px.WorkerClass("cpu", 1, 128)
-# Runs each batch script at once unless HOLD is set. sacct replays the rows.
-SBATCH = """
-import os, subprocess, sys
-from pathlib import Path
-here = Path(__file__).parent
-options = dict(arg.split('=', 1) for arg in sys.argv[1:] if '=' in arg)
-with (here / 'sbatch.calls').open('a') as f:
-    print(' '.join(sys.argv[1:]), file=f)
-account = here / 'account'
-rows = account.read_text().splitlines() if account.exists() else []
-job, name = str(100 + len(rows)), options['--job-name']
-if os.environ.get('HOLD'):
-    rows.append(f'{job}|{name}|PENDING|0:0')
-else:
-    root = Path(options['--chdir'])
-    env = dict(os.environ, SLURM_JOB_ID=job, SLURM_JOB_NAME=name,
-               SLURM_CPUS_PER_TASK=options['--cpus-per-task'],
-               SLURM_MEM_PER_NODE=options['--mem'].rstrip('M'))
-    with (root / options['--output'].replace('%j', job)).open('x') as out:
-        subprocess.run(['/bin/sh'], input=sys.stdin.read(), text=True, env=env, cwd=root,
-                       stdout=out, stderr=subprocess.STDOUT, timeout=60, check=True)
-    rows.append(f'{job}|{name}|COMPLETED|0:0')
-account.write_text('\\n'.join(rows) + '\\n')
-print(job)
-"""
-SACCT = """
-from pathlib import Path
-account = Path(__file__).with_name('account')
-print(account.read_text() if account.exists() else '')
-"""
 
 
 class NativeExperiments(unittest.TestCase):
@@ -303,10 +274,7 @@ class NativeExperiments(unittest.TestCase):
     def fake_slurm(self):
         tools = self.home / "bin"
         tools.mkdir()
-        for name, body in (("sbatch", SBATCH), ("sacct", SACCT)):
-            command = tools / name
-            command.write_text(f"#!{sys.executable}\n" + body)
-            command.chmod(0o700)
+        install(tools, execute=True)
         self.enterContext(patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"}))
         return tools
 
