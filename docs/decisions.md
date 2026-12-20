@@ -1077,7 +1077,10 @@ producer publication under the study lock.
 captured bytes. A command can outlive its estimate, and concurrent writers
 can otherwise each spend the same free space. Offer released time early
 and record the deadline the command actually used. Missed renewals follow
-the bounded retry policy. Scratch space still requires a filesystem quota.
+the bounded retry policy. Derive the walltime limit from the allocation
+for both commands and decisions. A decision interrupted by that limit
+can retry with the same command outputs, even if its late result is
+available during recovery. Scratch space still requires a filesystem quota.
 
 **Placement and recovery.** Preserve NUMA capacity across backfill and
 consider remaining walltime when checking pinned tasks. Local launchers

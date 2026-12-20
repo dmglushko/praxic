@@ -33,6 +33,8 @@ the handoff too. Offline inspection replays the whole journal. If an
 older partial snapshot lacks those references, republish from its queue.
 A `grant_timeout` means a shortened reservation expired before a usable
 extension arrived. Check the attempt and its repeatability before retrying.
+A decision cut short by worker walltime can retry without repeating its
+successful command. A decision that uses its full `expand_timeout` fails.
 Use `pool extend DIRECTORY
 --max-allocations N --reason TEXT` before resuming an exhausted allocation
 budget. Use `pool cancel DIRECTORY --reason TEXT` to stop new claims and

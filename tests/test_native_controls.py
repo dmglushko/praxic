@@ -265,6 +265,47 @@ class Controls(unittest.TestCase):
                 self.assertEqual(final["nodes"]["first"]["decisions"][0]["status"], cause)
                 self.assertEqual(dispatch.inspect_run(self.store, final["id"]), final)
 
+    def test_expansion_cut_short_by_walltime_retries_only_the_decision(self):
+        decision = self.root / "expand.py"
+        decision.write_text("def expand(task,outputs): return []\n")
+        finish = runtime._done
+        for receipt in ("missing", "late"):
+            with self.subTest(receipt=receipt):
+                pool = self.plan(
+                    task("first", expand=True, expand_timeout=20), expand=decision, run=receipt
+                )
+
+                def expired(journal, name, result, *, receipt=receipt, **kwargs):
+                    claim = journal.state.running[name]
+                    if claim["action"] != "expand":
+                        return finish(journal, name, result, **kwargs)
+                    self.assertLess(claim["timeout_ms"], 20000)
+                    self.assertTrue(
+                        journal.append(
+                            {
+                                "op": "drain",
+                                "worker": claim["worker"],
+                                "at": time.time_ns(),
+                                "reason": "walltime",
+                            }
+                        )
+                    )
+                    if receipt == "missing":
+                        return finish(journal, name, None, missing="timeout")
+                    return finish(journal, name, dict(result, end=claim["deadline"] + 1))
+
+                with patch.object(runtime, "_done", side_effect=expired):
+                    pool.worker("cpu", seconds=5)
+                self.assertEqual(pool.status()["statuses"]["first"], "deciding")
+                pool.worker("cpu")
+                report = pool.publish(self.store)
+                first = report["nodes"]["first"]
+                self.assertEqual(len(first["attempts"]), 1)
+                self.assertEqual(
+                    [a["status"] for a in first["decisions"]], ["walltime", "succeeded"]
+                )
+                self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
     def test_recovery_does_not_release_children_from_a_late_decision(self):
         decision = self.root / "expand.py"
         decision.write_text(

@@ -126,7 +126,9 @@ Keep the queue at its original absolute path until publication.
   set `expand_timeout` in seconds (default 30) and `expand_memory` in MiB
   (default the smaller of 64 and the command reservation). Decisions use
   one core. The allocation deadline and remaining study budget still apply.
-  Memory is a scheduling reservation. Use the worker Python environment
+  If a worker runs out of walltime first, another worker can retry just the
+  decision within `max_attempts`. Reaching `expand_timeout` itself fails
+  the decision. Memory is a scheduling reservation. Use the worker Python environment
   for installed dependencies. Keep the decision source small and self-contained.
 
 ## Study budgets and cancellation

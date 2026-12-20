@@ -184,9 +184,7 @@ class Budget:
             ):
                 return "grant_timeout"
             return "compute_budget"
-        if claim["action"] == "execute" and claim["timeout_ms"] < claim["request"]["timeout_ms"]:
-            return "walltime"
-        return "timeout"
+        return "walltime" if claim["walltime_limited"] else "timeout"
 
     def settle(self, claim, result, running):
         reserved = claim["timeout_ms"] * MS

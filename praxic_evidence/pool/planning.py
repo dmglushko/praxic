@@ -271,7 +271,7 @@ def _select(state, wid, cpus, devices, mixed, pending, skipped):
     event.update(at=time.time_ns(), mono=mono)
     if event["op"] == "start":
         event["token"] = secrets.token_hex(16)
-        claim = dict(event, timeout_ceiling_ms=state.timeout_ceiling(event, req))
+        claim = dict(event, **state.timeout_limits(event, req))
         event["timeout_ms"] = state.budget.propose_timeout(
             claim, state.tasks[name].resources, state._parallelism(claim)
         )

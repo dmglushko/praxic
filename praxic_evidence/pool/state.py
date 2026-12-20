@@ -831,12 +831,13 @@ class State:
             event.update(op="budget_skip", error=reason)
         return event, req, policy
 
-    def timeout_ceiling(self, event, request):
+    def timeout_limits(self, event, request):
+        """Derive the allocation ceiling before applying a share of the study budget."""
         task = self.tasks[event["task"]]
         worker = self.workers[event["worker"]]
-        remaining = worker["start_mono"] + worker["duration_ns"] - event["mono"]
+        remaining = (worker["start_mono"] + worker["duration_ns"] - event["mono"]) // MS
         limit = task.expand_timeout * 1000 if event["action"] == "expand" else request["timeout_ms"]
-        return min(limit, remaining // 10**6)
+        return {"timeout_ceiling_ms": min(limit, remaining), "walltime_limited": remaining < limit}
 
     def _check_start(self, event, w):
         name, wid = event["task"], event["worker"]
@@ -926,14 +927,13 @@ class State:
             token = event["token"]
             check(_token(token) and token not in self.tokens, "Invalid claim")
             expected.update(token=token, timeout_ms=event["timeout_ms"])
-            ceiling = self.timeout_ceiling(expected, req)
+            limits = self.timeout_limits(expected, req)
             check(
-                _positive(event["timeout_ms"]) and event["timeout_ms"] <= ceiling,
+                _positive(event["timeout_ms"])
+                and event["timeout_ms"] <= limits["timeout_ceiling_ms"],
                 "Invalid timeout or walltime reservation",
             )
-            self.budget.check_reservation(
-                dict(expected, timeout_ceiling_ms=ceiling), self.tasks[name].resources
-            )
+            self.budget.check_reservation(dict(expected, **limits), self.tasks[name].resources)
             attempts = row["decisions" if decision else "attempts"]
             check(
                 len(attempts) < self.manifest["max_attempts"] + len(row["retries"]),
@@ -1006,7 +1006,7 @@ class State:
             status="running",
         )
         claim["deadline"] = w["start_mono"] + w["duration_ns"]
-        claim["timeout_ceiling_ms"] = self.timeout_ceiling(event, row["request"])
+        claim.update(self.timeout_limits(event, row["request"]))
         self.budget.reserve(claim, self.tasks[name].resources)
         row["decisions" if decision else "attempts"].append(claim)
         self.running[name] = claim
