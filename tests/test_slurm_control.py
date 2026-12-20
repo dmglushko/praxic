@@ -381,6 +381,29 @@ class Fallback(Control):
             ],
         )
 
+    def test_cluster_banner_must_match_the_scoped_query(self):
+        self.pool.manifest["allocation_limit"] = 1
+        with patch.dict(os.environ, {"SUFFIX": ";east"}):
+            job = slurm.submit(self.pool)["jobs"][0]
+        self.account("")
+        ident, name = job["job_id"], job["name"]
+        queue = self.root / "squeue-rows"
+        plain = self.root / f"plain-{ident}"
+        for header in ("CLUSTER: west", "CLUSTER: east\nCLUSTER: east", "CLUSTER: east extra"):
+            with self.subTest(header=header):
+                queue.write_text(f"{header}\n{ident}|{name}|RUNNING|{os.getuid()}")
+                plain.write_text(header + "\n" + _plain(ident, name, "COMPLETED"))
+                self.assertEqual(slurm.submit(self.pool)["reason"], "unconfirmed")
+                self.assertFalse(self.pool.finished)
+        queue.write_text(f"CLUSTER: east\n{ident}|{name}|RUNNING|{os.getuid()}")
+        self.assertEqual(slurm.submit(self.pool)["jobs"][0].get("observed_by"), "squeue")
+        queue.unlink()
+        plain.write_text("CLUSTER: east\n" + _plain(ident, name, "COMPLETED"))
+        self.pool.done = True
+        slurm.sync(self.pool)
+        self.assertEqual(self.verify()["jobs"][0]["observed_by"], "scontrol")
+        self.assertEqual(self.pool.finished, {ident})
+
     def test_queries_are_batched_and_matched_within_each_cluster(self):
         first, second = slurm.submit(self.pool)["jobs"]
         jobs = slurm._read(self.pool)
@@ -430,6 +453,7 @@ class Fallback(Control):
         self.account("")
         uid = os.getuid()
         for squeue in (
+            f"CLUSTER: east\n{ident}|{name}|RUNNING|{uid}",
             f"{ident}|{name}|RUNNING|{uid + 1}",
             f"{ident}|other|RUNNING|{uid}",
             f"{ident}|{name}|RUNNING|{uid}\n{ident}|{name}|PENDING|{uid}",
@@ -448,6 +472,7 @@ class Fallback(Control):
             _plain(ident + 1, name, "COMPLETED"),
             _plain(ident, name, "COMPLETED", code="0:-1"),
             _plain(ident, name, "DONE"),
+            "CLUSTER: east\n" + good,
             good + " JobState=RUNNING",
             good + "\n" + good,
             good.replace("UserId=me", "UserId=me me"),

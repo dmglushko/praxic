@@ -148,6 +148,9 @@ Praxic tries the following queries in order.
    prevents a controller query for that job.
 2. If `sacct` failed or returned no row for a known ID, Praxic asks the
    controller for that job. This covers accounting lag or a disabled database.
+   A text reply can start with one `CLUSTER: NAME` line only when the query
+   explicitly targeted that cluster. An unexpected or repeated label makes
+   that reply unusable.
    * `squeue --states=all --jobs=...` in one call per cluster. A row counts
      only if the ID, unique job name and numeric user ID all match and the
      state is nonterminal. `squeue` reports no exit code, so it can confirm

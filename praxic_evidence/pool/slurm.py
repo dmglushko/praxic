@@ -426,12 +426,22 @@ def _json_row(job, data):
         return None
 
 
+def _controller_lines(text, cluster):
+    """Allow one optional banner only for the cluster explicitly queried."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if lines and lines[0].startswith("CLUSTER:"):
+        if not cluster or lines[0].split() != ["CLUSTER:", cluster]:
+            return []
+        return lines[1:]
+    return lines
+
+
 _PLAIN = {"JobId", "JobName", "UserId", "JobState", "ExitCode"}
 
 
 def _plain_row(job, text):
     """Parse ``scontrol --oneliner show job``. A repeated key could hide a second record."""
-    lines = [line for line in text.splitlines() if line.strip()]
+    lines = _controller_lines(text, job.get("cluster"))
     if len(lines) != 1:
         return None
     fields = {}
@@ -476,9 +486,10 @@ def _queue(waiting):
     jobs = {j["job_id"]: j for j in waiting}
     if not jobs:
         return {}
+    cluster = waiting[0].get("cluster")
     args = [
         "squeue",
-        *_clusters(waiting[0].get("cluster")),
+        *_clusters(cluster),
         "--noheader",
         "--states=all",
         "--jobs=" + ",".join(map(str, jobs)),
@@ -491,10 +502,8 @@ def _queue(waiting):
     if proc.returncode:
         return {}
     rows = {}
-    for line in proc.stdout.splitlines():
-        if not line.strip():
-            continue
-        fields = line.strip().split("|")
+    for line in _controller_lines(proc.stdout, cluster):
+        fields = line.split("|")
         if (
             len(fields) != 4
             or not re.fullmatch("[1-9][0-9]{0,19}", fields[0])
