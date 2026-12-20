@@ -140,7 +140,7 @@ def _execute(spool, data):
                 else:
                     result = payload.run(spool, *args, **options)
                 if limits is not None:
-                    if limits.storage_exhausted:
+                    if limits.storage_exhausted and result["execution"]["status"] != "interrupted":
                         result["storage_exhausted"] = True
                     if limits.update_timeout and result["execution"]["status"] == "timeout":
                         # Only the wrapper knows which grant reached it before the kill.

@@ -39,6 +39,41 @@ class Controls(unittest.TestCase):
             **options,
         )
 
+    def test_impossible_retry_preserves_the_unknown_outcome(self):
+        killed = "import os, signal; os.write(1, b'xx'); os.kill(os.getpid(), signal.SIGKILL)"
+        for case in ("exhausted", "last_byte", "local_to"):
+            with self.subTest(case=case):
+                if case == "local_to":
+                    jobs = [
+                        task("seed"),
+                        task("lost", killed, deps=("seed",), resources=Resources(local_to="seed")),
+                    ]
+                    pool = self.plan(*jobs, run=case)
+                    message = "local_to"
+                else:
+                    jobs = [task("lost", killed)]
+                    if case == "exhausted":
+                        jobs.append(task("second"))
+                    pool = self.plan(
+                        *jobs, run=case, max_storage_bytes=2, failure_mode="continue_on_error"
+                    )
+                    message = "budget"
+                before = pool.run_local()
+                self.assertEqual(before["statuses"]["lost"], "unknown_outcome")
+                events = pool._read().history
+                reason = "Confirmed no external effects"
+                with self.assertRaisesRegex(Error, message):
+                    pool.retry("lost", reason=reason)
+                self.assertEqual(pool._read().history, events)
+                self.assertEqual(pool.status(), before)
+                with self.assertRaisesRegex(Error, message):
+                    pool._read().apply(
+                        {"op": "retry", "at": time.time_ns(), "task": "lost", "reason": reason}
+                    )
+                report = pool.publish(self.store)
+                self.assertEqual(report["status"], "unknown_outcome")
+                self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
     def test_raise_exhausted_budget_and_resume_without_repeating(self):
         pool = self.plan(task("a"), max_allocations=1)
         pool.worker("cpu", seconds=1)
@@ -136,26 +171,43 @@ class Controls(unittest.TestCase):
                     self.assertFalse(cleanup.done())
                     self.assertIn("old", stopping)
 
-    def test_force_cancel_can_still_reserve_space_for_diagnostics(self):
-        started = self.root / "started"
-        command = (
-            "import fcntl, termios, time\n"
-            "print('hi', flush=True)\n"
-            # Signal only after the wrapper has drained the diagnostic pipe.
-            "while fcntl.ioctl(1, termios.FIONREAD, bytes(4)) != bytes(4): time.sleep(.01)\n"
-            f"open({str(started)!r},'w').close(); time.sleep(20)"
-        )
-        pool = self.plan(task("slow", command, repeatable=True), max_storage_bytes=3)
-        with ThreadPoolExecutor(1) as threads:
-            worker = threads.submit(pool.run_local, timeout=10)
-            wait_until(started.exists)
-            pool.cancel(reason="stop now", force=True)
-            self.assertEqual(worker.result(timeout=10)["status"], "cancelled")
-        report = pool.publish(self.store)
-        (attempt,) = report["nodes"]["slow"]["attempts"]
-        self.assertEqual(attempt["status"], "interrupted")
-        self.assertEqual(report["budget"]["storage_used_bytes"], 3)
-        self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+    def test_interruption_survives_a_denied_diagnostic_grant(self):
+        for limit, repeatable in ((3, True), (3, False), (2, False)):
+            with self.subTest(limit=limit, repeatable=repeatable):
+                name = f"limit-{limit}-{repeatable}"
+                started = self.root / f"started-{name}"
+                command = (
+                    "import fcntl, termios, time\n"
+                    "print('hi', flush=True)\n"
+                    # Signal only after the wrapper has drained the diagnostic pipe.
+                    "while fcntl.ioctl(1, termios.FIONREAD, bytes(4)) != bytes(4): time.sleep(.01)\n"
+                    f"open({str(started)!r},'w').close(); time.sleep(20)"
+                )
+                pool = self.plan(
+                    task("slow", command, repeatable=repeatable), run=name, max_storage_bytes=limit
+                )
+                with ThreadPoolExecutor(1) as threads:
+                    worker = threads.submit(pool.run_local, timeout=10)
+                    wait_until(started.exists)
+                    pool.cancel(reason="stop now", force=True)
+                    expected = "cancelled" if repeatable else "unknown_outcome"
+                    self.assertEqual(worker.result(timeout=10)["status"], expected)
+                report = pool.publish(self.store)
+                (attempt,) = report["nodes"]["slow"]["attempts"]
+                self.assertEqual(attempt["status"], "interrupted")
+                run = self.store.get(attempt["execution"])
+                self.assertEqual(run["status"], "interrupted")
+                self.assertGreater(run["elapsed_ns"], 0)
+                self.assertEqual(report["budget"]["storage_reserved_bytes"], 0)
+                if limit == 3:
+                    self.assertEqual(self.store.blob(run["stdout_blob"]), b"hi\n")
+                    self.assertEqual(report["budget"]["storage_used_bytes"], 3)
+                else:
+                    self.assertIsNone(run["stdout_blob"])
+                    self.assertIsNone(run["stderr_blob"])
+                    self.assertIn("storage_budget", run["error"])
+                    self.assertEqual(report["budget"]["storage_used_bytes"], 0)
+                self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
 
     def test_force_interrupts_an_active_command(self):
         started = self.root / "started"

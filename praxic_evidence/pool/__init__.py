@@ -498,14 +498,7 @@ class Pool(Spool):
         """Authorize one new attempt after investigating an uncertain, non-repeatable task."""
         journal = self.journal()
         state = journal.refresh(check=True)
-        require(
-            not state.live
-            and name in state.nodes
-            and state.nodes[name]["status"] == "unknown_outcome"
-            and isinstance(reason, str)
-            and reason.strip(),
-            "Expected an investigated unknown outcome",
-        )
+        state.check_retry(name, reason)
         require(
             journal.append({"op": "retry", "task": name, "reason": reason, "at": time.time_ns()}),
             "Pool changed during retry decision",

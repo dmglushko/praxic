@@ -396,6 +396,30 @@ class State:
             bool(self.failures) and self.manifest["failure_mode"] == "fail_fast"
         )
 
+    def check_retry(self, name, reason, *, code="invalid_record"):
+        """Do not clear an uncertain outcome unless a new offer is possible."""
+        require(
+            not self.live
+            and not self.cancellation
+            and name in self.nodes
+            and self.nodes[name]["status"] == "unknown_outcome"
+            and nonempty(reason),
+            "Expected an investigated unknown outcome in an idle, uncancelled pool",
+            code,
+        )
+        require(
+            self.tasks[name].resources.local_to is None,
+            "Cannot retry after the local_to allocation ended",
+            code,
+        )
+        # Allocation counts can be extended. Compute and capture limits
+        # cannot, but a cache lookup may still satisfy an unfunded task.
+        require(
+            not self.exhausted and self.affordable(name),
+            "Cannot retry with an exhausted study budget",
+            code,
+        )
+
     def affordable(self, name):
         if not self.shortfall(name):
             return True
@@ -544,15 +568,8 @@ class State:
             )
             return partial(self._cancel, event)
         if op == "retry":
-            row = self.nodes[event["task"]]
-            check(
-                event.keys() == {"op", "at", "task", "reason"}
-                and row["status"] == "unknown_outcome"
-                and nonempty(event["reason"])
-                and not self.live
-                and not self.cancellation,
-                "Invalid retry decision",
-            )
+            check(event.keys() == {"op", "at", "task", "reason"}, "Invalid retry decision")
+            self.check_retry(event["task"], event["reason"], code="corrupt")
             return partial(self._retry, event)
         wid = event["worker"]
         keys = {"op", "at", "worker"}

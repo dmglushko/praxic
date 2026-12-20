@@ -625,15 +625,24 @@ def _run(store, request, attempt, staging, launcher=None, *, limits=None, grace_
             capture._kill(proc)
             proc.wait()
             elapsed = time.monotonic_ns() - start
+            error = _describe(exc)
             if reserve is not None:
-                reserve(sum(len(kept) for kept, _ in output.values()))
+                try:
+                    reserve(sum(len(kept) for kept, _ in output.values()))
+                except Error as denied:
+                    if denied.code != "storage_budget":
+                        raise
+                    # The interruption still needs investigation even if
+                    # the study cannot afford to keep the diagnostics.
+                    output = None
+                    error += f". Diagnostics omitted ({_describe(denied)})"
             return _fields(
                 store,
                 request,
                 attempt,
                 "interrupted",
                 output=output,
-                error=_describe(exc),
+                error=error,
                 elapsed_ns=elapsed,
             )
     finally:
@@ -717,7 +726,15 @@ def _capture(store, staging, request, *, sizes=None):
                     return {}, f"output size changed before capture: {name}"
                 if limit is not None and size > limit:
                     return {}, f"output exceeds {limit} bytes: {name}"
-                result[name] = size if store is None else store.put_stream(handle, size=size)
+                if store is None:
+                    result[name] = size
+                    continue
+                try:
+                    result[name] = store.put_stream(handle, size=size)
+                except Error as exc:
+                    if exc.code != "changed_file":
+                        raise
+                    return {}, f"output {name}: {exc}"
     finally:
         os.close(root)
     return result, None

@@ -106,6 +106,40 @@ class StreamingArtifacts(unittest.TestCase):
         self.assertFalse(outputs)
         self.assertIn("size changed", error)
 
+    def test_stream_size_change_is_an_output_failure_but_io_errors_propagate(self):
+        output = self.root / "out"
+        put = self.store.put_stream
+        request = capture.prepare(
+            None, [sys.executable, "-c", "open('out','wb').write(b'xy')"], cwd=self.root
+        )
+        request.update(id="request", outputs=["out"], environment=capture.worker_environment())
+        attempt = {"id": "attempt", "timeout_ms": 10000}
+
+        for changed in (b"x", b"xyz"):
+            with self.subTest(changed=changed):
+
+                def resize(source, *, size, changed=changed):
+                    self.assertEqual(size, 2)
+                    output.write_bytes(changed)
+                    return put(source, size=size)
+
+                with (
+                    patch.object(worker, "_block_signals"),
+                    patch.object(self.store, "put_stream", side_effect=resize),
+                ):
+                    run = worker._run(self.store, request, attempt, self.root)
+                self.assertEqual(run["status"], "output_error")
+                self.assertEqual(run["exit_code"], 0)
+                self.assertEqual(run["outputs"], {})
+                self.assertIn("out", run["error"])
+                self.assertIn("during capture", run["error"])
+                self.assertFalse((self.store.path / "blobs" / digest(changed)).exists())
+        with (
+            patch.object(self.store, "put_stream", side_effect=Error("io_error", "disk full")),
+            self.assertRaisesRegex(Error, "disk full"),
+        ):
+            worker._capture(self.store, self.root, {"outputs": ["out"]})
+
     def test_only_historical_requests_can_omit_the_diagnostic_limit(self):
         request = capture.prepare(None, [sys.executable, "-c", "pass"], cwd=self.root)
         request.update(outputs=[], environment=capture.worker_environment())
