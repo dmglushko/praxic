@@ -735,8 +735,9 @@ In an isolated single-host Slurm trial, eight jobs completed a 72-task
 graph with 55 discovered leaves while the project was disconnected.
 Killing a worker left one failed job and one retry. Under load, using
 only the payload estimate to admit work near an eight-second deadline
-led to interrupted commands. Reserve the largest observed staging,
-capture and overrun cost for that class, rounded up to seconds. This can
+led to interrupted commands. The first implementation reserved the
+largest observed staging, capture and overrun cost for that class,
+rounded up to seconds. D39 revises that estimate. This can
 leave capacity idle. A loaded repeat completed all 72 tasks without
 interruptions. Revisit the estimate if outliers regularly waste allocations.
 
@@ -1009,3 +1010,43 @@ the other worker committed the failure of `bad_root`. On hosts with two
 workers the native fixture now releases `good_root` only after observing
 that commit. A single worker cannot race its own completion handling.
 The independent payload journal still checks for forbidden launches.
+
+
+## D39. Verify recorded allocations independently of scheduling choices
+
+**Adopted.** Pool plan version 2 pins the thread variables, diagnostic limit,
+grace period and default time and memory settings. Claims include their
+timeout, memory, CPU and device assignments. Check these against the task,
+free resources, NUMA layout, deadline and study budget. Replay never needs
+the current CPU picker, learned memory estimate or timeout sharing formula.
+Slurm records the launch transcript and checks its allocation contract
+separately from the code that formats new commands.
+
+A slow command previously reduced every subsequent task's walltime on
+that class. Subtract the measured command duration to estimate wrapper
+costs, then halve the old estimate at each successful observation. Keep
+that estimate in live planning. A task may specify its own expansion
+timeout and memory. Validate CPU counts against the actual assignment
+instead of a fixed 65,536-core ceiling.
+
+**Coordination.** Workers renew one lease by atomic rename. A peer can
+only expire the generation whose silence it measured. Incremental journal
+readers serve local and Slurm controllers and their budgeted commands.
+A private socket carries deadline extensions and one combined storage
+request after capture sizes are known. Keep hard caps because a soft
+admission check could allow all concurrent tasks to spend the same bytes.
+The submitter and local launcher still need one host with working file locks.
+
+**Reuse.** A cache filter bounds which previous outputs are staged. Publication
+checks inputs, captures and actual hits once per storage location and operation.
+Followers retain producer events in incremental chunks and publish one
+prefix per producer. This costs scratch space, but accepted results survive
+producer cleanup. Same-allocation dependencies still require a declared
+input. Only the producer's actual worker may satisfy them. Allocation
+retention is a live scheduling choice and never supplies scientific evidence.
+
+**Compatibility.** Inspect experimental version 1 pool queues and receipts
+with their producing revision (for the final native prototype, `b18acb4`).
+Earlier local records keep their original single-limit identity. A cold
+and a cached graph written by `main` at `e8271fc` both passed inspection
+with the new reader. No existing records are rewritten.

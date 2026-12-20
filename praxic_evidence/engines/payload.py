@@ -53,7 +53,6 @@ THREAD_VARIABLES = (
     "RAYON_NUM_THREADS",
     "VECLIB_MAXIMUM_THREADS",
 )
-MAX_CORES = 1 << 16
 _MIB = 1 << 20
 _UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 _DEVICE = re.compile(rf"0|[1-9][0-9]{{0,5}}|GPU-{_UUID}|MIG-{_UUID}")
@@ -83,11 +82,13 @@ def environment(cores: int, devices: list[str]) -> dict:
     return env
 
 
-def command_environment(cores: int, devices: list[str], *, cuda_order=None) -> dict:
+def command_environment(
+    cores: int, devices: list[str], *, cuda_order=None, thread_variables=None
+) -> dict:
     """Derive the pinned environment offline, independently of this host's devices."""
     require(
-        type(cores) is int and 0 < cores <= MAX_CORES,
-        f"cores must be an integer from 1 to {MAX_CORES}",
+        type(cores) is int and cores > 0,
+        "cores must be a positive integer",
         "invalid_placement",
     )
     require(
@@ -98,7 +99,8 @@ def command_environment(cores: int, devices: list[str], *, cuda_order=None) -> d
         "cuda_placement",
     )
     env = dict(capture.ENVIRONMENT)
-    env.update(dict.fromkeys(THREAD_VARIABLES, str(cores)))
+    variables = THREAD_VARIABLES if thread_variables is None else thread_variables
+    env.update(dict.fromkeys(variables, str(cores)))
     env["CUDA_VISIBLE_DEVICES"] = ",".join(devices) or "-1"
     if devices and cuda_order is not None:
         require(
@@ -170,6 +172,7 @@ def run(
     *,
     staging_root=None,
     command=None,
+    limits=None,
 ) -> dict:
     """Execute ``request`` once in this dedicated process and return its outcome.
 
@@ -226,6 +229,7 @@ def run(
             settle=_reap,
             staging_root=staging_root,
             command=command,
+            limits=limits,
         )
     except BaseException as exc:  # noqa: BLE001 - reported, never silently lost
         worker._block_signals()

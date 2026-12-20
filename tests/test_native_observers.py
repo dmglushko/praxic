@@ -191,9 +191,16 @@ class NativeObservers(unittest.TestCase):
         producer = planning.proposal(log.state, wid)
         log.append(producer)
         with patch.object(observers, "collect", wraps=observers.collect) as probe:
-            for _ in range(5):
+            from praxic_evidence.pool.journal import Lease
+
+            lease = Lease(pool, wid)
+            length = log.length
+            for generation in range(5):
                 self.assertIsNone(planning.proposal(log.state, wid))
-                log.append({"op": "heartbeat", "worker": wid, "at": time.time_ns()})
+                self.assertTrue(lease.advance(generation))
+            log.refresh(check=True)
+            self.assertEqual(log.length, length)
+            self.assertEqual(len(list(lease.directory.iterdir())), 1)
             self.assertEqual(probe.call_count, 1)
             self.library.write_bytes(b"changed")
             self.finish_failed(log, producer)
@@ -227,7 +234,7 @@ class NativeObservers(unittest.TestCase):
             self.library.write_bytes(b"changed")
             self.finish_failed(left, claim)
             fence, _ = sharing.propose(right, b, (), waits)
-            self.assertEqual(fence["op"], "heartbeat")
+            self.assertEqual(fence["op"], "fence")
             right.append(fence)
             self.assertEqual(probe.call_count, 2)
             next_claim, _ = sharing.propose(right, b, (), waits)

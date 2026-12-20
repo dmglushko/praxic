@@ -126,11 +126,16 @@ view and reconsiders the operation. Only a winning claim starts a command.
 An attempt returns bytes and a process receipt under its own token. A
 worker may accept that result only while the token still owns the task.
 
-`pool.state` replays the same transitions for live scheduling and archived
-verification. The ordering of claims and releases establishes dependency and
+`pool.planning` chooses placement and time reservations. `pool.locality`
+predicts which workers should stay for upcoming dependent tasks.
+`pool.state` checks the resulting assignments against the frozen execution
+settings and available resources. An archive can be verified without
+rerunning either planning algorithm. The ordering of claims and releases establishes dependency and
 capacity constraints across hosts. A command's monotonic clock is checked
 against its own allocation. A lease is measured by a peer observing a lack
-of heartbeats. No comparison of monotonic timestamps across hosts establishes
+of heartbeats. Renewal and expiry compete to rename the current generation
+in a per-worker directory. The journal only needs the outcome of a loss.
+No comparison of monotonic timestamps across hosts establishes
 ownership, eligibility for retry or a scientific timing.
 
 The same history records cancellation, increases to the allocation budget

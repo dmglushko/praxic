@@ -42,7 +42,7 @@ def _positive(value):
     return type(value) is int and value > 0
 
 
-def check_captures(run, size):
+def check_captures(run, size, *, stream_limit):
     """Verify all bytes referenced by an execution, even after a failed command."""
     total = 0
     for stream in capture.STREAMS:
@@ -51,7 +51,7 @@ def check_captures(run, size):
             length = size(key)
             total += length
             check(
-                length == min(run[stream + "_bytes"], capture.MAX_STREAM_BYTES),
+                length == min(run[stream + "_bytes"], stream_limit),
                 "Invalid captured stream size",
             )
     for key in run["outputs"].values():
@@ -59,10 +59,16 @@ def check_captures(run, size):
     return total
 
 
-def _outcome(result, attempt, allocation):
+def _outcome(result, attempt, allocation, grace_ns):
     """Tie a receipt to this actual process, command, claim interval and output contract."""
     if "storage_limit" in attempt:
         result = dict(result)
+        if "storage_exhausted" in result:
+            check(
+                result.pop("storage_exhausted") is True
+                and result["execution"]["status"] == "worker_error",
+                "Invalid storage budget failure",
+            )
         size = result.pop("captured_bytes")
         check(type(size) is int and 0 <= size <= attempt["storage_limit"], "Invalid capture charge")
     if "launch" in attempt["request"]["conditions"]:
@@ -143,7 +149,7 @@ def _outcome(result, attempt, allocation):
                 and re.fullmatch("[0-9a-f]{64}", key)
                 and type(count) is int
                 and count >= 0
-                and truncated is (count > capture.MAX_STREAM_BYTES),
+                and truncated is (count > attempt["request"]["stream_limit"]),
                 "Invalid stream metadata",
             )
     if "started_monotonic_ns" in run:
@@ -181,8 +187,8 @@ def _outcome(result, attempt, allocation):
             and run["error"] is None
             and _positive(run["elapsed_ns"])
             and _positive(run["finished_ns"])
-            and run["elapsed_ns"] <= attempt["timeout_ms"] * 10**6 + capture.GRACE_NS
-            and start + run["elapsed_ns"] <= attempt["deadline"] + capture.GRACE_NS
+            and run["elapsed_ns"] <= attempt["timeout_ms"] * 10**6 + grace_ns
+            and start + run["elapsed_ns"] <= attempt["deadline"] + grace_ns
             and sorted(run["outputs"]) == attempt["request"]["outputs"]
             and all(run[s + "_truncated"] is False for s in capture.STREAMS),
             "Inconsistent successful execution",
@@ -236,6 +242,10 @@ class State:
         self.expanding = set()
         self.pins = defaultdict(list)
         self.workers = {}
+        # Reader-local scheduling hints. Never consulted by transition checks.
+        self.observed_workers = {}
+        self.observed_ready = {}
+        self._held = None
         self.peaks = Counter()
         self.durations = defaultdict(list)
         self.overheads = Counter()
@@ -327,7 +337,7 @@ class State:
         return [cpus for _, cpus in self.workers[wid]["numa"]]
 
     def assign(self, name, wid, cpus, devices):
-        """The only CPUs and devices a claim may use, or None if its NUMA rule cannot hold."""
+        """Pick a live placement. Replay accepts any safe assignment."""
         r = self.resources(name)
         if len(cpus) < r.cores or len(devices) < r.gpu:
             return None
@@ -346,7 +356,7 @@ class State:
         if (
             r.cores > len(w["cpus"])
             or r.gpu > len(w["devices"])
-            or self.memory(name) > w["memory"]
+            or r.memory > w["memory"]
             or r.worker_class not in (None, w["class"])
             or r.nodes != self.classes[w["class"]].nodes
             or r.host not in (None, w["host"])
@@ -367,80 +377,6 @@ class State:
     def _unpin(self, wid):
         for name in self.pins.get(wid, ()):
             self._check_pin(name)
-
-    def _possible_owners(self, name):
-        """A ready alias may still need the allocation that supplied its cache entry."""
-        task = self.tasks[name]
-        rule = self.policy.reuse.get(task.step["name"], self.policy.reuse.get("*", {}))
-        if rule.get("mode") not in ("content", "named", "read_only"):
-            return
-        if "cache_name" in rule:
-            cached = self.bindings.get(flow_cache.pool_slot(rule, None))
-            if cached and (origin := cached["source"].get("task")) is not None:
-                yield self._producer_worker(origin)
-            return
-        for key in self.content_slots.get(tuple(task.step["argv"]), ()):
-            origin = self.bindings[key]["source"]["task"]
-            if self.tasks[origin].resources.nodes != task.resources.nodes:
-                continue
-            attempt = self.nodes[origin]["attempts"][-1]
-            wid = attempt["worker"]
-            if self.workers[wid]["state"] != "active":
-                continue
-            # Test a possible hit using the producer's observations without
-            # probing a different worker. The actual lookup still runs there.
-            _, policy, candidate = self.identify(
-                name,
-                wid,
-                attempt["cpus"],
-                attempt["devices"],
-                observed=attempt["request"]["observed"],
-            )
-            if not policy["missing"] and candidate == key:
-                yield wid
-
-    def held(self):
-        """Unfinished, still viable tasks that must run on each worker.
-
-        Nodes are kept in dependency order, so one pass finds every task
-        behind a failure. A worker holding such work should not retire idle.
-        """
-        result = defaultdict(list)
-        # A decision may run on a different worker and return local children.
-        # Keep the actual producer until the new dependencies are known.
-        for name in self.expanding:
-            if (wid := self._producer_worker(name)) is not None:
-                result[wid].append(name)
-        if not self.local:
-            return result
-        dead = set()
-        for name, row in self.nodes.items():
-            status = row["status"]
-            if (
-                status in ("failed", "unknown_outcome")
-                or (
-                    status == "blocked"
-                    and self.nodes[row["blocked_by"]]["status"] in ("failed", "unknown_outcome")
-                )
-                or (status == "waiting" and any(p in dead for p in self.tasks[name].dependencies))
-            ):
-                dead.add(name)
-        for upstream, consumers in self.local.items():
-            status = self.nodes[upstream]["status"]
-            if status == "succeeded":
-                owners = [self._producer_worker(upstream)]
-            elif status == "ready":
-                owners = self._possible_owners(upstream)
-            else:
-                continue
-            for wid in owners:
-                if wid is None:
-                    continue
-                for name in consumers:
-                    status = self.nodes[name]["status"]
-                    if status in ("waiting", "ready", "blocked") and name not in dead:
-                        result[wid].append(name)
-        return result
 
     @property
     def live(self):
@@ -477,7 +413,7 @@ class State:
             return 1
         # Bound competing reservations by the worker capacity of the pool.
         free = self.slots - sum(len(a["cpus"]) for a in self.running.values())
-        return max(1, min(len(self.ready) + 1, free // len(claim["cpus"])))
+        return max(1, min(len(self.ready), free // len(claim["cpus"])))
 
     @property
     def complete(self):
@@ -488,7 +424,8 @@ class State:
         if self.nodes[name]["status"] == "deciding":
             # A decision runs on the batch host of a worker that fits the task.
             return Resources(
-                memory=min(task.resources.memory, 64),
+                memory=task.expand_memory
+                or min(task.resources.memory, self.manifest["execution"]["default_expand_memory"]),
                 host=task.resources.host,
                 nodes=task.resources.nodes,
             )
@@ -502,21 +439,9 @@ class State:
         if r not in self._capacities:
             self._capacities[r] = max(w.memory for w in self.classes.values() if r.fits(w))
         maximum = self._capacities[r]
+        if (wid := self.pinned(name)) is not None:
+            maximum = min(maximum, self.workers[wid]["memory"])
         return min(maximum, max(r.memory, learned))
-
-    def available_ns(self, w, elapsed):
-        """Budget for payloads after staging, startup, capture and observed overruns.
-
-        Round the class high-water mark up to the granularity of task estimates.
-        A fresh allocation can still run a task estimated to take all but
-        its first second, as promised by the class admission check.
-        """
-        left = w["duration_ns"] - max(0, elapsed)
-        if elapsed < SECOND and w["last_mono"] == w["start_mono"]:
-            return max(0, left)
-        overhead = self.overheads[w["class"]]
-        reserve = ((overhead + SECOND - 1) // SECOND) * SECOND
-        return max(0, left - reserve)
 
     def free(self, wid):
         w = self.workers[wid]
@@ -578,9 +503,9 @@ class State:
             ):
                 self.exhausted = self.budget_skipped or self.shortfall(next(iter(self.ready)))
             self.history.append(event)
-            if event["op"] != "heartbeat":
-                self.followers.clear()
-                self.waiting_probes.clear()
+            self._held = None
+            self.followers.clear()
+            self.waiting_probes.clear()
 
         return accept
 
@@ -639,9 +564,9 @@ class State:
             active = [k for k, a in self.running.items() if a["worker"] == wid]
             check(op == "lost" or not active, "Busy worker retired")
             return partial(self._retire, event, w, active)
-        if op == "heartbeat":
-            check(event.keys() == keys, "Invalid heartbeat")
-            return partial(w.update, heartbeat_ns=now)
+        if op == "fence":
+            check(event.keys() == keys, "Invalid ticket fence")
+            return lambda: None
         if op == "grant":
             claim = self.running[event["task"]]
             check(
@@ -821,7 +746,6 @@ class State:
             state="active",
             started_ns=event["at"],
             last_mono=w["start_mono"],
-            heartbeat_ns=event["at"],
             completed=0,
             failed_attempts=0,
         )
@@ -830,17 +754,15 @@ class State:
             if self.nodes[name]["released_ns"] is None:
                 self.nodes[name]["released_ns"] = event["at"]
 
-    def offer(self, name, wid, cpus, devices, *, collect=False, observation=None):
-        """Derive the only admissible action on this assignment from the frozen policy."""
-        assigned = self.assign(name, wid, cpus, devices)
-        check(assigned is not None, f"No CPU placement for {name}")
+    def offer(self, name, wid, cpus, devices, *, collect=False, observation=None, memory=None):
+        """Resolve cache policy for a selected, already allocated resource set."""
         event = {
             "op": "start",
             "worker": wid,
             "task": name,
-            "cpus": assigned[0],
-            "devices": assigned[1],
-            "memory": self.memory(name),
+            "cpus": cpus,
+            "devices": devices,
+            "memory": self.memory(name) if memory is None else memory,
             "action": "execute",
         }
         if self.nodes[name]["status"] == "deciding":
@@ -895,6 +817,13 @@ class State:
             event.update(op="budget_skip", error=reason)
         return event, req, policy
 
+    def timeout_ceiling(self, event, request):
+        task = self.tasks[event["task"]]
+        worker = self.workers[event["worker"]]
+        remaining = worker["start_mono"] + worker["duration_ns"] - event["mono"]
+        limit = task.expand_timeout * 1000 if event["action"] == "expand" else request["timeout_ms"]
+        return min(limit, remaining // 10**6)
+
     def _check_start(self, event, w):
         name, wid = event["task"], event["worker"]
         row = self.nodes[name]
@@ -906,7 +835,7 @@ class State:
         r = self.resources(name)
         cpus, devices, memory = self.free(wid)
         elapsed = event["mono"] - w["start_mono"]
-        assigned = self.assign(name, wid, cpus, devices)
+        assigned, visible = event["cpus"], event["devices"]
         check(
             r.worker_class in (None, w["class"])
             and r.nodes == self.classes[w["class"]].nodes
@@ -916,20 +845,29 @@ class State:
         check(
             _positive(event["mono"])
             and w["last_mono"] <= event["mono"]
-            and len(cpus) >= r.cores
-            and len(devices) >= r.gpu
-            and self.memory(name) <= memory
+            and isinstance(assigned, list)
+            and all(type(c) is int for c in assigned)
+            and len(set(assigned)) == len(assigned) == r.cores
+            and set(assigned) <= set(cpus)
+            and (not r.numa or any(set(assigned) <= set(group) for group in self.domains(wid)))
+            and isinstance(visible, list)
+            and len(set(visible)) == len(visible) == r.gpu
+            and set(visible) <= set(devices)
+            and _positive(event["memory"])
+            and r.memory <= event["memory"] <= memory
             and (not r.host or w["host"] == r.host)
             and (not r.exclusive or len(cpus) == len(w["cpus"]))
             and elapsed >= 0
-            and self.available_ns(w, elapsed) >= r.seconds * SECOND
-            and assigned is not None
-            and [event["cpus"], event["devices"]] == list(assigned)
-            and event["memory"] == self.memory(name),
+            and elapsed + r.seconds * SECOND <= w["duration_ns"],
             f"Resource or walltime violation for {name}",
         )
         expected, req, policy = self.offer(
-            name, wid, cpus, devices, observation=event.get("observation")
+            name,
+            wid,
+            assigned,
+            visible,
+            memory=event["memory"],
+            observation=event.get("observation"),
         )
         expected.update(at=event["at"], mono=event["mono"])
         if expected["op"] in ("start", "budget_skip") and event["op"] in ("reuse", "miss"):
@@ -956,6 +894,9 @@ class State:
                     ),
                     "Invalid shared result",
                 )
+                from .sharing import check_claim
+
+                check_claim(self.observation_blobs, shared, event["key"], event["outputs"])
                 expected.update(op="reuse", source=source, outputs=event["outputs"])
             else:
                 ref = event["uncertain"]
@@ -970,16 +911,22 @@ class State:
             check(not self.shortfall(name), "Study budget exhausted")
             token = event["token"]
             check(_token(token) and token not in self.tokens, "Invalid claim")
-            expected["token"] = token
+            expected.update(token=token, timeout_ms=event["timeout_ms"])
+            ceiling = self.timeout_ceiling(expected, req)
+            check(
+                _positive(event["timeout_ms"]) and event["timeout_ms"] <= ceiling,
+                "Invalid timeout or walltime reservation",
+            )
+            self.budget.check_reservation(
+                dict(expected, timeout_ceiling_ms=ceiling), self.tasks[name].resources
+            )
             attempts = row["decisions" if decision else "attempts"]
             check(
                 len(attempts) < self.manifest["max_attempts"] + len(row["retries"]),
                 "Too many attempts",
             )
         check(
-            event == expected
-            and _positive(event["memory"])
-            and all(type(cpu) is int for cpu in event["cpus"]),
+            event == expected,
             "Claim disagrees with computation identity or reuse policy",
         )
         return partial(self._start, event, w, req, policy)
@@ -989,6 +936,7 @@ class State:
         row = self.nodes[name]
         w["last_mono"] = event["mono"]
         del self.ready[name]
+        self.observed_ready.pop(name, None)
         if "spack_lock" in event.get("observation", {}):
             self.spack_locks.add(event["observation"]["spack_lock"])
         if event["op"] == "budget_skip":
@@ -1043,9 +991,8 @@ class State:
             status="running",
         )
         claim["deadline"] = w["start_mono"] + w["duration_ns"]
-        limit = 30000 if decision else row["request"]["timeout_ms"]
-        claim["timeout_ms"] = min(limit, (claim["deadline"] - event["mono"]) // 10**6)
-        self.budget.reserve(claim, self.tasks[name].resources, self._parallelism(claim))
+        claim["timeout_ceiling_ms"] = self.timeout_ceiling(event, row["request"])
+        self.budget.reserve(claim, self.tasks[name].resources)
         row["decisions" if decision else "attempts"].append(claim)
         self.running[name] = claim
         row["status"] = "running"
@@ -1114,7 +1061,12 @@ class State:
             check(result.keys() == {"children", "end"}, "Invalid expansion")
             return self.validate(result["children"])
         else:
-            _outcome(result, attempt, self.workers[attempt["worker"]])
+            _outcome(
+                result,
+                attempt,
+                self.workers[attempt["worker"]],
+                self.manifest["execution"]["grace_ns"],
+            )
             if "launch" in attempt["request"]["conditions"]:
                 self.check_ranks(attempt, result)
         return None
@@ -1211,12 +1163,9 @@ class State:
             if outcome == "succeeded":
                 w["completed"] += 1
                 self.durations[kind].append(run["elapsed_ns"])
-                # Measure the complete time spent holding a reservation.
-                # Under contention even the command can outlast its estimate.
-                # An unusually short command must not hide staging costs.
-                covered = min(task.resources.seconds * SECOND, run["elapsed_ns"])
-                overhead = result["end"] - a["mono"] - covered
-                self.overheads[w["class"]] = max(self.overheads[w["class"]], overhead)
+                # Command overruns belong to the task kind, not its worker class.
+                overhead = result["end"] - a["mono"] - run["elapsed_ns"]
+                self.overheads[w["class"]] = max(overhead, self.overheads[w["class"]] // 2)
                 row["outputs"] = run["outputs"]
                 self._success(name, now)
                 return
@@ -1313,7 +1262,7 @@ def classify(attempt, result):
     if attempt["action"] == "expand":
         return "succeeded"
     run = result["execution"]
-    if run["status"] == "worker_error" and (run["error"] or "").startswith("storage_budget:"):
+    if result.get("storage_exhausted"):
         return "storage_budget"
     if run["status"] == "timeout" and attempt.get("compute_limited"):
         return "compute_budget"

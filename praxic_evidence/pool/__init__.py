@@ -70,10 +70,20 @@ def _cache(view, plan, policy):
     rules = policy.reuse.values()
     reads = {r.get("cache_name") for r in rules if r["mode"] in ("content", "named", "read_only")}
     writes = {r.get("cache_name") for r in rules if r["mode"] == "refresh"}
+    selected = None if plan["cache_slots"] is None else set(plan["cache_slots"])
+    if selected == set() and not writes:
+        return {}
     for key, binding in flow_cache.pool_heads(view, study, names=reads | writes).items():
+        include = selected is None or key in selected
+        if not include and binding["cache_name"] not in writes:
+            continue
         if binding["cache_name"] is not None:
             result[key] = _candidate(
-                view, study, binding, key, refresh_only=binding["cache_name"] not in reads
+                view,
+                study,
+                binding,
+                key,
+                refresh_only=not include or binding["cache_name"] not in reads,
             )
             continue
         if None not in reads and None not in writes:
@@ -92,24 +102,27 @@ def _cache(view, plan, policy):
             and (stage in policy.reuse or view.get(producer["pool"])["expand"] == plan["expand"])
         ):
             modes = modes | {mode}
-        if not modes:
+        if not modes or (not include and "refresh" not in modes):
             continue
         program = plan["programs"].get(producer["executable"])
         if not program or any(producer[k] != value for k, value in program.items()):
             continue
         if any(plan["files"].get(c["path"]) != c["blob"] for c in producer["code"]):
             continue
-        result[key] = _candidate(view, study, binding, key, refresh_only=modes == {"refresh"})
+        result[key] = _candidate(
+            view, study, binding, key, refresh_only=not include or modes == {"refresh"}
+        )
     return result
 
 
-def _materials(plan):
+def _materials(plan, *, include_cache=True):
     yield from plan["files"].values()
     yield from plan["artifacts"].values()
     if plan["expand"]:
         yield plan["expand"]
-    for entry in plan["cache"].values():
-        yield from entry["outputs"].values()
+    if include_cache:
+        for entry in plan["cache"].values():
+            yield from entry["outputs"].values()
 
 
 def _submission_fields(plan, directory):
@@ -215,6 +228,7 @@ def _freeze(
     max_compute_seconds=None,
     max_storage_bytes=None,
     sharing=None,
+    cache_slots=None,
     lease_seconds=60,
     idle_seconds=60,
     partitions=None,
@@ -235,6 +249,7 @@ def _freeze(
         max_compute_seconds=max_compute_seconds,
         max_storage_bytes=max_storage_bytes,
         sharing=sharing,
+        cache_slots=cache_slots,
         failure_mode=failure_mode,
         max_tasks=max_tasks,
         max_attempts=max_attempts,
@@ -360,9 +375,9 @@ class Pool(Spool):
     def _read(self):
         return self.journal().refresh(check=True)
 
-    def plan(self, pending=None):
+    def plan(self, pending=None, *, _journal=None):
         """Propose starts, classes and retirements. Pending jobs count against both limits."""
-        state = self._read()
+        state = _journal.refresh() if _journal is not None else self._read()
         queued, budget = slurm.pending(self, state.workers, state.budget.max_allocations)
         if pending is not None:
             pending = tuple(pending)
@@ -416,12 +431,12 @@ class Pool(Spool):
 
         # A local supplier and an sbatch submitter must not both spend
         # the same free slots between planning and a worker joining.
-        with slurm._locked(self):
+        with slurm.supplier(self, local=True):
             return local.run(self, workers, cpus, devices, memory, timeout=timeout)
 
-    def recover(self, *, finished_jobs=()):
+    def recover(self, *, finished_jobs=(), _journal=None):
         """Reconcile dead workers and clean up their steps without submitting new work."""
-        runtime.recover(self, self.journal(), finished_jobs=finished_jobs)
+        runtime.recover(self, _journal or self.journal(), finished_jobs=finished_jobs)
 
     def extend(self, max_allocations, *, reason):
         """Raise the lifetime job budget without changing the concurrent limit."""
@@ -486,8 +501,8 @@ class Pool(Spool):
             "Pool changed during retry decision",
         )
 
-    def status(self):
-        state = self._read()
+    def status(self, *, _journal=None):
+        state = _journal.refresh() if _journal is not None else self._read()
         return {**state.report(), "slurm": slurm.accounting(self, workers=state.workers)}
 
     def collect(self, expected=None):

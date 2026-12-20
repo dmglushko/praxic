@@ -9,7 +9,18 @@ from dataclasses import replace
 
 from .. import flow_cache
 from ..engines import scheduling
+from . import locality
 from .state import SECOND
+
+
+def available_ns(state, worker, elapsed):
+    """Live allowance for wrapper costs, separate from the allocation deadline."""
+    left = worker["duration_ns"] - max(0, elapsed)
+    if elapsed < SECOND and worker["last_mono"] == worker["start_mono"]:
+        return max(0, left)
+    overhead = state.overheads[worker["class"]]
+    reserve = ((overhead + SECOND - 1) // SECOND) * SECOND
+    return max(0, left - reserve)
 
 
 def _slot(state, wid, index, now, mono, held=()):
@@ -23,13 +34,22 @@ def _slot(state, wid, index, now, mono, held=()):
             counts[node[cpu]] += 1
         return tuple(counts)
 
+    # For peers, advance the last reported elapsed time on the reader's clock.
+    # Such estimates influence priority only. Admission uses the owner's clock.
+    if mono is None:
+        marker, since = state.observed_workers.get(wid, (None, None))
+        if marker != w["last_mono"]:
+            state.observed_workers[wid] = w["last_mono"], now
+            since = now
+        mono = w["last_mono"] + int((now - since) * SECOND)
+    elapsed = mono - w["start_mono"]
     active = []
     for name, a in state.running.items():
         if a["worker"] != wid:
             continue
         task = state.tasks[name]
         estimate = task.resources.seconds if a["action"] == "execute" else 1
-        start = a["at"] / SECOND
+        start = now - max(0, mono - a["mono"]) / SECOND
         active.append(
             scheduling.RunningTask(
                 name,
@@ -46,9 +66,7 @@ def _slot(state, wid, index, now, mono, held=()):
         )
     cpus, devices, memory = state.free(wid)
     total = (len(w["cpus"]), w["memory"], len(w["devices"]))
-    # Only the owning worker can use its monotonic clock for the admission check.
-    elapsed = mono - w["start_mono"] if mono else int(now * SECOND) - w["started_ns"]
-    remaining = state.available_ns(w, elapsed) / SECOND
+    remaining = available_ns(state, w, elapsed) / SECOND
     return scheduling.SlotView(
         index,
         w["class"],
@@ -65,14 +83,14 @@ def _slot(state, wid, index, now, mono, held=()):
 
 def snapshot(state, *, owner=None, pending=(), exclude=(), local=False, budget=None):
     """Idle workers pull from one queue. They never reserve work on a peer's behalf."""
-    now = time.time()
+    now = time.monotonic()
     live = state.live
     tokens = [k for k, w in live.items() if w["state"] == "active"]
     draining = tuple(w["class"] for w in live.values() if w["state"] == "draining")
     if budget is None:
         budget = state.budget.max_allocations - len(state.workers) - len(pending)
     mono = time.monotonic_ns() if owner else None
-    held = state.held()
+    held = locality.held(state)
     slots = {
         i: _slot(state, wid, i, now, mono if wid == owner else None, held)
         for i, wid in enumerate(tokens)
@@ -107,7 +125,7 @@ def snapshot(state, *, owner=None, pending=(), exclude=(), local=False, budget=N
             r.gpu,
             r.exclusive,
             deps,
-            (row["released_ns"] or int(now * SECOND)) / SECOND,
+            state.observed_ready.setdefault(name, now),
             len(row["attempts"]),
             0 if deciding else row["min_runtime"],
             eligible,
@@ -235,20 +253,26 @@ def _select(state, wid, cpus, devices, mixed, pending, skipped):
         return None
     name = starts[0]
     r = state.resources(name)
-    if state.assign(name, wid, cpus, devices) is None:
+    assigned = state.assign(name, wid, cpus, devices)
+    if assigned is None:
         skipped.add(name)
         return None
-    event, _, _ = state.offer(name, wid, cpus, devices, collect=True)
+    event, req, _ = state.offer(name, wid, *assigned, collect=True)
     if event is None:
         # Exclusions for shared tickets are local to this pass. A match with
         # a producer in this journal is valid until an assignment can change.
         state.followers[wid].add(name)
         skipped.add(name)
         return None
-    if event["op"] == "start":
-        event["token"] = secrets.token_hex(16)
     mono = time.monotonic_ns()
     w = state.workers[wid]
-    if state.available_ns(w, mono - w["start_mono"]) < r.seconds * SECOND:
+    if available_ns(state, w, mono - w["start_mono"]) < r.seconds * SECOND:
         return None
-    return dict(event, at=time.time_ns(), mono=mono)
+    event.update(at=time.time_ns(), mono=mono)
+    if event["op"] == "start":
+        event["token"] = secrets.token_hex(16)
+        claim = dict(event, timeout_ceiling_ms=state.timeout_ceiling(event, req))
+        event["timeout_ms"] = state.budget.propose_timeout(
+            claim, state.tasks[name].resources, state._parallelism(claim)
+        )
+    return event

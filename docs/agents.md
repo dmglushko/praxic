@@ -11,7 +11,7 @@ the command. Use the full returned ID whenever referring to a record.
 ## Operate a worker pool
 
 Use the [pool guide](pools.md) for a runnable example. Keep the project
-local. Use the evidence host for `pool prepare`, `pool publish` and
+local. Run controllers on one host with working `flock`. Use the evidence host for `pool prepare`, `pool publish` and
 `pool inspect`. To [save a pool as an experiment](experiments.md#save-a-native-pool),
 run `pool save PLAN.json --text TEXT --scope SCOPE` on that host. Use
 `pool prepare-saved PLAN_ID DIRECTORY --run-id NAME` to stage the saved
@@ -19,7 +19,9 @@ materials for cluster workers. The shared directory contains a frozen plan and a
 journal. Use `pool plan`, `pool status` and `pool collect --expected FILE`
 for read-only checks. Compare the expected task IDs and outputs, inspect
 failed and zero-work jobs and retain all attempts. Use `pool sync` explicitly
-to refresh Slurm accounting. Investigate `unknown_outcome` before retrying.
+to refresh Slurm accounting. Use the original revision for experimental
+version 1 pool queues. Version 2 records the worker's chosen reservations
+and pins the execution defaults in the plan. Investigate `unknown_outcome` before retrying.
 Use `science configure PLAN_ID --settings pool.json` to retarget a saved
 pool. Both `pool submit` and an explicit `slurm` option in
 [reproduction](experiments.md#save-a-native-pool) can request Slurm jobs.

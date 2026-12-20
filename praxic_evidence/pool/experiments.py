@@ -6,6 +6,7 @@ from pathlib import Path
 from .. import experiments, worker
 from ..engines.scheduling import WorkerClass
 from ..graph import View
+from ..policy import Policy
 from ..records import nonempty, require, typed
 from ..store import Error, canonical, digest
 from . import Pool, Task, _freeze, _submit, spec
@@ -21,6 +22,7 @@ SETTINGS = (
     "slurm_memory",
     "slurm_mpi",
     "sharing",
+    "cache_slots",
     "max_allocations",
     "max_compute_seconds",
     "max_storage_bytes",
@@ -54,6 +56,62 @@ def create(science, text, *, tasks, scope, **options):
         },
     }
     return experiments._save(science, science.study, fields, parents)
+
+
+def configure(science, row, fields, *, jobs, stage_seconds, policy, allocation_limit, pool):
+    require(
+        jobs is None and stage_seconds is None,
+        "Use allocation_limit or pool settings for a pool",
+        "invalid_argument",
+    )
+    require(
+        pool is None or isinstance(pool, dict),
+        "Supply pool settings as a mapping",
+        "invalid_argument",
+    )
+    changes = dict(pool or {})
+    if allocation_limit is not None:
+        require(
+            changes.get("allocation_limit", allocation_limit) == allocation_limit,
+            "Two different allocation limits",
+            "invalid_argument",
+        )
+        changes["allocation_limit"] = allocation_limit
+    if policy is not None:
+        require(isinstance(policy, Policy), "Supply a worker policy")
+        fields["policy"] = asdict(policy)
+    if changes or policy is not None:
+        fields["pool"] = settings(science.store, row, Policy(**fields["policy"]), changes)
+    return experiments._save(science, row["study"], fields, row["parents"])
+
+
+def preview(row, executable, blockers):
+    """Report the frozen initial stages and extra programs for dynamic branches."""
+    frozen = row["pool"]
+    programs = {path: executable(pin) for path, pin in frozen["programs"].items()}
+    initial = {t["step"]["argv"][0] for t in row["stages"]}
+    for path, status in programs.items():
+        if path not in initial and not (
+            status["present"] and status["target_matches"] and status["digest_matches"]
+        ):
+            blockers.append(
+                {"code": "experiment_drift", "message": f"Changed branch executable {path}"}
+            )
+    limits = {k: v for k, v in frozen.items() if k.startswith("max_") or k == "allocation_limit"}
+    stages = []
+    for entry in row["stages"]:
+        stage = Task.load(entry)
+        path = stage.step["argv"][0]
+        pin = dict(frozen["programs"][path])
+        for field, role in (("code", "code"), ("files", "inputs")):
+            pin[role] = [
+                {"path": name, "blob": frozen["files"][name]} for name in stage.step.get(field, [])
+            ]
+        details = {k: entry[k] for k in ("resources", "expand", "repeatable")}
+        if stage.expand:
+            details.update(expand_timeout=stage.expand_timeout, expand_memory=stage.expand_memory)
+        stages.append((stage, pin, programs[path], details))
+    return limits, stages, {"pool": frozen, "executables": programs}
 
 
 def settings(store, row, policy, changes):

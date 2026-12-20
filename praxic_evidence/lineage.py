@@ -61,6 +61,8 @@ def _references(row):
         if kind == "manager_run":
             for key in row.get("spack_locks", ()):
                 yield "spack_lock", None, key
+            for key in row.get("shared_claims", ()):
+                yield "shared_claim", None, key
         fields = (
             ("native", "plan", "receipts")
             if kind == "manager_run"

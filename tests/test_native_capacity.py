@@ -137,23 +137,20 @@ class Capacity(unittest.TestCase):
         folder = ranks.step_folder(pool.directory, token)
         (folder / "ranks").mkdir(parents=True)
         (folder / "command.json").write_text("{}")
-        worker = journal.state.workers[wid]
-        seen = {
-            wid: (worker["heartbeat_ns"], time.monotonic() - pool.manifest["lease_seconds"] - 1)
-        }
+        seen = {wid: (0, time.monotonic() - pool.manifest["lease_seconds"] - 1)}
         return pool, journal, wid, seen, folder
 
     def test_heartbeat_winning_a_recovery_race_keeps_steps_alive(self):
         pool, journal, wid, seen, folder = self.running_step()
-        append = journal.append
+        advance = runtime.Lease.advance
 
-        def race(event):
-            self.assertEqual(event["op"], "lost")
-            self.assertTrue(append({"op": "heartbeat", "worker": wid, "at": time.time_ns()}))
-            return False
+        def race(lease, generation, *, expire):
+            self.assertTrue(expire)
+            self.assertTrue(advance(lease, generation))
+            return advance(lease, generation, expire=True)
 
         with (
-            patch.object(journal, "append", side_effect=race) as fence,
+            patch.object(runtime.Lease, "advance", autospec=True, side_effect=race) as fence,
             patch.dict(os.environ, SLURM_CLUSTER_NAME="producer"),
             patch.object(ranks, "_cancel") as cancel,
         ):

@@ -661,6 +661,68 @@ class NativePool(unittest.TestCase):
             self.assertIsNone(planning.proposal(replay, wid))
         with self.assertRaisesRegex(Error, "walltime"):
             replay.apply({**event, "mono": late})
+        # A previous scheduler could safely have admitted it without a buffer.
+        replay.apply({**event, "mono": late, "timeout_ms": 1500})
+
+    def test_replay_does_not_depend_on_live_policy_or_later_runner_defaults(self):
+        from praxic_evidence import capture
+        from praxic_evidence.engines import payload
+        from praxic_evidence.pool.budget import Budget
+        from praxic_evidence.pool.state import State
+
+        decision = self.root / "expand.py"
+        decision.write_text("def expand(task, outputs): return []")
+        pool = self.pool(
+            [task("one", expand=True, expand_memory=120, expand_timeout=7)],
+            expand=decision,
+            max_compute_seconds=15,
+        )
+        self.assertEqual(pool.run_local()["status"], "succeeded")
+        report = pool.publish(self.store)
+        expansion = pool.collect()["tasks"]["one"]["decisions"][0]
+        self.assertEqual(expansion["memory"], 120)
+        self.assertEqual(expansion["timeout_ms"], 7000)
+        with (
+            patch.object(State, "assign", side_effect=AssertionError("new placement heuristic")),
+            patch.object(State, "memory", side_effect=AssertionError("new OOM policy")),
+            patch.object(Budget, "propose_timeout", side_effect=AssertionError("new time share")),
+            patch.object(planning, "available_ns", side_effect=AssertionError("new overhead")),
+            patch.object(payload, "THREAD_VARIABLES", ("DIFFERENT_THREADS",)),
+            patch.object(capture, "MAX_STREAM_BYTES", 1),
+            patch.object(capture, "GRACE_NS", 1),
+        ):
+            self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
+    def test_historical_claim_can_choose_a_different_safe_assignment(self):
+        pool = self.pool([task("one")], classes=[WorkerClass("cpu", 2, 256)])
+        journal = pool.journal()
+        wid = "1" * 32
+        info = {
+            "host": "remote",
+            "pid": 42,
+            "class": "cpu",
+            "slurm": None,
+            "cpus": [0, 1],
+            "numa": [[0, [0, 1]]],
+            "devices": [],
+            "memory": 256,
+            "boot_id": "test",
+            "start_ticks": 1,
+            "facts": {},
+            "start_mono": time.monotonic_ns(),
+            "duration_ns": 10**10,
+        }
+        # The remote wall clock is a day behind. Its own elapsed time is authoritative.
+        journal.append(
+            {"op": "join", "worker": wid, "at": time.time_ns() - 86400 * 10**9, "info": info}
+        )
+        self.assertGreater(planning.snapshot(journal.state)[1].slots[0].remaining, 8)
+        claim = planning.proposal(journal.state, wid)
+        for defect in ({"cpus": [1, 1]}, {"memory": 1}, {"memory": 257}, {"timeout_ms": 10001}):
+            with self.assertRaises(Error):
+                journal.append(claim | defect)
+        self.assertTrue(journal.append(claim | {"cpus": [1], "memory": 180}))
+        self.assertEqual(pool._read().free(wid), ([0], [], 76))
 
     def test_walltime_eviction_and_termination_have_different_retry_estimates(self):
         for reason in ("walltime", "interrupted"):

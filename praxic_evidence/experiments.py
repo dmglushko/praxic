@@ -233,34 +233,12 @@ class Experiment:
         row = self.record
         fields = {k: v for k, v in row.items() if k not in METADATA}
         if row["engine"] == "native":
-            from .pool.experiments import settings
+            from .pool.experiments import configure
 
-            require(
-                jobs is None and stage_seconds is None,
-                "Use allocation_limit or pool settings for a pool",
-                "invalid_argument",
+            return configure(
+                self.science, row, fields, jobs=jobs, stage_seconds=stage_seconds, policy=policy,
+                allocation_limit=allocation_limit, pool=pool,
             )
-            require(
-                pool is None or isinstance(pool, dict),
-                "Supply pool settings as a mapping",
-                "invalid_argument",
-            )
-            changes = dict(pool or {})
-            if allocation_limit is not None:
-                require(
-                    changes.get("allocation_limit", allocation_limit) == allocation_limit,
-                    "Two different allocation limits",
-                    "invalid_argument",
-                )
-                changes["allocation_limit"] = allocation_limit
-            if policy is not None:
-                require(isinstance(policy, Policy), "Supply a worker policy")
-                fields["policy"] = asdict(policy)
-            if changes or policy is not None:
-                fields["pool"] = settings(
-                    self.science.store, row, Policy(**fields["policy"]), changes
-                )
-            return _save(self.science, row["study"], fields, row["parents"])
         require(
             allocation_limit is None and pool is None,
             "Only pools have an allocation limit or pool settings",

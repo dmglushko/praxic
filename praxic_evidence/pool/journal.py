@@ -10,9 +10,11 @@ advisory locks and has no process that has to stay alive to release one.
 from __future__ import annotations
 
 import os
+import random
 import re
 import stat
 import tempfile
+import time
 from pathlib import Path
 
 from ..records import require
@@ -67,7 +69,7 @@ class Spool(BlobStreams):
 
     def create(self):
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        for name in ("blobs", "events", "results", "logs"):
+        for name in ("blobs", "events", "results", "logs", "leases"):
             (self.directory / name).mkdir(mode=0o700, exist_ok=True)
 
     def put_blob(self, data):
@@ -91,6 +93,45 @@ class Spool(BlobStreams):
         return self.directory / "results" / token
 
 
+class Lease:
+    """One replaceable marker per worker, outside the scientific history.
+
+    Renewal and expiry rename the same generation. Exactly one wins, even
+    when a new heartbeat arrives during recovery. Once expired, any peer
+    can finish publishing the loss if the first recovery process dies.
+    """
+
+    def __init__(self, spool, worker):
+        self.directory = spool.directory / "leases" / worker
+
+    def start(self):
+        try:
+            self.directory.mkdir(mode=0o700)
+        except FileExistsError:
+            return  # retrying the same join after losing a journal position
+        (self.directory / "0").touch(exist_ok=False)
+
+    def generation(self):
+        # A concurrent rename can cross the directory iterator's cursor.
+        for _ in range(3):
+            names = os.listdir(self.directory)
+            if len(names) == 1:
+                if names[0] == "expired":
+                    return None
+                if names[0].isdecimal():
+                    return int(names[0])
+        raise Error("corrupt", "Invalid worker lease")
+
+    def advance(self, generation, *, expire=False):
+        target = self.directory / ("expired" if expire else str(generation + 1))
+        try:
+            os.rename(self.directory / str(generation), target)
+        except FileNotFoundError:
+            # The rename may have completed before a network retransmission.
+            return target.exists()
+        return True
+
+
 class Journal:
     """Incrementally fold new transitions. A reader never repairs a gap."""
 
@@ -101,6 +142,7 @@ class Journal:
         self.state.observation_blobs = spool
         self.head = digest(canonical(state.manifest))
         self.length = 0
+        self._collisions = 0
 
     @property
     def next(self):
@@ -140,18 +182,25 @@ class Journal:
                     raise Error("corrupt", f"Gap in pool journal at {self.length}") from None
         return self.state
 
+    def _retry(self):
+        self._collisions = min(self._collisions + 1, 6)
+        time.sleep(random.uniform(0, 0.0005 * 2**self._collisions))
+        self.refresh()
+        return False
+
     def append(self, event):
         data = canonical({"previous": self.head, "event": event})
         try:
             accept = self.state.transition(parse(data)["event"])
         except Error:
             if self.next.exists():
-                self.refresh()
-                return False
+                return self._retry()
             raise
+        if event["op"] == "join":
+            Lease(self.spool, event["worker"]).start()
         if not commit(self.next, data):
-            self.refresh()
-            return False
+            return self._retry()
+        self._collisions = 0
         accept()
         self.length += 1
         self.head = digest(data)

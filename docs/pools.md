@@ -122,8 +122,12 @@ Keep the queue at its original absolute path until publication.
   is 10,000. `allocation_limit` bounds concurrent jobs, including queued
   submissions. `max_allocations` bounds the whole run and defaults to three
   times the cap. A continuation uses the remaining budget. `max_attempts`
-  defaults to two per command and two per decision. Each decision has a
-  30-second timeout, shortened if the worker has less walltime left.
+  defaults to two per command and two per decision. On an expandable task,
+  set `expand_timeout` in seconds (default 30) and `expand_memory` in MiB
+  (default the smaller of 64 and the command reservation). Decisions use
+  one core. The allocation deadline and remaining study budget still apply.
+  Memory is a scheduling reservation. Use the worker Python environment
+  for installed dependencies. Keep the decision source small and self-contained.
 
 ## Study budgets and cancellation
 
@@ -137,15 +141,16 @@ records a reservation at claim time and any later grants to that attempt.
   tasks share the returned time with running commands and decisions
   whose deadlines were shortened. Each can reclaim time up to its
   original deadline.
-  A command checks near its reserved deadline and can check again at
-  expiry if another claim released capacity in the meantime.
+  The allocation worker offers extensions over a private local socket.
+  The payload can check for a later deadline without blocking pipe reads
+  or replaying the pool journal.
   The estimate can still shorten a task's timeout. Command time excludes
   scheduler waits and idle workers. Cleanup after a deadline can take
   additional time. This limit cannot predict the cluster bill.
 * `max_storage_bytes` bounds new captures of declared outputs and the two
-  diagnostic streams. A worker requests the actual size of each blob
-  before writing it. A file that exceeds the remaining budget is refused
-  before copying. Without this option, declared files have no byte ceiling.
+  diagnostic streams. After the command exits, the worker reserves the
+  combined size of its captures in one grant. If they exceed the available
+  bytes, capture fails before writing the files. Without this option, declared files have no byte ceiling.
   Repeated bytes count again for each capture. The limit
   excludes staged inputs, reused results, scratch space, logs and journal
   metadata. Use a filesystem quota to limit total disk use.
@@ -230,8 +235,10 @@ from overruns and leave work that will not fit for another allocation.
 Retry growth and estimates learned from other tasks are capped at the
 longest compatible worker class walltime. The task's own requested time
 and the duration of a previous walltime eviction remain lower bounds.
-After the first launch, admission reserves time for staging, capture and
-overruns based on the largest observed cost for that worker class.
+The worker estimates staging and capture separately from command runtime.
+It halves the previous overhead estimate on each success and keeps the larger
+of that value and the latest measured overhead. The worker subtracts that
+allowance after the first launch. Replay checks the actual allocation deadline.
 The scheduling [simulator](../examples/workflow_evaluation/scheduling.py)
 uses the same decision function.
 
@@ -257,7 +264,10 @@ Within a submission, concurrent shareable requests use one producer.
 A waiting alias occupies no CPU. Each hit retains its own request and
 links to the original execution without a new timing.
 
-Each pool freezes verified candidate bindings at preparation. Praxic
+Each pool freezes verified candidate bindings at preparation. To limit
+staged bytes, supply `cache_slots` with the content keys or `name:LABEL`
+slots to import. An empty list skips all imported hits. Refresh still pins
+the previous head ID. Without a filter, Praxic
 includes candidates for the initial commands. For branches discovered at
 runtime it also looks for earlier work with the same decision program or
 a step named explicitly in `policy.reuse`. Name the reusable step when
@@ -271,9 +281,11 @@ To share in-flight work, pass the same `sharing` directory to each
 `prepare` call or set that field in the JSON plans. Use a dedicated
 directory for one group of concurrent submissions in the same project
 and study. All workers must be able to read and write those queues and
-the sharing directory. Keep them at their original paths until every
-submission has finished and published. Use a new directory for the next
-group. Workers never open the project database.
+the sharing directory while sharing is active. Each accepted hit retains
+its producer evidence in the follower queue. The follower can publish after
+the producer queue is removed. Preserve each queue until its own publication
+succeeds. Use a new sharing directory for the next group. Workers never open
+the project database.
 
 For an ordinary `content` miss a worker proposes its token and journal
 position before it starts a command. An identical request in another
@@ -303,7 +315,9 @@ praxic pool retry "$queue" TASK --reason "Scheduler audit found no accepted subm
 ```
 
 `recover` writes recovery decisions without launching work. A live peer
-times heartbeat silence using its own monotonic clock. Set `lease_seconds`
+times heartbeat silence using its own monotonic clock. Renewal and expiry
+compete to rename one lease marker per worker. Only ownership changes need
+permanent journal entries. Set `lease_seconds`
 (default 60) above normal pauses and filesystem latency. A one-shot reader
 cannot infer a dead remote worker from clock skew. Use `pool sync` to confirm
 ended Slurm jobs. A retry requires idle workers and an explicit investigation.
@@ -315,9 +329,11 @@ Prepare on the evidence host. Supply an empty shared directory accessible
 at the same path to the submitter and workers. Use a private, trusted Linux
 filesystem with coherent reads, atomic hard links within a directory, rename
 and durable file and directory sync. Keep the SQLite project on local disk.
-Praxic and the declared executables must be available at the same
-paths on compute nodes. Each class can select its own
-[worker Python](pool-slurm.md#worker-python). The directory can contain sensitive code, arguments,
+Run local and Slurm controllers on one host with working `flock`. Workers
+coordinate claims through hard links. Keep declared executable paths
+available on compute nodes. A class can set `installed=True` to use Praxic
+installed in its [worker Python](pool-slurm.md#worker-python) on each node.
+Otherwise the submitter's package path must also be visible there. The directory can contain sensitive code, arguments,
 inputs, outputs and logs.
 
 ```bash

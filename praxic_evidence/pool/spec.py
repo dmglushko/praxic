@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass
 from functools import cached_property
 from pathlib import Path
 
 from .. import capture, dispatch, flow_cache, flow_spec, worker
-from ..engines import valid_id
+from ..engines import payload, valid_id
 from ..engines.scheduling import WorkerClass, numa_capacity
 from ..policy import Policy
 from ..records import nonempty, require, typed
@@ -15,6 +16,18 @@ from ..store import canonical
 from . import ranks, slurm
 
 MIB = 1024**2
+VERSION = 2
+
+
+def execution_settings():
+    """Freeze mutable runner defaults once so replay never consults today's policy."""
+    return {
+        "thread_variables": list(payload.THREAD_VARIABLES),
+        "stream_limit": capture.MAX_STREAM_BYTES,
+        "grace_ns": capture.GRACE_NS,
+        "default_timeout": flow_spec.DEFAULT_SECONDS,
+        "default_expand_memory": 64,
+    }
 
 
 @dataclass(frozen=True)
@@ -55,6 +68,8 @@ class Task:
     repeatable: bool = False
     expand: bool = False
     probes: dict | None = None
+    expand_timeout: int = 30
+    expand_memory: int | None = None
 
     @classmethod
     def load(cls, row):
@@ -74,7 +89,32 @@ def _capacity(obj):
 
 
 def check_config(plan):
-    require(plan["version"] == 1, "Unknown pool format")
+    require(plan["version"] == VERSION, "Unknown pool format")
+    settings = plan["execution"]
+    variables = settings["thread_variables"]
+    require(
+        isinstance(variables, list)
+        and all(isinstance(v, str) and re.fullmatch("[A-Z][A-Z_0-9]*", v) for v in variables)
+        and len(set(variables)) == len(variables)
+        and not set(variables).intersection(
+            {*capture.ENVIRONMENT, "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER"}
+        )
+        and all(
+            _positive(settings[k])
+            for k in ("stream_limit", "grace_ns", "default_timeout", "default_expand_memory")
+        ),
+        "Invalid pool execution settings",
+    )
+    slots = plan["cache_slots"]
+    require(
+        slots is None
+        or (
+            isinstance(slots, list)
+            and all(nonempty(k) for k in slots)
+            and len(set(slots)) == len(slots)
+        ),
+        "Expected distinct cache slot keys",
+    )
     require(nonempty(plan["study"]) and nonempty(plan["run_id"]), "Supply study and run ID")
     require(plan["failure_mode"] in ("fail_fast", "continue_on_error"), "Invalid failure mode")
     for key in (
@@ -144,6 +184,11 @@ def check_task(task, previous, policy, classes, *, expandable):
     require(valid_id(task.id) and task.id not in previous, f"Invalid or duplicate task {task.id}")
     require(type(task.repeatable) is bool and type(task.expand) is bool, "Invalid task flags")
     require(not task.expand or expandable, "An expandable task needs a decision program")
+    require(
+        _positive(task.expand_timeout)
+        and (task.expand_memory is None or _positive(task.expand_memory)),
+        f"Invalid expansion resources at {task.id}",
+    )
     dispatch.validate_probes(task.probes)
     r = task.resources
     require(
@@ -164,6 +209,11 @@ def check_task(task, previous, policy, classes, *, expandable):
         f"Multi-node task {task.id} cannot request GPUs, a host or NUMA placement",
     )
     require(any(r.fits(c) for c in classes), f"Impossible task {task.id}: fits no worker class")
+    if task.expand and task.expand_memory is not None:
+        require(
+            any(c.nodes == r.nodes and c.memory >= task.expand_memory for c in classes),
+            f"Impossible expansion {task.id}: fits no worker class",
+        )
     step = task.step
     require(
         not {"cache", "cache_name", "observed", "refresh_reason"}.intersection(step),
@@ -236,8 +286,7 @@ def request(plan, policy, task, nodes, observed, devices, *, cuda_order=None, la
     rank layout is a condition. The worker's pinned srun is recorded beside
     the identity, like the Python that runs a single-node payload.
     """
-    from ..engines.payload import command_environment
-
+    settings = plan["execution"]
     step = task.step
     decision = policy.decision(step["name"], observed, record_miss=True)
     inputs = [{"path": p, "blob": plan["files"][p]} for p in step.get("files", [])]
@@ -274,10 +323,15 @@ def request(plan, policy, task, nodes, observed, devices, *, cuda_order=None, la
         "code": [{"path": p, "blob": plan["files"][p]} for p in step.get("code", [])],
         "inputs": inputs,
         "conditions": conditions,
-        "environment": command_environment(task.resources.cores, devices, cuda_order=cuda_order),
-        "timeout_ms": 1000 * step.get("timeout", flow_spec.DEFAULT_SECONDS),
+        "environment": payload.command_environment(
+            task.resources.cores,
+            devices,
+            cuda_order=cuda_order,
+            thread_variables=settings["thread_variables"],
+        ),
+        "timeout_ms": 1000 * step.get("timeout", settings["default_timeout"]),
         "output_limit": None,
-        "stream_limit": capture.MAX_STREAM_BYTES,
+        "stream_limit": settings["stream_limit"],
         "outputs": sorted(step.get("outputs", [])),
         "cache": decision["cache"],
         **{k: decision[k] for k in ("cache_name", "refresh_reason") if k in decision},
@@ -300,6 +354,7 @@ def config(
     max_compute_seconds=None,
     max_storage_bytes=None,
     sharing=None,
+    cache_slots=None,
     failure_mode,
     max_tasks,
     max_attempts,
@@ -320,7 +375,9 @@ def config(
     require(all(isinstance(c, WorkerClass) for c in classes), "Expected worker classes")
     require(len({c.name for c in classes}) == len(classes), "Duplicate worker class")
     plan = {
-        "version": 1,
+        "version": VERSION,
+        "execution": execution_settings(),
+        "cache_slots": cache_slots,
         "study": study,
         "run_id": run_id,
         "classes": {c.name: asdict(c) for c in classes},

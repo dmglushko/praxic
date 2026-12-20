@@ -456,14 +456,9 @@ def _producer(view, execution):
         "step": request.get("step"),
     }
     if "pool" in request:
-        submission = typed(view, request["pool"], "submission")
-        require(
-            submission["engine"] == "native"
-            and submission["id"] in request["parents"]
-            and submission["study"] == request["study"] == row["study"],
-            "Inconsistent pool producer submission",
-            "corrupt",
-        )
+        from .pool.origins import producer_submission
+
+        submission = producer_submission(view, row["study"], request)
         info.update(submission=submission["id"], name=submission["run_id"], node=request["node"])
         return info
     run = view.records.get(request.get("workflow"))
@@ -650,42 +645,25 @@ def preview(plan):
                 "message": state.get("issue") or f"Plan is {state['status']}",
             }
         )
-    native = row["engine"] == "native"
-    if native:
-        from .pool import Task
+    if row["engine"] == "native":
+        from .pool.experiments import preview as pool_preview
 
-        frozen = row["pool"]
-        programs = {path: _executable(pin) for path, pin in frozen["programs"].items()}
-        initial = {t["step"]["argv"][0] for t in row["stages"]}
-        for path, check in programs.items():
-            if path not in initial and not (
-                check["present"] and check["target_matches"] and check["digest_matches"]
-            ):
-                blockers.append(
-                    {"code": "experiment_drift", "message": f"Changed branch executable {path}"}
-                )
-        limits = {
-            k: v for k, v in frozen.items() if k.startswith("max_") or k == "allocation_limit"
-        }
+        limits, entries, details = pool_preview(row, _executable, blockers)
     else:
         try:
             dispatch.require_local(row["engine"])
         except Error as exc:
             blockers.append({"code": exc.code, "message": str(exc)})
         limits = {"jobs": row["jobs"], "stage_seconds": row["stage_seconds"]}
+        details, entries = {}, []
+        for entry in row["stages"]:
+            stage = dispatch.Stage(**entry)
+            pin = row["materials"][stage.id]
+            entries.append((stage, pin, _executable(pin), {}))
     policy = Policy(**row["policy"])
     stages = []
-    for entry in row["stages"]:
-        stage = Task.load(entry) if native else dispatch.Stage(**entry)
+    for stage, pin, check, stage_details in entries:
         step = stage.step
-        if native:
-            pin = dict(frozen["programs"][step["argv"][0]])
-            for field, role in (("code", "code"), ("files", "inputs")):
-                pin[role] = [
-                    {"path": path, "blob": frozen["files"][path]} for path in step.get(field, [])
-                ]
-        else:
-            pin = row["materials"][stage.id]
         inputs = [_input(science, review, p, r) for p, r in step.get("inputs", {}).items()]
         for item in inputs:
             if item.get("status", "available") != "available" or item.get("discredits"):
@@ -697,7 +675,6 @@ def preview(plan):
                         "message": item.get("issue") or f"Input {item['id']} is unavailable",
                     }
                 )
-        check = programs[pin["executable"]] if native else _executable(pin)
         if not (check["present"] and check["target_matches"] and check["digest_matches"]):
             blockers.append(
                 {
@@ -737,11 +714,10 @@ def preview(plan):
                 "executable": check,
             }
         )
-        if native:
-            stages[-1].update({k: entry[k] for k in ("resources", "expand", "repeatable")})
+        stages[-1].update(stage_details)
     return {
         "plan": plan.id,
-        **({"pool": frozen, "executables": programs} if native else {}),
+        **details,
         "text": row["text"],
         "scope": row["scope"],
         "study": row["study"],
