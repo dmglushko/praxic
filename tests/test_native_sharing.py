@@ -294,14 +294,33 @@ class Sharing(unittest.TestCase):
                 report = right.publish(self.store)
                 self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
 
-    def test_missing_plan_in_an_existing_queue_is_not_permission_to_repeat(self):
+    def test_producer_cleanup_can_remove_the_plan_before_the_directory(self):
+        for repeatable in (True, False):
+            with self.subTest(repeatable=repeatable):
+                marker, command = self.counted(f"launched-{repeatable}")
+                left = self.plan(
+                    f"left-{repeatable}", task("first", command, repeatable=repeatable)
+                )
+                self.assertEqual(left.run_local()["status"], "succeeded")
+                (left.directory / "plan.json").unlink()
+                right = self.plan(f"right-{repeatable}", task("again", command, repeatable=True))
+                status = right.run_local(timeout=15)
+                if repeatable:
+                    self.assertEqual(status["status"], "succeeded")
+                    self.assertEqual(marker.read_text(), "!!")
+                else:
+                    self.assertEqual(status["failures"], {"again": "shared_unknown_outcome"})
+                    self.assertEqual(marker.read_text(), "!")
+
+    def test_corrupted_producer_plan_is_not_treated_as_cleanup(self):
         left = self.plan("producer", task("first", repeatable=True))
         self.assertEqual(left.run_local()["status"], "succeeded")
-        (left.directory / "plan.json").unlink()
+        (left.directory / "plan.json").write_text("{}")
         right = self.plan("follower", task("again", repeatable=True))
         journal, wid = ghost(right)
-        with self.assertRaises(FileNotFoundError):
+        with self.assertRaises(Error) as caught:
             sharing.propose(journal, wid, (), sharing.Waits(0))
+        self.assertEqual(caught.exception.code, "corrupt")
 
     def test_new_submission_at_a_discarded_path_respects_the_old_ticket(self):
         for repeatable in (False, True):

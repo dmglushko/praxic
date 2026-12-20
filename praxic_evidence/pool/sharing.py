@@ -290,10 +290,10 @@ def _discarded(prior):
     from . import Pool
 
     try:
-        Path(prior["directory"]).stat()
+        return Pool(prior["directory"]).submission != prior["submission"]
     except FileNotFoundError:
+        # Cleanup can remove plan.json before the rest of the queue.
         return True
-    return Pool(prior["directory"]).submission != prior["submission"]
 
 
 def _follow(pool, event, prior, waits, repeatable):

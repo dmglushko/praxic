@@ -142,7 +142,9 @@ not prevent the follower from publishing.
 
 A follower checks the plan before extending a cached journal. A new
 submission at the old path cannot take ownership of the old ticket.
-A missing file in an existing queue remains an error.
+A missing plan counts as queue removal, even if cleanup has left the
+directory in place. A damaged plan or missing evidence in a queue with
+its original plan remains an error.
 
 For a replacement to count, it must have a job ID, be able to run the
 decision and have no previous worker or cancellation request. The
