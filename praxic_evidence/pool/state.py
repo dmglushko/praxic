@@ -405,7 +405,9 @@ class State:
         )
         # A fail-fast pool can resume only if every failure can be retried.
         # The operator still investigates and authorizes each one separately.
-        required = self.failures if self.manifest["failure_mode"] == "fail_fast" else (name,)
+        required = (
+            sorted(self.failures) if self.manifest["failure_mode"] == "fail_fast" else (name,)
+        )
         for task in required:
             require(
                 self.nodes[task]["status"] == "unknown_outcome",
