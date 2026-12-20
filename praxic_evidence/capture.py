@@ -472,29 +472,24 @@ def _result(request, execution, artifacts, *, duplicate):
     }
 
 
-def _collect(proc, timeout_ms, output, *, renew=None, on_timeout=None):
+def _collect(proc, timeout_ms, output, *, update_timeout=None, on_timeout=None):
     """Read both pipes, keeping at most ``MAX_STREAM_BYTES`` each. Return True on timeout."""
     now = time.monotonic_ns
     limit = MAX_STREAM_BYTES
     started = now()
     deadline = None if timeout_ms is None else started + timeout_ms * 1_000_000
-    checked_early = False
 
-    def extend(moment):
-        nonlocal deadline, renew, checked_early
-        if renew is not None and deadline is not None:
-            margin = min(100_000_000, (deadline - started) // 5)
-            if moment >= deadline or (not checked_early and moment + margin >= deadline):
-                # Check once near the deadline and once at expiry. A peer
-                # can return its unused reservation between those two checks.
-                new_limit = renew()
-                if new_limit and started + new_limit * 1_000_000 > deadline:
-                    deadline = started + new_limit * 1_000_000
-                    checked_early = False
-                elif new_limit and moment < deadline:
-                    checked_early = True
-                else:
-                    renew = None
+    def expired(moment):
+        nonlocal deadline
+        if deadline is None or moment < deadline:
+            return False
+        # The optional callback reads updates already available locally. Never
+        # wait on another process or on a filesystem while draining pipes.
+        if update_timeout is not None:
+            renewed = update_timeout()
+            if renewed is not None:
+                deadline = max(deadline, started + renewed * 1_000_000)
+        return moment >= deadline
 
     exited = killed = None
     timed_out = False
@@ -505,13 +500,10 @@ def _collect(proc, timeout_ms, output, *, renew=None, on_timeout=None):
             selector.register(pipe, selectors.EVENT_READ, name)
         while selector.get_map():
             moment = now()
-            if killed is None and exited is None and renew is not None:
-                extend(moment)
-                moment = now()
             if killed is not None:
                 if moment - killed > GRACE_NS:
                     break  # a descendant left the process group but holds a pipe open
-            elif deadline is not None and moment >= deadline:
+            elif expired(moment):
                 timed_out = True
                 if on_timeout is not None:
                     on_timeout()
@@ -524,7 +516,10 @@ def _collect(proc, timeout_ms, output, *, renew=None, on_timeout=None):
             elif moment - exited > GRACE_NS:
                 killed = moment  # the program exited; stop descendants still holding its pipes
                 _kill(proc)
-            for key, _ in selector.select(POLL_SECONDS):
+            wait = POLL_SECONDS
+            if killed is None and deadline is not None:
+                wait = min(wait, max(0, deadline - now()) / 1e9)
+            for key, _ in selector.select(wait):
                 try:
                     chunk = os.read(key.fd, 1 << 16)
                 except BlockingIOError:
@@ -540,8 +535,7 @@ def _collect(proc, timeout_ms, output, *, renew=None, on_timeout=None):
             proc.wait(timeout=max(0, deadline - now()) / 1e9)
             break
         except subprocess.TimeoutExpired:
-            extend(now())
-            if now() < deadline:
+            if not expired(now()):
                 continue
             timed_out = True
             if on_timeout is not None:

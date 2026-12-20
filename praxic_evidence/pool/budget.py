@@ -1,5 +1,7 @@
 """Reservation accounting shared by workers and the offline journal reader."""
 
+import select
+import socket
 import time
 from functools import partial
 
@@ -51,31 +53,52 @@ class Budget:
     def free_bytes(self):
         return self.storage - self.used_bytes - self.reserved_bytes
 
-    def reserve(self, claim, resources, parallelism):
-        weight = 1 if claim["action"] == "expand" else resources.cores * resources.nodes
-        claim["compute_weight"] = weight
-        if self.compute is not None:
-            # The first wave already divides its time across ready peers.
-            # When a peer returns time, new arrivals must also share it
-            # with the running claims that still need a renewal.
-            shares = parallelism + len(self._renewing)
-            left = max(
-                1, (self.compute - self.used_ns - self.reserved_ns) // (shares * weight * MS)
-            )
-            if left < claim["timeout_ms"]:
-                claim.update(
-                    timeout_ceiling_ms=claim["timeout_ms"], timeout_ms=left, compute_limited=True
-                )
-        self.reserved_ns += weight * claim["timeout_ms"] * MS
+    @staticmethod
+    def _weight(claim, resources):
+        return 1 if claim["action"] == "expand" else resources.cores * resources.nodes
+
+    @property
+    def free_ns(self):
+        return self.compute - self.used_ns - self.reserved_ns
+
+    def propose_timeout(self, claim, resources, parallelism):
+        """Live policy. Let running peers reclaim a share of newly returned time."""
+        ceiling = claim["timeout_ceiling_ms"]
+        if self.compute is None:
+            return ceiling
+        shares = parallelism + len(self._renewing)
+        share_ms = self.free_ns // (shares * self._weight(claim, resources) * MS)
+        return min(ceiling, max(1, share_ms))
+
+    def check_reservation(self, claim, resources):
+        """Check the recorded choice, independently of the policy that proposed it."""
+        timeout = claim["timeout_ms"]
+        ceiling = claim["timeout_ceiling_ms"]
+        require(
+            type(timeout) is int
+            and type(ceiling) is int
+            and 0 < timeout <= ceiling
+            and (
+                timeout == ceiling
+                if self.compute is None
+                else timeout * self._weight(claim, resources) * MS <= self.free_ns
+            ),
+            "Invalid compute reservation",
+            "corrupt",
+        )
+
+    def reserve(self, claim, resources):
+        claim["compute_weight"] = self._weight(claim, resources)
+        if claim["timeout_ms"] < claim["timeout_ceiling_ms"]:
+            claim["compute_limited"] = True
+        self.reserved_ns += claim["compute_weight"] * claim["timeout_ms"] * MS
         if self.storage is not None and claim["action"] == "execute":
-            # A declared file has no predetermined maximum. Grant its byte
-            # count before writing the private copy, even on a single worker.
             claim["storage_limit"] = 0
 
     def extra_ms(self, claim):
         if not claim.get("compute_limited"):
             return 0
-        left = (self.compute - self.used_ns - self.reserved_ns) // (claim["compute_weight"] * MS)
+        left = self.free_ns // (claim["compute_weight"] * MS)
         shares = len(self._renewing) + (claim["token"] not in self._renewing)
         return min((left + shares - 1) // shares, claim["timeout_ceiling_ms"] - claim["timeout_ms"])
 
@@ -90,7 +113,10 @@ class Budget:
             )
         else:
             require(
-                unit == "ms" and amount <= self.extra_ms(claim),
+                unit == "ms"
+                and self.compute is not None
+                and amount * claim["compute_weight"] * MS <= self.free_ns
+                and claim["timeout_ms"] + amount <= claim["timeout_ceiling_ms"],
                 "Excess compute reservation",
                 "corrupt",
             )
@@ -140,21 +166,15 @@ def request(journal, claim, *, size=None):
     while True:
         active = state.running.get(name)
         if not active or active["token"] != claim["token"]:
-            # A fenced decision may race the supervising worker's last poll.
-            if claim["action"] == "expand":
-                return None
-            require(False, "Attempt no longer owns task")
+            return None
         if size is None:
             amount = state.budget.extra_ms(active)
             if not amount:
                 return active["timeout_ms"]
         else:
             amount = size - active["storage_limit"]
-            require(
-                0 < amount <= state.budget.free_bytes,
-                "Captured bytes exceed pool storage budget",
-                "storage_budget",
-            )
+            if not 0 < amount <= state.budget.free_bytes:
+                return 0
         if journal.append(
             {
                 "op": "grant",
@@ -169,37 +189,70 @@ def request(journal, claim, *, size=None):
             return active["timeout_ms"] if size is None else active["storage_limit"]
 
 
-class Allowance:
-    """A payload requests extra capacity only when it needs it."""
+class Limits:
+    """One local channel per budgeted payload, never inherited by its command.
 
-    def __init__(self, spool, claim):
-        self.spool = spool
-        self.blob = spool.blob
-        self.copy_blob = spool.copy_blob
-        self.claim = claim
-        self.limit = claim.get("storage_limit")
-        self.size = 0
-        self._journal = None
+    Only the allocation worker can commit a grant. The payload receives
+    deadline extensions without blocking and waits for a storage grant only
+    once the command has ended and the pipes have been drained.
+    """
 
-    def _request(self, size=None):
-        from . import Pool
+    def __init__(self, fd, claim):
+        self.socket = socket.socket(fileno=fd)
+        self.update_timeout = self._timeout if claim.get("compute_limited") else None
+        self.reserve = self._reserve if "storage_limit" in claim else None
+        self.storage_exhausted = False
 
-        if self._journal is None:
-            self._journal = Pool(self.spool.directory).journal()
-        return request(self._journal, self.claim, size=size)
+    def _timeout(self):
+        latest = None
+        try:
+            while message := self.socket.recv(128, socket.MSG_DONTWAIT):
+                latest = int(message)
+        except BlockingIOError:
+            pass
+        return latest
 
-    def renew_timeout(self):
-        return self._request() if self.claim.get("compute_limited") else None
+    def _reserve(self, size):
+        if not size:
+            return
+        self.socket.sendall(str(size).encode())
+        while True:
+            reply = self.socket.recv(128)
+            # Ignore a final deadline extension racing with command exit.
+            if reply == b"ok":
+                return
+            if reply == b"denied":
+                self.storage_exhausted = True
+                require(False, "Captured bytes exceed pool storage budget", "storage_budget")
+            require(reply.isdigit(), "Allocation worker disconnected")
 
-    def _charge(self, size):
-        if self.limit is not None and self.size + size > self.limit:
-            self.limit = self._request(self.size + size)
-        self.size += size
 
-    def put_stream(self, source, *, size):
-        self._charge(size)
-        return self.spool.put_stream(source, size=size)
-
-    def put_blob(self, data):
-        self._charge(len(data))
-        return self.spool.put_blob(data)
+def service(channel, journal, claim, now=None):
+    """Serve the payload from the worker's existing incremental journal."""
+    try:
+        try:
+            msg = channel.recv(128, socket.MSG_DONTWAIT)
+        except BlockingIOError:
+            msg = None
+        if msg == b"":
+            return
+        if msg is not None:
+            granted = request(journal, claim, size=int(msg))
+            if granted is not None:
+                channel.sendall(b"ok" if granted else b"denied")
+        elif now is not None and claim.get("compute_limited"):
+            # Start early enough to allow one poll and a journal append. Keep
+            # checking if no peer has returned capacity yet.
+            duration = claim["timeout_ms"] * MS
+            remaining = claim["mono"] + duration - now
+            if remaining > min(100 * MS, duration // 5) or not journal.state.budget.extra_ms(claim):
+                return
+            # A slow payload may still be staging when many peers return
+            # short grants. Never wait for it to drain pending extensions.
+            writable = select.poll()
+            writable.register(channel, select.POLLOUT)
+            if writable.poll(0) and (timeout := request(journal, claim)):
+                channel.sendall(str(timeout).encode())
+    except (BrokenPipeError, ConnectionResetError):
+        # The payload exited or was killed between poll and response.
+        return

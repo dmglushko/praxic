@@ -1,6 +1,7 @@
 """Study controls are durable journal transitions, including during active execution."""
 
 import shutil
+import socket
 import tempfile
 import time
 import unittest
@@ -12,6 +13,7 @@ from praxic_evidence import capture, dispatch
 from praxic_evidence.graph import View
 from praxic_evidence.policy import Policy
 from praxic_evidence.pool import Pool, Resources, WorkerClass, prepare, runtime
+from praxic_evidence.pool.budget import Budget, Limits
 from praxic_evidence.pool.state import State
 from praxic_evidence.store import Error, Store, parse
 from tests.test_native_evidence import CONTENT
@@ -113,6 +115,27 @@ class Controls(unittest.TestCase):
         self.assertFalse(pool.publish(self.store)["workers"])
         with self.assertRaises(Error):
             pool.extend(20, reason="no")
+
+    def test_force_cancel_can_still_reserve_space_for_diagnostics(self):
+        started = self.root / "started"
+        command = (
+            "import fcntl, termios, time\n"
+            "print('hi', flush=True)\n"
+            # Signal only after the wrapper has drained the diagnostic pipe.
+            "while fcntl.ioctl(1, termios.FIONREAD, bytes(4)) != bytes(4): time.sleep(.01)\n"
+            f"open({str(started)!r},'w').close(); time.sleep(20)"
+        )
+        pool = self.plan(task("slow", command, repeatable=True), max_storage_bytes=3)
+        with ThreadPoolExecutor(1) as threads:
+            worker = threads.submit(pool.run_local, timeout=10)
+            wait_until(started.exists)
+            pool.cancel(reason="stop now", force=True)
+            self.assertEqual(worker.result(timeout=10)["status"], "cancelled")
+        report = pool.publish(self.store)
+        (attempt,) = report["nodes"]["slow"]["attempts"]
+        self.assertEqual(attempt["status"], "interrupted")
+        self.assertEqual(report["budget"]["storage_used_bytes"], 3)
+        self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
 
     def test_force_interrupts_an_active_command(self):
         started = self.root / "started"
@@ -300,7 +323,11 @@ class Controls(unittest.TestCase):
         events = pool._read().history
         grants = [e for e in events if e["op"] == "grant"]
         self.assertEqual({e["unit"] for e in grants}, {"ms", "bytes"})
-        self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+        with (
+            patch.object(Budget, "propose_timeout", side_effect=AssertionError("live policy")),
+            patch.object(Budget, "extra_ms", side_effect=AssertionError("live policy")),
+        ):
+            self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
         for unit in ("ms", "bytes"):
             altered = State(pool.manifest)
             with self.assertRaisesRegex(Error, "reservation"):
@@ -309,22 +336,25 @@ class Controls(unittest.TestCase):
                         event = dict(event, amount=10**12)
                     altered.apply(event)
 
-    def test_unused_time_released_after_the_early_renewal_check(self):
+    def test_deadline_consumes_pending_grants_without_waiting_for_the_supervisor(self):
         proc = Mock()
         proc.poll.return_value = None
         elapsed = 0
-        checks = []
-
-        def renew():
-            checks.append(elapsed)
-            return 2000 if elapsed >= 1000 else 1000
+        channel, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        self.addCleanup(channel.close)
+        limits = Limits(child.detach(), {"compute_limited": True})
+        self.addCleanup(limits.socket.close)
+        self.assertIsNone(limits.update_timeout())
 
         def advance(_):
             nonlocal elapsed
             elapsed = next(times)
+            if elapsed == 940:
+                channel.sendall(b"1200")
+                channel.sendall(b"2000")
             return []
 
-        times = iter((910, 940, 1000, 1100))
+        times = iter((910, 940, 1000, 1500, 1600))
         with (
             patch.object(capture, "time") as clock,
             patch.object(capture.os, "set_blocking"),
@@ -333,11 +363,25 @@ class Controls(unittest.TestCase):
         ):
             clock.monotonic_ns.side_effect = lambda: elapsed * 10**6
             selector = factory.return_value.__enter__.return_value
-            selector.get_map.side_effect = lambda: elapsed < 1100
+            selector.get_map.side_effect = lambda: elapsed < 1600
             selector.select.side_effect = advance
-            self.assertFalse(capture._collect(proc, 1000, {}, renew=renew))
+            self.assertFalse(capture._collect(proc, 1000, {}, update_timeout=limits.update_timeout))
             kill.assert_not_called()
-        self.assertEqual(checks, [910, 1000])
+        self.assertIsNone(limits.update_timeout())
+
+    def test_replay_accepts_different_fairness_but_enforces_ceiling_and_hard_cap(self):
+        accounting = Budget({"max_allocations": 1, "max_compute_seconds": 2})
+        claim = {"action": "execute", "timeout_ms": 100, "timeout_ceiling_ms": 900, "token": "key"}
+        resources = Resources(cores=2)
+        self.assertEqual(accounting.propose_timeout(claim, resources, parallelism=2), 500)
+        accounting.check_reservation(claim, resources)
+        accounting.reserve(claim, resources)
+        with self.assertRaisesRegex(Error, "reservation"):
+            accounting.grant(claim, "ms", 801)
+        accounting.grant(claim, "ms", 800)()
+        self.assertEqual(accounting.reserved_ns, 1_800_000_000)
+        with self.assertRaisesRegex(Error, "reservation"):
+            accounting.check_reservation(dict(claim, timeout_ms=101), resources)
 
     @unittest.skipUnless(len(CPUS) >= 3, "requires three logical CPUs")
     def test_newly_released_child_leaves_time_for_an_older_claim_to_renew(self):

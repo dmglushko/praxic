@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic_evidence import capture, dispatch, workflow
+from praxic_evidence import capture, dispatch, worker, workflow
 from praxic_evidence.pool import prepare
 from praxic_evidence.pool.journal import Spool
 from praxic_evidence.store import Error, Store, digest
@@ -73,6 +73,47 @@ class StreamingArtifacts(unittest.TestCase):
             output.write(b"x")
         with self.assertRaises(Error):
             dispatch.inspect_run(self.store, report["id"])
+
+    def test_one_capture_grant_covers_all_outputs_and_both_streams(self):
+        producer = task(
+            "many",
+            "import sys; print('ok'); print('!',file=sys.stderr); "
+            "open('out','w').write('a'); open('other','w').write('bb')",
+        )
+        producer.step["outputs"].append("other")
+        pool = self.pool("exact", producer, max_storage_bytes=8)
+        report = pool.run_local(timeout=20)
+        self.assertEqual(report["status"], "succeeded")
+        self.assertEqual(report["budget"]["storage_used_bytes"], 8)
+        grants = [event for event in pool._read().history if event.get("unit") == "bytes"]
+        self.assertEqual([event["amount"] for event in grants], [8])
+        denied = self.pool("denied", producer, max_storage_bytes=7)
+        self.assertEqual(denied.run_local(timeout=20)["status"], "budget_exhausted")
+        self.assertEqual(denied._read().budget.used_bytes, 0)
+        (finish,) = [event for event in denied._read().history if event["op"] == "finish"]
+        self.assertIs(finish["result"]["storage_exhausted"], True)
+
+    def test_a_file_cannot_grow_after_its_byte_grant(self):
+        output = self.root / "out"
+        output.write_bytes(b"a")
+        sizes = worker._output_sizes(self.root, ["out"])
+        output.write_bytes(b"ab")
+        with patch.object(self.store, "put_stream", side_effect=AssertionError("unapproved")):
+            outputs, error = worker._capture(
+                self.store, self.root, {"outputs": ["out"]}, sizes=sizes
+            )
+        self.assertFalse(outputs)
+        self.assertIn("size changed", error)
+
+    def test_only_historical_requests_can_omit_the_diagnostic_limit(self):
+        request = capture.prepare(None, [sys.executable, "-c", "pass"], cwd=self.root)
+        request.update(outputs=[], environment=capture.worker_environment())
+        del request["stream_limit"]
+        with self.assertRaisesRegex(Error, "diagnostic"):
+            worker._check_request(request)
+        worker._check_request(dict(request, output_limit=16 << 20))
+        with self.assertRaisesRegex(Error, "diagnostic"):
+            worker._check_request(dict(request, output_limit=16 << 20, stream_limit=None))
 
     def test_over_budget_file_never_enters_the_queue(self):
         pool = self.pool("limited", task("big", WRITE), max_storage_bytes=SIZE - 1)
