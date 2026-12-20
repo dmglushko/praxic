@@ -8,8 +8,8 @@ the code lives in `praxic_evidence/pool/slurm.py`.
 ## Coordinate launchers
 
 Use one host for all local and Slurm launchers, accounting updates,
-reconciliation and cancellation for a queue. The first launcher or ledger
-writer claims `.controller-host` by atomic hard link before taking any
+reconciliation and cancellation for a queue. The first launcher, ledger
+writer or cancellation claims `.controller-host` by atomic hard link before taking any
 locks. A command on another host returns `pool_busy` and names the host
 to use. Connect to that host directly if the login address balances
 connections across machines. Workers on other hosts can still join the

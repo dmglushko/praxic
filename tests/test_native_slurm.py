@@ -99,7 +99,7 @@ class Submission(unittest.TestCase):
             names.host = host
             start.wait(timeout=5)
             try:
-                slurm.check_controller(self.pool, claim=True)
+                slurm.claim_controller(self.pool)
             except Error as exc:
                 self.assertEqual(exc.code, "pool_busy")
                 return None

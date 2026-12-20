@@ -140,11 +140,20 @@ records a reservation at claim time and any later grants to that attempt.
   ready tasks up to the pool's CPU capacity. When a peer finishes, new
   tasks share the returned time with running commands and decisions
   whose deadlines were shortened. Each can reclaim time up to its
-  original deadline.
-  The allocation worker offers extensions over a private local socket.
-  The payload can check for a later deadline without blocking pipe reads
-  or replaying the pool journal.
-  The estimate can still shorten a task's timeout. Command time excludes
+  original deadline. Workers offer returned time early to decisions and
+  commands likely to use it. Halfway through a shortened reservation,
+  even an underestimated command can get an extension. The worker pushes
+  extensions over a private local socket while the payload drains its pipes.
+
+  A command that times out records the deadline it actually used when
+  grants were enabled. An extension that arrived too late is released.
+  A missed renewal with time still available produces `grant_timeout`.
+  Only decisions and repeatable commands can retry automatically, up to
+  `max_attempts`. A non-repeatable command needs investigation. An expired
+  decision cannot release children. When a shortened deadline exhausts
+  the budget, the stop reason is `compute_budget`.
+
+  Command time excludes
   scheduler waits and idle workers. Cleanup after a deadline can take
   additional time. This limit cannot predict the cluster bill.
 * `max_storage_bytes` bounds new captures of declared outputs and the two
@@ -329,8 +338,9 @@ Prepare on the evidence host. Supply an empty shared directory accessible
 at the same path to the submitter and workers. Use a private, trusted Linux
 filesystem with coherent reads, atomic hard links within a directory, rename
 and durable file and directory sync. Keep the SQLite project on local disk.
-Run local and Slurm controllers on one host with working `flock`. Workers
-coordinate claims through hard links. Keep declared executable paths
+The first launch, ledger update or cancellation records its host in
+`.controller-host`. Use [that same host](pool-slurm.md#coordinate-launchers)
+for subsequent control commands. Workers coordinate claims through hard links. Keep declared executable paths
 available on compute nodes. A class can set `installed=True` to use Praxic
 installed in its [worker Python](pool-slurm.md#worker-python) on each node.
 Otherwise the submitter's package path must also be visible there. The directory can contain sensitive code, arguments,
@@ -364,7 +374,8 @@ The default `"slurm_memory": "per_node"` requests the total class memory
 with `--mem`. On sites requiring `--mem-per-cpu`, set
 `"slurm_memory": "per_cpu"`. Praxic divides the total by the class CPU
 count and rounds up to whole MiB. The worker still schedules within the
-original total.
+original total. A [multi-node step](pool-multinode.md) always requests
+the task's memory per node.
 
 For example, the small DelftBlue trial used `"partitions": {"small":
 "compute-p1", "medium": "compute-p2"}` and `"slurm_memory": "per_cpu"`.
@@ -393,8 +404,9 @@ While the study runs, use `praxic --root "$project" pool publish "$queue"
 --partial` or `pool.publish(store, partial=True)`. The snapshot has its
 own ID, `status="partial"` and `complete=false`. Its `nodes` include only
 successful branches, including any required decision. The journal and
-job report preserve what was running at that point. You can inspect
-these outputs immediately. Later snapshots and the final run share
+job report preserve what was running at that point. The archive retains
+all captured outputs and streams needed to verify that journal, including
+those of failed attempts. You can inspect these outputs immediately. Later snapshots and the final run share
 unchanged records and leave the earlier inventory intact.
 
 `publish` requires a settled workflow, no live workers and no unresolved

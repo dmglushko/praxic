@@ -132,20 +132,16 @@ def srun_environment(source=None):
     return env
 
 
-def step_arguments(launcher, folder, cond, memory, memory_mode, *, installed=False):
+def step_arguments(launcher, folder, cond, memory, *, installed=False):
     """srun options for one exclusive step. The step inherits nothing it is not given."""
     nodes, cores = cond["nodes"], cond["cpus_per_rank"]
-    if memory_mode == "per_cpu":
-        memory_arg = f"--mem-per-cpu={(memory + cores - 1) // cores}M"
-    else:
-        memory_arg = f"--mem={memory}M"
     args = [
         launcher["executable"],
         f"--nodes={nodes}",
         f"--ntasks={nodes}",
         "--ntasks-per-node=1",
         f"--cpus-per-task={cores}",
-        memory_arg,
+        f"--mem={memory}M",
         "--exclusive",
         "--kill-on-bad-exit=1",
         "--export=NONE",
@@ -392,28 +388,29 @@ def withdraw(folder):
         pass
 
 
-def _cancel(launcher, job_id, ranks, env, done=()):
-    """Cancel each ordinary step of the worker's job named by the reports.
-
-    Returns the cancelled step IDs. A malformed job, step or tool is never
-    passed to ``scancel``. Ending the job always ends its steps.
-    """
+def _steps(job_id, ranks):
+    """Only ordinary steps identified by a report from this job."""
     if not (type(job_id) is int and job_id > 0):
         return set()
-    steps = {
+    return {
         r["step_id"]
         for r in ranks
         if r.get("job_id") == job_id
         and isinstance(r.get("step_id"), str)
         and _STEP.fullmatch(r["step_id"])
-    } - set(done)
+    }
+
+
+def _cancel(launcher, job_id, steps, env, *, clusters=()):
+    """Return only the steps whose cancellation Slurm acknowledged."""
+    cancelled = set()
     tool = Path(launcher["executable"]).with_name("scancel")
     if not steps or not tool.is_absolute() or not os.access(tool, os.X_OK):
         return set()
     for step in sorted(steps):
         try:
-            subprocess.run(
-                [str(tool), "--quiet", f"{job_id}.{step}"],
+            reply = subprocess.run(
+                [str(tool), *clusters, "--quiet", f"{job_id}.{step}"],
                 check=False,
                 env=env,
                 stdin=subprocess.DEVNULL,
@@ -422,23 +419,28 @@ def _cancel(launcher, job_id, ranks, env, done=()):
                 timeout=_CANCEL_SECONDS,
             )
         except (OSError, subprocess.TimeoutExpired):
-            pass
-    return steps
+            continue
+        if reply.returncode == 0:
+            cancelled.add(step)
+    return cancelled
 
 
-def release(folder, launcher, job_id, nodes, env, *, cancel=True):
+def release(folder, launcher, job_id, nodes, env, *, cancel=True, clusters=()):
     """Stop what a dead or killed wrapper left behind, then remove its directory.
 
     The worker calls this after its payload ended without cleaning up, and a
     peer calls it for a lost worker. ``cancel=False`` when the job has ended.
-    Returns whether a directory was left behind.
+    Failed cancellations leave the reports for later recovery. Return True
+    only when we removed the directory.
     """
     folder = Path(folder)
     if not folder.exists():
         return False
     withdraw(folder)
     if cancel:
-        _cancel(launcher, job_id, _reports(folder, nodes), env)
+        steps = _steps(job_id, _reports(folder, nodes))
+        if steps - _cancel(launcher, job_id, steps, env, clusters=clusters):
+            return False
     worker._remove(str(folder))
     return True
 
@@ -453,7 +455,6 @@ def run(
     *,
     job_id,
     memory,
-    memory_mode,
     srun_env,
     observe=None,
     limits=None,
@@ -476,11 +477,13 @@ def run(
     folder.parent.mkdir(mode=0o700, exist_ok=True)
     folder.mkdir(mode=0o700)
     window, cancelled = [], set()
+    clean = False
 
     def stop():
         # Runs with stop signals blocked, before srun is killed.
         withdraw(folder)
-        cancelled.update(_cancel(launcher, job_id, _reports(folder, cond["nodes"]), srun_env))
+        steps = _steps(job_id, _reports(folder, cond["nodes"]))
+        cancelled.update(_cancel(launcher, job_id, steps, srun_env))
 
     try:
         (folder / "ranks").mkdir(mode=0o700)
@@ -499,7 +502,7 @@ def run(
             }
             data.update(environment=request["environment"], cwd=staging, observe=observe)
             (folder / "command.json").write_bytes(canonical(data))
-            args = step_arguments(launcher, folder, cond, memory, memory_mode, installed=installed)
+            args = step_arguments(launcher, folder, cond, memory, installed=installed)
             window.append(time.monotonic_ns())
             return args, launcher["executable"], srun_env, stop
 
@@ -525,8 +528,10 @@ def run(
         # srun has ended or was killed. A late rank must not start the command.
         withdraw(folder)
         ranks = _reports(folder, cond["nodes"])
+        clean = True
         if run_fields["status"] in ("timeout", "interrupted", "worker_error"):
-            _cancel(launcher, job_id, ranks, srun_env, cancelled)
+            pending = _steps(job_id, ranks) - cancelled
+            clean = not pending - _cancel(launcher, job_id, pending, srun_env)
         if run_fields["status"] == "succeeded" and (
             problem := complete(ranks, cond, job_id, observe["names"], matched(request))
         ):
@@ -535,4 +540,7 @@ def run(
         result["step_window"] = window or None
         return result
     finally:
-        worker._remove(str(folder))
+        if clean:
+            worker._remove(str(folder))
+        else:
+            withdraw(folder)

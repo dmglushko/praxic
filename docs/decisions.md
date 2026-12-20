@@ -767,6 +767,8 @@ unsatisfiable request would keep spending the allocation budget. A worker
 that breaks the promise refuses to join. The cost is a refused Slurm job
 on sites that do not keep allocations on one node. CPU choice is a fixed
 best-fit rule, so the offline verifier can recompute every claim.
+[D39](#d39-verify-recorded-allocations-independently-of-scheduling-choices)
+later separated verification from the live picker.
 
 A task pinned with `local_to` fails when its allocation drains, exits or
 is lost. Rerunning a successful upstream could repeat its external
@@ -883,7 +885,9 @@ cleanup finishes.
 
 Slurm job numbers can refer to unrelated jobs on different clusters.
 Only a committed loss and a matching cluster name authorize a recovering
-peer to cancel a step. An unknown cluster can delay cleanup until a peer
+peer to cancel a step. [D40](#d40-keep-native-receipts-verifiable-across-retries-and-handoffs)
+also allows explicit cluster routing and retries after failed cleanup.
+An unknown cluster can delay cleanup until a peer
 on the producer's cluster recovers or accounting confirms the end. For
 shared submissions with a replacement job, polling adds a ledger write
 while Slurm confirms that the job is queued. This lets a follower wait
@@ -1051,3 +1055,40 @@ with their producing revision (for the final native prototype, `b18acb4`).
 Earlier local records keep their original single-limit identity. A cold
 and a cached graph written by `main` at `e8271fc` both passed inspection
 with the new reader. No existing records are rewritten.
+
+## D40. Keep native receipts verifiable across retries and handoffs
+
+**Evidence.** A partial run exposes successful steps and carries every
+capture required by its journal. This includes failed commands in an
+automatically imported producer snapshot. Republish older partial runs
+that lack those references from their original queues. A retry owns its
+own request, even if it ends in a cache miss. Check candidate producer
+snapshots independently so a damaged sibling cannot invalidate an
+otherwise complete comparison.
+
+**Sharing.** Retain live sharing as an opt-in way to avoid duplicate work
+before publication. It costs extra copying and requires trusted, writable
+queues. Use ordinary published results when that trade-off is unnecessary.
+A follower records a history chunk only after copying all referenced
+bytes. Read Slurm accounting against a stable journal prefix and recheck
+producer publication under the study lock.
+
+**Budgets.** Keep the grant channel for hard limits on core-seconds and
+captured bytes. A command can outlive its estimate, and concurrent writers
+can otherwise each spend the same free space. Offer released time early
+and record the deadline the command actually used. Missed renewals follow
+the bounded retry policy. Scratch space still requires a filesystem quota.
+
+**Placement and recovery.** Preserve NUMA capacity across backfill and
+consider remaining walltime when checking pinned tasks. Local launchers
+identify each child by its assigned worker token. The first controller
+claims one host so ledger locks only need to work there. Target the
+recorded Slurm cluster, use event order across clock changes, and request
+step memory per node. Retain reports after a failed cancellation and
+drain the affected allocation. Peers can retry cleanup without blocking
+their leases.
+
+A two-node DelftBlue MPI job verified the memory rule. Its four-core,
+1000 MiB allocation per node used 250 MiB per CPU for the batch request.
+A one-core step requesting 512 MiB per node ran on both nodes, returned
+the expected reduction and passed offline inspection.

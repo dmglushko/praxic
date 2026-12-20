@@ -2,8 +2,10 @@
 
 import os
 import tempfile
+import threading
 import time
 import unittest
+from concurrent.futures import Future
 from pathlib import Path
 from unittest.mock import patch
 
@@ -85,7 +87,7 @@ class Capacity(unittest.TestCase):
         self.store = Store(self.root)
         self.store.init()
 
-    def pool(self, tasks, classes, *, limit=2, budget=2):
+    def pool(self, tasks, classes, *, limit=2, budget=2, **settings):
         return prepare(
             self.store,
             "experiment",
@@ -96,6 +98,7 @@ class Capacity(unittest.TestCase):
             classes=classes,
             allocation_limit=limit,
             max_allocations=budget,
+            **settings,
         )
 
     @unittest.skipUnless(len(CPUS) >= 2, "needs a worker with two CPUs")
@@ -163,14 +166,34 @@ class Capacity(unittest.TestCase):
             self.assertEqual(pool.run_local(["cpu", "cpu"])["status"], "cancelled")
             launch.assert_called_once()
 
-    def occupied(self, *, delay=0, job=None, flexible=False):
+    def test_local_supplier_binds_a_process_to_its_own_join_before_admission(self):
+        pool = self.pool([task("one")], [CPU])
+        with patch.object(pool, "start_worker", wraps=pool.start_worker) as launch:
+            result = pool.run_local()
+        token = launch.call_args.kwargs["_worker_id"]
+        self.assertEqual(list(result["workers"]), [token])
+        self.assertEqual(result["workers"][token]["completed"], 1)
+
+    def test_foreign_controller_cannot_cancel_before_ledger_check(self):
+        pool = self.pool([task("one")], [CPU])
+        with (
+            slurm.supplier(pool, local=True),
+            patch.object(slurm.socket, "gethostname", return_value="other-login-host"),
+            self.assertRaisesRegex(Error, "control commands"),
+        ):
+            pool.cancel(reason="stop early")
+        self.assertIsNone(pool.status()["cancellation"])
+
+    def occupied(self, *, delay=0, job=None, flexible=False, second=OK, **settings):
         nodes = (job or {}).get("nodes", 1)
         first = WorkerClass(
             "a", 1, 128, walltime=30, queue_delay=delay, max_concurrent=1, nodes=nodes
         )
-        tasks = [task("first", resources=Resources(worker_class="a", nodes=nodes))]
-        tasks.append(task("second", resources=Resources(worker_class=None if flexible else "cpu")))
-        pool = self.pool(tasks, [first, CPU])
+        tasks = [task("first", resources=Resources(worker_class="a", nodes=nodes), repeatable=True)]
+        tasks.append(
+            task("second", second, resources=Resources(worker_class=None if flexible else "cpu"))
+        )
+        pool = self.pool(tasks, [first, CPU], **settings)
         journal = pool.journal()
         wid = "1" * 32
         info = {
@@ -197,8 +220,10 @@ class Capacity(unittest.TestCase):
         journal.append({"op": "join", "worker": wid, "at": time.time_ns(), "info": info})
         return pool, journal, wid
 
-    def running_step(self):
-        pool, journal, wid = self.occupied(job={"job_id": 42, "cluster": "producer", "nodes": 2})
+    def running_step(self, **settings):
+        pool, journal, wid = self.occupied(
+            job={"job_id": 42, "cluster": "producer", "nodes": 2}, **settings
+        )
         self.assertTrue(journal.append(planning.proposal(journal.state, wid)))
         token = journal.state.running["first"]["token"]
         folder = ranks.step_folder(pool.directory, token)
@@ -249,28 +274,83 @@ class Capacity(unittest.TestCase):
         self.assertEqual(journal.state.workers[wid]["state"], "active")
         self.assertTrue((folder / "command.json").exists())
 
-    def test_foreign_recovery_defers_step_cancellation_until_on_the_producer_cluster(self):
+    def test_login_recovery_targets_the_producer_cluster(self):
         pool, journal, wid, seen, folder = self.running_step()
-        with patch.object(ranks, "_cancel") as cancel, patch.dict(os.environ, {}, clear=True):
+        with (
+            patch.object(ranks, "_cancel", return_value=set()) as cancel,
+            patch.dict(os.environ, {}, clear=True),
+        ):
             os.environ["SLURM_CLUSTER_NAME"] = "elsewhere"
             runtime.recover(pool, journal, seen=seen)
             self.assertEqual(journal.state.workers[wid]["state"], "lost")
             self.assertFalse((folder / "command.json").exists())
             self.assertTrue((folder / "ranks").is_dir())
-            del os.environ["SLURM_CLUSTER_NAME"]
-            pool.recover()
             cancel.assert_not_called()
-            os.environ["SLURM_CLUSTER_NAME"] = "producer"
+            del os.environ["SLURM_CLUSTER_NAME"]
             pool.recover()
             cancel.assert_called_once()
             self.assertEqual(cancel.call_args.args[1], 42)
+            self.assertEqual(cancel.call_args.kwargs["clusters"], ["--clusters=producer"])
             self.assertFalse(folder.exists())
+
+    def test_foreign_follower_never_controls_the_step_even_on_the_same_cluster(self):
+        pool, journal, _, seen, folder = self.running_step()
+        with (
+            patch.object(ranks, "_cancel") as cancel,
+            patch.dict(os.environ, SLURM_CLUSTER_NAME="producer"),
+        ):
+            runtime.recover(pool, journal, seen=seen, foreign=True)
+            cancel.assert_not_called()
+            self.assertTrue((folder / "command.json").exists())
+            pool.recover(finished_jobs={42})
+            cancel.assert_not_called()
+            self.assertFalse(folder.exists())
+
+    def test_blocked_peer_cancellation_does_not_stall_the_worker_lease(self):
+        pool, _, first, _, folder = self.running_step(
+            second="import time; time.sleep(1); " + OK, lease_seconds=1
+        )
+        self.assertTrue(Lease(pool, first).advance(0, expire=True))
+        pulse = threading.Event()
+        advance = Lease.advance
+
+        def heartbeat(lease, *args, **kwargs):
+            result = advance(lease, *args, **kwargs)
+            pulse.set()
+            return result
+
+        def cancel(*args, **kwargs):
+            self.assertTrue(pulse.wait(5), "worker blocked on peer cleanup")
+            return set()
+
+        with (
+            patch.object(Lease, "advance", heartbeat),
+            patch.object(ranks, "_cancel", side_effect=cancel) as cancellation,
+            patch.dict(os.environ, SLURM_CLUSTER_NAME="producer"),
+        ):
+            pool.worker("cpu")
+        cancellation.assert_called_once()
+        self.assertFalse(folder.exists())
+
+    def test_worker_with_unconfirmed_step_cleanup_drains_before_reusing_cpus(self):
+        pool, journal, wid, _, folder = self.running_step()
+        token = journal.state.running["first"]["token"]
+        processes = {token: ("first", None, None)}
+        cleanup = Future()
+        cleanup.set_result(False)
+        stopping = {token: ("interrupted", cleanup)}
+        runtime._poll(pool, journal, processes, None, None, stopping)
+        self.assertFalse(processes)
+        self.assertEqual(journal.state.workers[wid]["state"], "draining")
+        self.assertFalse(journal.state.running)
+        self.assertTrue(folder.exists())
+        pool.recover(finished_jobs={42})
+        self.assertFalse(folder.exists())
 
     def test_terminal_job_can_be_cleaned_up_without_a_cluster_or_a_cancel(self):
         pool, journal, _, seen, folder = self.running_step()
         with patch.object(ranks, "_cancel") as cancel, patch.dict(os.environ, {}, clear=True):
-            runtime.recover(pool, journal, seen=seen)
-            pool.recover(finished_jobs={42})
+            runtime.recover(pool, journal, seen=seen, finished_jobs={42})
             cancel.assert_not_called()
             self.assertFalse(folder.exists())
 

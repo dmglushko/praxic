@@ -139,8 +139,12 @@ def _execute(spool, data):
                     )
                 else:
                     result = payload.run(spool, *args, **options)
-                if limits is not None and limits.storage_exhausted:
-                    result["storage_exhausted"] = True
+                if limits is not None:
+                    if limits.storage_exhausted:
+                        result["storage_exhausted"] = True
+                    if limits.update_timeout and result["execution"]["status"] == "timeout":
+                        # Only the wrapper knows which grant reached it before the kill.
+                        result["cutoff_ms"] = limits.timeout_ms
             finally:
                 if limits is not None:
                     limits.socket.close()
@@ -168,6 +172,8 @@ def _done(journal, name, result, *, missing="lost"):
     """One sidecar can be accepted by the owner or a peer doing recovery."""
     state = journal.state
     a = state.running[name]
+    if result is None and missing == "timeout" and a["action"] == "expand":
+        missing = state.budget.timeout_reason(a)
     if result is not None:
         try:
             # Replay accepts no success that shared CPUs with an earlier step.
@@ -204,7 +210,7 @@ def _done(journal, name, result, *, missing="lost"):
         "task": name,
         "token": a["token"],
         "at": time.time_ns(),
-        "outcome": missing if result is None else classify(a, result),
+        "outcome": missing if result is None else classify(a, result, state.budget),
         "result": result,
     }
     return journal.append(event)
@@ -222,7 +228,7 @@ def _result(spool, token):
         return {}  # invalid receipt, distinct from a missing result
 
 
-def recover(pool, journal, *, finished_jobs=(), seen=None, foreign=False):
+def recover(pool, journal, *, finished_jobs=(), seen=None, foreign=False, cleanup=None):
     """Recover durable outcomes first. Fence only dead or expired owners.
 
     Peers time a *lack of progress* with their own monotonic clock. A cold
@@ -281,18 +287,31 @@ def recover(pool, journal, *, finished_jobs=(), seen=None, foreign=False):
     # Followers can fence a lost ticket but never control another queue's steps.
     if foreign:
         return
-    # A heartbeat may have won the race. Only replayed losses authorize
-    # cleanup. The same shared queue can be visible on unrelated clusters.
-    for a in state.lost_steps:
-        job = state.workers[a["worker"]]["slurm"]
-        ended = job["job_id"] in finished_jobs
-        cluster = job.get("cluster")
-        if ended or (cluster and cluster == os.environ.get("SLURM_CLUSTER_NAME")):
-            ranks.release(*_step_args(pool, state, a), cancel=not ended)
-        else:
-            # Keep the reports for a peer on the original cluster or a
-            # later sync that confirms the job has ended.
-            ranks.withdraw(ranks.step_folder(pool.directory, a["token"]))
+    # Only a committed outcome authorizes cleanup. A late heartbeat may
+    # have kept the worker and its step alive.
+    if cleanup is not None:
+        cleanup(state.unfinished_steps)
+    else:
+        for a in state.unfinished_steps:
+            job = state.workers[a["worker"]]["slurm"]
+            _release_step(
+                _step_args(pool, state, a), job.get("cluster"), job["job_id"] in finished_jobs
+            )
+
+
+def _release_step(step, cluster, ended):
+    if not step[0].exists():
+        return
+    local = os.environ.get("SLURM_CLUSTER_NAME")
+    if not ended and (
+        not cluster or not submissions._single_cluster(cluster) or (local and cluster != local)
+    ):
+        ranks.withdraw(step[0])
+        return
+    # Login hosts often lack SLURM_CLUSTER_NAME. Never use an unrelated
+    # default queue for a job whose controller we know.
+    clusters = submissions._clusters(cluster) if not ended and not local else []
+    ranks.release(*step, cancel=not ended, clusters=clusters)
 
 
 @contextmanager
@@ -489,7 +508,6 @@ def _launch(pool, state, name, log):
             },
             "job_id": state.workers[a["worker"]]["slurm"]["job_id"],
             "installed": state.classes[state.workers[a["worker"]]["class"]].installed,
-            "memory_mode": pool.manifest.get("slurm_memory", "per_node"),
             "srun_env": ranks.srun_environment(),
         }
     if a["action"] == "execute" and ("storage_limit" in a or a.get("compute_limited")):
@@ -549,13 +567,14 @@ def _shutdown(cleaner, pool, state, claim, proc):
         _reap(proc, ranks.STOP_SECONDS if step else 2)
         if step:
             ranks.release(*step)
+            return not step[0].exists()
+        return True
 
     return cleaner.submit(finish)
 
 
 def _poll(pool, journal, processes, abort, cleaner, stopping):
     state = journal.state
-    now = time.monotonic_ns()
     for token, (name, proc, channel) in list(processes.items()):
         a = state.running.get(name)
         current = a and token == a["token"]
@@ -573,17 +592,27 @@ def _poll(pool, journal, processes, abort, cleaner, stopping):
                 continue
             if channel is not None:
                 channel.close()
-            future.result()
+            if not future.result() and current and state.workers[a["worker"]]["state"] == "active":
+                # Never reuse CPUs that may still belong to a live step.
+                drain = {
+                    "op": "drain",
+                    "worker": a["worker"],
+                    "at": time.time_ns(),
+                    "reason": "step cleanup failed",
+                }
+                if not journal.append(drain):
+                    continue
             if not current:
                 del stopping[token], processes[token]
                 continue
         else:
+            now = time.monotonic_ns()
             cause = abort if current else "lost"
-            if not cause and a["action"] == "expand" and now >= a["mono"] + a["timeout_ms"] * 10**6:
-                if state.budget.extra_ms(a) and budget.request(journal, a) is None:
-                    continue
-                if now >= a["mono"] + a["timeout_ms"] * 10**6:
+            if not cause and a["action"] == "expand":
+                if now >= a["mono"] + a["timeout_ms"] * budget.MS:
                     cause = "timeout"
+                elif state.budget.extra_ms(state, a, now) and budget.request(journal, a) is None:
+                    continue
             if not cause and proc.poll() is None:
                 if channel is not None:
                     budget.service(channel, journal, a, now)
@@ -625,15 +654,22 @@ def _holding(state, wid, w, pending, local_classes=None):
 
 
 def work(
-    pool, worker_class, *, cpus=None, devices=None, seconds=None, numa=None, local_classes=None
+    pool,
+    worker_class,
+    *,
+    cpus=None,
+    devices=None,
+    seconds=None,
+    numa=None,
+    local_classes=None,
+    worker_id=None,
 ):
     """Run until completion, retirement or drain. Called in a dedicated allocation process."""
     journal = pool.journal()
     state = journal.refresh(check=True)
     require(worker_class in state.classes, f"Unknown worker class {worker_class}")
-    recover(pool, journal)
     info = _allocation(state, worker_class, cpus, devices, seconds, numa)
-    wid = secrets.token_hex(16)
+    wid = worker_id or secrets.token_hex(16)
     event = {"op": "join", "at": time.time_ns(), "worker": wid, "info": info}
     deadline = info["start_mono"] + info["duration_ns"]
     processes, stopping, seen = {}, {}, {}
@@ -646,11 +682,22 @@ def work(
     heartbeat, last_work, sweep = time.monotonic(), time.monotonic(), 0
     last_progress = last_work
     next_plan, planned_head = 0, None
+    peer_steps = []
+
+    def cleanup(steps):
+        # Schedule each committed failure once per worker. Another peer
+        # or a later sync can retry a failed request.
+        for a in steps[len(peer_steps) :]:
+            cluster = state.workers[a["worker"]]["slurm"].get("cluster")
+            step = _step_args(pool, state, a)
+            peer_steps.append(cleaner.submit(_release_step, step, cluster, False))
+
     with (
         _signals() as signals,
         ThreadPoolExecutor() as cleaner,
         (pool.directory / "logs" / f"{wid}.log").open("xb", buffering=0) as log,
     ):
+        recover(pool, journal, cleanup=cleanup)
         while True:
             if state.stopped:
                 return {"state": "exited", "reason": "pool stopped before admission"}
@@ -692,7 +739,7 @@ def work(
                     heartbeat = now
                     continue
                 if now >= sweep:
-                    recover(pool, journal, seen=seen)
+                    recover(pool, journal, seen=seen, cleanup=cleanup)
                     if mixed:
                         ledger = submissions._read(pool)
                     sweep = now + min(0.25, lease / 4)
@@ -780,5 +827,7 @@ def work(
                     claim = _claim(state, name, token)
                     stopping[token] = (None, _shutdown(cleaner, pool, state, claim, proc))
             for _, future in stopping.values():
+                future.result()
+            for future in peer_steps:
                 future.result()
     return {"worker": wid, **state.workers[wid]}

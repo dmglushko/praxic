@@ -84,8 +84,14 @@ srun --nodes=2 --ntasks=2 --ntasks-per-node=1 --cpus-per-task=4 --mem=4000M \
      --chdir=POOL/steps/TOKEN [--mpi=pmix] PYTHON -I -B -c ... POOL/steps/TOKEN
 ```
 
-The step memory is the claim's reservation, which can grow after an
-out-of-memory failure, up to the class limit. `srun` itself gets only
+The step always uses [`srun --mem`](https://slurm.schedmd.com/srun.html#OPT_mem)
+for the claim's per-node reservation, including after an out-of-memory
+retry. The `slurm_memory` setting applies only to the batch request.
+For example, a class with four CPUs and 1000 MiB can request 250 MiB
+per CPU from `sbatch`. A one-CPU task in that class can still request
+512 MiB per node for its step.
+
+`srun` itself gets only
 `PATH=/usr/bin:/bin`, `LC_ALL=C` and the variables that identify the job
 and controller: `SLURM_JOB_ID`, `SLURM_JOBID`, `SLURM_CONF` and
 `SLURM_WORKING_CLUSTER`. Job-level defaults inherited by the batch script,
@@ -233,18 +239,21 @@ Ending the job always ends its steps.
 The worker signals all interrupted payloads and continues sending
 heartbeats while they stop. Each multi-node payload has 45 seconds after
 SIGTERM before SIGKILL. Each `scancel` call may take 15 seconds. If a
-payload dies without removing `steps/TOKEN/`, the worker withdraws the
-step, cancels each reported step and removes the directory before it
-frees the claim's CPUs.
+payload leaves `steps/TOKEN/` behind, the worker withdraws the command
+and tries to cancel each reported step. If Slurm does not acknowledge
+cancellation, the worker drains the allocation and keeps the reports.
 
-A peer can intervene only after the journal records the worker as lost.
-A late heartbeat that wins that race preserves the step. The peer can
-withdraw the command from the queue, but may cancel a running step only
-when its `SLURM_CLUSTER_NAME` matches the recorded cluster. It also needs
-`scancel` beside the recorded `srun`. With a missing or different cluster
-name, the peer leaves the rank reports for a worker on the original
-cluster. Once `pool sync` confirms the job has ended, it can remove the
-directory without sending a cancellation.
+A peer can intervene only after the journal records the loss or failed
+attempt. A late heartbeat that wins the race against expiry preserves the
+step. Peers run cleanup in the background so they can renew their own leases.
+They use `scancel` beside the recorded `srun`. A login host without
+`SLURM_CLUSTER_NAME` targets the recorded cluster with
+[`scancel --clusters`](https://slurm.schedmd.com/scancel.html#OPT_clusters).
+If the reported cluster is unknown or differs from the peer's cluster,
+the peer withdraws the command and leaves the reports for later recovery.
+`pool recover` can retry a failed cancellation. Once `pool sync` confirms
+that the job has ended, it can remove the directory without cancelling
+anything. A follower in a different queue never controls these steps.
 
 The withdrawal relies on the shared file system showing a deleted
 `command.json` to a rank that opens it afterwards, like the other

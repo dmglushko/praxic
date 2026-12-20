@@ -22,40 +22,7 @@ from praxic_evidence.pool import Pool, Resources, Task, WorkerClass, ranks, spec
 from praxic_evidence.pool.journal import Lease
 from praxic_evidence.store import Error, Store, canonical
 from tests.cli import cli_process, run_cli
-
-_SBATCH = """
-import json, os, subprocess, sys
-from pathlib import Path
-options = dict(arg.split('=', 1) for arg in sys.argv[1:] if '=' in arg)
-here = Path(__file__).parent
-with (here / 'sbatch.calls').open('a') as f:
-    print(json.dumps(sys.argv[1:]), file=f)
-job = '412'
-root = Path(options['--chdir'])
-log = root / options['--output'].replace('%j', job)
-env = dict(
-    os.environ,
-    SLURM_JOB_ID=job,
-    SLURM_JOB_NAME=options['--job-name'],
-    SLURM_JOB_NUM_NODES=options['--nodes'],
-    SLURM_NTASKS=options['--ntasks'],
-    SLURM_CPUS_PER_TASK=options['--cpus-per-task'],
-    SLURM_MEM_PER_NODE='512',
-    SLURM_MEM_PER_CPU_UNUSED='1',
-    SLURM_EXPORT_ENV='ALL',
-    SECRET_TOKEN='inherited from the login shell',
-)
-with log.open('x') as out:
-    subprocess.run(['/bin/sh'], input=sys.stdin.read(), text=True, env=env, cwd=root,
-                   stdout=out, stderr=subprocess.STDOUT, timeout=60, check=True)
-(here / 'account').write_text(f"{job}|{options['--job-name']}|COMPLETED|0:0")
-print(job)
-"""
-
-_SACCT = """
-from pathlib import Path
-print(Path(__file__).with_name('account').read_text())
-"""
+from tests.fake_slurm import command, install
 
 # --export=NONE: each rank sees only what slurmstepd and the MPI plugin provide.
 # Each call is a new step with its own block of CPUs, bound like task/affinity.
@@ -171,15 +138,7 @@ class MultiNodePool(unittest.TestCase):
         (self.src / "input").write_text("shared input")
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for name, body in (
-            ("sbatch", _SBATCH),
-            ("sacct", _SACCT),
-            ("srun", _SRUN),
-            ("scancel", _SCANCEL),
-        ):
-            command = self.bin / name
-            command.write_text(f"#!{sys.executable}\n" + body)
-            command.chmod(0o700)
+        install(self.bin, execute=True, srun=_SRUN, scancel=_SCANCEL)
         (self.bin / "node-cpus").write_text(json.dumps(sorted(os.sched_getaffinity(0))))
         self.config = {
             "run_id": "trial",
@@ -245,6 +204,18 @@ class MultiNodePool(unittest.TestCase):
         published = self.cli("publish", self.spool)
         shutil.rmtree(env)
         self.assertEqual(self.cli("inspect", published["id"]), published)
+
+    def test_step_can_use_more_than_the_class_average_memory_per_cpu(self):
+        self.config["classes"][0].update(cores=4, memory=1000)
+        self.config["tasks"][0]["resources"].update(cores=1, memory=512)
+        self.config["slurm_memory"] = "per_cpu"
+        _, report = self.submit()
+        self.assertEqual(report["status"], "succeeded")
+        (batch,) = self.calls("sbatch")
+        self.assertIn("--mem-per-cpu=250M", batch)
+        (step,) = self.calls("srun")
+        self.assertEqual(step["options"]["mem"], "512M")
+        self.assertNotIn("mem-per-cpu", step["options"])
 
     def test_two_node_step_runs_publishes_and_verifies_offline(self):
         # The decision runs on the batch host of a two-node worker, without srun.
@@ -711,8 +682,7 @@ class RankReports(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         tool = root / "bin" / "scancel"
         tool.parent.mkdir()
-        tool.write_text(f"#!{sys.executable}\n" + _SCANCEL)
-        tool.chmod(0o700)
+        command(tool, _SCANCEL)
         launcher = {"executable": str(root / "bin" / "srun")}
         folder = ranks.step_folder(root / "pool", "a" * 32)
         (folder / "ranks").mkdir(parents=True)
@@ -729,11 +699,35 @@ class RankReports(unittest.TestCase):
         with self.assertRaises(Error):
             ranks.step_folder(root, "../" + "a" * 29)
 
-    def test_step_arguments_follow_memory_mode(self):
+    def test_failed_step_cancellation_preserves_the_report_until_retry(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        command(root / "scancel", _SCANCEL)
+        launcher = {"executable": str(root / "srun")}
+        folder = ranks.step_folder(root, "a" * 32)
+        (folder / "ranks").mkdir(parents=True)
+        (folder / "command.json").write_text("{}")
+        report = folder / "ranks" / "0"
+        report.write_bytes(canonical(self.row(0, step_id="5")))
+        args = folder, launcher, 7, 1, {}
+        for failure in (subprocess.TimeoutExpired("scancel", 15), OSError("no controller")):
+            with patch.object(subprocess, "run", side_effect=failure):
+                self.assertFalse(ranks.release(*args))
+            self.assertFalse((folder / "command.json").exists())
+            self.assertTrue(report.exists())
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
+            self.assertFalse(ranks.release(*args))
+        self.assertTrue(report.exists())
+        self.assertTrue(ranks.release(*args, clusters=["--clusters=producer"]))
+        self.assertEqual(
+            (root / "scancel.calls").read_text().split(), ["--clusters=producer", "--quiet", "7.5"]
+        )
+        self.assertFalse(folder.exists())
+
+    def test_step_arguments_reserve_exact_per_node_memory(self):
         launcher = {"executable": "/usr/bin/srun"}
         cond = ranks.launch(3, 4, None)
-        args = ranks.step_arguments(launcher, Path("/pool/steps/x"), cond, 1001, "per_cpu")
-        self.assertIn("--mem-per-cpu=251M", args)
+        args = ranks.step_arguments(launcher, Path("/pool/steps/x"), cond, 1001)
+        self.assertIn("--mem=1001M", args)
         self.assertFalse(any(a.startswith("--mpi") for a in args))
         self.assertEqual(args[-1], "/pool/steps/x")
         self.assertEqual(shlex.split(shlex.join(args)), args)

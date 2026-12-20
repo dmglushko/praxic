@@ -11,7 +11,9 @@ the command. Use the full returned ID whenever referring to a record.
 ## Operate a worker pool
 
 Use the [pool guide](pools.md) for a runnable example. Keep the project
-local. Run controllers on one host with working `flock`. Use the evidence host for `pool prepare`, `pool publish` and
+local. Run launch, accounting and cancellation commands on the host named
+in the queue's [controller file](pool-slurm.md#coordinate-launchers).
+Use the evidence host for `pool prepare`, `pool publish` and
 `pool inspect`. To [save a pool as an experiment](experiments.md#save-a-native-pool),
 run `pool save PLAN.json --text TEXT --scope SCOPE` on that host. Use
 `pool prepare-saved PLAN_ID DIRECTORY --run-id NAME` to stage the saved
@@ -26,7 +28,12 @@ Use `science configure PLAN_ID --settings pool.json` to retarget a saved
 pool. Both `pool submit` and an explicit `slurm` option in
 [reproduction](experiments.md#save-a-native-pool) can request Slurm jobs.
 Use `pool publish DIRECTORY --partial`
-for a snapshot of successful branches. Use `pool extend DIRECTORY
+for a snapshot of successful branches. Keep failed attempts' captures in
+the handoff too. Offline inspection replays the whole journal. If an
+older partial snapshot lacks those references, republish from its queue.
+A `grant_timeout` means a shortened reservation expired before a usable
+extension arrived. Check the attempt and its repeatability before retrying.
+Use `pool extend DIRECTORY
 --max-allocations N --reason TEXT` before resuming an exhausted allocation
 budget. Use `pool cancel DIRECTORY --reason TEXT` to stop new claims and
 drain workers, adding `--force` to interrupt running commands.

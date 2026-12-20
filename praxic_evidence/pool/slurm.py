@@ -116,7 +116,7 @@ def _save(pool, jobs):
             os.close(directory)
 
 
-def check_controller(pool, *, claim=False):
+def claim_controller(pool):
     """Keep both flock domains on one host, even on a mount with node-local locks."""
     path = pool.directory / ".controller-host"
     host = socket.gethostname()
@@ -125,7 +125,7 @@ def check_controller(pool, *, claim=False):
     except FileNotFoundError:
         # Two login nodes can both observe an empty directory. Only the
         # winner of the same atomic link used for journal writes may proceed.
-        if not claim or commit(path, canonical(host)):
+        if commit(path, canonical(host)):
             return
         owner = parse(read(path))
     require(nonempty(owner), "Invalid pool controller host", "corrupt")
@@ -139,7 +139,7 @@ def supplier(pool, *, local):
     A local launcher owns unjoined subprocesses that have no journal entry yet.
     Slurm submitters can share this lock because the ledger serializes sbatch.
     """
-    check_controller(pool, claim=True)
+    claim_controller(pool)
     mode = fcntl.LOCK_EX if local else fcntl.LOCK_SH
     with (pool.directory / ".supplier.lock").open("a+") as lock:
         try:
@@ -151,7 +151,7 @@ def supplier(pool, *, local):
 
 @contextmanager
 def _locked(pool):
-    check_controller(pool, claim=True)
+    claim_controller(pool)
     folder = pool.directory / "slurm"
     folder.mkdir(exist_ok=True)
     with (folder / "submit.lock").open("a") as lock:

@@ -7,6 +7,7 @@ dynamic decisions and recovery, use the same workers as a Slurm deployment.
 from __future__ import annotations
 
 import os
+import secrets
 import time
 
 from ..engines import payload
@@ -118,7 +119,9 @@ def run(pool, workers, cpus, devices, memory, *, timeout=None):
     seen = {}
     sweep = 0
     planned_head = None
-    before = set(state.workers)
+    # Bind each Popen handle to its journal token before the child joins.
+    # A PID can be reused while a previous worker's loss is still visible.
+    owners = {}
     try:
         while True:
             journal.refresh()
@@ -133,9 +136,8 @@ def run(pool, workers, cpus, devices, memory, *, timeout=None):
                 runtime.recover(pool, journal, seen=seen)
                 planned_head = None  # exits free resources, time changes admission
                 sweep = now + min(0.5, state.manifest["lease_seconds"] / 3)
-            joined = {w["pid"]: w for key, w in state.workers.items() if key not in before}
             for proc in exited:
-                info = joined.get(proc.pid)
+                info = state.workers.get(owners.pop(proc))
                 # A crash in worker initialization or scheduling should not
                 # spend the rest of the study's allocation budget in a loop.
                 require(
@@ -150,7 +152,7 @@ def run(pool, workers, cpus, devices, memory, *, timeout=None):
                 )
                 del allocations[proc]
             for proc in allocations:
-                if joined.get(proc.pid, {}).get("state") == "lost":
+                if state.workers.get(owners[proc], {}).get("state") == "lost":
                     runtime._stop(proc)
             # Check subprocesses frequently. Rebuild the graph only for new
             # demand, changed capacity or the periodic walltime check.
@@ -164,7 +166,8 @@ def run(pool, workers, cpus, devices, memory, *, timeout=None):
                 pending = [
                     wc.name
                     for proc, (wc, _, _) in allocations.items()
-                    if joined.get(proc.pid, {}).get("state") not in ("active", "draining")
+                    if state.workers.get(owners[proc], {}).get("state")
+                    not in ("active", "draining")
                 ]
                 if workers is None:
                     wanted = planning.plan(state, pending, local_classes=eligible, budget=budget)[
@@ -200,9 +203,16 @@ def run(pool, workers, cpus, devices, memory, *, timeout=None):
                             nodes,
                         )
                     ]
+                    token = secrets.token_hex(16)
                     proc = pool.start_worker(
-                        wc.name, cpus=mask, devices=visible, numa=layout, _local_classes=peers
+                        wc.name,
+                        cpus=mask,
+                        devices=visible,
+                        numa=layout,
+                        _local_classes=peers,
+                        _worker_id=token,
                     )
+                    owners[proc] = token
                     allocations[proc] = wc, mask, visible
                     budget -= 1
             if not allocations:

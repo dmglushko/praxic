@@ -410,7 +410,15 @@ class Pool(Spool):
             os.sched_setaffinity(0, affinity)
 
     def start_worker(
-        self, worker_class, *, cpus=None, devices=None, seconds=None, numa=None, _local_classes=None
+        self,
+        worker_class,
+        *,
+        cpus=None,
+        devices=None,
+        seconds=None,
+        numa=None,
+        _local_classes=None,
+        _worker_id=None,
     ):
         """Start a local worker process. The caller owns the returned Popen handle."""
         data = {
@@ -421,6 +429,7 @@ class Pool(Spool):
             "seconds": seconds,
             "numa": numa,
             "local_classes": _local_classes,
+            "worker_id": _worker_id,
         }
         require(worker_class in self.manifest["classes"], f"Unknown worker class {worker_class}")
         return runtime._spawn(data, None, python=self.manifest["classes"][worker_class]["python"])
@@ -467,6 +476,7 @@ class Pool(Spool):
             isinstance(reason, str) and reason.strip() and type(force) is bool,
             "Supply a cancellation reason and a boolean force flag",
         )
+        slurm.claim_controller(self)
         journal = self.journal()
         state = journal.refresh(check=True)
         while not state.complete or state.live:

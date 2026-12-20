@@ -20,7 +20,7 @@ from ..policy import matches
 from ..records import nonempty, require
 from ..store import Error
 from . import observers, ranks, spec
-from .budget import Budget
+from .budget import MS, Budget
 from .spec import Resources, Task
 
 SECOND = 10**9
@@ -40,6 +40,12 @@ def _token(value):
 
 def _positive(value):
     return type(value) is int and value > 0
+
+
+def _clear_request(row):
+    """Keep earlier requests on their own attempts when a task becomes ready again."""
+    for field in ("request_op", "request", "key", "decision", "allocation"):
+        row.pop(field, None)
 
 
 def check_captures(run, size, *, stream_limit):
@@ -226,7 +232,7 @@ class State:
         self.waiting = {}
         self._capacities = {}
         self.running = {}
-        self.lost_steps = []
+        self.unfinished_steps = []
         self.producing = {}
         self.followers = {}
         self.waiting_probes = {}
@@ -302,6 +308,8 @@ class State:
             return  # Its allocation ended before another parent finished.
         if all(self.nodes[p]["status"] == "succeeded" for p in self.tasks[name].dependencies):
             self.waiting.pop(name, None)
+            if "request" in row:
+                _clear_request(row)
             row.update(status="ready", released_ns=now)
             self.ready[name] = None
             if self.tasks[name].resources.local_to is None:
@@ -591,12 +599,18 @@ class State:
             if result is None:
                 check(
                     outcome in ("lost", "walltime", "interrupted", "invalid_receipt")
-                    or (attempt["action"] == "expand" and outcome == "timeout"),
+                    or (
+                        attempt["action"] == "expand"
+                        and outcome == self.budget.timeout_reason(attempt)
+                    ),
                     "Missing process receipt",
                 )
             else:
                 children = self.check_result(attempt, result)
-                check(outcome == classify(attempt, result), "Inconsistent process outcome")
+                check(
+                    outcome == classify(attempt, result, self.budget),
+                    "Inconsistent process outcome",
+                )
             return partial(self._end, name, outcome, now, result, children)
         raise Error("corrupt", f"Unsupported pool event {op}")
 
@@ -619,11 +633,6 @@ class State:
 
     def _retire(self, event, w, active):
         for name in active:
-            claim = self.running[name]
-            if claim["action"] == "execute" and "launch" in claim["request"]["conditions"]:
-                # Only a committed loss can retire a worker with active claims.
-                # A peer on another cluster may have to defer the Slurm cleanup.
-                self.lost_steps.append(claim)
             self._end(name, "lost", event["at"])
         w.update(
             state="lost" if event["op"] == "lost" else "exited",
@@ -944,10 +953,6 @@ class State:
         self.observed_ready.pop(name, None)
         if "spack_lock" in event.get("observation", {}):
             self.spack_locks.add(event["observation"]["spack_lock"])
-        if event["op"] == "budget_skip":
-            self.budget_skipped = event["error"]
-            row.update(status="cancelled", error=event["error"])
-            return
         if event["op"] == "probe_error":
             self._fail(name, "failed", "probe_error: " + event["observation"]["error"], w)
             return
@@ -955,6 +960,7 @@ class State:
             key = event["key"]
             slot = flow_cache.pool_slot(req, key)
             row.update(
+                request_op=event["op"],
                 request=req,
                 key=key,
                 decision=policy,
@@ -969,6 +975,10 @@ class State:
                     "memory_mib": event["memory"],
                 },
             )
+            if event["op"] == "budget_skip":
+                self.budget_skipped = event["error"]
+                row.update(status="cancelled", error=event["error"])
+                return
             if event["op"] == "reuse":
                 if "shared" in event["source"] and "outputs" in event:
                     self.bindings[slot] = {"source": event["source"], "outputs": event["outputs"]}
@@ -1066,6 +1076,9 @@ class State:
             check(result.keys() == {"children", "end"}, "Invalid expansion")
             return self.validate(result["children"])
         else:
+            if "cutoff_ms" in result or result["execution"]["status"] == "timeout":
+                self.budget.check_cutoff(attempt, result)
+                result = {k: v for k, v in result.items() if k != "cutoff_ms"}
             _outcome(
                 result,
                 attempt,
@@ -1144,6 +1157,13 @@ class State:
 
     def _end(self, name, outcome, now, result=None, children=None):
         a = self.running.pop(name)
+        if (
+            outcome != "succeeded"
+            and a["action"] == "execute"
+            and "launch" in a["request"]["conditions"]
+        ):
+            # Lost workers and failed cancellations can both leave rank reports.
+            self.unfinished_steps.append(a)
         self.budget.settle(a, result, self.running)
         if outcome in ("storage_budget", "compute_budget"):
             self.exhausted = outcome
@@ -1156,7 +1176,7 @@ class State:
                 if "spack" in rank.get("observed", {}):
                     self.spack_locks.add(rank["observed"]["spack"]["lock_digest"])
         a.update(status=outcome, finished_ns=now, result=result)
-        if children is not None:
+        if children is not None and outcome == "succeeded":
             row["children"] = [t.id for t in children]
             self._success(name, now)
             self._add(children, name, now)
@@ -1187,6 +1207,7 @@ class State:
             "killed",
             "oom",
             "invalid_receipt",
+            "grant_timeout",
         )
         count = len(row["decisions" if expanding else "attempts"])
         if uncertain and (expanding or task.repeatable) and count < self.manifest["max_attempts"]:
@@ -1196,6 +1217,8 @@ class State:
                 # The original task owns the bounded retry. A ready alias
                 # cannot reset that budget under a different logical name.
                 self.failed_keys[slot] = name
+            if not expanding:
+                _clear_request(row)
             row.update(status="deciding" if expanding else "ready", released_ns=now)
             self.ready[name] = None
             self._check_pin(name)
@@ -1261,22 +1284,24 @@ class State:
         }
 
 
-def classify(attempt, result):
+def classify(attempt, result, budget):
     if "error" in result:
         return "error"
     if attempt["action"] == "expand":
+        # The decision can finish after its reservation but before a delayed
+        # supervisor sees the expiry. Its children must never become ready.
+        if result["end"] > attempt["mono"] + attempt["timeout_ms"] * MS:
+            return budget.timeout_reason(attempt)
         return "succeeded"
     run = result["execution"]
     if result.get("storage_exhausted"):
         return "storage_budget"
-    if run["status"] == "timeout" and attempt.get("compute_limited"):
-        return "compute_budget"
+    if run["status"] == "timeout":
+        return budget.timeout_reason(attempt, result)
     if result["oom"]:
         return "oom"
     if run["status"] == "failed" and run["signal"] == signal.SIGKILL:
         return "killed"
-    if run["status"] == "timeout" and attempt["timeout_ms"] < attempt["request"]["timeout_ms"]:
-        return "walltime"
     if run["status"] == "interrupted" and result["end"] >= attempt["deadline"]:
         return "walltime"
     return run["status"]
