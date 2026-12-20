@@ -55,14 +55,14 @@ class Sharing(unittest.TestCase):
         self.store = Store(self.root)
         self.store.init()
 
-    def plan(self, run, *tasks, limit=1, **options):
+    def plan(self, run, *tasks, limit=1, directory=None, **options):
         return prepare(
             self.store,
             "experiment",
             run,
             tasks,
             cwd=self.root,
-            directory=self.root / run,
+            directory=self.root / run if directory is None else directory,
             classes=[CPU],
             allocation_limit=limit,
             sharing=self.root / "shared",
@@ -218,6 +218,55 @@ class Sharing(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             sharing.propose(journal, wid, (), sharing.Waits(0))
 
+    def test_new_submission_at_a_discarded_path_respects_the_old_ticket(self):
+        for repeatable in (False, True):
+            with self.subTest(repeatable=repeatable):
+                marker, command = self.counted(f"runs-{repeatable}")
+                original = self.plan(
+                    f"original-{repeatable}", task("first", command, repeatable=repeatable)
+                )
+                self.assertEqual(original.run_local()["status"], "succeeded")
+                shutil.rmtree(original.directory)
+                replacement = self.plan(
+                    f"replacement-{repeatable}",
+                    task("again", command, repeatable=True),
+                    directory=original.directory,
+                )
+                self.assertNotEqual(original.submission, replacement.submission)
+                result = replacement.run_local(timeout=15)
+                if repeatable:
+                    self.assertEqual(result["status"], "succeeded")
+                    follower = self.plan("third", task("third", command, repeatable=True))
+                    self.assertEqual(follower.run_local(timeout=15)["status"], "succeeded")
+                    self.assertTrue(follower.publish(self.store)["nodes"]["third"]["cached"])
+                    self.assertEqual(marker.read_text(), "!!")
+                else:
+                    self.assertEqual(result["failures"], {"again": "shared_unknown_outcome"})
+                    self.assertEqual(marker.read_text(), "!")
+                report = replacement.publish(self.store)
+                self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
+    def test_replaced_queue_does_not_extend_a_cached_producer_journal(self):
+        producer = self.plan("producer", task("first"))
+        journal, wid = ghost(producer, pid=os.getpid())
+        event, _ = sharing.propose(journal, wid, (), sharing.Waits(0))
+        self.assertTrue(journal.append(event))
+        follower = self.plan("follower", task("second"))
+        mine, me = ghost(follower, pid=os.getpid())
+        waits = sharing.Waits(0)
+        self.assertEqual(sharing.propose(mine, me, (), waits), (None, True))
+        shutil.rmtree(producer.directory)
+        other = self.plan(
+            "other", task("unrelated", OK + "\n# other"), directory=producer.directory
+        )
+        self.assertEqual(other.run_local(timeout=15)["status"], "succeeded")
+        before = ops(other)
+        refusal, waiting = sharing.propose(mine, me, (), waits)
+        self.assertFalse(waiting)
+        self.assertEqual(refusal["error"], "shared_unknown_outcome")
+        self.assertTrue(mine.append(refusal))
+        self.assertEqual(ops(other), before)
+
     def test_removed_queue_while_the_follower_is_already_waiting(self):
         producer = self.plan("producer", task("first"))
         journal, wid = ghost(producer, pid=os.getpid())
@@ -333,7 +382,7 @@ class Sharing(unittest.TestCase):
         self.assertEqual(pool.status()["statuses"]["stage"], "deciding")
         with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "1234", "")):
             job = slurm.submit(pool)["jobs"][0]
-        peer = sharing._Producer(pool.directory)
+        peer = sharing._Producer(pool)
         history = peer.journal.state.history
         pos = next(i for i, e in enumerate(history) if e["op"] == "start")
         prior = {**history[pos], "position": pos}
@@ -394,7 +443,7 @@ class Sharing(unittest.TestCase):
             self.assertEqual(proc.wait(timeout=10), 0)
         self.assertEqual(pool.status()["statuses"], {"here": "deciding", "any": "deciding"})
         journal, wid = ghost(pool, os.getpid(), host="another-host")
-        peer = sharing._Producer(pool.directory)
+        peer = sharing._Producer(pool)
         tickets = {
             e["task"]: dict(e, position=i)
             for i, e in enumerate(peer.journal.state.history)

@@ -214,6 +214,8 @@ the worker's walltime or the worker's death, it first withdraws the step by dele
 final check then exits without starting the command. The payload reads the
 reports and runs `scancel --quiet JOB.STEP` with the `scancel` next to the
 pinned `srun`, while `srun` is still running, and only then kills `srun`.
+On timeout, the two-second grace period to drain the output pipes starts
+after the cancellation attempt and the signal to `srun`.
 Only a step ID taken from a valid report of the worker's own job is
 ever passed to `scancel`. A step that never wrote a report has no step ID
 to cancel, but its ranks cannot start the command after the withdrawal.

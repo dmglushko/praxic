@@ -45,19 +45,29 @@ class Waits:
         self.until = {n: t for n, t in self.until.items() if n in state.ready}
         return {n for n, t in self.until.items() if t > now}
 
-    def producer(self, directory):
-        if directory not in self.producers:
-            self.producers[directory] = _Producer(directory)
-        return self.producers[directory]
+    def producer(self, prior):
+        """Only extend the cached journal while its immutable plan is unchanged."""
+        from . import Pool
+
+        directory = prior["directory"]
+        info = (Path(directory) / "plan.json").stat(follow_symlinks=False)
+        stamp = (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size)
+        previous, producer = self.producers.get(directory, (None, None))
+        if stamp != previous:
+            self.producers.pop(directory, None)
+            pool = Pool(directory)
+            if pool.submission != prior["submission"]:
+                return None
+            producer = _Producer(pool)
+            self.producers[directory] = stamp, producer
+        return producer if producer.pool.submission == prior["submission"] else None
 
 
 class _Producer:
     """A follower's incremental view of another queue and its recovery timers."""
 
-    def __init__(self, directory):
-        from . import Pool
-
-        self.pool = Pool(directory)
+    def __init__(self, pool):
+        self.pool = pool
         self.journal = self.pool.journal()
         self.journal.refresh(check=True)
         # Heartbeat silence and idleness are timed on this worker's own clock.
@@ -93,9 +103,6 @@ class _Producer:
 
         now = time.monotonic()
         if now >= self.swept:
-            # A missing next event is also what a deleted queue looks
-            # like to an incremental reader. Check once per recovery pass.
-            self.pool.directory.stat()
             recover(self.pool, self.journal, seen=self.seen)
             self.swept = now + interval
         state = self.journal.refresh()
@@ -256,26 +263,37 @@ def _elect(journal, event, waits):
         try:
             result = _follow(pool, event, prior, waits, ticket["repeatable"])
         except (FileNotFoundError, Error):
-            # A discarded queue leaves its immutable ticket behind. A
-            # missing file in an existing queue is still a hard error.
-            try:
-                Path(prior["directory"]).stat()
-            except FileNotFoundError:
-                if ticket["repeatable"] and prior.get("repeatable") is True:
-                    continue
-                return _decline(event, prior)
-            else:
+            # The directory may have changed between the plan check and
+            # a journal or blob read. Never mask damage to the same queue.
+            if not _discarded(prior):
                 raise
+            waits.producers.pop(prior["directory"], None)
+            result = "discarded"
+        if result == "discarded":
+            if ticket["repeatable"] and prior.get("repeatable") is True:
+                continue
+            return _decline(event, prior)
         if result != "void":
             return result
 
 
+def _discarded(prior):
+    from . import Pool
+
+    try:
+        Path(prior["directory"]).stat()
+    except FileNotFoundError:
+        return True
+    return Pool(prior["directory"]).submission != prior["submission"]
+
+
 def _follow(pool, event, prior, waits, repeatable):
-    producer = waits.producer(prior["directory"])
+    producer = waits.producer(prior)
+    if producer is None:
+        return "discarded"
     source = producer.pool
     require(
-        source.submission == prior["submission"]
-        and source.manifest["study"] == pool.manifest["study"]
+        source.manifest["study"] == pool.manifest["study"]
         and source.manifest["sharing"] == pool.manifest["sharing"],
         "Shared computation belongs to another study or directory",
         "corrupt",

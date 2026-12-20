@@ -109,6 +109,33 @@ class CaptureTest(unittest.TestCase):
         self.assertIsNotNone(execution["signal"])
         self.assertEqual(self.store.blob(execution["stdout_blob"]), b"start\n")
 
+    def test_slow_timeout_hook_preserves_the_full_pipe_drain_window(self):
+        proc = mock.Mock()
+        output = {name: [bytearray(), 0] for name in capture.STREAMS}
+        writers = {}
+        for name in capture.STREAMS:
+            reader, writer = os.pipe()
+            setattr(proc, name, self.enterContext(os.fdopen(reader, "rb")))
+            writers[name] = self.enterContext(os.fdopen(writer, "wb", buffering=0))
+        clock = mock.Mock()
+        clock.monotonic_ns.return_value = 0
+
+        def cancel():
+            clock.monotonic_ns.return_value += capture.GRACE_NS + 1
+            writers["stderr"].write(b"last diagnostic")
+            for writer in writers.values():
+                writer.close()
+
+        # A pipe read can return only part of the buffered diagnostics.
+        read = os.read
+        with (
+            mock.patch.object(capture, "time", clock),
+            mock.patch.object(capture, "_kill"),
+            mock.patch.object(capture.os, "read", side_effect=lambda fd, n: read(fd, min(n, 4))),
+        ):
+            self.assertTrue(capture._collect(proc, 0, output, on_timeout=cancel))
+        self.assertEqual(output["stderr"], [b"last diagnostic", 15])
+
     def test_output_is_bounded(self):
         with mock.patch.object(capture, "MAX_OUTPUT_BYTES", 10):
             result = self.python("print('a' * 100)")

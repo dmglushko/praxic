@@ -864,3 +864,10 @@ if sharing must outlive the group of concurrent submissions.
 The journal reader derives initial reservations from the plan and the
 event order. Use revision `5b56999` to replay budgeted trials made before
 this change. No queues were rewritten.
+
+Reusing a discarded queue's path for another submission also left a
+stale ticket. A follower with a cached journal tried to append events
+from the new submission to its old history. Check the immutable plan's
+file identity before each lookup and reopen the plan when it changes.
+The extra metadata read avoids decoding the full plan on every poll.
+Revisit the check if shared filesystem metadata costs become significant.

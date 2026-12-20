@@ -504,10 +504,12 @@ def _collect(proc, timeout_ms, output, *, renew=None, on_timeout=None):
                 if moment - killed > GRACE_NS:
                     break  # a descendant left the process group but holds a pipe open
             elif deadline is not None and moment >= deadline:
-                timed_out, killed = True, moment
+                timed_out = True
                 if on_timeout is not None:
                     on_timeout()
                 _kill(proc)
+                # Remote cancellation can outlast the entire pipe grace period.
+                killed = now()
             elif exited is None:
                 if proc.poll() is not None:
                     exited = moment
