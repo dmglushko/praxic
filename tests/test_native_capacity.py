@@ -8,8 +8,75 @@ from pathlib import Path
 from unittest.mock import patch
 
 from praxic_evidence.pool import Resources, WorkerClass, planning, prepare, ranks, runtime, slurm
-from praxic_evidence.store import Store
+from praxic_evidence.pool.journal import Lease, Spool
+from praxic_evidence.store import Error, Store
 from tests.test_native_pool import CPU, CPUS, OK, task, wait_until
+
+
+class WorkerLease(unittest.TestCase):
+    def setUp(self):
+        spool = Spool(self.enterContext(tempfile.TemporaryDirectory()))
+        spool.create()
+        self.lease = Lease(spool, "1" * 32)
+
+    def test_start_repairs_empty_directory_and_never_resets_a_marker(self):
+        directory = self.lease.directory
+        directory.mkdir()
+        self.lease.start()
+        self.assertEqual(self.lease.generation(), 0)
+        self.assertTrue(self.lease.advance(0))
+        self.lease.start()
+        self.assertEqual(os.listdir(directory), ["1"])
+        self.assertTrue(self.lease.advance(1, expire=True))
+        self.lease.start()
+        self.assertEqual(os.listdir(directory), ["expired"])
+        self.assertIsNone(self.lease.generation())
+
+    def test_join_and_expiry_are_durable_even_after_a_lost_reply(self):
+        directory = self.lease.directory
+        synced = []
+
+        def observe(fd):
+            synced.append(Path(os.readlink(f"/proc/self/fd/{fd}")))
+
+        with patch.object(os, "fsync", side_effect=observe):
+            self.lease.start()
+            self.assertEqual(synced, [directory, directory.parent])
+            synced.clear()
+            self.assertTrue(self.lease.advance(0))
+            self.assertFalse(self.lease.advance(0, expire=True))
+            self.assertFalse(synced)
+            self.assertTrue(self.lease.advance(1, expire=True))
+            self.assertEqual(synced, [directory])
+            synced.clear()
+            self.assertTrue(self.lease.advance(1, expire=True))
+            self.assertEqual(synced, [directory])
+
+    def test_generation_waits_for_visibility_and_a_consistent_listing(self):
+        with (
+            patch.object(os, "listdir", side_effect=[FileNotFoundError(), [], ["0", "1"], ["1"]]),
+            patch.object(time, "sleep") as pause,
+        ):
+            self.assertEqual(self.lease.generation(), 1)
+        self.assertEqual(pause.call_count, 3)
+        self.assertTrue(all(call.args[0] > 0 for call in pause.call_args_list))
+
+    def test_missing_and_malformed_leases_fail_as_corrupt(self):
+        for names in (None, [], ["0", "expired"], ["01"]):
+            with (
+                self.subTest(names=names),
+                patch.object(
+                    os,
+                    "listdir",
+                    return_value=names,
+                    side_effect=FileNotFoundError if names is None else None,
+                ),
+                patch.object(time, "sleep") as pause,
+                self.assertRaisesRegex(Error, "worker lease") as raised,
+            ):
+                self.lease.generation()
+            self.assertEqual(raised.exception.code, "corrupt")
+            self.assertGreater(pause.call_count, 0)
 
 
 class Capacity(unittest.TestCase):
@@ -146,6 +213,19 @@ class Capacity(unittest.TestCase):
         self.assertTrue(lease.advance(0, expire=True))
         self.assertFalse(lease.advance(0))
         self.assertEqual(journal.state.workers[wid]["state"], "active")
+        pool.recover()
+        self.assertEqual(journal.refresh().workers[wid]["state"], "lost")
+
+    def test_recovery_does_not_journal_loss_until_expiry_is_durable(self):
+        pool, journal, wid = self.occupied()
+        seen = {wid: (0, time.monotonic() - pool.manifest["lease_seconds"] - 1)}
+        with patch.object(os, "fsync", side_effect=OSError("sync failed")):
+            with self.assertRaisesRegex(OSError, "sync failed"):
+                runtime.recover(pool, journal, seen=seen)
+            # A second observer sees the rename and must sync it before proceeding.
+            with self.assertRaisesRegex(OSError, "sync failed"):
+                pool.recover()
+        self.assertEqual(journal.refresh().workers[wid]["state"], "active")
         pool.recover()
         self.assertEqual(journal.refresh().workers[wid]["state"], "lost")
 

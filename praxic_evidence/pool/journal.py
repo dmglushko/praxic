@@ -9,6 +9,7 @@ advisory locks and has no process that has to stay alive to release one.
 
 from __future__ import annotations
 
+import errno
 import os
 import random
 import re
@@ -28,6 +29,14 @@ def read(path: Path) -> bytes:
         return stream.read()
 
 
+def _sync_directory(path):
+    folder = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
+
+
 def commit(path: Path, data: bytes) -> bool:
     """Return whether we published. Never overwrite another writer's bytes."""
     directory = path.parent
@@ -45,11 +54,7 @@ def commit(path: Path, data: bytes) -> bool:
             # inode proves we won, even for byte-identical proposals.
             if not os.path.samefile(tmp, path):
                 return False
-        folder = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(folder)
-        finally:
-            os.close(folder)
+        _sync_directory(directory)
         return True
     finally:
         os.unlink(tmp)
@@ -105,22 +110,40 @@ class Lease:
         self.directory = spool.directory / "leases" / worker
 
     def start(self):
-        try:
-            self.directory.mkdir(mode=0o700)
-        except FileExistsError:
-            return  # retrying the same join after losing a journal position
-        (self.directory / "0").touch(exist_ok=False)
+        # Directory rename can only replace an absent or empty destination.
+        # A stale empty listing must never let a retry add "0" beside an
+        # advanced generation or an expiry that already won.
+        parent = self.directory.parent
+        with tempfile.TemporaryDirectory(dir=parent, prefix=".starting-") as tmp:
+            (Path(tmp) / "0").touch(exist_ok=False)
+            try:
+                os.rename(tmp, self.directory)
+            except OSError as exc:
+                if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                    raise
+                self.generation()  # retry of a prior join, validate the existing marker
+        _sync_directory(self.directory)
+        _sync_directory(parent)
 
     def generation(self):
         # A concurrent rename can cross the directory iterator's cursor.
-        for _ in range(3):
-            names = os.listdir(self.directory)
-            if len(names) == 1:
+        # A newly joined worker's directory can also take time to appear.
+        for delay in (0, 0.01, 0.02, 0.04, 0.08):
+            if delay:
+                time.sleep(delay)
+            try:
+                names = os.listdir(self.directory)
+                if len(names) != 1:
+                    continue
                 if names[0] == "expired":
+                    # The observer that renamed it may have died before fsync.
+                    _sync_directory(self.directory)
                     return None
-                if names[0].isdecimal():
+                if re.fullmatch(r"0|[1-9][0-9]*", names[0]):
                     return int(names[0])
-        raise Error("corrupt", "Invalid worker lease")
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+        raise Error("corrupt", f"Missing or invalid worker lease {self.directory.name}")
 
     def advance(self, generation, *, expire=False):
         target = self.directory / ("expired" if expire else str(generation + 1))
@@ -128,7 +151,10 @@ class Lease:
             os.rename(self.directory / str(generation), target)
         except FileNotFoundError:
             # The rename may have completed before a network retransmission.
-            return target.exists()
+            if not target.exists():
+                return False
+        if expire:
+            _sync_directory(self.directory)
         return True
 
 
