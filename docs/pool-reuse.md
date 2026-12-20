@@ -134,8 +134,11 @@ Keep a producer queue until its followers have accepted their hits. Before
 releasing downstream work, each follower retains the producer journal,
 diagnostics and captured outputs needed to publish a partial run. Successive
 hits append just the new events. Publication groups hits by producer and
-checks them against the latest retained prefix. This can retain unrelated
-outputs that finished earlier in the same producer queue. Use ordinary
+checks them against the latest retained prefix. If two queues supply
+results to each other, publication orders individual tasks by dependency
+and commits one run per participating queue in a single transaction.
+The retained prefix can include unrelated outputs that finished earlier
+in the same producer queue. Use ordinary
 published cache hits when transporting that evidence would cost more than
 waiting for publication. Removing the producer queue after acceptance does
 not prevent the follower from publishing.

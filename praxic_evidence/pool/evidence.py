@@ -7,8 +7,8 @@ each expected row must already exist at its exact content address.
 
 from __future__ import annotations
 
-from collections import defaultdict
-from graphlib import TopologicalSorter
+from collections import deque
+from graphlib import CycleError, TopologicalSorter
 
 from .. import capture, dispatch, flow_cache, workflow
 from ..graph import View
@@ -99,6 +99,7 @@ class _Records:
         self.blob_size = archive.blob_size
         self.groups = {}
         self.producers = {}
+        self.created = {}
         self.view = View(source) if write else source
         self.view.require_complete()
         self.heads = None
@@ -246,7 +247,8 @@ def _lookup_shared(view, shared, producers):
 
 
 def _shared_binding(records, shared):
-    binding = _lookup_shared(records.view, shared, records.producers)
+    key = shared["submission"], shared["task"], shared["token"]
+    binding = records.created.get(key) or _lookup_shared(records.view, shared, records.producers)
     check(binding, "Missing shared producer")
     return binding
 
@@ -332,91 +334,117 @@ def _step(records, req, row, run, nodes):
     }, [receipt["id"]]
 
 
-def _project(records, sub, state, *, partial=False):
-    report = state.report()
-    records.names = {r["cache_name"] for r in state.policy.reuse.values() if "cache_name" in r}
-    order = {}
-    for name, task in state.tasks.items():
-        row = state.nodes[name]
-        extra = (
-            row["origin"],
-            row.get("blocked_by"),
-            row.get("reuse", {}).get("source", {}).get("task"),
+def _project(records, plans):
+    """Project tasks in dependency order, including exchanges between queues.
+
+    Two submissions can each supply results to the other. The executions
+    themselves still form a DAG. Publish the binding before its consumers,
+    without manufacturing a partial manager run at every exchange.
+    """
+    sorter = TopologicalSorter()
+    dependencies, statuses = {}, {}
+    nodes = {key: {} for key in plans}
+    for key, (sub, state, receipt) in plans.items():
+        statuses[key] = state.report()["statuses"]
+        records.names.update(
+            r["cache_name"] for r in state.policy.reuse.values() if "cache_name" in r
         )
-        order[name] = sorted({*task.dependencies, *(v for v in extra if v)})
-    # Refresh order matters to publication. Replacing a prior named
-    # binding does not make the new calculation depend on its evidence.
-    sorter = TopologicalSorter(order)
-    for name, row in state.nodes.items():
-        if previous := row.get("replaces", {}).get("task"):
-            sorter.add(name, previous)
-    nodes = {}
-    for name in sorter.static_order():
-        task, row = state.tasks[name], state.nodes[name]
-        if partial and row["status"] != "succeeded":
-            continue
-        parents = [sub["id"], *(nodes[p]["id"] for p in order[name])]
-        attempts = []
-        req = run = None
-        for claim in row["attempts"]:
-            req = _request(records, sub, task, claim["request"], nodes)
-            attempt, run = _attempt(records, req, claim)
-            parents.append(attempt["id"])
-            if run:
-                parents.append(run["id"])
-            attempts.append(
-                {
-                    "id": attempt["id"],
-                    "execution": run["id"] if run else None,
-                    "status": claim["status"],
-                }
+        for name, task in state.tasks.items():
+            row = state.nodes[name]
+            if receipt["partial"] and row["status"] != "succeeded":
+                continue
+            source = row.get("reuse", {}).get("source", {})
+            replaces = row.get("replaces", {})
+            extra = (row["origin"], row.get("blocked_by"), source.get("task"))
+            parents = sorted({*task.dependencies, *(v for v in extra if v)})
+            node = key, name
+            dependencies[node] = parents
+            sorter.add(node, *((key, parent) for parent in parents))
+            # A refresh needs the old binding, but it does not depend on
+            # that calculation's evidence. Keep it out of the parent list.
+            if previous := replaces.get("task"):
+                sorter.add(node, (key, previous))
+            for link in (source, replaces):
+                if (shared := link.get("shared")) and shared["submission"] in plans:
+                    sorter.add(node, (shared["submission"], shared["task"]))
+    try:
+        for key, name in sorter.static_order():
+            check((key, name) in dependencies, "Missing producer step")
+            sub, state, _ = plans[key]
+            step = _project_step(
+                records, sub, state, name, statuses[key][name], dependencies[key, name], nodes[key]
             )
-        if "request" in row and (not req or "reuse" in row or "blocked_by" in row):
-            req = _request(records, sub, task, row["request"], nodes)
-            run = None
-        detail = {
-            "outputs": {},
-            "result": None,
-            "execution": None,
-            "fresh": False,
-            "cached": False,
-            "elapsed_ns": None,
-            "request": req["id"] if req else None,
-        }
-        if req:
-            parents.append(req["id"])
-            extra, links = _step(records, req, row, run, nodes)
-            parents.extend(links)
-            detail.update(extra, key=flow_cache.key(req), allocation=row["allocation"])
-        status = report["statuses"][name]
-        if status != "succeeded":
-            detail.update(fresh=False, elapsed_ns=None, outputs={})
-        check(
-            status != "succeeded"
-            or (detail["result"] and set(detail["outputs"]) == set(task.step.get("outputs", []))),
-            "Missing step result",
-        )
-        fields = {
-            "submission": sub["id"],
-            "node": name,
-            "status": status,
-            "attempts": attempts,
-            "decision": row.get("decision"),
-            "result": detail["result"],
-            "duplicate": False,
-            "retries": row["retries"],
-            "decisions": [
-                {k: a[k] for k in ("token", "worker", "status", "at", "finished_ns")}
-                for a in row["decisions"]
-            ],
-            "origin": row["origin"],
-            "children": row.get("children"),
-            "error": row.get("error"),
-            "blocked_by": row.get("blocked_by"),
-        }
-        saved = records.add("scheduled_step", sub["study"], fields, parents=parents)
-        nodes[name] = {**fields, **detail, "id": saved["id"]}
+            nodes[key][name] = step
+            if step["fresh"] and step.get("binding"):
+                token = state.nodes[name]["attempts"][-1]["token"]
+                records.created[key, name, token] = step["binding"]
+    except CycleError as exc:
+        raise Error("corrupt", "Cyclic shared computation dependencies") from exc
     return nodes
+
+
+def _project_step(records, sub, state, name, status, dependencies, nodes):
+    task, row = state.tasks[name], state.nodes[name]
+    parents = [sub["id"], *(nodes[p]["id"] for p in dependencies)]
+    attempts = []
+    req = run = None
+    for claim in row["attempts"]:
+        req = _request(records, sub, task, claim["request"], nodes)
+        attempt, run = _attempt(records, req, claim)
+        parents.append(attempt["id"])
+        if run:
+            parents.append(run["id"])
+        attempts.append(
+            {
+                "id": attempt["id"],
+                "execution": run["id"] if run else None,
+                "status": claim["status"],
+            }
+        )
+    if "request" in row and (not req or "reuse" in row or "blocked_by" in row):
+        req = _request(records, sub, task, row["request"], nodes)
+        run = None
+    detail = {
+        "outputs": {},
+        "result": None,
+        "execution": None,
+        "fresh": False,
+        "cached": False,
+        "elapsed_ns": None,
+        "request": req["id"] if req else None,
+    }
+    if req:
+        parents.append(req["id"])
+        extra, links = _step(records, req, row, run, nodes)
+        parents.extend(links)
+        detail.update(extra, key=flow_cache.key(req), allocation=row["allocation"])
+    if status != "succeeded":
+        detail.update(fresh=False, elapsed_ns=None, outputs={})
+    check(
+        status != "succeeded"
+        or (detail["result"] and set(detail["outputs"]) == set(task.step.get("outputs", []))),
+        "Missing step result",
+    )
+    fields = {
+        "submission": sub["id"],
+        "node": name,
+        "status": status,
+        "attempts": attempts,
+        "decision": row.get("decision"),
+        "result": detail["result"],
+        "duplicate": False,
+        "retries": row["retries"],
+        "decisions": [
+            {k: a[k] for k in ("token", "worker", "status", "at", "finished_ns")}
+            for a in row["decisions"]
+        ],
+        "origin": row["origin"],
+        "children": row.get("children"),
+        "error": row.get("error"),
+        "blocked_by": row.get("blocked_by"),
+    }
+    saved = records.add("scheduled_step", sub["study"], fields, parents=parents)
+    return {**fields, **detail, "id": saved["id"]}
 
 
 def _submission(source, key, plan):
@@ -480,67 +508,64 @@ def publish(store, pool, *, partial=False):
         max_allocations=state.budget.max_allocations,
     )
     receipt = {"events": state.history, "slurm": accounting, "partial": partial}
-    return _publish(archive, pool, sub, state, receipt)
-
-
-def _publish(archive, spool, sub, state, receipt):
-    """Import one prefix per producer, before acquiring the local study lock."""
-    store = archive.source
-    partial = receipt["partial"]
-    groups = defaultdict(list)
-    for node, shared in _claims(state):
-        groups[shared["submission"]].append((node, shared))
-    for owner_id, hits in groups.items():
-        view, producers = View(store), {}
-        if all(_lookup_shared(view, shared, producers) for _, shared in hits):
-            continue
-        owner = typed(store, owner_id, "submission")
-        plan = parse(store.blob(owner["plan"]))
-        check(
-            owner["study"] == sub["study"]
-            and owner_id != sub["id"]
-            and plan["sharing"] == state.manifest["sharing"],
-            "Invalid shared source",
-        )
-        _submission(archive, owner_id, plan)
-        # Later prefixes include all earlier successes. Never reopen the
-        # producer queue, which may have retired since the follower's hit.
-        prefix = max(
-            (parse(spool.blob(shared["native"]))["prefix"] for _, shared in hits),
-            key=lambda row: row["length"],
-        )
-        snapshot = sharing.snapshot(spool, prefix)
-        earlier = State(plan, blobs=spool)
-        for event in snapshot["events"]:
-            earlier.apply(event)
-        for node, shared in hits:
-            producer = earlier.nodes.get(shared["task"])
-            check(
-                producer
-                and producer["status"] == "succeeded"
-                and producer["key"] == node["key"]
-                and producer["outputs"] == node["outputs"]
-                and producer["attempts"]
-                and producer["attempts"][-1]["token"] == shared["token"],
-                "Shared result does not match the producing claim",
-            )
-        verify_blobs(spool, earlier, destination=archive, foreign=True)
-        _publish(archive, spool, owner, earlier, snapshot)
-    native = store.put_blob(canonical(receipt))
+    plans = _producers(archive, pool, sub, state, receipt)
+    native = {key: store.put_blob(canonical(item)) for key, (_, _, item) in plans.items()}
     with store.lock("workflow:" + sub["study"]), store.batch():
-        nodes = _project(_Records(store, archive, write=True), sub, state, partial=partial)
-        fields = _fields(
-            sub,
-            nodes,
-            native,
-            "partial" if partial else state.report()["status"],
-            state,
-        )
-        run = store.add(
-            "manager_run", sub["study"], fields, parents=[sub["id"], *fields["nodes"].values()]
-        )
-        report = _inspect_run(View(store), run, archive)
+        projected = _project(_Records(store, archive, write=True), plans)
+        runs = {}
+        for key, (owner, earlier, item) in plans.items():
+            status = "partial" if item["partial"] else earlier.report()["status"]
+            fields = _fields(owner, projected[key], native[key], status, earlier)
+            runs[key] = store.add(
+                "manager_run", sub["study"], fields, parents=[key, *fields["nodes"].values()]
+            )
+        # All reciprocal references now resolve. Roll back the entire set
+        # if any retained receipt fails its independent offline verification.
+        view = View(store)
+        for key, run in runs.items():
+            checked = _inspect_run(view, run, archive)
+            if key == sub["id"]:
+                report = checked
     return report
+
+
+def _producers(archive, spool, sub, state, receipt):
+    """Collect at most one retained journal per submission before taking the study lock."""
+    plans = {sub["id"]: (sub, state, receipt)}
+    if not state.manifest.get("sharing"):
+        return plans
+    store = archive.source
+    view, producers = View(store), {}
+    pending = deque([sub["id"]])
+    while pending:
+        current = pending.popleft()
+        prefixes = {}
+        for _, shared in _claims(plans[current][1]):
+            owner = shared["submission"]
+            check(owner != current, "Invalid shared source")
+            if owner == sub["id"] or _lookup_shared(view, shared, producers):
+                continue
+            prefix = parse(spool.blob(shared["native"]))["prefix"]
+            if owner in plans and len(plans[owner][1].history) >= prefix["length"]:
+                continue
+            if owner not in prefixes or prefixes[owner]["length"] < prefix["length"]:
+                prefixes[owner] = prefix
+        for key, prefix in prefixes.items():
+            owner = typed(store, key, "submission")
+            plan = parse(store.blob(owner["plan"]))
+            check(
+                owner["study"] == sub["study"] and plan["sharing"] == state.manifest["sharing"],
+                "Invalid shared source",
+            )
+            _submission(archive, key, plan)
+            snapshot = sharing.snapshot(spool, prefix)
+            earlier = State(plan, blobs=spool)
+            for event in snapshot["events"]:
+                earlier.apply(event)
+            verify_blobs(spool, earlier, destination=archive, foreign=True)
+            plans[key] = owner, earlier, snapshot
+            pending.append(key)
+    return plans
 
 
 def inspect_run(source, run):
@@ -577,7 +602,7 @@ def _inspect_run(source, run, archive):
         verify_blobs(archive, state)
         report = state.report()
         checked = _Records(source, archive, write=False)
-        nodes = _project(checked, sub, state, partial=partial)
+        nodes = _project(checked, {sub["id"]: (sub, state, receipt)})[sub["id"]]
         fields = _fields(
             sub, nodes, run["native"], "partial" if partial else report["status"], state
         )

@@ -1040,8 +1040,9 @@ The submitter and local launcher still need one host with working file locks.
 **Reuse.** A cache filter bounds which previous outputs are staged. Publication
 checks inputs, captures and actual hits once per storage location and operation.
 Followers retain producer events in incremental chunks and publish one
-prefix per producer. This costs scratch space, but accepted results survive
-producer cleanup. Same-allocation dependencies still require a declared
+prefix per producer. Order shared executions by task dependency so even
+reciprocal queues can publish together in one transaction. This costs
+scratch space, but accepted results survive producer cleanup. Same-allocation dependencies still require a declared
 input. Only the producer's actual worker may satisfy them. Allocation
 retention is a live scheduling choice and never supplies scientific evidence.
 

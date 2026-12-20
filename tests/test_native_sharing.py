@@ -164,6 +164,45 @@ class Sharing(unittest.TestCase):
         self.assertEqual(follower.publish(self.store)["status"], "succeeded")
         self.assertEqual(len(View(self.store).related("manager_run", owner.submission)), 1)
 
+    def test_reciprocal_sharing_publishes_one_run_per_submission(self):
+        from praxic_evidence.pool import runtime
+
+        tasks = [task("a"), task("b", deps=["a"]), task("c", deps=["b"])]
+        left, right = self.plan("left", *tasks), self.plan("right", *tasks)
+        workers = {pool: ghost(pool, pid=os.getpid()) for pool in (left, right)}
+
+        def advance(pool, expected):
+            journal, wid = workers[pool]
+            event, _ = sharing.propose(journal, wid, (), sharing.Waits(0))
+            self.assertEqual(event["op"], expected)
+            self.assertTrue(journal.append(event))
+            if expected == "start":
+                name = event["task"]
+                proc, _ = runtime._launch(pool, journal.state, name, subprocess.DEVNULL)
+                self.assertEqual(proc.wait(timeout=10), 0)
+                self.assertTrue(runtime._done(journal, name, runtime._result(pool, event["token"])))
+
+        # Alternate producers. The submissions refer to each other, but the
+        # actual computations form one chain, a -> b -> c.
+        for producer, follower in ((left, right), (right, left), (left, right)):
+            advance(producer, "start")
+            advance(follower, "reuse")
+        for journal, wid in workers.values():
+            self.assertTrue(
+                journal.append(
+                    {"op": "leave", "worker": wid, "at": time.time_ns(), "reason": "done"}
+                )
+            )
+        shutil.rmtree(left.directory)
+        report = right.publish(self.store)
+        self.assertEqual(right.publish(self.store), report)
+        shutil.rmtree(right.directory)
+        view = View(self.store)
+        self.assertEqual(len(view.by_kind["execution"]), 3)
+        self.assertEqual(len(view.by_kind["manager_run"]), 2)
+        for run in view.by_kind["manager_run"]:
+            self.assertEqual(dispatch.inspect_run(self.store, run["id"])["id"], run["id"])
+
     def test_transitive_sharing_survives_retiring_both_earlier_queues(self):
         first = task("first")
         second = task("second", OK + "\n# second")
