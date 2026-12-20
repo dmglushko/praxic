@@ -8,38 +8,27 @@ below uses this order, without comparing monotonic clocks across machines.
 from __future__ import annotations
 
 import re
-import signal
 from collections import Counter, defaultdict
 from functools import partial
 
-from .. import capture, flow_cache, worker
-from ..engines import payload
-from ..engines.scheduling import WorkerClass, split
-from ..instruments import slurm
+from .. import flow_cache
+from ..engines.scheduling import WorkerClass
 from ..policy import matches
 from ..records import nonempty, require
 from ..store import Error
-from . import observers, ranks, spec
+from . import allocations, observers, receipts, retry, spec
 from .budget import MS, Budget
+from .receipts import check, positive
 from .spec import Resources, Task
 
-SECOND = 10**9
 LIVE = {"active", "draining"}
 LOCALITY_LOST = "local_to allocation ended"
 LOCALITY_UNFIT = "local_to allocation cannot host task"
 LOCALITY_CACHED = "local_to requires an execution in this pool. Use fresh for the upstream"
 
 
-def check(condition, message):
-    require(condition, message, "corrupt")
-
-
 def _token(value):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{32}", value)
-
-
-def _positive(value):
-    return type(value) is int and value > 0
 
 
 def _clear_request(row):
@@ -48,174 +37,15 @@ def _clear_request(row):
         row.pop(field, None)
 
 
-def check_captures(run, size, *, stream_limit):
-    """Verify all bytes referenced by an execution, even after a failed command."""
-    total = 0
-    for stream in capture.STREAMS:
-        key = run[stream + "_blob"]
-        if key is not None:
-            length = size(key)
-            total += length
-            check(
-                length == min(run[stream + "_bytes"], stream_limit),
-                "Invalid captured stream size",
-            )
-    for key in run["outputs"].values():
-        total += size(key)
-    return total
-
-
-def _outcome(result, attempt, allocation, grace_ns):
-    """Tie a receipt to this actual process, command, claim interval and output contract."""
-    if "storage_limit" in attempt:
-        result = dict(result)
-        if "storage_exhausted" in result:
-            check(
-                result.pop("storage_exhausted") is True
-                and result["execution"]["status"] == "worker_error",
-                "Invalid storage budget failure",
-            )
-        size = result.pop("captured_bytes")
-        check(type(size) is int and 0 <= size <= attempt["storage_limit"], "Invalid capture charge")
-    if "launch" in attempt["request"]["conditions"]:
-        # State.check_ranks verifies these with the task, policy and earlier steps.
-        result = {k: v for k, v in result.items() if k not in ("ranks", "step_window")}
-    run, proc = result["execution"], result["worker"]
-    check(
-        result.keys() == {"execution", "worker", "affinity", "peak_mib", "oom", "oom_kills", "end"}
-        and proc.keys() == {"pid", "boot_id", "start_ticks", "claimed_ns", "python", "package"}
-        and result["affinity"] == attempt["cpus"]
-        and _positive(proc["pid"])
-        and proc["boot_id"] == allocation["boot_id"]
-        and _positive(result["end"])
-        and result["end"] >= attempt["mono"]
-        and type(proc["start_ticks"]) is int
-        and proc["start_ticks"] >= 0
-        and _positive(proc["claimed_ns"])
-        and nonempty(proc["python"])
-        and allocation.get("python", proc["python"]) == proc["python"]
-        and nonempty(proc["package"])
-        and type(result["peak_mib"]) is int
-        and result["peak_mib"] >= 0
-        and type(result["oom"]) is bool
-        and run["attempt"] == attempt["token"]
-        and run["request"] == attempt["key"]
-        and run["status"] in worker.STATUSES
-        and isinstance(run["outputs"], dict)
-        and all(
-            isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v) for v in run["outputs"].values()
-        ),
-        "Mismatched process receipt",
-    )
-    counts = result["oom_kills"]
-    check(
-        counts is None
-        or (
-            isinstance(counts, list)
-            and len(counts) == 2
-            and all(type(n) is int for n in counts)
-            and 0 <= counts[0] <= counts[1]
-        ),
-        "Invalid OOM counter",
-    )
-    check(result["oom"] is payload.killed_by_oom(run, counts), "Inconsistent OOM verdict")
-    fields = {
-        "request",
-        "attempt",
-        "status",
-        "exit_code",
-        "signal",
-        "error",
-        "elapsed_ns",
-        "finished_ns",
-        "outputs",
-    }
-    fields.update(
-        s + suffix for s in capture.STREAMS for suffix in ("_blob", "_bytes", "_truncated")
-    )
-    if run["status"] in ("succeeded", "failed", "timeout", "output_error"):
-        fields.add("started_monotonic_ns")
-    check(run.keys() == fields, "Invalid execution fields")
-    check(
-        (run["elapsed_ns"] is None and run["finished_ns"] is None)
-        or (_positive(run["elapsed_ns"]) and _positive(run["finished_ns"])),
-        "Invalid timing",
-    )
-    for stream in capture.STREAMS:
-        key, count = run[stream + "_blob"], run[stream + "_bytes"]
-        truncated = run[stream + "_truncated"]
-        if key is None:
-            check(
-                count is None and truncated is None and "started_monotonic_ns" not in run,
-                "Missing captured stream",
-            )
-        else:
-            check(
-                isinstance(key, str)
-                and re.fullmatch("[0-9a-f]{64}", key)
-                and type(count) is int
-                and count >= 0
-                and truncated is (count > attempt["request"]["stream_limit"]),
-                "Invalid stream metadata",
-            )
-    if "started_monotonic_ns" in run:
-        start = run["started_monotonic_ns"]
-        check(
-            _positive(start)
-            and attempt["mono"] <= start
-            and _positive(run["elapsed_ns"])
-            and start + run["elapsed_ns"] <= result["end"],
-            "Invalid execution interval",
-        )
-        code = run["exit_code"]
-        check(
-            (type(code) is int and 0 <= code <= 255 and run["signal"] is None)
-            or (code is None and _positive(run["signal"]) and run["signal"] < signal.NSIG),
-            "Invalid command exit",
-        )
-        check(
-            (nonempty(run["error"]) and run["exit_code"] == 0)
-            if run["status"] == "output_error"
-            else run["error"] is None,
-            "Invalid command diagnostic",
-        )
-    else:
-        check(
-            run["exit_code"] is None and run["signal"] is None and nonempty(run["error"]),
-            "Invalid worker failure",
-        )
-    if run["status"] == "succeeded":
-        start = run["started_monotonic_ns"]
-        check(
-            type(run["exit_code"]) is int
-            and run["exit_code"] == 0
-            and run["signal"] is None
-            and run["error"] is None
-            and _positive(run["elapsed_ns"])
-            and _positive(run["finished_ns"])
-            and run["elapsed_ns"] <= attempt["timeout_ms"] * 10**6 + grace_ns
-            and start + run["elapsed_ns"] <= attempt["deadline"] + grace_ns
-            and sorted(run["outputs"]) == attempt["request"]["outputs"]
-            and all(run[s + "_truncated"] is False for s in capture.STREAMS),
-            "Inconsistent successful execution",
-        )
-    else:
-        check(
-            not run["outputs"]
-            and (
-                run["status"] != "failed"
-                or (
-                    (_positive(run["exit_code"]) and run["signal"] is None)
-                    or (run["exit_code"] is None and _positive(run["signal"]))
-                )
-            ),
-            "Inconsistent failed command",
-        )
-    return run
-
-
 class State:
-    def __init__(self, manifest, *, blobs=None):
+    """Apply one ordered journal prefix. Only accepted transitions mutate the pool.
+
+    Live readers can subscribe to accepted events with planning.Hints. A
+    transition must be decidable from the plan, prior events and saved blobs.
+    """
+
+    def __init__(self, manifest, *, blobs=None, hints=None):
+        self.hints = hints
         self.manifest = manifest
         self.budget = Budget(manifest)
         self.cancellation = None
@@ -223,24 +53,23 @@ class State:
         self.budget_skipped = None
         self.policy = spec.check_config(manifest)
         self.classes = {k: WorkerClass(**v) for k, v in manifest["classes"].items()}
-        self.slots = manifest["allocation_limit"] * max(w.cores for w in self.classes.values())
         self.tasks = {}
         self.nodes = {}
         self.outputs = {}
         self.consumers = defaultdict(list)
         self.ready = {}
         self.waiting = {}
-        self._capacities = {}
         self.running = {}
         self.unfinished_steps = []
         self.producing = {}
-        self.followers = {}
-        self.waiting_probes = {}
         self.observation_blobs = blobs
         self.spack_locks = set()
         self.failed_keys = {}
         self.waiters = defaultdict(list)
         self.bindings = {k: v for k, v in manifest["cache"].items() if not v.get("refresh_only")}
+        self.retry_candidates = {
+            entry["retry_key"] for entry in self.bindings.values() if "retry_key" in entry
+        }
         # Tasks that must share the allocation of an upstream, by upstream
         # and, once released, by the worker that ran it.
         self.local = defaultdict(list)
@@ -248,13 +77,6 @@ class State:
         self.expanding = set()
         self.pins = defaultdict(list)
         self.workers = {}
-        # Reader-local scheduling hints. Never consulted by transition checks.
-        self.observed_workers = {}
-        self.observed_ready = {}
-        self._held = None
-        self.peaks = Counter()
-        self.durations = defaultdict(list)
-        self.overheads = Counter()
         self.failures = set()
         self.tokens = set()
         self.history = []
@@ -340,22 +162,6 @@ class State:
             row = self.nodes[origin]
         return row["attempts"][-1]["worker"]
 
-    def domains(self, wid):
-        """CPU IDs of a worker grouped by NUMA node, in node order."""
-        return [cpus for _, cpus in self.workers[wid]["numa"]]
-
-    def assign(self, name, wid, cpus, devices):
-        """Pick a live placement. Replay accepts any safe assignment."""
-        r = self.resources(name)
-        if len(cpus) < r.cores or len(devices) < r.gpu:
-            return None
-        free = set(cpus)
-        nodes = [[c for c in group if c in free] for group in self.domains(wid)]
-        take = split([len(group) for group in nodes], r.cores, r.numa)
-        if take is None:
-            return None
-        return sorted(c for group, n in zip(nodes, take) for c in group[:n]), devices[: r.gpu]
-
     def _unhostable(self, name, wid):
         """Why a pinned task can never start on its worker, judged from recorded facts only."""
         w, r = self.workers[wid], self.tasks[name].resources
@@ -368,7 +174,10 @@ class State:
             or r.worker_class not in (None, w["class"])
             or r.nodes != self.classes[w["class"]].nodes
             or r.host not in (None, w["host"])
-            or (r.numa and r.cores > max(len(group) for group in self.domains(wid)))
+            or (
+                r.numa
+                and r.cores > max(len(group) for group in allocations.domains(self.workers[wid]))
+            )
         ):
             return LOCALITY_UNFIT
         return None
@@ -396,38 +205,8 @@ class State:
             bool(self.failures) and self.manifest["failure_mode"] == "fail_fast"
         )
 
-    def check_retry(self, name, reason, *, code="invalid_record"):
-        """Do not clear an uncertain outcome unless a new offer is possible."""
-        require(
-            not self.live and not self.cancellation and name in self.failures and nonempty(reason),
-            "Expected an investigated unknown outcome in an idle, uncancelled pool",
-            code,
-        )
-        # A fail-fast pool can resume only if every failure can be retried.
-        # The operator still investigates and authorizes each one separately.
-        required = (
-            sorted(self.failures) if self.manifest["failure_mode"] == "fail_fast" else (name,)
-        )
-        for task in required:
-            require(
-                self.nodes[task]["status"] == "unknown_outcome",
-                f"Cannot retry after a permanent failure of {task}",
-                code,
-            )
-            require(
-                self.tasks[task].resources.local_to is None,
-                f"Cannot retry after the local_to allocation for {task} ended",
-                code,
-            )
-            # Allocation counts can be extended. Compute and capture limits
-            # cannot, but a cache lookup may still satisfy an unfunded task.
-            require(
-                not self.exhausted and self.affordable(task),
-                f"Cannot retry with an exhausted study budget for {task}",
-                code,
-            )
-
     def affordable(self, name):
+        """May a ready task make an offer, including a speculative cache probe?"""
         if not self.shortfall(name):
             return True
         if self.running or self.nodes[name]["status"] == "deciding":
@@ -447,13 +226,6 @@ class State:
             self.tasks[name].resources, self.nodes[name]["status"] == "deciding"
         )
 
-    def _parallelism(self, claim):
-        if self.budget.compute is None or not self.ready:
-            return 1
-        # Bound competing reservations by the worker capacity of the pool.
-        free = self.slots - sum(len(a["cpus"]) for a in self.running.values())
-        return max(1, min(len(self.ready), free // len(claim["cpus"])))
-
     @property
     def complete(self):
         return not self.running and (self.stopped or not self.ready)
@@ -470,29 +242,8 @@ class State:
             )
         return task.resources
 
-    def memory(self, name):
-        r = self.resources(name)
-        if self.nodes[name]["status"] == "deciding":
-            return r.memory
-        learned = self.peaks[self.tasks[name].step["name"]]
-        if r not in self._capacities:
-            self._capacities[r] = max(w.memory for w in self.classes.values() if r.fits(w))
-        maximum = self._capacities[r]
-        if (wid := self.pinned(name)) is not None:
-            maximum = min(maximum, self.workers[wid]["memory"])
-        return min(maximum, max(r.memory, learned))
-
     def free(self, wid):
-        w = self.workers[wid]
-        cpus, devices, memory = set(w["cpus"]), set(w["devices"]), w["memory"]
-        for a in self.running.values():
-            if a["worker"] == wid:
-                if a["exclusive"]:
-                    return [], [], 0
-                cpus.difference_update(a["cpus"])
-                devices.difference_update(a["devices"])
-                memory -= a["memory"]
-        return sorted(cpus), [d for d in w["devices"] if d in devices], memory
+        return allocations.available(wid, self.workers[wid], self.running.values())
 
     def identify(self, name, wid, cpus, devices, *, observed=None):
         info = self.workers[wid]
@@ -542,9 +293,8 @@ class State:
             ):
                 self.exhausted = self.budget_skipped or self.shortfall(next(iter(self.ready)))
             self.history.append(event)
-            self._held = None
-            self.followers.clear()
-            self.waiting_probes.clear()
+            if self.hints is not None:
+                self.hints.accepted(event, self)
 
         return accept
 
@@ -553,11 +303,11 @@ class State:
 
     def _validate(self, event):
         op, now = event["op"], event["at"]
-        check(_positive(now), "Invalid pool event time")
+        check(positive(now), "Invalid pool event time")
         if op == "extend":
             check(
                 event.keys() == {"op", "at", "max_allocations", "reason"}
-                and _positive(event["max_allocations"])
+                and positive(event["max_allocations"])
                 and event["max_allocations"] > self.budget.max_allocations
                 and nonempty(event["reason"])
                 and not self.cancellation,
@@ -575,8 +325,7 @@ class State:
             )
             return partial(self._cancel, event)
         if op == "retry":
-            check(event.keys() == {"op", "at", "task", "reason"}, "Invalid retry decision")
-            self.check_retry(event["task"], event["reason"], code="corrupt")
+            retry.check_event(self, event)
             return partial(self._retry, event)
         wid = event["worker"]
         keys = {"op", "at", "worker"}
@@ -632,7 +381,7 @@ class State:
             else:
                 children = self.check_result(attempt, result)
                 check(
-                    outcome == classify(attempt, result, self.budget),
+                    outcome == receipts.classify(attempt, result, self.budget),
                     "Inconsistent process outcome",
                 )
             return partial(self._end, name, outcome, now, result, children)
@@ -649,6 +398,8 @@ class State:
         row = self.nodes[name]
         row.pop("error", None)
         row["retries"].append(event)
+        # Reopen even if a previous authorization ended at a failed probe.
+        row["status"] = "waiting"
         self._release(name, event["at"])
 
     def _drain(self, wid, w, event):
@@ -668,7 +419,6 @@ class State:
     def _check_join(self, wid, event):
         w = event["info"]
         wc = self.classes[w["class"]]
-        cpus, devices = w["cpus"], w["devices"]
         check(
             wc.python is None or w.get("python") == wc.python,
             "Worker used a different Python interpreter",
@@ -685,97 +435,14 @@ class State:
             ),
             "Allocation cap exceeded",
         )
-        check(
-            nonempty(w["host"])
-            and _positive(w["pid"])
-            and nonempty(w["boot_id"])
-            and type(w["start_ticks"]) is int
-            and _positive(w["start_mono"])
-            and _positive(w["duration_ns"])
-            and w["duration_ns"] <= wc.walltime * SECOND
-            and len(cpus) == wc.cores
-            and sorted(set(cpus)) == cpus
-            and all(type(c) is int and c >= 0 for c in cpus)
-            and len(set(devices)) == len(devices) == wc.gpu
-            and _positive(w["memory"])
-            and w["memory"] <= wc.memory,
-            "Invalid allocation",
-        )
-        layout = w["numa"]
-        check(
-            isinstance(layout, list)
-            and all(
-                isinstance(e, list)
-                and len(e) == 2
-                and type(e[0]) is int
-                and e[0] >= 0
-                and isinstance(e[1], list)
-                and e[1]
-                and e[1] == sorted(set(e[1]))
-                for e in layout
-            )
-            and [e[0] for e in layout] == sorted({e[0] for e in layout})
-            and sorted(c for e in layout for c in e[1]) == cpus,
-            "Invalid NUMA layout",
-        )
-        check(
-            wc.numa_cores is None or max(len(e[1]) for e in layout) >= wc.numa_cores,
-            "Allocation breaks its class NUMA promise",
-        )
-        payload.command_environment(
-            len(cpus),
-            devices,
-            cuda_order=w.get("cuda_order"),
+        allocations.check_worker(
+            w,
+            wc,
+            policy=self.policy,
             thread_variables=self.manifest["execution"]["thread_variables"],
+            workers=self.workers.values(),
+            live=self.live.values(),
         )
-        check(
-            isinstance(w["facts"], dict)
-            and w["facts"].keys() <= set(self.policy.record) - observers.PER_TASK,
-            "Undeclared worker observation",
-        )
-        if "cuda" in self.policy.record:
-            check(self.policy.cuda_devices(w["facts"]) == devices, "Inconsistent device assignment")
-        if mask := self.policy.cpus():
-            check(set(cpus) <= set(mask), "CPU assignment exceeds policy mask")
-        for field, expected in (("affinity", cpus), ("hostname", w["host"]), ("slurm", w["slurm"])):
-            if field in w["facts"]:
-                check(w["facts"][field] == expected, f"Inconsistent allocation {field}")
-        # A multi-node worker owns a whole job: one task per node, launched by its own srun.
-        if wc.nodes > 1:
-            job = w["slurm"]
-            check(
-                isinstance(job, dict)
-                and job.get("nodes") == wc.nodes
-                and job.get("tasks", wc.nodes) == wc.nodes,
-                "Multi-node worker outside a matching Slurm job",
-            )
-            ranks.check_launcher(w["launcher"])
-        else:
-            check("launcher" not in w, "Launcher on a single-node worker")
-        if w["slurm"] is not None or "slurm" in self.policy.placement:
-            slurm.check(w["slurm"], self.policy.placement.get("slurm", {}))
-            job = w["slurm"]
-            check(
-                job.get("cpus_per_task", wc.cores) >= wc.cores
-                and (not job.get("memory_per_node_mb") or job["memory_per_node_mb"] >= w["memory"])
-                and (
-                    not job.get("memory_per_cpu_mb")
-                    or job["memory_per_cpu_mb"] * wc.cores >= w["memory"]
-                ),
-                "Worker exceeds Slurm allocation",
-            )
-            check(
-                not any(
-                    (p["slurm"] or {}).get("job_id") == job["job_id"] for p in self.workers.values()
-                ),
-                "Duplicate Slurm allocation",
-            )
-        for peer in self.live.values():
-            if peer["host"] == w["host"] and peer["boot_id"] == w["boot_id"]:
-                check(
-                    set(cpus).isdisjoint(peer["cpus"]) and set(devices).isdisjoint(peer["devices"]),
-                    "Overlapping allocations on one host",
-                )
 
     def _join(self, wid, event):
         w = event["info"]
@@ -792,7 +459,7 @@ class State:
             if self.nodes[name]["released_ns"] is None:
                 self.nodes[name]["released_ns"] = event["at"]
 
-    def offer(self, name, wid, cpus, devices, *, collect=False, observation=None, memory=None):
+    def offer(self, name, wid, cpus, devices, *, memory, observation=None):
         """Resolve cache policy for a selected, already allocated resource set."""
         event = {
             "op": "start",
@@ -800,7 +467,7 @@ class State:
             "task": name,
             "cpus": cpus,
             "devices": devices,
-            "memory": self.memory(name) if memory is None else memory,
+            "memory": memory,
             "action": "execute",
         }
         if self.nodes[name]["status"] == "deciding":
@@ -808,15 +475,7 @@ class State:
             return event, None, None
         task = self.tasks[name]
         observed = None
-        if names := observers.selected(self.policy, task):
-            check("spack" not in names or self.observation_blobs is not None, "Missing Spack blobs")
-            args = names, task, event["cpus"], self.manifest["programs"]
-            if collect:
-                observation = self.waiting_probes.get(observers.assignment(event))
-                if observation is None:
-                    observation = observers.collect(*args, blobs=self.observation_blobs)
-            else:
-                observers.verify(observation, *args, blobs=self.observation_blobs)
+        if observers.selected(self.policy, task):
             event["observation"] = observation
             if "error" in observation:
                 event.update(op="probe_error")
@@ -830,9 +489,8 @@ class State:
             event.update(op="miss")
         elif policy["cache"] != "off":
             slot = flow_cache.pool_slot(req, key)
-            if collect and slot in self.producing:
+            if slot in self.producing:
                 return None, None, None
-            check(slot not in self.producing, "Duplicate in-flight computation")
             if policy["cache"] != "refresh" and slot in self.bindings:
                 cached = self.bindings[slot]
                 if "cache_name" in req:
@@ -872,42 +530,34 @@ class State:
         )
         decision = row["status"] == "deciding"
         r = self.resources(name)
-        cpus, devices, memory = self.free(wid)
-        elapsed = event["mono"] - w["start_mono"]
-        assigned, visible = event["cpus"], event["devices"]
-        check(
-            r.worker_class in (None, w["class"])
-            and r.nodes == self.classes[w["class"]].nodes
-            and (decision or self.pinned(name) in (None, wid)),
-            f"Placement violation for {name}",
+        allocations.check_placement(
+            event,
+            w,
+            self.classes[w["class"]],
+            r,
+            free=self.free(wid),
+            pin=None if decision else self.pinned(name),
         )
-        check(
-            _positive(event["mono"])
-            and w["last_mono"] <= event["mono"]
-            and isinstance(assigned, list)
-            and all(type(c) is int for c in assigned)
-            and len(set(assigned)) == len(assigned) == r.cores
-            and set(assigned) <= set(cpus)
-            and (not r.numa or any(set(assigned) <= set(group) for group in self.domains(wid)))
-            and isinstance(visible, list)
-            and len(set(visible)) == len(visible) == r.gpu
-            and set(visible) <= set(devices)
-            and _positive(event["memory"])
-            and r.memory <= event["memory"] <= memory
-            and (not r.host or w["host"] == r.host)
-            and (not r.exclusive or len(cpus) == len(w["cpus"]))
-            and elapsed >= 0
-            and elapsed + r.seconds * SECOND <= w["duration_ns"],
-            f"Resource or walltime violation for {name}",
-        )
+        task = self.tasks[name]
+        if not decision and (names := observers.selected(self.policy, task)):
+            check("spack" not in names or self.observation_blobs is not None, "Missing Spack blobs")
+            observers.verify(
+                event.get("observation"),
+                names,
+                task,
+                event["cpus"],
+                self.manifest["programs"],
+                blobs=self.observation_blobs,
+            )
         expected, req, policy = self.offer(
             name,
             wid,
-            assigned,
-            visible,
+            event["cpus"],
+            event["devices"],
             memory=event["memory"],
             observation=event.get("observation"),
         )
+        check(expected is not None, "Duplicate in-flight computation")
         expected.update(at=event["at"], mono=event["mono"])
         if expected["op"] in ("start", "budget_skip") and event["op"] in ("reuse", "miss"):
             from .sharing import eligible
@@ -953,7 +603,7 @@ class State:
             expected.update(token=token, timeout_ms=event["timeout_ms"])
             limits = self.timeout_limits(expected, req)
             check(
-                _positive(event["timeout_ms"])
+                positive(event["timeout_ms"])
                 and event["timeout_ms"] <= limits["timeout_ceiling_ms"],
                 "Invalid timeout or walltime reservation",
             )
@@ -974,7 +624,6 @@ class State:
         row = self.nodes[name]
         w["last_mono"] = event["mono"]
         del self.ready[name]
-        self.observed_ready.pop(name, None)
         if "spack_lock" in event.get("observation", {}):
             self.spack_locks.add(event["observation"]["spack_lock"])
         if event["op"] == "probe_error":
@@ -1006,6 +655,7 @@ class State:
             if event["op"] == "reuse":
                 if "shared" in event["source"] and "outputs" in event:
                     self.bindings[slot] = {"source": event["source"], "outputs": event["outputs"]}
+                    self.retry_candidates.add(retry.candidate_key(req, key))
                 row.update(reuse=event, outputs=self.bindings[slot]["outputs"])
                 if "producer_key" in event:
                     row["producer_key"] = event["producer_key"]
@@ -1060,6 +710,7 @@ class State:
                     entry["observed"] = row["request"]["observed"]
                 else:
                     self.content_slots[tuple(row["request"]["argv"])].add(slot)
+                    self.retry_candidates.add(retry.candidate_key(row["request"], slot))
                 self.bindings[slot] = entry
             # Reconsider followers after an investigated retry, even if a
             # different assignment changed the producer's observed identity.
@@ -1090,7 +741,7 @@ class State:
         """Validate worker-supplied data before linking a finish event, and again on replay."""
         check(
             isinstance(result, dict)
-            and _positive(result.get("end"))
+            and positive(result.get("end"))
             and result["end"] >= attempt["mono"],
             "Invalid attempt interval",
         )
@@ -1103,80 +754,23 @@ class State:
             if "cutoff_ms" in result or result["execution"]["status"] == "timeout":
                 self.budget.check_cutoff(attempt, result)
                 result = {k: v for k, v in result.items() if k != "cutoff_ms"}
-            _outcome(
+            receipts.check_execution(
                 result,
                 attempt,
                 self.workers[attempt["worker"]],
                 self.manifest["execution"]["grace_ns"],
             )
             if "launch" in attempt["request"]["conditions"]:
-                self.check_ranks(attempt, result)
-        return None
-
-    def check_ranks(self, attempt, result):
-        """Rank reports, their own observations and the step's CPUs, live and on replay."""
-        launch = attempt["request"]["conditions"]["launch"]
-        reports, window = result["ranks"], result["step_window"]
-        run = result["execution"]
-        task = self.tasks[attempt["task"]]
-        names = ranks.observed_names(self.policy, task)
-        check(isinstance(reports, list), "Missing rank reports")
-        for row in reports:
-            ranks.check_report(row)
-            if "observed" in row:
-                ranks.check_observed(
-                    row, names, task, self.manifest["programs"], self.observation_blobs
+                receipts.check_ranks(
+                    attempt,
+                    result,
+                    task=self.tasks[attempt["task"]],
+                    policy=self.policy,
+                    programs=self.manifest["programs"],
+                    blobs=self.observation_blobs,
+                    job=self.workers[attempt["worker"]]["slurm"]["job_id"],
+                    nodes=self.nodes,
                 )
-        numbers = [r["rank"] for r in reports]
-        check(
-            numbers == sorted(set(numbers)) and all(n < launch["nodes"] for n in numbers),
-            "Invalid rank reports",
-        )
-        started = run.get("started_monotonic_ns")
-        check(
-            (window is None and not reports and started is None)
-            or (
-                isinstance(window, list)
-                and len(window) == 2
-                and all(_positive(t) for t in window)
-                and attempt["mono"] <= window[0] <= window[1] <= result["end"]
-                and (
-                    started is None
-                    or (window[0] <= started and window[1] == started + run["elapsed_ns"])
-                )
-            ),
-            "Invalid step window",
-        )
-        if run["status"] == "succeeded":
-            job = self.workers[attempt["worker"]]["slurm"]["job_id"]
-            match = ranks.matched(attempt["request"])
-            check(
-                ranks.complete(reports, launch, job, names, match) is None,
-                "Incomplete job step",
-            )
-            check(self.rank_conflict(attempt, result) is None, "Concurrent steps shared CPUs")
-
-    def rank_conflict(self, attempt, result):
-        """Why a step shared CPUs with an earlier finished step of its worker, or None.
-
-        The later of two overlapping steps is the one refused. Both windows
-        come from the same batch host, so they compare without clock skew.
-        """
-        window, reports = result.get("step_window"), result.get("ranks")
-        if not window or not reports:
-            return None
-        for row in self.nodes.values():
-            for other in row["attempts"]:
-                prior = other.get("result")
-                if (
-                    other["worker"] == attempt["worker"]
-                    and other["token"] != attempt["token"]
-                    and isinstance(prior, dict)
-                    and prior.get("step_window")
-                ):
-                    problem = ranks.overlap(reports, window, prior["ranks"], prior["step_window"])
-                    if problem:
-                        return problem
         return None
 
     def _end(self, name, outcome, now, result=None, children=None):
@@ -1205,34 +799,15 @@ class State:
             self._success(name, now)
             self._add(children, name, now)
             return
-        if result is not None and "execution" in result:
-            run = result["execution"]
-            kind = task.step["name"]
-            self.peaks[kind] = max(self.peaks[kind], result["peak_mib"])
-            if outcome == "succeeded":
-                w["completed"] += 1
-                self.durations[kind].append(run["elapsed_ns"])
-                # Command overruns belong to the task kind, not its worker class.
-                overhead = result["end"] - a["mono"] - run["elapsed_ns"]
-                self.overheads[w["class"]] = max(overhead, self.overheads[w["class"]] // 2)
-                row["outputs"] = run["outputs"]
-                self._success(name, now)
-                return
-            if outcome == "oom":
-                self.peaks[kind] = max(self.peaks[kind], 2 * a["memory"])
+        if outcome == "succeeded":
+            w["completed"] += 1
+            row["outputs"] = result["execution"]["outputs"]
+            self._success(name, now)
+            return
         if not expanding and outcome == "walltime":
             row["min_runtime"] = max(row["min_runtime"], a["timeout_ms"] // 1000)
         w["failed_attempts"] += 1
-        uncertain = outcome in (
-            "lost",
-            "interrupted",
-            "worker_error",
-            "walltime",
-            "killed",
-            "oom",
-            "invalid_receipt",
-            "grant_timeout",
-        )
+        uncertain = outcome in retry.UNCERTAIN
         count = len(row["decisions" if expanding else "attempts"])
         if uncertain and (expanding or task.repeatable) and count < self.manifest["max_attempts"]:
             if not expanding and row["request"]["cache"] in flow_cache.PUBLISH:
@@ -1262,7 +837,7 @@ class State:
                 status = "blocked"
             if self.stopped and status in ("waiting", "ready", "deciding"):
                 status = "cancelled"
-            statuses[name] = status
+            statuses[name] = retry.reported_status(row, status)
         counts = Counter(statuses.values())
         if counts["unknown_outcome"]:
             status = "unknown_outcome"
@@ -1306,26 +881,3 @@ class State:
                 k for k, v in statuses.items() if v in ("waiting", "ready", "running", "deciding")
             ],
         }
-
-
-def classify(attempt, result, budget):
-    if "error" in result:
-        return "error"
-    if attempt["action"] == "expand":
-        # The decision can finish after its reservation but before a delayed
-        # supervisor sees the expiry. Its children must never become ready.
-        if result["end"] > attempt["mono"] + attempt["timeout_ms"] * MS:
-            return budget.timeout_reason(attempt)
-        return "succeeded"
-    run = result["execution"]
-    if result.get("storage_exhausted"):
-        return "storage_budget"
-    if run["status"] == "timeout":
-        return budget.timeout_reason(attempt, result)
-    if result["oom"]:
-        return "oom"
-    if run["status"] == "failed" and run["signal"] == signal.SIGKILL:
-        return "killed"
-    if run["status"] == "interrupted" and result["end"] >= attempt["deadline"]:
-        return "walltime"
-    return run["status"]

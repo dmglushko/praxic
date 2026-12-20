@@ -128,10 +128,16 @@ worker may accept that result only while the token still owns the task.
 
 `pool.planning` chooses placement and time reservations. `pool.locality`
 predicts which workers should stay for upcoming dependent tasks.
-`pool.state` checks the resulting assignments against the frozen execution
-settings and available resources. An archive can be verified without
-rerunning either planning algorithm. The ordering of claims and releases establishes dependency and
-capacity constraints across hosts. A command's monotonic clock is checked
+Each live reader keeps its own placement estimates and probe results in
+`planning.Hints`. Offline inspection creates no planner or hints.
+
+`pool.state` applies events in journal order. It asks `pool.allocations`
+to check worker capacity and placement, `pool.receipts` to validate process
+and rank reports, and `pool.retry` to check manual retry decisions. The same
+transition checks run before a worker competes for a journal position and
+when the archive is read back. Only the winner applies a proposed change.
+The ordering of claims and releases establishes dependency and capacity
+constraints across hosts. A command's monotonic clock is checked
 against its own allocation. A lease is measured by a peer observing a lack
 of heartbeats. Renewal and expiry compete to rename the current generation
 in a per-worker directory. The journal only needs the outcome of a loss.

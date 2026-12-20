@@ -49,7 +49,13 @@ class Controls(unittest.TestCase):
         self.assertEqual(pool.status(), before)
         with self.assertRaisesRegex(Error, message):
             pool._read().apply(
-                {"op": "retry", "at": time.time_ns(), "task": "lost", "reason": reason}
+                {
+                    "op": "retry",
+                    "at": time.time_ns(),
+                    "task": "lost",
+                    "reason": reason,
+                    "prior": pool._read().nodes["lost"]["attempts"][-1]["token"],
+                }
             )
 
     def test_impossible_retry_preserves_the_unknown_outcome(self):
@@ -75,6 +81,96 @@ class Controls(unittest.TestCase):
                 self.assert_retry_refused(pool, before, message)
                 report = pool.publish(self.store)
                 self.assertEqual(report["status"], "unknown_outcome")
+                self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
+    def test_unrelated_binding_cannot_authorize_an_unfunded_retry(self):
+        killed = "import os, signal; os.write(1, b'xx'); os.kill(os.getpid(), signal.SIGKILL)"
+        for mode in ("content", "named"):
+            for cache_seed in (False, True):
+                with self.subTest(mode=mode, cache_seed=cache_seed):
+                    rule = {"mode": mode}
+                    if mode == "named":
+                        rule["cache_name"] = "lost-only"
+                    reuse = {"lost": rule}
+                    if cache_seed:
+                        reuse["seed"] = {"mode": "content"}
+                    pool = self.plan(
+                        task("seed"),
+                        task("lost", killed, deps=("seed",)),
+                        run=f"{mode}-{cache_seed}",
+                        max_storage_bytes=4,
+                        cache_slots=[],
+                        policy=Policy(reuse=reuse),
+                    )
+                    before = pool.run_local()
+                    self.assertEqual(before["budget"]["storage_used_bytes"], 4)
+                    self.assertEqual(bool(pool._read().bindings), cache_seed)
+                    self.assert_retry_refused(pool, before, "budget")
+                    report = pool.publish(self.store)
+                    self.assertEqual(report["status"], "unknown_outcome")
+                    self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
+    def test_unfunded_retry_rechecks_changed_observations_against_real_candidates(self):
+        for source in ("imported", "local", "different_input", "different_observation"):
+            with self.subTest(source=source):
+                good = self.root / f"{source}.good"
+                bad = self.root / f"{source}.bad"
+                good.write_text("available")
+                bad.write_text("lost")
+                marker = self.root / f"{source}.ran"
+                command = (
+                    "import os, signal\nfrom pathlib import Path\n"
+                    f"marker = Path({str(marker)!r})\n"
+                    "if marker.exists(): os.write(1,b'xx'); os.kill(os.getpid(),signal.SIGKILL)\n"
+                    "marker.touch()\n" + OK
+                )
+                seed = task("a", command, probes={"libraries": {"lib": str(good)}})
+                lost = task("lost", command, probes={"libraries": {"lib": str(bad)}})
+                policy = Policy(
+                    record=["libraries"],
+                    reuse={
+                        "*": {"mode": "content", "match": ["libraries.lib"]},
+                    },
+                )
+                if source == "local":
+                    pool = self.plan(seed, lost, run=source, max_storage_bytes=4, policy=policy)
+                else:
+                    if source == "different_input":
+                        seed.step["files"] = lost.step["files"] = ["data"]
+                        (self.root / "data").write_text("first")
+                    cold = self.plan(seed, run=f"{source}-cold", policy=policy)
+                    self.assertEqual(cold.run_local()["status"], "succeeded")
+                    cold.publish(self.store)
+                    (self.root / "data").write_text("second")
+                    pool = self.plan(lost, run=source, max_storage_bytes=2, policy=policy)
+                    self.assertTrue(pool.manifest["cache"])
+                before = pool.run_local()
+                self.assertEqual(before["status"], "unknown_outcome")
+                if source == "different_input":
+                    self.assert_retry_refused(pool, before, "budget")
+                    continue
+                bad.write_text("third" if source == "different_observation" else "available")
+                pool.retry("lost", reason="No external effects")
+                events = pool._read().history
+                state = State(pool.manifest)
+                for event in events[:-1]:
+                    state.apply(event)
+                for replacement in (
+                    dict(events[-1], prior="bad"),
+                    {k: v for k, v in events[-1].items() if k != "prior"},
+                ):
+                    with self.assertRaisesRegex(Error, "different attempt"):
+                        state.apply(replacement)
+                pool.run_local()
+                report = pool.publish(self.store)
+                row = report["nodes"]["lost"]
+                self.assertEqual(len(row["attempts"]), 1)
+                if source == "different_observation":
+                    self.assertEqual(row["status"], "unknown_outcome")
+                    self.assertFalse(row["cached"])
+                else:
+                    self.assertEqual(row["status"], "succeeded")
+                    self.assertTrue(row["cached"])
                 self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
 
     @unittest.skipUnless(len(CPUS) >= 2, "requires two logical CPUs")

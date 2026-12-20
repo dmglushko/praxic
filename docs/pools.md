@@ -344,17 +344,33 @@ ended Slurm jobs.
 
 A retry requires an investigation and no live workers. A `local_to` task
 cannot retry after its original allocation ends. If a task lacks compute
-or capture budget, it can retry only while the pool is still open to
-cache lookups and the task qualifies for one. You can extend the lifetime
-allocation count separately.
+or capture budget, it can retry only while the pool is open to lookups
+and there is a possible source for that task. Named reuse needs the named
+slot with matching output names. Content reuse needs a candidate with
+matching fixed inputs and settings, or an active sharing configuration.
+The worker checks the full identity after placement and observation.
+You can extend the lifetime allocation count separately.
 
 With `fail_fast`, every failure must be eligible for retry before you can
 authorize the first one. Investigate and authorize each task separately,
 then continue with `local` or `submit`. With `continue_on_error`, independent
 failures do not prevent a retry. A refused retry leaves `unknown_outcome`
 and the journal intact. Snapshots taken before the retry remain valid.
-If an older receipt contains a retry that these rules would reject,
-inspect it with the revision that produced it.
+
+New plans use version 3. Each authorization records the attempt token you
+investigated. A task awaiting its retry is `ready`. If a probe fails, a
+lookup misses, the budget blocks launch or the retry is cancelled before
+launch, the result remains `unknown_outcome`. Check the retry history and
+the last execution before taking further action. A second queue cannot
+treat the unsuccessful lookup as permission to repeat the command.
+
+Version 2 receipts retain their original status when inspected, including
+older retries that recorded a cancellation without another launch. Check
+the attempts in those receipts. A new retry on a reopened version 2
+queue records the prior token and follows the new rules. Old queues lack
+the index for imported results with variable observations, so a retry
+that needs such a result may be refused. For earlier experimental formats
+use the revision that produced them.
 
 ## Slurm
 

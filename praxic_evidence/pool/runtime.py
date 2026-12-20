@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
-from .. import capture, worker
+from .. import worker
 from ..engines import payload
 from ..engines.scheduling import split
 from ..instruments import slurm
@@ -26,9 +26,10 @@ from ..records import require
 from ..store import Error, canonical, parse
 from . import budget, locality, observers, planning, ranks, sharing
 from . import slurm as submissions
+from .budget import SECOND
 from .journal import Lease, Spool, commit, read
+from .receipts import check_captures, classify, rank_conflict
 from .spec import Task
-from .state import SECOND, check_captures, classify
 
 _SOURCE = str(Path(__file__).resolve().parents[2])
 _BOOT = (
@@ -41,7 +42,7 @@ def _spawn(data, log, *, child=False, python=None):
     """Pass even large manifests by private descriptor, never through a shell."""
     env = None
     if child:
-        env = dict(capture.ENVIRONMENT)
+        env = dict(payload.NATIVE_ENVIRONMENT)
         env["CUDA_VISIBLE_DEVICES"] = os.environ.get("CUDA_VISIBLE_DEVICES", "")
         if "CUDA_DEVICE_ORDER" in os.environ:
             env["CUDA_DEVICE_ORDER"] = os.environ["CUDA_DEVICE_ORDER"]
@@ -180,7 +181,7 @@ def _done(journal, name, result, *, missing="lost"):
             if (
                 "ranks" in result
                 and result["execution"]["status"] == "succeeded"
-                and (problem := state.rank_conflict(a, result))
+                and (problem := rank_conflict(state.nodes, a, result))
             ):
                 result = ranks.refuse(result, problem)
             if "execution" in result:

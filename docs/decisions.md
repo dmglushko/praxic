@@ -1121,3 +1121,36 @@ report corruption without taking ownership away from the worker.
 Slurm reproduction and cgroup discovery now decode the same octal escapes
 in Linux mount paths. This keeps a non-ASCII mount name from hiding a
 shared filesystem under a local parent during the evidence copy check.
+
+## D42. Keep retry decisions and native execution identity stable
+
+Adding a variable to the foreground capture environment made a published
+native run fail verification. Versions 2 and 3 of the native format use
+the same fixed base environment, `LC_ALL=C` and `PATH=/usr/bin:/bin`.
+Worker launch, command checks and replay use that definition. Changing
+those values requires a new execution contract. An archived version 2
+fixture from `e266246` checks the original record IDs and retry projection
+even when foreground defaults change.
+
+A scheduling probe can afford to miss. Authorizing an investigated retry
+has different consequences. With four bytes of capture capacity, a seed
+and an interrupted command consumed two bytes each. Caching just the
+seed let the operator authorize a retry that could never start. The
+result then appeared cancelled. Version 3 ties each authorization to the
+last attempt token and checks for a candidate specific to the task when
+the budget cannot fund a command. Version 2 decisions without a token
+keep their original interpretation for replay.
+
+An exact key can exclude valid results when a different worker observes
+a different library or device. A command line alone admits unrelated
+inputs. For variable identities the queue stores a second digest retaining
+the fixed inputs, requested observation names and device count. It permits
+a lookup only. A hit still requires the full policy check. A shared ticket
+can appear after authorization, so an opted-in content lookup can proceed
+without a local candidate. If the retry ends before execution or reuse,
+the original uncertainty still protects followers from duplicating work.
+
+Keep one reducer for the journal. Allocation constraints and process
+receipt checks depend on recorded facts. Live readers learn estimates
+only after a transition commits. The archive reader can verify the same
+event stream without constructing those estimates or collecting probes.

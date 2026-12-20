@@ -62,6 +62,14 @@ class Budget:
     def free_ns(self):
         return self.compute - self.used_ns - self.reserved_ns
 
+    def parallelism(self, state, claim):
+        """Bound competing reservations by the worker capacity of the pool."""
+        if self.compute is None or not state.ready:
+            return 1
+        slots = state.manifest["allocation_limit"] * max(w.cores for w in state.classes.values())
+        free = slots - sum(len(a["cpus"]) for a in state.running.values())
+        return max(1, min(len(state.ready), free // len(claim["cpus"])))
+
     def propose_timeout(self, claim, resources, parallelism):
         """Live policy. Let running peers reclaim a share of newly returned time."""
         ceiling = claim["timeout_ceiling_ms"]
@@ -123,7 +131,7 @@ class Budget:
             ):
                 return 0
             if state.ready:
-                waiting = state._parallelism(claim)
+                waiting = self.parallelism(state, claim)
         shares = waiting + len(self._renewing) + (claim["token"] not in self._renewing)
         return min((left + shares - 1) // shares, claim["timeout_ceiling_ms"] - claim["timeout_ms"])
 

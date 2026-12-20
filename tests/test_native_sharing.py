@@ -354,6 +354,27 @@ class Sharing(unittest.TestCase):
         self.assertFalse(refused["nodes"]["second"]["attempts"])
         self.assertEqual(dispatch.inspect_run(self.store, refused["id"]), refused)
 
+    def test_unlaunched_retry_does_not_void_a_shared_ticket(self):
+        marker = self.root / "count"
+        command = (
+            f"open({str(marker)!r},'a').write('!')\n"
+            "import os, signal; os.write(1,b'x'); os.kill(os.getpid(),signal.SIGKILL)"
+        )
+        producer = self.plan("producer", task("first", command), max_storage_bytes=1)
+        self.assertEqual(producer.run_local()["status"], "unknown_outcome")
+        producer.retry("first", reason="Investigated the interrupted command")
+        state = producer._read()
+        position, start = next((i, e) for i, e in enumerate(state.history) if e["op"] == "start")
+        prior = dict(start, position=position)
+        self.assertEqual(sharing._judge(state, prior, start["key"]), "busy")
+        self.assertEqual(producer.run_local()["status"], "unknown_outcome")
+        self.assertIn("budget_skip", ops(producer))
+        other = self.plan("other", task("second", command))
+        self.assertEqual(other.run_local()["failures"], {"second": "shared_unknown_outcome"})
+        self.assertEqual(marker.read_text(), "!")
+        report = producer.publish(self.store)
+        self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
     def test_two_submissions_race_to_supply_one_execution(self):
         marker = self.root / "launched"
         command = f"open({str(marker)!r},'a').write('!')\nimport time; time.sleep(.15)\n" + OK

@@ -16,7 +16,7 @@ from ..store import canonical
 from . import ranks, slurm
 
 MIB = 1024**2
-VERSION = 2
+VERSION = 3
 
 
 def execution_settings():
@@ -89,7 +89,7 @@ def _capacity(obj):
 
 
 def check_config(plan):
-    require(plan["version"] == VERSION, "Unknown pool format")
+    require(plan["version"] in (2, VERSION), "Unknown pool format")
     settings = plan["execution"]
     variables = settings["thread_variables"]
     require(
@@ -97,7 +97,7 @@ def check_config(plan):
         and all(isinstance(v, str) and re.fullmatch("[A-Z][A-Z_0-9]*", v) for v in variables)
         and len(set(variables)) == len(variables)
         and not set(variables).intersection(
-            {*capture.ENVIRONMENT, "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER"}
+            {*payload.NATIVE_ENVIRONMENT, "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER"}
         )
         and all(
             _positive(settings[k])

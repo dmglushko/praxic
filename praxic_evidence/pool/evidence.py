@@ -16,7 +16,8 @@ from ..policy import matches
 from ..records import require, typed
 from ..store import SCHEMA, Error, canonical, digest, parse
 from . import _materials, _parents, _submission_fields, sharing, slurm
-from .state import State, check, check_captures
+from .receipts import check, check_captures
+from .state import State
 
 
 class _Archive:

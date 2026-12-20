@@ -10,10 +10,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic_evidence import dispatch, flow_cache, handoff, lineage
+from praxic_evidence import capture, dispatch, flow_cache, handoff, lineage
 from praxic_evidence.graph import View
 from praxic_evidence.policy import Policy
-from praxic_evidence.pool import Pool, Task, prepare
+from praxic_evidence.pool import Pool, Task, prepare, spec
 from praxic_evidence.pool.journal import commit
 from praxic_evidence.store import METADATA, Error, Store, canonical, parse
 from tests.test_native_pool import CPU, OK, inventory, task
@@ -46,6 +46,42 @@ class NativeEvidence(unittest.TestCase):
         pool = self.plan(run, *tasks, **options)
         pool.run_local()
         return pool.publish(self.store)
+
+    def test_replay_archived_v2_independent_of_capture_defaults(self):
+        # Published with e266246 after anonymizing the worker in the queue.
+        # Rebuild from its original bytes and record IDs without running the writer.
+        fixture = parse((Path(__file__).parent / "fixtures/native-v2.json").read_bytes())
+        for key, data in fixture["blobs"].items():
+            self.assertEqual(self.store.put_blob(data.encode()), key)
+        for row in fixture["records"]:
+            fields = {k: v for k, v in row.items() if k not in METADATA}
+            saved = self.store.add(row["kind"], row["study"], fields, parents=row["parents"])
+            self.assertEqual(saved, row)
+        run = fixture["records"][-1]["id"]
+        original = dispatch.inspect_run(self.store, run)
+        self.assertEqual(original["status"], "budget_exhausted")
+        self.assertEqual(original["nodes"]["a_seed"]["status"], "succeeded")
+        # A v2 retry without a launch projected a cancellation. Preserve its ID.
+        self.assertEqual(original["nodes"]["lost"]["status"], "cancelled")
+        with patch.dict(capture.ENVIRONMENT, {"TZ": "UTC", "PATH": "/changed"}):
+            self.assertEqual(dispatch.inspect_run(self.store, run), original)
+
+    def test_resumed_v2_queue_uses_attempt_bound_retries(self):
+        job = task("paid", "import os, signal; os.kill(os.getpid(),signal.SIGKILL)")
+        with patch.object(spec, "VERSION", 2):
+            original = self.plan("resume", job)
+        self.assertEqual(original.run_local()["status"], "unknown_outcome")
+        before = original.publish(self.store)
+        resumed = self.plan("resume", job)
+        self.assertEqual(resumed.submission, original.submission)
+        self.assertEqual(resumed.manifest["version"], 2)
+        resumed.retry("paid", reason="No external submission")
+        resumed.cancel(reason="Withdraw authorization")
+        after = resumed.publish(self.store)
+        self.assertEqual(after["status"], "unknown_outcome")
+        self.assertNotEqual(after["id"], before["id"])
+        for report in (before, after):
+            self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
 
     def test_new_request_and_policy_determine_reuse(self):
         a = task("a")
@@ -309,6 +345,8 @@ class NativeEvidence(unittest.TestCase):
                 self.assertIn(outcome, [e["op"] for e in pool._read().history])
                 report = pool.publish(self.store)
                 row = report["nodes"]["a"]
+                self.assertEqual(row["status"], "unknown_outcome")
+                self.assertEqual(report["status"], "unknown_outcome")
                 (attempt,) = row["attempts"]
                 previous = self.store.get(attempt["execution"])
                 self.assertEqual(previous["status"], "failed")
@@ -325,6 +363,15 @@ class NativeEvidence(unittest.TestCase):
                     )
                     self.assertEqual(row["key"], flow_cache.key(current))
                 self.assertEqual(report, dispatch.inspect_run(self.store, report["id"]))
+
+                if outcome == "probe_error":
+                    library.write_bytes(b"restored")
+                    pool.retry("a", reason="Probe repaired, no external effects")
+                    self.assertEqual(pool.status()["statuses"]["a"], "ready")
+                    self.assertEqual(pool.run_local()["status"], "unknown_outcome")
+                    updated = pool.publish(self.store)
+                    self.assertEqual(len(updated["nodes"]["a"]["attempts"]), 2)
+                    self.assertEqual(report, dispatch.inspect_run(self.store, report["id"]))
 
     def test_disk_full_during_binding_rolls_back_the_batch(self):
         pool = self.plan("once", task("a"), task("b", deps=["a"]))
@@ -450,7 +497,7 @@ class NativeEvidence(unittest.TestCase):
     def test_offline_verifier_checks_timing_placement_inventory_and_job_counts(self):
         report = self.publish("original", task("a"), task("b", deps=["a"]))
         run = self.store.get(report["id"])
-        self.assertEqual(run["version"], 2)
+        self.assertEqual(run["version"], 3)
         self.assertEqual(report["version"], str(run["version"]))
         original = self.store.blob(run["native"])
         shutil.rmtree(self.root / "original")

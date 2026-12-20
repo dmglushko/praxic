@@ -10,8 +10,9 @@ from ..policy import Policy
 from ..records import nonempty, require, typed
 from ..store import Error, canonical, digest
 from . import Pool, Task, _freeze, _submit, spec
+from .receipts import check
 from .spec import MIB
-from .state import State, check
+from .state import State
 
 # Execution settings a derived plan may change. The task graph, decision
 # program, source files, artifacts and runtime pins stay frozen.

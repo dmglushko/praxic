@@ -127,7 +127,7 @@ def check_launcher(launcher):
 
 def srun_environment(source=None):
     source = os.environ if source is None else source
-    env = dict(capture.ENVIRONMENT)
+    env = dict(payload.NATIVE_ENVIRONMENT)
     env.update({k: source[k] for k in SRUN_NAMES if k in source})
     return env
 

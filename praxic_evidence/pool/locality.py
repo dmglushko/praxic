@@ -45,9 +45,9 @@ def _possible_owners(state, name):
 
 def held(state):
     """Compute retention reasons once per journal prefix, only for live planning."""
-    if state._held is not None:
-        return state._held
-    state._held = result = defaultdict(list)
+    if state.hints.held is not None:
+        return state.hints.held
+    state.hints.held = result = defaultdict(list)
     # A decision may run on a different worker and return local children.
     # Keep the actual producer until the new dependencies are known.
     for name in state.expanding:

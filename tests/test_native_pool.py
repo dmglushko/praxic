@@ -642,7 +642,7 @@ class NativePool(unittest.TestCase):
         self.assertEqual(nodes["b"]["facts"]["affinity"], [CPUS[1]])
 
     def test_command_overrun_is_not_charged_as_class_overhead(self):
-        from praxic_evidence.pool.state import SECOND
+        from praxic_evidence.pool.budget import SECOND
 
         pool = self.pool([task("slow"), task("next", deps=["slow"])])
         self.assertEqual(pool.run_local()["status"], "succeeded")
@@ -658,7 +658,7 @@ class NativePool(unittest.TestCase):
         run.update(started_monotonic_ns=start, elapsed_ns=20 * SECOND)
         end = event["result"]["end"] = start + 20 * SECOND + SECOND // 10
         replay.apply(event)
-        self.assertEqual(replay.overheads["cpu"], SECOND // 10)
+        self.assertEqual(replay.hints.overheads["cpu"], SECOND // 10)
         with patch("time.monotonic_ns", return_value=end):
             self.assertEqual(planning.proposal(replay, event["worker"])["task"], "next")
 
@@ -675,7 +675,7 @@ class NativePool(unittest.TestCase):
             self.assertEqual(pool.run_local()["status"], "succeeded")
 
     def test_late_claim_must_cover_observed_wrapper_time_as_well_as_command_estimate(self):
-        from praxic_evidence.pool.state import SECOND
+        from praxic_evidence.pool.budget import SECOND
 
         pool = self.pool([task("first"), task("second", deps=["first"])])
         self.assertEqual(pool.run_local()["status"], "succeeded")
@@ -689,7 +689,7 @@ class NativePool(unittest.TestCase):
         wid = event["worker"]
         w = replay.workers[wid]
         late = w["start_mono"] + w["duration_ns"] - 3 * SECOND // 2
-        self.assertGreater(replay.overheads["cpu"], 0)
+        self.assertGreater(replay.hints.overheads["cpu"], 0)
         with patch("time.monotonic_ns", return_value=late):
             self.assertIsNone(planning.proposal(replay, wid))
         with self.assertRaisesRegex(Error, "walltime"):
@@ -715,7 +715,6 @@ class NativePool(unittest.TestCase):
         from praxic_evidence import capture
         from praxic_evidence.engines import payload
         from praxic_evidence.pool.budget import Budget
-        from praxic_evidence.pool.state import State
 
         decision = self.root / "expand.py"
         decision.write_text("def expand(task, outputs): return []")
@@ -730,8 +729,9 @@ class NativePool(unittest.TestCase):
         self.assertEqual(expansion["memory"], 120)
         self.assertEqual(expansion["timeout_ms"], 7000)
         with (
-            patch.object(State, "assign", side_effect=AssertionError("new placement heuristic")),
-            patch.object(State, "memory", side_effect=AssertionError("new OOM policy")),
+            patch.object(planning, "Hints", side_effect=AssertionError("live reader only")),
+            patch.object(planning, "assign", side_effect=AssertionError("new placement heuristic")),
+            patch.object(planning, "memory", side_effect=AssertionError("new OOM policy")),
             patch.object(Budget, "propose_timeout", side_effect=AssertionError("new time share")),
             patch.object(planning, "available_ns", side_effect=AssertionError("new overhead")),
             patch.object(payload, "THREAD_VARIABLES", ("DIFFERENT_THREADS",)),
@@ -913,7 +913,7 @@ class NativePool(unittest.TestCase):
         self.assertEqual(pool.collect()["counts"], {"succeeded": 5})
 
     def test_mixed_class_placement_and_starved_class_turnover_are_live_actions(self):
-        from praxic_evidence.pool.state import SECOND
+        from praxic_evidence.pool.budget import SECOND
 
         pool = self.pool(
             [task("a_plain"), task("z_heavy", resources=Resources(memory=480))],

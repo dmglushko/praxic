@@ -16,7 +16,7 @@ from pathlib import Path
 
 from ..records import require
 from ..store import Error, canonical, digest, parse
-from . import observers, planning, slurm
+from . import observers, planning, retry, slurm
 from .journal import commit, read
 
 
@@ -160,7 +160,12 @@ def propose(journal, wid, pending, waits):
             return event, False
         name = event["task"]
         _, request, _ = state.offer(
-            name, wid, event["cpus"], event["devices"], observation=event.get("observation")
+            name,
+            wid,
+            event["cpus"],
+            event["devices"],
+            memory=event["memory"],
+            observation=event.get("observation"),
         )
         if not eligible(state.manifest, state.tasks[name], request):
             return event, bool(waiting)
@@ -207,7 +212,9 @@ def _judge(state, prior, key):
         row["status"] == "running" or row["status"] == "deciding" and not state.stopped
     ):
         return "busy"
-    if row["status"] == "unknown_outcome":
+    if retry.unresolved(row):
+        if row["status"] == "ready" and not state.stopped:
+            return "busy"
         # Never duplicate an uncertain non-repeatable effect in a second queue.
         return "decline"
     if attempt["status"] == "succeeded" and row["status"] != "succeeded":

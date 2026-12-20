@@ -19,7 +19,7 @@ from ..graph import View
 from ..policy import Policy
 from ..records import require
 from ..store import SCHEMA, Error, canonical, digest, parse
-from . import planning, runtime, slurm, spec
+from . import planning, retry, runtime, slurm, spec
 from .journal import Journal, Spool, commit, read
 from .spec import Resources, Task
 from .state import State
@@ -27,7 +27,7 @@ from .state import State
 __all__ = ["Pool", "Resources", "Task", "WorkerClass", "prepare"]
 
 
-def _candidate(view, study, binding, slot, *, refresh_only=False):
+def _candidate(view, study, binding, slot, *, refresh_only=False, index_retry=True):
     if refresh_only:
         # A writer needs the prior head's ID for conditional publication.
         # It never consumes the old output, which may no longer be available.
@@ -47,6 +47,10 @@ def _candidate(view, study, binding, slot, *, refresh_only=False):
         producer = view.get(binding["request"])
         entry["identity"] = flow_cache.identity(producer)
         entry["observed"] = producer.get("observed", {})
+    elif index_retry:
+        key = retry.candidate_key(view.get(binding["request"]), slot)
+        if key != slot:
+            entry["retry_key"] = key
     return entry
 
 
@@ -152,7 +156,11 @@ def _stage(store, spool, plan, view, policy, saved):
     pending = root / ".preparing"
     if saved or pending.exists():
         key = saved["plan"] if saved else parse(read(pending))
-        plan["cache"] = parse(store.blob(key))["cache"]
+        previous = parse(store.blob(key))
+        plan["cache"] = previous["cache"]
+        # Reopening an existing v2 export retains its original plan ID.
+        if previous["version"] == 2:
+            plan["version"] = 2
         require(
             (not saved or saved["directory"] == str(root)) and digest(canonical(plan)) == key,
             "Changed pool submission. Choose a new run ID.",
@@ -183,7 +191,12 @@ def _stage(store, spool, plan, view, policy, saved):
             binding = view.get(entry["source"]["binding"])
             require(
                 _candidate(
-                    view, plan["study"], binding, slot, refresh_only=entry.get("refresh_only")
+                    view,
+                    plan["study"],
+                    binding,
+                    slot,
+                    refresh_only=entry.get("refresh_only"),
+                    index_retry="retry_key" in entry,
                 )
                 == entry,
                 "Changed cached output or identity",
@@ -370,7 +383,7 @@ class Pool(Spool):
         self.manifest = plan
 
     def journal(self):
-        return Journal(self, State(self.manifest))
+        return Journal(self, State(self.manifest, hints=planning.Hints()))
 
     def _read(self):
         return self.journal().refresh(check=True)
@@ -498,9 +511,17 @@ class Pool(Spool):
         """Authorize one new attempt after investigating an uncertain, non-repeatable task."""
         journal = self.journal()
         state = journal.refresh(check=True)
-        state.check_retry(name, reason)
+        token = retry.check_retry(state, name, reason)
         require(
-            journal.append({"op": "retry", "task": name, "reason": reason, "at": time.time_ns()}),
+            journal.append(
+                {
+                    "op": "retry",
+                    "task": name,
+                    "reason": reason,
+                    "at": time.time_ns(),
+                    "prior": token,
+                }
+            ),
             "Pool changed during retry decision",
         )
 

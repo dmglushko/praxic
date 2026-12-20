@@ -25,12 +25,14 @@ import resource
 import signal
 import sys
 import time
+from types import MappingProxyType
 
 from .. import capture, worker
 from ..mountinfo import mounts
 from ..records import require
 
 __all__ = [
+    "NATIVE_ENVIRONMENT",
     "THREAD_VARIABLES",
     "check",
     "command_environment",
@@ -40,6 +42,10 @@ __all__ = [
     "memory_limit_mib",
     "run",
 ]
+
+# Native plans v2 and v3 include this exact base in the computation identity. Keep it
+# independent of foreground capture defaults, including during offline replay.
+NATIVE_ENVIRONMENT = MappingProxyType({"LC_ALL": "C", "PATH": "/usr/bin:/bin"})
 
 # Thread pools sized from the environment by common runtimes and numeric libraries.
 THREAD_VARIABLES = (
@@ -67,7 +73,7 @@ _PR_SET_CHILD_SUBREAPER = 36
 def environment(cores: int, devices: list[str], *, thread_variables=None) -> dict:
     """Return the exact command environment for ``cores`` CPUs and ``devices``.
 
-    The base capture environment plus every ``THREAD_VARIABLES`` entry set to
+    The native environment plus every ``THREAD_VARIABLES`` entry set to
     ``cores`` and ``CUDA_VISIBLE_DEVICES`` listing ``devices`` in order, or
     ``-1`` for none. Each device must appear verbatim in this process's
     inherited ``CUDA_VISIBLE_DEVICES``.
@@ -104,7 +110,7 @@ def command_environment(
         "devices must be distinct CUDA indices or full GPU- or MIG- UUIDs",
         "cuda_placement",
     )
-    env = dict(capture.ENVIRONMENT)
+    env = dict(NATIVE_ENVIRONMENT)
     variables = THREAD_VARIABLES if thread_variables is None else thread_variables
     env.update(dict.fromkeys(variables, str(cores)))
     env["CUDA_VISIBLE_DEVICES"] = ",".join(devices) or "-1"

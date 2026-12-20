@@ -106,20 +106,20 @@ def verify(observation, names, task, cpus, programs, *, blobs=None):
         )
 
 
-def assignment(event):
+def assignment(wid, name, cpus, devices):
     """This process may wait on multiple shared computations on distinct masks."""
-    return event["worker"], event["task"], tuple(event["cpus"]), tuple(event["devices"])
+    return wid, name, tuple(cpus), tuple(devices)
 
 
 def changed_while_waiting(state, event, result):
     """Poll remote ownership with a saved observation, then recheck before accepting."""
     if "observation" not in event:
         return False
-    key = assignment(event)
+    key = assignment(event["worker"], event["task"], event["cpus"], event["devices"])
     if result is None:
-        state.waiting_probes[key] = event["observation"]
+        state.hints.waiting_probes[key] = event["observation"]
         return False
-    saved = state.waiting_probes.pop(key, None)
+    saved = state.hints.waiting_probes.pop(key, None)
     if saved is None:
         return False
     task = state.tasks[event["task"]]

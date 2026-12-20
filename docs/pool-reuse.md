@@ -71,7 +71,8 @@ of the computation that actually produced its inputs.
 
 If a retry stops before launch, the earlier executions remain in the
 attempt history. The step has no execution or result for that retry. A
-failed probe leaves no new request either.
+failed probe leaves no new request either. The [manual retry rules](pools.md#reuse-and-failures)
+describe how the pool preserves an unresolved execution when a lookup fails.
 
 ## Preserve competing results
 
