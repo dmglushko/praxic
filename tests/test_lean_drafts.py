@@ -56,6 +56,7 @@ class Drafts(unittest.TestCase):
                     self.assertNotIn(candidates[0], cmd)
                     result = outputs.pop(0)
                     if isinstance(result, Exception):
+                        stderr.write(b"Draft.lean:1:0: warning: before interruption")
                         raise result
                     stdout.write(result[0])
                     stderr.write(result[1])
@@ -92,18 +93,77 @@ class Drafts(unittest.TestCase):
         ):
             with self.subTest(code=code):
                 reply = self.run_batch([(b"0", b""), result])
-                self.assertEqual(reply.causes[0].code, code)
+                cause = reply.causes[0]
+                self.assertEqual(cause.code, code)
                 self.assertNotIn("result", reply)
+                if code == "lean_timeout":
+                    self.assertEqual(cause.diagnostics.outcome, "timeout")
+                    self.assertEqual(cause.diagnostics.messages[0].message, "before interruption")
+                elif code == "lean_unavailable":
+                    self.assertEqual(cause.diagnostics.outcome, "toolchain")
+                else:
+                    self.assertIn("139", cause.message)
+
+    def test_long_build_failure_and_timeout_keep_the_first_error(self):
+        files = {"Data.lean": b"theorem wrong : False := by decide\n"}
+        log = (
+            "praxic-stage: lean Data.lean\n"
+            "Data.lean:1:25: error: unsolved goals\n"
+            "⊢ False\n" + "π" * 9000 + "\nData.lean:2:0: error: another error"
+        ).encode()
+
+        def run(*args, stdout, stderr, **kwargs):
+            stdout.write(b"partial binary artifact")
+            stderr.write(log)
+            if timeout:
+                raise subprocess.TimeoutExpired("lean", 90)
+            return subprocess.CompletedProcess(args, 1)
+
+        for timeout in (False, True):
+            with self.subTest(timeout=timeout), patch("subprocess.run", side_effect=run):
+                with self.assertRaises(px.Error) as caught:
+                    lean_drafts._run(["lean"], files, 90, stage="build")
+                failure = caught.exception
+                self.assertLessEqual(len(str(failure)), 8192)
+                diagnostics = failure.diagnostics
+                self.assertEqual(diagnostics["stage"], "lean")
+                self.assertEqual(diagnostics["file"], "Data.lean")
+                self.assertEqual(diagnostics["outcome"], "timeout" if timeout else "unsolved_goals")
+                self.assertEqual(diagnostics["messages"][0]["near_declaration"], "wrong")
+                self.assertNotIn("binary artifact", str(diagnostics))
 
     def test_reject_incomplete_or_extra_base_outputs(self):
         for data in (b"-\n", b"100\nab", b"0\n", b"2\nabextra", b"bad\n", b"9999999999\n"):
             with self.subTest(data=data), self.assertRaises(px.Error):
                 lean_drafts._products(["Data.olean"], data)
 
+    def test_missing_optional_products_only(self):
+        optional = ["Data.olean.server", "Data.olean.private", "Data.ir"]
+        self.assertEqual(lean_drafts._products(optional, b"-\n" * 3), {})
+        with self.assertRaisesRegex(px.Error, "Data.ilean"):
+            lean_drafts._products(["Data.ilean"], b"-\n")
+
     def test_output_limit(self):
         with patch.object(lean_sandbox, "FILE_LIMIT", 128):
             reply = self.run_batch([(b"0", b"ok"), (b"0", b"x" * 128)])
             self.assertEqual(reply.causes[0].code, "lean_output_limit")
+            self.assertIn("draft stderr", reply.causes[0].message)
+
+    def test_retargeted_toolchain_rebuilds_the_base(self):
+        release = self.base.parent / "release"
+        release.symlink_to(self.base, target_is_directory=True)
+        with (
+            patch.object(lean_drafts, "_build", return_value={}) as build,
+            patch.object(lean_drafts, "_check", return_value=px.Report(compiled=True)),
+            self.p.lean.draft_session(self.base, toolchain=release) as session,
+        ):
+            session.check("one")
+            release.unlink()
+            release.symlink_to(self.base.parent, target_is_directory=True)
+            session.check("two")
+            self.assertEqual(
+                [call.args[0] for call in build.call_args_list], [self.base, self.base.parent]
+            )
 
     def test_reuse_reset_close_and_recovery(self):
         with (
@@ -112,12 +172,14 @@ class Drafts(unittest.TestCase):
             self.p.lean.draft_session(self.base, toolchain=self.base) as session,
         ):
             session.check("one")
-            session.check("two")
+            with self.assertRaises(px.Error):
+                session.check("")
+            session.check_drafts(["two", "another"])
             self.assertEqual(build.call_count, 1)
             session.reset()
             session.check("three")
             self.assertEqual(build.call_count, 2)
-            check.side_effect = subprocess.TimeoutExpired("lean", 90)
+            check.side_effect = px.Error("lean_timeout", "timeout")
             with self.assertRaises(px.Error) as caught:
                 session.check("four")
             self.assertEqual(caught.exception.code, "lean_timeout")
@@ -136,9 +198,29 @@ class Drafts(unittest.TestCase):
                 library.write_bytes(data)
                 session.check("library")
             self.assertEqual(build.call_count, 7)
+            draft = self.base / "Draft.lean"
+            draft.write_text("external edit")
+            with self.assertRaisesRegex(px.Error, "already exists"):
+                session.check("collision")
+            draft.unlink()
+            session.check("after collision")
+            self.assertEqual(build.call_count, 8)
         session.close()
+        with self.assertRaisesRegex(px.Error, "closed"), session:
+            self.fail("closed session reopened")
         with self.assertRaisesRegex(px.Error, "closed"):
             session.check("after exit")
+
+    @unittest.skipUnless(TOOLCHAIN, "requires Lean")
+    def test_sandbox_output_limit_applies_to_candidate_messages(self):
+        with patch.object(lean_sandbox, "FILE_LIMIT", 128 * 1024):
+            with self.assertRaisesRegex(px.Error, "draft stderr") as caught:
+                self.p.lean.check_drafts(
+                    self.base,
+                    ["#eval IO.println (String.ofList (List.replicate 150000 'a'))"],
+                    toolchain=TOOLCHAIN,
+                )
+            self.assertEqual(caught.exception.code, "lean_output_limit")
 
     @unittest.skipUnless(TOOLCHAIN, "requires Lean")
     def test_adaptive_checks_with_private_modules_and_a_real_draft_file(self):
@@ -215,8 +297,11 @@ class Drafts(unittest.TestCase):
             st = path.stat()
             path.write_text("-- nay")
             os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
-            with self.assertRaisesRegex(px.Error, "Claim.lean"):
+            with self.assertRaisesRegex(px.Error, "Claim.lean") as caught:
                 session.check(source)
+            diagnostic = caught.exception.diagnostics
+            self.assertEqual(diagnostic["file"], "Sub/Claim.lean")
+            self.assertEqual(diagnostic["messages"][0]["near_declaration"], "claim")
             path.write_text("-- yes")
             self.assertTrue(session.check(source).compiled)
         path.write_text("-- no")

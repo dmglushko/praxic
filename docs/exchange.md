@@ -96,11 +96,11 @@ result = p.lean.import_project(directory, toolchain=lean)
 - Supply a complete module on each call. The base must contain at least
   one Lean module and leave the top-level name `Draft.lean` free. Keep the
   trusted toolchain unchanged during the session.
-- The first check builds the base. Later checks compare the captured file
-  names and bytes, including project configuration and compiled Lake
-  dependencies. A change rebuilds the entire base. `session.reset()` forces
-  a rebuild on the next call. Exiting the context or calling `close()` drops
-  the build and ends the session.
+- The first check builds the base. Later checks compare file names and
+  SHA-256 digests of captured inputs, including project configuration and
+  compiled Lake dependencies. A change rebuilds the entire base.
+  `session.reset()` forces a rebuild on the next call. Exiting the context
+  or calling `close()` drops the build and ends the session.
 - Each candidate gets a separate offline sandbox with read-only base
   products and its own `Draft.lean` file. No process runs between checks.
   The Python object belongs to one caller. Separate CLI requests cannot
