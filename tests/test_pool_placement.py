@@ -7,6 +7,7 @@ import signal
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -70,6 +71,27 @@ class Scheduling(unittest.TestCase):
         # Without the rule, the same cores satisfy an ordinary request.
         spread = decide(state([view("spread", cores=2)], [fragmented]))
         self.assertEqual(spread.starts, ((0, "spread"),))
+
+    def test_backfill_must_preserve_a_contiguous_numa_reservation(self):
+        # Only node zero can fit three cores once its first task exits.
+        # The backfill picker also prefers node zero (one free versus two).
+        running = replace(run("busy", 5, cores=2), domains=(2, 0))
+        worker = numa_slot(0, (3, 2), used=(2, 0), running=(running,))
+        pinned = view("pinned", 10, cores=3, numa=True)
+        for duration, starts in ((5, ((0, "backfill"),)), (6, ())):
+            with self.subTest(duration=duration):
+                ready = [pinned, view("backfill", duration)]
+                self.assertEqual(decide(state(ready, [worker])).starts, starts)
+        # A long backfill taking the two cores from node one is safe.
+        ready = [pinned, view("other", 6, cores=2)]
+        self.assertEqual(decide(state(ready, [worker])).starts, ((0, "other"),))
+
+    def test_pinned_work_cannot_use_an_expiring_worker_or_a_new_allocation(self):
+        worker = slot(0, remaining=2)
+        classes = {"cpu": WorkerClass("cpu", 4, 16, walltime=60)}
+        ready = [view("pinned", 3, eligible=frozenset({0})), view("ordinary", 3)]
+        decision = decide(state(ready, [worker], classes=classes))
+        self.assertEqual(decision.unschedulable, ("pinned",))
 
     def test_numa_request_larger_than_any_node_is_unschedulable(self):
         ready = [view("wide", cores=3, numa=True)]
@@ -455,8 +477,6 @@ class PoolPlacement(unittest.TestCase):
             "moved": "Placement violation",
         }
         for defect, message in defects.items():
-            if defect == "moved" and len(CPUS) < 8:
-                continue
             with self.subTest(defect):
                 receipt = parse(original)
                 events = receipt["events"]
@@ -471,11 +491,13 @@ class PoolPlacement(unittest.TestCase):
                 elif defect == "moved":
                     # A valid second allocation that b is not local to.
                     peer = dict(join, worker="e" * 32)
-                    info = peer["info"] = dict(join["info"], cpus=CPUS[4:8], numa=[[2, CPUS[4:8]]])
-                    if "affinity" in info["facts"]:
-                        info["facts"] = dict(info["facts"], affinity=CPUS[4:8])
+                    # CPU numbers are local to a host. No second physical
+                    # allocation is needed to exercise offline verification.
+                    info = peer["info"] = dict(join["info"], host="peer", boot_id="peer-boot")
+                    if "hostname" in info["facts"]:
+                        info["facts"] = dict(info["facts"], hostname="peer")
                     events.insert(events.index(join) + 1, peer)
-                    start.update(worker=peer["worker"], cpus=CPUS[4:6])
+                    start.update(worker=peer["worker"])
                 fields = {k: v for k, v in run_row.items() if k not in METADATA}
                 fields["native"] = self.store.put_blob(canonical(receipt))
                 fake = self.store.add(

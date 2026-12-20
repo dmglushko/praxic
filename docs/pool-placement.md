@@ -45,14 +45,17 @@ refuses to join with `cpu_placement`. For Slurm, ask the site how to keep
 an allocation on one socket or node, for example with a partition or a
 constraint. A refused job uses one allocation from the lifetime budget.
 
-Every claim receives the CPUs of a single node chosen by one fixed rule.
-Praxic uses the node with the fewest free CPUs that can still hold the
-whole request. Tasks without `numa` follow the same preference when they
+For a NUMA claim, the live scheduler prefers the node with the fewest
+free CPUs that can still hold the whole request. Tasks without `numa` follow the same preference when they
 fit on one node, which keeps other nodes free for NUMA work. Otherwise they
 take CPUs from the nodes with the most free CPUs first. The command gets
 this CPU set as its affinity, as before. Memory placement is left to the
 Linux default, which allocates on the node of the CPU that first touches
 a page. Praxic does not set a memory policy.
+
+The scheduler checks that a backfill extending past a reservation leaves
+enough cores on a single node for a waiting NUMA task. A pinned task is
+listed as unplaced when its estimate exceeds its worker's remaining time.
 
 `status` and the published report show each worker's layout in
 `workers.WORKER.numa` and each task's nodes in `allocation.numa_nodes`.
@@ -121,8 +124,7 @@ to supply another class. Running or pending work resets that wait.
 A pinned task cannot move. When it is ready and its worker drains, exits
 or is lost, Praxic fails it with `local_to allocation ended`. It fails at
 release with `local_to allocation cannot host task` when the worker can
-never run it, for example after a larger memory estimate or with a
-different `worker_class`. The run then completes instead of waiting for
+never run it, for example with too little memory or a different `worker_class`. The run then completes instead of waiting for
 an allocation that cannot return. With `fail_fast` it stops. With
 `continue_on_error` independent branches continue and consumers of the
 failed task are blocked. A task that would only be cancelled by a stopped
@@ -137,10 +139,11 @@ external effects are safe to repeat.
 
 `pool inspect` replays the journal using only the local store. Each join
 must partition its CPUs into node groups and keep its class promise. Each
-claim must use exactly the CPUs given by the rule above, match its
-`worker_class` and, for `local_to`, use the original producer's worker. A
-locality failure must follow from the recorded worker states. A moved
-claim or a claim spread across nodes makes the receipt invalid.
+claim must use the requested number of free CPUs, match its
+`worker_class` and, for `local_to`, use the original producer's worker.
+A NUMA claim must fit on a single node. Replay accepts any assignment
+satisfying those constraints, regardless of the live scheduler's current
+preferences. A locality failure must follow from the recorded worker states.
 
 The layout itself is reported by the worker, like its affinity. The
 verifier checks that it is consistent, not that it matches the hardware.

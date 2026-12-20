@@ -394,7 +394,7 @@ class _View:
         classes = self.state.classes.values()
         result = []
         for key, task in self.state.ready.items():
-            if any(self.holds(task, s) for s in self.state.slots.values()):
+            if any(self.could_fit(task, s) for s in self.state.slots.values()):
                 continue
             if task.eligible is None and any(fits_class(task, c, self.eff[key]) for c in classes):
                 continue
@@ -405,8 +405,7 @@ class _View:
 @dataclass
 class _Hold:
     shadow: float
-    extra: list[float]
-    exclusive: bool
+    task: TaskView
 
 
 @dataclass
@@ -417,6 +416,18 @@ class _Slot:
     releases: list[tuple[float, Resources, list[float]]]
     domains: list[float]
     hold: _Hold | None = None
+
+    def preserves_hold(self, task, end, taken):
+        """Long backfills must leave a feasible placement at the reserved time."""
+        if self.hold is None or end <= self.hold.shadow:
+            return True
+        waiting = self.hold.task
+        if waiting.exclusive or task.exclusive:
+            return False
+        free, _, domains = self.free_at(self.hold.shadow)
+        after = [f - n for f, n in zip(free, _need(task))]
+        remaining = [d - t for d, t in zip(domains, taken)]
+        return _covers(after, _need(waiting)) and _numa_fits(waiting, remaining)
 
     def free_at(self, when: float) -> tuple[list[float], bool, list[float]]:
         """Free resources and cores per NUMA node at a future time, from estimated finishes."""
@@ -513,23 +524,15 @@ def _place(view: _View, slots: dict[int, SlotView]) -> list[tuple[int, str]]:
                 continue
             if not view.could_fit(task, slot.view):
                 continue
-            if split(slot.domains, task.cores, task.numa) is None:
-                continue
-            hold = slot.hold
-            if (
-                hold
-                and end > hold.shadow
-                and (hold.exclusive or task.exclusive or not _covers(hold.extra, need))
-            ):
+            taken = split(slot.domains, task.cores, task.numa)
+            if taken is None or not slot.preserves_hold(task, end, taken):
                 continue
             total = slot.view.total
             fit = (total[2] - task.gpu, total[1], slot.free[0] - task.cores, slot.view.remaining)
-            options.append((fit, sid))
+            options.append((fit, sid, taken))
         if options:
-            sid = min(options)[1]
+            _, sid, taken = min(options)
             slot = work[sid]
-            if slot.hold and end > slot.hold.shadow:
-                slot.hold.extra = [e - n for e, n in zip(slot.hold.extra, need)]
             consumed = slot.view.total if task.exclusive else need
             slot.free = (
                 [0.0, 0.0, 0.0] if task.exclusive else [f - n for f, n in zip(slot.free, need)]
@@ -538,7 +541,6 @@ def _place(view: _View, slots: dict[int, SlotView]) -> list[tuple[int, str]]:
                 taken = _domains(slot.view)
                 slot.domains = [0.0] * len(taken)
             else:
-                taken = split(slot.domains, task.cores, task.numa)
                 slot.domains = [d - t for d, t in zip(slot.domains, taken)]
             slot.idle = False
             slot.releases.append((end, consumed, taken))
@@ -560,13 +562,12 @@ def _place(view: _View, slots: dict[int, SlotView]) -> list[tuple[int, str]]:
                     and (idle or not task.exclusive)
                     and split(domains, task.cores, task.numa) is not None
                 ):
-                    if best is None or (when, sid) < best[:2]:
-                        best = (when, sid, free)
+                    if best is None or (when, sid) < best:
+                        best = (when, sid)
                     break
         if best is not None:
-            when, sid, free = best
-            extra = [0.0, 0.0, 0.0] if task.exclusive else [f - n for f, n in zip(free, need)]
-            work[sid].hold = _Hold(when, extra, task.exclusive)
+            when, sid = best
+            work[sid].hold = _Hold(when, task)
             holds += 1
         else:
             no_hold[shape] = min(estimate, no_hold.get(shape, math.inf))
