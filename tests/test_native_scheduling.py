@@ -131,6 +131,20 @@ class Placement(unittest.TestCase):
         varied = state([task("t", 2, kind="cpu")], [short], observed={"cpu": (1.0, 5.0)})
         self.assertEqual(decide(varied).starts, ((0, "t"),))
 
+    def test_only_compatible_classes_bound_learned_and_retry_estimates(self):
+        classes = {"cpu": CPU, "long": WorkerClass("long", 1, 16, walltime=200)}
+        for request in (
+            task("retry", 2, cores=2, min_runtime=45, attempts=1),
+            task("peer", 2, kind="heavy", worker_class="cpu"),
+        ):
+            with self.subTest(request=request.id):
+                snapshot = state([request], [], classes=classes, observed={"heavy": (96.0,)})
+                self.assertEqual(decide(snapshot).launch, ("cpu",))
+                self.assertEqual(decide(snapshot).unschedulable, ())
+        # The lower bound from this task's own eviction still applies.
+        too_long = task("evicted", 2, cores=2, min_runtime=61, attempts=1)
+        self.assertEqual(decide(state([too_long], [], classes=classes)).unschedulable, ("evicted",))
+
     def test_float_seconds(self):
         decision = decide(
             state(

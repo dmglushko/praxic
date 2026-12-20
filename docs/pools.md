@@ -227,6 +227,9 @@ that must wait can reserve a future start. Other tasks may finish before it
 or fit beside it. After `starvation_seconds` (default 60), the oldest waiting
 requests get priority, including when a reservation opens. Workers learn
 from overruns and leave work that will not fit for another allocation.
+Retry growth and estimates learned from other tasks are capped at the
+longest compatible worker class walltime. The task's own requested time
+and the duration of a previous walltime eviction remain lower bounds.
 After the first launch, admission reserves time for staging, capture and
 overruns based on the largest observed cost for that worker class.
 The scheduling [simulator](../examples/workflow_evaluation/scheduling.py)

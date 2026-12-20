@@ -299,18 +299,30 @@ class _View:
             for kind, runs in state.observed_durations.items()
             if runs and kind in visible and min(runs) > visible[kind]
         }
-        walltimes = [c.walltime for c in state.classes.values()]
-        walltimes += [s.remaining for s in state.slots.values()]
-        self.wall_cap = max(walltimes, default=math.inf)
         self.eff = {key: self._effective(task) for key, task in state.ready.items()}
         self.level = self._bottom_levels()
 
     def _effective(self, task: TaskView) -> float:
-        value = max(task.estimate, self.learned.get(task.kind, 0.0))
-        if task.min_runtime > 0:
-            grown = task.min_runtime * self.policy.retry_growth
-            value = max(value, min(grown, max(self.wall_cap, task.min_runtime)))
-        return value
+        learned = self.learned.get(task.kind, 0.0)
+        if not task.min_runtime and learned <= task.estimate:
+            return task.estimate
+        # History guides placement. A slower peer or an unrelated class with
+        # a long walltime must not rule out every fresh worker for this task.
+        fresh = max(
+            (c.walltime for c in self.state.classes.values() if fits_class(task, c)),
+            default=None,
+        )
+        if fresh is not None:
+            learned = min(learned, fresh)
+        retry = task.min_runtime * self.policy.retry_growth
+        if task.min_runtime and fresh is None:
+            fresh = max(
+                (s.remaining for s in self.state.slots.values() if self.holds(task, s)),
+                default=math.inf,
+            )
+        if fresh is not None:
+            retry = min(retry, fresh)
+        return max(task.estimate, task.min_runtime, learned, retry)
 
     def running_end(self, run: RunningTask) -> float:
         end = run.estimated_end

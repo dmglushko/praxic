@@ -740,6 +740,12 @@ capture and overrun cost for that class, rounded up to seconds. This can
 leave capacity idle. A loaded repeat completed all 72 tasks without
 interruptions. Revisit the estimate if outliers regularly waste allocations.
 
+Cap retry growth and durations inferred from peers at the longest compatible
+class walltime. With a 60-second CPU class and a longer GPU class, a CPU-only
+task evicted after 45 seconds previously requested 67.5 seconds and could
+never run again. Keep the task's own estimate and observed eviction time as
+lower bounds, even if they rule out every class.
+
 DelftBlue required an explicit partition and memory per CPU. Keep the
 class budget in total MiB and round up only the Slurm request. Two
 single-CPU jobs on separate nodes shared the BeeGFS journal. Both ran
