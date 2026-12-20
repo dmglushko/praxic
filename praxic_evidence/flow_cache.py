@@ -79,10 +79,15 @@ def identity(request: dict) -> dict:
     """
     if not isinstance(request, dict):
         _bad("request must be a dict")
-    missing = [k for k in IDENTITY if k not in request]
+    # Older local receipts pinned one limit for files and diagnostics. Adding
+    # the new key while reading them would invalidate their content addresses.
+    fields = IDENTITY
+    if "stream_limit" not in request and request.get("output_limit") == 16 << 20:
+        fields = tuple(k for k in fields if k != "stream_limit")
+    missing = [k for k in fields if k not in request]
     if missing:
         _bad(f"request lacks identity fields: {', '.join(missing)}")
-    result = {k: request[k] for k in IDENTITY}
+    result = {k: request[k] for k in fields}
     result["code"] = _files(request["code"], "code")
     result["inputs"] = _files(request["inputs"], "inputs")
     outputs = request["outputs"]
@@ -99,7 +104,9 @@ def key(request: dict) -> str:
 
 
 def _drift(a: dict, b: dict) -> list[str]:
-    return sorted(k for k in IDENTITY if canonical(a[k]) != canonical(b[k]))
+    return sorted(
+        k for k in a.keys() | b.keys() if k not in a or k not in b or canonical(a[k]) != canonical(b[k])
+    )
 
 
 # --- Verification -------------------------------------------------------------

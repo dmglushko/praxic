@@ -4,7 +4,7 @@ import unittest
 
 from praxic_evidence import capture, flow_cache
 from praxic_evidence.graph import View
-from praxic_evidence.store import Error, Store
+from praxic_evidence.store import Error, Store, canonical, digest
 from tests.record_damage import record_db, remove_record, replace_body
 
 STUDY = "s1"
@@ -162,6 +162,18 @@ class FlowCacheTest(unittest.TestCase):
         self.assert_error("invalid_argument", flow_cache.identity, {"argv": []})
 
     # Content key -----------------------------------------------------------
+
+    def test_single_limit_receipt_retains_its_original_content_address(self):
+        fields = self.fields("first", output_limit=16 << 20, cache_name="old")
+        del fields["stream_limit"], fields["study"]
+        req = self.store.add("request", STUDY, fields, parents=[self.run_id])
+        original = {k: req[k] for k in flow_cache.IDENTITY if k != "stream_limit"}
+        binding, _, _ = self.bind(req)
+        self.assertEqual(binding["key"], digest(canonical(original)))
+        self.assertEqual(flow_cache.lookup(self.view(), req)["drift"], [])
+        match = flow_cache.lookup(self.view(), self.fields("second", cache_name="old"))
+        self.assertEqual(match["drift"], ["output_limit", "stream_limit"])
+        self.assert_error("invalid_argument", flow_cache.identity, dict(req, output_limit=None))
 
     def test_content_miss_publish_hit_and_replay(self):
         first = self.request("first")
