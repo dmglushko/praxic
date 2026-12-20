@@ -8,6 +8,7 @@ from pathlib import Path
 from .store import Error
 
 TIMEOUT = 90
+FILE_LIMIT = 64 << 20
 TOOLCHAIN = "leanprover/lean4:v4.37.0"
 VERSION = (
     b"Lean (version 4.37.0, x86_64-unknown-linux-gnu, "
@@ -29,7 +30,7 @@ def _base(toolchain):
     command = [
         "/usr/bin/prlimit",
         "--core=0",
-        "--fsize=67108864",
+        f"--fsize={FILE_LIMIT}",
         "--",
         "/usr/bin/bwrap",
         "--unshare-all",
