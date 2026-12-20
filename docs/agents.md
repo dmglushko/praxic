@@ -26,7 +26,9 @@ version 1 pool queues. Version 2 records the worker's chosen reservations
 and pins the execution defaults in the plan. Investigate `unknown_outcome`
 before [retrying](pools.md#reuse-and-failures), even if the storage budget
 prevented capture of the interrupted command's diagnostics. A retry cannot
-restore the private state of a retired `local_to` allocation.
+restore the private state of a retired `local_to` allocation. In a
+`fail_fast` pool, check that every failure can be retried before
+authorizing any retries.
 Use `science configure PLAN_ID --settings pool.json` to retarget a saved
 pool. Both `pool submit` and an explicit `slurm` option in
 [reproduction](experiments.md#save-a-native-pool) can request Slurm jobs.

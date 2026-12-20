@@ -343,11 +343,18 @@ infer a dead remote worker from clock skew. Use `pool sync` to confirm
 ended Slurm jobs.
 
 A retry requires an investigation and no live workers. A `local_to` task
-cannot retry after its original allocation ends. An exhausted compute or
-capture budget also prevents a retry unless a cache lookup is still
-eligible. A refused retry leaves `unknown_outcome` and the journal intact.
-You can extend the lifetime allocation count separately. Continue with
-`local` or `submit`. Earlier published snapshots remain valid.
+cannot retry after its original allocation ends. If a task lacks compute
+or capture budget, it can retry only while the pool is still open to
+cache lookups and the task qualifies for one. You can extend the lifetime
+allocation count separately.
+
+With `fail_fast`, every failure must be eligible for retry before you can
+authorize the first one. Investigate and authorize each task separately,
+then continue with `local` or `submit`. With `continue_on_error`, independent
+failures do not prevent a retry. A refused retry leaves `unknown_outcome`
+and the journal intact. Snapshots taken before the retry remain valid.
+If an older receipt contains a retry that these rules would reject,
+inspect it with the revision that produced it.
 
 ## Slurm
 

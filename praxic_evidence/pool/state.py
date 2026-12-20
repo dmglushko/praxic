@@ -399,26 +399,31 @@ class State:
     def check_retry(self, name, reason, *, code="invalid_record"):
         """Do not clear an uncertain outcome unless a new offer is possible."""
         require(
-            not self.live
-            and not self.cancellation
-            and name in self.nodes
-            and self.nodes[name]["status"] == "unknown_outcome"
-            and nonempty(reason),
+            not self.live and not self.cancellation and name in self.failures and nonempty(reason),
             "Expected an investigated unknown outcome in an idle, uncancelled pool",
             code,
         )
-        require(
-            self.tasks[name].resources.local_to is None,
-            "Cannot retry after the local_to allocation ended",
-            code,
-        )
-        # Allocation counts can be extended. Compute and capture limits
-        # cannot, but a cache lookup may still satisfy an unfunded task.
-        require(
-            not self.exhausted and self.affordable(name),
-            "Cannot retry with an exhausted study budget",
-            code,
-        )
+        # A fail-fast pool can resume only if every failure can be retried.
+        # The operator still investigates and authorizes each one separately.
+        required = self.failures if self.manifest["failure_mode"] == "fail_fast" else (name,)
+        for task in required:
+            require(
+                self.nodes[task]["status"] == "unknown_outcome",
+                f"Cannot retry after a permanent failure of {task}",
+                code,
+            )
+            require(
+                self.tasks[task].resources.local_to is None,
+                f"Cannot retry after the local_to allocation for {task} ended",
+                code,
+            )
+            # Allocation counts can be extended. Compute and capture limits
+            # cannot, but a cache lookup may still satisfy an unfunded task.
+            require(
+                not self.exhausted and self.affordable(task),
+                f"Cannot retry with an exhausted study budget for {task}",
+                code,
+            )
 
     def affordable(self, name):
         if not self.shortfall(name):

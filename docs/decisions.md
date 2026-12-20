@@ -1101,8 +1101,12 @@ the expected reduction and passed offline inspection.
 A manual retry used to replace an unknown outcome with a failure or
 cancellation even when the pinned allocation was gone or the study
 could no longer fund an attempt. Check eligibility before appending
-the decision and during replay. Keep cache lookups available where the
-plan permits them. The lifetime allocation count can still be extended.
+the decision and during replay. In a `fail_fast` pool, a permanent
+failure or an ineligible retry elsewhere prevents all work from resuming.
+Check every failure before accepting a retry in that mode. Keep cache
+lookups available where the plan permits them. The lifetime allocation
+count can still be extended. Inspect older journals with impossible
+retries using the revision that wrote them.
 
 A denied storage grant for diagnostics must leave the interruption visible.
 Keep the reason in the receipt and omit the streams without spending any

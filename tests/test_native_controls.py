@@ -39,6 +39,19 @@ class Controls(unittest.TestCase):
             **options,
         )
 
+    def assert_retry_refused(self, pool, before, message):
+        self.assertEqual(before["statuses"]["lost"], "unknown_outcome")
+        events = pool._read().history
+        reason = "Confirmed no external effects"
+        with self.assertRaisesRegex(Error, message):
+            pool.retry("lost", reason=reason)
+        self.assertEqual(pool._read().history, events)
+        self.assertEqual(pool.status(), before)
+        with self.assertRaisesRegex(Error, message):
+            pool._read().apply(
+                {"op": "retry", "at": time.time_ns(), "task": "lost", "reason": reason}
+            )
+
     def test_impossible_retry_preserves_the_unknown_outcome(self):
         killed = "import os, signal; os.write(1, b'xx'); os.kill(os.getpid(), signal.SIGKILL)"
         for case in ("exhausted", "last_byte", "local_to"):
@@ -59,19 +72,73 @@ class Controls(unittest.TestCase):
                     )
                     message = "budget"
                 before = pool.run_local()
-                self.assertEqual(before["statuses"]["lost"], "unknown_outcome")
-                events = pool._read().history
-                reason = "Confirmed no external effects"
-                with self.assertRaisesRegex(Error, message):
-                    pool.retry("lost", reason=reason)
-                self.assertEqual(pool._read().history, events)
-                self.assertEqual(pool.status(), before)
-                with self.assertRaisesRegex(Error, message):
-                    pool._read().apply(
-                        {"op": "retry", "at": time.time_ns(), "task": "lost", "reason": reason}
-                    )
+                self.assert_retry_refused(pool, before, message)
                 report = pool.publish(self.store)
                 self.assertEqual(report["status"], "unknown_outcome")
+                self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
+    @unittest.skipUnless(len(CPUS) >= 2, "requires two logical CPUs")
+    def test_manual_retry_requires_a_way_out_of_fail_fast(self):
+        for case, mode, can_retry in (
+            ("failed", "fail_fast", False),
+            ("pinned", "fail_fast", False),
+            ("both_unknown", "fail_fast", True),
+            ("independent", "continue_on_error", True),
+        ):
+            with self.subTest(case=case):
+                release = self.root / f"release-{case}"
+                retry = self.root / f"retry-{case}"
+                wait = (
+                    "import os, signal, time\nfrom pathlib import Path\n"
+                    f"while not Path({str(release)!r}).exists(): time.sleep(.01)\n"
+                )
+                uncertain = (
+                    wait
+                    + f"if not Path({str(retry)!r}).exists(): os.kill(os.getpid(), signal.SIGKILL)\n"
+                    + OK
+                )
+                other = (
+                    uncertain
+                    if case in ("both_unknown", "pinned")
+                    else wait + "raise SystemExit(1)"
+                )
+                pool = self.plan(
+                    task("seed"),
+                    task("lost", uncertain, deps=["seed"]),
+                    task(
+                        "other",
+                        other,
+                        deps=["seed"],
+                        resources=Resources(local_to="seed" if case == "pinned" else None),
+                    ),
+                    run=case,
+                    classes=[WorkerClass("cpu", 2, 256)],
+                    failure_mode=mode,
+                )
+                with ThreadPoolExecutor(1) as threads:
+                    work = threads.submit(pool.run_local, timeout=15)
+                    try:
+                        wait_until(
+                            lambda pool=pool: set(pool.status()["running"]) == {"lost", "other"}
+                        )
+                    finally:
+                        release.touch()
+                    before = work.result(timeout=15)
+                expected = "unknown_outcome" if case in ("both_unknown", "pinned") else "failed"
+                self.assertEqual(before["statuses"]["other"], expected)
+                if not can_retry:
+                    self.assert_retry_refused(pool, before, "other")
+                else:
+                    reason = "Confirmed no external effects"
+                    retry.touch()
+                    pool.retry("lost", reason=reason)
+                    if case == "both_unknown":
+                        pool.retry("other", reason=reason)
+                    after = pool.run_local()
+                    self.assertEqual(after["statuses"]["lost"], "succeeded")
+                    expected = "succeeded" if case == "both_unknown" else "failed"
+                    self.assertEqual(after["statuses"]["other"], expected)
+                report = pool.publish(self.store)
                 self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
 
     def test_raise_exhausted_budget_and_resume_without_repeating(self):
