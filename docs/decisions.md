@@ -871,3 +871,43 @@ from the new submission to its old history. Check the immutable plan's
 file identity before each lookup and reopen the plan when it changes.
 The extra metadata read avoids decoding the full plan on every poll.
 Revisit the check if shared filesystem metadata costs become significant.
+
+## D35. Defer the remaining Poisson scheduler and workflow comparisons
+
+The [local workflow checks](../examples/workflow_evaluation/README.md)
+at Praxic `adf232b` and a locally modified Poisson `44ec91d` produced the
+same 72 commands and 55 leaves with eight workers. Both runners recovered
+from worker loss in their respective tests. These checks establish basic
+behavior. They do not measure throughput or memory pressure at cluster scale.
+
+**Open question: large declared outputs.** The recorder's 16 MiB stream
+limit also applies to each declared file. A native command producing
+exactly 16 MiB succeeded. One extra byte caused `output_error`. Of 2,131
+HDF5 files in the local Poisson results, 137 exceeded that limit. The
+largest was 40,769,438 bytes. The worker currently reads a complete file
+into memory, and reservation and replay checks use the same limit.
+Separating file capture from diagnostic streams and streaming files through
+storage and verification is an untested option. This entry leaves the
+file limit open for a separate decision.
+
+**Deferred work**
+
+* **Memory pressure.** Keep peak-based reservations and bounded OOM
+  retries. Poisson also uses input-size predictions, live pressure
+  sampling and preemption. Revisit if representative runs show avoidable
+  kills or idle capacity. Preemption would need safe retry rules.
+* **Workflow authoring.** Keep explicit tasks and recorded expansion
+  decisions. Revisit lazy futures, branch selection and automatic
+  parameter discovery when porting a branching study reveals repeated
+  orchestration code. Preserve the ability to inspect decisions offline.
+* **Cache lifecycle.** Defer automatic eviction and pinning. Revisit
+  when retained data strains a study's storage budget and there is a
+  way to distinguish disposable copies from evidence needed for replay.
+* **Short-task overhead.** Keep the current staging and verification
+  path. A single seven-stage warm run took about 189 ms in the native
+  pool and 11 ms in Poisson. Repeat in alternating order and separate
+  startup, staging and verification costs before optimizing.
+* **Cluster comparison.** Defer a matched DelftBlue study until both
+  runners can handle its actual outputs. Use the same allocation limits,
+  inputs and failure scenarios. Compare verified results, utilization,
+  wait times and total cost before choosing a runner on performance.
