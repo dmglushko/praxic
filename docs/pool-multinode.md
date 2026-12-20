@@ -65,6 +65,15 @@ the first node. On joining, the worker checks that the job has exactly the
 class's node count and one task per node, then pins the `srun` it found on
 its `PATH` by path and SHA-256.
 
+The batch host and every rank need the class Python at the same path.
+With [`installed=True`](pool-slurm.md#worker-python), each node imports
+Praxic from that environment. Otherwise all nodes must see the same source
+directory. Each attempt rechecks the launcher and each rank hashes the
+executable it will run. This costs a full read per rank and can put pressure
+on shared storage for large binaries. Independent checks detect an executable
+changed after the worker joined or a node with a different local copy.
+A cached digest based on path or file metadata could miss either change.
+
 For each attempt the worker's payload process stages code and inputs into
 a new private directory, `steps/TOKEN/`, inside the shared pool directory.
 It then runs:

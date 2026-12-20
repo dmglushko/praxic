@@ -48,6 +48,8 @@ class WorkerClass:
     gpus_per_task: bool = False
     constraint: str | None = None
     exclusive_node: bool = False
+    installed: bool = False
+    """Use Praxic installed in the class Python environment on Slurm nodes."""
 
 
 @dataclass(frozen=True)

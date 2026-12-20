@@ -5,6 +5,29 @@ per-class request options, per-class concurrency limits, how Praxic confirms
 job states and how it cancels the jobs it submitted. Unless noted otherwise,
 the code lives in `praxic_evidence/pool/slurm.py`.
 
+## Coordinate launchers
+
+Use one host for all local and Slurm launchers, accounting updates,
+reconciliation and cancellation for a queue. The shared filesystem must
+honor Linux `flock` between processes on that host. Workers on other hosts
+use the journal and read the ledger without taking those locks.
+
+A local launcher holds an exclusive lock on `.supplier.lock` until its
+subprocesses exit. This covers the gap between starting a process and
+seeing its first journal entry. A Slurm submitter takes the shared side
+during a submission round. A conflict returns `pool_busy`. The separate
+`slurm/submit.lock` serializes changes to `slurm/jobs.json`. Local execution
+can proceed without creating a Slurm ledger, and leaves accounting,
+cancellation and reconciliation available. The ledger digest binds the
+job list to the submission ID, which already pins the full plan.
+
+The CLI follow operation and saved-experiment reproduction use the same
+poll loop. A running controller reuses one journal reader through recovery,
+planning and subsequent polls. A fresh invocation reads the journal again.
+A reproduction deadline stops new polls and submissions, including later
+jobs in a batch. It leaves jobs already submitted in place. A scheduler
+command already in progress may take longer than the remaining time.
+
 ## Per-class request options
 
 A `WorkerClass` can carry options that only the Slurm submitter uses. Local
@@ -34,9 +57,12 @@ leading dashes and other characters sbatch could misread. A `gpu_type`
 without GPUs is rejected. Partitions stay in the pool-level `partitions`
 mapping.
 
-The ledger keeps the exact sbatch arguments of every submission. Verification
-rebuilds them from the manifest, so a published receipt shows which account,
-QOS, GPU type, constraint and exclusivity each job requested.
+The ledger records both command lines and their digest. The version 1 launch
+contract checks the worker interpreter, class and queue plus the allocation
+options against the frozen manifest. It rejects duplicate or unexpected
+resource options. Argument ordering, log paths, advance warning timing and
+the bootstrap source can evolve without invalidating older receipts. Offline
+inspection never runs a saved command.
 
 `exclusive_node` only changes the request. The worker still schedules tasks
 within the class CPUs, memory and GPUs.
@@ -54,6 +80,15 @@ configured path too. The worker checks `sys.executable` against that
 exact path at admission and replay checks the recorded path. Point it
 at a Python interpreter. A shell wrapper that starts a differently named
 interpreter will fail admission. Command executables in `argv` stay unchanged.
+
+By default the batch script imports Praxic from the submitter's package
+directory. That directory must be shared at the same absolute path. For a
+login-only checkout, install the same Praxic version in the class environment
+on each compute node and use `WorkerClass(..., python="/opt/worker/bin/python",
+installed=True)` or `"installed": true` in JSON. Slurm runs that Python with
+`-I -B -m praxic_evidence`. The job and multi-node ranks use those installed
+modules. There is no implicit fallback to another checkout. This setting
+only affects Slurm launches.
 
 Choose a build compatible with every node in the class. In the first
 DelftBlue V100 trial a CPU-specific login Python stopped with an illegal

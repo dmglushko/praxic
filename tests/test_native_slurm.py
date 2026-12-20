@@ -56,6 +56,7 @@ if (root / 'queue').exists():
 class Pool:
     def __init__(self, path):
         self.directory = path
+        self.submission = "a" * 64
         self.manifest = {
             "allocation_limit": 2,
             "max_allocations": 4,
@@ -70,14 +71,21 @@ class Pool:
         self.pending = []
         self.finished = set()
 
-    def status(self):
+    def journal(self):
+        return self
+
+    def refresh(self, *, check=False):
+        self.complete, self.stopped = self.done, False
+        return self
+
+    def status(self, *, _journal=None):
         return {
             "complete": self.done,
             "workers": self.workers,
             "status": "succeeded" if self.done else "running",
         }
 
-    def recover(self, *, finished_jobs):
+    def recover(self, *, finished_jobs, _journal=None):
         self.finished = finished_jobs
         for worker in self.workers.values():
             if (worker["slurm"] or {}).get("job_id") in finished_jobs and worker["state"] in (
@@ -86,7 +94,7 @@ class Pool:
             ):
                 worker["state"] = "lost"
 
-    def plan(self, *, pending):
+    def plan(self, *, pending, _journal=None):
         self.pending = pending
         # The submitter must enforce hard budgets even on optimistic retirements.
         return {"launch": ["cpu", "gpu", "cpu"], "retire": list(self.workers)}
@@ -152,6 +160,38 @@ class Submission(unittest.TestCase):
 
         self.enterContext(patch("subprocess.run", side_effect=run))
         return replies
+
+    def test_ledger_binds_to_the_submission_without_reserializing_the_plan(self):
+        self.pool.manifest["cache"] = object()  # not JSON serializable
+        jobs = slurm.submit(self.pool)["jobs"]
+        self.assertEqual(len(jobs), 2)
+        self.pool.submission = "b" * 64
+        with self.assertRaisesRegex(Error, "ledger"):
+            slurm.accounting(self.pool)
+
+    def test_local_supplier_blocks_launch_but_not_ledger_operations(self):
+        with slurm.supplier(self.pool, local=True):
+            with self.assertRaisesRegex(Error, "supplier"):
+                slurm.submit(self.pool)
+            self.assertFalse((self.root / "slurm").exists())
+            self.assertEqual(slurm.sync(self.pool)["workers"], {})
+            self.assertFalse(slurm.cancel(self.pool)["requested"])
+        self.assertEqual(slurm.submit(self.pool)["reason"], "submitted")
+
+    def test_submitter_checks_its_deadline_between_jobs(self):
+        with patch.object(slurm, "time", wraps=slurm.time) as clock:
+            clock.monotonic.return_value = 0
+            launch = slurm._launch
+
+            def slow_launch(*args):
+                clock.monotonic.return_value = 2
+                return launch(*args)
+
+            with patch.object(slurm, "_launch", side_effect=slow_launch):
+                result = slurm.submit(self.pool, follow=True, timeout=1)
+        self.assertEqual(result["reason"], "timeout")
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(result["outstanding"]), 1)
 
     def test_memory_per_cpu_covers_the_class_once(self):
         self.pool.manifest["slurm_memory"] = "per_cpu"
@@ -503,7 +543,7 @@ class Submission(unittest.TestCase):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 pool = Pool(Path(tmp))
                 pool.manifest["failure_mode"] = mode
-                pool.status = lambda: {
+                pool.status = lambda **kwargs: {
                     "status": "unknown_outcome",
                     "complete": False,
                     "workers": {},

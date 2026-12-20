@@ -98,12 +98,12 @@ def run(pool, workers, cpus, devices, memory, *, timeout=None):
     state = journal.refresh(check=True)
     runtime.recover(pool, journal)
     if state.complete or state.stopped:
-        return pool.status()
+        return pool.status(_journal=journal)
     require(not state.live, "Workers are still active", "pool_busy")
     queued, budget = slurm.pending(pool, state.workers, state.budget.max_allocations)
     require(not queued, "Outstanding Slurm jobs still hold allocations", "pool_busy")
     if not budget:
-        return pool.status()
+        return pool.status(_journal=journal)
 
     nodes = runtime.host_numa()
     layout = [[n, nodes[n]] for n in sorted(nodes)] or None
@@ -194,7 +194,8 @@ def run(pool, workers, cpus, devices, memory, *, timeout=None):
                     allocations[proc] = wc, mask, visible
                     budget -= 1
             if not allocations:
-                return pool.status()
+                journal.refresh(check=True)
+                return pool.status(_journal=journal)
             time.sleep(0.03)
     finally:
         for proc in allocations:

@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from praxic_evidence.pool import Pool as RealPool
 from praxic_evidence.pool import Task, WorkerClass, prepare, slurm
-from praxic_evidence.store import Error, Store
+from praxic_evidence.store import Error, Store, canonical, digest
 from tests.test_native_slurm import _SACCT, _SBATCH, Pool
 
 # Without -M, sbatch prints no cluster name.
@@ -179,6 +179,45 @@ class Options(Control):
         with self.assertRaisesRegex(Error, "Inconsistent Slurm submission"):
             slurm.verify(report, self.pool.workers, self.pool.manifest, self.root)
 
+    def test_replay_checks_allocation_without_current_submitter_code(self):
+        jobs = slurm.submit(self.pool)["jobs"]
+        self.account(*(f"{j['job_id']}|{j['name']}|COMPLETED|0:0" for j in jobs))
+        self.pool.done = True
+        slurm.sync(self.pool)
+        with (
+            patch.object(slurm, "_arguments", side_effect=AssertionError("formatted again")),
+            patch.object(slurm, "_BOOTSTRAP", "different code"),
+        ):
+            report = self.verify()
+        job = report["jobs"][0]
+        job["command"][1:] = reversed(job["command"][1:])
+        job["worker_command"][4] += " # old entry point"
+
+        def seal():
+            job["launch_digest"] = digest(canonical([job["command"], job["worker_command"]]))
+
+        def check():
+            slurm.verify(report, self.pool.workers, self.pool.manifest, self.root)
+
+        with self.assertRaisesRegex(Error, "Inconsistent Slurm submission"):
+            check()
+        seal()
+        check()
+        # Even with a new transcript digest, mismatched resources and extra
+        # options that could spend more than one allocation must be rejected.
+        for change in ("--array=1-20", "--nodes=2"):
+            with self.subTest(change=change):
+                job["command"].append(change)
+                seal()
+                with self.assertRaisesRegex(Error, "Inconsistent Slurm submission"):
+                    check()
+                job["command"].pop()
+        job["command"].remove("--nodes=1")
+        job["command"].append("--nodes=2")
+        seal()
+        with self.assertRaisesRegex(Error, "Inconsistent Slurm submission"):
+            check()
+
     def test_invalid_options_are_rejected_by_the_pool_config(self):
         good = WorkerClass(
             "gpu",
@@ -206,6 +245,7 @@ class Options(Control):
             {"constraint": "a b"},
             {"constraint": "a;b"},
             {"exclusive_node": 1},
+            {"installed": 1},
         ):
             with self.subTest(change=change), self.assertRaises(Error):
                 slurm.check_class(WorkerClass(**{**good.__dict__, **change}))
@@ -273,7 +313,7 @@ class Limits(Control):
         self.pool.manifest["allocation_limit"] = 4
         self.pool.manifest["max_allocations"] = 6
         self.pool.manifest["classes"]["cpu"]["max_concurrent"] = 1
-        self.pool.plan = lambda pending: {"launch": ["cpu"]}
+        self.pool.plan = lambda **kwargs: {"launch": ["cpu"]}
         job = slurm.submit(self.pool)["jobs"][0]
         budget = types.SimpleNamespace(max_allocations=6)
         state = types.SimpleNamespace(live={}, workers={}, budget=budget)

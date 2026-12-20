@@ -381,10 +381,15 @@ class NativeExperiments(unittest.TestCase):
         queue = self.home / "queue"
         with (
             patch.dict(os.environ, {"HOLD": "1"}),
-            patch("praxic_evidence.bindings.time") as clock,
+            patch.object(slurm, "time", wraps=slurm.time) as clock,
         ):
             # The first poll submits and the second sees the pending job.
-            clock.monotonic.side_effect = [0, 0, 0.5, 5]
+            clock.monotonic.return_value = 0
+
+            def elapse(seconds):
+                clock.monotonic.return_value += seconds
+
+            clock.sleep.side_effect = elapse
             with self.assertRaises(px.Error) as raised:
                 self.project.reproduce(
                     run,
@@ -403,10 +408,17 @@ class NativeExperiments(unittest.TestCase):
     def test_reproduction_does_not_submit_more_jobs_after_its_deadline(self):
         run = self.save().run("seed")
         with (
-            patch.object(slurm, "submit", return_value={"reason": "waiting", "jobs": []}) as submit,
-            patch("praxic_evidence.bindings.time") as clock,
+            patch.object(slurm, "_advance") as advance,
+            patch.object(slurm, "time", wraps=slurm.time) as clock,
         ):
-            clock.monotonic.side_effect = [0, 0.8, 1.1]
+            clock.monotonic.return_value = 0
+
+            def slow_poll(*args):
+                clock.monotonic.return_value = 0.8
+                return "waiting"
+
+            advance.side_effect = slow_poll
+            clock.sleep.side_effect = lambda _: setattr(clock.monotonic, "return_value", 1.1)
             with self.assertRaises(px.Error) as raised:
                 self.project.reproduce(
                     run,
@@ -417,7 +429,7 @@ class NativeExperiments(unittest.TestCase):
                     slurm={"directory": str(self.home / "queue"), "poll_seconds": 0.5},
                 )
         self.assertEqual(raised.exception.code, "manager_timeout")
-        submit.assert_called_once()
+        advance.assert_called_once()
         self.assertAlmostEqual(clock.sleep.call_args.args[0], 0.2)
 
     def test_partial_reports_and_interrupted_launch_can_be_reopened(self):

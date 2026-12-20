@@ -17,7 +17,6 @@ from __future__ import annotations
 import codecs
 import os
 import subprocess
-import time
 from dataclasses import asdict
 from pathlib import Path
 
@@ -921,24 +920,14 @@ def launch_slurm(plan, name, directory, *, timeout=LAUNCH_TIMEOUT, poll_seconds=
 
     def follow():
         pool = plan.prepare_pool(name, directory=directory)
-        deadline = time.monotonic() + timeout
-        missed = 0
-        while True:
-            state = slurm.submit(pool)
-            # Accounting may lag behind a new job. Hold its slot for a few polls.
-            missed = missed + 1 if state["reason"] == "unconfirmed" else 0
-            if state["reason"] not in ("waiting", "submitted", "unconfirmed") or missed >= 4:
-                break
-            remaining = deadline - time.monotonic()
-            if remaining > 0:
-                time.sleep(min(remaining, poll_seconds))
-            if remaining <= 0 or time.monotonic() >= deadline:
-                raise DiagnosticError(
-                    "manager_timeout",
-                    f"Slurm workers did not finish within {timeout} seconds. "
-                    f"Jobs may still be queued for {pool.directory}.",
-                    {**_diagnostics(plan, name), "slurm": state},
-                )
+        state = slurm.submit(pool, follow=True, poll_seconds=poll_seconds, timeout=timeout)
+        if state["reason"] == "timeout":
+            raise DiagnosticError(
+                "manager_timeout",
+                f"Slurm workers did not finish within {timeout} seconds. "
+                f"Jobs may still be queued for {pool.directory}.",
+                {**_diagnostics(plan, name), "slurm": state},
+            )
         if not state["complete"]:
             raise DiagnosticError(
                 "incomplete_graph",

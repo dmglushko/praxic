@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from praxic_evidence.pool import Pool
 from tests.cli import cli_process, run_cli
 
 _SBATCH = """
@@ -111,7 +112,10 @@ class PoolCommands(unittest.TestCase):
         python.symlink_to(sys.executable)
         self.config["classes"][0]["python"] = str(python)
         self.prepare()
-        self.cli("local", self.spool)
+        with patch.object(Pool, "journal", autospec=True, side_effect=Pool.journal) as opened:
+            self.cli("local", self.spool)
+        opened.assert_called_once()
+        self.assertFalse((self.spool / "slurm").exists())
         report = self.cli("publish", self.spool)
         (worker,) = report["workers"].values()
         self.assertEqual(worker["python"], str(python))
@@ -147,8 +151,10 @@ class PoolCommands(unittest.TestCase):
         with (
             patch.dict(os.environ, {"PATH": str(self.root)}, clear=True),
             patch("sqlite3.connect", side_effect=AssertionError("database used during submission")),
+            patch.object(Pool, "journal", autospec=True, side_effect=Pool.journal) as opened,
         ):
             report = self.cli("submit", self.spool, "--follow", "--poll-seconds", "0.01")
+        opened.assert_called_once()
         self.assertEqual(report["reason"], "complete")
         self.assertEqual(report["status"], "succeeded")
         (job,) = report["jobs"]

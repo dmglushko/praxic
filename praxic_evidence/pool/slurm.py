@@ -18,6 +18,7 @@ import tempfile
 import time
 from collections import Counter
 from contextlib import contextmanager
+from itertools import pairwise
 from pathlib import Path
 
 from ..records import nonempty, require
@@ -89,7 +90,7 @@ def _read(pool):
     require(
         isinstance(ledger, dict)
         and isinstance(ledger.get("jobs"), list)
-        and ledger.get("digest") == digest(canonical([pool.manifest, ledger["jobs"]])),
+        and ledger.get("digest") == digest(canonical([pool.submission, ledger["jobs"]])),
         "Slurm submission ledger changed or belongs to another pool",
         "corrupt",
     )
@@ -102,7 +103,7 @@ def _save(pool, jobs):
         pending = Path(tmp) / path.name
         with pending.open("wb") as stream:
             stream.write(
-                canonical({"digest": digest(canonical([pool.manifest, jobs])), "jobs": jobs})
+                canonical({"digest": digest(canonical([pool.submission, jobs])), "jobs": jobs})
             )
             stream.flush()
             os.fsync(stream.fileno())
@@ -112,6 +113,22 @@ def _save(pool, jobs):
             os.fsync(directory)
         finally:
             os.close(directory)
+
+
+@contextmanager
+def supplier(pool, *, local):
+    """Exclude competing launches on the submission host without blocking ledger updates.
+
+    A local launcher owns unjoined subprocesses that have no journal entry yet.
+    Slurm submitters can share this lock because the ledger serializes sbatch.
+    """
+    mode = fcntl.LOCK_EX if local else fcntl.LOCK_SH
+    with (pool.directory / ".supplier.lock").open("a+") as lock:
+        try:
+            fcntl.flock(lock, mode | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Error("pool_busy", "Another supplier is launching workers") from None
+        yield
 
 
 @contextmanager
@@ -137,6 +154,7 @@ _FEATURES = re.compile(r"[A-Za-z0-9_.()\[][A-Za-z0-9_.&|,:*()\[\]-]{0,1023}")
 
 def check_class(wc):
     """Each option becomes one sbatch argument. Reject values sbatch could misread."""
+    require(type(wc.installed) is bool, f"Invalid installed option for worker class {wc.name}")
     for field in ("account", "qos", "gpu_type"):
         value = getattr(wc, field)
         require(
@@ -162,58 +180,102 @@ def check_class(wc):
     )
 
 
-def _arguments(manifest, directory, worker_class, name):
+def _allocation_v1(manifest, directory, worker_class, name):
+    """The resource and placement options of a version 1 Slurm submission."""
     spec = manifest["classes"][worker_class]
+    nodes = spec.get("nodes", 1)
+    options = {
+        "no-requeue": None,
+        "nodes": str(nodes),
+        "ntasks": str(nodes),
+        "job-name": name,
+        "cpus-per-task": str(spec["cores"]),
+        "time": str(math.ceil(spec["walltime"] / 60)),
+        "chdir": str(directory),
+    }
+    if nodes > 1:
+        options["ntasks-per-node"] = "1"
     memory = spec["memory"]
     if manifest.get("slurm_memory") == "per_cpu":
-        # A partial MiB per CPU must still cover the declared class budget.
         per_cpu = (memory + spec["cores"] - 1) // spec["cores"]
-        memory_arg = f"--mem-per-cpu={per_cpu}M"
+        options["mem-per-cpu"] = f"{per_cpu}M"
     else:
-        memory_arg = f"--mem={memory}M"
-    # Memory and CPUs are per node. The worker runs on the first node and
-    # starts one rank per node for each multi-node command.
-    nodes = spec.get("nodes", 1)
-    args = [
-        "sbatch",
-        "--parsable",
-        "--no-requeue",
-        f"--nodes={nodes}",
-        f"--ntasks={nodes}",
-        *(["--ntasks-per-node=1"] if nodes > 1 else []),
-        f"--job-name={name}",
-        f"--cpus-per-task={spec['cores']}",
-        memory_arg,
-        f"--time={math.ceil(spec['walltime'] / 60)}",
-        f"--signal=B:USR1@{min(60, max(1, spec['walltime'] // 10))}",
-        f"--chdir={directory}",
-        "--output=slurm/%j.log",
-    ]
+        options["mem"] = f"{memory}M"
     if spec["gpu"]:
         kind = spec.get("gpu_type")
-        option = "--gpus-per-task" if spec.get("gpus_per_task") else "--gpus"
-        count = f"{kind}:{spec['gpu']}" if kind else str(spec["gpu"])
-        args.append(f"{option}={count}")
+        option = "gpus-per-task" if spec.get("gpus_per_task") else "gpus"
+        options[option] = f"{kind}:{spec['gpu']}" if kind else str(spec["gpu"])
     if partition := manifest.get("partitions", {}).get(worker_class):
-        args.append(f"--partition={partition}")
+        options["partition"] = partition
     for field in ("account", "qos", "constraint"):
         if value := spec.get(field):
-            args.append(f"--{field}={value}")
+            options[field] = value
     if spec.get("exclusive_node"):
-        args.append("--exclusive")
-    return args
+        options["exclusive"] = None
+    return options
+
+
+def _arguments(manifest, directory, worker_class, name):
+    options = _allocation_v1(manifest, directory, worker_class, name)
+    walltime = manifest["classes"][worker_class]["walltime"]
+    return [
+        "sbatch",
+        "--parsable",
+        *(f"--{k}={v}" if v is not None else f"--{k}" for k, v in options.items()),
+        f"--signal=B:USR1@{min(60, max(1, walltime // 10))}",
+        "--output=slurm/%j.log",
+    ]
+
+
+def _matches_launch(job, manifest, directory):
+    """Validate the saved transcript without invoking today's launch formatter."""
+    command, worker = job["command"], job["worker_command"]
+    cls = job["class"]
+    spec = manifest["classes"][cls]
+    if not (
+        type(job.get("launch_version")) is int
+        and job["launch_version"] == 1
+        and isinstance(command, list)
+        and command[:1] == ["sbatch"]
+        and isinstance(worker, list)
+        and worker
+        and all(isinstance(arg, str) for arg in command + worker)
+        and job.get("launch_digest") == digest(canonical([command, worker]))
+        and Path(worker[0]).is_absolute()
+        and spec.get("python") in (None, worker[0])
+        and worker[-5:] == ["pool", "worker", str(directory), "--class", cls]
+    ):
+        return False
+    invocation = worker[1:-5]
+    if "-I" not in invocation:
+        return False
+    if spec.get("installed"):
+        if "-c" in invocation or ("-m", "praxic_evidence") not in pairwise(invocation):
+            return False
+    elif "-c" not in invocation:
+        return False
+    options = {}
+    for arg in command[1:]:
+        key, sep, value = arg.removeprefix("--").partition("=")
+        if not arg.startswith("--") or key in options:
+            return False
+        options[key] = value if sep else None
+    # Logging, warning timing and reply format do not define the allocation.
+    for key in ("output", "signal", "parsable"):
+        options.pop(key, None)
+    return options == _allocation_v1(manifest, directory, cls, job["name"])
 
 
 def _launch(pool, jobs, worker_class):
     name = "px-" + secrets.token_hex(12)
     args = _arguments(pool.manifest, pool.directory.resolve(), worker_class, name)
+    spec = pool.manifest["classes"][worker_class]
+    entry = ["-m", "praxic_evidence"] if spec.get("installed") else ["-c", _BOOTSTRAP, _SOURCE]
     cmd = [
-        pool.manifest["classes"][worker_class].get("python") or sys.executable,
+        spec.get("python") or sys.executable,
         "-I",
         "-B",
-        "-c",
-        _BOOTSTRAP,
-        _SOURCE,
+        *entry,
         "--json",
         "pool",
         "worker",
@@ -228,6 +290,8 @@ def _launch(pool, jobs, worker_class):
         "job_id": None,
         "state": "UNKNOWN",
         "submitted_ns": time.time_ns(),
+        "launch_version": 1,
+        "launch_digest": digest(canonical([args, cmd])),
         "command": args,
         "worker_command": cmd,
     }
@@ -469,7 +533,7 @@ def _consistent(workers, name, ident):
     return True
 
 
-def _refresh(pool, jobs):
+def _refresh(pool, jobs, journal=None):
     """Check exact IDs and unique names. Absence from sacct never proves termination."""
     waiting = [j for j in jobs if j["state"] not in _CLOSED]
     if not waiting:
@@ -497,7 +561,7 @@ def _refresh(pool, jobs):
         known = [j for j in waiting if j["job_id"] is not None and j["name"] not in matches]
         if known:
             matches.update(_controller_rows(known, failure))
-    workers = pool.status()["workers"] if missing_id else {}
+    workers = pool.status(_journal=journal)["workers"] if missing_id else {}
     confirmed = True
     changed = False
     for job in waiting:
@@ -571,12 +635,12 @@ def _report(jobs, workers):
         "outstanding": [],
         "cancelled": [],
     }
+    by_job = {}
+    for token, worker in workers.items():
+        if ident := (worker["slurm"] or {}).get("job_id"):
+            by_job.setdefault(ident, []).append(token)
     for job in jobs:
-        tokens = [
-            k
-            for k, w in workers.items()
-            if job["job_id"] and (w["slurm"] or {}).get("job_id") == job["job_id"]
-        ]
+        tokens = by_job.get(job["job_id"], [])
         job.update(
             worker_tokens=tokens,
             completed=sum(workers[k]["completed"] for k in tokens),
@@ -646,13 +710,7 @@ def verify(report, workers, manifest, directory, *, partial=False, max_allocatio
             re.fullmatch(r"px-[0-9a-f]{24}", name)
             and name not in names
             and cls in manifest["classes"]
-            and job["command"] == _arguments(manifest, directory, cls, name)
-            and nonempty(job["worker_command"][0])
-            and Path(job["worker_command"][0]).is_absolute()
-            and manifest["classes"][cls].get("python") in (None, job["worker_command"][0])
-            and job["worker_command"][1:5] == ["-I", "-B", "-c", _BOOTSTRAP]
-            and job["worker_command"][6:]
-            == ["--json", "pool", "worker", str(directory), "--class", cls]
+            and _matches_launch(job, manifest, directory)
             and type(job["submitted_ns"]) is int
             and job["submitted_ns"] > 0,
             "Inconsistent Slurm submission",
@@ -803,10 +861,16 @@ def _pending(manifest, workers, jobs, max_allocations=None):
     return queued, max(0, limit - len(submitted) - manual)
 
 
-def _advance(pool, jobs):
-    confirmed = _refresh(pool, jobs)
-    pool.recover(finished_jobs={j["job_id"] for j in jobs if j["state"] in _TERMINAL})
-    status = pool.status()
+def _sync(pool, jobs, journal):
+    confirmed = _refresh(pool, jobs, journal)
+    pool.recover(
+        finished_jobs={j["job_id"] for j in jobs if j["state"] in _TERMINAL}, _journal=journal
+    )
+    return confirmed, pool.status(_journal=journal)
+
+
+def _advance(pool, jobs, journal, deadline):
+    confirmed, status = _sync(pool, jobs, journal)
     if any(j["state"] == "UNKNOWN" for j in jobs):
         return "unknown_outcome"
     # The planner excludes an uncertain task. Its independent siblings may
@@ -825,18 +889,21 @@ def _advance(pool, jobs):
         return "waiting" if pending or active else "complete"
     # Planned retirements consume slots until sacct confirms their exit.
     free = pool.manifest["allocation_limit"] - len(active) - len(pending)
-    wanted = limit_classes(pool.manifest, pool.plan(pending=pending)["launch"], pending, active)
+    plan = pool.plan(pending=pending, _journal=journal)
+    wanted = limit_classes(pool.manifest, plan["launch"], pending, active)
     launches = wanted[: max(0, min(free, budget))]
     for index, worker_class in enumerate(launches):
         # Planning or an earlier sbatch call can overlap a stop on another host.
-        status = pool.status()
-        if status["complete"] or status.get("stopped"):
+        state = journal.refresh()
+        if state.complete or state.stopped:
             if index:
                 return "submitted"
             return "waiting" if pending or active else "complete"
-        state = _launch(pool, jobs, worker_class)
-        if state != "SUBMITTED":
-            return "unknown_outcome" if state == "UNKNOWN" else "submission_failed"
+        if deadline is not None and time.monotonic() >= deadline:
+            return "timeout"
+        result = _launch(pool, jobs, worker_class)
+        if result != "SUBMITTED":
+            return "unknown_outcome" if result == "UNKNOWN" else "submission_failed"
     if launches:
         return "submitted"
     if active or pending:
@@ -846,36 +913,53 @@ def _advance(pool, jobs):
 
 def sync(pool):
     """Refresh accounting and resolve ended workers without submitting anything."""
+    journal = pool.journal()
+    journal.refresh(check=True)
     with _locked(pool) as jobs:
-        _refresh(pool, jobs)
-        pool.recover(finished_jobs={j["job_id"] for j in jobs if j["state"] in _TERMINAL})
-        return pool.status()
+        _, status = _sync(pool, jobs, journal)
+        return status
 
 
-def submit(pool, *, follow=False, poll_seconds=15):
+def submit(pool, *, follow=False, poll_seconds=15, timeout=None):
     """Request workers once, or follow from the login host up to the budget.
 
     An unresolved submission needs investigation. Missing sacct rows get
     four polls for accounting lag, then return unconfirmed with slots held.
+    A timeout stops new polls and launches. It never cancels outstanding jobs.
     """
     require(
         type(poll_seconds) in (int, float) and math.isfinite(poll_seconds) and poll_seconds > 0,
         "poll_seconds must be positive",
     )
+    require(timeout is None or (type(timeout) is int and timeout > 0), "Invalid Slurm timeout")
+    deadline = None if timeout is None else time.monotonic() + timeout
+    journal = pool.journal()
+    journal.refresh(check=True)
     missed = 0
     while True:
-        with _locked(pool) as jobs:
-            reason = _advance(pool, jobs)
+        with supplier(pool, local=False), _locked(pool) as jobs:
+            if deadline is not None and time.monotonic() >= deadline:
+                reason = "timeout"
+                break
+            reason = _advance(pool, jobs, journal, deadline)
         missed = missed + 1 if reason == "unconfirmed" else 0
         if not follow or reason not in ("waiting", "submitted", "unconfirmed") or missed >= 4:
-            status = pool.status()
-            return {
-                **accounting(pool, workers=status["workers"]),
-                "reason": reason,
-                "status": status["status"],
-                "complete": status["complete"],
-            }
-        time.sleep(poll_seconds)
+            break
+        delay = poll_seconds
+        if deadline is not None:
+            delay = min(delay, deadline - time.monotonic())
+            if delay <= 0:
+                reason = "timeout"
+                break
+        time.sleep(delay)
+    journal.refresh(check=True)
+    status = pool.status(_journal=journal)
+    return {
+        **accounting(pool, workers=status["workers"]),
+        "reason": reason,
+        "status": status["status"],
+        "complete": status["complete"],
+    }
 
 
 def _scancel(job, action):

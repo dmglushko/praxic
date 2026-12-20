@@ -62,10 +62,8 @@ _CANCEL_SECONDS = 15
 _STEP = re.compile(r"0|[1-9][0-9]{0,8}")
 _TOKEN = re.compile(r"[0-9a-f]{32}")
 _SOURCE = str(Path(__file__).resolve().parents[2])
-_BOOT = (
-    "import sys; sys.path.insert(0,sys.argv.pop(1)); "
-    "from praxic_evidence.pool.ranks import entry; entry()"
-)
+_ENTRY = "from praxic_evidence.pool.ranks import entry; entry()"
+_BOOT = "import sys; sys.path.insert(0,sys.argv.pop(1)); " + _ENTRY
 _MPI = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
 
@@ -134,7 +132,7 @@ def srun_environment(source=None):
     return env
 
 
-def step_arguments(launcher, folder, cond, memory, memory_mode):
+def step_arguments(launcher, folder, cond, memory, memory_mode, *, installed=False):
     """srun options for one exclusive step. The step inherits nothing it is not given."""
     nodes, cores = cond["nodes"], cond["cpus_per_rank"]
     if memory_mode == "per_cpu":
@@ -156,7 +154,8 @@ def step_arguments(launcher, folder, cond, memory, memory_mode):
     ]
     if cond["mpi"]:
         args.append(f"--mpi={cond['mpi']}")
-    return [*args, sys.executable, "-I", "-B", "-c", _BOOT, _SOURCE, str(folder)]
+    entry = [_ENTRY] if installed else [_BOOT, _SOURCE]
+    return [*args, sys.executable, "-I", "-B", "-c", *entry, str(folder)]
 
 
 def _filtered(source):
@@ -457,6 +456,8 @@ def run(
     memory_mode,
     srun_env,
     observe=None,
+    limits=None,
+    installed=False,
 ):
     """The multi-node counterpart of payload.run, from the worker's batch host.
 
@@ -496,12 +497,14 @@ def run(
             }
             data.update(environment=request["environment"], cwd=staging, observe=observe)
             (folder / "command.json").write_bytes(canonical(data))
-            args = step_arguments(launcher, folder, cond, memory, memory_mode)
+            args = step_arguments(
+                launcher, folder, cond, memory, memory_mode, installed=installed
+            )
             window.append(time.monotonic_ns())
             return args, launcher["executable"], srun_env, stop
 
         result = payload.run(
-            blobs, request, attempt, cpus, devices, staging_root=folder, command=command
+            blobs, request, attempt, cpus, devices, staging_root=folder, command=command, limits=limits
         )
         run_fields = result["execution"]
         if window:

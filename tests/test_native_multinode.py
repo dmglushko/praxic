@@ -3,6 +3,7 @@
 import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+import venv
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,6 +19,7 @@ from praxic_evidence import capture
 from praxic_evidence.engines import scheduling
 from praxic_evidence.policy import Policy
 from praxic_evidence.pool import Pool, Resources, Task, WorkerClass, ranks, spec
+from praxic_evidence.pool.journal import Lease
 from praxic_evidence.store import Error, Store, canonical
 from tests.cli import cli_process, run_cli
 
@@ -216,6 +219,32 @@ class MultiNodePool(unittest.TestCase):
     def calls(self, name):
         path = self.bin / f"{name}.calls"
         return [json.loads(line) for line in path.read_text().splitlines()]
+
+    def test_installed_worker_and_ranks_need_no_submitter_checkout(self):
+        env = self.root / "compute"
+        venv.EnvBuilder(symlinks=True, with_pip=False).create(env)
+        python = str(env / "bin/python")
+        site = subprocess.check_output(
+            [python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+            text=True,
+        ).strip()
+        shutil.copytree(
+            Path(ranks.__file__).resolve().parents[1],
+            Path(site) / "praxic_evidence",
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+        self.config["classes"][0].update(python=python, installed=True)
+        _, report = self.submit()
+        self.assertEqual((report["reason"], report["status"]), ("complete", "succeeded"))
+        worker = report["jobs"][0]["worker_command"]
+        self.assertEqual(worker[:5], [python, "-I", "-B", "-m", "praxic_evidence"])
+        self.assertNotIn(ranks._SOURCE, worker)
+        (step,) = self.calls("srun")
+        self.assertEqual(step["command"][0], python)
+        self.assertNotIn("sys.path", step["command"][-2])
+        published = self.cli("publish", self.spool)
+        shutil.rmtree(env)
+        self.assertEqual(self.cli("inspect", published["id"]), published)
 
     def test_two_node_step_runs_publishes_and_verifies_offline(self):
         # The decision runs on the batch host of a two-node worker, without srun.
@@ -450,11 +479,19 @@ class MultiNodePool(unittest.TestCase):
         second["id"], second["step"]["name"] = "twin", "twin"
         self.config["tasks"].append(second)
 
+        def generation():
+            (worker,) = (self.spool / "leases").iterdir()
+            return Lease(Pool(self.spool), worker.name).generation()
+
+        before = None
+
         def cancel():
+            nonlocal before
             for _ in range(1500):
                 if len(list(self.spool.glob("steps/*/ranks/[01]"))) == 4:
                     break
                 time.sleep(0.01)
+            before = generation()
             Pool(self.spool).cancel(reason="stop both steps", force=True)
 
         thread = threading.Thread(target=cancel)
@@ -465,9 +502,9 @@ class MultiNodePool(unittest.TestCase):
         timeline = (self.bin / "timeline").read_text().splitlines()
         self.assertEqual([line.split()[0] for line in timeline], ["start", "start", "end", "end"])
         ops = [e["op"] for e in Pool(self.spool)._read().history]
-        self.assertGreaterEqual(
-            ops[ops.index("cancel") : ops.index("finish")].count("heartbeat"), 2
-        )
+        self.assertNotIn("heartbeat", ops)
+        self.assertIsNotNone(before)
+        self.assertGreaterEqual(generation() - before, 2)
         self.assertEqual(list((self.spool / "steps").iterdir()), [])
 
     def test_worker_cancels_the_step_of_a_killed_wrapper(self):
