@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from praxic_evidence import client as px
-from praxic_evidence import lean_sandbox
+from praxic_evidence import lean_drafts, lean_sandbox
 
 TOOLCHAIN = os.environ.get("PRAXIC_LEAN_TOOLCHAIN")
 
@@ -32,8 +32,7 @@ class Drafts(unittest.TestCase):
                 self.p.lean.check_drafts(self.base, ["replacement"], toolchain=self.base)
             self.assertEqual(path.read_text(), "original")
 
-    def run_batch(self, output):
-        headers = b'{"imports":[{"errors":[],"result":{"imports":[]}}]}'
+    def run_batch(self, outputs):
         candidates = ['#eval IO.print "ok"', "example : False := by decide"]
         with (
             patch("os.getuid", return_value=1000),
@@ -41,11 +40,28 @@ class Drafts(unittest.TestCase):
             patch("subprocess.run") as run,
             patch.object(lean_sandbox, "inspector", side_effect=AssertionError("unexpected check")),
         ):
-            run.side_effect = [
-                subprocess.CompletedProcess([], 0, lean_sandbox.VERSION, b""),
-                subprocess.CompletedProcess([], 0, headers, b""),
-                output,
-            ]
+
+            def execute(cmd, *, stdout, stderr, **kwargs):
+                self.assertIn("--unshare-all", cmd)
+                self.assertNotIn("--bind", cmd)
+                if "--version" in cmd:
+                    stdout.write(lean_sandbox.VERSION)
+                elif "--deps-json" in cmd:
+                    stdout.write(b'{"imports":[{"errors":[],"result":{"imports":[]}}]}')
+                elif "build" in cmd:
+                    stdout.write(b"2\nab-\n-\n-\n1\ni")
+                else:
+                    self.assertIn("/tmp/project/Data.olean", cmd)
+                    self.assertIn("/tmp/project/Draft.lean", cmd)
+                    self.assertNotIn(candidates[0], cmd)
+                    result = outputs.pop(0)
+                    if isinstance(result, Exception):
+                        raise result
+                    stdout.write(result[0])
+                    stderr.write(result[1])
+                return subprocess.CompletedProcess(cmd, 0)
+
+            run.side_effect = execute
             reply = self.p.request(
                 {
                     "schema": px.SCHEMA,
@@ -57,38 +73,107 @@ class Drafts(unittest.TestCase):
                     },
                 }
             )
-            self.assertEqual(run.call_count, 3)
-            command = run.call_args.args[0]
-            self.assertIn("--unshare-all", command)
-            self.assertEqual(command[-4:], ["Data.lean", "--", ".drafts/0", ".drafts/1"])
-            self.assertNotIn(candidates[0], command)
+            self.assertEqual(run.call_count, 5)
             return reply
 
-    def test_single_sandbox_and_ordered_compiler_output(self):
-        reply = self.run_batch(
-            subprocess.CompletedProcess([], 0, b"\0".join([b"ok", b"0", b"error", b"1", b""]), b"")
-        )
+    def test_one_build_separate_sandboxes_and_ordered_compiler_output(self):
+        reply = self.run_batch([(b"0", b"ok\x00"), (b"1", b"error")])
         self.assertEqual(reply.exit_code, 0)
         self.assertEqual(
             reply.result,
-            [{"compiled": True, "output": "ok"}, {"compiled": False, "output": "error"}],
+            [{"compiled": True, "output": "ok\x00"}, {"compiled": False, "output": "error"}],
         )
 
     def test_no_partial_results_on_failure(self):
         for result, code in (
             (subprocess.TimeoutExpired("lean", 90), "lean_timeout"),
-            (subprocess.CompletedProcess([], 1, b"", b"bad dependency"), "lean_import"),
-            (
-                subprocess.CompletedProcess(
-                    [], 0, b"\0".join([b"extra", b"marker", b"0", b"error", b"1", b""]), b""
-                ),
-                "lean_import",
-            ),
+            ((b"139", b"compiler crash"), "lean_import"),
+            (OSError("cannot start sandbox"), "lean_unavailable"),
         ):
             with self.subTest(code=code):
-                reply = self.run_batch(result)
+                reply = self.run_batch([(b"0", b""), result])
                 self.assertEqual(reply.causes[0].code, code)
                 self.assertNotIn("result", reply)
+
+    def test_reject_incomplete_or_extra_base_outputs(self):
+        for data in (b"-\n", b"100\nab", b"0\n", b"2\nabextra", b"bad\n", b"9999999999\n"):
+            with self.subTest(data=data), self.assertRaises(px.Error):
+                lean_drafts._products(["Data.olean"], data)
+
+    def test_output_limit(self):
+        with patch.object(lean_sandbox, "FILE_LIMIT", 128):
+            reply = self.run_batch([(b"0", b"ok"), (b"0", b"x" * 128)])
+            self.assertEqual(reply.causes[0].code, "lean_output_limit")
+
+    def test_reuse_reset_close_and_recovery(self):
+        with (
+            patch.object(lean_drafts, "_build", return_value={}) as build,
+            patch.object(lean_drafts, "_check", return_value=px.Report(compiled=True)) as check,
+            self.p.lean.draft_session(self.base, toolchain=self.base) as session,
+        ):
+            session.check("one")
+            session.check("two")
+            self.assertEqual(build.call_count, 1)
+            session.reset()
+            session.check("three")
+            self.assertEqual(build.call_count, 2)
+            check.side_effect = subprocess.TimeoutExpired("lean", 90)
+            with self.assertRaises(px.Error) as caught:
+                session.check("four")
+            self.assertEqual(caught.exception.code, "lean_timeout")
+            check.side_effect = None
+            session.check("retry")
+            self.assertEqual(build.call_count, 3)
+            config = self.base / "lakefile.toml"
+            config.write_text('name = "test"')
+            session.check("new config")
+            config.unlink()
+            session.check("removed config")
+            self.assertEqual(build.call_count, 5)
+            library = self.base / ".lake/packages/sensor/.lake/build/lib/lean/Probe.olean"
+            library.parent.mkdir(parents=True)
+            for data in [b"v1", b"v1", b"v2"]:
+                library.write_bytes(data)
+                session.check("library")
+            self.assertEqual(build.call_count, 7)
+        session.close()
+        with self.assertRaisesRegex(px.Error, "closed"):
+            session.check("after exit")
+
+    @unittest.skipUnless(TOOLCHAIN, "requires Lean")
+    def test_adaptive_checks_with_private_modules_and_a_real_draft_file(self):
+        (self.base / "Data.lean").write_text(
+            "module\nprivate def secret : Nat := 42\npublic def answer := secret\n"
+        )
+        prefix = "import Data\n"
+        with (
+            patch.object(lean_drafts, "_build", wraps=lean_drafts._build) as build,
+            self.p.lean.draft_session(self.base, toolchain=TOOLCHAIN) as session,
+        ):
+            probe = session.check(
+                prefix + '#eval answer\n#eval (System.FilePath.mk "Draft.lean").pathExists\n'
+            )
+            self.assertTrue(probe.compiled, probe.output)
+            number, exists = probe.output.splitlines()
+            self.assertEqual(exists, "true")
+            result = session.check(prefix + f"theorem t : answer = {int(number)} := by decide\n")
+            self.assertTrue(result.compiled, result.output)
+            self.assertEqual(build.call_count, 1)
+        self.assertFalse((self.base / "Draft.lean").exists())
+
+    @unittest.skipUnless(TOOLCHAIN, "requires Lean")
+    def test_rejected_drafts_cannot_leave_files_or_modify_the_base(self):
+        candidates = [
+            'import Data\n#eval IO.FS.writeFile "scratch" "yes"\nexample : False := True.intro',
+            'import Data\n#eval IO.FS.readFile "scratch"',
+            'import Data\n#eval IO.FS.writeFile "Data.olean" "overwrite"',
+            "import Data\nexample : True := True.intro",
+        ]
+        batch = self.p.lean.check_drafts(self.base, candidates, toolchain=TOOLCHAIN)
+        self.assertEqual([x.compiled for x in batch], [False, False, False, True])
+        self.assertIn("scratch", batch[1].output)
+        self.assertIn("Data.olean", batch[2].output)
+        self.assertEqual(list(self.base.iterdir()), [self.base / "Data.lean"])
 
     @unittest.skipUnless(TOOLCHAIN, "requires Lean")
     def test_feedback_then_one_clean_import_for_two_goals(self):
@@ -124,9 +209,17 @@ class Drafts(unittest.TestCase):
             'theorem claim : (include_str ".." / "Data.lean") = "-- yes" := by decide\n'
         )
         source = "import Sub.Claim\ntheorem derived : True := True.intro\n"
-        (draft,) = self.p.lean.check_drafts(self.base, [source], toolchain=TOOLCHAIN)
-        self.assertTrue(draft.compiled, draft.output)
-        (self.base / "Data.lean").write_text("-- no")
+        path = self.base / "Data.lean"
+        with self.p.lean.draft_session(self.base, toolchain=TOOLCHAIN) as session:
+            self.assertTrue(session.check(source).compiled)
+            st = path.stat()
+            path.write_text("-- nay")
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+            with self.assertRaisesRegex(px.Error, "Claim.lean"):
+                session.check(source)
+            path.write_text("-- yes")
+            self.assertTrue(session.check(source).compiled)
+        path.write_text("-- no")
         (self.base / "Draft.lean").write_text(source)
         with self.assertRaisesRegex(px.Error, "Claim.lean") as caught:
             self.p.lean.import_project(self.base, toolchain=TOOLCHAIN)

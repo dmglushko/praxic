@@ -27,7 +27,9 @@ offline sandbox with no project inputs. A Python process keeps the compiled
 program in memory for the last release path and inspector source it used.
 Each new CLI process pays this setup cost again. The project sandbox mounts
 the program and sources read-only, sets `LEAN_SYSROOT=/lean` and has no
-network access. No compiled project or proof result survives the sandbox.
+network access. Import and replay reuse no project build products.
+[Draft sessions](exchange.md#adapt-a-proof-after-each-diagnostic) can keep
+compiled base modules in memory for feedback only.
 
 ## Prove one statement with a term
 

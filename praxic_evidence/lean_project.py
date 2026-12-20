@@ -14,7 +14,7 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
 from . import lean_sandbox
-from .records import nonempty, require
+from .records import require
 from .store import Error, canonical, parse
 
 PROTOCOL = "lean-project/v1"
@@ -315,6 +315,22 @@ def require_toolchain(toolchain):
             raise Error("lean_unavailable", f"Cannot start Lean. {exc}") from exc
 
 
+def environment(files):
+    roots = {_library_root(Path(p)) for p in files if p.startswith(".lake/")}
+    return {**lean_sandbox.ENV, "LEAN_PATH": ":".join(["/lean/lib/lean", ".", *sorted(roots)])}
+
+
+def build_order(names, run):
+    """Check the pinned release and use Lean's parser to order local modules."""
+    if run("lean", "--version", stage="toolchain").strip() != lean_sandbox.VERSION:
+        failure = Error("lean_version", f"Expected {lean_sandbox.TOOLCHAIN}")
+        failure.diagnostics = {**_summary("toolchain", []), "outcome": "toolchain"}
+        raise failure
+    headers = run("lean", "--deps-json", *names.values(), stage="imports")
+    order = _order(names, parse(headers))
+    return {m: names[m] for m in order}
+
+
 @contextmanager
 def _workspace(files, toolchain, timeout, extra):
     """Prepare a fresh sandbox and ask the pinned compiler for local build order."""
@@ -323,7 +339,7 @@ def _workspace(files, toolchain, timeout, extra):
     with tempfile.TemporaryDirectory(prefix="praxic-import-") as directory:
         project = Path(directory)
         try:
-            roots = {_library_root(Path(p)) for p in files if p.startswith(".lake/")}
+            env = environment(files)
             toolchain = Path(toolchain).resolve(strict=True)
             sandbox = lean_sandbox.command(toolchain, project, {**files, **extra})
 
@@ -334,10 +350,7 @@ def _workspace(files, toolchain, timeout, extra):
                     check=False,
                     cwd=project,
                     input=inspector,
-                    env={
-                        **lean_sandbox.ENV,
-                        "LEAN_PATH": ":".join(["/lean/lib/lean", ".", *sorted(roots)]),
-                    },
+                    env=env,
                     capture_output=True,
                     timeout=max(0, deadline - time.monotonic()),
                 )
@@ -351,13 +364,7 @@ def _workspace(files, toolchain, timeout, extra):
                     raise failure
                 return proc.stdout
 
-            if run("lean", "--version", stage="toolchain").strip() != lean_sandbox.VERSION:
-                failure = Error("lean_version", f"Expected {lean_sandbox.TOOLCHAIN}")
-                failure.diagnostics = {**_summary("toolchain", []), "outcome": "toolchain"}
-                raise failure
-            headers = run("lean", "--deps-json", *names.values(), stage="imports")
-            order = _order(names, parse(headers))
-            yield run, {m: names[m] for m in order}, toolchain, deadline
+            yield run, build_order(names, run), toolchain, deadline
         except subprocess.TimeoutExpired as exc:
             failure = Error("lean_timeout", f"Lean project exceeded {timeout} seconds")
             partial = (exc.stderr or b"") + (exc.stdout or b"")
@@ -384,47 +391,3 @@ def inspect(files, toolchain, *, goals=(), timeout=lean_sandbox.TIMEOUT):
             "/bin/sh", "-ec", _BUILD, "build", *names.values(), "--", *names, inspector=inspector
         )
         return _report(parse(output), names)
-
-
-# Each candidate is a new Lean process. Only the base modules produce build
-# artifacts. NUL separates compiler output from exit codes, even for #eval
-# output without a trailing newline. Reject ambiguous output for the whole batch.
-_DRAFTS = (
-    _COMPILE
-    + r"""
-for draft in "$@"; do
-    status=0
-    lean --stdin Draft.lean < "$draft" 2>&1 || status=$?
-    printf '\000%s\000' "$status"
-done
-"""
-)
-
-
-def check_drafts(directory, candidates, *, toolchain):
-    """Compile alternatives for a new Draft.lean against one disposable build.
-
-    Supply a sequence of complete module texts. Results are compiler feedback
-    only, in input order. Import the chosen source separately for verification.
-    """
-    require(
-        isinstance(candidates, (list, tuple)) and candidates and all(map(nonempty, candidates)),
-        "Supply a nonempty list of Lean module texts",
-    )
-    files = sources(directory)
-    require("Draft.lean" not in files, "Draft.lean already exists in the base project")
-    extra = {f".drafts/{i}": text.encode() for i, text in enumerate(candidates)}
-    with _workspace(files, toolchain, lean_sandbox.TIMEOUT, extra) as (run, names, _, _):
-        output = run("/bin/sh", "-ec", _DRAFTS, "drafts", *names.values(), "--", *extra)
-    parts = output.split(b"\0")
-    require(
-        len(parts) == 2 * len(candidates) + 1
-        and not parts[-1]
-        and all(code in (b"0", b"1") for code in parts[1::2]),
-        "Unexpected Lean draft output",
-        "lean_import",
-    )
-    return [
-        {"compiled": code == b"0", "output": _clip(text.decode(errors="replace"))}
-        for text, code in zip(parts[:-1:2], parts[1::2], strict=True)
-    ]

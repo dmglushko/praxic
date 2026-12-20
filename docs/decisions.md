@@ -650,6 +650,9 @@ only.
 
 ## D32. Share Lean builds only within a batch of drafts
 
+[D33](#d33-reuse-a-read-only-base-across-draft-checks) extends reuse across
+calls and isolates the candidates in a batch.
+
 **Adopted.** [Draft checks](exchange.md#try-several-proofs-or-group-known-targets)
 compile the base once for several alternatives. They return compiler messages
 and leave no records. Import still rebuilds all local modules and runs the
@@ -669,3 +672,17 @@ the experimental draft script and 2.79 with the public helper. Six rounds
 rotated all three paths. Each started with an exported goal and a prepared
 inspector, included fresh final import and produced the same project ID.
 Skip drafting for a known solution to avoid compiling it twice.
+
+## D33. Reuse a read-only base across draft checks
+
+**Adopted.** A [Python draft session](exchange.md#adapt-a-proof-after-each-diagnostic)
+builds the captured base once and checks each alternative in a fresh sandbox.
+The earlier batch let a rejected draft leave files for its successor. Separate
+sandboxes prevent that, and a real candidate file supports code that checks
+its own path. Import and replay have no access to the session.
+
+In the [prototype study](lean-incremental-study.md), reusing the base paid
+off after two failed attempts on a small example. Rebuilding the base from
+scratch on any captured change avoids tracking undeclared dependencies.
+Keep the session local to one Python process. Revisit the cost of copying
+base files if measurements on larger projects show that it dominates.

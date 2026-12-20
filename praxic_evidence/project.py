@@ -11,8 +11,8 @@ from . import (
     bindings,
     dispatch,
     inspection,
+    lean_drafts,
     lean_graph,
-    lean_project,
     lean_sandbox,
     science_lean,
     selection,
@@ -201,9 +201,14 @@ class Lean:
             )
         )
 
+    def draft_session(self, directory, *, toolchain):
+        """Reuse a disposable base build across adaptive checks in this Python process."""
+        return lean_drafts.DraftSession(directory, toolchain=toolchain)
+
     def check_drafts(self, directory, candidates, *, toolchain):
         """Get compiler feedback on alternative modules without creating evidence."""
-        return report(lean_project.check_drafts(directory, candidates, toolchain=toolchain))
+        with self.draft_session(directory, toolchain=toolchain) as session:
+            return session.check_drafts(candidates)
 
     def import_project(
         self, path, *, toolchain, scope=None, targets=None, reasoning=None, record_failure=False
