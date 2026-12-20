@@ -3,6 +3,7 @@
 from .assessment import SCHEMA, GateError, Report
 from .dispatch import Stage
 from .policy import Policy
+from .pool import Pool, Resources, Task, WorkerClass
 from .project import (
     Artifact,
     Assumption,
@@ -41,15 +42,19 @@ __all__ = [
     "GateError",
     "Plan",
     "Policy",
+    "Pool",
     "Project",
     "Proof",
     "Reading",
     "Ref",
     "Report",
+    "Resources",
     "Run",
     "Selection",
     "Stage",
     "Statement",
+    "Task",
+    "WorkerClass",
     "column",
     "decimal",
     "fact",

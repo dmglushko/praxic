@@ -558,6 +558,29 @@ class Submission:
         )
 
 
+def validate_probes(probes):
+    """Validate worker-side paths without requiring them on the submission host."""
+    require(
+        probes is None or isinstance(probes, dict) and probes.keys() <= {"libraries", "spack"},
+        "Unknown worker probes",
+    )
+    probes = probes or {}
+    paths = probes.get("libraries", {})
+    require(
+        isinstance(paths, dict)
+        and all(nonempty(k) and nonempty(v) and Path(v).is_absolute() for k, v in paths.items()),
+        "Invalid library paths",
+    )
+    if "spack" in probes:
+        binding = probes["spack"]
+        require(
+            isinstance(binding, list)
+            and len(binding) == 2
+            and all(nonempty(v) and Path(v).is_absolute() for v in binding),
+            "Expected an absolute Spack manifest and solver path",
+        )
+
+
 def validate(stages, engine, policy, jobs, stage_seconds):
     """Validate a graph, including historical records, without launching a worker."""
     require(engine in RECORDED_ENGINES, f"Unknown workflow manager {engine}")
@@ -576,30 +599,12 @@ def validate(stages, engine, policy, jobs, stage_seconds):
             not {"cache", "cache_name", "observed", "refresh_reason"}.intersection(step),
             "Use the policy to control reuse and observation",
         )
-        require(
-            stage.probes is None
-            or isinstance(stage.probes, dict)
-            and stage.probes.keys() <= {"libraries", "spack"},
-            "Unknown worker probes",
-        )
-        probes = stage.probes or {}
-        paths = probes.get("libraries", {})
-        require(
-            isinstance(paths, dict)
-            and all(
-                nonempty(k) and nonempty(v) and Path(v).is_absolute() for k, v in paths.items()
-            ),
-            "Invalid library paths",
-        )
-        if "spack" in probes:
-            binding = probes["spack"]
-            require(
-                isinstance(binding, list)
-                and len(binding) == 2
-                and all(nonempty(v) and Path(v).is_absolute() for v in binding),
-                "Expected an absolute Spack manifest and solver path",
-            )
+        validate_probes(stage.probes)
         rule = policy.reuse.get(step.get("name"), policy.reuse.get("*", {}))
+        require(
+            "cache_name" not in rule and rule.get("mode") != "refresh",
+            "Use a native pool or an ordered workflow for named or refreshed cache bindings",
+        )
         cache = "off" if rule.get("mode", "fresh") == "fresh" else "use"
         flow_spec.validate({**step, "cache": cache}, previous)
         previous[stage.id] = set(step.get("outputs", []))

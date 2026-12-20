@@ -7,12 +7,22 @@ import secrets
 import time
 from dataclasses import replace
 
+from .. import flow_cache
 from ..engines import scheduling
 from .state import SECOND
 
 
-def _slot(state, wid, index, now, mono):
+def _slot(state, wid, index, now, mono, held=()):
     w = state.workers[wid]
+    groups = state.domains(wid)
+    node = {cpu: i for i, group in enumerate(groups) for cpu in group}
+
+    def per_node(cpus):
+        counts = [0] * len(groups)
+        for cpu in cpus:
+            counts[node[cpu]] += 1
+        return tuple(counts)
+
     active = []
     for name, a in state.running.items():
         if a["worker"] != wid:
@@ -31,6 +41,7 @@ def _slot(state, wid, index, now, mono):
                 a["memory"],
                 len(a["devices"]),
                 a["exclusive"],
+                per_node(a["cpus"]),
             )
         )
     cpus, devices, memory = state.free(wid)
@@ -46,6 +57,9 @@ def _slot(state, wid, index, now, mono):
         not active,
         remaining,
         tuple(active),
+        tuple(len(group) for group in groups),
+        per_node(cpus),
+        wid in held,
     )
 
 
@@ -54,15 +68,17 @@ def snapshot(state, *, owner=None, pending=(), exclude=(), local=False):
     now = time.time()
     tokens = [k for k, w in state.live.items() if w["state"] == "active"]
     mono = time.monotonic_ns() if owner else None
+    held = state.held()
     slots = {
-        i: _slot(state, wid, i, now, mono if wid == owner else None) for i, wid in enumerate(tokens)
+        i: _slot(state, wid, i, now, mono if wid == owner else None, held)
+        for i, wid in enumerate(tokens)
     }
     ready = {}
     graph, estimates = {}, {}
     for name, task in state.waiting.items():
         graph[name], estimates[name] = tuple(task.dependencies), task.resources.seconds
     for name in state.ready:
-        if name in exclude or state.stopped:
+        if name in exclude or state.stopped or not state.affordable(name):
             continue
         task = state.tasks[name]
         row = state.nodes[name]
@@ -74,6 +90,10 @@ def snapshot(state, *, owner=None, pending=(), exclude=(), local=False):
                 i for i, key in enumerate(tokens) if state.workers[key]["host"] == r.host
             )
         deciding = row["status"] == "deciding"
+        # A decision is ordinary Python. Only the command follows its upstream allocation.
+        if not deciding and (pin := state.pinned(name)) is not None:
+            here = frozenset(i for i, key in enumerate(tokens) if key == pin)
+            eligible = here if eligible is None else eligible & here
         ready[name] = scheduling.TaskView(
             name,
             "@expand" if deciding else task.step["name"],
@@ -87,6 +107,9 @@ def snapshot(state, *, owner=None, pending=(), exclude=(), local=False):
             len(row["attempts"]),
             0 if deciding else row["min_runtime"],
             eligible,
+            numa=r.numa,
+            worker_class=r.worker_class,
+            nodes=r.nodes,
         )
     # A new allocation needs positive startup time. Use the same admission
     # boundary as Resources.fits when choosing among fresh live workers.
@@ -115,7 +138,7 @@ def plan(state, pending=(), *, local_classes=None):
     if local_classes is not None:
         view = replace(view, classes={k: v for k, v in view.classes.items() if k in local_classes})
     decision = scheduling.decide(view, _policy(state))
-    budget = state.manifest["max_allocations"] - len(state.workers) - len(pending)
+    budget = state.budget.max_allocations - len(state.workers) - len(pending)
     return {
         "launch": list(decision.launch[: max(0, budget)]) if not state.complete else [],
         "retire": [tokens[i] for i in decision.retire],
@@ -129,8 +152,8 @@ def plan(state, pending=(), *, local_classes=None):
 def _followers(state, wid, cpus, devices):
     """Find every in-flight match in one pass for this worker's free resources.
 
-    The argv check is only an index. A task may wait only after comparing
-    its complete identity on this particular CPU and device assignment.
+    The argv check is only an index for content slots. A named slot can
+    have a pending writer with entirely different command arguments.
     """
     if not state.producing:
         return set()
@@ -143,19 +166,29 @@ def _followers(state, wid, cpus, devices):
         r = task.resources
         if (
             state.nodes[name]["status"] == "deciding"
-            or tuple(task.step["argv"]) not in commands
-            or r.cores > len(cpus)
-            or r.gpu > len(devices)
+            or (
+                tuple(task.step["argv"]) not in commands
+                and "cache_name"
+                not in state.policy.reuse.get(task.step["name"], state.policy.reuse.get("*", {}))
+            )
+            or r.worker_class not in (None, state.workers[wid]["class"])
+            or r.nodes != state.classes[state.workers[wid]["class"]].nodes
+            or state.pinned(name) not in (None, wid)
+            or (assigned := state.assign(name, wid, cpus, devices)) is None
         ):
             continue
-        _, policy, key = state.identify(name, wid, cpus[: r.cores], devices[: r.gpu])
-        if policy["cache"] != "off" and not policy["missing"] and key in state.producing:
+        req, policy, key = state.identify(name, wid, *assigned)
+        if (
+            policy["cache"] != "off"
+            and not policy["missing"]
+            and flow_cache.pool_slot(req, key) in state.producing
+        ):
             skipped.add(name)
     state.followers[wid] = skipped
     return skipped
 
 
-def proposal(state, wid, *, pending=()):
+def proposal(state, wid, *, pending=(), exclude=()):
     """Offer one operation against exactly the current journal head."""
     if not state.ready or state.stopped:
         return None
@@ -163,9 +196,16 @@ def proposal(state, wid, *, pending=()):
     mixed = len(state.classes) > 1
     if (not cpus or not memory) and not mixed:
         return None
-    skipped = _followers(state, wid, cpus, devices)
-    if len(skipped) == len(state.ready):
-        return None
+    skipped = _followers(state, wid, cpus, devices).union(exclude)
+    while len(skipped) < len(state.ready):
+        size = len(skipped)
+        event = _select(state, wid, cpus, devices, mixed, pending, skipped)
+        if len(skipped) == size:
+            return event
+    return None
+
+
+def _select(state, wid, cpus, devices, mixed, pending, skipped):
     tokens, view = snapshot(state, owner=wid, exclude=skipped, pending=pending)
     owner = tokens.index(wid)
     decision = scheduling.decide(view, _policy(state, planning=mixed))
@@ -188,7 +228,14 @@ def proposal(state, wid, *, pending=()):
         return None
     name = starts[0]
     r = state.resources(name)
-    event, _, _ = state.offer(name, wid, cpus, devices)
+    if state.assign(name, wid, cpus, devices) is None:
+        skipped.add(name)
+        return None
+    event, _, _ = state.offer(name, wid, cpus, devices, collect=True)
+    if event is None:
+        # A match depending on a live probe is knowable only after placement.
+        skipped.add(name)
+        return None
     if event["op"] == "start":
         event["token"] = secrets.token_hex(16)
     mono = time.monotonic_ns()

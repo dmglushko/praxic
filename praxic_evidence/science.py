@@ -342,6 +342,24 @@ class Science:
             stage_seconds=stage_seconds,
         )
 
+    def pool_plan(self, text, *, tasks, classes, allocation_limit, scope, cwd, **options):
+        """Save a native experiment with its sources and decision program, without submitting."""
+        from .pool.experiments import create
+
+        require(nonempty(text), "Describe the experiment")
+        _scope(scope)
+        self._init()
+        return create(
+            self,
+            text,
+            scope=scope,
+            tasks=tasks,
+            classes=classes,
+            cwd=cwd,
+            allocation_limit=allocation_limit,
+            **options,
+        )
+
     def open_experiment(self, key):
         """Return a saved plan for inspection or explicit execution."""
         row = typed(self.store, key, experiments.KIND)

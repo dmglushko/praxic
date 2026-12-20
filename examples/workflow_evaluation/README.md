@@ -247,7 +247,8 @@ exceed that limit. Keep the rest of the test suite outside that scope.
 ## Native results
 
 These are functional checks of the changes based on `da0c632` on Linux.
-Local runs used Python 3.14.4 and DelftBlue used Python 3.11.9.
+Local runs used Python 3.14.4. DelftBlue trials used Python 3.11.9
+and a generic x86-64-v3 build of Python 3.13.0.
 The baseline below is historical. No timing
 ranking follows from these trials.
 
@@ -271,8 +272,52 @@ The independent check matched all eight output files, worker CPU masks,
 job logs and `sacct` records. Compute nodes saw a BeeGFS queue. The SQLite
 project stayed on the login host's local disk until copied for inspection.
 Loss at eight simultaneous allocations was exercised on the isolated
-Slurm host. A production run of that size, GPU scheduling on DelftBlue
-and recovery during a network partition remain unmeasured.
+Slurm host.
+
+### DelftBlue follow-up
+
+The larger trial staged the oracle's mesh as an input so that all 16
+probes were initially ready. They discovered 55 leaves. This separate
+cluster check therefore required 71 commands. The fixed live suite
+still runs its own mesh command. Each Slurm job requested one CPU and
+384 MiB for one minute, with a cap of four jobs per partition and eight
+overall. The probe tasks requested single-node NUMA placement and a
+specific worker class.
+
+The first eight jobs finished 27 commands. A job that joined between
+scheduler checks could still count as pending and trigger an early
+drain. A snapshot taken during that round published 24 results.
+After correcting the count and raising the lifetime limit from eight
+to sixteen, the next eight jobs ran concurrently on four hosts, doing
+five or six commands each. Every launch marker appeared exactly once,
+all 71 outputs matched the oracle and all 24 early records matched the
+final ones. The queue retained 414 files and 333,789 bytes, including
+217 journal entries totalling 179,188 bytes. Across the 44 resumed
+commands, the median time from claim to result excluding the command
+itself was 470 ms. This includes process startup, staging and capture.
+The measurement does not isolate filesystem latency or peak metadata
+traffic.
+
+Four smaller checks used the same storage arrangement.
+
+* An Open MPI reduction with `srun --mpi=pmix` ran one rank on each of
+  two hosts. Rank 0 wrote the expected count and sum, `2 3`. PMIx emitted
+  a nonfatal warning about its munge component.
+* A Tesla V100S allocation used `--gpus-per-task=tesla_v100s:1`. The
+  command's mask matched the UUID reported by the CUDA driver. An earlier
+  worker using a CPU-specific Python build exited with an illegal
+  instruction before joining. The GPU check measured placement and
+  inventory only. The kernel test above ran locally.
+* Killing a worker while a repeatable command ran left a lost attempt.
+  The first allocation exhausted the budget. A recorded increase to two
+  allowed a replacement worker to return the expected bytes.
+* Both `squeue` and plain-text `scontrol` identified a running job.
+  Cancelling the pool sent a filtered `USR1` request. The active command
+  finished, its child never started and the batch job exited zero.
+
+The published snapshots matched offline inspection on a separate Linux
+host. Production-scale profiling and recovery during a network partition
+remain unmeasured.
 
 ## Baseline and remaining decisions
 
@@ -300,7 +345,7 @@ missing measurement.
 
 Before choosing a backend, measure both under the same real allocation
 policy and budget. Review the observed trade-offs after the trials. Multi-host
-partitions, sustained disk exhaustion, cross-submission deduplication, randomized
+partitions, sustained disk exhaustion, randomized
 crash campaigns and large-scale resource profiling remain open. After
 both candidates meet the gates, give independent maintainers a held-out
 change under equal budgets. Record elapsed time, token use, files and

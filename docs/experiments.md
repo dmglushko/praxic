@@ -116,6 +116,82 @@ support. A checked deduction from them stays in history, and another
 valid argument may still support the same statement. Replacing a plan
 never silently redirects a proof to the replacement.
 
+## Save a native pool
+
+Use a [worker pool](pools.md) when a decision can add tasks or a run
+needs several allocations. The same project client can save the recipe,
+run it locally and reopen a result. From the repository root, try the
+[cooling study](../examples/workflow/README.md).
+
+```python
+from pathlib import Path
+from praxic_evidence import client as px
+
+source = Path("examples/workflow").resolve()
+project = px.open("my-study", study="temperature")
+seed = px.Task("seed", {
+    "name": "cool",
+    "argv": ["/usr/bin/python3", "-B", "cool.py", "1"],
+    "code": ["cool.py"],
+    "files": ["state.json"],
+    "outputs": ["next.json"],
+    "conditions": {"stop_at": 8},
+}, repeatable=True, expand=True)
+plan = project.pool_plan(
+    "Find the first reading at or below 8",
+    scope="Cooling from 128 millikelvin above ambient",
+    cwd=source, tasks=[seed], expand=source / "branches.py",
+    classes=[px.WorkerClass("cpu", 1, 256)],
+    allocation_limit=2, max_tasks=8,
+    policy=px.Policy(reuse={"cool": {"mode": "content"}}),
+)
+print(plan.id, plan.preview().limits)
+
+saved = px.open("my-study").get(plan.id)
+run = saved.run("local-1")
+print(run.report().counts)
+print(run.file("seed", "next.json").read_bytes())
+print(saved.history())
+```
+
+Saving captures the task definitions, decision program, class settings,
+limits, policy, source files and runtime fingerprints. Declare extra source
+paths under `sources` and extra absolute executables under `runtimes` when
+a decision can introduce them. Passing a scoped `File` as a step input
+retains its interpretation as a premise. Workers stage the underlying
+artifact. Withdrawing the input or the plan affects the status of derived
+results. Offline inspection checks each submission against its saved
+recipe, including the decision digest and resources.
+
+Each submission name selects one queue and one snapshot of reusable
+evidence. The default local queue lives under `PROJECT/pools/`. If you pass
+`directory=`, supply the same directory on resume. Local execution uses a
+600-second launcher timeout by default. Change it with `timeout=` or
+prepare a queue and manage workers separately. A published failed run
+appears in history even though `run` raises an error. Each history entry
+includes the queue directory and a `publications` mapping from run IDs to
+statuses. Reopening a published result by ID needs no queue. For a new
+policy or concurrency limit, use
+`saved.configure(policy=..., allocation_limit=...)` and a new run name.
+
+For Slurm, call `saved.prepare_pool("batch-1", directory=queue)` on the
+evidence host. Start workers with [pool submit](pools.md#slurm).
+`saved.open_pool("batch-1").status()` reads the existing queue.
+`project.publish_pool(queue, partial=True)` imports a snapshot for early
+analysis. Once the jobs settle, `project.publish_pool(queue)` imports
+the final run. Both return a `Run`. Use `run.report()` to distinguish a
+partial publication from a complete result. Reproduction on a local copy
+requires a complete successful run and checks the dynamic task and
+output names before comparing bytes.
+
+`Science.pool_plan` accepts task objects and record IDs. Reopen it with
+`Science.open_experiment`. The JSON API accepts the same task and class
+objects as a pool JSON plan. See `praxic api --describe pool_plan`.
+`prepare_pool` and `open_pool` take a plan ID as `root` and a submission
+`name`. They return the submission ID, directory and saved status.
+`publish_pool` accepts the directory. Use `launch`, `history`, `run_report`
+and `run_file` as for a fixed graph.
+
 ## Command line
 
 The same project can be reopened from the command line. In a shell,
@@ -133,3 +209,19 @@ python3 -m praxic_evidence --root my-study science run "$key" --run-id another
 of a prior handoff. Runtime configuration and working files are read only
 when requested by the program or worker. Keep the separately supplied
 inventory digest with the conclusion ID.
+
+For a pool, save a JSON recipe with `pool save`. The file's optional
+`run_id` is ignored here. Assign names when launching or preparing.
+Use the returned plan ID as `key` below.
+
+```sh
+praxic --root my-study --study temperature --json pool save examples/workflow/pool.json \
+  --scope "Cooling from 128 millikelvin above ambient" --text "Cooling thresholds"
+praxic --root my-study science run "$key" --run-id local-2
+praxic --root my-study pool prepare-saved "$key" "$queue" --run-id batch-2
+praxic --root my-study science history "$key"
+```
+
+The last submission is ready for manual or Slurm workers. Preparing it
+does not start a job. Keep the queue outside `.praxic` and use a shared
+path for cluster workers.

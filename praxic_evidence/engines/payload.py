@@ -161,8 +161,20 @@ def check(request: dict, attempt: dict, cpus: list[int], devices: list[str]) -> 
     return expected
 
 
-def run(blobs, request: dict, attempt: dict, cpus: list[int], devices: list[str]) -> dict:
+def run(
+    blobs,
+    request: dict,
+    attempt: dict,
+    cpus: list[int],
+    devices: list[str],
+    *,
+    staging_root=None,
+    command=None,
+) -> dict:
     """Execute ``request`` once in this dedicated process and return its outcome.
+
+    ``staging_root`` and ``command`` pass through to the staging worker, for
+    a trusted launcher that runs the request on other nodes.
 
     Raises ``Error`` before running anything if the process is not
     single-threaded or the placement is invalid. Otherwise returns::
@@ -200,7 +212,15 @@ def run(blobs, request: dict, attempt: dict, cpus: list[int], devices: list[str]
     }
     before = _oom_kills()
     try:
-        fields = worker._execute(blobs, request, attempt, environment=expected, settle=_reap)
+        fields = worker._execute(
+            blobs,
+            request,
+            attempt,
+            environment=expected,
+            settle=_reap,
+            staging_root=staging_root,
+            command=command,
+        )
     except BaseException as exc:  # noqa: BLE001 - reported, never silently lost
         worker._block_signals()
         status = "interrupted" if isinstance(exc, worker._Stop) else "worker_error"

@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 from .assessment import SCHEMA, GateError, report
+from .pool import Pool, _freeze
 from .project import File, Ref, Selection
 from .records import require
 from .store import Error, canonical
@@ -29,6 +30,10 @@ OPERATIONS = frozenset(
         "reinterpret",
         "discredit",
         "plan",
+        "pool_plan",
+        "prepare_pool",
+        "open_pool",
+        "publish_pool",
         "preview",
         "history",
         "configure",
@@ -70,6 +75,12 @@ OPERATIONS = frozenset(
 
 
 def _wire(value):
+    if isinstance(value, Pool):
+        return {
+            "submission": value.submission,
+            "directory": str(value.directory),
+            "status": value.status(),
+        }
     if isinstance(value, Ref):
         row = value.record
         data = {"kind": row.kind, "id": value.id}
@@ -195,6 +206,14 @@ def describe(project, operation=None):
     result = {}
     for name in sorted(OPERATIONS) if operation is None else [operation]:
         params = inspect.signature(_method(project, name)).parameters
+        if name == "pool_plan":
+            # The public API forwards these optional settings to the pool recipe.
+            params = {k: v for k, v in params.items() if v.kind != inspect.Parameter.VAR_KEYWORD}
+            params.update(
+                (k, v)
+                for k, v in inspect.signature(_freeze).parameters.items()
+                if v.default is not inspect.Parameter.empty
+            )
         result[name] = {
             "required": [k for k, p in params.items() if p.default is inspect.Parameter.empty],
             "defaults": {
@@ -243,6 +262,8 @@ def execute(project, request):
             "required_for",
             "runs",
             "stages",
+            "tasks",
+            "classes",
         ):
             if key in args:
                 require(isinstance(args[key], list), f"{key} must be an array")

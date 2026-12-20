@@ -626,15 +626,42 @@ def preview(plan):
                 "message": state.get("issue") or f"Plan is {state['status']}",
             }
         )
-    try:
-        dispatch.require_local(row["engine"])
-    except Error as exc:
-        blockers.append({"code": exc.code, "message": str(exc)})
+    native = row["engine"] == "native"
+    if native:
+        from .pool import Task
+
+        frozen = row["pool"]
+        programs = {path: _executable(pin) for path, pin in frozen["programs"].items()}
+        initial = {t["step"]["argv"][0] for t in row["stages"]}
+        for path, check in programs.items():
+            if path not in initial and not (
+                check["present"] and check["target_matches"] and check["digest_matches"]
+            ):
+                blockers.append(
+                    {"code": "experiment_drift", "message": f"Changed branch executable {path}"}
+                )
+        limits = {
+            k: v for k, v in frozen.items() if k.startswith("max_") or k == "allocation_limit"
+        }
+    else:
+        try:
+            dispatch.require_local(row["engine"])
+        except Error as exc:
+            blockers.append({"code": exc.code, "message": str(exc)})
+        limits = {"jobs": row["jobs"], "stage_seconds": row["stage_seconds"]}
     policy = Policy(**row["policy"])
     stages = []
     for entry in row["stages"]:
-        stage = dispatch.Stage(**entry)
-        step, pin = stage.step, row["materials"][stage.id]
+        stage = Task.load(entry) if native else dispatch.Stage(**entry)
+        step = stage.step
+        if native:
+            pin = dict(frozen["programs"][step["argv"][0]])
+            for field, role in (("code", "code"), ("files", "inputs")):
+                pin[role] = [
+                    {"path": path, "blob": frozen["files"][path]} for path in step.get(field, [])
+                ]
+        else:
+            pin = row["materials"][stage.id]
         inputs = [_input(science, review, p, r) for p, r in step.get("inputs", {}).items()]
         for item in inputs:
             if item.get("status", "available") != "available" or item.get("discredits"):
@@ -646,7 +673,7 @@ def preview(plan):
                         "message": item.get("issue") or f"Input {item['id']} is unavailable",
                     }
                 )
-        check = _executable(pin)
+        check = programs[pin["executable"]] if native else _executable(pin)
         if not (check["present"] and check["target_matches"] and check["digest_matches"]):
             blockers.append(
                 {
@@ -686,8 +713,11 @@ def preview(plan):
                 "executable": check,
             }
         )
+        if native:
+            stages[-1].update({k: entry[k] for k in ("resources", "expand", "repeatable")})
     return {
         "plan": plan.id,
+        **({"pool": frozen, "executables": programs} if native else {}),
         "text": row["text"],
         "scope": row["scope"],
         "study": row["study"],
@@ -698,8 +728,7 @@ def preview(plan):
         "blockers": blockers,
         "policy": row["policy"],
         "limits": {
-            "jobs": row["jobs"],
-            "stage_seconds": row["stage_seconds"],
+            **limits,
             "launch_timeout": LAUNCH_TIMEOUT,
             "max_files": capture.MAX_FILES,
             "max_file_bytes": capture.MAX_FILE_BYTES,
@@ -763,6 +792,19 @@ def _diagnostics(plan, name):
         info["runs"] = sorted(
             r["id"] for r in view.by_kind["manager_run"] if r["submission"] == sub["id"]
         )
+        if sub["engine"] == "native":
+            info["directory"] = sub["directory"]
+            if info["plan"]:
+                try:
+                    status = plan.open_pool(name).status()
+                    info["nodes"] = {
+                        k: {"status": v, "error": status["failures"].get(k)}
+                        for k, v in status["statuses"].items()
+                    }
+                except (Error, OSError) as exc:
+                    info["error"] = str(exc)
+            result["submissions"].append(info)
+            continue
         for node in sub["stages"]:
             study = f"{sub['study']}/stage/{node}"
             try:
@@ -844,6 +886,12 @@ def reproduce(science, run_id, destination, *, snapshot, name, timeout=LAUNCH_TI
         "snapshot_mismatch",
     )
     original = dispatch.inspect_run(view, run_id)
+    if original["engine"] == "native":
+        require(
+            original["complete"] and original["status"] == "succeeded",
+            "Reproduction requires a complete successful pool publication",
+            "incomplete_graph",
+        )
     submission = view.get(original["submission"])
     plans = experiments.plan_ids(view, submission)
     require(len(plans) == 1, "The run has no saved plan to reproduce", "no_saved_plan")
@@ -857,6 +905,17 @@ def reproduce(science, run_id, destination, *, snapshot, name, timeout=LAUNCH_TI
     local = plan.configure(policy=policy)
     fresh_id = launch(local, name, timeout=timeout, env=env)
     fresh = dispatch.inspect_run(copy.store, fresh_id)
+    if original["engine"] == "native":
+
+        def inventory(report):
+            return {k: sorted(v["outputs"]) for k, v in report["nodes"].items()}
+
+        if inventory(original) != inventory(fresh):
+            raise DiagnosticError(
+                "reproduction_failed",
+                "The pool released a different task or output inventory",
+                {"run": fresh_id, "original": inventory(original), "fresh": inventory(fresh)},
+            )
     before = set(view.inventory)
     producers, outputs = {}, {}
     for node, old in original["nodes"].items():

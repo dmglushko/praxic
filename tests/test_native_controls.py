@@ -1,0 +1,246 @@
+"""Study controls are durable journal transitions, including during active execution."""
+
+import shutil
+import tempfile
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+
+from praxic_evidence import dispatch
+from praxic_evidence.graph import View
+from praxic_evidence.pool import Pool, Resources, WorkerClass, prepare, runtime
+from praxic_evidence.pool.state import State
+from praxic_evidence.store import Error, Store, parse
+from tests.test_native_evidence import CONTENT
+from tests.test_native_pool import CPU, CPUS, OK, task, wait_until
+
+
+class Controls(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.store = Store(self.root)
+        self.store.init()
+
+    def plan(self, *tasks, run="trial", classes=(CPU,), limit=1, **options):
+        return prepare(
+            self.store,
+            "experiment",
+            run,
+            tasks,
+            cwd=self.root,
+            directory=self.root / run,
+            classes=classes,
+            allocation_limit=limit,
+            **options,
+        )
+
+    def test_raise_exhausted_budget_and_resume_without_repeating(self):
+        pool = self.plan(task("a"), max_allocations=1)
+        pool.worker("cpu", seconds=1)
+        self.assertEqual(pool.plan()["remaining_allocations"], 0)
+        self.assertEqual(pool.run_local()["status"], "incomplete")
+        for cap in (1, 0, False):
+            with self.assertRaises(Error):
+                pool.extend(cap, reason="invalid")
+        with self.assertRaises(Error):
+            pool.extend(2, reason=" ")
+        pool.extend(2, reason="More time approved")
+        reopened = Pool(pool.directory)
+        self.assertEqual(reopened.plan()["remaining_allocations"], 1)
+        self.assertEqual(reopened.run_local()["status"], "succeeded")
+        report = reopened.publish(self.store)
+        self.assertEqual(len(report["workers"]), 2)
+        self.assertEqual(report["budget"]["extensions"][0]["reason"], "More time approved")
+        self.assertEqual(len(report["nodes"]["a"]["attempts"]), 1)
+        self.assertEqual(pool.manifest["max_allocations"], 1)
+        self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+        state = State(pool.manifest)
+        with self.assertRaisesRegex(Error, "cap"):
+            for event in parse(self.store.blob(self.store.get(report["id"])["native"]))["events"]:
+                if event["op"] != "extend":
+                    state.apply(event)
+
+    def test_cancel_drain_and_partial_publication(self):
+        marker = self.root / "proceed"
+        slow = (
+            "from pathlib import Path\nimport time\n"
+            f"while not Path({str(marker)!r}).exists(): time.sleep(0.01)\n" + OK
+        )
+        pool = self.plan(
+            task("first"),
+            task("second", slow, deps=["first"]),
+            task("last", deps=["second"]),
+            policy=CONTENT,
+        )
+        with ThreadPoolExecutor(1) as threads:
+            launched = threads.submit(pool.run_local)
+            try:
+                wait_until(lambda: "second" in pool.status()["running"])
+                early = pool.publish(self.store, partial=True)
+                self.assertEqual(early["status"], "partial")
+                self.assertFalse(early["complete"])
+                self.assertEqual(list(early["nodes"]), ["first"])
+                self.assertEqual(len(View(self.store).by_kind["execution"]), 1)
+                self.assertIn("second", early["running"])
+                with self.assertRaises(Error):
+                    pool.publish(self.store)
+                draining = pool.cancel(reason="end of study")
+                self.assertEqual(draining["status"], "draining")
+                self.assertFalse(pool.plan()["launch"])
+            finally:
+                marker.touch()
+            self.assertEqual(launched.result(timeout=10)["status"], "cancelled")
+        final = pool.publish(self.store)
+        self.assertEqual(final["cancellation"]["reason"], "end of study")
+        self.assertEqual(
+            final["statuses"], {"first": "succeeded", "second": "succeeded", "last": "cancelled"}
+        )
+        self.assertEqual(early["nodes"]["first"], final["nodes"]["first"])
+        self.assertEqual(len(View(self.store).by_kind["execution"]), 2)
+        self.assertEqual(pool.cancel(reason="again")["cancellation"], final["cancellation"])
+        shutil.rmtree(pool.directory)
+        with patch("subprocess.Popen", side_effect=AssertionError):
+            for report in (early, final):
+                self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
+    def test_durable_cancel_before_join(self):
+        pool = self.plan(task("unstarted"))
+        pool.cancel(reason="no longer needed")
+        self.assertEqual(pool.run_local()["status"], "cancelled")
+        self.assertFalse(pool.publish(self.store)["workers"])
+        with self.assertRaises(Error):
+            pool.extend(20, reason="no")
+
+    def test_force_interrupts_an_active_command(self):
+        started = self.root / "started"
+        command = f"open({str(started)!r},'w').close(); import time; time.sleep(20); " + OK
+        pool = self.plan(task("slow", command, repeatable=True))
+        with ThreadPoolExecutor(1) as threads:
+            worker = threads.submit(pool.run_local)
+            wait_until(started.exists)
+            pool.cancel(reason="stop now", force=True)
+            self.assertEqual(worker.result(timeout=10)["status"], "cancelled")
+        final = pool.publish(self.store)
+        self.assertEqual(final["nodes"]["slow"]["attempts"][0]["status"], "interrupted")
+        self.assertTrue(final["cancellation"]["force"])
+
+    def test_newly_joined_job_is_not_still_pending_between_sweeps(self):
+        pool = self.plan(task("a"), classes=[CPU, WorkerClass("other", 1, 256)], limit=2)
+        job = {"job_id": 321, "name": "other-job", "class": "other", "state": "SUBMITTED"}
+        observed = []
+
+        def between_sweeps(journal, wid, pending):
+            observed.append(list(pending))
+            if len(observed) == 2:
+                # Exit both synthetic workers without ever launching the task.
+                pool.cancel(reason="checked")
+                return None, False
+            info = dict(journal.state.history[0]["info"])
+            info.update(host="remote", facts={}, slurm={"job_id": 321, "name": job["name"]})
+            info["class"] = "other"
+            journal.append({"op": "join", "at": time.time_ns(), "worker": "a" * 32, "info": info})
+            return None, True
+
+        with (
+            patch.object(runtime.submissions, "_read", return_value=[job]),
+            patch.object(
+                runtime.submissions, "cancel", return_value={"requested": [], "unresolved": []}
+            ),
+            patch.object(runtime.time, "monotonic", return_value=100),
+            patch.object(runtime.sharing, "propose", side_effect=between_sweeps),
+        ):
+            pool.worker("cpu")
+        self.assertEqual(observed, [["other"], []])
+
+    def test_multicore_budget_too_small_for_one_millisecond(self):
+        pool = self.plan(
+            task("wide", resources=Resources(cores=2)),
+            classes=[WorkerClass("wide", 2, 256)],
+            max_compute_seconds=1,
+        )
+        state = State(pool.manifest)
+        state.budget.used_ns = 998_500_000
+        state.apply({"op": "extend", "at": time.time_ns(), "max_allocations": 4, "reason": "more"})
+        self.assertEqual(state.report()["status"], "budget_exhausted")
+        self.assertTrue(state.complete)
+
+    def test_partial_with_outstanding_slurm_submission(self):
+        from praxic_evidence.pool import slurm
+
+        pool = self.plan(task("first"))
+        with patch("subprocess.run", side_effect=TimeoutError):
+            self.assertEqual(slurm.submit(pool)["reason"], "unknown_outcome")
+        partial = pool.publish(self.store, partial=True)
+        self.assertTrue(partial["slurm"]["unknown"])
+        self.assertFalse(partial["nodes"])
+        self.assertEqual(partial, dispatch.inspect_run(self.store, partial["id"]))
+
+    def test_compute_deadline_and_storage_cutoff(self):
+        for run, command, options, cause in (
+            (
+                "compute",
+                "import time; time.sleep(6); " + OK,
+                {"max_compute_seconds": 1},
+                "compute_budget",
+            ),
+            ("storage", OK, {"max_storage_bytes": 1}, "storage_budget"),
+            ("stdout", "print('x'*99); " + OK, {"max_storage_bytes": 10}, "storage_budget"),
+        ):
+            with self.subTest(run=run):
+                pool = self.plan(
+                    task("first", command), task("next", deps=["first"]), run=run, **options
+                )
+                report = pool.run_local()
+                self.assertEqual(report["status"], "budget_exhausted", report)
+                self.assertEqual(report["budget"]["exhausted"], cause)
+                self.assertEqual(report["budget"]["compute_reserved_ns"], 0)
+                final = pool.publish(self.store)
+                self.assertEqual(final["nodes"]["first"]["attempts"][0]["status"], cause)
+                self.assertFalse(final["nodes"]["next"]["attempts"])
+                self.assertEqual(dispatch.inspect_run(self.store, final["id"]), final)
+
+    def test_exact_capture_and_released_reservations(self):
+        pool = self.plan(
+            task("a"),
+            task("b", deps=["a"]),
+            task("c", deps=["b"]),
+            max_storage_bytes=4,
+            max_compute_seconds=10,
+        )
+        state = pool.run_local()
+        self.assertEqual(state["statuses"], {"a": "succeeded", "b": "succeeded", "c": "cancelled"})
+        budget = pool.publish(self.store)["budget"]
+        self.assertEqual(budget["storage_used_bytes"], 4)
+        self.assertEqual(budget["storage_reserved_bytes"], 0)
+        self.assertGreater(budget["compute_used_ns"], 0)
+        self.assertLess(budget["compute_used_ns"], 10**10)
+
+    def test_failed_output_set_cannot_refund_untracked_bytes(self):
+        first = task("first")
+        first.step["outputs"].append("z-missing")
+        pool = self.plan(first, max_storage_bytes=10)
+        self.assertEqual(pool.run_local()["budget"]["storage_used_bytes"], 10)
+        report = pool.publish(self.store)
+        (attempt,) = report["nodes"]["first"]["attempts"]
+        self.assertEqual(attempt["status"], "output_error")
+        self.assertEqual(report["budget"]["storage_reserved_bytes"], 0)
+        self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
+    def test_invalid_budget_values_are_rejected_before_staging(self):
+        for field in ("max_compute_seconds", "max_storage_bytes"):
+            for value in (0, -1, 0.5, True):
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(Error, field):
+                    self.plan(task("a"), **{field: value})
+        self.assertFalse((self.root / "trial").exists())
+
+    def test_class_limits_include_queued_jobs(self):
+        cpu = WorkerClass("cpu", 1, 256, max_concurrent=1)
+        pool = self.plan(*[task(f"t{i}") for i in range(4)], classes=[cpu], limit=3)
+        self.assertEqual(pool.plan()["launch"], ["cpu"])
+        self.assertEqual(pool.plan(["cpu"])["launch"], [])
+        if len(CPUS) >= 2:
+            with self.assertRaisesRegex(Error, "concurrent limit"):
+                pool.run_local(["cpu", "cpu"])
+        self.assertEqual(pool.run_local()["peak_allocations"], 1)

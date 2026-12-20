@@ -209,6 +209,9 @@ print(source.provenance())
   `plan.run(name)`, `plan.history()` and `run.file(node, output)`.
   Keep `run.id` and check the original producer and reuse state before using
   timing. A scheduling decision has no logical force in a later proof.
+* [Saved worker pools](experiments.md#save-a-native-pool) use `p.pool_plan`
+  with `px.Task` and `px.WorkerClass`. Use `plan.run(name)` locally or
+  `plan.prepare_pool(name, directory=queue)` to stage a Slurm submission.
 * [Selections](selections.md) cover workflow manifests, JSON pointers, keyed CSV
   and independent rosters. `p.preview_selection` checks without publishing.
   Use `expected_sha256=` on either selection operation to require trusted

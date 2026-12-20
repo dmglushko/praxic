@@ -88,6 +88,17 @@ class PoolCommands(unittest.TestCase):
         self.plan.write_text(json.dumps(self.config))
         return self.cli("prepare", self.plan, self.spool)
 
+    def test_extend_snapshot_and_cancel_without_launch(self):
+        self.prepare()
+        raised = self.cli("extend", self.spool, "--max-allocations", "9", "--reason", "rerun")
+        self.assertEqual(raised["budget"]["max_allocations"], 9)
+        early = self.cli("publish", self.spool, "--partial")
+        self.assertEqual(early["status"], "partial")
+        stopped = self.cli("cancel", self.spool, "--reason", "study ended", "--force")
+        self.assertTrue(stopped["cancellation"]["force"])
+        self.assertEqual(self.cli("publish", self.spool)["status"], "cancelled")
+        self.assertEqual(self.cli("inspect", early["id"]), early)
+
     def test_invalid_memory_mode_cannot_prepare_a_submission(self):
         self.config["slurm_memory"] = "auto"
         self.plan.write_text(json.dumps(self.config))

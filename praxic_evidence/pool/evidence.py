@@ -11,6 +11,7 @@ from graphlib import TopologicalSorter
 
 from .. import capture, dispatch, flow_cache, workflow
 from ..graph import View
+from ..policy import matches
 from ..records import require, typed
 from ..store import SCHEMA, Error, canonical, digest, parse
 from . import _materials, _parents, _submission_fields, slurm
@@ -33,9 +34,11 @@ def verify_blobs(source, state, *, destination=None):
         size(key)
     for row in state.nodes.values():
         for attempt in row["attempts"]:
-            run = (attempt["result"] or {}).get("execution")
+            run = (attempt.get("result") or {}).get("execution")
             if run:
-                check_captures(run, size)
+                total = check_captures(run, size)
+                if "storage_limit" in attempt:
+                    check(total == attempt["result"]["captured_bytes"], "Wrong storage charge")
         for key in row["outputs"].values():
             size(key)
 
@@ -51,6 +54,7 @@ class _Records:
         self.view = View(source) if write else source
         self.view.require_complete()
         self.heads = None
+        self.names = set()
 
     def add(self, kind, study, fields, *, parents=()):
         if self.write:
@@ -64,7 +68,7 @@ class _Records:
         }
         return typed(self.source, digest(canonical(expected)), kind)
 
-    def bind(self, req, run, artifacts):
+    def bind(self, req, run, artifacts, previous=None):
         # A pool can be republished after another submission's publication.
         # Reconstruct its original scope without changing a later head.
         saved = [
@@ -76,11 +80,16 @@ class _Records:
         else:
             check(self.write, "Missing producer binding")
             if self.heads is None:
-                self.heads = flow_cache.content_heads(self.view, req["study"])
-            private = flow_cache.key(req) in self.heads
-        result = flow_cache.bind_pool(self, req, run, artifacts, private=private)
-        if self.heads is not None and not private:
-            self.heads[result["key"]] = result
+                self.heads = flow_cache.pool_heads(self.view, req["study"], names=self.names)
+            # Compare the exact head seen at preparation, or a preceding
+            # writer in this pool. Clocks across workers cannot order them.
+            slot = flow_cache.pool_slot(req, flow_cache.key(req))
+            private = self.heads.get(slot, {}).get("id") != previous
+        result = flow_cache.bind_pool(
+            self, req, run, artifacts, private=private, supersedes=None if private else previous
+        )
+        if not saved and not private:
+            self.heads[slot] = result
         return result
 
 
@@ -147,10 +156,43 @@ def _attempt(records, req, claim):
                 "peak_mib": result["peak_mib"],
                 "oom": result["oom"],
                 "oom_kills": result["oom_kills"],
+                # One placement report per rank of a multi-node job step.
+                **({"ranks": result["ranks"]} if "ranks" in result else {}),
             },
             parents=[req["id"], attempt["id"], proc["id"]],
         )
     return attempt, run
+
+
+def _lookup_shared(view, shared):
+    """Find a published execution by its immutable producer claim, even after refresh."""
+    for run in view.related("manager_run", shared["submission"]):
+        if run.get("submission") != shared["submission"] or shared["task"] not in run["nodes"]:
+            continue
+        step = typed(view, run["nodes"][shared["task"]], "scheduled_step")
+        if step["status"] != "succeeded" or not step["attempts"] or not step["result"]:
+            continue
+        claim = typed(view, step["attempts"][-1]["id"], "attempt")
+        if claim["nonce"] != shared["token"]:
+            continue
+        receipt = typed(view, step["result"], "step_result")
+        request = typed(view, receipt["request"], "request")
+        check(
+            request["pool"] == shared["submission"]
+            and request["node"] == shared["task"]
+            and claim["request"] == request["id"]
+            and receipt["hit"] is None
+            and typed(view, receipt["execution"], "execution")["attempt"] == claim["id"],
+            "Shared receipt refers to another producer",
+        )
+        return receipt["binding"]
+    return None
+
+
+def _shared_binding(records, shared):
+    binding = _lookup_shared(records.view, shared)
+    check(binding, "Missing shared producer")
+    return binding
 
 
 def _step(records, req, row, run, nodes):
@@ -162,22 +204,39 @@ def _step(records, req, row, run, nodes):
         key = source.get("binding")
         if "task" in source:
             key = nodes[source["task"]]["binding"]
+        if "shared" in source:
+            key = _shared_binding(records, source["shared"])
         binding = typed(records, key, "cache_binding")
-        run = flow_cache.verify_content(
+        run = flow_cache.verify_pool(
             records,
             study,
             binding,
-            flow_cache.key(req),
-            pool=req["pool"] if "task" in source else None,
+            flow_cache.pool_slot(req, flow_cache.key(req)),
+            pool=req["pool"] if "task" in source or "shared" in source else None,
+            shared=source.get("shared"),
         )
-        check(run["outputs"] == row["outputs"], "Reuse substituted different bytes")
-        match = {"binding": binding, "drift": [], "artifacts": binding["artifacts"]}
-        hit = flow_cache.hit(records, req, match)
+        check(
+            run["outputs"] == row["outputs"]
+            and binding["key"] == row.get("producer_key", row["key"]),
+            "Reuse substituted different bytes or computation",
+        )
+        match = {
+            "binding": binding,
+            "drift": row["reuse"].get("drift", []),
+            "artifacts": binding["artifacts"],
+        }
+        hit = flow_cache.hit(records, req, match, shared=source.get("shared"))
     if run is None:
         return {}, []
     artifacts = workflow._publish_artifacts(records, req, run, hit)
-    if not hit and row["status"] == "succeeded" and req["cache"] == "use":
-        binding = records.bind(req, run, artifacts)
+    if not hit and row["status"] == "succeeded" and req["cache"] in flow_cache.PUBLISH:
+        replaces = row.get("replaces", {})
+        previous = replaces.get("binding")
+        if "task" in replaces:
+            previous = nodes[replaces["task"]]["binding"]
+        if "shared" in replaces:
+            previous = _shared_binding(records, replaces["shared"])
+        binding = records.bind(req, run, artifacts, previous)
     hit_id = hit["id"] if hit else None
     binding_id = binding["id"] if binding else None
     outputs = {k: v for k, v in artifacts.items() if k not in capture.STREAMS}
@@ -193,6 +252,11 @@ def _step(records, req, row, run, nodes):
     parents = [req["id"], run["id"], hit_id, binding_id, *artifacts.values()]
     receipt = records.add("step_result", study, fields, parents=[k for k in parents if k])
     producer = typed(records, run["request"], "request")
+    if hit and "cache_name" in req:
+        check(
+            matches(producer.get("observed", {}), row["decision"]["match"]),
+            "Named producer does not meet the observation policy",
+        )
     if run["status"] == "succeeded":
         dispatch._worker(records, run, producer)
         for key in artifacts.values():
@@ -203,14 +267,18 @@ def _step(records, req, row, run, nodes):
         "cached": bool(hit),
         "fresh": not hit,
         "producer": producer["id"],
+        "producer_key": flow_cache.key(producer),
+        "drift": hit["drift"] if hit else [],
+        "binding_scope": ("pool" if "pool" in binding else "study") if binding else None,
         "worker": run.get("worker"),
         "elapsed_ns": None if hit else run["elapsed_ns"],
-        "facts": producer["observed"],
+        "facts": producer.get("observed", {}),
     }, [receipt["id"]]
 
 
-def _project(records, sub, state):
+def _project(records, sub, state, *, partial=False):
     report = state.report()
+    records.names = {r["cache_name"] for r in state.policy.reuse.values() if "cache_name" in r}
     order = {}
     for name, task in state.tasks.items():
         row = state.nodes[name]
@@ -220,9 +288,17 @@ def _project(records, sub, state):
             row.get("reuse", {}).get("source", {}).get("task"),
         )
         order[name] = sorted({*task.dependencies, *(v for v in extra if v)})
+    # Refresh order matters to publication. Replacing a prior named
+    # binding does not make the new calculation depend on its evidence.
+    sorter = TopologicalSorter(order)
+    for name, row in state.nodes.items():
+        if previous := row.get("replaces", {}).get("task"):
+            sorter.add(name, previous)
     nodes = {}
-    for name in TopologicalSorter(order).static_order():
+    for name in sorter.static_order():
         task, row = state.tasks[name], state.nodes[name]
+        if partial and row["status"] != "succeeded":
+            continue
         parents = [sub["id"], *(nodes[p]["id"] for p in order[name])]
         attempts = []
         req = run = None
@@ -297,6 +373,9 @@ def _submission(source, key, plan):
         and sub["parents"] == _parents(plan),
         "Pool differs from the frozen submission",
     )
+    from .experiments import verify
+
+    verify(source, sub, plan)
     for artifact, sha in plan["artifacts"].items():
         row = typed(source, artifact, "artifact")
         check(row["blob"] == sha, "Changed external artifact")
@@ -316,10 +395,11 @@ def _fields(sub, nodes, native, status):
     }
 
 
-def publish(store, pool):
+def publish(store, pool, *, partial=False):
+    require(type(partial) is bool, "Expected a boolean partial flag")
     state = pool._read()
     require(
-        not state.live and state.complete,
+        partial or (not state.live and state.complete),
         "Pool still has live workers or outstanding work",
         "incomplete_graph",
     )
@@ -327,15 +407,61 @@ def publish(store, pool):
     verify_blobs(pool, state, destination=store)
     accounting = slurm.accounting(pool, workers=state.workers)
     require(
-        not accounting["outstanding"],
+        partial or not accounting["outstanding"],
         "Run pool sync to confirm outstanding Slurm jobs",
         "incomplete_graph",
     )
-    slurm.verify(accounting, state.workers, pool.manifest, sub["directory"])
-    native = store.put_blob(canonical({"events": state.history, "slurm": accounting}))
+    slurm.verify(
+        accounting,
+        state.workers,
+        pool.manifest,
+        sub["directory"],
+        partial=partial,
+        max_allocations=state.budget.max_allocations,
+    )
+    receipt = {"events": state.history, "slurm": accounting, "partial": partial}
+    return _publish(store, sub, state, receipt)
+
+
+def _publish(store, sub, state, receipt):
+    """Import earlier producer snapshots first, without holding the local study lock."""
+    from .journal import Spool
+
+    partial = receipt["partial"]
+    for node in state.nodes.values():
+        shared = node.get("reuse", {}).get("source", {}).get("shared")
+        if not shared or _lookup_shared(View(store), shared):
+            continue
+        owner = typed(store, shared["submission"], "submission")
+        plan = parse(store.blob(owner["plan"]))
+        check(
+            owner["study"] == sub["study"]
+            and owner["id"] != sub["id"]
+            and plan["sharing"] == state.manifest["sharing"],
+            "Invalid shared source",
+        )
+        _submission(store, owner["id"], plan)
+        spool = Spool(owner["directory"])
+        snapshot = parse(spool.blob(shared["native"]))
+        check(snapshot["partial"] is True, "Expected a shared snapshot")
+        earlier = State(plan)
+        for event in snapshot["events"]:
+            earlier.apply(event)
+        producer = earlier.nodes[shared["task"]]
+        check(
+            producer["status"] == "succeeded"
+            and producer["key"] == node["key"]
+            and producer["outputs"] == node["outputs"]
+            and producer["attempts"]
+            and producer["attempts"][-1]["token"] == shared["token"],
+            "Shared result does not match the producing claim",
+        )
+        verify_blobs(spool, earlier, destination=store)
+        _publish(store, owner, earlier, snapshot)
+    native = store.put_blob(canonical(receipt))
     with store.lock("workflow:" + sub["study"]), store.batch():
-        nodes = _project(_Records(store, write=True), sub, state)
-        fields = _fields(sub, nodes, native, state.report()["status"])
+        nodes = _project(_Records(store, write=True), sub, state, partial=partial)
+        fields = _fields(sub, nodes, native, "partial" if partial else state.report()["status"])
         run = store.add(
             "manager_run", sub["study"], fields, parents=[sub["id"], *fields["nodes"].values()]
         )
@@ -352,27 +478,41 @@ def inspect_run(source, run):
         sub = _submission(source, run["submission"], plan)
         receipt = parse(source.blob(run["native"]))
         check(
-            receipt.keys() == {"events", "slurm"} and isinstance(receipt["events"], list),
+            receipt.keys() == {"events", "slurm", "partial"}
+            and isinstance(receipt["events"], list)
+            and type(receipt["partial"]) is bool,
             "Invalid pool receipt",
         )
         state = State(plan)
         for event in receipt["events"]:
             state.apply(event)
-        check(state.complete and not state.live, "Unfinished pool")
-        slurm.verify(receipt["slurm"], state.workers, plan, sub["directory"])
+        partial = receipt["partial"]
+        check(partial or (state.complete and not state.live), "Unfinished pool")
+        slurm.verify(
+            receipt["slurm"],
+            state.workers,
+            plan,
+            sub["directory"],
+            partial=partial,
+            max_allocations=state.budget.max_allocations,
+        )
         verify_blobs(source, state)
         report = state.report()
         checked = _Records(source, write=False)
-        nodes = _project(checked, sub, state)
-        fields = _fields(sub, nodes, run["native"], report["status"])
+        nodes = _project(checked, sub, state, partial=partial)
+        fields = _fields(sub, nodes, run["native"], "partial" if partial else report["status"])
         expected = checked.add(
             "manager_run", sub["study"], fields, parents=[sub["id"], *fields["nodes"].values()]
         )
         check(run["id"] == expected["id"], "Inconsistent pool inventory or scheduler evidence")
         return {
             **report,
+            "partial": partial,
+            "status": fields["status"],
+            "complete": not partial and report["complete"],
             "id": run["id"],
             "submission": sub["id"],
+            **({"experiment": plan["experiment"]} if "experiment" in plan else {}),
             "engine": "native",
             "version": "1",
             "nodes": nodes,

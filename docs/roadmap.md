@@ -39,10 +39,11 @@
     in batches, follow indexed links for local reads and rebuild from the
     pinned inventory for [independent verification](agents.md#review-a-handoff).
 13. **Native worker pools.** Run [dynamic task graphs](pools.md) locally or
-    in long-lived Slurm allocations. Share the queue across workers and
-    import the results into the local evidence store. The
-    [evaluation](../examples/workflow_evaluation/README.md) includes
-    single-host Slurm trials. Production multi-host operation remains open.
+    in long-lived Slurm allocations. Save plans, share results across
+    submissions and publish completed branches during a run. The
+    [evaluation](../examples/workflow_evaluation/README.md#native-results)
+    includes multi-host CPU workers, MPI, GPU placement and worker loss.
+    Sustained production loads and network partitions remain open.
 
 Milestones 1 to 3 and 7 were retired in milestone 11. Their checks, data
 formats and the manager receipt verifiers remain in Praxic revision d50d0d5.

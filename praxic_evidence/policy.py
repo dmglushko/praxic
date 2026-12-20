@@ -56,6 +56,11 @@ def _known(value):
     return value is not None and value != ""
 
 
+def matches(observed, expected):
+    """Check selected fields against a producer recorded under another policy."""
+    return all(canonical(_get(observed, path)) == canonical(v) for path, v in expected.items())
+
+
 def _cpus(cpus):
     require(
         isinstance(cpus, list)
@@ -162,11 +167,23 @@ class Policy:
             require(
                 nonempty(stage)
                 and isinstance(rule, dict)
-                and rule.keys() <= {"mode", "match", "upstream"}
-                and rule.get("mode") in ("content", "fresh", "read_only")
+                and rule.keys() <= {"mode", "match", "upstream", "cache_name", "refresh_reason"}
+                and rule.get("mode") in ("content", "fresh", "read_only", "named", "refresh")
                 and rule.get("upstream", "identity") in ("identity", "bytes"),
                 f"Invalid reuse rule for {stage}",
             )
+            mode = rule["mode"]
+            if "cache_name" in rule or mode == "named":
+                require(
+                    mode in ("named", "read_only", "refresh") and nonempty(rule.get("cache_name")),
+                    f"Supply a nonempty cache_name for a named, read_only or refresh rule at {stage}",
+                )
+            if mode == "refresh":
+                require(
+                    nonempty(rule.get("refresh_reason")), f"Explain the cache refresh at {stage}"
+                )
+            else:
+                require("refresh_reason" not in rule, "refresh_reason requires refresh mode")
             _names(rule.get("match", []))
         c = self.comparison
         require(
@@ -268,7 +285,13 @@ class Policy:
     def decision(self, stage, observed, *, record_miss=False):
         """Resolve identity, optionally preserving a read-only miss for a workflow receipt."""
         rule = self.reuse.get(stage, self.reuse.get("*", {"mode": "fresh"}))
-        mode = {"content": "use", "read_only": "read_only", "fresh": "off"}[rule["mode"]]
+        mode = {
+            "content": "use",
+            "named": "use",
+            "read_only": "read_only",
+            "refresh": "refresh",
+            "fresh": "off",
+        }[rule["mode"]]
         identity = {k: _get(observed, k) for k in rule.get("match", [])}
         missing = [k for k, v in identity.items() if not _known(v)]
         if missing and mode == "read_only":
@@ -277,6 +300,7 @@ class Policy:
             mode = "off"
         return {
             "cache": mode,
+            **{k: rule[k] for k in ("cache_name", "refresh_reason") if k in rule},
             "match": identity,
             "missing": missing,
             "upstream": rule.get("upstream", "identity"),

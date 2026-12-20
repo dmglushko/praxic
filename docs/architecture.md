@@ -115,7 +115,9 @@ downstream statements. Reuse creates no fresh execution or timing.
 
 The [pool](pools.md) separates distributed execution from local publication.
 `pool.prepare` records a submission, pins programs and inputs and exports
-eligible cache entries. Workers need only the exported directory. They
+eligible cache entries. A [saved native experiment](experiments.md#save-a-native-pool)
+stores the recipe separately from each run's queue and cache snapshot.
+Workers normally need only the exported directory. They
 compete to link a complete event at the next sequence number. Each event
 cites the digest of the prefix it extends. A losing writer refreshes its
 view and reconsiders the operation. Only a winning claim starts a command.
@@ -129,13 +131,22 @@ against its own allocation. A lease is measured by a peer observing a lack
 of heartbeats. No comparison of monotonic timestamps across hosts establishes
 ownership, eligibility for retry or a scientific timing.
 
+The same history records cancellation, increases to the allocation budget
+and reservations for compute and output capture. Slurm's separate intent
+ledger counts outstanding submissions. A newly joined worker replaces its
+pending job when planning against each journal prefix. For opt-in sharing
+across queues, a ticket identifies a proposed claim by queue, position and
+token. Only the matching committed claim can supply a result.
+
 `pool.evidence` imports the checked history into the project with a single
 SQLite writer. A native `manager_run` records the task inventory, the plan
 and the event and accounting archive. Inspection recomputes the expected
 record IDs by replaying the projection read-only. Work lost before a result
 still has an attempt ID. Reuse preserves the producer's execution. Dynamic
 decisions and their source remain available for inspection without evaluating
-trusted user code again.
+trusted user code again. A partial publication projects only successful
+tasks while retaining the whole observed journal prefix. A follower can
+import its producer's pinned prefix before publishing its own result.
 
 ## File graphs and scientific objects
 

@@ -17,11 +17,13 @@ from pathlib import Path
 
 from .. import capture, worker
 from ..engines import payload
+from ..engines.scheduling import split
 from ..instruments import slurm
 from ..records import require
 from ..store import Error, canonical, parse
-from . import planning
+from . import observers, ranks, sharing
 from . import slurm as submissions
+from .budget import CaptureLimit
 from .journal import Spool, commit, read
 from .spec import Task
 from .state import SECOND, check_captures, classify
@@ -84,13 +86,19 @@ def _execute(spool, data):
             req = a["request"]
             size = sum(len(spool.blob(f["blob"])) for f in (*req["code"], *req["inputs"]))
             require(size <= capture.MAX_TOTAL_FILE_BYTES, "Staged inputs exceed 256 MiB")
-            result = payload.run(
-                spool,
+            blobs = CaptureLimit(spool, a["storage_limit"]) if "storage_limit" in a else spool
+            args = (
                 dict(req, id=a["key"]),
                 {"id": a["token"], "timeout_ms": a["timeout_ms"]},
                 a["cpus"],
                 a["devices"],
             )
+            if "slurm" in data:
+                result = ranks.run(
+                    blobs, spool.directory, *args, memory=a["memory"], **data["slurm"]
+                )
+            else:
+                result = payload.run(blobs, *args)
         canonical(result)
     except Exception as exc:  # noqa: BLE001 - record user code failures at the process boundary
         result = {"error": worker._describe(exc)[:2048]}
@@ -117,9 +125,11 @@ def _done(journal, name, result, *, missing="lost"):
     a = state.running[name]
     if result is not None:
         try:
-            state.check_result(a, result)
             if "execution" in result:
-                check_captures(result["execution"], lambda key: len(journal.spool.blob(key)))
+                size = check_captures(result["execution"], lambda key: len(journal.spool.blob(key)))
+                if "storage_limit" in a:
+                    result = {**result, "captured_bytes": size}
+            state.check_result(a, result)
         except (ValueError, AttributeError, IndexError, KeyError, TypeError, OSError) as exc:
             # A bad expansion is a known failed decision. An unreadable
             # process receipt is an uncertain execution and must be fenced.
@@ -222,15 +232,86 @@ def _signals():
             signal.signal(signum, handler)
 
 
-def _allocation(state, worker_class, cpus, devices, seconds):
+def host_numa(root="/sys/devices/system/node"):
+    """Map each online NUMA node to its CPUs. A kernel without NUMA support lists none."""
+    nodes = {}
+    for path in Path(root).glob("node[0-9]*"):
+        try:
+            text = (path / "cpulist").read_text().strip()
+        except FileNotFoundError:
+            continue
+        cpus = []
+        for part in filter(None, text.split(",")):
+            low, _, high = part.partition("-")
+            cpus.extend(range(int(low), int(high or low) + 1))
+        nodes[int(path.name[4:])] = cpus
+    return nodes
+
+
+def numa_layout(cpus, nodes):
+    """Group CPUs as ``[[node, [cpu, ...]], ...]``. Without NUMA data all share node 0."""
+    cpus = set(cpus)
+    if not nodes:
+        return [[0, sorted(cpus)]]
+    layout = [[n, sorted(cpus & set(nodes[n]))] for n in sorted(nodes)]
+    layout = [entry for entry in layout if entry[1]]
+    require(
+        sorted(c for _, group in layout for c in group) == sorted(cpus),
+        "CPU outside the host NUMA layout",
+        "cpu_placement",
+    )
+    return layout
+
+
+def pick_cpus(allowed, count, nodes):
+    """Choose a worker's CPUs on as few NUMA nodes as possible, using the task rule."""
+    layout = numa_layout(allowed, nodes)
+    take = split([len(group) for _, group in layout], count, False)
+    if take is None:
+        return None
+    return sorted(c for (_, group), n in zip(layout, take) for c in group[:n])
+
+
+def _numa_nodes(numa):
+    """A launcher may pass the host layout it used to choose this worker's CPUs."""
+    if numa is None:
+        return host_numa()
+    require(
+        isinstance(numa, list)
+        and all(
+            isinstance(e, list)
+            and len(e) == 2
+            and type(e[0]) is int
+            and e[0] >= 0
+            and isinstance(e[1], list)
+            and all(type(c) is int and c >= 0 for c in e[1])
+            for e in numa
+        )
+        and len({e[0] for e in numa}) == len(numa),
+        "Invalid NUMA layout",
+        "cpu_placement",
+    )
+    return {n: cpus for n, cpus in numa}
+
+
+def _allocation(state, worker_class, cpus, devices, seconds, numa=None):
     wc = state.classes[worker_class]
     allowed = os.sched_getaffinity(0)
     if mask := state.policy.cpus():
         allowed &= set(mask)
-    cpus = sorted(allowed)[: wc.cores] if cpus is None else sorted(cpus)
+    nodes = _numa_nodes(numa)
+    if cpus is None:
+        cpus = pick_cpus(allowed, wc.cores, nodes) or []
+    cpus = sorted(cpus)
     require(
         set(cpus) <= allowed and len(set(cpus)) == len(cpus) == wc.cores,
         "Requested CPUs outside the worker allocation",
+        "cpu_placement",
+    )
+    layout = numa_layout(cpus, nodes)
+    require(
+        wc.numa_cores is None or max(len(group) for _, group in layout) >= wc.numa_cores,
+        f"Worker CPUs span NUMA nodes and provide fewer than {wc.numa_cores} on any one",
         "cpu_placement",
     )
     if devices is None:
@@ -238,7 +319,10 @@ def _allocation(state, worker_class, cpus, devices, seconds):
     require(len(devices) == wc.gpu, "Worker missing assigned GPUs", "cuda_placement")
     payload.environment(len(cpus), devices)
     os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(devices) or "-1"
-    facts = state.policy.override(placement={**state.policy.placement, "cpus": cpus}).observe()
+    facts = state.policy.override(
+        placement={**state.policy.placement, "cpus": cpus},
+        record=[k for k in state.policy.record if k not in observers.PER_TASK],
+    ).observe()
     if "cuda" in facts:
         devices = state.policy.cuda_devices(facts)
         require(
@@ -263,9 +347,20 @@ def _allocation(state, worker_class, cpus, devices, seconds):
             job.get("memory_per_node_mb") or memory,
             (job.get("memory_per_cpu_mb") or memory) * wc.cores,
         )
+    extra = {}
+    if wc.nodes > 1:
+        require(
+            job is not None
+            and job.get("nodes") == wc.nodes
+            and job.get("tasks", wc.nodes) == wc.nodes,
+            f"Worker class {worker_class} needs a Slurm job of {wc.nodes} nodes, one task each",
+            "placement_mismatch",
+        )
+        extra["launcher"] = ranks.find_launcher()
     pid = os.getpid()
     me = worker._identity(pid)
     return {
+        **extra,
         "class": worker_class,
         "pid": pid,
         "host": platform.node(),
@@ -274,6 +369,7 @@ def _allocation(state, worker_class, cpus, devices, seconds):
         "start_ticks": me["start_ticks"],
         "facts": facts,
         "cpus": cpus,
+        "numa": layout,
         "devices": devices,
         "memory": memory,
         "cuda_order": os.environ.get("CUDA_DEVICE_ORDER") if devices else None,
@@ -292,6 +388,13 @@ def _launch(pool, state, name, log):
             expand=pool.manifest["expand"],
             max_tasks=pool.manifest["max_tasks"],
         )
+    elif "launch" in a["request"]["conditions"]:
+        # The payload's own environment is fixed. Only srun learns the job.
+        data["slurm"] = {
+            "job_id": state.workers[a["worker"]]["slurm"]["job_id"],
+            "memory_mode": pool.manifest.get("slurm_memory", "per_node"),
+            "srun_env": ranks.srun_environment(),
+        }
     return _spawn(data, log, child=True)
 
 
@@ -325,18 +428,30 @@ def _poll(pool, journal, processes, abort):
             del processes[token]
 
 
-def work(pool, worker_class, *, cpus=None, devices=None, seconds=None):
+def _holding(state, wid, w, pending):
+    """Stay for work pinned to this allocation while the pool can still progress."""
+    if not (state.running or pending):
+        return False
+    available = state.available_ns(w, time.monotonic_ns() - w["start_mono"])
+    return any(
+        state.nodes[name]["status"] != "ready"
+        or state.tasks[name].resources.seconds * SECOND <= available
+        for name in state.held().get(wid, ())
+    )
+
+
+def work(pool, worker_class, *, cpus=None, devices=None, seconds=None, numa=None):
     """Run until completion, retirement or drain. Called in a dedicated allocation process."""
     journal = pool.journal()
     state = journal.refresh(check=True)
     require(worker_class in state.classes, f"Unknown worker class {worker_class}")
     recover(pool, journal)
-    info = _allocation(state, worker_class, cpus, devices, seconds)
+    info = _allocation(state, worker_class, cpus, devices, seconds, numa)
     wid = secrets.token_hex(16)
     event = {"op": "join", "at": time.time_ns(), "worker": wid, "info": info}
     deadline = info["start_mono"] + info["duration_ns"]
     processes, seen = {}, {}
-    pending = ()
+    ledger = []
     mixed = len(state.classes) > 1
     lease = state.manifest["lease_seconds"]
     heartbeat, last_work, sweep = time.monotonic(), time.monotonic(), 0
@@ -345,6 +460,8 @@ def work(pool, worker_class, *, cpus=None, devices=None, seconds=None):
         (pool.directory / "logs" / f"{wid}.log").open("xb", buffering=0) as log,
     ):
         while True:
+            if state.cancellation:
+                return {"state": "exited", "reason": "cancelled before admission"}
             submissions.check_admission(pool, state, info)
             if journal.append(event):
                 break
@@ -356,7 +473,9 @@ def work(pool, worker_class, *, cpus=None, devices=None, seconds=None):
                 now = time.monotonic()
                 left = deadline - time.monotonic_ns()
                 abort = "walltime" if left <= 0 else None
-                if signals - {signal.SIGUSR1}:
+                if signals - {signal.SIGUSR1} or (
+                    state.cancellation and state.cancellation["force"]
+                ):
                     abort = "interrupted"
                 _poll(pool, journal, processes, abort)
                 if wid not in state.live:
@@ -381,14 +500,22 @@ def work(pool, worker_class, *, cpus=None, devices=None, seconds=None):
                 if now >= sweep:
                     recover(pool, journal, seen=seen)
                     if mixed:
-                        pending, _ = submissions.pending(pool, state.workers)
+                        ledger = submissions._read(pool)
                     sweep = now + min(0.25, lease / 4)
                     continue
-                if (
-                    w["state"] == "active"
-                    and not state.complete
-                    and (offer := planning.proposal(state, wid, pending=pending))
-                ):
+                if ledger:
+                    # A queued job can join between sweeps. Count it once
+                    # against this exact journal prefix or peers may drain
+                    # because the pool appears to exceed its allocation cap.
+                    pending, _ = submissions._pending(
+                        pool.manifest, state.workers, ledger, state.budget.max_allocations
+                    )
+                else:
+                    pending = ()
+                offer, waiting = None, False
+                if w["state"] == "active" and not state.complete:
+                    offer, waiting = sharing.propose(journal, wid, pending)
+                if offer:
                     if journal.append(offer) and offer["op"] == "start":
                         name = offer["task"]
                         journal.refresh()
@@ -398,7 +525,7 @@ def work(pool, worker_class, *, cpus=None, devices=None, seconds=None):
                         processes[offer["token"]] = (name, proc)
                     last_work = now
                     continue
-                if not processes:
+                if not processes and not waiting:
                     reason = None
                     if state.complete:
                         reason = "complete"
@@ -411,8 +538,10 @@ def work(pool, worker_class, *, cpus=None, devices=None, seconds=None):
                         and (not state.waiting or now - last_work >= state.manifest["idle_seconds"])
                     ):
                         reason = "no compatible work"
-                    elif now - last_work >= state.manifest["idle_seconds"] and (
-                        len(state.live) > 1 or pending
+                    elif (
+                        now - last_work >= state.manifest["idle_seconds"]
+                        and (len(state.live) > 1 or pending)
+                        and not _holding(state, wid, w, pending)
                     ):
                         reason = "idle"
                     if reason and journal.append(

@@ -9,6 +9,9 @@ for work. A separate Slurm controller job is unnecessary.
 Use a [local graph](engines.md) for a fixed set of file dependencies on one
 machine or an [ordered workflow](workflows.md) for an interactive Python loop.
 These interfaces keep their own budgets and retry rules.
+To keep a reusable recipe in a project, [save a native experiment](experiments.md#save-a-native-pool).
+You can reopen the plan, inspect its history, launch it locally or stage a
+new Slurm submission from the saved code and inputs.
 
 ## Try a branching calculation locally
 
@@ -118,6 +121,47 @@ Keep the queue at its original absolute path until publication.
   defaults to two per command and two per decision. Each decision has a
   30-second timeout, shortened if the worker has less walltime left.
 
+## Study budgets and cancellation
+
+Set either of the following positive integer limits in the plan. The
+worker reserves capacity in the same journal event that claims the work.
+Consequently a small remaining budget can serialize independent tasks.
+
+* `max_compute_seconds` counts core-seconds. Each command reserves its
+  deadline times its cores per node times its nodes. A decision uses one
+  core. The worker shortens the deadline to the remaining allowance and
+  returns unused time when the result arrives. Command time excludes
+  scheduler waits and idle workers. Cleanup after a deadline can take
+  additional time. This limit cannot predict the cluster bill.
+* `max_storage_bytes` bounds new captures of declared outputs and the two
+  diagnostic streams. Repeated bytes count again for each capture. It
+  excludes staged inputs, reused results, scratch space, logs and journal
+  metadata. Use a filesystem quota to limit total disk use.
+
+Lost attempts spend their reservations. If capture fails, the whole
+capture reservation can be charged because some outputs may already have
+been written. Check `budget` in the report for the limits, charges, active
+reservations and stop reason. When a study runs out of compute or storage,
+Praxic stops claiming work and the settled history can be published.
+
+An exhausted allocation count leaves the run available for continuation.
+To raise that count, record a larger **total** and a reason. The original
+plan and simultaneous limits stay fixed.
+
+```bash
+praxic pool extend "$queue" --max-allocations 12 --reason "Finish the remaining branches"
+praxic pool submit "$queue" --follow
+```
+
+To end a run, use `praxic pool cancel "$queue" --reason "Study stopped"`.
+This records a permanent stop, drains active commands and requests
+withdrawal of queued jobs. Use `--force` to interrupt running commands,
+including after an earlier drain request. An interrupted non-repeatable
+command can have an unknown outcome. Repeating cancellation retries
+scheduler requests. Use `pool sync` until Slurm confirms the jobs have
+ended, then publish. In Python use `pool.extend(12, reason=...)` and
+`pool.cancel(reason=..., force=False)`.
+
 ## Resource placement
 
 Class and task memory are integer MiB. `cores` counts Linux logical CPUs,
@@ -136,6 +180,12 @@ entire allocation free of other pool tasks while the command runs. It
 does not reserve a physical host from unrelated jobs. `host` requires a
 matching hostname. Use an existing worker on that host for machine-local
 inputs. The automatic Slurm planner cannot infer a partition for a hostname.
+
+Use [placement rules](pool-placement.md) for a specific `worker_class`,
+CPUs on one NUMA node (`numa` with a class guarantee of `numa_cores`),
+or the worker that produced an input (`local_to`). Use matching `nodes`
+counts on a CPU class and task for [multi-node steps](pool-multinode.md)
+with one rank per node. These steps require Slurm.
 
 Set `CUDA_VISIBLE_DEVICES` to the assigned indices or full GPU UUIDs before
 starting workers. The pool cannot widen this list. CPU-only commands see
@@ -180,9 +230,11 @@ environment, output contract, timeout and selected matching observations.
 A CPU count can change the thread environment. A device assignment changes
 the visibility mask. Use `match` for further scientific requirements.
 The pool can record the CPU model, architecture, hostname, affinity, CUDA
-inventory and Slurm allocation. It has no library probe paths, hwloc or
-Spack observer. Missing matching observations disable `content` reuse and
+inventory, Slurm allocation, [library digests, hwloc topology and Spack
+environment](pool-observers.md). Missing matching observations disable `content` reuse and
 give a `read_only` task a recorded failure without launching its command.
+Use [named results and refreshes](pool-reuse.md) to select a calibration
+by name or replace an earlier binding with a recorded reason.
 
 Within a submission, concurrent shareable requests use one producer.
 A waiting alias occupies no CPU. Each hit retains its own request and
@@ -194,9 +246,25 @@ runtime it also looks for earlier work with the same decision program or
 a step named explicitly in `policy.reuse`. Name the reusable step when
 changing a decision program if its children should use earlier results.
 The worker still compares the complete identity for each actual request.
-Independent submissions started before
-either publishes can both execute. The first publication owns the study
-cache entry. The second keeps the binding used by its own followers.
+By default, independent submissions can both execute before either
+publishes. The first publication owns the study cache entry. The second
+keeps the binding used by its own followers.
+
+To share in-flight work, pass the same `sharing` directory to each
+`prepare` call or set that field in the JSON plans. Use a dedicated
+directory for one group of concurrent submissions in the same project
+and study. All workers must be able to read those queues and write to
+the sharing directory. Keep them at their original paths until every
+submission has finished and published. Use a new directory for the next
+group. Workers never open the project database.
+
+For an ordinary `content` miss a worker proposes its token and journal
+position before it starts a command. An identical request in another
+pool can wait without reserving CPUs and accept the producer's verified
+outputs. Named, fresh, refresh and allocation-local requests do not join
+this election. If a producer disappears, recover or sync its queue.
+An uncertain non-repeatable outcome blocks a duplicate launch. Publishing
+a follower first also imports a checked partial snapshot of its producer.
 
 `failure_mode` defaults to `fail_fast`. After observing a failure workers
 stop claiming new work and finish active commands. `continue_on_error`
@@ -253,8 +321,11 @@ the submission lock. The simplest manual launch inside an existing allocation
 is `praxic pool worker "$queue" --class cpu`.
 
 Set `partitions` to a mapping from class name to partition when needed.
-Each job requests one node, one task, the class CPUs, memory and GPUs, and
-walltime rounded up to minutes. Praxic retains the shorter seconds budget.
+By default each job requests one node, one task, the class CPUs, memory
+and GPUs, and walltime rounded up to minutes. Praxic retains the shorter
+seconds budget. Set [Slurm class options](pool-slurm.md) for account,
+QoS, GPU type, node constraints or exclusive nodes. `max_concurrent`
+caps one class within `allocation_limit`, including its queued jobs.
 The default `"slurm_memory": "per_node"` requests the total class memory
 with `--mem`. On sites requiring `--mem-per-cpu`, set
 `"slurm_memory": "per_cpu"`. Praxic divides the total by the class CPU
@@ -265,7 +336,7 @@ For example, the small DelftBlue trial used `"partitions": {"small":
 "compute-p1", "medium": "compute-p2"}` and `"slurm_memory": "per_cpu"`.
 Each class used one CPU. Check the current site limits before submitting.
 The [trial results](../examples/workflow_evaluation/README.md#native-results)
-distinguish this two-node check from the local eight-worker loss tests.
+also cover eight simultaneous workers, a V100S, MPI and a killed worker.
 
 `USR1` asks the worker to drain. `TERM` interrupts running work. Idle
 workers may retire after `idle_seconds` (default 60). A later worker sees
@@ -273,8 +344,9 @@ all accepted decisions and completed work. Worker diagnostics live under
 `logs/` and batch logs under `slurm/`.
 
 A pending or uncertain submission holds its seat. `sync` queries `sacct`
-without requesting jobs. On clusters without accounting, `scontrol` can
-confirm a known job while the controller retains it. Missing entries never
+without requesting jobs. If accounting lags, `squeue` can confirm a live
+job and `scontrol` can confirm an exit using JSON or plain text while
+the controller retains the job. Missing entries never
 prove termination. If a submission response was lost, Praxic first tries
 to recover the ID by its unique job name. After an independent scheduler
 check, `pool reconcile "$queue" NAME --job-id NUMBER --reason TEXT` records
@@ -282,6 +354,14 @@ a confirmed ID. Use `--not-submitted` in place of `--job-id NUMBER` only
 when the scheduler confirms no job was accepted.
 
 ## Publish and verify
+
+While the study runs, use `praxic --root "$project" pool publish "$queue"
+--partial` or `pool.publish(store, partial=True)`. The snapshot has its
+own ID, `status="partial"` and `complete=false`. Its `nodes` include only
+successful branches, including any required decision. The journal and
+job report preserve what was running at that point. You can inspect
+these outputs immediately. Later snapshots and the final run share
+unchanged records and leave the earlier inventory intact.
 
 `publish` requires a settled workflow, no live workers and no unresolved
 Slurm jobs. It checks outputs, decisions, attempts and placements before

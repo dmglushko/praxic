@@ -23,8 +23,11 @@ def _references(row):
             for name, key in facts["libraries"].items():
                 if isinstance(key, str):
                     yield "library", name, key
-    elif kind == "submission" and row.get("engine") == "native":
-        yield "plan", None, row["plan"]
+    elif kind in {"experiment_plan", "submission"} and row.get("engine") == "native":
+        if kind == "submission":
+            yield "plan", None, row["plan"]
+        else:
+            row = row["pool"]
         if row["expand"]:
             yield "decision", None, row["expand"]
         for path, sha in row["files"].items():

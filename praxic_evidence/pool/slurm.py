@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -53,6 +54,19 @@ _STATES = _TERMINAL | {
     "SUSPENDED",
     "TRANSITIONING",
 }
+_ALIVE = _STATES - _TERMINAL
+# With --no-requeue these never return to PENDING, so only a signal can reach them.
+_STARTED = {
+    "COMPLETING",
+    "CONFIGURING",
+    "RESIZING",
+    "RUNNING",
+    "SIGNALING",
+    "STAGE_OUT",
+    "STOPPED",
+    "SUSPENDED",
+}
+_ACTIONS = {"withdraw", "signal", "force"}
 _SOURCE = str(Path(__file__).resolve().parents[2])
 _BOOTSTRAP = (
     "import sys; sys.path.insert(0,sys.argv.pop(1)); "
@@ -116,6 +130,38 @@ def _locked(pool):
         yield jobs
 
 
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,127}")
+# Node feature expressions: names joined by &, |, counts and brackets.
+_FEATURES = re.compile(r"[A-Za-z0-9_.()\[][A-Za-z0-9_.&|,:*()\[\]-]{0,1023}")
+
+
+def check_class(wc):
+    """Each option becomes one sbatch argument. Reject values sbatch could misread."""
+    for field in ("account", "qos", "gpu_type"):
+        value = getattr(wc, field)
+        require(
+            value is None or (isinstance(value, str) and _NAME.fullmatch(value)),
+            f"Invalid Slurm {field} for worker class {wc.name}",
+        )
+    require(
+        wc.constraint is None
+        or (isinstance(wc.constraint, str) and _FEATURES.fullmatch(wc.constraint)),
+        f"Invalid Slurm constraint for worker class {wc.name}",
+    )
+    require(
+        type(wc.exclusive_node) is bool,
+        f"Invalid Slurm exclusive_node for worker class {wc.name}",
+    )
+    require(
+        wc.gpu_type is None or wc.gpu,
+        f"Worker class {wc.name} names a GPU type without GPUs",
+    )
+    require(
+        type(wc.gpus_per_task) is bool and (not wc.gpus_per_task or wc.gpu),
+        f"Invalid Slurm gpus_per_task for worker class {wc.name}",
+    )
+
+
 def _arguments(manifest, directory, worker_class, name):
     spec = manifest["classes"][worker_class]
     memory = spec["memory"]
@@ -125,12 +171,16 @@ def _arguments(manifest, directory, worker_class, name):
         memory_arg = f"--mem-per-cpu={per_cpu}M"
     else:
         memory_arg = f"--mem={memory}M"
+    # Memory and CPUs are per node. The worker runs on the first node and
+    # starts one rank per node for each multi-node command.
+    nodes = spec.get("nodes", 1)
     args = [
         "sbatch",
         "--parsable",
         "--no-requeue",
-        "--nodes=1",
-        "--ntasks=1",
+        f"--nodes={nodes}",
+        f"--ntasks={nodes}",
+        *(["--ntasks-per-node=1"] if nodes > 1 else []),
         f"--job-name={name}",
         f"--cpus-per-task={spec['cores']}",
         memory_arg,
@@ -140,9 +190,17 @@ def _arguments(manifest, directory, worker_class, name):
         "--output=slurm/%j.log",
     ]
     if spec["gpu"]:
-        args.append(f"--gpus={spec['gpu']}")
+        kind = spec.get("gpu_type")
+        option = "--gpus-per-task" if spec.get("gpus_per_task") else "--gpus"
+        count = f"{kind}:{spec['gpu']}" if kind else str(spec["gpu"])
+        args.append(f"{option}={count}")
     if partition := manifest.get("partitions", {}).get(worker_class):
         args.append(f"--partition={partition}")
+    for field in ("account", "qos", "constraint"):
+        if value := spec.get(field):
+            args.append(f"--{field}={value}")
+    if spec.get("exclusive_node"):
+        args.append("--exclusive")
     return args
 
 
@@ -208,78 +266,177 @@ def _valid_exit_code(code):
     return all(int(part) <= 255 and str(int(part)) == part for part in code.split(":"))
 
 
-def _controller_rows(waiting, error):
-    """Clusters without accounting can still confirm jobs retained by slurmctld.
+def _run(args, timeout):
+    # These variables could add filters or prompts, or redirect a command to another cluster.
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("SCANCEL_", "SQUEUE_")) and k != "SLURM_CLUSTERS"
+    }
+    return subprocess.run(
+        args,
+        check=False,
+        text=True,
+        capture_output=True,
+        timeout=timeout,
+        errors="replace",
+        env=env,
+    )
 
-    Only query our own known IDs. A purged job, ambiguous reply, or one
-    still in COMPLETING cannot authorize a replacement.
+
+def _json_row(job, data):
+    ident = job["job_id"]
+    try:
+        if data.get("errors") or not isinstance(data["jobs"], list) or len(data["jobs"]) != 1:
+            return None
+        row = data["jobs"][0]
+        if (
+            type(row["job_id"]) is not int
+            or row["job_id"] != ident
+            or row["name"] != job["name"]
+            or type(row["user_id"]) is not int
+            or row["user_id"] != os.getuid()
+            or (job.get("cluster") and job["cluster"] != row["cluster"])
+        ):
+            return None
+        states = row["job_state"]
+        if (
+            not isinstance(states, list)
+            or not states
+            or not all(isinstance(s, str) for s in states)
+        ):
+            return None
+        state = states[0] if len(states) == 1 else "TRANSITIONING"
+        exit_code = row["exit_code"]
+        code = exit_code["return_code"]
+        sig = exit_code["signal"]["id"]
+        if (
+            any(type(v["number"]) is not int or v.get("infinite") for v in (code, sig))
+            or any(v.get("set") is False and v["number"] for v in (code, sig))
+            or (state == "COMPLETED" and code["set"] is not True)
+        ):
+            return None
+        return ident, state, f"{code['number']}:{sig['number']}", "scontrol"
+    except (KeyError, AttributeError, IndexError, TypeError, ValueError):
+        return None
+
+
+_PLAIN = {"JobId", "JobName", "UserId", "JobState", "ExitCode"}
+
+
+def _plain_row(job, text):
+    """Parse ``scontrol --oneliner show job``. A repeated key could hide a second record."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    if len(lines) != 1:
+        return None
+    fields = {}
+    for token in lines[0].split():
+        key, sep, value = token.partition("=")
+        if sep and key in _PLAIN:
+            if key in fields:
+                return None
+            fields[key] = value
+    if fields.keys() != _PLAIN:
+        return None
+    user = re.fullmatch(r"[^()\s]*\(([0-9]{1,10})\)", fields["UserId"])
+    if (
+        fields["JobId"] != str(job["job_id"])
+        or fields["JobName"] != job["name"]
+        or not user
+        or int(user[1]) != os.getuid()
+        or fields["JobState"] not in _STATES
+    ):
+        return None
+    return job["job_id"], fields["JobState"], fields["ExitCode"], "scontrol"
+
+
+def _controller(job):
+    """Ask slurmctld about one of our own known IDs, in JSON or plain form.
+
+    Plain output names no cluster, so a recorded cluster is passed to scontrol.
     """
-    matches = {}
-    for job in waiting:
-        ident = job["job_id"]
-        if ident is None:
-            continue
-        try:
-            reply = subprocess.run(
-                ["scontrol", "--json", "show", "job", str(ident)],
-                check=False,
-                text=True,
-                capture_output=True,
-                timeout=30,
-                errors="replace",
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise Error("slurm_accounting", f"{error}. scontrol failed: {exc}") from exc
-        if reply.returncode:
-            continue
+    ident = str(job["job_id"])
+    reply = _run(["scontrol", "--json", "show", "job", ident], 30)
+    if not reply.returncode:
         try:
             data = json.loads(reply.stdout)
-            if data.get("errors") or not isinstance(data["jobs"], list) or len(data["jobs"]) != 1:
-                continue
-            row = data["jobs"][0]
-            if (
-                type(row["job_id"]) is not int
-                or row["job_id"] != ident
-                or row["name"] != job["name"]
-                or type(row["user_id"]) is not int
-                or row["user_id"] != os.getuid()
-                or (job.get("cluster") and job["cluster"] != row["cluster"])
-            ):
-                continue
-            states = row["job_state"]
-            if (
-                not isinstance(states, list)
-                or not states
-                or not all(isinstance(s, str) for s in states)
-            ):
-                continue
-            state = states[0] if len(states) == 1 else "TRANSITIONING"
-            exit_code = row["exit_code"]
-            code = exit_code["return_code"]
-            sig = exit_code["signal"]["id"]
-            if (
-                any(type(v["number"]) is not int or v.get("infinite") for v in (code, sig))
-                or any(v.get("set") is False and v["number"] for v in (code, sig))
-                or (state == "COMPLETED" and code["set"] is not True)
-            ):
-                continue
-            matches[row["name"]] = [(ident, state, f"{code['number']}:{sig['number']}")]
-        except (KeyError, AttributeError, IndexError, TypeError, ValueError):
+        except ValueError:
+            pass  # Built without a JSON data parser.
+        else:
+            return _json_row(job, data) if isinstance(data, dict) else None
+    clusters = [f"--clusters={job['cluster']}"] if job.get("cluster") else []
+    reply = _run(["scontrol", *clusters, "--oneliner", "show", "job", ident], 30)
+    return None if reply.returncode else _plain_row(job, reply.stdout)
+
+
+def _queue(waiting):
+    """squeue reports no exit code, so it only confirms that a job is still alive."""
+    jobs = {j["job_id"]: j for j in waiting if not j.get("cluster")}
+    if not jobs:
+        return {}
+    args = [
+        "squeue",
+        "--noheader",
+        "--states=all",
+        "--jobs=" + ",".join(map(str, jobs)),
+        "--format=%i|%j|%T|%U",
+    ]
+    try:
+        proc = _run(args, 60)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    if proc.returncode:
+        return {}
+    rows = {}
+    for line in proc.stdout.splitlines():
+        if not line.strip():
             continue
+        fields = line.strip().split("|")
+        if (
+            len(fields) != 4
+            or not re.fullmatch("[1-9][0-9]{0,19}", fields[0])
+            or int(fields[0]) not in jobs
+            or int(fields[0]) in rows
+        ):
+            return {}
+        rows[int(fields[0])] = fields[1:]
+    matches = {}
+    for ident, (name, state, user) in rows.items():
+        if name == jobs[ident]["name"] and user == str(os.getuid()) and state in _ALIVE:
+            matches[name] = [(ident, state, None, "squeue")]
     return matches
 
 
-def _lookup(args, waiting):
+def _controller_rows(waiting, failure):
+    """Clusters without accounting, or rows not yet in accounting, can still be confirmed.
+
+    Only query our own known IDs. A purged job, ambiguous reply, or one
+    still in COMPLETING cannot authorize a replacement. Tools are only
+    required when accounting itself failed.
+    """
+    matches = _queue(waiting)
+    for job in waiting:
+        if job["name"] in matches:
+            continue
+        try:
+            row = _controller(job)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            if failure:
+                raise Error("slurm_accounting", f"{failure}. scontrol failed: {exc}") from exc
+            continue
+        if row:
+            matches[job["name"]] = [row]
+    return matches
+
+
+def _sacct(args):
+    """Return rows by name, a failure message, and whether the reply was clean."""
     try:
-        proc = subprocess.run(
-            args, check=False, text=True, capture_output=True, timeout=60, errors="replace"
-        )
+        proc = _run(args, 60)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return "scontrol", _controller_rows(waiting, f"sacct unavailable: {exc}")
+        return {}, f"sacct unavailable: {exc}", False
     if proc.returncode:
-        return "scontrol", _controller_rows(
-            waiting, f"sacct exit {proc.returncode}: {proc.stderr[:2048]}"
-        )
+        return {}, f"sacct exit {proc.returncode}: {proc.stderr[:2048]}", False
     matches, seen = {}, set()
     for line in proc.stdout.splitlines():
         if not line.strip():
@@ -288,15 +445,15 @@ def _lookup(args, waiting):
         # A partial or contradictory row could be a second record of a job
         # we would otherwise release. Keep all seats until a clean reply.
         if len(fields) != 4 or not re.fullmatch("[1-9][0-9]{0,19}", fields[0]):
-            return "sacct", {}
+            return {}, None, False
         ident, name, state, code = fields
         if ident in seen:
-            return "sacct", {}
+            return {}, None, False
         seen.add(ident)
         if re.fullmatch("CANCELLED by [0-9]+", state):
             state = "CANCELLED"
-        matches.setdefault(name, []).append((int(ident), state, code))
-    return "sacct", matches
+        matches.setdefault(name, []).append((int(ident), state, code, "sacct"))
+    return matches, None, True
 
 
 def _consistent(workers, name, ident):
@@ -334,7 +491,12 @@ def _refresh(pool, jobs):
         ]
     else:
         args.append("--jobs=" + ",".join(str(j["job_id"]) for j in waiting))
-    source, matches = _lookup(args, waiting)
+    matches, failure, clean = _sacct(args)
+    if failure or clean:
+        # Absence from sacct may be accounting lag. The controller may still know the job.
+        known = [j for j in waiting if j["job_id"] is not None and j["name"] not in matches]
+        if known:
+            matches.update(_controller_rows(known, failure))
     workers = pool.status()["workers"] if missing_id else {}
     confirmed = True
     changed = False
@@ -343,16 +505,17 @@ def _refresh(pool, jobs):
         if len(rows) != 1 or job["job_id"] not in (None, rows[0][0]):
             confirmed = False
             continue
-        ident, state, code = rows[0]
+        ident, state, code, source = rows[0]
         if (
             state not in _STATES
-            or not _valid_exit_code(code)
+            or (code is None and state not in _ALIVE)
+            or (code is not None and not _valid_exit_code(code))
             or (job["job_id"] is None and not _consistent(workers, job["name"], ident))
             or any(other is not job and other["job_id"] == ident for other in jobs)
         ):
             confirmed = False
             continue
-        if (job["job_id"], job["state"], job.get("exit_code")) != rows[0]:
+        if (job["job_id"], job["state"], job.get("exit_code"), job.get("observed_by")) != rows[0]:
             job.update(job_id=ident, state=state, exit_code=code, observed_by=source)
             changed = True
     if changed:
@@ -395,7 +558,14 @@ def accounting(pool, *, workers=None):
 
 def _report(jobs, workers):
     jobs = [dict(job) for job in jobs]
-    report = {"jobs": jobs, "failed": [], "zero_work": [], "unknown": [], "outstanding": []}
+    report = {
+        "jobs": jobs,
+        "failed": [],
+        "zero_work": [],
+        "unknown": [],
+        "outstanding": [],
+        "cancelled": [],
+    }
     for job in jobs:
         tokens = [
             k
@@ -408,11 +578,19 @@ def _report(jobs, workers):
             failed_attempts=sum(workers[k].get("failed_attempts", 0) for k in tokens),
         )
         state = job["state"]
+        # Only a requested cancellation explains a CANCELLED job. An operator's does not.
+        withdrawn = state == "CANCELLED" and bool(job.get("cancellations"))
+        if withdrawn:
+            report["cancelled"].append(job["name"])
         if state in _TERMINAL and not job["completed"]:
             report["zero_work"].append(job["name"])
         if (
             state == "NOT_SUBMITTED"
-            or (state in _TERMINAL and (state != "COMPLETED" or job["exit_code"] != "0:0"))
+            or (
+                state in _TERMINAL
+                and not withdrawn
+                and (state != "COMPLETED" or job["exit_code"] != "0:0")
+            )
             or any(workers[k]["state"] in ("failed", "lost") for k in tokens)
             or any(workers[k].get("failed_tasks") for k in tokens)
             or (state in _TERMINAL and job["failed_attempts"] and not job["completed"])
@@ -425,7 +603,30 @@ def _report(jobs, workers):
     return report
 
 
-def verify(report, workers, manifest, directory):
+def _check_cancellations(job):
+    requests = job.get("cancellations", [])
+    times = [r.get("at") if isinstance(r, dict) else None for r in requests]
+    require(
+        isinstance(requests, list)
+        and (not requests or type(job["job_id"]) is int)
+        and all(
+            isinstance(r, dict)
+            and r.keys() <= {"at", "action", "observed", "exit", "error"}
+            and r.get("action") in _ACTIONS
+            and type(r["at"]) is int
+            and r["at"] >= job["submitted_ns"]
+            and isinstance(r.get("observed"), str)
+            and (r.get("exit") is None or type(r["exit"]) is int)
+            and (r.get("error") is None or isinstance(r["error"], str))
+            for r in requests
+        )
+        and times == sorted(times),
+        "Inconsistent Slurm cancellation",
+        "corrupt",
+    )
+
+
+def verify(report, workers, manifest, directory, *, partial=False, max_allocations=None):
     """Reconstruct counts and check allocations without querying a live scheduler."""
     jobs = report["jobs"]
     require(
@@ -433,7 +634,7 @@ def verify(report, workers, manifest, directory):
         "Inconsistent Slurm accounting totals",
         "corrupt",
     )
-    names, ids = set(), set()
+    names, ids, unresolved = set(), set(), set()
     for job in jobs:
         name, ident, cls = job["name"], job["job_id"], job["class"]
         require(
@@ -450,7 +651,13 @@ def verify(report, workers, manifest, directory):
             "corrupt",
         )
         names.add(name)
+        if partial and job["state"] == "UNKNOWN":
+            require(ident is None, "Ambiguous submission already has a job ID", "corrupt")
+            unresolved.add(name)
+            _check_cancellations(job)
+            continue
         require(_consistent(workers, name, ident), "Contradictory Slurm worker identity", "corrupt")
+        _check_cancellations(job)
         if job["state"] == "NOT_SUBMITTED":
             require(
                 ident is None and (job.get("error") or job.get("reconciliation")),
@@ -459,12 +666,17 @@ def verify(report, workers, manifest, directory):
             )
             continue
         require(
-            job["state"] in _TERMINAL
-            and job["observed_by"] in ("sacct", "scontrol")
-            and type(ident) is int
+            type(ident) is int
             and ident > 0
             and ident not in ids
-            and _valid_exit_code(job["exit_code"]),
+            and (
+                (
+                    job["state"] in _TERMINAL
+                    and job["observed_by"] in ("sacct", "scontrol")
+                    and _valid_exit_code(job["exit_code"])
+                )
+                or (partial and job["state"] in _ALIVE | {"SUBMITTED"})
+            ),
             "Unconfirmed or duplicate Slurm job",
             "corrupt",
         )
@@ -478,17 +690,34 @@ def verify(report, workers, manifest, directory):
                 "Slurm worker belongs to a different allocation",
                 "corrupt",
             )
-    manual = sum((w["slurm"] or {}).get("job_id") not in ids for w in workers.values())
+    manual = sum(
+        (w["slurm"] or {}).get("job_id") not in ids
+        and (w["slurm"] or {}).get("name") not in unresolved
+        for w in workers.values()
+    )
     require(
-        len(ids) + manual <= manifest["max_allocations"],
+        len(ids) + len(unresolved) + manual <= (max_allocations or manifest["max_allocations"]),
         "Exceeded lifetime allocation budget",
         "corrupt",
     )
 
 
-def pending(pool, workers):
+def pending(pool, workers, max_allocations=None):
     """Count held slots and lifetime allocations using saved accounting only."""
-    return _pending(pool.manifest, workers, _read(pool))
+    return _pending(pool.manifest, workers, _read(pool), max_allocations)
+
+
+def limit_classes(manifest, launches, pending, workers):
+    """A class cap counts queued and running allocations, including manual workers."""
+    count = Counter(pending)
+    count.update(w.get("class") for w in workers if w["state"] in ("active", "draining"))
+    allowed = []
+    for worker_class in launches:
+        cap = manifest["classes"][worker_class].get("max_concurrent")
+        if cap is None or count[worker_class] < cap:
+            allowed.append(worker_class)
+            count[worker_class] += 1
+    return allowed
 
 
 def check_admission(pool, state, info):
@@ -510,15 +739,20 @@ def check_admission(pool, state, info):
                     "placement_mismatch",
                 )
                 return
-    queued, remaining = _pending(pool.manifest, state.workers, jobs)
+    queued, remaining = _pending(pool.manifest, state.workers, jobs, state.budget.max_allocations)
     require(
         remaining and len(state.live) + len(queued) < pool.manifest["allocation_limit"],
         "Slurm submissions already reserve the available allocations",
         "pool_busy",
     )
+    require(
+        limit_classes(pool.manifest, [info["class"]], queued, state.live.values()),
+        f"Slurm submissions already reserve the {info['class']} class limit",
+        "pool_busy",
+    )
 
 
-def _pending(manifest, workers, jobs):
+def _pending(manifest, workers, jobs, max_allocations=None):
     live = {
         w["slurm"]["job_id"]
         for w in workers.values()
@@ -544,7 +778,8 @@ def _pending(manifest, workers, jobs):
         and (w["slurm"] or {}).get("name") not in unresolved
         for w in workers.values()
     )
-    return queued, max(0, manifest["max_allocations"] - len(submitted) - manual)
+    limit = max_allocations if max_allocations is not None else manifest["max_allocations"]
+    return queued, max(0, limit - len(submitted) - manual)
 
 
 def _advance(pool, jobs):
@@ -562,12 +797,15 @@ def _advance(pool, jobs):
     if not confirmed:
         return "unconfirmed"
     active = [w for w in status["workers"].values() if w["state"] in ("active", "draining")]
-    pending, budget = _pending(pool.manifest, status["workers"], jobs)
+    pending, budget = _pending(
+        pool.manifest, status["workers"], jobs, status.get("budget", {}).get("max_allocations")
+    )
     if status["complete"]:
         return "waiting" if pending or active else "complete"
     # Planned retirements consume slots until sacct confirms their exit.
     free = pool.manifest["allocation_limit"] - len(active) - len(pending)
-    launches = pool.plan(pending=pending)["launch"][: max(0, min(free, budget))]
+    wanted = limit_classes(pool.manifest, pool.plan(pending=pending)["launch"], pending, active)
+    launches = wanted[: max(0, min(free, budget))]
     for worker_class in launches:
         state = _launch(pool, jobs, worker_class)
         if state != "SUBMITTED":
@@ -611,3 +849,68 @@ def submit(pool, *, follow=False, poll_seconds=15):
                 "complete": status["complete"],
             }
         time.sleep(poll_seconds)
+
+
+def _scancel(job, action):
+    # The name and user filters stop a reused or mistyped ID from reaching another job.
+    args = ["scancel", f"--name={job['name']}", f"--user={os.getuid()}"]
+    if job.get("cluster"):
+        args.append(f"--clusters={job['cluster']}")
+    if action == "withdraw":
+        args.append("--state=PENDING")
+    elif action == "signal":
+        # The batch step is the worker, which drains on SIGUSR1.
+        args += ["--state=RUNNING", "--batch", "--signal=USR1"]
+    return [*args, str(job["job_id"])]
+
+
+def cancel(pool, *, force=False):
+    """Withdraw pending jobs and ask running workers to drain. Call after cancelling the pool.
+
+    Each request is saved before scancel runs. Slots stay held until
+    accounting confirms the end. A job with a lost ID is left unresolved.
+    force=True cancels running jobs outright.
+    """
+    require(type(force) is bool, "force must be a boolean")
+    if all(j["state"] in _CLOSED for j in _read(pool)):
+        return {**accounting(pool), "requested": [], "unresolved": []}
+    with _locked(pool) as jobs:
+        try:
+            _refresh(pool, jobs)
+        except Error:
+            pass  # The filters let a stale state choose a harmless request.
+        requests = []
+        for job in jobs:
+            if job["state"] in _CLOSED or job["job_id"] is None:
+                continue
+            if force:
+                actions = ["force"]
+            elif job["state"] in _STARTED:
+                actions = ["signal"]
+            else:
+                # A job can start between the query and scancel.
+                actions = ["withdraw", "signal"]
+            for action in actions:
+                entry = {"at": time.time_ns(), "action": action, "observed": job["state"]}
+                job.setdefault("cancellations", []).append(entry)
+                requests.append((job, entry))
+        if requests:
+            _save(pool, jobs)
+        for job, entry in requests:
+            try:
+                proc = _run(_scancel(job, entry["action"]), 60)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                entry["error"] = str(exc)[:2048]
+            else:
+                entry["exit"] = proc.returncode
+                if proc.returncode:
+                    entry["error"] = (proc.stderr or proc.stdout)[:2048]
+        if requests:
+            _save(pool, jobs)
+        return {
+            **_report(jobs, pool.status()["workers"]),
+            "requested": list(dict.fromkeys(job["name"] for job, _ in requests)),
+            "unresolved": [
+                j["name"] for j in jobs if j["state"] not in _CLOSED and j["job_id"] is None
+            ],
+        }

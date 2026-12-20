@@ -34,6 +34,18 @@ class WorkerClass:
     gpu: float = 0
     walltime: float = 120
     queue_delay: float = 0
+    numa_cores: float | None = None
+    """CPUs every allocation of this class guarantees on one NUMA node.
+    ``None`` promises only a single CPU, enough for a one-core NUMA task."""
+    max_concurrent: int | None = None
+    nodes: int = 1
+    # Slurm request options. Other suppliers ignore them.
+    account: str | None = None
+    qos: str | None = None
+    gpu_type: str | None = None
+    gpus_per_task: bool = False
+    constraint: str | None = None
+    exclusive_node: bool = False
 
 
 @dataclass(frozen=True)
@@ -44,7 +56,9 @@ class TaskView:
     became ready, for waits and starvation. ``attempts`` counts earlier lost or
     evicted runs and ``min_runtime`` the longest of them that walltime cut
     short. ``eligible`` restricts the task to these worker ids, for example
-    workers holding its inputs. ``None`` allows any worker.
+    workers holding its inputs. ``None`` allows any worker. ``worker_class``
+    restricts it to live and new workers of one class. ``numa`` requires all
+    of its cores on one NUMA node of the worker.
     """
 
     id: str
@@ -59,6 +73,10 @@ class TaskView:
     attempts: int = 0
     min_runtime: float = 0.0
     eligible: frozenset[int] | None = None
+    numa: bool = False
+    worker_class: str | None = None
+    nodes: int = 1
+    """Nodes per worker. Only workers of classes with exactly this many run it."""
 
 
 @dataclass(frozen=True)
@@ -74,6 +92,8 @@ class RunningTask:
     memory: float
     gpu: float
     exclusive: bool
+    domains: tuple[float, ...] = ()
+    """Cores it holds on each NUMA node of its worker, when known."""
 
 
 @dataclass(frozen=True)
@@ -82,6 +102,9 @@ class SlotView:
 
     ``free`` is what a new task may use now (all zero while an exclusive task
     runs). ``idle`` means nothing runs there. ``remaining`` is its walltime left.
+    ``domains`` and ``free_domains`` give total and free cores per NUMA node.
+    Empty tuples describe one node. ``pinned`` marks a worker that unfinished
+    work must run on, so planning neither retires it nor gives its seat away.
     """
 
     id: int
@@ -91,6 +114,9 @@ class SlotView:
     idle: bool
     remaining: float
     running: tuple[RunningTask, ...] = ()
+    domains: tuple[float, ...] = ()
+    free_domains: tuple[float, ...] = ()
+    pinned: bool = False
 
 
 @dataclass(frozen=True)
@@ -173,7 +199,58 @@ def decide(state: State, policy: Policy = DEFAULT_POLICY) -> Decision:
 def fits_class(task: TaskView, worker_class: WorkerClass, estimate: float | None = None) -> bool:
     """Whether a fresh worker of this class can run the task within its walltime."""
     need = task.estimate if estimate is None else estimate
-    return _covers(_class_total(worker_class), _need(task)) and need <= worker_class.walltime
+    return (
+        task.worker_class in (None, worker_class.name)
+        and task.nodes == worker_class.nodes
+        and _covers(_class_total(worker_class), _need(task))
+        and (not task.numa or task.cores <= numa_capacity(worker_class))
+        and need <= worker_class.walltime
+    )
+
+
+def numa_capacity(worker_class: WorkerClass) -> float:
+    """The largest single-node CPU request a class promises to satisfy."""
+    if worker_class.numa_cores is None:
+        return min(1, worker_class.cores)
+    return worker_class.numa_cores
+
+
+def split(free, need, single):
+    """Cores to take from each NUMA node, or ``None`` if they do not fit.
+
+    Prefer the fullest node that holds the whole request, which keeps large
+    nodes free for single-node work. Otherwise take from the nodes with the
+    most free cores first, unless the request must stay on one node. Real CPU assignment and
+    simulated placement use this same rule.
+    """
+    order = sorted(range(len(free)), key=lambda i: (free[i], i))
+    take = [0] * len(free)
+    for i in order:
+        if free[i] >= need:
+            take[i] = need
+            return take
+    if single:
+        return None
+    left = need
+    for i in reversed(order):
+        part = min(free[i], left)
+        take[i] = part
+        left -= part
+        if left <= 0:
+            return take
+    return None
+
+
+def _domains(slot: SlotView) -> list[float]:
+    return list(slot.domains) if slot.domains else [slot.total[0]]
+
+
+def _free_domains(slot: SlotView) -> list[float]:
+    return list(slot.free_domains) if slot.free_domains else [slot.free[0]]
+
+
+def _numa_fits(task, domains) -> bool:
+    return not task.numa or max(domains, default=0) >= task.cores
 
 
 def _need(task) -> Resources:
@@ -265,20 +342,30 @@ class _View:
         return level
 
     def allowed(self, task: TaskView, slot: SlotView) -> bool:
-        return task.eligible is None or slot.id in task.eligible
+        return (task.eligible is None or slot.id in task.eligible) and task.worker_class in (
+            None,
+            slot.worker_class,
+        )
+
+    def holds(self, task: TaskView, slot: SlotView) -> bool:
+        """Whether the worker's whole capacity and NUMA layout admit the task."""
+        known = self.state.classes.get(slot.worker_class)
+        return (
+            self.allowed(task, slot)
+            and task.nodes == (known.nodes if known else 1)
+            and _covers(slot.total, _need(task))
+            and _numa_fits(task, _domains(slot))
+        )
 
     def could_fit(self, task: TaskView, slot: SlotView) -> bool:
         """Whether the worker can ever run the task, ignoring current use."""
-        return (
-            self.eff[task.id] <= slot.remaining
-            and _covers(slot.total, _need(task))
-            and self.allowed(task, slot)
-        )
+        return self.eff[task.id] <= slot.remaining and self.holds(task, slot)
 
     def fits_now(self, task: TaskView, slot: SlotView) -> bool:
         return (
             _covers(slot.free, _need(task))
             and (slot.idle or not task.exclusive)
+            and _numa_fits(task, _free_domains(slot))
             and self.could_fit(task, slot)
         )
 
@@ -286,10 +373,7 @@ class _View:
         classes = self.state.classes.values()
         result = []
         for key, task in self.state.ready.items():
-            if any(
-                self.allowed(task, s) and _covers(s.total, _need(task))
-                for s in self.state.slots.values()
-            ):
+            if any(self.holds(task, s) for s in self.state.slots.values()):
                 continue
             if task.eligible is None and any(fits_class(task, c, self.eff[key]) for c in classes):
                 continue
@@ -309,19 +393,27 @@ class _Slot:
     view: SlotView
     free: list[float]
     idle: bool
-    releases: list[tuple[float, Resources]]
+    releases: list[tuple[float, Resources, list[float]]]
+    domains: list[float]
     hold: _Hold | None = None
 
-    def free_at(self, when: float) -> tuple[list[float], bool]:
-        """Free resources at a future time, from estimated finish times."""
+    def free_at(self, when: float) -> tuple[list[float], bool, list[float]]:
+        """Free resources and cores per NUMA node at a future time, from estimated finishes."""
         free = list(self.free)
+        domains = list(self.domains)
         idle = True
-        for end, need in self.releases:
+        for end, need, cores in self.releases:
             if end <= when:
                 free = [f + n for f, n in zip(free, need)]
+                domains = [d + c for d, c in zip(domains, cores)]
             else:
                 idle = False
-        return [min(f, t) for f, t in zip(free, self.view.total)], idle
+        totals = _domains(self.view)
+        return (
+            [min(f, t) for f, t in zip(free, self.view.total)],
+            idle,
+            [min(d, t) for d, t in zip(domains, totals)],
+        )
 
 
 def _order(view: _View, slots: dict[int, SlotView]) -> list[str]:
@@ -349,11 +441,9 @@ def _order(view: _View, slots: dict[int, SlotView]) -> list[str]:
         name, task = item
         if name in promoted:
             return (0, task.released_at, name)
-        shape = (_need(task), task.eligible)
+        shape = (_need(task), task.eligible, task.worker_class, task.numa, task.nodes)
         if shape not in feasible:
-            feasible[shape] = sum(
-                1 for s in live if _covers(s.total, shape[0]) and view.allowed(task, s)
-            )
+            feasible[shape] = sum(1 for s in live if view.holds(task, s))
         constrained = 0 < feasible[shape] < len(live)
         return (1, not constrained, -view.level.get(name, 0.0), task.released_at, name)
 
@@ -364,11 +454,21 @@ def _place(view: _View, slots: dict[int, SlotView]) -> list[tuple[int, str]]:
     now = view.now
     work = {}
     for sid, slot in slots.items():
-        releases = [
-            (view.running_end(run), slot.total if run.exclusive else _need(run))
-            for run in slot.running
-        ]
-        work[sid] = _Slot(slot, list(slot.free), slot.idle, releases)
+        totals = _domains(slot)
+        releases = []
+        for run in slot.running:
+            if run.exclusive:
+                cores = totals
+            elif not slot.domains:
+                cores = [run.cores]
+            elif len(run.domains) == len(totals):
+                cores = list(run.domains)
+            else:
+                cores = [0.0] * len(totals)  # Unknown layout: assume nothing returns.
+            releases.append(
+                (view.running_end(run), slot.total if run.exclusive else _need(run), cores)
+            )
+        work[sid] = _Slot(slot, list(slot.free), slot.idle, releases, _free_domains(slot))
     limit = view.policy.max_reservations
     limit = len(work) if limit is None else limit
     holds = 0
@@ -380,7 +480,7 @@ def _place(view: _View, slots: dict[int, SlotView]) -> list[tuple[int, str]]:
         task = view.state.ready[name]
         need = _need(task)
         estimate = view.eff[name]
-        shape = (need, task.exclusive, task.eligible)
+        shape = (need, task.exclusive, task.eligible, task.worker_class, task.numa, task.nodes)
         if estimate >= no_start.get(shape, math.inf) and (
             holds >= limit or estimate >= no_hold.get(shape, math.inf)
         ):
@@ -391,6 +491,8 @@ def _place(view: _View, slots: dict[int, SlotView]) -> list[tuple[int, str]]:
             if not _covers(slot.free, need) or (task.exclusive and not slot.idle):
                 continue
             if not view.could_fit(task, slot.view):
+                continue
+            if split(slot.domains, task.cores, task.numa) is None:
                 continue
             hold = slot.hold
             if (
@@ -411,8 +513,14 @@ def _place(view: _View, slots: dict[int, SlotView]) -> list[tuple[int, str]]:
             slot.free = (
                 [0.0, 0.0, 0.0] if task.exclusive else [f - n for f, n in zip(slot.free, need)]
             )
+            if task.exclusive:
+                taken = _domains(slot.view)
+                slot.domains = [0.0] * len(taken)
+            else:
+                taken = split(slot.domains, task.cores, task.numa)
+                slot.domains = [d - t for d, t in zip(slot.domains, taken)]
             slot.idle = False
-            slot.releases.append((end, consumed))
+            slot.releases.append((end, consumed, taken))
             starts.append((sid, name))
             continue
         no_start[shape] = min(estimate, no_start.get(shape, math.inf))
@@ -420,13 +528,17 @@ def _place(view: _View, slots: dict[int, SlotView]) -> list[tuple[int, str]]:
             continue
         best = None
         for sid, slot in work.items():
-            if slot.hold or not view.allowed(task, slot.view) or not _covers(slot.view.total, need):
+            if slot.hold or not view.holds(task, slot.view):
                 continue
-            for when in sorted({now, *(e for e, _ in slot.releases if e > now)}):
+            for when in sorted({now, *(e for e, _, _ in slot.releases if e > now)}):
                 if estimate > slot.view.remaining - (when - now):
                     break
-                free, idle = slot.free_at(when)
-                if _covers(free, need) and (idle or not task.exclusive):
+                free, idle, domains = slot.free_at(when)
+                if (
+                    _covers(free, need)
+                    and (idle or not task.exclusive)
+                    and split(domains, task.cores, task.numa) is not None
+                ):
                     if best is None or (when, sid) < best[:2]:
                         best = (when, sid, free)
                     break
@@ -500,6 +612,8 @@ def _plan(view: _View) -> tuple[list[str], list[int], set[int]]:
         typical = sum(queued[name]) / len(queued[name]) if queued[name] else 0.0
         by_work = math.ceil(work / (delay(name) + max(policy.useful_seconds, typical)))
         target[name] = max(1, min(math.ceil(width[name] - 1e-9), by_work))
+        if (limit := classes[name].max_concurrent) is not None:
+            target[name] = min(target[name], limit)
 
     # Seats under the cap: one per class with demand, then largest work per worker.
     def seat_key(name):
@@ -544,10 +658,13 @@ def _plan(view: _View) -> tuple[list[str], list[int], set[int]]:
     if excess > 0:
         idle = sorted(
             (s for s in slots.values() if s.idle),
-            key=lambda s: (usable_now[s.id], s.remaining, s.id),
+            key=lambda s: (s.pinned, usable_now[s.id], s.remaining, s.id),
         )
         retire = [s.id for s in idle[:excess]]
-        busy = sorted((s for s in slots.values() if not s.idle), key=lambda s: (last_end(s), s.id))
+        busy = sorted(
+            (s for s in slots.values() if not s.idle),
+            key=lambda s: (s.pinned, last_end(s), s.id),
+        )
         drain = {s.id for s in busy[: excess - len(retire)]}
         return launch, retire, drain
 
@@ -565,6 +682,7 @@ def _plan(view: _View) -> tuple[list[str], list[int], set[int]]:
             for s in slots.values()
             if s.id not in retire
             and s.id not in drain
+            and not s.pinned
             and (expiring(s) or count[s.worker_class] > seats[s.worker_class])
             and (served(s) or (s.idle and not usable_now[s.id]))
         ]
@@ -595,7 +713,7 @@ def _plan(view: _View) -> tuple[list[str], list[int], set[int]]:
     )
     anything_running = any(s.running for s in slots.values())
     for slot in slots.values():
-        if not slot.idle or slot.id in retire or usable_now[slot.id]:
+        if not slot.idle or slot.pinned or slot.id in retire or usable_now[slot.id]:
             continue
         if shortest_waiting <= slot.remaining:
             continue

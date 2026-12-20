@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import re
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import bindings, dispatch, inspection, lean_graph, lean_sandbox, science_lean, selection
 from .assessment import assess, report
 from .inspection import EvidenceView
 from .policy import Policy
+from .pool import Pool, Task, WorkerClass
 from .records import nonempty, require
 from .science import _ROLES, Science, _Review
-from .store import canonical
+from .store import Error, canonical
 
 _ID = re.compile("[0-9a-f]{64}")
 _LABEL = "display_name"
@@ -74,6 +75,12 @@ class Plan(Ref):
 
     def run(self, name, **options) -> Run:
         return self.project.launch(self, name, **options)
+
+    def prepare_pool(self, name, *, directory=None) -> Pool:
+        return self.project.prepare_pool(self, name, directory=directory)
+
+    def open_pool(self, name) -> Pool:
+        return self.project.open_pool(self, name)
 
     def history(self):
         return self.project.history(self)
@@ -312,6 +319,7 @@ class Project:
                     "metric",
                     "case_id",
                     "run_id",
+                    "engine",
                     "scope",
                     "project",
                     "declaration",
@@ -547,6 +555,42 @@ class Project:
         )
         return Plan(self, plan.id)
 
+    def pool_plan(
+        self, text, *, tasks, scope, cwd, classes, allocation_limit, policy=None, **options
+    ) -> Plan:
+        """Save a native workflow with the same task and worker options as pool.prepare."""
+        try:
+            tasks = [Task.load(t) if isinstance(t, dict) else t for t in tasks]
+            classes = [WorkerClass(**c) if isinstance(c, dict) else c for c in classes]
+            require(all(isinstance(t, Task) for t in tasks), "Expected pool tasks")
+            raw = [replace(t, step=self._ids(t.step)) for t in tasks]
+            plan = self._science.pool_plan(
+                text,
+                tasks=raw,
+                scope=scope,
+                cwd=cwd,
+                classes=classes,
+                allocation_limit=allocation_limit,
+                policy=Policy(**policy) if isinstance(policy, dict) else policy,
+                **options,
+            )
+        except TypeError as exc:
+            raise Error("invalid_request", f"Invalid pool plan: {exc}") from exc
+        return Plan(self, plan.id)
+
+    def prepare_pool(self, root, name, *, directory=None) -> Pool:
+        return self._plan(root).prepare_pool(name, directory=directory)
+
+    def open_pool(self, root, name) -> Pool:
+        return self._plan(root).open_pool(name)
+
+    def publish_pool(self, directory, *, partial=False) -> Run:
+        """Import an existing queue into its evidence project, without scheduling any work."""
+        require(type(partial) is bool, "partial must be a boolean")
+        pool = directory if isinstance(directory, Pool) else Pool(directory)
+        result = pool.publish(self._science.store, partial=partial)
+        return Run(self, result["id"])
+
     def _plan(self, root):
         return self._science.open_experiment(self._id(root))
 
@@ -556,16 +600,22 @@ class Project:
     def history(self, root):
         return report(self._plan(root).history())
 
-    def configure(self, root, *, jobs=None, stage_seconds=None, policy=None):
+    def configure(self, root, *, jobs=None, stage_seconds=None, policy=None, allocation_limit=None):
         plan = self._plan(root).configure(
             jobs=jobs,
+            allocation_limit=allocation_limit,
             stage_seconds=stage_seconds,
             policy=Policy(**policy) if isinstance(policy, dict) else policy,
         )
         return Plan(self, plan.id)
 
-    def launch(self, root, name, *, env=None, timeout=bindings.LAUNCH_TIMEOUT) -> Run:
-        return Run(self, bindings.launch(self._plan(root), name, env=env, timeout=timeout))
+    def launch(
+        self, root, name, *, env=None, timeout=bindings.LAUNCH_TIMEOUT, directory=None
+    ) -> Run:
+        return Run(
+            self,
+            bindings.launch(self._plan(root), name, env=env, timeout=timeout, directory=directory),
+        )
 
     def run_report(self, run):
         return report(dispatch.inspect_run(self._science.store, self._id(run)))

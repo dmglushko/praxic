@@ -212,39 +212,42 @@ def make_manifest(lock: Path, executable: Path, *, help_libraries: list[str] | N
     return {**data, "spec_digest": digest(canonical(data))}
 
 
-def collect(lock: Path, executable: Path) -> dict:
-    """Recheck a bound manifest on this worker. Raise ValueError on absent or stale evidence."""
-    data = _read(lock)
+def describe(data: dict) -> dict:
+    """Reconstruct the expected observation from a bound manifest without reading live files."""
     _require(
         isinstance(data, dict)
         and data.get("schema") == _SCHEMA
         and data.keys() == {"schema", "spec_digest", "spack_lock", "observed", "help_probe"},
         "Expected a bound manifest",
     )
-    key = data.pop("spec_digest", None)
+    data = data.copy()
+    key = data.pop("spec_digest")
     _require(key == digest(canonical(data)), "Spack manifest digest mismatch")
     expected, document = data.get("observed"), data.get("spack_lock")
     _require(
         isinstance(expected, dict)
         and expected.keys() == {"executable_digest", "libraries"}
         and isinstance(expected.get("executable_digest"), str)
-        and isinstance(expected.get("libraries"), dict),
+        and re.fullmatch("[0-9a-f]{64}", expected["executable_digest"])
+        and isinstance(expected.get("libraries"), dict)
+        and all(
+            isinstance(pin, dict)
+            and pin.keys() == {"path", "sha256"}
+            and isinstance(pin["path"], str)
+            and Path(pin["path"]).is_absolute()
+            and isinstance(pin["sha256"], str)
+            and re.fullmatch("[0-9a-f]{64}", pin["sha256"])
+            for pin in expected["libraries"].values()
+        ),
         "Missing executable or library evidence",
     )
-    actual = observe(executable, expected_digest=expected["executable_digest"])
-    pinned, current = expected["libraries"], actual["libraries"]
-    for name in sorted(pinned.keys() | current.keys()):
-        _require(
-            name in pinned and name in current and pinned[name] == current[name],
-            f"Library resolution changed for {name}",
-        )
-    packages = _packages(document, current)
+    pinned = expected["libraries"]
+    packages = _packages(document, pinned)
     probe = data["help_probe"]
     if probe is not None:
-        _require(isinstance(probe, dict), "Invalid --help trace")
         _require(
-            _help_probe(probe.get("initialized"), current) == probe,
-            "Library evidence changed for the --help probe",
+            isinstance(probe, dict) and isinstance(probe.get("additional_libraries"), dict),
+            "Invalid --help trace",
         )
     return {
         "schema": _SCHEMA,
@@ -253,10 +256,33 @@ def collect(lock: Path, executable: Path) -> dict:
         "lock_digest": digest(canonical(document)),
         "applicable": True,
         "applicability": {
-            "startup_files": len(current),
+            "startup_files": len(pinned),
             "additional_probe_files": len(probe["additional_libraries"]) if probe else 0,
         },
         "packages": packages,
-        "observed": actual,
+        "observed": expected,
         "help_probe": probe,
     }
+
+
+def collect(lock: Path, executable: Path, *, include_lock=False) -> dict:
+    """Recheck a bound manifest on this worker. Raise ValueError on absent or stale evidence."""
+    data = _read(lock)
+    record = describe(data)
+    expected = record["observed"]
+    actual = observe(executable, expected_digest=expected["executable_digest"])
+    pinned, current = expected["libraries"], actual["libraries"]
+    for name in sorted(pinned.keys() | current.keys()):
+        _require(
+            name in pinned and name in current and pinned[name] == current[name],
+            f"Library resolution changed for {name}",
+        )
+    probe = record["help_probe"]
+    if probe is not None:
+        _require(
+            _help_probe(probe.get("initialized"), current) == probe,
+            "Library evidence changed for the --help probe",
+        )
+    if include_lock:
+        record["spack_lock"] = data["spack_lock"]
+    return record

@@ -8,10 +8,11 @@ from pathlib import Path
 
 from .. import capture, dispatch, flow_cache, flow_spec, worker
 from ..engines import valid_id
-from ..engines.scheduling import WorkerClass
+from ..engines.scheduling import WorkerClass, numa_capacity
 from ..policy import Policy
 from ..records import nonempty, require, typed
 from ..store import canonical
+from . import ranks, slurm
 
 MIB = 1024**2
 
@@ -26,10 +27,17 @@ class Resources:
     exclusive: bool = False
     seconds: int = 1
     host: str | None = None
+    nodes: int = 1
+    numa: bool = False
+    worker_class: str | None = None
+    local_to: str | None = None
 
     def fits(self, wc):
         return (
-            self.cores <= wc.cores
+            self.nodes == wc.nodes
+            and self.worker_class in (None, wc.name)
+            and (not self.numa or self.cores <= numa_capacity(wc))
+            and self.cores <= wc.cores
             and self.memory <= wc.memory
             and self.gpu <= wc.gpu
             # A real worker spends part of its walltime starting up.
@@ -46,6 +54,7 @@ class Task:
     resources: Resources = Resources()
     repeatable: bool = False
     expand: bool = False
+    probes: dict | None = None
 
     @classmethod
     def load(cls, row):
@@ -76,6 +85,13 @@ def check_config(plan):
         "lease_seconds",
     ):
         require(_positive(plan[key]), f"Expected positive {key}")
+    for key in ("max_compute_seconds", "max_storage_bytes"):
+        require(plan.get(key) is None or _positive(plan[key]), f"Expected positive {key}")
+    if plan.get("sharing") is not None:
+        require(
+            nonempty(plan["sharing"]) and Path(plan["sharing"]).is_absolute(),
+            "Supply an absolute shared computation directory",
+        )
     require(type(plan["idle_seconds"]) is int and plan["idle_seconds"] >= 0, "Invalid idle timeout")
     require(_positive(plan["starvation_seconds"]), "Invalid starvation timeout")
     require(plan["classes"], "Supply worker classes")
@@ -85,11 +101,16 @@ def check_config(plan):
             nonempty(name)
             and wc.name == name
             and _capacity(wc)
+            and _positive(wc.nodes)
+            and (wc.max_concurrent is None or _positive(wc.max_concurrent))
             and _positive(wc.walltime)
+            and (wc.numa_cores is None or (_positive(wc.numa_cores) and wc.numa_cores <= wc.cores))
             and type(wc.queue_delay) is int
             and wc.queue_delay >= 0,
             f"Invalid worker class {name}",
         )
+        slurm.check_class(wc)
+        require(wc.nodes == 1 or not wc.gpu, f"Multi-node worker class {name} must be CPU-only")
     require(
         plan["partitions"].keys() <= plan["classes"].keys()
         and all(nonempty(v) for v in plan["partitions"].values()),
@@ -98,14 +119,11 @@ def check_config(plan):
     require(
         plan.get("slurm_memory", "per_node") in ("per_node", "per_cpu"), "Invalid Slurm memory mode"
     )
+    ranks.check_mpi(plan.get("slurm_mpi"))
     policy = Policy(**plan["policy"])
     require(
         policy.placement.keys() <= {"cpus", "slurm"},
         "Use pool resources for per-task placement",
-    )
-    require(
-        not set(policy.record) & {"hwloc", "spack"},
-        "Pool policy supports allocation observations, CPU affinity and CUDA inventory",
     )
     return policy
 
@@ -116,14 +134,24 @@ def check_task(task, previous, policy, classes, *, expandable):
     require(valid_id(task.id) and task.id not in previous, f"Invalid or duplicate task {task.id}")
     require(type(task.repeatable) is bool and type(task.expand) is bool, "Invalid task flags")
     require(not task.expand or expandable, "An expandable task needs a decision program")
+    dispatch.validate_probes(task.probes)
     r = task.resources
     require(
         isinstance(r, Resources)
         and _capacity(r)
+        and _positive(r.nodes)
         and _positive(r.seconds)
         and type(r.exclusive) is bool
-        and (r.host is None or nonempty(r.host)),
+        and (r.host is None or nonempty(r.host))
+        and type(r.numa) is bool
+        and (r.worker_class is None or nonempty(r.worker_class))
+        and (r.local_to is None or nonempty(r.local_to)),
         f"Invalid resources at {task.id}",
+    )
+    # srun places remote ranks itself. Only CPU counts and memory reach every node.
+    require(
+        r.nodes == 1 or not (r.gpu or r.host or r.numa),
+        f"Multi-node task {task.id} cannot request GPUs, a host or NUMA placement",
     )
     require(any(r.fits(c) for c in classes), f"Impossible task {task.id}: fits no worker class")
     step = task.step
@@ -135,6 +163,11 @@ def check_task(task, previous, policy, classes, *, expandable):
     rule = policy.reuse.get(step["name"], policy.reuse.get("*", {}))
     mode = "off" if rule.get("mode", "fresh") == "fresh" else "use"
     flow_spec.validate({**step, "cache": mode}, previous)
+    # Locality follows a consumed output, so the upstream has finished before release.
+    require(
+        r.local_to is None or r.local_to in task.dependencies,
+        f"Task {task.id} must read an output of its local_to task",
+    )
 
 
 def freeze(view, cwd, tasks, *, expand, sources=(), runtimes=()):
@@ -187,8 +220,13 @@ def check_materials(plan, task):
     require(set(step.get("about", [])) <= set(plan["about"]), "Undeclared explanation")
 
 
-def request(plan, policy, task, nodes, observed, devices, *, cuda_order=None):
-    """Resolve bytes without a database. The importer adds actual upstream artifact links."""
+def request(plan, policy, task, nodes, observed, devices, *, cuda_order=None, launcher=None):
+    """Resolve bytes without a database. The importer adds actual upstream artifact links.
+
+    A multi-node request keeps the command's own executable and argv. Its
+    rank layout is a condition. The worker's pinned srun is recorded beside
+    the identity, like the Python that runs a single-node payload.
+    """
     from ..engines.payload import command_environment
 
     step = task.step
@@ -200,12 +238,26 @@ def request(plan, policy, task, nodes, observed, devices, *, cuda_order=None):
         else:
             sha = nodes[ref["step"]]["outputs"][ref["output"]]
             inputs.append({"path": path, "blob": sha})
-    parents = {key: nodes[key] for key in task.dependencies}
+    # Named hits can deliberately differ from the request. A downstream
+    # identity follows the computation that actually produced its inputs.
+    parents = {
+        key: {"key": nodes[key].get("producer_key", nodes[key]["key"])} for key in task.dependencies
+    }
     conditions = dispatch._conditions(step, decision, parents)
     # A host restriction can stand for machine-local (unstaged) dependencies.
     # A CPU or GPU assignment is observable by the command through its environment.
     if task.resources.host is not None:
         conditions["host"] = task.resources.host
+    # Locality can stand for the same unstaged state, left by one exact upstream computation.
+    if task.resources.local_to is not None:
+        conditions["local_to"] = parents[task.resources.local_to]["key"]
+    spread = {}
+    if task.resources.nodes > 1:
+        require(launcher is not None, "A multi-node request needs a worker's srun", "corrupt")
+        conditions["launch"] = ranks.launch(
+            task.resources.nodes, task.resources.cores, plan.get("slurm_mpi")
+        )
+        spread["launcher"] = launcher
     fields = {
         **plan["programs"][step["argv"][0]],
         "argv": step["argv"],
@@ -218,10 +270,12 @@ def request(plan, policy, task, nodes, observed, devices, *, cuda_order=None):
         "output_limit": capture.MAX_OUTPUT_BYTES,
         "outputs": sorted(step.get("outputs", [])),
         "cache": decision["cache"],
+        **{k: decision[k] for k in ("cache_name", "refresh_reason") if k in decision},
         "step": step["name"],
         "observed": observed,
         "about": step.get("about", []),
         "reason": step.get("reason"),
+        **spread,
     }
     return fields, decision, flow_cache.key(fields)
 
@@ -233,6 +287,9 @@ def config(
     allocation_limit,
     *,
     max_allocations,
+    max_compute_seconds=None,
+    max_storage_bytes=None,
+    sharing=None,
     failure_mode,
     max_tasks,
     max_attempts,
@@ -242,8 +299,14 @@ def config(
     lease_seconds,
     idle_seconds,
     starvation_seconds,
+    slurm_mpi=None,
 ):
     classes = list(classes)
+    if sharing is not None:
+        require(
+            isinstance(sharing, (str, Path)) and nonempty(str(sharing)),
+            "Supply a shared computation directory",
+        )
     require(all(isinstance(c, WorkerClass) for c in classes), "Expected worker classes")
     require(len({c.name for c in classes}) == len(classes), "Duplicate worker class")
     plan = {
@@ -253,6 +316,9 @@ def config(
         "classes": {c.name: asdict(c) for c in classes},
         "allocation_limit": allocation_limit,
         "max_allocations": allocation_limit * 3 if max_allocations is None else max_allocations,
+        "max_compute_seconds": max_compute_seconds,
+        "max_storage_bytes": max_storage_bytes,
+        "sharing": str(Path(sharing).resolve()) if sharing is not None else None,
         "failure_mode": failure_mode,
         "max_tasks": max_tasks,
         "max_attempts": max_attempts,
@@ -263,6 +329,8 @@ def config(
         "idle_seconds": idle_seconds,
         "starvation_seconds": starvation_seconds,
     }
+    if slurm_mpi is not None:
+        plan["slurm_mpi"] = slurm_mpi
     check_config(plan)
     canonical(plan)
     return plan

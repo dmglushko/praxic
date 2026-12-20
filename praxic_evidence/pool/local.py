@@ -33,13 +33,27 @@ def _limits(pool, cpus, devices, memory):
     return cpus, devices, bound
 
 
-def _fits(wc, cpus, devices, memory):
+def _mask(wc, cpus, nodes):
+    """CPUs for one worker on as few NUMA nodes as possible, keeping its class promise."""
+    mask = runtime.pick_cpus(cpus, wc.cores, nodes) if len(cpus) >= wc.cores else None
+    if (
+        mask
+        and wc.numa_cores is not None
+        and max(len(g) for _, g in runtime.numa_layout(mask, nodes)) < wc.numa_cores
+    ):
+        return None
+    return mask
+
+
+def _fits(wc, cpus, devices, memory, nodes=None):
     return (
-        wc.cores <= len(cpus) and wc.gpu <= len(devices) and (memory is None or wc.memory <= memory)
+        _mask(wc, cpus, nodes or {}) is not None
+        and wc.gpu <= len(devices)
+        and (memory is None or wc.memory <= memory)
     )
 
 
-def _reserve(classes, limits, allocations, wanted, *, explicit):
+def _reserve(classes, limits, allocations, wanted, *, explicit, nodes=None):
     """Check a full local launch batch before the first subprocess starts."""
     cpus, devices, ram = limits
     available, free = set(cpus), list(devices)
@@ -52,10 +66,16 @@ def _reserve(classes, limits, allocations, wanted, *, explicit):
     for name in wanted:
         require(name in classes, f"Unknown class {name}")
         wc = classes[name]
-        if not _fits(wc, available, free, ram):
+        require(wc.nodes == 1, f"Worker class {name} spans nodes. Submit it to Slurm.")
+        if wc.max_concurrent is not None:
+            used = sum(c.name == name for c, _, _ in (*allocations.values(), *launches))
+            if used >= wc.max_concurrent:
+                require(not explicit, f"Worker class {name} exceeds its concurrent limit")
+                continue
+        if not _fits(wc, available, free, ram, nodes):
             require(not explicit, "Local allocations exceed available CPUs, memory or GPUs")
             continue
-        mask = sorted(available)[: wc.cores]
+        mask = _mask(wc, available, nodes or {})
         available.difference_update(mask)
         if ram is not None:
             ram -= wc.memory
@@ -64,7 +84,9 @@ def _reserve(classes, limits, allocations, wanted, *, explicit):
     return launches
 
 
-def run(pool, workers, cpus, devices, memory):
+def run(pool, workers, cpus, devices, memory, *, timeout=None):
+    require(timeout is None or (type(timeout) is int and timeout > 0), "Invalid local timeout")
+    deadline = None if timeout is None else time.monotonic() + timeout
     limits = _limits(pool, cpus, devices, memory)
     cap = pool.manifest["allocation_limit"]
     if workers is not None:
@@ -76,12 +98,17 @@ def run(pool, workers, cpus, devices, memory):
     if state.complete:
         return pool.status()
     require(not state.live, "Workers are still active", "pool_busy")
-    queued, budget = slurm.pending(pool, state.workers)
+    queued, budget = slurm.pending(pool, state.workers, state.budget.max_allocations)
     require(not queued, "Outstanding Slurm jobs still hold allocations", "pool_busy")
     if not budget:
         return pool.status()
 
-    eligible = {name for name, wc in state.classes.items() if _fits(wc, *limits)}
+    nodes = runtime.host_numa()
+    layout = [[n, nodes[n]] for n in sorted(nodes)] or None
+    # A multi-node class needs a Slurm job, never a local process.
+    eligible = {
+        name for name, wc in state.classes.items() if wc.nodes == 1 and _fits(wc, *limits, nodes)
+    }
     require(eligible, "No planned worker fits local resources")
     allocations = {}
     seen = {}
@@ -91,6 +118,11 @@ def run(pool, workers, cpus, devices, memory):
         while True:
             journal.refresh()
             now = time.monotonic()
+            require(
+                deadline is None or now < deadline or state.complete,
+                f"Local pool exceeded {timeout} seconds. Inspect {pool.directory} before resuming.",
+                "manager_timeout",
+            )
             exited = [proc for proc in allocations if proc.poll() is not None]
             if exited or now >= sweep:
                 runtime.recover(pool, journal, seen=seen)
@@ -124,11 +156,16 @@ def run(pool, workers, cpus, devices, memory):
                     wanted = workers
                 count = min(budget, cap - len(allocations))
                 launches = _reserve(
-                    state.classes, limits, allocations, wanted[:count], explicit=workers is not None
+                    state.classes,
+                    limits,
+                    allocations,
+                    wanted[:count],
+                    explicit=workers is not None,
+                    nodes=nodes,
                 )
                 workers = None
                 for wc, mask, visible in launches:
-                    proc = pool.start_worker(wc.name, cpus=mask, devices=visible)
+                    proc = pool.start_worker(wc.name, cpus=mask, devices=visible, numa=layout)
                     allocations[proc] = wc, mask, visible
                     budget -= 1
             if not allocations:

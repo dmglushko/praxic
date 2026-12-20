@@ -14,7 +14,9 @@ publication order and check the binding records they read.
 
 Two independent worker pools can freeze the same empty slot. The first
 publisher owns the study head. A later producer in the other pool remains
-available to its own recorded followers via a pool-scoped binding.
+available to its own recorded followers via a pool-scoped binding. A
+different pool can cite that private binding only through a recorded
+shared claim from the same opted-in study and sharing directory.
 
 The caller holds the study lock around ``publish`` and ``hit`` and passes a
 view built under that lock. Policy (``off``, ``read_only``, ``refresh``) is
@@ -26,7 +28,7 @@ from __future__ import annotations
 
 from .capture import STREAMS
 from .records import nonempty, require
-from .store import Error, canonical, digest
+from .store import Error, canonical, digest, parse
 
 __all__ = ["IDENTITY", "hit", "identity", "key", "lookup", "publish"]
 
@@ -182,6 +184,10 @@ def _verify(source, study, request_id, execution_id, artifacts):
 def _check_binding(row):
     fields = ("key", "cache_name", "request", "execution", "artifacts", "supersedes", "reason")
     _check(all(f in row for f in fields), f"malformed binding {row['id']}")
+    _check(
+        nonempty(row["key"]) and (row["cache_name"] is None or nonempty(row["cache_name"])),
+        f"invalid cache slot in binding {row['id']}",
+    )
     artifacts = row["artifacts"]
     _check(isinstance(artifacts, dict), f"malformed binding {row['id']}")
     cited = {row["request"], row["execution"], *artifacts.values()}
@@ -189,9 +195,10 @@ def _check_binding(row):
         cited.add(row["supersedes"])
         _check(nonempty(row["reason"]), f"binding {row['id']} supersedes without a reason")
     if "pool" in row:
-        _check(nonempty(row["pool"]) and row["cache_name"] is None
-               and row["supersedes"] is None and row["reason"] is None,
-               "Invalid pool-scoped binding")
+        _check(
+            nonempty(row["pool"]) and row["supersedes"] is None,
+            "Invalid pool-scoped binding",
+        )
     _check(row["parents"] == sorted(cited), f"binding {row['id']} has inconsistent parents")
 
 
@@ -330,7 +337,55 @@ def publish(store, view, request: dict, execution: dict, artifacts: dict) -> dic
     )
 
 
-def hit(store, request: dict, match: dict) -> dict:
+def _pool_scope(source, binding, producer, pool, shared):
+    """Only an explicit shared claim can take a private binding outside its pool."""
+    origin = producer.get("pool")
+    if "pool" in binding:
+        _check(
+            nonempty(origin)
+            and binding["pool"] == origin
+            and (pool == origin or shared is not None),
+            "A private cache binding cannot leave its pool without a shared claim",
+        )
+    if shared is None:
+        return
+    _check(
+        isinstance(shared, dict)
+        and shared.keys() == {"submission", "task", "token", "native"}
+        and nonempty(shared["native"])
+        and nonempty(shared["token"])
+        and nonempty(pool)
+        and pool != origin
+        and origin == shared.get("submission")
+        and producer.get("node") == shared.get("task")
+        and producer.get("cache") == "use"
+        and producer.get("cache_name") is None
+        and isinstance(producer.get("conditions"), dict)
+        and "local_to" not in producer["conditions"],
+        "Invalid shared producer",
+    )
+    owner = _get(source, origin, "submission")
+    follower = _get(source, pool, "submission")
+    _check(
+        owner.get("engine") == follower.get("engine") == "native"
+        and owner["study"] == follower["study"] == binding["study"] == producer["study"],
+        "Shared producer belongs to another study",
+    )
+    group = parse(source.blob(owner["plan"])).get("sharing")
+    _check(
+        nonempty(group) and group == parse(source.blob(follower["plan"])).get("sharing"),
+        "Shared producer is outside the sharing group",
+    )
+    execution = _get(source, binding["execution"], "execution")
+    attempt = _get(source, execution["attempt"], "attempt")
+    _check(
+        attempt["request"] == execution["request"] == producer["id"]
+        and attempt["nonce"] == shared.get("token"),
+        "Shared producer claim does not match the execution",
+    )
+
+
+def hit(store, request: dict, match: dict, *, shared=None) -> dict:
     """Record that ``request`` reuses ``match`` (from ``lookup``). Idempotent for one match."""
     request = _stored(store, request, "request")
     study = _study(request)
@@ -344,9 +399,7 @@ def hit(store, request: dict, match: dict) -> dict:
     if binding["study"] != study or not _in_slot(binding, name, content):
         _bad("binding does not serve this request's cache slot")
     producer = _get(store, binding["request"], "request")
-    if "pool" in binding:
-        _check(binding["pool"] == producer.get("pool") == request.get("pool"),
-               "A private cache binding cannot leave its pool")
+    _pool_scope(store, binding, producer, request.get("pool"), shared)
     drift = _drift(identity(producer), identity(request))
     if match.get("drift") != drift or match.get("artifacts") != binding["artifacts"]:
         _bad("match disagrees with its binding")
@@ -363,8 +416,19 @@ def hit(store, request: dict, match: dict) -> dict:
     )
 
 
+def pool_slot(request, content):
+    """Keep explicit names separate from hexadecimal computation digests."""
+    name = request.get("cache_name")
+    return f"name:{name}" if name is not None else content
+
+
 def content_heads(view, study):
-    """Index the unnamed binding heads once when freezing an entire worker pool."""
+    """Return only the unnamed study heads."""
+    return pool_heads(view, study, names=())
+
+
+def pool_heads(view, study, *, names):
+    """Index the unnamed and requested named heads once for an entire worker pool."""
     view.require_complete()
     rows = {b["id"]: b for b in view.by_kind["cache_binding"] if b["study"] == study}
     superseded = set()
@@ -372,43 +436,78 @@ def content_heads(view, study):
         _check_binding(row)
         if previous := row["supersedes"]:
             old = rows.get(previous)
-            _check(old and "pool" not in old and _in_slot(old, row["cache_name"], row["key"]),
-                   "Missing or inconsistent superseded binding")
+            _check(
+                old and "pool" not in old and _in_slot(old, row["cache_name"], row["key"]),
+                "Missing or inconsistent superseded binding",
+            )
             superseded.add(previous)
     heads = {}
     for row in rows.values():
-        if "pool" in row or row["cache_name"] is not None or row["id"] in superseded:
+        if "pool" in row or row["id"] in superseded:
             continue
-        if row["key"] in heads:
-            raise Error("ambiguous_binding", f"Competing heads for {row['key']}")
-        heads[row["key"]] = row
+        if row["cache_name"] is not None and row["cache_name"] not in names:
+            continue
+        slot = pool_slot(row, row["key"])
+        if slot in heads:
+            raise Error("ambiguous_binding", f"Competing heads for {slot}")
+        heads[slot] = row
     return heads
 
 
-def verify_content(source, study, binding, content, *, pool=None):
-    """Check a pinned unnamed binding without consulting later publications."""
+def verify_pool(source, study, binding, slot, *, pool=None, shared=None):
+    """Check a pinned binding without consulting later publications."""
     _check_binding(binding)
-    request, execution = _verify(source, study, binding["request"], binding["execution"],
-                                 binding["artifacts"])
-    if "pool" in binding:
-        _check(binding["pool"] == pool == request.get("pool"), "Wrong pool for private binding")
-    _check(binding["study"] == study and binding["cache_name"] is None
-           and request.get("cache_name") is None and content == binding["key"] == key(request),
-           "Unverified pool cache identity")
+    request, execution = _verify(
+        source, study, binding["request"], binding["execution"], binding["artifacts"]
+    )
+    _pool_scope(source, binding, request, pool, shared)
+    _check(
+        binding["study"] == study
+        and binding["key"] == key(request)
+        and binding["cache_name"] == request.get("cache_name")
+        and pool_slot(request, binding["key"]) == slot
+        and request.get("cache") in PUBLISH
+        and binding["reason"] == request.get("refresh_reason")
+        and (request["cache"] != "refresh" or nonempty(binding["reason"])),
+        "Unverified pool cache identity",
+    )
     return execution
 
 
-def bind_pool(store, request, execution, artifacts, *, private):
+def bind_pool(store, request, execution, artifacts, *, private, supersedes=None):
     """Project one frozen producer. The caller holds the lock and indexes heads once."""
     study = _study(request)
-    _check(request["cache"] == "use" and request.get("cache_name") is None
-           and request.get("pool") in request["parents"], "Invalid pool producer")
+    refresh = request["cache"] == "refresh"
+    reason = request.get("refresh_reason")
+    name, content = _slot_of(request)
+    _check(
+        request["cache"] in PUBLISH
+        and request.get("pool") in request["parents"]
+        and (nonempty(reason) if refresh else reason is None),
+        "Invalid pool producer",
+    )
     _verify(store, study, request["id"], execution["id"], artifacts)
+    parents = [request["id"], execution["id"], *artifacts.values()]
+    if supersedes is not None:
+        old = _get(store, supersedes, "cache_binding")
+        _check(
+            refresh
+            and not private
+            and old["study"] == study
+            and "pool" not in old
+            and _in_slot(old, name, content),
+            "Invalid pool refresh target",
+        )
+        parents.append(supersedes)
     fields = {
-        "key": key(request), "cache_name": None, "request": request["id"],
-        "execution": execution["id"], "artifacts": artifacts, "supersedes": None, "reason": None,
+        "key": key(request),
+        "cache_name": name,
+        "request": request["id"],
+        "execution": execution["id"],
+        "artifacts": artifacts,
+        "supersedes": supersedes,
+        "reason": reason,
     }
     if private:
         fields["pool"] = request["pool"]
-    return store.add("cache_binding", study, fields,
-                     parents=[request["id"], execution["id"], *artifacts.values()])
+    return store.add("cache_binding", study, fields, parents=parents)

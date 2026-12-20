@@ -12,7 +12,7 @@ from operator import itemgetter
 
 from ..store import Error, canonical, digest
 
-__all__ = ["collect"]
+__all__ = ["binding", "collect"]
 
 # Public hwloc 2.x constants. Discovery must never move a running worker.
 _INCLUDE_DISALLOWED = 1 << 0
@@ -182,10 +182,17 @@ def _snapshot(xml: bytes, affinity: list[int]) -> dict:
         "numa_nodes": sorted(nodes, key=itemgetter("os_index")),
         "caches": sorted(caches, key=itemgetter("type", "cpus", "size_bytes")),
     }
+    return binding(topology, affinity, version)
+
+
+def binding(topology: dict, affinity: list[int], version: str) -> dict:
+    """Derive locality for a Linux CPU mask, also when checking a saved observation."""
     bound = set(affinity)
+    if topology["schema"] != 1 or not bound or not bound.issubset(topology["cpus"]):
+        raise ValueError("invalid topology or affinity")
     unknown_model = bound.copy()
     bound_models = set()
-    for model in models:
+    for model in topology["cpu_models"]:
         if not bound.isdisjoint(model["cpus"]):
             unknown_model.difference_update(model["cpus"])
             bound_models.add(model["model"])

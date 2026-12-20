@@ -7,7 +7,7 @@ to execute the saved code with the specified local runtime and worker policy.
 from __future__ import annotations
 
 import tempfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -62,7 +62,7 @@ def _resolve(store, stages, scope):
             parents.add(key)
         if inputs:
             step = {**step, "inputs": inputs}
-        resolved.append(dispatch.Stage(stage.id, step, stage.probes))
+        resolved.append(replace(stage, step=step))
     return resolved, sorted(parents), sorted(files)
 
 
@@ -103,6 +103,10 @@ def _definition(store, row):
 def inspect_plan(store, row):
     """List scientific file premises after checking the complete archived configuration."""
     try:
+        if row["engine"] == "native":
+            from .pool.experiments import definition
+
+            return definition(store, row)[1]
         return _definition(store, row)[1]
     except Error:
         raise
@@ -149,7 +153,7 @@ def verify_submission(store, submission, nodes):
 
 
 def _save(science, study, fields, parents):
-    row = {**fields, "parents": parents}
+    row = {**fields, "parents": parents, "study": study}
     for key in inspect_plan(science.store, row):
         require(science.status(key)["status"] == "available", "Unavailable file result")
     record = science.store.add(KIND, study, fields, parents=parents)
@@ -217,10 +221,19 @@ class Experiment:
     def record(self):
         return typed(self.science.store, self.id, KIND)
 
-    def configure(self, *, jobs=None, policy=None, stage_seconds=None):
-        """Derive a local plan from saved materials, including from an archived manager."""
+    def configure(self, *, jobs=None, policy=None, stage_seconds=None, allocation_limit=None):
+        """Derive a pool or local plan using the original archived materials."""
         row = self.record
         fields = {k: v for k, v in row.items() if k not in METADATA}
+        if row["engine"] == "native":
+            require(jobs is None and stage_seconds is None, "Use allocation_limit for a pool")
+            if policy is not None:
+                require(isinstance(policy, Policy), "Supply a worker policy")
+                fields["policy"] = asdict(policy)
+            if allocation_limit is not None:
+                fields["pool"] = {**row["pool"], "allocation_limit": allocation_limit}
+            return _save(self.science, row["study"], fields, row["parents"])
+        require(allocation_limit is None, "Only pools have an allocation limit")
         fields["engine"] = "local"
         if policy is not None:
             require(isinstance(policy, Policy), "Supply a worker policy")
@@ -238,11 +251,40 @@ class Experiment:
                 fields[key] = value
         return _save(self.science, row["study"], fields, row["parents"])
 
-    def run(self, run_id, *, env=None, timeout=600):
+    def prepare_pool(self, name, *, directory=None):
+        """Freeze a submission without launching workers."""
+        from .pool.experiments import prepare
+
+        return prepare(self, name, directory)
+
+    def open_pool(self, name):
+        """Open an existing submission without creating or changing any files."""
+        from .pool.experiments import open_pool
+
+        return open_pool(self, name)
+
+    def run(self, run_id, *, env=None, timeout=600, directory=None):
         """Resume a named submission, or apply the saved reuse policy for a new name."""
         require(nonempty(run_id), "Supply a run ID")
         require(type(timeout) is int and timeout > 0, "Supply a positive timeout in seconds")
         row = self.record
+        if row["engine"] == "native":
+            require(env is None, "Pool commands use the declared environment")
+            pool = self.prepare_pool(run_id, directory=directory)
+            status = pool.run_local(timeout=timeout)
+            require(
+                status["complete"],
+                f"Pool is incomplete. Inspect {pool.directory} and resume after checking limits.",
+                "incomplete_graph",
+            )
+            result = pool.publish(self.science.store)
+            require(
+                result["status"] == "succeeded",
+                f"Native run {result['id']} ended with status {result['status']}",
+                "run_failed",
+            )
+            return result["id"]
+        require(directory is None, "Only worker pools accept a queue directory")
         dispatch.require_local(row["engine"])
         require(self.science.status(self.id)["status"] == "available", "Unavailable experiment")
         store = self.science.store
@@ -264,15 +306,19 @@ class Experiment:
         """Include unfinished and failed submissions, even if a later attempt succeeded."""
         view = View(self.science.store)
         view.require_complete()
-        rows = {
-            sub["id"]: {"submission": sub["id"], "name": sub["run_id"], "runs": [], "failures": []}
-            for sub in view.by_kind["submission"]
-            if self.id in sub["parents"]
-        }
+        rows = {}
+        for sub in view.related("submission", self.id):
+            row = {"submission": sub["id"], "name": sub["run_id"], "runs": [], "failures": []}
+            if sub["engine"] == "native":
+                row.update(directory=sub["directory"], publications={})
+            rows[sub["id"]] = row
         for kind, field in (("manager_run", "runs"), ("manager_failure", "failures")):
-            for event in view.by_kind[kind]:
-                if event["submission"] in rows:
-                    rows[event["submission"]][field].append(event["id"])
+            for event in view.related_many(kind, rows):
+                row = rows.get(event["submission"])
+                if row is not None:
+                    row[field].append(event["id"])
+                    if field == "runs" and "publications" in row:
+                        row["publications"][event["id"]] = event["status"]
         return sorted(rows.values(), key=lambda row: row["name"])
 
     def report(self, run):

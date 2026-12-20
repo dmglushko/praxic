@@ -128,11 +128,22 @@ class Submission(unittest.TestCase):
             }
             replies[ident] = {"jobs": [row]}
 
+        self.plain = {}
+        self.commands = []
+
         def run(args, **kwargs):
+            self.commands.append(args)
             if args[0] == "sacct":
                 if accounting_disabled:
                     return subprocess.CompletedProcess(args, 1, "", "Accounting disabled")
                 raise FileNotFoundError("sacct unavailable")
+            if args[0] in ("squeue", "scancel"):
+                raise FileNotFoundError(f"{args[0]} unavailable")
+            if "--oneliner" in args:
+                text = self.plain.get(int(args[-1]))
+                if text is None:
+                    return subprocess.CompletedProcess(args, 1, "", "Invalid job id")
+                return subprocess.CompletedProcess(args, 0, text, "")
             self.assertEqual(args[:4], ["scontrol", "--json", "show", "job"])
             reply = replies[int(args[4])]
             if reply is None:

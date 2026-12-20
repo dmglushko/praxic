@@ -671,8 +671,8 @@ the acceptance of small events by atomically linking a file at the next
 sequence number. Publish the checked history locally in one transaction
 and verify the same record projection from the archive. This avoids
 remote database contention. The cost is staging bytes plus a shared
-metadata operation per claim, result and heartbeat. New cache entries in
-another pool become visible at the next preparation. An export interrupted
+metadata operation per claim, result and heartbeat. By default new cache
+entries in another pool become visible at the next preparation. An export interrupted
 after recording a submission once left that run ID unusable. A durable
 preparation marker now identifies the original snapshot until the plan
 is readable by workers. It cannot authorize rebuilding an active queue.
@@ -709,3 +709,86 @@ machine. These checks cover a small workload. Network partitions and
 metadata costs at scale remain unmeasured. Revisit the transport if
 larger trials show lost progress or excessive contention. A network
 service for claim ordering remains an untested alternative.
+
+### D32 follow-up. Fail pinned work when its allocation ends
+
+[Placement](pool-placement.md) adds single-node NUMA claims, worker class
+targets and `local_to` locality. A NUMA claim needs a class promise,
+`numa_cores`, because the planner must decide which class to request
+before any allocation reports its layout. Without a promise, an
+unsatisfiable request would keep spending the allocation budget. A worker
+that breaks the promise refuses to join. The cost is a refused Slurm job
+on sites that do not keep allocations on one node. CPU choice is a fixed
+best-fit rule, so the offline verifier can recompute every claim.
+
+A task pinned with `local_to` fails when its allocation drains, exits or
+is lost. Rerunning a successful upstream could repeat its external
+effects, and running elsewhere would ignore the unstaged state the pin
+stands for. An idle pinned worker stays only while other work runs or a
+job is pending, so two idle pinned workers cannot keep each other alive.
+Local tests modelled two NUMA nodes by replacing the sysfs layout, killed
+an upstream worker and checked the moved and spread receipts offline.
+DelftBlue workers also recorded single-CPU NUMA placements. Revisit the hold
+rule if pinned work is often lost to idle retirement on real clusters.
+An automatic upstream rerun for `repeatable` tasks remains an untested
+alternative.
+
+### D32 follow-up. Launch multi-node commands as steps from the batch host
+
+A multi-node worker is one Slurm job of the class's node count. Its worker
+stays on the batch host and starts each multi-node command as an exclusive
+`srun` step with one rank per node. Decisions run on the batch host. The
+alternatives were one worker per node coordinating through the journal,
+or one job per command. The first needs a cross-node barrier in the
+journal before every launch. The second pays the queue delay for every
+command and loses the shared queue. Exact node counts keep single-node
+work off expensive multi-node allocations.
+
+The request keeps the command's executable and `argv` and adds the rank
+shape to its conditions. `srun` is pinned and recorded beside the
+identity. Ranks receive only the request environment plus Slurm, PMI and
+PMIx variables, so settings a program needs appear in `argv`. Revisit the
+allowlist if an MPI runtime needs another scheduler-provided variable.
+The fake Slurm tests include a missing rank report and a timed-out step.
+A two-node Open MPI reduction on DelftBlue returned the expected sum
+through PMIx. Remote memory accounting, step cleanup after killing the
+payload and multi-node GPU steps remain untested.
+
+## D33. Keep the local runners and use native pools for distributed work
+
+The fixed local file graph has per-node locks and a small execution
+contract. The ordered workflow lets an interactive Python loop decide
+what to do after each result. Keep both. Use the native pool when workers
+need to discover branches, share allocations or continue after a worker
+ends. All three expose results through the project. Saved experiments
+can now name a pool and preserve its frozen decision program.
+
+The separate `dm/workflow-parsl` prototype uses long-lived workers that
+execute Parsl apps. The native worker uses the standard library and
+Slurm tools and replays claims from a shared file journal. Keeping
+execution here avoids adding a runtime dependency on compute nodes and
+keeps admission and offline verification on the same state transitions.
+The cost is maintaining process supervision, placement and recovery.
+There is no matched performance comparison. Revisit this choice if
+an equal-budget comparison shows a substantial reliability, maintenance
+or throughput advantage for the Parsl implementation.
+
+The [DelftBlue trials](../examples/workflow_evaluation/README.md#native-results)
+exposed an early drain when a worker joined between Slurm checks. Cache
+the submitted job records, then subtract workers in the current journal
+prefix every time work is offered. Caching the resulting count let an
+allocation hold two places. The resumed trial reached eight active
+workers and finished every remaining command once.
+
+Record budget changes and cancellation as events so an old snapshot
+retains the limits it actually saw. Reserve compute and capture capacity
+before launch. This can serialize work near a limit, but a lost process
+cannot silently restore spent capacity. Sharing across submissions is
+opt-in because the producer queues must remain accessible and recovery of
+an uncertain command needs its original journal. A checked prefix lets a
+follower publish first. Revisit this retention cost after measuring large
+overlapping studies. A shared transactional service remains untested.
+
+The experimental native plan and receipt now include placement, budget
+and partial-publication fields. Use revision `c71f6f8` to inspect queues
+from the previous trial. Existing research data is left in place.

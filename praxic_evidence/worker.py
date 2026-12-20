@@ -455,14 +455,19 @@ def _claim(store, attempt):
     return fd, None
 
 
-def _execute(store, request, attempt, *, environment=None, settle=None):
+def _execute(
+    store, request, attempt, *, environment=None, settle=None, staging_root=None, command=None
+):
     """Stage, run and capture one request; ``store`` needs only ``blob`` and ``put_blob``.
 
     ``environment`` is the exact environment the request must carry (see
     ``_check_request``). ``settle`` runs after the program ends and before the
-    staging directory is removed.
+    staging directory is removed. ``staging_root`` holds the staging directory.
+    ``command(staging)`` can return the ``(argv, executable, env)`` of a
+    trusted launcher that runs the request itself, for example on other nodes.
     """
     staging = None
+    launcher = None
     try:
         try:
             _check_request(request, environment)
@@ -472,12 +477,14 @@ def _execute(store, request, attempt, *, environment=None, settle=None):
                 request["executable_digest"],
             ):
                 raise Error("executable_changed", f"executable changed: {request['executable']}")
-            staging = tempfile.mkdtemp(prefix="praxic-step-")
+            staging = tempfile.mkdtemp(prefix="praxic-step-", dir=staging_root)
             _stage(store, staging, request)
+            if command is not None:
+                launcher = command(staging)
         except (Error, OSError) as exc:
             _block_signals()
             return _fields(store, request, attempt, "launch_failed", error=_describe(exc))
-        return _run(store, request, attempt, staging)
+        return _run(store, request, attempt, staging, launcher)
     finally:
         try:
             if settle is not None:
@@ -543,16 +550,21 @@ def _child_setup(libc, worker):
         os._exit(127)  # the worker died before the request took effect
 
 
-def _run(store, request, attempt, staging):
+def _run(store, request, attempt, staging, launcher=None):
     output = {name: [bytearray(), 0] for name in capture.STREAMS}
     setup = functools.partial(_child_setup, _libc(), os.getpid())
+    argv, executable, env = launcher or (
+        request["argv"],
+        request["executable"],
+        request["environment"],
+    )
     start = time.monotonic_ns()
     try:
         proc = subprocess.Popen(
-            request["argv"],
-            executable=request["executable"],
+            argv,
+            executable=executable,
             cwd=staging,
-            env=dict(request["environment"]),
+            env=dict(env),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

@@ -131,8 +131,15 @@ byte-only. It opts out of scoped withdrawals and `preview` marks it
 - `unchecked`: libraries, probes, devices and program behaviour, observed only
   at launch
 
+For a [saved worker pool](experiments.md#save-a-native-pool), `limits`
+includes the allocation and study budgets. The `pool` field includes worker
+classes, source digests and the decision digest. `executables` checks the
+declared runtimes for both initial and future tasks. The preview leaves
+dynamic task discovery and actual hardware availability to the workers.
+
 `launch(plan, name, **kwargs)` returns the manager-run ID. Keyword arguments go
-to `Experiment.run` (`env`, `timeout`). A blocker from `preview` raises before
+to `Experiment.run`. Both engines accept `timeout`. Fixed graphs accept
+`env`, and pools accept a queue `directory`. A blocker from `preview` raises before
 any submission is recorded. Every failure is a `DiagnosticError`, a subclass of
 `Error` with the original `code` and a JSON `diagnostics` mapping.
 
@@ -199,6 +206,12 @@ It returns `original`, `run` (the new manager run in the copy), `root`,
 is reported separately from any comparison of selected values. A run with no
 saved plan fails with `no_saved_plan`. A name already used in the copy fails
 with `run_conflict`.
+
+For a saved pool, reproduction requires a successful final publication.
+The copy starts local workers using the saved class settings and limits.
+It checks both task IDs and output names before comparing digests.
+A different inventory gives `reproduction_failed`, including both inventories
+and the fresh run ID in the diagnostics.
 
 The copy needs the same executables and runtime libraries as the original.
 A local rerun repeats the saved computation. It does not repeat an external

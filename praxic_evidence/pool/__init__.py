@@ -26,6 +26,29 @@ from .state import State
 __all__ = ["Pool", "Resources", "Task", "WorkerClass", "prepare"]
 
 
+def _candidate(view, study, binding, slot, *, refresh_only=False):
+    if refresh_only:
+        # A writer needs the prior head's ID for conditional publication.
+        # It never consumes the old output, which may no longer be available.
+        require(
+            binding["study"] == study
+            and "pool" not in binding
+            and flow_cache.pool_slot(binding, binding["key"]) == slot,
+            "Invalid previous cache binding",
+            "corrupt",
+        )
+        return {"source": {"binding": binding["id"]}, "refresh_only": True, "outputs": {}}
+    execution = flow_cache.verify_pool(view, study, binding, slot)
+    entry = {"source": {"binding": binding["id"]}, "outputs": execution["outputs"]}
+    if binding["cache_name"] is not None:
+        # A named slot can serve a different computation. Workers need
+        # the pinned identity to disclose drift before accepting a hit.
+        producer = view.get(binding["request"])
+        entry["identity"] = flow_cache.identity(producer)
+        entry["observed"] = producer.get("observed", {})
+    return entry
+
+
 def _cache(view, plan, policy):
     if not any(r["mode"] != "fresh" for r in policy.reuse.values()):
         return {}
@@ -34,12 +57,22 @@ def _cache(view, plan, policy):
 
     def reusable(stage):
         rule = policy.reuse.get(stage, policy.reuse.get("*", {}))
-        return rule.get("mode", "fresh") != "fresh"
+        return rule.get("mode") in ("content", "read_only") and "cache_name" not in rule
 
     commands = {
         tuple(task["step"]["argv"]) for task in plan["tasks"] if reusable(task["step"]["name"])
     }
-    for key, binding in flow_cache.content_heads(view, study).items():
+    rules = policy.reuse.values()
+    reads = {r.get("cache_name") for r in rules if r["mode"] in ("content", "named", "read_only")}
+    writes = {r.get("cache_name") for r in rules if r["mode"] == "refresh"}
+    for key, binding in flow_cache.pool_heads(view, study, names=reads | writes).items():
+        if binding["cache_name"] in writes:
+            result[key] = _candidate(view, study, binding, key, refresh_only=True)
+        if binding["cache_name"] not in reads:
+            continue
+        if binding["cache_name"] is not None:
+            result[key] = _candidate(view, study, binding, key)
+            continue
         producer = view.get(binding["request"])
         if "pool" not in producer:
             continue
@@ -57,8 +90,7 @@ def _cache(view, plan, policy):
             continue
         if any(plan["files"].get(c["path"]) != c["blob"] for c in producer["code"]):
             continue
-        execution = flow_cache.verify_content(view, study, binding, key)
-        result[key] = {"source": {"binding": binding["id"]}, "outputs": execution["outputs"]}
+        result[key] = _candidate(view, study, binding, key)
     return result
 
 
@@ -85,7 +117,10 @@ def _submission_fields(plan, directory):
 
 
 def _parents(plan):
-    return sorted(set(plan["artifacts"]) | set(plan["about"]))
+    parents = set(plan["artifacts"]) | set(plan["about"])
+    if "experiment" in plan:
+        parents.add(plan["experiment"])
+    return sorted(parents)
 
 
 def _stage(store, spool, plan, view, policy, saved):
@@ -122,10 +157,16 @@ def _stage(store, spool, plan, view, policy, saved):
             "An existing submission needs its original journal",
             "missing_pool",
         )
-        for content, entry in plan["cache"].items():
+        for slot, entry in plan["cache"].items():
             binding = view.get(entry["source"]["binding"])
-            execution = flow_cache.verify_content(view, plan["study"], binding, content)
-            require(execution["outputs"] == entry["outputs"], "Changed cached output", "corrupt")
+            require(
+                _candidate(
+                    view, plan["study"], binding, slot, refresh_only=entry.get("refresh_only")
+                )
+                == entry,
+                "Changed cached output or identity",
+                "corrupt",
+            )
     else:
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         require(
@@ -147,14 +188,13 @@ def _stage(store, spool, plan, view, policy, saved):
     return Pool(root)
 
 
-def prepare(
-    store,
+def _freeze(
+    view,
     study,
     run_id,
     tasks,
     *,
     cwd,
-    directory,
     classes,
     allocation_limit,
     policy=None,
@@ -163,19 +203,19 @@ def prepare(
     max_tasks=10000,
     max_attempts=2,
     max_allocations=None,
+    max_compute_seconds=None,
+    max_storage_bytes=None,
+    sharing=None,
     lease_seconds=60,
     idle_seconds=60,
     partitions=None,
     slurm_memory="per_node",
+    slurm_mpi=None,
     sources=(),
     runtimes=(),
     starvation_seconds=60,
 ):
-    """Freeze a submission, its verified reuse candidates and its dynamic decision code.
-
-    Reopen the returned directory with Pool(path) to continue the same submission.
-    No project path or database handle is passed to the workers.
-    """
+    """Capture a recipe independent of any worker directory or reuse snapshot."""
     policy = policy or Policy()
     plan = spec.config(
         study,
@@ -183,12 +223,16 @@ def prepare(
         classes,
         allocation_limit,
         max_allocations=max_allocations,
+        max_compute_seconds=max_compute_seconds,
+        max_storage_bytes=max_storage_bytes,
+        sharing=sharing,
         failure_mode=failure_mode,
         max_tasks=max_tasks,
         max_attempts=max_attempts,
         policy=policy,
         partitions=partitions,
         slurm_memory=slurm_memory,
+        slurm_mpi=slurm_mpi,
         lease_seconds=lease_seconds,
         idle_seconds=idle_seconds,
         starvation_seconds=starvation_seconds,
@@ -201,31 +245,78 @@ def prepare(
         spec.check_task(task, previous, policy, workers, expandable=expand is not None)
         previous[task.id] = task.step.get("outputs", [])
     plan["tasks"] = [asdict(t) for t in tasks]
+    plan.update(
+        spec.freeze(
+            view,
+            Path(cwd).resolve(strict=True),
+            tasks,
+            expand=expand,
+            sources=sources,
+            runtimes=runtimes,
+        )
+    )
+    return plan
+
+
+def _submit(store, plan, directory):
+    """Give a frozen pool its unique study name, queue and reuse snapshot."""
     spool = Spool(directory)
     require(
         not spool.directory.is_relative_to(store.path.resolve()),
         "Keep the pool directory outside .praxic",
     )
-    with store.lock("pool:" + study):
+    if plan.get("sharing"):
+        shared = Path(plan["sharing"]).resolve()
+        require(
+            not shared.is_relative_to(store.path.resolve())
+            and not shared.is_relative_to(spool.directory)
+            and (not shared.exists() or shared.is_dir()),
+            "Use a separate sharing directory outside the pool and .praxic",
+        )
+    study, run_id = plan["study"], plan["run_id"]
+    key = digest(canonical([study, run_id]))
+    # Fixed local graphs and pool submissions share the study's run names.
+    with store.lock(f"submit:{key}"):
         view = View(store)
         view.require_complete()
         existing = [
-            s
-            for s in view.by_kind["submission"]
-            if s["study"] == study and s["run_id"] == run_id and s["engine"] == "native"
+            s for s in view.by_kind["submission"] if s["study"] == study and s["run_id"] == run_id
         ]
-        require(len(existing) <= 1, "Ambiguous pool submission", "corrupt")
-        plan.update(
-            spec.freeze(
-                view,
-                Path(cwd).resolve(strict=True),
-                tasks,
-                expand=expand,
-                sources=sources,
-                runtimes=runtimes,
-            )
+        require(
+            not existing or (len(existing) == 1 and existing[0]["engine"] == "native"),
+            "Run ID already used for a different graph. Choose a new run ID.",
+            "run_conflict",
         )
-        return _stage(store, spool, plan, view, policy, existing[0] if existing else None)
+        saved = existing[0] if existing else None
+        if saved and "experiment" in plan:
+            require(
+                plan["experiment"] in saved["parents"]
+                and saved["directory"] == str(spool.directory),
+                "Run ID already used for a different experiment or location. Choose a new run ID.",
+                "run_conflict",
+            )
+        return _stage(store, spool, plan, view, Policy(**plan["policy"]), saved)
+
+
+def prepare(store, study, run_id, tasks, *, cwd, directory, classes, allocation_limit, **options):
+    """Freeze a submission, its verified reuse candidates and its dynamic decision code.
+
+    Reopen the returned directory with Pool(path) to continue the same submission.
+    No project path or database handle is passed to the workers.
+    """
+    view = View(store)
+    view.require_complete()
+    plan = _freeze(
+        view,
+        study,
+        run_id,
+        tasks,
+        cwd=cwd,
+        classes=classes,
+        allocation_limit=allocation_limit,
+        **options,
+    )
+    return _submit(store, plan, directory)
 
 
 class Pool(Spool):
@@ -263,21 +354,29 @@ class Pool(Spool):
     def plan(self, pending=None):
         """Propose starts, classes and retirements. Pending jobs count against both limits."""
         state = self._read()
-        queued, budget = slurm.pending(self, state.workers)
+        queued, budget = slurm.pending(self, state.workers, state.budget.max_allocations)
         if pending is None:
             pending = queued
         require(all(c in self.manifest["classes"] for c in pending), "Unknown pending class")
         plan = planning.plan(state, pending)
         plan["remaining_allocations"] = min(plan["remaining_allocations"], budget)
-        plan["launch"] = plan["launch"][:budget]
+        plan["launch"] = slurm.limit_classes(
+            self.manifest, plan["launch"], pending, state.live.values()
+        )[:budget]
         return plan
 
-    def worker(self, worker_class, *, cpus=None, devices=None, seconds=None):
-        """Occupy one allocation in this process until the pool completes or drains."""
+    def worker(self, worker_class, *, cpus=None, devices=None, seconds=None, numa=None):
+        """Occupy one allocation in this process until the pool completes or drains.
+
+        ``numa`` is the host layout ``[[node, [cpu, ...]], ...]`` a launcher used
+        to choose ``cpus``. By default the worker reads it from Linux sysfs.
+        """
         affinity = os.sched_getaffinity(0)
         visible = os.environ.get("CUDA_VISIBLE_DEVICES")
         try:
-            return runtime.work(self, worker_class, cpus=cpus, devices=devices, seconds=seconds)
+            return runtime.work(
+                self, worker_class, cpus=cpus, devices=devices, seconds=seconds, numa=numa
+            )
         finally:
             # Allocation probes apply the worker's placement in this process.
             # Restore the caller's mask even when admission rejects the job.
@@ -287,7 +386,7 @@ class Pool(Spool):
                 os.environ["CUDA_VISIBLE_DEVICES"] = visible
             os.sched_setaffinity(0, affinity)
 
-    def start_worker(self, worker_class, *, cpus=None, devices=None, seconds=None):
+    def start_worker(self, worker_class, *, cpus=None, devices=None, seconds=None, numa=None):
         """Start a local worker process. The caller owns the returned Popen handle."""
         data = {
             "directory": str(self.directory),
@@ -295,21 +394,68 @@ class Pool(Spool):
             "cpus": cpus,
             "devices": devices,
             "seconds": seconds,
+            "numa": numa,
         }
         return runtime._spawn(data, None)
 
-    def run_local(self, workers=None, *, cpus=None, devices=None, memory=None):
+    def run_local(self, workers=None, *, cpus=None, devices=None, memory=None, timeout=None):
         """Respond to changing local demand within the host and lifetime budgets."""
         from . import local
 
         # A local supplier and an sbatch submitter must not both spend
         # the same free slots between planning and a worker joining.
         with slurm._locked(self):
-            return local.run(self, workers, cpus, devices, memory)
+            return local.run(self, workers, cpus, devices, memory, timeout=timeout)
 
     def recover(self, *, finished_jobs=()):
         """Reconcile dead workers. Never launch, retry or invoke the cluster scheduler."""
         runtime.recover(self, self.journal(), finished_jobs=finished_jobs)
+
+    def extend(self, max_allocations, *, reason):
+        """Raise the lifetime job budget without changing the concurrent limit."""
+        journal = self.journal()
+        state = journal.refresh(check=True)
+        while True:
+            require(
+                type(max_allocations) is int
+                and max_allocations > state.budget.max_allocations
+                and isinstance(reason, str)
+                and reason.strip()
+                and not state.cancellation,
+                "Supply a larger allocation budget and a reason for an uncancelled pool",
+            )
+            if journal.append(
+                {
+                    "op": "extend",
+                    "at": time.time_ns(),
+                    "max_allocations": max_allocations,
+                    "reason": reason,
+                }
+            ):
+                return self.status()
+
+    def cancel(self, *, reason, force=False):
+        """Stop admission immediately, then drain workers and withdraw Slurm jobs."""
+        require(
+            isinstance(reason, str) and reason.strip() and type(force) is bool,
+            "Supply a cancellation reason and a boolean force flag",
+        )
+        journal = self.journal()
+        state = journal.refresh(check=True)
+        while not state.complete or state.live:
+            if state.cancellation and (not force or state.cancellation["force"]):
+                break
+            if journal.append(
+                {"op": "cancel", "at": time.time_ns(), "reason": reason, "force": force}
+            ):
+                break
+        requests = slurm.cancel(self, force=force)
+        self.recover()
+        return {
+            **self.status(),
+            "requested": requests["requested"],
+            "unresolved": requests["unresolved"],
+        }
 
     def retry(self, name, *, reason):
         """Authorize one new attempt after investigating an uncertain, non-repeatable task."""
@@ -359,8 +505,8 @@ class Pool(Spool):
             },
         }
 
-    def publish(self, store):
+    def publish(self, store, *, partial=False):
         """Import a checked snapshot on the project host. This never launches computations."""
         from .evidence import publish
 
-        return publish(store, self)
+        return publish(store, self, partial=partial)

@@ -153,6 +153,11 @@ especially when a wildcard permits reuse.
 - `read_only` requires a verified hit. A miss or missing match field fails.
 - `fresh` executes without reading or publishing a cache binding.
 
+[Native pools](pool-reuse.md) also accept `named` with a study-scoped
+`cache_name`, `read_only` with that name and `refresh` with a required
+`refresh_reason`. Named hits can deliberately differ from the requested
+computation. Check the original producer and the list of changed fields.
+
 The [cache key](../praxic_evidence/flow_cache.py) already covers the program,
 arguments, declared code, inputs, outputs, environment, limits and conditions.
 `match` adds selected worker facts. A path such as `libraries.libblas.so.3`

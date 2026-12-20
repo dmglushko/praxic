@@ -54,6 +54,7 @@ class _PoolReports:
 
 def _pool_producer(store, study, report, node, job, request, pools):
     """A shared producer can have a different task ID, even in the same submission."""
+    require("pool" in request, "A comparison requires a producer with a manager receipt")
     submission = typed(store, request["pool"], "submission")
     require(
         submission["engine"] == "native"

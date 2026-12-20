@@ -108,11 +108,12 @@ def parser():
     withdraw.add_argument("--replacement", help="Record ID of the new version")
     withdraw.add_argument("--snapshot")
     configure = actions.add_parser(
-        "configure", help="Save a local plan from an existing plan without executing it"
+        "configure", help="Derive a pool or local plan without executing it"
     )
     configure.add_argument("key", help="Existing plan ID")
     configure.add_argument("--jobs", type=int, help="Maximum concurrent stages (1 for serial)")
     configure.add_argument("--stage-seconds", type=int)
+    configure.add_argument("--allocation-limit", type=int, help="Maximum concurrent pool workers")
     configure.add_argument("--policy", type=Path, help="Replace the policy from versioned JSON")
     configure.add_argument("--cpus", type=int, nargs="+", help="Change the worker CPU mask")
     history = actions.add_parser("history", help="List submissions and attempts for a saved plan")
@@ -122,6 +123,7 @@ def parser():
     )
     launch.add_argument("key")
     launch.add_argument("--run-id", required=True)
+    launch.add_argument("--directory", type=Path, help="Queue directory for a saved pool")
     launch.add_argument("--timeout", type=int, default=600, help="Scheduler time limit in seconds")
     scenario = actions.add_parser("what-if", help="Preview loss of evidence without changing it")
     scenario.add_argument("keys", metavar="ID", nargs="*", help="Objects or evidence to omit")
@@ -330,20 +332,25 @@ def dispatch(store, study, command, **args):
             saved = plan.configure(
                 jobs=args["jobs"],
                 stage_seconds=args["stage_seconds"],
+                allocation_limit=args.get("allocation_limit"),
                 policy=policy,
             )
             record = saved.record
             return {
                 "id": saved.id,
                 "engine": record["engine"],
-                "jobs": record["jobs"],
+                **(
+                    {"allocation_limit": record["pool"]["allocation_limit"]}
+                    if record["engine"] == "native"
+                    else {"jobs": record["jobs"]}
+                ),
                 "policy": policy.digest,
             }
         if action == "history":
             return graph.open_experiment(key).history()
         if action == "run":
             plan = graph.open_experiment(key)
-            run = plan.run(args["run_id"], timeout=args["timeout"])
+            run = plan.run(args["run_id"], timeout=args["timeout"], directory=args.get("directory"))
             return plan.report(run)
         if action in ("prove", "proof-source"):
             with args["proof"].open("rb") as source:

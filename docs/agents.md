@@ -11,13 +11,20 @@ the command. Use the full returned ID whenever referring to a record.
 ## Operate a worker pool
 
 Use the [pool guide](pools.md) for a runnable example. Keep the project
-local. Only `pool prepare`, `pool publish` and `pool inspect` need the
-evidence host. The shared directory contains a frozen plan and a worker
+local. Use the evidence host for `pool prepare`, `pool publish` and
+`pool inspect`. To [save a pool as an experiment](experiments.md#save-a-native-pool),
+run `pool save PLAN.json --text TEXT --scope SCOPE` on that host. Use
+`pool prepare-saved PLAN_ID DIRECTORY --run-id NAME` to stage the saved
+materials for cluster workers. The shared directory contains a frozen plan and a worker
 journal. Use `pool plan`, `pool status` and `pool collect --expected FILE`
 for read-only checks. Compare the expected task IDs and outputs, inspect
 failed and zero-work jobs and retain all attempts. Use `pool sync` explicitly
 to refresh Slurm accounting. Investigate `unknown_outcome` before retrying.
-Only `pool submit` requests Slurm jobs.
+Only `pool submit` requests Slurm jobs. Use `pool publish DIRECTORY --partial`
+for a snapshot of successful branches. Use `pool extend DIRECTORY
+--max-allocations N --reason TEXT` before resuming an exhausted allocation
+budget. Use `pool cancel DIRECTORY --reason TEXT` to stop new claims and
+drain workers, adding `--force` to interrupt running commands.
 
 ## Review a handoff
 

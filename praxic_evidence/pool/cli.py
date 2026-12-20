@@ -20,6 +20,14 @@ def register(parser):
         action.add_argument("directory", type=Path, help="Shared pool directory")
         return action
 
+    save = actions.add_parser("save", help="Save a reusable experiment from a pool plan")
+    save.add_argument("plan", type=Path, help="Trusted JSON plan")
+    save.add_argument("--text", required=True, help="Experiment description")
+    save.add_argument("--scope", required=True, help="Scientific scope as text or a JSON object")
+    saved = actions.add_parser("prepare-saved", help="Stage a saved native experiment")
+    saved.add_argument("experiment", help="Saved plan ID")
+    saved.add_argument("directory", type=Path, help="Shared pool directory")
+    saved.add_argument("--run-id", required=True)
     spool("prepare", "Freeze tasks and source bytes on the evidence host")
     spool("plan", "Suggest placements and worker classes without launching work")
     spool("status", "Read the saved worker, task and allocation states")
@@ -31,6 +39,7 @@ def register(parser):
     worker.add_argument("--seconds", type=int, help="Shorten the worker's walltime")
     local = spool("local", "Run trusted tasks using disjoint local allocations")
     local.add_argument("--memory", type=int, help="Total local memory budget in MiB")
+    local.add_argument("--timeout", type=int, help="Local launcher deadline in seconds")
     local.add_argument(
         "--class",
         dest="workers",
@@ -47,7 +56,14 @@ def register(parser):
     retry = spool("retry", "Authorize a new attempt after investigating an unknown outcome")
     retry.add_argument("task")
     retry.add_argument("--reason", required=True)
-    spool("publish", "Import a checked snapshot on the evidence host")
+    publish = spool("publish", "Import a checked snapshot on the evidence host")
+    publish.add_argument("--partial", action="store_true", help="Publish completed branches now")
+    cancel = spool("cancel", "Stop new work, drain active workers and withdraw queued jobs")
+    cancel.add_argument("--reason", required=True)
+    cancel.add_argument("--force", action="store_true", help="Also interrupt running commands")
+    extend = spool("extend", "Increase the lifetime allocation budget")
+    extend.add_argument("--max-allocations", type=int, required=True)
+    extend.add_argument("--reason", required=True)
     actions.add_parser("inspect", help="Check a published run offline").add_argument("run_id")
 
     submit = spool("submit", "Reconcile Slurm jobs and request workers under the allocation cap")
@@ -63,17 +79,18 @@ def register(parser):
     reconcile.add_argument("--reason", required=True)
 
 
-def _prepare(store, study, plan, directory):
+def _options(plan, *, save=False):
     options = parse(read(plan))
     require(
         isinstance(options, dict)
-        and {"run_id", "allocation_limit", "tasks", "classes"} <= options.keys()
+        and (save or "run_id" in options)
+        and {"allocation_limit", "tasks", "classes"} <= options.keys()
         and isinstance(options["tasks"], list)
         and all(isinstance(t, dict) for t in options["tasks"])
         and isinstance(options["classes"], list)
         and isinstance(options.get("partitions", {}), dict)
         and all(isinstance(options.get(k, []), list) for k in ("sources", "runtimes")),
-        "Expected a pool plan with run_id, allocation_limit, tasks and classes",
+        "Expected a pool plan with allocation_limit, tasks, classes and a run_id to submit",
         "invalid_plan",
     )
     options["tasks"] = [Task.load(t) for t in options["tasks"]]
@@ -81,18 +98,38 @@ def _prepare(store, study, plan, directory):
     options["policy"] = Policy(**options.get("policy", {}))
     if options.get("expand") is not None:
         options["expand"] = plan.parent / options["expand"]
-    pool = prepare(store, study, cwd=plan.parent, directory=directory, **options)
+    return options
+
+
+def _prepared(pool):
     return {"submission": pool.submission, "directory": str(pool.directory), "plan": pool.plan()}
 
 
 def run(store, study, action, **args):
+    if action in ("save", "prepare-saved"):
+        from ..science import Science
+
+        science = Science(store, study=study)
+        if action == "prepare-saved":
+            saved = science.open_experiment(args["experiment"])
+            return _prepared(saved.prepare_pool(args["run_id"], directory=args["directory"]))
+        plan = args["plan"]
+        options = _options(plan, save=True)
+        options.pop("run_id", None)
+        scope = args["scope"]
+        if scope.lstrip().startswith("{"):
+            scope = parse(scope.encode())
+        saved = science.pool_plan(args["text"], cwd=plan.parent, scope=scope, **options)
+        return {"id": saved.id, "engine": "native", "study": study}
     if action == "prepare":
-        return _prepare(store, study, **args)
+        plan = args["plan"]
+        pool = prepare(store, study, cwd=plan.parent, directory=args["directory"], **_options(plan))
+        return _prepared(pool)
     if action == "inspect":
         return dispatch.inspect_run(store, args["run_id"])
     pool = Pool(args.pop("directory"))
     if action == "publish":
-        return pool.publish(store)
+        return pool.publish(store, **args)
     if action == "collect":
         expected = args["expected"]
         if expected is not None:
@@ -116,6 +153,8 @@ def run(store, study, action, **args):
         pool.recover()
         return pool.status()
     commands = {
+        "cancel": pool.cancel,
+        "extend": pool.extend,
         "local": pool.run_local,
         "worker": pool.worker,
         "status": pool.status,

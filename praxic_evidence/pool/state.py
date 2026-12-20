@@ -12,17 +12,21 @@ import signal
 from collections import Counter, defaultdict
 from functools import partial
 
-from .. import capture, worker
+from .. import capture, flow_cache, worker
 from ..engines import payload
-from ..engines.scheduling import WorkerClass
+from ..engines.scheduling import WorkerClass, split
 from ..instruments import slurm
+from ..policy import matches
 from ..records import nonempty, require
 from ..store import Error
-from . import spec
+from . import observers, ranks, spec
+from .budget import Budget
 from .spec import Resources, Task
 
 SECOND = 10**9
 LIVE = {"active", "draining"}
+LOCALITY_LOST = "local_to allocation ended"
+LOCALITY_UNFIT = "local_to allocation cannot host task"
 
 
 def check(condition, message):
@@ -39,19 +43,42 @@ def _positive(value):
 
 def check_captures(run, size):
     """Verify all bytes referenced by an execution, even after a failed command."""
+    total = 0
     for stream in capture.STREAMS:
         key = run[stream + "_blob"]
         if key is not None:
+            total += size(key)
             check(
                 size(key) == min(run[stream + "_bytes"], capture.MAX_OUTPUT_BYTES),
                 "Invalid captured stream size",
             )
     for key in run["outputs"].values():
         check(size(key) <= capture.MAX_OUTPUT_BYTES, "Oversized captured output")
+        total += size(key)
+    return total
 
 
 def _outcome(result, attempt, allocation):
     """Tie a receipt to this actual process, command, claim interval and output contract."""
+    if "storage_limit" in attempt:
+        result = dict(result)
+        size = result.pop("captured_bytes")
+        check(type(size) is int and 0 <= size <= attempt["storage_limit"], "Invalid capture charge")
+    launch = attempt["request"]["conditions"].get("launch")
+    if launch is not None:
+        result = dict(result)
+        reports = result.pop("ranks")
+        check(isinstance(reports, list), "Missing rank reports")
+        for row in reports:
+            ranks.check_report(row)
+        numbers = [r["rank"] for r in reports]
+        check(
+            numbers == sorted(set(numbers)) and all(n < launch["nodes"] for n in numbers),
+            "Invalid rank reports",
+        )
+        if result["execution"]["status"] == "succeeded":
+            job = allocation["slurm"]["job_id"]
+            check(ranks.complete(reports, launch["nodes"], job) is None, "Incomplete job step")
     run, proc = result["execution"], result["worker"]
     check(
         result.keys() == {"execution", "worker", "affinity", "peak_mib", "oom", "oom_kills", "end"}
@@ -188,6 +215,9 @@ def _outcome(result, attempt, allocation):
 class State:
     def __init__(self, manifest):
         self.manifest = manifest
+        self.budget = Budget(manifest)
+        self.cancellation = None
+        self.exhausted = None
         self.policy = spec.check_config(manifest)
         self.classes = {k: WorkerClass(**v) for k, v in manifest["classes"].items()}
         self.tasks = {}
@@ -202,7 +232,11 @@ class State:
         self.followers = {}
         self.failed_keys = {}
         self.waiters = defaultdict(list)
-        self.bindings = dict(manifest["cache"])
+        self.bindings = {k: v for k, v in manifest["cache"].items() if not v.get("refresh_only")}
+        # Tasks that must share the allocation of an upstream, by upstream
+        # and, once released, by the worker that ran it.
+        self.local = defaultdict(list)
+        self.pins = defaultdict(list)
         self.workers = {}
         self.peaks = Counter()
         self.durations = defaultdict(list)
@@ -250,14 +284,105 @@ class State:
             }
             for parent in task.dependencies:
                 self.consumers[parent].append(name)
+            if task.resources.local_to is not None:
+                self.local[task.resources.local_to].append(name)
             self._release(name, now)
 
     def _release(self, name, now):
         row = self.nodes[name]
+        if row["status"] == "failed":
+            return  # Its allocation ended before another parent finished.
         if all(self.nodes[p]["status"] == "succeeded" for p in self.tasks[name].dependencies):
             self.waiting.pop(name, None)
             row.update(status="ready", released_ns=now)
             self.ready[name] = None
+            if (wid := self.pinned(name)) is not None:
+                self.pins[wid].append(name)
+                self._check_pin(name)
+
+    def pinned(self, name):
+        """The worker a task must run on, once its local_to upstream has succeeded."""
+        upstream = self.tasks[name].resources.local_to
+        if upstream is None or self.nodes[upstream]["status"] != "succeeded":
+            return None
+        return self.nodes[upstream]["allocation"]["worker"]
+
+    def domains(self, wid):
+        """CPU IDs of a worker grouped by NUMA node, in node order."""
+        return [cpus for _, cpus in self.workers[wid]["numa"]]
+
+    def assign(self, name, wid, cpus, devices):
+        """The only CPUs and devices a claim may use, or None if its NUMA rule cannot hold."""
+        r = self.resources(name)
+        if len(cpus) < r.cores or len(devices) < r.gpu:
+            return None
+        free = set(cpus)
+        nodes = [[c for c in group if c in free] for group in self.domains(wid)]
+        take = split([len(group) for group in nodes], r.cores, r.numa)
+        if take is None:
+            return None
+        return sorted(c for group, n in zip(nodes, take) for c in group[:n]), devices[: r.gpu]
+
+    def _unhostable(self, name, wid):
+        """Why a pinned task can never start on its worker, judged from recorded facts only."""
+        w, r = self.workers[wid], self.tasks[name].resources
+        if w["state"] != "active":
+            return LOCALITY_LOST
+        if (
+            r.cores > len(w["cpus"])
+            or r.gpu > len(w["devices"])
+            or self.memory(name) > w["memory"]
+            or r.worker_class not in (None, w["class"])
+            or r.nodes != self.classes[w["class"]].nodes
+            or r.host not in (None, w["host"])
+            or (r.numa and r.cores > max(len(group) for group in self.domains(wid)))
+        ):
+            return LOCALITY_UNFIT
+        return None
+
+    def _check_pin(self, name):
+        """Fail a ready pinned task at once if its allocation can no longer run it."""
+        if self.stopped or self.nodes[name]["status"] != "ready":
+            return
+        wid = self.pinned(name)
+        if wid is not None and (reason := self._unhostable(name, wid)):
+            self.ready.pop(name, None)
+            self._fail(name, "failed", reason, {})
+
+    def _unpin(self, wid):
+        for name in self.pins.get(wid, ()):
+            self._check_pin(name)
+
+    def held(self):
+        """Unfinished, still viable tasks that must run on each worker.
+
+        Nodes are kept in dependency order, so one pass finds every task
+        behind a failure. A worker holding such work should not retire idle.
+        """
+        if not self.local:
+            return {}
+        dead = set()
+        for name, row in self.nodes.items():
+            status = row["status"]
+            if (
+                status in ("failed", "unknown_outcome")
+                or (
+                    status == "blocked"
+                    and self.nodes[row["blocked_by"]]["status"] in ("failed", "unknown_outcome")
+                )
+                or (status == "waiting" and any(p in dead for p in self.tasks[name].dependencies))
+            ):
+                dead.add(name)
+        result = defaultdict(list)
+        for upstream, consumers in self.local.items():
+            if self.nodes[upstream]["status"] != "succeeded":
+                continue
+            wid = self.nodes[upstream]["allocation"]["worker"]
+            for name in consumers:
+                status = self.nodes[name]["status"]
+                if status in ("waiting", "ready", "blocked") and name not in dead:
+                    result[wid].append(name)
+        return result
 
     @property
     def live(self):
@@ -265,7 +390,14 @@ class State:
 
     @property
     def stopped(self):
-        return bool(self.failures) and self.manifest["failure_mode"] == "fail_fast"
+        return bool(self.cancellation or self.exhausted) or (
+            bool(self.failures) and self.manifest["failure_mode"] == "fail_fast"
+        )
+
+    def affordable(self, name):
+        return self.budget.available(
+            self.tasks[name].resources, self.nodes[name]["status"] == "deciding"
+        )
 
     @property
     def complete(self):
@@ -274,7 +406,12 @@ class State:
     def resources(self, name):
         task = self.tasks[name]
         if self.nodes[name]["status"] == "deciding":
-            return Resources(memory=min(task.resources.memory, 64), host=task.resources.host)
+            # A decision runs on the batch host of a worker that fits the task.
+            return Resources(
+                memory=min(task.resources.memory, 64),
+                host=task.resources.host,
+                nodes=task.resources.nodes,
+            )
         return task.resources
 
     def memory(self, name):
@@ -313,9 +450,11 @@ class State:
                 memory -= a["memory"]
         return sorted(cpus), [d for d in w["devices"] if d in devices], memory
 
-    def identify(self, name, wid, cpus, devices):
+    def identify(self, name, wid, cpus, devices, *, observed=None):
         info = self.workers[wid]
         facts = info["facts"].copy()
+        if observed:
+            facts.update(observed)
         if "affinity" in facts:
             facts["affinity"] = cpus
         if "cuda" in facts:
@@ -330,6 +469,7 @@ class State:
             facts,
             devices,
             cuda_order=info.get("cuda_order"),
+            launcher=info.get("launcher"),
         )
 
     def transition(self, event):
@@ -347,6 +487,16 @@ class State:
 
         def accept():
             change()
+            # A positive remainder can still be too small to start even one
+            # millisecond on the fewest cores required by any ready task.
+            if (
+                self.budget.compute is not None
+                and not self.running
+                and self.ready
+                and not self.stopped
+                and not any(map(self.affordable, self.ready))
+            ):
+                self.exhausted = "compute_budget"
             self.history.append(event)
             if event["op"] != "heartbeat":
                 self.followers.clear()
@@ -359,13 +509,34 @@ class State:
     def _validate(self, event):
         op, now = event["op"], event["at"]
         check(_positive(now), "Invalid pool event time")
+        if op == "extend":
+            check(
+                event.keys() == {"op", "at", "max_allocations", "reason"}
+                and _positive(event["max_allocations"])
+                and event["max_allocations"] > self.budget.max_allocations
+                and nonempty(event["reason"])
+                and not self.cancellation,
+                "Invalid allocation budget increase",
+            )
+            return partial(self.budget.extend, event)
+        if op == "cancel":
+            check(
+                event.keys() == {"op", "at", "reason", "force"}
+                and nonempty(event["reason"])
+                and type(event["force"]) is bool
+                and (not self.cancellation or (event["force"] and not self.cancellation["force"]))
+                and (not self.complete or self.live),
+                "Invalid cancellation",
+            )
+            return partial(self._cancel, event)
         if op == "retry":
             row = self.nodes[event["task"]]
             check(
                 event.keys() == {"op", "at", "task", "reason"}
                 and row["status"] == "unknown_outcome"
                 and nonempty(event["reason"])
-                and not self.live,
+                and not self.live
+                and not self.cancellation,
                 "Invalid retry decision",
             )
             return partial(self._retry, event)
@@ -383,14 +554,14 @@ class State:
                 "Missing worker retirement reason",
             )
             if op == "drain":
-                return partial(w.update, state="draining", reason=event["reason"])
+                return partial(self._drain, wid, w, event)
             active = [k for k, a in self.running.items() if a["worker"] == wid]
             check(op == "lost" or not active, "Busy worker retired")
             return partial(self._retire, event, w, active)
         if op == "heartbeat":
             check(event.keys() == keys, "Invalid heartbeat")
             return partial(w.update, heartbeat_ns=now)
-        if op in ("start", "reuse", "miss", "block"):
+        if op in ("start", "reuse", "miss", "block", "probe_error"):
             return self._check_start(event, w)
         if op == "finish":
             name, outcome, result = event["task"], event["outcome"], event["result"]
@@ -414,6 +585,11 @@ class State:
             return partial(self._end, name, outcome, now, result, children)
         raise Error("corrupt", f"Unsupported pool event {op}")
 
+    def _cancel(self, event):
+        self.cancellation = event
+        for w in self.live.values():
+            w.update(state="draining", reason=event["reason"])
+
     def _retry(self, event):
         name = event["task"]
         self.failures.remove(name)
@@ -421,6 +597,10 @@ class State:
         row.pop("error", None)
         row["retries"].append(event)
         self._release(name, event["at"])
+
+    def _drain(self, wid, w, event):
+        w.update(state="draining", reason=event["reason"])
+        self._unpin(wid)
 
     def _retire(self, event, w, active):
         for name in active:
@@ -430,6 +610,7 @@ class State:
             reason=event["reason"],
             end_ns=event["at"],
         )
+        self._unpin(event["worker"])
 
     def _check_join(self, wid, event):
         w = event["info"]
@@ -439,7 +620,12 @@ class State:
             _token(wid)
             and wid not in self.workers
             and len(self.live) < self.manifest["allocation_limit"]
-            and len(self.workers) < self.manifest["max_allocations"],
+            and len(self.workers) < self.budget.max_allocations
+            and not self.cancellation
+            and (
+                wc.max_concurrent is None
+                or sum(p["class"] == wc.name for p in self.live.values()) < wc.max_concurrent
+            ),
             "Allocation cap exceeded",
         )
         check(
@@ -458,9 +644,31 @@ class State:
             and w["memory"] <= wc.memory,
             "Invalid allocation",
         )
+        layout = w["numa"]
+        check(
+            isinstance(layout, list)
+            and all(
+                isinstance(e, list)
+                and len(e) == 2
+                and type(e[0]) is int
+                and e[0] >= 0
+                and isinstance(e[1], list)
+                and e[1]
+                and e[1] == sorted(set(e[1]))
+                for e in layout
+            )
+            and [e[0] for e in layout] == sorted({e[0] for e in layout})
+            and sorted(c for e in layout for c in e[1]) == cpus,
+            "Invalid NUMA layout",
+        )
+        check(
+            wc.numa_cores is None or max(len(e[1]) for e in layout) >= wc.numa_cores,
+            "Allocation breaks its class NUMA promise",
+        )
         payload.command_environment(len(cpus), devices, cuda_order=w.get("cuda_order"))
         check(
-            isinstance(w["facts"], dict) and w["facts"].keys() <= set(self.policy.record),
+            isinstance(w["facts"], dict)
+            and w["facts"].keys() <= set(self.policy.record) - observers.PER_TASK,
             "Undeclared worker observation",
         )
         if "cuda" in self.policy.record:
@@ -470,6 +678,18 @@ class State:
         for field, expected in (("affinity", cpus), ("hostname", w["host"]), ("slurm", w["slurm"])):
             if field in w["facts"]:
                 check(w["facts"][field] == expected, f"Inconsistent allocation {field}")
+        # A multi-node worker owns a whole job: one task per node, launched by its own srun.
+        if wc.nodes > 1:
+            job = w["slurm"]
+            check(
+                isinstance(job, dict)
+                and job.get("nodes") == wc.nodes
+                and job.get("tasks", wc.nodes) == wc.nodes,
+                "Multi-node worker outside a matching Slurm job",
+            )
+            ranks.check_launcher(w["launcher"])
+        else:
+            check("launcher" not in w, "Launcher on a single-node worker")
         if w["slurm"] is not None or "slurm" in self.policy.placement:
             slurm.check(w["slurm"], self.policy.placement.get("slurm", {}))
             job = w["slurm"]
@@ -511,31 +731,62 @@ class State:
             if self.nodes[name]["released_ns"] is None:
                 self.nodes[name]["released_ns"] = event["at"]
 
-    def offer(self, name, wid, cpus, devices):
+    def offer(self, name, wid, cpus, devices, *, collect=False, observation=None):
         """Derive the only admissible action on this assignment from the frozen policy."""
-        r = self.resources(name)
+        assigned = self.assign(name, wid, cpus, devices)
+        check(assigned is not None, f"No CPU placement for {name}")
         event = {
             "op": "start",
             "worker": wid,
             "task": name,
-            "cpus": cpus[: r.cores],
-            "devices": devices[: r.gpu],
+            "cpus": assigned[0],
+            "devices": assigned[1],
             "memory": self.memory(name),
             "action": "execute",
         }
         if self.nodes[name]["status"] == "deciding":
             event["action"] = "expand"
             return event, None, None
-        req, policy, key = self.identify(name, wid, event["cpus"], event["devices"])
+        task = self.tasks[name]
+        observed = None
+        if names := observers.selected(self.policy, task):
+            args = names, task, event["cpus"], self.manifest["programs"]
+            if collect:
+                observation = observers.collect(*args)
+            else:
+                observers.verify(observation, *args)
+            event["observation"] = observation
+            if "error" in observation:
+                event.update(op="probe_error")
+                return event, None, None
+            observed = observation["facts"]
+        req, policy, key = self.identify(
+            name, wid, event["cpus"], event["devices"], observed=observed
+        )
         event["key"] = key
         if policy["cache"] == "read_only" and policy["missing"]:
             event.update(op="miss")
         elif policy["cache"] != "off":
-            check(key not in self.producing, "Duplicate in-flight computation")
-            if key in self.bindings:
-                event.update(op="reuse", source=self.bindings[key]["source"])
-            elif key in self.failed_keys and self.failed_keys[key] != name:
-                event.update(op="block", producer=self.failed_keys[key])
+            slot = flow_cache.pool_slot(req, key)
+            if collect and slot in self.producing:
+                return None, None, None
+            check(slot not in self.producing, "Duplicate in-flight computation")
+            if policy["cache"] != "refresh" and slot in self.bindings:
+                cached = self.bindings[slot]
+                if "cache_name" in req:
+                    original = cached["identity"]
+                    if original["outputs"] != req["outputs"] or not matches(
+                        cached["observed"], policy["match"]
+                    ):
+                        event.update(op="miss", error="cache_incompatible")
+                        return event, req, policy
+                    event.update(
+                        producer_key=flow_cache.key(original),
+                        drift=flow_cache._drift(original, flow_cache.identity(req)),
+                    )
+                event.update(op="reuse", source=cached["source"])
+            elif slot in self.failed_keys and self.failed_keys[slot] != name:
+                event.update(op="block", producer=self.failed_keys[slot])
             elif policy["cache"] == "read_only":
                 event.update(op="miss")
         return event, req, policy
@@ -551,6 +802,13 @@ class State:
         r = self.resources(name)
         cpus, devices, memory = self.free(wid)
         elapsed = event["mono"] - w["start_mono"]
+        assigned = self.assign(name, wid, cpus, devices)
+        check(
+            r.worker_class in (None, w["class"])
+            and r.nodes == self.classes[w["class"]].nodes
+            and (decision or self.pinned(name) in (None, wid)),
+            f"Placement violation for {name}",
+        )
         check(
             _positive(event["mono"])
             and w["last_mono"] <= event["mono"]
@@ -561,14 +819,50 @@ class State:
             and (not r.exclusive or len(cpus) == len(w["cpus"]))
             and elapsed >= 0
             and self.available_ns(w, elapsed) >= r.seconds * SECOND
-            and event["cpus"] == cpus[: r.cores]
-            and event["devices"] == devices[: r.gpu]
+            and assigned is not None
+            and [event["cpus"], event["devices"]] == list(assigned)
             and event["memory"] == self.memory(name),
             f"Resource or walltime violation for {name}",
         )
-        expected, req, policy = self.offer(name, wid, cpus, devices)
+        expected, req, policy = self.offer(
+            name, wid, cpus, devices, observation=event.get("observation")
+        )
         expected.update(at=event["at"], mono=event["mono"])
+        if expected["op"] == "start" and event["op"] in ("reuse", "miss"):
+            from .sharing import eligible
+
+            check(eligible(self.manifest, self.tasks[name], req), "Sharing disabled for request")
+            if event["op"] == "reuse":
+                source = event["source"]
+                shared = source["shared"]
+                check(
+                    source.keys() == {"shared"}
+                    and shared.keys() == {"submission", "task", "token", "native"}
+                    and _token(shared["token"])
+                    and nonempty(shared["task"])
+                    and sorted(event["outputs"]) == req["outputs"]
+                    and all(
+                        re.fullmatch("[0-9a-f]{64}", v)
+                        for v in (
+                            shared["submission"],
+                            shared["native"],
+                            *event["outputs"].values(),
+                        )
+                    ),
+                    "Invalid shared result",
+                )
+                expected.update(op="reuse", source=source, outputs=event["outputs"])
+            else:
+                ref = event["uncertain"]
+                check(
+                    ref.keys() == {"submission", "token"}
+                    and _token(ref["token"])
+                    and re.fullmatch("[0-9a-f]{64}", ref["submission"]),
+                    "Bad shared refusal",
+                )
+                expected.update(op="miss", error="shared_unknown_outcome", uncertain=ref)
         if expected["op"] == "start":
+            check(self.affordable(name), "Study budget exhausted")
             token = event["token"]
             check(_token(token) and token not in self.tokens, "Invalid claim")
             expected["token"] = token
@@ -590,22 +884,33 @@ class State:
         row = self.nodes[name]
         w["last_mono"] = event["mono"]
         del self.ready[name]
+        if event["op"] == "probe_error":
+            self._fail(name, "failed", "probe_error: " + event["observation"]["error"], w)
+            return
         if req is not None:
             key = event["key"]
+            slot = flow_cache.pool_slot(req, key)
             row.update(
                 request=req,
                 key=key,
                 decision=policy,
                 allocation={
+                    **(event["observation"]["facts"] if "observation" in event else {}),
                     "worker": wid,
+                    "class": w["class"],
                     "hostname": w["host"],
                     "affinity": event["cpus"],
+                    "numa_nodes": [n for n, group in w["numa"] if set(group) & set(event["cpus"])],
                     "devices": event["devices"],
                     "memory_mib": event["memory"],
                 },
             )
             if event["op"] == "reuse":
-                row.update(reuse=event, outputs=self.bindings[key]["outputs"])
+                if "shared" in event["source"] and "outputs" in event:
+                    self.bindings[slot] = {"source": event["source"], "outputs": event["outputs"]}
+                row.update(reuse=event, outputs=self.bindings[slot]["outputs"])
+                if "producer_key" in event:
+                    row["producer_key"] = event["producer_key"]
                 self._success(name, event["at"])
                 return
             if event["op"] == "block":
@@ -614,10 +919,10 @@ class State:
                 return
             if event["op"] == "miss":
                 reason = "missing_observations" if policy["missing"] else "cache_miss"
-                self._fail(name, "failed", reason, w)
+                self._fail(name, "failed", event.get("error", reason), w)
                 return
-            if policy["cache"] == "use":
-                self.producing[key] = name
+            if policy["cache"] in flow_cache.PUBLISH:
+                self.producing[slot] = name
         self.tokens.add(event["token"])
         decision = event["action"] == "expand"
         claim = dict(
@@ -629,6 +934,7 @@ class State:
         claim["deadline"] = w["start_mono"] + w["duration_ns"]
         limit = 30000 if decision else row["request"]["timeout_ms"]
         claim["timeout_ms"] = min(limit, (claim["deadline"] - event["mono"]) // 10**6)
+        self.budget.reserve(claim, self.tasks[name].resources)
         row["decisions" if decision else "attempts"].append(claim)
         self.running[name] = claim
         row["status"] = "running"
@@ -640,18 +946,27 @@ class State:
             self.ready[name] = None
         else:
             row.update(status="succeeded", finished_ns=now)
-            key = row["key"]
+            slot = flow_cache.pool_slot(row["request"], row["key"])
             # A failed decision must not turn a failed logical stage into
             # a successful producer for its siblings or for a later pool.
-            if self.producing.get(key) == name:
-                del self.producing[key]
-                self.bindings[key] = {"source": {"task": name}, "outputs": row["outputs"]}
+            if self.producing.get(slot) == name:
+                del self.producing[slot]
+                if row["request"]["cache"] == "refresh":
+                    previous = self.bindings.get(slot) or self.manifest["cache"].get(slot)
+                    if previous:
+                        row["replaces"] = previous["source"]
+                entry = {"source": {"task": name}, "outputs": row["outputs"]}
+                if "cache_name" in row["request"]:
+                    entry["identity"] = flow_cache.identity(row["request"])
+                    entry["observed"] = row["request"]["observed"]
+                self.bindings[slot] = entry
             # Reconsider followers after an investigated retry, even if a
             # different assignment changed the producer's observed identity.
             # Each follower still has to match its own full computation key.
             for attempt in row["attempts"]:
-                if self.failed_keys.get(attempt["key"]) == name:
-                    del self.failed_keys[attempt["key"]]
+                prior = flow_cache.pool_slot(attempt["request"], attempt["key"])
+                if self.failed_keys.get(prior) == name:
+                    del self.failed_keys[prior]
             for waiter in self.waiters.pop(name, ()):
                 self.nodes[waiter].pop("blocked_by")
                 self._release(waiter, now)
@@ -662,9 +977,11 @@ class State:
         row = self.nodes[name]
         row.update(status=status, error=reason)
         allocation.setdefault("failed_tasks", []).append(name)
-        if self.producing.get(row["key"]) == name:
-            del self.producing[row["key"]]
-            self.failed_keys[row["key"]] = name
+        if "request" in row:
+            slot = flow_cache.pool_slot(row["request"], row["key"])
+            if self.producing.get(slot) == name:
+                del self.producing[slot]
+                self.failed_keys[slot] = name
         self.failures.add(name)
 
     def check_result(self, attempt, result):
@@ -686,6 +1003,17 @@ class State:
 
     def _end(self, name, outcome, now, result=None, children=None):
         a = self.running.pop(name)
+        self.budget.settle(a, result)
+        if outcome in ("storage_budget", "compute_budget"):
+            self.exhausted = outcome
+        elif not self.running:
+            if self.budget.storage is not None and self.budget.used_bytes >= self.budget.storage:
+                self.exhausted = "storage_budget"
+            if (
+                self.budget.compute is not None
+                and self.budget.compute - self.budget.used_ns < 10**6
+            ):
+                self.exhausted = "compute_budget"
         row, task = self.nodes[name], self.tasks[name]
         w = self.workers[a["worker"]]
         expanding = a["action"] == "expand"
@@ -729,13 +1057,15 @@ class State:
         )
         count = len(row["decisions" if expanding else "attempts"])
         if uncertain and (expanding or task.repeatable) and count < self.manifest["max_attempts"]:
-            if not expanding and row["request"]["cache"] == "use":
-                del self.producing[a["key"]]
+            if not expanding and row["request"]["cache"] in flow_cache.PUBLISH:
+                slot = flow_cache.pool_slot(a["request"], a["key"])
+                del self.producing[slot]
                 # The original task owns the bounded retry. A ready alias
                 # cannot reset that budget under a different logical name.
-                self.failed_keys[a["key"]] = name
+                self.failed_keys[slot] = name
             row.update(status="deciding" if expanding else "ready", released_ns=now)
             self.ready[name] = None
+            self._check_pin(name)
         else:
             unknown = uncertain and not task.repeatable and not expanding
             reason = result.get("error", outcome) if result else outcome
@@ -756,6 +1086,10 @@ class State:
         counts = Counter(statuses.values())
         if counts["unknown_outcome"]:
             status = "unknown_outcome"
+        elif self.cancellation and counts["succeeded"] != len(self.tasks):
+            status = "cancelled" if self.complete else "draining"
+        elif self.exhausted and counts["succeeded"] != len(self.tasks):
+            status = "budget_exhausted"
         elif self.complete:
             status = "succeeded" if counts["succeeded"] == len(self.tasks) else "failed"
         else:
@@ -763,6 +1097,8 @@ class State:
         return {
             "status": status,
             "complete": self.complete,
+            "cancellation": self.cancellation,
+            "budget": {**self.budget.report(), "exhausted": self.exhausted},
             "counts": dict(counts),
             "statuses": statuses,
             "failures": {k: self.nodes[k]["error"] for k in sorted(self.failures)},
@@ -797,6 +1133,10 @@ def classify(attempt, result):
     if attempt["action"] == "expand":
         return "succeeded"
     run = result["execution"]
+    if run["status"] == "worker_error" and (run["error"] or "").startswith("storage_budget:"):
+        return "storage_budget"
+    if run["status"] == "timeout" and attempt.get("compute_limited"):
+        return "compute_budget"
     if result["oom"]:
         return "oom"
     if run["status"] == "failed" and run["signal"] == signal.SIGKILL:
