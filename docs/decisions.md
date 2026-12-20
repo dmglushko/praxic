@@ -997,11 +997,9 @@ Step and task budgets, retries and worker walltimes already have caller
 overrides. Keep these separate from fixed implementation limits. The
 remaining Poisson comparisons in D37 stay deferred.
 
-**Deferred test review.** Under concurrent suite load the live fail-fast
-check once observed `good_child`. It assumes delaying `good_root` by 250 ms
-lets the pool accept the failure of `bad_root` first. The check rejects any
-launch of `good_child` without establishing this order. The failed run
-did not retain the queue. All 27 optional checks passed in isolation,
-so the cause is still unresolved. Capture the claim
-and failure order from the pool journal on recurrence. A synchronized
-fixture is an untested alternative to the fixed delay.
+**Fail-fast evaluation.** Under concurrent suite load the live check once
+observed `good_child`. A fixed delay on `good_root` cannot establish when
+the other worker committed the failure of `bad_root`. On hosts with two
+workers the native fixture now releases `good_root` only after observing
+that commit. A single worker cannot race its own completion handling.
+The independent payload journal still checks for forbidden launches.

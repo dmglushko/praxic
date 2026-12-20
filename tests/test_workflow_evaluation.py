@@ -228,6 +228,8 @@ class LiveSuiteChecks(unittest.TestCase):
             suite.verify_failures("fail_fast", good_out, {"bad_root"}, cont_events, 0)
         with self.assertRaisesRegex(ValueError, "bad_root"):
             suite.verify_failures("continue", good_out, set(), cont_events, 0)
+        with self.assertRaisesRegex(ValueError, "good_root"):
+            suite.verify_failures("fail_fast", {}, {"bad_root", "good_root"}, cont_events[:2], 0)
 
     def test_live_takeover_and_negative_controls(self):
         class MinimalTakeoverControl(suite.RunnerAdapter):

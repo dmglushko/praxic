@@ -52,8 +52,10 @@ def main(journal):
         value.update(path.read_bytes())
     time.sleep(args.delay / 1000)
     if args.wait_for:
-        deadline = time.monotonic() + 5.0
-        while not args.wait_for.exists() and time.monotonic() < deadline:
+        deadline = time.monotonic() + 30
+        while not args.wait_for.exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Fixture did not release {args.wait_for}")
             time.sleep(0.01)
 
     if args.fail:

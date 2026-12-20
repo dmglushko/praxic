@@ -214,8 +214,8 @@ def verify_failures(mode, outputs, failed, events, delay):
     parsed = [graphs.normalize_event(e) for e in events]
     by_name = {e["name"]: e for e in parsed}
 
-    if "bad_root" not in failed:
-        raise ValueError("manager did not report bad_root failure")
+    if set(failed) != {"bad_root"}:
+        raise ValueError(f"expected only bad_root to fail, got {sorted(failed)}")
     if "bad_root" not in by_name or by_name["bad_root"].get("status") != "failed":
         raise ValueError("missing failed journal event for bad_root")
     if "bad_child" in outputs or "bad_child" in by_name:

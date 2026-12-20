@@ -1,6 +1,8 @@
 """Translate the common live workloads to Praxic's native allocation pool."""
 
 import os
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from praxic_evidence.capture import read_artifact
@@ -24,7 +26,7 @@ def _step(name, parents, delay, *, seed="0", fail=False):
     }
 
 
-def _run(root, run, tasks, *, jobs=1, cores=1, cpus=None, **options):
+def _run(root, run, tasks, *, jobs=1, cores=1, cpus=None, failure_gate=None, **options):
     store = Store(root)
     store.init()
     workers = min(jobs, len(os.sched_getaffinity(0)) // cores)
@@ -39,7 +41,20 @@ def _run(root, run, tasks, *, jobs=1, cores=1, cpus=None, **options):
         allocation_limit=jobs,
         **options,
     )
-    pool.run_local(workers=["cpu"] * workers, cpus=cpus)
+    if failure_gate is None:
+        pool.run_local(workers=["cpu"] * workers, cpus=cpus)
+    else:
+        # Keep the independent root busy until the pool has recorded the failure.
+        # A payload exiting and its worker committing the result are separate events.
+        journal = pool.journal()
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            run_local = executor.submit(pool.run_local, workers=["cpu"] * workers, cpus=cpus)
+            while not run_local.done():
+                if "bad_root" in journal.refresh().failures:
+                    failure_gate.touch()
+                    break
+                time.sleep(0.01)
+            run_local.result()
     report = pool.publish(store)
     if "failure_mode" not in options and report["status"] != "succeeded":
         raise RuntimeError(f"Native {run} failed: {pool.status()}")
@@ -120,7 +135,14 @@ class NativeAdapter(RunnerAdapter):
             for name, parents in failure_graph().items()
         ]
         failure_mode = "continue_on_error" if mode == "continue" else mode
-        _, nodes, outputs = _run(root, mode, tasks, jobs=2, failure_mode=failure_mode)
+        gate = None
+        if mode == "fail_fast" and len(os.sched_getaffinity(0)) >= 2:
+            gate = root / "failure-recorded"
+            good = next(t for t in tasks if t.id == "good_root")
+            good.step["argv"].extend(["--wait-for", str(gate)])
+        _, nodes, outputs = _run(
+            root, mode, tasks, jobs=2, failure_mode=failure_mode, failure_gate=gate
+        )
         return outputs, {name for name, row in nodes.items() if row["status"] == "failed"}
 
     def run_takeover(self, root, delay, kill_hook):

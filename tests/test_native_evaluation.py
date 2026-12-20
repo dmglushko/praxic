@@ -35,6 +35,16 @@ class NativeEvaluation(unittest.TestCase):
         self.assertEqual(result["leaves"], len(leaves))
         self.assertEqual(result["peak_allocations"], 1)
 
+    @unittest.skipUnless(len(os.sched_getaffinity(0)) >= 2, "needs concurrent roots")
+    def test_fail_fast_waits_for_a_slow_failure_commit(self):
+        def slow_failure(name, parents, seed, delay, output, *, fail=False):
+            return adapters.command(name, parents, seed, 400 if fail else delay, output, fail=fail)
+
+        with patch("examples.workflow_evaluation.native.command", slow_failure):
+            result = suite.evaluate_failures(NativeAdapter(), mode="fail_fast", delay=0)
+        self.assertEqual(result["failed"], ["bad_root"])
+        self.assertNotIn("good_child", result["completed"])
+
     def test_live_capabilities(self):
         report = suite.run_suite(NativeAdapter(), probes=2, jobs=2, delay=5)
         for name in (
