@@ -1,12 +1,13 @@
 """Admission when an allocation still holds a seat but cannot take more work."""
 
+import os
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic_evidence.pool import Resources, WorkerClass, planning, prepare, runtime, slurm
+from praxic_evidence.pool import Resources, WorkerClass, planning, prepare, ranks, runtime, slurm
 from praxic_evidence.store import Store
 from tests.test_native_pool import CPU, CPUS, OK, task, wait_until
 
@@ -96,8 +97,11 @@ class Capacity(unittest.TestCase):
             launch.assert_called_once()
 
     def occupied(self, *, delay=0, job=None, flexible=False):
-        first = WorkerClass("a", 1, 128, walltime=30, queue_delay=delay, max_concurrent=1)
-        tasks = [task("first", resources=Resources(worker_class="a"))]
+        nodes = (job or {}).get("nodes", 1)
+        first = WorkerClass(
+            "a", 1, 128, walltime=30, queue_delay=delay, max_concurrent=1, nodes=nodes
+        )
+        tasks = [task("first", resources=Resources(worker_class="a", nodes=nodes))]
         tasks.append(task("second", resources=Resources(worker_class=None if flexible else "cpu")))
         pool = self.pool(tasks, [first, CPU])
         journal = pool.journal()
@@ -117,16 +121,30 @@ class Capacity(unittest.TestCase):
             "start_mono": time.monotonic_ns(),
             "duration_ns": 30 * 10**9,
         }
+        if nodes > 1:
+            info["launcher"] = {
+                "executable": "/test/srun",
+                "executable_target": "/test/srun",
+                "executable_digest": "a" * 64,
+            }
         journal.append({"op": "join", "worker": wid, "at": time.time_ns(), "info": info})
         return pool, journal, wid
 
-    def test_heartbeat_winning_a_recovery_race_keeps_steps_alive(self):
-        pool, journal, wid = self.occupied()
+    def running_step(self):
+        pool, journal, wid = self.occupied(job={"job_id": 42, "cluster": "producer", "nodes": 2})
         self.assertTrue(journal.append(planning.proposal(journal.state, wid)))
+        token = journal.state.running["first"]["token"]
+        folder = ranks.step_folder(pool.directory, token)
+        (folder / "ranks").mkdir(parents=True)
+        (folder / "command.json").write_text("{}")
         worker = journal.state.workers[wid]
         seen = {
             wid: (worker["heartbeat_ns"], time.monotonic() - pool.manifest["lease_seconds"] - 1)
         }
+        return pool, journal, wid, seen, folder
+
+    def test_heartbeat_winning_a_recovery_race_keeps_steps_alive(self):
+        pool, journal, wid, seen, folder = self.running_step()
         append = journal.append
 
         def race(event):
@@ -141,7 +159,33 @@ class Capacity(unittest.TestCase):
             runtime.recover(pool, journal, seen=seen)
             fence.assert_called_once()
             release.assert_not_called()
-        self.assertEqual(worker["state"], "active")
+        self.assertEqual(journal.state.workers[wid]["state"], "active")
+        self.assertTrue((folder / "command.json").exists())
+
+    def test_foreign_recovery_defers_step_cancellation_until_on_the_producer_cluster(self):
+        pool, journal, wid, seen, folder = self.running_step()
+        with patch.object(ranks, "_cancel") as cancel, patch.dict(os.environ, {}, clear=True):
+            os.environ["SLURM_CLUSTER_NAME"] = "elsewhere"
+            runtime.recover(pool, journal, seen=seen)
+            self.assertEqual(journal.state.workers[wid]["state"], "lost")
+            self.assertFalse((folder / "command.json").exists())
+            self.assertTrue((folder / "ranks").is_dir())
+            del os.environ["SLURM_CLUSTER_NAME"]
+            pool.recover()
+            cancel.assert_not_called()
+            os.environ["SLURM_CLUSTER_NAME"] = "producer"
+            pool.recover()
+            cancel.assert_called_once()
+            self.assertEqual(cancel.call_args.args[1], 42)
+            self.assertFalse(folder.exists())
+
+    def test_terminal_job_can_be_cleaned_up_without_a_cluster_or_a_cancel(self):
+        pool, journal, _, seen, folder = self.running_step()
+        with patch.object(ranks, "_cancel") as cancel, patch.dict(os.environ, {}, clear=True):
+            runtime.recover(pool, journal, seen=seen)
+            pool.recover(finished_jobs={42})
+            cancel.assert_not_called()
+            self.assertFalse(folder.exists())
 
     def check_last_seat(self, pool, journal):
         self.assertEqual(pool.plan()["remaining_allocations"], 1)

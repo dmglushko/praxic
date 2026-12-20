@@ -295,6 +295,24 @@ class PoolPlacement(unittest.TestCase):
         self.assertEqual(report["failures"], {"b": LOCALITY_LOST})
         self.assertEqual(report["statuses"]["c"], "succeeded")
 
+    def test_standalone_worker_does_not_wait_until_walltime_for_an_absent_submitter(self):
+        x, y = (WorkerClass(k, 1, 256, walltime=30) for k in ("x", "y"))
+        pool = self.pool(
+            [
+                task("a", resources=Resources(worker_class="x")),
+                task("c", deps=("a",), resources=Resources(worker_class="y")),
+                task("b", deps=("a", "c"), resources=Resources(local_to="a")),
+            ],
+            classes=[x, y],
+            limit=2,
+            idle_seconds=0,
+            lease_seconds=1,
+        )
+        first = self.launch(pool, "x", CPUS[:1])
+        self.assertEqual(first.wait(timeout=8), 0)
+        self.assertEqual(pool.status()["statuses"]["a"], "succeeded")
+        self.assertEqual(pool.plan()["launch"], ["y"])
+
     @unittest.skipUnless(len(CPUS) >= 2, "needs two allocations")
     def test_pin_survives_gap_before_the_next_allocation_is_requested(self):
         x, y = (WorkerClass(k, 1, 256, walltime=30) for k in ("x", "y"))

@@ -6,9 +6,9 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from praxic_evidence import dispatch
+from praxic_evidence import capture, dispatch
 from praxic_evidence.graph import View
 from praxic_evidence.policy import Policy
 from praxic_evidence.pool import Pool, Resources, WorkerClass, prepare, runtime
@@ -308,6 +308,36 @@ class Controls(unittest.TestCase):
                     if event.get("unit") == unit:
                         event = dict(event, amount=10**12)
                     altered.apply(event)
+
+    def test_unused_time_released_after_the_early_renewal_check(self):
+        proc = Mock()
+        proc.poll.return_value = None
+        elapsed = 0
+        checks = []
+
+        def renew():
+            checks.append(elapsed)
+            return 2000 if elapsed >= 1000 else 1000
+
+        def advance(_):
+            nonlocal elapsed
+            elapsed = next(times)
+            return []
+
+        times = iter((910, 940, 1000, 1100))
+        with (
+            patch.object(capture, "time") as clock,
+            patch.object(capture.os, "set_blocking"),
+            patch.object(capture.selectors, "DefaultSelector") as factory,
+            patch.object(capture, "_kill") as kill,
+        ):
+            clock.monotonic_ns.side_effect = lambda: elapsed * 10**6
+            selector = factory.return_value.__enter__.return_value
+            selector.get_map.side_effect = lambda: elapsed < 1100
+            selector.select.side_effect = advance
+            self.assertFalse(capture._collect(proc, 1000, {}, renew=renew))
+            kill.assert_not_called()
+        self.assertEqual(checks, [910, 1000])
 
     def test_failed_output_set_cannot_refund_untracked_bytes(self):
         first = task("first")

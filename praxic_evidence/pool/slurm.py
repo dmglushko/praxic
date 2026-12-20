@@ -518,6 +518,11 @@ def _refresh(pool, jobs):
         if (job["job_id"], job["state"], job.get("exit_code"), job.get("observed_by")) != rows[0]:
             job.update(job_id=ident, state=state, exit_code=code, observed_by=source)
             changed = True
+        if pool.manifest.get("sharing") and state in _ALIVE - _STARTED:
+            # A waiting follower can distinguish an actively confirmed queue
+            # from an abandoned ledger without contacting this controller.
+            job["queue_check_ns"] = time.time_ns()
+            changed = True
     if changed:
         _save(pool, jobs)
     return confirmed
@@ -708,6 +713,19 @@ def verify(report, workers, manifest, directory, *, partial=False, max_allocatio
 def pending(pool, workers, max_allocations=None):
     """Count held slots and lifetime allocations using saved accounting only."""
     return _pending(pool.manifest, workers, _read(pool), max_allocations)
+
+
+def replacements(pool, workers):
+    """Submitted jobs that could still join for the first time."""
+    joined = {w["slurm"]["job_id"] for w in workers.values() if w["slurm"]}
+    return [
+        j
+        for j in _read(pool)
+        if j["job_id"] is not None
+        and j["job_id"] not in joined
+        and j["state"] not in _CLOSED
+        and not j.get("cancellations")
+    ]
 
 
 def limit_classes(manifest, launches, pending, workers):

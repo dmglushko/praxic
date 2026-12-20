@@ -3,6 +3,8 @@
 import os
 import secrets
 import shutil
+import signal
+import subprocess
 import tempfile
 import time
 import unittest
@@ -12,7 +14,7 @@ from unittest.mock import patch
 
 from praxic_evidence import dispatch, worker
 from praxic_evidence.graph import View
-from praxic_evidence.pool import prepare, sharing
+from praxic_evidence.pool import prepare, sharing, slurm
 from praxic_evidence.store import Error, Store
 from tests.test_native_evidence import CONTENT
 from tests.test_native_pool import CPU, CPUS, OK, task, wait_until
@@ -257,6 +259,47 @@ class Sharing(unittest.TestCase):
         self.assertEqual(len(follower.status()["workers"]), 1)
         refused = follower.publish(self.store)
         self.assertEqual(refused["failures"]["second"], "shared_unknown_outcome")
+
+    def test_follower_waits_for_confirmed_replacement_but_not_abandoned_ledger(self):
+        started, go = self.root / "started", self.root / "go"
+        command = (
+            "from pathlib import Path\nimport time\n"
+            f"Path({str(started)!r}).touch()\n"
+            f"while not Path({str(go)!r}).exists(): time.sleep(.01)\n" + OK
+        )
+        decision = self.root / "decide.py"
+        decision.write_text("def expand(task, outputs): return []\n")
+        pool = self.plan(
+            "producer", task("stage", command, expand=True), expand=decision, lease_seconds=10
+        )
+        owner = pool.start_worker("cpu", cpus=[CPUS[0]])
+        self.addCleanup(lambda: owner.poll() is None and owner.kill())
+        wait_until(started.exists)
+        owner.send_signal(signal.SIGUSR1)
+        wait_until(lambda: next(iter(pool.status()["workers"].values()))["state"] == "draining")
+        go.touch()
+        self.assertEqual(owner.wait(timeout=10), 0)
+        self.assertEqual(pool.status()["statuses"]["stage"], "deciding")
+        with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "1234", "")):
+            job = slurm.submit(pool)["jobs"][0]
+        peer = sharing._Producer(pool.directory)
+        history = peer.journal.state.history
+        pos = next(i for i, e in enumerate(history) if e["op"] == "start")
+        prior = {**history[pos], "position": pos}
+
+        def settle(now):
+            with patch.object(sharing, "time") as clock:
+                clock.monotonic.return_value = now
+                return peer.settle(prior, prior["key"], False, 0)
+
+        self.assertEqual(settle(100), "wait")
+        self.assertEqual(settle(111), "wait")
+        for now in (116, 131, 146):
+            pending = {job["name"]: [(1234, "PENDING", "0:0", "sacct")]}
+            with patch.object(slurm, "_sacct", return_value=(pending, None, True)):
+                slurm.sync(pool)
+            self.assertEqual(settle(now), "wait")
+        self.assertEqual(settle(167), "decline")
 
     def test_failed_decision_does_not_authorize_another_nonrepeatable_launch(self):
         marker, command = self.counted("executions")

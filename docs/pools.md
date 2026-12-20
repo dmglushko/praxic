@@ -131,6 +131,8 @@ records a reservation at claim time and any later grants to that attempt.
   core. When capacity is tight, workers divide the remaining time among
   ready tasks up to the pool's CPU capacity. A command or decision can
   reclaim unused time as peers finish, up to its original deadline.
+  A command checks near its reserved deadline and can check again at
+  expiry if another claim released capacity in the meantime.
   The estimate can still shorten a task's timeout. Command time excludes
   scheduler waits and idle workers. Cleanup after a deadline can take
   additional time. This limit cannot predict the cluster bill.

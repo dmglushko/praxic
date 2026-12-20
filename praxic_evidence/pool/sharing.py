@@ -64,6 +64,24 @@ class _Producer:
         self.seen = {}
         self.swept = 0.0
         self.stalled = None
+        self.queued = {}
+
+    def _waiting_for_job(self, state, task, now):
+        resources = state.resources(task)
+        for job in slurm.replacements(self.pool, state.workers):
+            wc = state.classes[job["class"]]
+            if not resources.fits(wc):
+                continue
+            # Compare changes, never clock values from another machine.
+            marker = (job["state"], job.get("queue_check_ns"))
+            previous, since = self.queued.get(job["job_id"], (None, now))
+            if previous != marker:
+                self.queued[job["job_id"]] = (marker, now)
+                since = now
+            lease = state.manifest["lease_seconds"]
+            if now - since < max(2 * lease, wc.queue_delay + lease):
+                return True
+        return False
 
     def settle(self, prior, key, repeatable, interval):
         """Fence dead producer workers, then give up only a stage nobody can finish.
@@ -87,10 +105,12 @@ class _Producer:
         if verdict == "undecided":
             # Only the ticket's live writer could link that start.
             return "void"
-        # Without a live worker the producer's decision cannot run. Leave
-        # one lease for a replacement worker to join, then stop waiting.
+        # A queued replacement can still run the decision. A stale Slurm
+        # ledger alone must never keep another submission alive forever.
         if self.stalled is None:
             self.stalled = now
+        if self._waiting_for_job(state, prior["task"], now):
+            return "wait"
         if now - self.stalled < state.manifest["lease_seconds"]:
             return "wait"
         # The execution succeeded, but its stage is unfinished. Only work

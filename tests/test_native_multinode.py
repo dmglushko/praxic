@@ -116,6 +116,13 @@ from pathlib import Path
 here = Path(__file__).parent
 with (here / 'scancel.calls').open('a') as f:
     print(' '.join(sys.argv[1:]), file=f)
+if (here / 'slow-cancel').exists() and '--quiet' in sys.argv:
+    import time
+    with (here / 'timeline').open('a') as f:
+        print('start', sys.argv[-1], file=f)
+    time.sleep(2)
+    with (here / 'timeline').open('a') as f:
+        print('end', sys.argv[-1], file=f)
 step = here / ('step-' + sys.argv[-1].partition('.')[2])
 for pid in step.read_text().split() if step.exists() else ():
     try:
@@ -426,6 +433,38 @@ class MultiNodePool(unittest.TestCase):
         execution = self.cli("collect", self.spool)["tasks"]["solve"]["attempts"][0]["result"]
         self.assertEqual(execution["execution"]["status"], "interrupted")
         self.assertEqual([r["step_id"] for r in execution["ranks"]], ["0", "0"])
+
+    @unittest.skipUnless(len(os.sched_getaffinity(0)) >= 4, "needs four CPUs")
+    def test_worker_heartbeats_while_two_slow_step_cancellations_overlap(self):
+        (self.src / "sleep").touch()
+        (self.bin / "slow-cancel").touch()
+        self.config["lease_seconds"] = 1
+        self.config["classes"][0]["cores"] = 4
+        first = self.config["tasks"][0]
+        first["step"]["files"] = ["input", "sleep"]
+        second = json.loads(json.dumps(first))
+        second["id"], second["step"]["name"] = "twin", "twin"
+        self.config["tasks"].append(second)
+
+        def cancel():
+            for _ in range(1500):
+                if len(list(self.spool.glob("steps/*/ranks/[01]"))) == 4:
+                    break
+                time.sleep(0.01)
+            Pool(self.spool).cancel(reason="stop both steps", force=True)
+
+        thread = threading.Thread(target=cancel)
+        thread.start()
+        _, report = self.submit()
+        thread.join()
+        self.assertEqual(report["status"], "unknown_outcome")
+        timeline = (self.bin / "timeline").read_text().splitlines()
+        self.assertEqual([line.split()[0] for line in timeline], ["start", "start", "end", "end"])
+        ops = [e["op"] for e in Pool(self.spool)._read().history]
+        self.assertGreaterEqual(
+            ops[ops.index("cancel") : ops.index("finish")].count("heartbeat"), 2
+        )
+        self.assertEqual(list((self.spool / "steps").iterdir()), [])
 
     def test_worker_cancels_the_step_of_a_killed_wrapper(self):
         (self.src / "sleep").write_text("")

@@ -470,17 +470,21 @@ def _collect(proc, timeout_ms, output, *, renew=None):
     limit = MAX_OUTPUT_BYTES
     started = now()
     deadline = None if timeout_ms is None else started + timeout_ms * 1_000_000
+    checked_early = False
 
     def extend(moment):
-        nonlocal deadline, renew
+        nonlocal deadline, renew, checked_early
         if renew is not None and deadline is not None:
             margin = min(100_000_000, (deadline - started) // 5)
-            if moment + margin >= deadline:
-                # Only a pool with a shorter, reserved deadline can grant
-                # extra time. Do not retry an unchanged deadline in a loop.
+            if moment >= deadline or (not checked_early and moment + margin >= deadline):
+                # Check once near the deadline and once at expiry. A peer
+                # can return its unused reservation between those two checks.
                 new_limit = renew()
                 if new_limit and started + new_limit * 1_000_000 > deadline:
                     deadline = started + new_limit * 1_000_000
+                    checked_early = False
+                elif new_limit and moment < deadline:
+                    checked_early = True
                 else:
                     renew = None
 

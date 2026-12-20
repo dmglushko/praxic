@@ -220,14 +220,21 @@ ever passed to `scancel`. A step that never wrote a report has no step ID
 to cancel, but its ranks cannot start the command after the withdrawal.
 Ending the job always ends its steps.
 
-The worker gives an interrupted multi-node payload 45 seconds after
-SIGTERM before it sends SIGKILL, instead of 2. Each `scancel` call may take
-15 seconds. If the payload still dies without removing `steps/TOKEN/`, the
-worker withdraws the step, cancels each reported step and removes the
-directory itself before it frees the claim's CPUs. When a peer or
-`pool sync` declares a worker lost, it does the same for that worker's
-running multi-node claims, without `scancel` if the job has already
-ended. A peer needs `scancel` at the same path as the lost worker's `srun`.
+The worker signals all interrupted payloads and continues sending
+heartbeats while they stop. Each multi-node payload has 45 seconds after
+SIGTERM before SIGKILL. Each `scancel` call may take 15 seconds. If a
+payload dies without removing `steps/TOKEN/`, the worker withdraws the
+step, cancels each reported step and removes the directory before it
+frees the claim's CPUs.
+
+A peer can intervene only after the journal records the worker as lost.
+A late heartbeat that wins that race preserves the step. The peer can
+withdraw the command from the queue, but may cancel a running step only
+when its `SLURM_CLUSTER_NAME` matches the recorded cluster. It also needs
+`scancel` beside the recorded `srun`. With a missing or different cluster
+name, the peer leaves the rank reports for a worker on the original
+cluster. Once `pool sync` confirms the job has ended, it can remove the
+directory without sending a cancellation.
 
 The withdrawal relies on the shared file system showing a deleted
 `command.json` to a rank that opens it afterwards, like the other

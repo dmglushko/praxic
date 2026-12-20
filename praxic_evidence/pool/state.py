@@ -219,6 +219,7 @@ class State:
         self.waiting = {}
         self._capacities = {}
         self.running = {}
+        self.lost_steps = []
         self.producing = {}
         self.followers = {}
         self.waiting_probes = {}
@@ -693,6 +694,11 @@ class State:
 
     def _retire(self, event, w, active):
         for name in active:
+            claim = self.running[name]
+            if claim["action"] == "execute" and "launch" in claim["request"]["conditions"]:
+                # Only a committed loss can retire a worker with active claims.
+                # A peer on another cluster may have to defer the Slurm cleanup.
+                self.lost_steps.append(claim)
             self._end(name, "lost", event["at"])
         w.update(
             state="lost" if event["op"] == "lost" else "exited",

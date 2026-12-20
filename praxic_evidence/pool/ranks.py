@@ -385,7 +385,7 @@ def _reports(folder, nodes):
     return ranks
 
 
-def _withdraw(folder):
+def withdraw(folder):
     """No rank that has not passed its final check may start the command any more."""
     try:
         os.unlink(folder / "command.json")
@@ -437,7 +437,7 @@ def release(folder, launcher, job_id, nodes, env, *, cancel=True):
     folder = Path(folder)
     if not folder.exists():
         return False
-    _withdraw(folder)
+    withdraw(folder)
     if cancel:
         _cancel(launcher, job_id, _reports(folder, nodes), env)
     worker._remove(str(folder))
@@ -476,7 +476,7 @@ def run(
 
     def stop():
         # Runs with stop signals blocked, before srun is killed.
-        _withdraw(folder)
+        withdraw(folder)
         cancelled.update(_cancel(launcher, job_id, _reports(folder, cond["nodes"]), srun_env))
 
     try:
@@ -511,7 +511,7 @@ def run(
             else:
                 window.append(time.monotonic_ns())
         # srun has ended or was killed. A late rank must not start the command.
-        _withdraw(folder)
+        withdraw(folder)
         ranks = _reports(folder, cond["nodes"])
         if run_fields["status"] in ("timeout", "interrupted", "worker_error"):
             _cancel(launcher, job_id, ranks, srun_env, cancelled)

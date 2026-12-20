@@ -50,8 +50,10 @@ Set `WorkerClass(..., python="/shared/venvs/compute/bin/python")` or
 the class's JSON `python` field to an absolute path on the compute nodes.
 Slurm and the local launcher use it to start Praxic. With no override
 they use the submitter's interpreter. Start a manual worker with the
-configured path too. The worker records its interpreter at admission
-and replay checks the path. Command executables in `argv` stay unchanged.
+configured path too. The worker checks `sys.executable` against that
+exact path at admission and replay checks the recorded path. Point it
+at a Python interpreter. A shell wrapper that starts a differently named
+interpreter will fail admission. Command executables in `argv` stay unchanged.
 
 Choose a build compatible with every node in the class. In the first
 DelftBlue V100 trial a CPU-specific login Python stopped with an illegal

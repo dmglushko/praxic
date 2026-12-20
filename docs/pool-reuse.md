@@ -111,9 +111,13 @@ A live producer worker keeps its claim however long its command runs.
 | --- | --- |
 | Ticket written, writer died before linking its start | The fencing event takes the ticket's position. The follower writes its own ticket and runs the command. |
 | Command running, worker lost | A `repeatable` task returns to `ready` and the follower runs it. Otherwise the producer task is `unknown_outcome` and the follower records `shared_unknown_outcome` without launching. |
-| Command succeeded, decision pending or running | The follower waits for a live producer worker. If none joins within one producer lease, it runs the command only when both tasks are `repeatable`. Otherwise it records `shared_unknown_outcome`. |
+| Command succeeded, decision pending or running | The follower waits for a live worker or a queued replacement. If neither appears within one producer lease, it runs the command only when both tasks are `repeatable`. Otherwise it records `shared_unknown_outcome`. |
 | Command succeeded, decision failed or was cancelled | A new execution requires both tasks to be `repeatable`. Otherwise the follower records `shared_unknown_outcome`. |
 
-A follower does not wait for producer jobs that are still pending in Slurm.
-Resubmitting the producer afterwards is safe. Its result is no longer used
-by that follower.
+For a replacement to count, it must have a job ID, be able to run the
+decision and have no previous worker or cancellation request. The
+producer's `submit --follow` or `sync` refreshes the ledger when Slurm
+confirms a pending job. A follower measures time since the last change
+on its own clock. It stops relying on a stale job after two leases or
+the class's `queue_delay` plus one lease, whichever is longer. Poll more
+frequently than that when a producer may wait in the queue.

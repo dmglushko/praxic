@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -209,7 +210,6 @@ def recover(pool, journal, *, finished_jobs=(), seen=None):
             while time.monotonic() < until and any(not pool.result(t).exists() for t in tokens):
                 time.sleep(0.01)
             journal.refresh()
-        steps = [a for a in state.running.values() if a["worker"] == wid]
         while wid in state.live and state.workers[wid]["heartbeat_ns"] == heartbeat:
             rescued = False
             for name, a in list(state.running.items()):
@@ -226,11 +226,19 @@ def recover(pool, journal, *, finished_jobs=(), seen=None):
                         "reason": "job ended" if terminal else "worker lost",
                     }
                 )
-        # A heartbeat can win the race with a proposed loss. Only a
-        # committed loss gives a peer permission to stop the worker's steps.
-        if state.workers[wid]["state"] == "lost":
-            for a in steps:
-                _release(pool, state, a, cancel=not terminal)
+
+    # A heartbeat may have won the race. Only replayed losses authorize
+    # cleanup. The same shared queue can be visible on unrelated clusters.
+    for a in state.lost_steps:
+        job = state.workers[a["worker"]]["slurm"]
+        ended = job["job_id"] in finished_jobs
+        cluster = job.get("cluster")
+        if ended or (cluster and cluster == os.environ.get("SLURM_CLUSTER_NAME")):
+            _release(pool, state, a, cancel=not ended)
+        else:
+            # Keep the reports for a peer on the original cluster or a
+            # later sync that confirms the job has ended.
+            ranks.withdraw(ranks.step_folder(pool.directory, a["token"]))
 
 
 @contextmanager
@@ -428,11 +436,15 @@ def _launch(pool, state, name, log):
 def _stop(proc, grace=2):
     if proc.poll() is None:
         proc.terminate()
-        try:
-            proc.wait(timeout=grace)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        _reap(proc, grace)
+
+
+def _reap(proc, grace):
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
 
 
 def _claim(state, name, token):
@@ -441,11 +453,6 @@ def _claim(state, name, token):
     if a and a["token"] == token:
         return a
     return next((c for c in state.nodes[name]["attempts"] if c["token"] == token), None)
-
-
-def _grace(pool, token):
-    """A stopped multi-node wrapper still has to cancel its step and clean up."""
-    return ranks.STOP_SECONDS if ranks.step_folder(pool.directory, token).exists() else 2
 
 
 def _release(pool, state, a, *, cancel=True):
@@ -463,30 +470,55 @@ def _release(pool, state, a, *, cancel=True):
     )
 
 
-def _poll(pool, journal, processes, abort):
+def _shutdown(cleaner, pool, state, claim, proc):
+    """Signal now. Only waiting and step cleanup run outside the journal loop."""
+    multi = claim and claim["action"] == "execute" and "launch" in claim["request"]["conditions"]
+    if proc.poll() is None:
+        proc.terminate()
+
+    def finish():
+        _reap(proc, ranks.STOP_SECONDS if multi else 2)
+        _release(pool, state, claim)
+
+    return cleaner.submit(finish)
+
+
+def _poll(pool, journal, processes, abort, cleaner, stopping):
     state = journal.state
     now = time.monotonic_ns()
     for token, (name, proc) in list(processes.items()):
         a = state.running.get(name)
-        if not a or token != a["token"]:
-            _stop(proc, _grace(pool, token))
-            _release(pool, state, _claim(state, name, token))
-            del processes[token]
-            continue
-        expired = now >= a["mono"] + a["timeout_ms"] * 10**6
-        if expired and not abort and a["action"] == "expand" and state.budget.extra_ms(a):
-            if budget.request(journal, a) is None:
+        current = a and token == a["token"]
+        if token in stopping:
+            cause, future = stopping[token]
+            if not future.done():
                 continue
-            expired = now >= a["mono"] + a["timeout_ms"] * 10**6
-        cause = abort or ("timeout" if expired and a["action"] == "expand" else None)
-        if cause:
-            _stop(proc, _grace(pool, token))
-        elif proc.poll() is None:
-            continue
-        # Before the claim's CPUs are free again, end a step its wrapper left.
-        _release(pool, state, a)
+            future.result()
+            if not current:
+                del stopping[token], processes[token]
+                continue
+        else:
+            cause = abort if current else "lost"
+            if not cause and a["action"] == "expand" and now >= a["mono"] + a["timeout_ms"] * 10**6:
+                if state.budget.extra_ms(a) and budget.request(journal, a) is None:
+                    continue
+                if now >= a["mono"] + a["timeout_ms"] * 10**6:
+                    cause = "timeout"
+            if not cause and proc.poll() is None:
+                continue
+            # Keep the claim occupied until the wrapper or its fallback
+            # cleanup has stopped the step. Other claims can drain together.
+            if cause or (
+                a["action"] == "execute"
+                and "launch" in a["request"]["conditions"]
+                and ranks.step_folder(pool.directory, token).exists()
+            ):
+                claim = a if current else _claim(state, name, token)
+                stopping[token] = (cause, _shutdown(cleaner, pool, state, claim, proc))
+                continue
         result = _result(pool, token)
         if _done(journal, name, result, missing=cause or "lost"):
+            stopping.pop(token, None)
             del processes[token]
 
 
@@ -520,15 +552,17 @@ def work(
     wid = secrets.token_hex(16)
     event = {"op": "join", "at": time.time_ns(), "worker": wid, "info": info}
     deadline = info["start_mono"] + info["duration_ns"]
-    processes, seen = {}, {}
+    processes, stopping, seen = {}, {}, {}
     ledger = []
     mixed = len(state.classes) > 1
     lease = state.manifest["lease_seconds"]
     # A follower rechecks a producer at the recovery cadence, not every poll.
     waits = sharing.Waits(min(0.25, lease / 4))
     heartbeat, last_work, sweep = time.monotonic(), time.monotonic(), 0
+    last_progress = last_work
     with (
         _signals() as signals,
+        ThreadPoolExecutor() as cleaner,
         (pool.directory / "logs" / f"{wid}.log").open("xb", buffering=0) as log,
     ):
         while True:
@@ -549,7 +583,7 @@ def work(
                     state.cancellation and state.cancellation["force"]
                 ):
                     abort = "interrupted"
-                _poll(pool, journal, processes, abort)
+                _poll(pool, journal, processes, abort, cleaner, stopping)
                 if wid not in state.live:
                     break
                 w = state.workers[wid]
@@ -584,6 +618,8 @@ def work(
                     )
                 else:
                     pending = ()
+                if state.running or pending:
+                    last_progress = now
                 offer, waiting = None, False
                 if w["state"] == "active" and not state.complete:
                     offer, waiting = sharing.propose(journal, wid, pending, waits)
@@ -595,7 +631,7 @@ def work(
                             continue
                         proc = _launch(pool, state, name, log)
                         processes[offer["token"]] = (name, proc)
-                    last_work = now
+                    last_progress = last_work = now
                     continue
                 if not processes and not waiting:
                     reason = None
@@ -614,7 +650,18 @@ def work(
                             reason = "no compatible work"
                         elif idle and (len(state.live) > 1 or pending):
                             reason = "idle"
-                        if reason and _holding(state, wid, w, pending, local_classes):
+                        # A standalone worker has no guarantee that a
+                        # submitter will ever supply the proposed class.
+                        unattended = (
+                            local_classes is None
+                            and w["slurm"] is None
+                            and now - last_progress >= max(lease, state.manifest["idle_seconds"])
+                        )
+                        if (
+                            reason
+                            and not unattended
+                            and _holding(state, wid, w, pending, local_classes)
+                        ):
                             reason = None
                     if reason and journal.append(
                         {"op": "leave", "worker": wid, "at": time.time_ns(), "reason": reason}
@@ -623,6 +670,9 @@ def work(
                 time.sleep(0.01 if processes else 0.03)
         finally:
             for token, (name, proc) in processes.items():
-                _stop(proc, _grace(pool, token))
-                _release(pool, state, _claim(state, name, token))
+                if token not in stopping:
+                    claim = _claim(state, name, token)
+                    stopping[token] = (None, _shutdown(cleaner, pool, state, claim, proc))
+            for _, future in stopping.values():
+                future.result()
     return {"worker": wid, **state.workers[wid]}

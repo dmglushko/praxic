@@ -825,3 +825,20 @@ The experimental receipts now include reservation grants, references
 to Spack locks, worker interpreter paths and per-rank observations.
 Use revision `16483b7` to inspect the earlier trial. No existing research
 data was migrated.
+
+### D34 follow-up. Keep recovery safe across clusters
+
+Two concurrent step cancellations under a slow fake controller ran
+serially and stopped the worker's heartbeats. Signal every payload
+promptly and wait for cleanup outside the journal loop. The main thread
+keeps ownership of journal writes and does not release a claim until its
+cleanup finishes.
+
+Slurm job numbers can refer to unrelated jobs on different clusters.
+Only a committed loss and a matching cluster name authorize a recovering
+peer to cancel a step. An unknown cluster can delay cleanup until a peer
+on the producer's cluster recovers or accounting confirms the end. For
+shared submissions with a replacement job, polling adds a ledger write
+while Slurm confirms that the job is queued. This lets a follower wait
+through queue delays and still detect abandoned submissions. Revisit
+that cost if scheduler polling dominates filesystem traffic.

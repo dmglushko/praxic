@@ -420,7 +420,7 @@ class Pool(Spool):
             return local.run(self, workers, cpus, devices, memory, timeout=timeout)
 
     def recover(self, *, finished_jobs=()):
-        """Reconcile dead workers. Never launch, retry or invoke the cluster scheduler."""
+        """Reconcile dead workers and clean up their steps without submitting new work."""
         runtime.recover(self, self.journal(), finished_jobs=finished_jobs)
 
     def extend(self, max_allocations, *, reason):

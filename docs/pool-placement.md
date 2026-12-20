@@ -112,6 +112,10 @@ progress. The local launcher checks which classes can fit alongside
 the worker. If no other work can proceed, a pin alone cannot keep an
 idle allocation open.
 
+A standalone worker started outside Slurm and the local launcher gives
+an absent submitter up to the longer of `idle_seconds` and `lease_seconds`
+to supply another class. Running or pending work resets that wait.
+
 ### When the upstream allocation ends
 
 A pinned task cannot move. When it is ready and its worker drains, exits
