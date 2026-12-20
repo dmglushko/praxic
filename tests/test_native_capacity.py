@@ -154,11 +154,12 @@ class Capacity(unittest.TestCase):
 
         with (
             patch.object(journal, "append", side_effect=race) as fence,
-            patch.object(runtime, "_release") as release,
+            patch.dict(os.environ, SLURM_CLUSTER_NAME="producer"),
+            patch.object(ranks, "_cancel") as cancel,
         ):
             runtime.recover(pool, journal, seen=seen)
             fence.assert_called_once()
-            release.assert_not_called()
+            cancel.assert_not_called()
         self.assertEqual(journal.state.workers[wid]["state"], "active")
         self.assertTrue((folder / "command.json").exists())
 
