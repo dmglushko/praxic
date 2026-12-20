@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import __version__, capture, records, science_lean, workflow
 from .policy import Policy
+from .pool import cli as pool_cli
 from .records import require
 from .science import Science
 from .store import Error, Store, canonical, digest, parse
@@ -171,6 +172,7 @@ def parser():
     replay.add_argument(
         "--require-supported", action="store_true", help="Also fail without current live support"
     )
+    pool_cli.register(command("pool", "Plan, run and verify a native worker pool"))
     flows = command("flow", "Plan, run or resume a local workflow").add_subparsers(
         dest="action", required=True
     )
@@ -381,6 +383,8 @@ def dispatch(store, study, command, **args):
         if action == "impact":
             options["by_digest"] = args["digest"]
         return query[action](key, **options)
+    if command == "pool":
+        return pool_cli.run(store, study, **args)
     if command == "flow":
         action = {"plan": workflow.plan, "run": workflow.run, "status": workflow.status}
         return action[args.pop("action")](store, study, **args)
@@ -474,6 +478,8 @@ def main(argv=None):
             return int(
                 not result["ok"] or (args["require_supported"] and not result["live"]["supported"])
             )
+        if command == "pool":
+            return pool_cli.exit_code(args["action"], result)
         if command == "flow" and args["action"] == "run":
             return int(result["status"] != "succeeded")
         return int(command == "run" and result["status"] != "succeeded")

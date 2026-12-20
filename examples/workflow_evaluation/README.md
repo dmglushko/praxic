@@ -70,6 +70,7 @@ retry behavior unchanged.
 ```sh
 python3 -B -m unittest discover -s tests -p 'test_*evaluation.py'
 python3 -B -m examples.workflow_evaluation.suite praxic
+python3 -B -m examples.workflow_evaluation.suite native --probes 16 --jobs 8 --delay 100
 PYTHONPATH=../poisson/python python3 -B -m examples.workflow_evaluation.suite poisson
 ```
 
@@ -92,19 +93,21 @@ Capabilities a candidate has not implemented yet report `unsupported`.
 For individual static graph shapes and timing breakdowns:
 
 ```sh
-for runner in bare scheduler praxic poisson
+for runner in bare scheduler praxic native poisson
 do
   PYTHONPATH=../poisson/python python3 -B -m examples.workflow_evaluation.graphs \
     "$runner" --shape random --size 10 --seed 42 --jobs 2 --delay 20
 done
 python3 -B -m examples.workflow_evaluation.graphs scheduler --shape fan --size 1001 --jobs 4
+python3 -B -m examples.workflow_evaluation.graphs native --shape fan --size 1001 --jobs 4
 ```
 
-Omit `poisson` and the extra Python path on a standalone checkout. The four
+Omit `poisson` and the extra Python path on a standalone checkout. The five
 paths run the same [payload](payload.py) sequentially, through Praxic's
-local queue alone, through full Praxic dispatch and inspection, or through
-Poisson's native experiment and cache. The last two have different recording
-duties. A difference in wall time includes those duties.
+local queue alone, through Praxic's fixed local graph (`praxic`), through
+its [worker pool](../../docs/pools.md) (`native`) or through Poisson's
+experiment and cache. A difference in wall time includes their different
+recording duties.
 
 The [driver](graphs.py) computes every expected digest from the stage name,
 seed and ordered parent digests. It compares all returned bytes and freshness
@@ -136,6 +139,7 @@ The evaluator assumes trusted adapters and payloads.
 ```sh
 PYTHONPATH=../poisson/python python3 -B -m examples.workflow_evaluation.pool
 python3 -B -m examples.workflow_evaluation.scheduling
+python3 -B -m examples.workflow_evaluation.scheduling native
 ```
 
 1. The [Poisson reference](pool.py) uses eight real processes, each pinned
@@ -155,8 +159,9 @@ python3 -B -m examples.workflow_evaluation.scheduling
    readiness, exceeding estimated walltime, retiring busy workers or overspending
    cores, memory, GPUs, exclusivity or the simultaneous allocation cap. Included
    reference policies (`first_fit`, `easy_backfill`, `critical_path`,
-   `adaptive_overrun`, `demand_planner`) are controls; neither manager has a
-   policy adapter yet.
+   `adaptive_overrun`, `demand_planner`) are controls. The `native` adapter
+   sends the published snapshot to the same decision function as the live
+   pool. The Poisson runner has no policy adapter here.
 
 | Simulation | What to compare |
 | --- | --- |
@@ -199,6 +204,76 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$POISSON/tests:$POISSON/python" \
   python3 -B -m unittest -v test_engine test_pool
 ```
 
+## Run a native allocation trial
+
+The [trial helper](native_pool.py) writes a frozen input script, a plan and
+an independently derived inventory in a new directory. Its checker uses
+the fixed dynamic verifier and checks the intermediate bytes as well.
+The verifier requires a common monotonic clock, so use one Linux host.
+For a Slurm trial choose a shared scratch path and a partition restricted
+to that host. Keep the project on a local disk. Save the trial directory
+and command outputs outside the checkout.
+
+```bash
+project=$(mktemp -d)
+trial=$(mktemp -d)/dynamic
+python3 -B -m examples.workflow_evaluation.native_pool make "$trial" --jobs 8 --probes 16
+trial_cli() { python3 -B -m praxic_evidence --root "$project" --study evaluation --json "$@"; }
+trial_cli init
+trial_cli pool prepare "$trial/plan.json" "$trial/queue"
+trial_cli pool plan "$trial/queue"
+trial_cli pool local "$trial/queue"
+trial_cli pool collect "$trial/queue" --expected "$trial/expected.json" > "$trial/collection.json"
+python3 -B -m examples.workflow_evaluation.native_pool check "$trial"
+trial_cli pool publish "$trial/queue" > "$trial/published.json"
+```
+
+For an authorized Slurm run replace the `pool local` command with
+`trial_cli pool submit "$trial/queue" --follow`. The latter requests real
+jobs. The trial uses a 900 ms payload delay, a 180 second allocation and
+a total budget of four times the concurrent cap. Use `--walltime` and
+`--rounds` on `make` for other budgets. Use a fresh project for each trial.
+The successful-launch verifier rejects interrupted markers. For deliberate
+loss, preserve every marker and check the extra attempt separately against
+the sacrificed job, fenced token, recovery and unique accepted output.
+
+On hosts with the required hardware, run
+`PRAXIC_TEST_CUDA=1 python3 -B -m unittest tests.test_native_hardware`.
+On a host with user systemd memory scopes, set `PRAXIC_TEST_OOM=1` for
+`tests.test_native_hardware` and `tests.test_native_payload` to exercise a
+real kernel kill in a private 192 MiB cgroup. The OOM controls deliberately
+exceed that limit. Keep the rest of the test suite outside that scope.
+
+## Native results
+
+These are functional checks of the changes based on `da0c632` on Linux.
+Local runs used Python 3.14.4 and DelftBlue used Python 3.11.9.
+The baseline below is historical. No timing
+ranking follows from these trials.
+
+| Trial | Outcome |
+| --- | --- |
+| Live capabilities | All eight passed. The seven-node graph launched 7 / 0 / 4 / 7 commands. Adaptive execution stopped after three steps. Four consumers shared one producer. |
+| Fan with 1,000 consumers | Pass. Launches were 1,001 / 0 / 1,001 / 1,001. Changing the shared seed affects every consumer. |
+| Simulated packing and backfill | Pass. Packing finished 137 tasks in 146 seconds. The whole-machine request waited four seconds while new work arrived. The starvation run recorded seven idle core-seconds and one second with an unused fit. |
+| Critical path, tiny and overrun | Pass. Zero chain wait, four seconds on the tiny graph and no walltime eviction on the overrun graph. |
+| Simulated pool and planner | Pass. The fixed pool finished 2,176 tasks with 16 lost core-seconds, 21 zero-completion allocations and a peak of eight. The planner finished all 193 tasks at caps 1, 2, 3, 5, 8 and 12. |
+| Isolated Slurm 25.11.4 on one host | Pass. Eight simultaneous workers on disjoint masks, 72 verified results, 55 leaves. The controller log showed at most eight queued plus running jobs. One killed worker left a failed allocation and a retried task. Both a separate walltime trial and a signal drain continued in a second round. |
+| Device and memory controls | Pass. A CUDA kernel squared 2,048 values and matched CPU bytes. A CPU-only command saw no device. A cgroup OOM kill increased the retry reservation. An unrelated kill was distinguished. |
+| DelftBlue, Slurm 26.05.2 | Pass for two small CPU trials. Two jobs on one host, then two jobs on separate hosts. Each trial produced eight checked task results from seven commands and six branch decisions. Both workers did work. The queue contents stayed identical across status and collection. The published report matched offline inspection byte for byte. |
+
+The DelftBlue trials used the [cooling example](../workflow/pool.json)
+with one repeated seed, a three-half-life control and a 650 ms delay in
+each command. The first pair used one CPU and 512 MiB each. The second
+pair used one CPU each and 384 and 512 MiB on separate partitions.
+Each trial allowed two jobs total, each with a three-minute limit.
+The independent check matched all eight output files, worker CPU masks,
+job logs and `sacct` records. Compute nodes saw a BeeGFS queue. The SQLite
+project stayed on the login host's local disk until copied for inspection.
+Loss at eight simultaneous allocations was exercised on the isolated
+Slurm host. A production run of that size, GPU scheduling on DelftBlue
+and recovery during a network partition remain unmeasured.
+
 ## Baseline and remaining decisions
 
 These results came from one Linux host with Python 3.14.4, Praxic
@@ -218,8 +293,8 @@ two slots and a 10 ms delay. No performance ranking follows from one run.
 | Live killed-worker takeover | Unsupported | Unsupported (adapter not wired) |
 | Eight cluster allocations with loss and continuation | Unmeasured | Unmeasured |
 
-Praxic currently has a frozen local parallel graph and a separate serial
-adaptive controller. Poisson also passed all 53 of its focused tests.
+The baseline Praxic revision had a frozen local parallel graph and a
+separate serial adaptive controller. Poisson also passed all 53 of its focused tests.
 The simulation control ran the last case. Its results cannot fill in either
 missing measurement.
 

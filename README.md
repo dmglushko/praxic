@@ -29,6 +29,9 @@ definitions and experiments. An unfamiliar axiom starts unresolved.
 
 Praxic runs [independent stages in parallel on one Linux host](docs/engines.md).
 New plans use up to four slots by default. Set `jobs=1` for serial execution.
+For adaptive branches, per-task resource requests or Slurm allocations,
+use a [native worker pool](docs/pools.md). The workers share a queue while
+the evidence database stays on its local host.
 Placement, recording, reuse and comparison have separate policies.
 Runs from the [Poisson manager comparison](docs/evaluation.md) stay in their
 stores. Praxic revision d50d0d5 still checks them. See the [comparison guide](docs/evaluation.md#reopen-a-comparison-implementation)

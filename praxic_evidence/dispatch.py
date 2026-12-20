@@ -263,6 +263,10 @@ def inspect_run(store: Store, run_id: str) -> dict:
     policy identity, and scheduler coverage. This reads no live source or library.
     """
     run = typed(store, run_id, "manager_run")
+    if run.get("engine") == "native":
+        from .pool import evidence
+
+        return evidence.inspect_run(store, run)
     sub = typed(store, run["submission"], "submission")
     native = receipts.inventory(store.blob(run["native"]), sub)
     receipts.verify(store, run, sub, native)

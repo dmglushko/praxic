@@ -7,6 +7,8 @@ trusted programs sequentially on Linux and return artifact IDs.
 For independent stages that can run in parallel, use a [file graph with a
 job limit](engines.md#set-a-job-limit). The limit applies to graph submissions.
 The `flow` commands and Python `Workflow` described here run one step at a time.
+Use a [worker pool](pools.md) for concurrent dynamic branches and per-task
+resources on one machine or across Slurm jobs.
 
 ## Run a plan
 

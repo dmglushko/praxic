@@ -436,12 +436,17 @@ def main():
     from . import adapters
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("runner", choices=["praxic", "poisson"])
+    parser.add_argument("runner", choices=["praxic", "native", "poisson"])
     parser.add_argument("--probes", type=int, default=8)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--delay", type=int, default=20)
     args = parser.parse_args()
-    adapter = adapters.PraxicAdapter() if args.runner == "praxic" else adapters.PoissonAdapter()
+    if args.runner == "native":
+        from .native import NativeAdapter
+
+        adapter = NativeAdapter()
+    else:
+        adapter = adapters.PraxicAdapter() if args.runner == "praxic" else adapters.PoissonAdapter()
     print(json.dumps(run_suite(adapter, probes=args.probes, jobs=args.jobs, delay=args.delay), indent=2))
 
 

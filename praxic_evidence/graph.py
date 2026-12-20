@@ -60,7 +60,7 @@ def archive_kind(row):
     """Report retired records without echoing user-supplied engine names."""
     if row["kind"] in RETIRED:
         return row["kind"]
-    if row["kind"] == "submission" and row.get("engine", "local") != "local":
+    if row["kind"] == "submission" and row.get("engine", "local") not in ("local", "native"):
         return "retired_manager_submission"
     return None
 
@@ -78,6 +78,9 @@ def check_index_fields(row):
     if kind == "request" and row.get("workflow") is not None:
         require(row["workflow"] in row["parents"], "Missing workflow link", "corrupt")
         require(nonempty(row.get("step")), "Missing workflow step", "corrupt")
+    if kind == "request" and row.get("pool") is not None:
+        require(row["pool"] in row["parents"] and nonempty(row.get("node"))
+                and nonempty(row.get("step")), "Missing pool link", "corrupt")
     if kind in {"disposition", "objection"}:
         require(row["parents"] == [row[field]], "Ambiguous annotation target", "corrupt")
         require(nonempty(row.get("reason")), "A reason is required", "corrupt")

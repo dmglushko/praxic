@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
+
+from praxic_evidence.engines import scheduling as native_scheduling
 
 
 @dataclass(frozen=True)
@@ -473,6 +476,37 @@ def demand_planner(state: State) -> Decision:
     return Decision(starts=starts, launch=tuple(launch), retire=tuple(retire))
 
 
+def _copy(cls, obj, **changes):
+    return cls(**({f.name: getattr(obj, f.name) for f in fields(obj)} | changes))
+
+
+def native(state: State) -> Decision:
+    """Praxic's reusable scheduler, praxic_evidence.engines.scheduling, on this harness."""
+    core = native_scheduling
+    snapshot = _copy(
+        core.State,
+        state,
+        ready={k: _copy(core.TaskView, t) for k, t in state.ready.items()},
+        slots={
+            i: _copy(core.SlotView, s, running=tuple(_copy(core.RunningTask, r) for r in s.running))
+            for i, s in state.slots.items()
+        },
+        classes={k: _copy(core.WorkerClass, c) for k, c in state.classes.items()},
+    )
+    decision = core.decide(snapshot)
+    return Decision(decision.starts, decision.launch, decision.retire)
+
+
+POLICIES = {
+    "first_fit": first_fit,
+    "easy_backfill": easy_backfill,
+    "critical_path": critical_path,
+    "adaptive_overrun": adaptive_overrun,
+    "native": native,
+}
+PLANNERS = {"demand_planner": demand_planner, "native": native}
+
+
 def _normalize_decision(raw) -> Decision:
     if isinstance(raw, Decision):
         return raw
@@ -766,8 +800,25 @@ def simulate_pool(
     )
 
 
-if __name__ == "__main__":
-    report = {name: simulate(tasks, workers) for name, tasks, workers in scenarios()}
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Run every simulated workload with one policy.")
+    parser.add_argument("policy", nargs="?", default="first_fit", choices=sorted(POLICIES))
+    parser.add_argument(
+        "--planner",
+        choices=sorted(PLANNERS),
+        help="pool planner for the planning workload (default: native with native)",
+    )
+    parser.add_argument("--limit", type=int, default=8, help="allocation cap for planning")
+    args = parser.parse_args(argv)
+    planner = args.planner or ("native" if args.policy == "native" else "demand_planner")
+    decide = POLICIES[args.policy]
+    report = {name: simulate(tasks, workers, decide) for name, tasks, workers in scenarios()}
     plan_tasks, plan_classes = planning_scenario()
-    report["planning"] = simulate_pool(plan_tasks, plan_classes)
+    report["planning"] = simulate_pool(
+        plan_tasks, plan_classes, PLANNERS[planner], limit=args.limit
+    )
     print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()

@@ -431,6 +431,17 @@ def _producer(view, execution):
         "study": row["study"],
         "step": request.get("step"),
     }
+    if "pool" in request:
+        submission = typed(view, request["pool"], "submission")
+        require(
+            submission["engine"] == "native"
+            and submission["id"] in request["parents"]
+            and submission["study"] == request["study"] == row["study"],
+            "Inconsistent pool producer submission",
+            "corrupt",
+        )
+        info.update(submission=submission["id"], name=submission["run_id"], node=request["node"])
+        return info
     run = view.records.get(request.get("workflow"))
     if run and run["kind"] == "workflow_run":
         info["workflow"] = run["id"]
@@ -465,6 +476,8 @@ def _workflow(view, row):
         task = report["nodes"][node]
         result = view.get(task["result"])
         reuse = "cached" if task["cached"] else "duplicate" if task["duplicate"] else "fresh"
+        if report["engine"] == "native":
+            info.update(task_attempts=task["attempts"], origin=task["origin"])
         info.update(
             verified=True,
             scheduled_step=task["id"],

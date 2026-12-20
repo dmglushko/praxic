@@ -16,7 +16,12 @@ classifiers = ["Operating System :: POSIX :: Linux"]
 praxic = "praxic_evidence.cli:main"
 
 [tool.setuptools]
-packages = ["praxic_evidence", "praxic_evidence.engines", "praxic_evidence.instruments"]
+packages = [
+    "praxic_evidence",
+    "praxic_evidence.engines",
+    "praxic_evidence.instruments",
+    "praxic_evidence.pool",
+]
 
 [tool.setuptools.package-data]
 praxic_evidence = ["*.lean"]

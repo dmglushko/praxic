@@ -143,7 +143,7 @@ def evaluate(adapter, graph, jobs=2, delay=0, reuse=True):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("runner", choices=["bare", "scheduler", "praxic", "poisson"])
+    parser.add_argument("runner", choices=["bare", "scheduler", "praxic", "native", "poisson"])
     parser.add_argument(
         "--shape", choices=["chain", "fan", "diamonds", "random", "wide"], default="diamonds"
     )
@@ -153,12 +153,18 @@ def main():
     parser.add_argument("--delay", type=int, default=0, help="milliseconds per payload")
     args = parser.parse_args()
     graph = workload(args.shape, args.size, args.seed)
+    if args.runner == "native":
+        from .native import NativeAdapter
+
+        run = NativeAdapter().run_static
+    else:
+        run = getattr(adapters, args.runner)
     results = evaluate(
-        getattr(adapters, args.runner),
+        run,
         graph,
         args.jobs,
         args.delay,
-        args.runner in ("praxic", "poisson"),
+        args.runner in ("praxic", "native", "poisson"),
     )
     print(json.dumps(dict(vars(args), results=results), indent=2))
 

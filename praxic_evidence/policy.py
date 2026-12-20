@@ -265,13 +265,15 @@ class Policy:
             )
         return [selected] if selected is not None else visible
 
-    def decision(self, stage, observed):
+    def decision(self, stage, observed, *, record_miss=False):
+        """Resolve identity, optionally preserving a read-only miss for a workflow receipt."""
         rule = self.reuse.get(stage, self.reuse.get("*", {"mode": "fresh"}))
         mode = {"content": "use", "read_only": "read_only", "fresh": "off"}[rule["mode"]]
         identity = {k: _get(observed, k) for k in rule.get("match", [])}
         missing = [k for k, v in identity.items() if not _known(v)]
-        if missing:
-            require(mode != "read_only", f"Missing required observations: {missing}")
+        if missing and mode == "read_only":
+            require(record_miss, f"Missing required observations: {missing}")
+        elif missing:
             mode = "off"
         return {
             "cache": mode,

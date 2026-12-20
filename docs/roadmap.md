@@ -38,10 +38,15 @@
 12. **Transactional record storage.** Publish selections and Lean projects
     in batches, follow indexed links for local reads and rebuild from the
     pinned inventory for [independent verification](agents.md#review-a-handoff).
+13. **Native worker pools.** Run [dynamic task graphs](pools.md) locally or
+    in long-lived Slurm allocations. Share the queue across workers and
+    import the results into the local evidence store. The
+    [evaluation](../examples/workflow_evaluation/README.md) includes
+    single-host Slurm trials. Production multi-host operation remains open.
 
 Milestones 1 to 3 and 7 were retired in milestone 11. Their checks, data
 formats and the manager receipt verifiers remain in Praxic revision d50d0d5.
 The core workflow, proof and [handoff](handoff.md) run locally.
 
-Production clusters, a graphical interface and automatic resolution of
+Production cluster validation, a graphical interface and automatic resolution of
 nested disputes remain outside this trial.

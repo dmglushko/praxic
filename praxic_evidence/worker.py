@@ -245,7 +245,8 @@ def _timeout(requested, given):
     return min(values) if values else None
 
 
-def _check_request(request):
+def _check_request(request, environment=None):
+    """Validate a request; ``environment`` replaces the local CUDA-only worker environment."""
     argv = capture._argv(request.get("argv"))
     executable = request.get("executable")
     require(
@@ -255,8 +256,10 @@ def _check_request(request):
     )
     for field in ("executable_target", "executable_digest"):
         require(isinstance(request.get(field), str), f"request lacks {field}")
+    if environment is None:
+        environment = capture.worker_environment(request.get("cuda_devices"))
     require(
-        request.get("environment") == capture.worker_environment(request.get("cuda_devices")),
+        request.get("environment") == environment,
         "request environment must match the capture environment and declared devices",
     )
     names = {}
@@ -452,11 +455,17 @@ def _claim(store, attempt):
     return fd, None
 
 
-def _execute(store, request, attempt):
+def _execute(store, request, attempt, *, environment=None, settle=None):
+    """Stage, run and capture one request; ``store`` needs only ``blob`` and ``put_blob``.
+
+    ``environment`` is the exact environment the request must carry (see
+    ``_check_request``). ``settle`` runs after the program ends and before the
+    staging directory is removed.
+    """
     staging = None
     try:
         try:
-            _check_request(request)
+            _check_request(request, environment)
             target, executable_digest = capture._executable(request["executable"])
             if (target, executable_digest) != (
                 request["executable_target"],
@@ -470,8 +479,12 @@ def _execute(store, request, attempt):
             return _fields(store, request, attempt, "launch_failed", error=_describe(exc))
         return _run(store, request, attempt, staging)
     finally:
-        if staging is not None:
-            _remove(staging)
+        try:
+            if settle is not None:
+                settle()
+        finally:
+            if staging is not None:
+                _remove(staging)
 
 
 def _stage(store, staging, request):

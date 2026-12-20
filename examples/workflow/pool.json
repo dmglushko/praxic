@@ -1,0 +1,29 @@
+{
+  "run_id": "cooling",
+  "allocation_limit": 2,
+  "max_allocations": 4,
+  "max_tasks": 8,
+  "classes": [
+    {"name": "cpu", "cores": 1, "memory": 256, "walltime": 120}
+  ],
+  "policy": {
+    "reuse": {"cool": {"mode": "content"}}
+  },
+  "expand": "branches.py",
+  "tasks": [
+    {
+      "id": "seed",
+      "step": {
+        "name": "cool",
+        "argv": ["/usr/bin/python3", "-B", "cool.py", "1"],
+        "code": ["cool.py"],
+        "files": ["state.json"],
+        "outputs": ["next.json"],
+        "conditions": {"stop_at": 8}
+      },
+      "resources": {"cores": 1, "memory": 64, "seconds": 1},
+      "repeatable": true,
+      "expand": true
+    }
+  ]
+}

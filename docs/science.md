@@ -193,6 +193,11 @@ SHA-256 are retained. The source and interpretation are unchecked.
 
 Use `file_result` for a field, report or dataset in any format. Select
 one external file, one existing artifact ID or one named manager output.
+For a [native pool](pools.md), pass the published `manager_run` ID as
+`run` and select a successful task by `node` and filename by `output`.
+The checked result retains the actual producer even if a different task
+requested the same computation.
+
 For example, in a writable copy of the screened-slab project with `g`
 as its Science object, select an original Poisson run and the scope of
 the statements that will use it.

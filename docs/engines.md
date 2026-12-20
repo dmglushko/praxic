@@ -1,5 +1,8 @@
 # Run a file graph locally
 
+For dynamic branches, reusable allocations and Slurm, see
+[Run a native worker pool](pools.md).
+
 The [midpoint example](../examples/science/workflow.py) has two workers
 compute partial sums. A third combines them. A named result from that file
 becomes a premise of a Lean proof. Start with [the walkthrough](science.md#start-with-a-computed-result),

@@ -2,11 +2,12 @@
 
 from dataclasses import asdict
 
-from . import performance
+from . import dispatch, performance
 from .engines import valid_id
+from .graph import View
 from .policy import Policy
 from .records import require, typed
-from .store import canonical, digest, parse
+from .store import Error, canonical, digest, parse
 
 _SOLVERS = {"p1_solve_native": 1, "p2_solve_native": 2}
 
@@ -17,9 +18,78 @@ def _files(entries):
     return files
 
 
-def _producer(store, study, node, job):
+class _PoolReports:
+    """Share verified receipts only within one comparison, including the selected runs."""
+
+    def __init__(self, store, reports):
+        self.store = store
+        self.candidates = {}
+        self.inspected = {r["id"]: r for r in reports if r["engine"] == "native"}
+
+    def origins(self, report, submission):
+        if report["submission"] == submission:
+            yield report
+            return
+        # A submission can have snapshots before and after an explicit retry.
+        if submission not in self.candidates:
+            if not isinstance(self.store, View):
+                self.store = View(self.store)
+            self.candidates[submission] = [
+                row["id"]
+                for row in self.store.related("manager_run", submission)
+                if row.get("submission") == submission and row.get("engine") == "native"
+            ]
+        for key in self.candidates[submission]:
+            if key not in self.inspected:
+                try:
+                    self.inspected[key] = dispatch.inspect_run(self.store, key)
+                except Error as exc:
+                    # A corrupt sibling is no evidence for or against this execution.
+                    if exc.code != "corrupt":
+                        raise
+                    self.inspected[key] = None
+            if self.inspected[key] is not None:
+                yield self.inspected[key]
+
+
+def _pool_producer(store, study, report, node, job, request, pools):
+    """A shared producer can have a different task ID, even in the same submission."""
+    submission = typed(store, request["pool"], "submission")
+    require(
+        submission["engine"] == "native"
+        and submission["study"] == study == request["study"]
+        and submission["id"] in request["parents"]
+        and (job["cached"] or request["node"] == node)
+        and canonical(request["observed"]) == canonical(job["facts"]),
+        "Inconsistent pool producer",
+        "corrupt",
+    )
+    # A binding proves the identity and bytes. Check the original allocation and
+    # process against its own receipt, including tasks added by a decision.
+    for origin in pools.origins(report, submission["id"]):
+        source = origin["nodes"].get(request["node"])
+        if (
+            source
+            and source["status"] == "succeeded"
+            and source["producer"] == source["request"] == request["id"]
+            and source["execution"] == job["execution"]
+            and source["worker"] == job["worker"]
+        ):
+            break
+    else:
+        raise Error("corrupt", "Missing successful pool producer receipt")
+    plan = parse(store.blob(submission["plan"]))
+    placement = {"allocation_limit": plan["allocation_limit"]}
+    if cpus := Policy(**plan["policy"]).cpus():
+        placement["cpus"] = sorted(cpus)
+    return request, submission, placement
+
+
+def _producer(store, study, report, node, job, pools):
     """The requesting manager may have reused another manager's work."""
     request = typed(store, job["producer"], "request")
+    if report["engine"] == "native":
+        return _pool_producer(store, study, report, node, job, request, pools)
     workflow = typed(store, request["workflow"], "workflow_run")
     submission = typed(store, workflow["run_id"], "submission")
     stage = submission["stages"][node]
@@ -133,12 +203,16 @@ def _solver(store, report, node, request, execution, row):
     }
 
 
-def _sample(store, study, report, node, measurement):
+def _sample(store, study, report, node, measurement, pools):
     job = report["nodes"][node]
-    request, submission, placement = _producer(store, study, node, job)
+    require(job.get("status", "succeeded") == "succeeded", "Select a successful task")
+    request, submission, placement = _producer(store, study, report, node, job, pools)
     execution = typed(store, job["execution"], "execution")
     require(
         job["fresh"] is (not job["cached"] and not job["duplicate"])
+        and job["cached"] is (job["request"] != request["id"])
+        and execution["status"] == "succeeded"
+        and execution["worker"] == job["worker"]
         and execution["request"] == request["id"]
         and (job["cached"] or submission["id"] == report["submission"])
         and canonical(job["elapsed_ns"])
@@ -209,7 +283,9 @@ def project(store, study, reports, projection):
         canonical(asdict(policy)) == canonical(projection["comparison"]),
         "Expected a complete comparison policy",
     )
-    samples = [_sample(store, study, r, node, measurement) for r in reports]
+    reports = tuple(reports)
+    pools = _PoolReports(store, reports)
+    samples = [_sample(store, study, r, node, measurement, pools) for r in reports]
     fresh = [s["execution"] for s in samples if s["fresh"]]
     require(len(fresh) == len(set(fresh)), "One execution claimed fresh twice", "corrupt")
     decision = policy.compare(samples)

@@ -6,6 +6,12 @@ checks their workers and artifacts, and applies `Policy.compare`. Nothing is
 scheduled. A decision about eligibility says only whether these observations
 meet the selected rule. It establishes no speedup, accuracy or causal effect.
 
+For [native pool runs](pools.md), select a successful task. The comparison
+reopens its producer submission and checks the task, worker, execution and
+recorded policy observations against that receipt. The producer's task ID
+can differ from the selected task ID. A reused output has no new timing.
+Two published snapshots of one recovered execution still count it once.
+
 ## Link the decision and timings to a hypothesis
 
 Suppose `store` holds two fresh runs of the

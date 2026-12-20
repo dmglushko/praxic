@@ -8,6 +8,17 @@ a trusted source checkout. Point it at an experiment with `--root`. Run
 the installed CLI from outside an untrusted project. Global flags precede
 the command. Use the full returned ID whenever referring to a record.
 
+## Operate a worker pool
+
+Use the [pool guide](pools.md) for a runnable example. Keep the project
+local. Only `pool prepare`, `pool publish` and `pool inspect` need the
+evidence host. The shared directory contains a frozen plan and a worker
+journal. Use `pool plan`, `pool status` and `pool collect --expected FILE`
+for read-only checks. Compare the expected task IDs and outputs, inspect
+failed and zero-work jobs and retain all attempts. Use `pool sync` explicitly
+to refresh Slurm accounting. Investigate `unknown_outcome` before retrying.
+Only `pool submit` requests Slurm jobs.
+
 ## Review a handoff
 
 Obtain the expected statement or proof ID and inventory pin independently.

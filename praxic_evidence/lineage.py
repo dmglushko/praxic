@@ -23,6 +23,16 @@ def _references(row):
             for name, key in facts["libraries"].items():
                 if isinstance(key, str):
                     yield "library", name, key
+    elif kind == "submission" and row.get("engine") == "native":
+        yield "plan", None, row["plan"]
+        if row["expand"]:
+            yield "decision", None, row["expand"]
+        for path, sha in row["files"].items():
+            yield "source", path, sha
+        for sha in row["artifacts"].values():
+            yield "artifact", None, sha
+        for path, program in row["programs"].items():
+            yield "executable", path, program["executable_digest"]
     elif kind == "experiment_plan":
         for material in row["materials"].values():
             yield from _invocation(material)

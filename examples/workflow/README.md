@@ -4,6 +4,9 @@ Run from the repository root on Linux with Python 3.11 or newer. The static
 plan uses `/usr/bin/python3`. Both examples start 128 millikelvin above ambient
 and halve the difference once per simulated half-life.
 
+For two independent stopping decisions from a shared seed use the
+[pool example](../../docs/pools.md#try-a-branching-calculation-locally).
+
 ## Static CLI plan
 
 ```sh

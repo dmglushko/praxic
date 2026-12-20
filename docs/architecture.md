@@ -62,7 +62,7 @@ The [project client](core.md) translates handles to record IDs.
 selects roots and reads the scientific fixed point. Each assessment has a
 bounded `EvidenceView` for verified blobs and parsed sources. Independent
 replay passes have independent views. `selection` recomputes readings,
-`bindings` interprets local scheduler receipts, and `package` rebuilds the derived
+`bindings` interprets local and pool receipts, and `package` rebuilds the derived
 handoff index. None of those indexes grants support.
 
 ## What ran
@@ -110,6 +110,32 @@ preserves the old one for audit without treating it as an input of the new
 computation. A result reused by name can be valid evidence of a past value
 even when the new inputs differ. The checker lists such differences on
 downstream statements. Reuse creates no fresh execution or timing.
+
+## Native worker pools
+
+The [pool](pools.md) separates distributed execution from local publication.
+`pool.prepare` records a submission, pins programs and inputs and exports
+eligible cache entries. Workers need only the exported directory. They
+compete to link a complete event at the next sequence number. Each event
+cites the digest of the prefix it extends. A losing writer refreshes its
+view and reconsiders the operation. Only a winning claim starts a command.
+An attempt returns bytes and a process receipt under its own token. A
+worker may accept that result only while the token still owns the task.
+
+`pool.state` replays the same transitions for live scheduling and archived
+verification. The ordering of claims and releases establishes dependency and
+capacity constraints across hosts. A command's monotonic clock is checked
+against its own allocation. A lease is measured by a peer observing a lack
+of heartbeats. No comparison of monotonic timestamps across hosts establishes
+ownership, eligibility for retry or a scientific timing.
+
+`pool.evidence` imports the checked history into the project with a single
+SQLite writer. A native `manager_run` records the task inventory, the plan
+and the event and accounting archive. Inspection recomputes the expected
+record IDs by replaying the projection read-only. Work lost before a result
+still has an attempt ID. Reuse preserves the producer's execution. Dynamic
+decisions and their source remain available for inspection without evaluating
+trusted user code again.
 
 ## File graphs and scientific objects
 

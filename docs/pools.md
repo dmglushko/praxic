@@ -1,0 +1,301 @@
+# Run a native worker pool
+
+Use a pool when tasks can appear during a run, need different amounts of
+a machine or must survive an allocation ending. Each allocation runs one
+long-lived worker. A worker can run several commands, release children and
+take work from the same queue as its peers. All allocation slots are available
+for work. A separate Slurm controller job is unnecessary.
+
+Use a [local graph](engines.md) for a fixed set of file dependencies on one
+machine or an [ordered workflow](workflows.md) for an interactive Python loop.
+These interfaces keep their own budgets and retry rules.
+
+## Try a branching calculation locally
+
+From a Linux checkout, start a disposable local project. The project owns
+the SQLite database. The separate queue holds only files needed for transport.
+
+```bash
+project=$(mktemp -d)
+queue=$(mktemp -d)
+praxic_demo() { python3 -B -m praxic_evidence --root "$project" --study example --json "$@"; }
+praxic_demo init
+praxic_demo pool prepare examples/workflow/pool.json "$queue"
+praxic_demo pool plan "$queue"
+praxic_demo pool local "$queue"
+praxic_demo pool status "$queue"
+praxic_demo pool collect "$queue" --expected examples/workflow/expected.json
+praxic_demo pool publish "$queue" > "$project/run.json"
+run=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$project/run.json")
+praxic_demo pool inspect "$run"
+```
+
+The [plan](../examples/workflow/pool.json) starts 128 millikelvin above ambient.
+The seed halves that to 64. The [decision](../examples/workflow/branches.py)
+then measures every half-life on one branch and every two on the other.
+Each stops at its first reading of 8 or less. Check the six task IDs against
+the [expected inventory](../examples/workflow/expected.json). The terminal
+values are 8 and 4.
+
+`pool plan` previews placements, class requests, retirements and tasks without
+a suitable worker. It reserves nothing. `status` shows the saved task and
+worker states. Its `running` entries identify the current owner, attempt
+token, action, CPUs, devices, memory and timeout. `collect` also checks the
+staged and returned bytes and includes attempts. Only a successful task has
+accepted outputs. A failed command's diagnostic bytes remain in its attempt.
+All three are read-only and work while the project is disconnected.
+No read polls Slurm, starts a command, evaluates a decision or recovers a
+worker. Check `complete`, `status`, the task inventory and the allocation
+report separately. A job that exits zero can contain a failed calculation or
+finish no calculations at all.
+
+## Specify a study
+
+The Python interface uses the same fields as the CLI plan. `store` must be
+an initialized `praxic_evidence.store.Store`. For a CLI plan the working
+directory is the directory containing the plan.
+
+```python
+from pathlib import Path
+from praxic_evidence.policy import Policy
+from praxic_evidence.pool import Pool, Resources, Task, WorkerClass, prepare
+
+source = Path("examples/workflow").resolve()
+step = {
+    "name": "cool",
+    "argv": ["/usr/bin/python3", "-B", "cool.py", "1"],
+    "code": ["cool.py"],
+    "files": ["state.json"],
+    "outputs": ["next.json"],
+    "conditions": {"stop_at": 8},
+}
+pool = prepare(
+    store, "example", "cooling-2",
+    [Task("seed", step, Resources(cores=1, memory=64, seconds=1),
+          repeatable=True, expand=True)],
+    cwd=source, directory=queue, expand=source / "branches.py",
+    classes=[WorkerClass("cpu", cores=2, memory=512, walltime=600)],
+    allocation_limit=3, max_allocations=6, max_tasks=8,
+    policy=Policy(reuse={"cool": {"mode": "content"}}),
+)
+pool.run_local()
+report = Pool(queue).publish(store)
+```
+
+Use a new empty directory and a new run ID for a different submission.
+For the Python example, set `queue` to a new directory as well.
+Reopen an existing one with `Pool(queue)`. Preparing the exact same plan and
+ID reopens its original cache snapshot. If preparation was interrupted,
+repeat the command with the original inputs and directory. Praxic can
+finish an incomplete export. It refuses to recreate a missing journal
+after a worker could have started. A changed plan under that ID is an error.
+Keep the queue at its original absolute path until publication.
+
+* Give every task a unique ID. Use the same step fields as a
+  [file graph](engines.md#declare-a-file-graph). Write a dependency as
+  `"inputs": {"state.json": {"step": "seed", "output": "next.json"}}`.
+  An artifact ID can replace the inner object. List parents before children.
+  Praxic validates paths, output names and whether any class can run each
+  task before admission.
+* Set `expand=true` on a task to call `expand(task, outputs)` in a separate
+  process after a successful command or cache hit. `outputs` maps filenames
+  to bytes. Return or yield more `Task` objects in dependency order, or
+  return an empty iterable to stop. Entries can depend on previous decisions.
+  The accepted list is recorded, including an empty one. Make the function
+  deterministic and safe to repeat if its process disappears before acceptance.
+  The body is trusted Python. Keep arguments, imports and file access explicit.
+* Prepare freezes the program digest and target, declared files, artifact
+  bytes and decision source. For work first named by a decision, list any
+  extra relative source paths in `sources` and absolute executable paths in
+  `runtimes`. Code, inputs and outputs are staged in private directories.
+  Executables must resolve to the pinned target and digest on the worker.
+  Libraries, system services and arbitrary undeclared reads remain the
+  submitter's responsibility.
+* `max_tasks` counts logical tasks, including discovered tasks. The default
+  is 10,000. `allocation_limit` bounds concurrent jobs, including queued
+  submissions. `max_allocations` bounds the whole run and defaults to three
+  times the cap. A continuation uses the remaining budget. `max_attempts`
+  defaults to two per command and two per decision. Each decision has a
+  30-second timeout, shortened if the worker has less walltime left.
+
+## Resource placement
+
+Class and task memory are integer MiB. `cores` counts Linux logical CPUs,
+`gpu` counts devices, and `walltime` and `seconds` use integer seconds.
+The latter estimates the runtime and must leave room for worker startup in
+at least one class. The step's `timeout` is a separate command deadline.
+`queue_delay` estimates seconds waiting for a worker class.
+
+Workers use the intersection of inherited affinity and any policy CPU mask.
+The local launcher supplies more workers as branches appear. Narrow its
+host budget with `--cpus`, `--memory` in MiB and `--devices`. Use repeated
+`--class` options to choose the initial set of allocations explicitly.
+A task receives disjoint CPUs and devices and its own thread counts for
+OpenMP, BLAS and other supported runtimes. `exclusive=true` keeps the
+entire allocation free of other pool tasks while the command runs. It
+does not reserve a physical host from unrelated jobs. `host` requires a
+matching hostname. Use an existing worker on that host for machine-local
+inputs. The automatic Slurm planner cannot infer a partition for a hostname.
+
+Set `CUDA_VISIBLE_DEVICES` to the assigned indices or full GPU UUIDs before
+starting workers. The pool cannot widen this list. CPU-only commands see
+`-1`. Add `"cuda"` to `Policy.record` to probe the actual CUDA driver, check
+the number of visible whole devices and convert ordinals to stable UUIDs.
+This requires a working driver on the allocation. Without the probe, masks
+are scheduler declarations. For example, index 0 on two machines can be
+different GPUs. Use UUIDs and explicit reuse criteria for device-specific
+results. A visibility mask, thread counts and affinity constrain cooperative
+programs. Use scheduler cgroups for hard isolation.
+
+Memory is an admission reservation. Workers honor physical, visible cgroup
+and Slurm limits, account for simultaneous reservations and increase estimates
+using the largest recorded peak for the same step name. The peak is the
+largest child resident set, so a process tree may need a larger reservation.
+A failed command killed by `SIGKILL` with a contemporaneous rise in the same
+cgroup's OOM kill count is classified as `oom`. The next reservation grows
+to at least twice the previous one, up to the largest compatible class.
+The receipt saves the two counter readings in `oom_kills`, or null if no
+consistent pair was available. A bare kill supplies no OOM evidence. A
+shared counter cannot identify the victim of two simultaneous kills.
+
+Placement favors constrained work and long known dependency paths. A task
+that must wait can reserve a future start. Other tasks may finish before it
+or fit beside it. After `starvation_seconds` (default 60), the oldest waiting
+requests get priority, including when a reservation opens. Workers learn
+from overruns and leave work that will not fit for another allocation.
+After the first launch, admission reserves time for staging, capture and
+overruns based on the largest observed cost for that worker class.
+The scheduling [simulator](../examples/workflow_evaluation/scheduling.py)
+uses the same decision function.
+
+## Reuse and failures
+
+Unspecified stages execute fresh. Set [reuse policy](policies.md) by step
+name. `content` allows a verified producer, `read_only` fails on a miss,
+and `fresh` bypasses lookup, sharing and publication to the cache. Use
+`upstream="bytes"` only if two parents with identical output bytes are
+interchangeable. The default also compares their computation identities.
+The key includes declared conditions, code, input bytes, executable, command
+environment, output contract, timeout and selected matching observations.
+A CPU count can change the thread environment. A device assignment changes
+the visibility mask. Use `match` for further scientific requirements.
+The pool can record the CPU model, architecture, hostname, affinity, CUDA
+inventory and Slurm allocation. It has no library probe paths, hwloc or
+Spack observer. Missing matching observations disable `content` reuse and
+give a `read_only` task a recorded failure without launching its command.
+
+Within a submission, concurrent shareable requests use one producer.
+A waiting alias occupies no CPU. Each hit retains its own request and
+links to the original execution without a new timing.
+
+Each pool freezes verified candidate bindings at preparation. Praxic
+includes candidates for the initial commands. For branches discovered at
+runtime it also looks for earlier work with the same decision program or
+a step named explicitly in `policy.reuse`. Name the reusable step when
+changing a decision program if its children should use earlier results.
+The worker still compares the complete identity for each actual request.
+Independent submissions started before
+either publishes can both execute. The first publication owns the study
+cache entry. The second keeps the binding used by its own followers.
+
+`failure_mode` defaults to `fail_fast`. After observing a failure workers
+stop claiming new work and finish active commands. `continue_on_error`
+keeps independent branches eligible and blocks consumers of failed inputs.
+An invalid expansion fails its task and cannot seed the cache.
+
+A dead worker can leave a complete result. Praxic checks that result first.
+If unavailable, only a task marked `repeatable` may automatically try again
+after an uncertain interruption. Choose this for calculations whose effects
+are confined to a private attempt. A partition can cause overlapping
+attempts. A unique token fences stale results, but cannot undo external
+effects. For a paid submission or other non-repeatable task, check the
+external service before any further attempt. The original task stays
+`unknown_outcome` and its aliases cannot silently repeat it.
+
+```bash
+praxic pool recover "$queue"
+praxic pool retry "$queue" TASK --reason "Scheduler audit found no accepted submission"
+```
+
+`recover` writes recovery decisions without launching work. A live peer
+times heartbeat silence using its own monotonic clock. Set `lease_seconds`
+(default 60) above normal pauses and filesystem latency. A one-shot reader
+cannot infer a dead remote worker from clock skew. Use `pool sync` to confirm
+ended Slurm jobs. A retry requires idle workers and an explicit investigation.
+Continue with `local` or `submit`. Earlier published snapshots remain valid.
+
+## Slurm
+
+Prepare on the evidence host. Supply an empty shared directory accessible
+at the same path to the submitter and workers. Use a private, trusted Linux
+filesystem with coherent reads, atomic hard links within a directory, rename
+and durable file and directory sync. Keep the SQLite project on local disk.
+Python, Praxic and the declared executables must be available at the same
+paths on compute nodes. The directory can contain sensitive code, arguments,
+inputs, outputs and logs.
+
+```bash
+praxic --root "$project" --study example --json pool prepare PLAN.json "$queue"
+praxic --json pool plan "$queue"
+praxic --json pool submit "$queue" --follow --poll-seconds 15
+praxic --json pool sync "$queue"
+praxic --json pool collect "$queue" --expected expected.json
+praxic --root "$project" --json pool publish "$queue"
+```
+
+`submit` requests a round of worker jobs with `sbatch`. `--follow` stays on
+the submitting host and replenishes workers as capacity opens. Stopping it
+leaves active workers running. Run the same command again to resume. Use
+one submission host. Cooperating submitters serialize the intent ledger
+there. Workers coordinate through a sequence of immutable files. Only a
+worker that atomically publishes a claim can start it. Reads never acquire
+the submission lock. The simplest manual launch inside an existing allocation
+is `praxic pool worker "$queue" --class cpu`.
+
+Set `partitions` to a mapping from class name to partition when needed.
+Each job requests one node, one task, the class CPUs, memory and GPUs, and
+walltime rounded up to minutes. Praxic retains the shorter seconds budget.
+The default `"slurm_memory": "per_node"` requests the total class memory
+with `--mem`. On sites requiring `--mem-per-cpu`, set
+`"slurm_memory": "per_cpu"`. Praxic divides the total by the class CPU
+count and rounds up to whole MiB. The worker still schedules within the
+original total.
+
+For example, the small DelftBlue trial used `"partitions": {"small":
+"compute-p1", "medium": "compute-p2"}` and `"slurm_memory": "per_cpu"`.
+Each class used one CPU. Check the current site limits before submitting.
+The [trial results](../examples/workflow_evaluation/README.md#native-results)
+distinguish this two-node check from the local eight-worker loss tests.
+
+`USR1` asks the worker to drain. `TERM` interrupts running work. Idle
+workers may retire after `idle_seconds` (default 60). A later worker sees
+all accepted decisions and completed work. Worker diagnostics live under
+`logs/` and batch logs under `slurm/`.
+
+A pending or uncertain submission holds its seat. `sync` queries `sacct`
+without requesting jobs. On clusters without accounting, `scontrol` can
+confirm a known job while the controller retains it. Missing entries never
+prove termination. If a submission response was lost, Praxic first tries
+to recover the ID by its unique job name. After an independent scheduler
+check, `pool reconcile "$queue" NAME --job-id NUMBER --reason TEXT` records
+a confirmed ID. Use `--not-submitted` in place of `--job-id NUMBER` only
+when the scheduler confirms no job was accepted.
+
+## Publish and verify
+
+`publish` requires a settled workflow, no live workers and no unresolved
+Slurm jobs. It checks outputs, decisions, attempts and placements before
+committing the evidence records in one local transaction. A publication
+error can be retried without executing the workflow. Preserve the queue until
+publication succeeds. The returned `id` identifies a `manager_run`. Its
+`nodes` contain artifact and attempt IDs. Use `praxic --root "$project" read
+ARTIFACT_ID` for bytes or select a successful output with
+[`Science.file_result`](science.md). A [comparison](comparison-table.md)
+rechecks the actual producer and never counts a hit as a new repetition.
+
+`pool inspect` reconstructs the recorded graph using only the local store.
+It checks resource accounting, claim ownership, timings, file hashes, cache
+links and Slurm totals. It never imports or evaluates the decision code.
+A receipt describes what was accepted. An independent expected inventory
+is still needed to detect omitted scientific work. For a transferred project,
+also use an [independently supplied snapshot pin](agents.md#review-a-handoff).

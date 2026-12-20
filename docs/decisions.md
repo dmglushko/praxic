@@ -142,7 +142,8 @@ scripts are in the [comparison revision](evaluation.md#reopen-a-comparison-imple
 
 The Slurm trial used a single CPU on one host. Revisit distributed execution
 with a representative workload that needs either per-stage accounting or
-shared allocations across many short tasks.
+shared allocations across many short tasks. [D32](#d32-share-allocations-and-publish-evidence-locally)
+adds that execution mode to Praxic.
 
 ## D18. Release ready stages under a local job limit
 
@@ -307,7 +308,9 @@ for a replacement. Eight local Poisson workers completed 72 tasks across
 each worker handle many tasks. Doing so adds coordination and recovery
 work. Compare scheduling quality and maintenance effort after gathering
 results, without preset weights or performance thresholds. Revisit the
-target if allocation limits or representative workloads change.
+target if allocation limits or representative workloads change. See
+[D32](#d32-share-allocations-and-publish-evidence-locally) for the first
+native pool trials.
 
 ## D26. Keep one evidence graph, one Lean route and one runner
 
@@ -321,6 +324,10 @@ manager receipt verifiers and four Slurm bridges stayed after
 [D17](#d17-run-new-file-graphs-with-the-praxic-scheduler) chose the local
 runner. Every change to the science graph had to be checked against all of
 them.
+
+The [native pool](#d32-share-allocations-and-publish-evidence-locally)
+extends the Praxic runner with a second scheduling mode. The retired
+manager adapters remain archived.
 
 Keep only the science records, Lean projects and the local runner:
 
@@ -646,3 +653,59 @@ an executable change, accepting a truncated stream, trusting a substituted
 task and allowing a payload to finish outside its recorded interval. These
 handpicked cases cover cache, dispatch, receipts and workflow evaluation
 only.
+
+## D32. Share allocations and publish evidence locally
+
+**Adopted.** The [workflow evaluation](../examples/workflow_evaluation/README.md)
+needs thousands of tasks, dynamic fan-out and a cap on jobs. The fixed
+local graph and serial adaptive controller each cover part of that work.
+Keep the computation identity, staging, capture, cache verification and
+scientific records in Praxic. Use a common resource policy for the live
+[pool](pools.md) and the simulator. The concurrent allocation cap is a
+study parameter. A login process may replenish jobs, but all Slurm jobs
+can run calculations and any worker can publish a branch decision.
+
+Keep the transactional SQLite store local. Export frozen materials
+and verified reuse candidates before execution. Workers serialize only
+the acceptance of small events by atomically linking a file at the next
+sequence number. Publish the checked history locally in one transaction
+and verify the same record projection from the archive. This avoids
+remote database contention. The cost is staging bytes plus a shared
+metadata operation per claim, result and heartbeat. New cache entries in
+another pool become visible at the next preparation. An export interrupted
+after recording a submission once left that run ID unusable. A durable
+preparation marker now identifies the original snapshot until the plan
+is readable by workers. It cannot authorize rebuilding an active queue.
+Copying every output for a matching interpreter also made unrelated
+dynamic submissions depend on each other's files. Include initial commands,
+previous branches of this decision program and explicitly reusable steps.
+
+Validate each transition before the winning link, including the bytes
+referenced by a complete attempt receipt. An injected damaged receipt
+could otherwise poison all later reads of an append-only journal.
+Replaying the transition uses the same checks. Identify an ambiguous
+link reply by the inode of the writer's private file. Equal data alone
+cannot distinguish two writers.
+An interrupted worker can return after takeover. The new token fences its
+late result, but cannot undo a second external effect. Automatically retry
+only explicitly repeatable work. Keep other uncertain outcomes and their
+aliases blocked until investigation.
+
+In an isolated single-host Slurm trial, eight jobs completed a 72-task
+graph with 55 discovered leaves while the project was disconnected.
+Killing a worker left one failed job and one retry. Under load, using
+only the payload estimate to admit work near an eight-second deadline
+led to interrupted commands. Reserve the largest observed staging,
+capture and overrun cost for that class, rounded up to seconds. This can
+leave capacity idle. A loaded repeat completed all 72 tasks without
+interruptions. Revisit the estimate if outliers regularly waste allocations.
+
+DelftBlue required an explicit partition and memory per CPU. Keep the
+class budget in total MiB and round up only the Slurm request. Two
+single-CPU jobs on separate nodes shared the BeeGFS journal. Both ran
+commands, including work released on the other host. The login host
+used a local disk for SQLite and an offline copy verified on a third
+machine. These checks cover a small workload. Network partitions and
+metadata costs at scale remain unmeasured. Revisit the transport if
+larger trials show lost progress or excessive contention. A network
+service for claim ordering remains an untested alternative.
