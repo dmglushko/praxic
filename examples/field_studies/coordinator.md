@@ -11,12 +11,20 @@ Each case has `first.md` and `second.md` for stages A and B. An optional
 Record the checkout revision, local changes, agent settings and available budget. Keep every
 run outside Git in a new directory under `../praxic-lab/field-runs/`.
 
+Run one case at a time by default, regardless of available agent slots.
+Wait for the arbiter to return its notes (including any blocker) and for
+the case's researchers and compute jobs to stop before starting the next
+case. Overlap cases only when the user explicitly requests it. Even then,
+keep other study workloads idle during timing measurements. This limit
+applies between cases. Follow each case's instructions for work within it.
+
 Delegate each case to its own fresh arbiter. Give it [arbiter.md](arbiter.md),
 the absolute checkout and run paths, case, model settings and budget. Keep
-researcher conversations independent. Reserve an agent slot for a researcher.
-With four slots, run one arbiter and its researchers at a time. Avoid competing
-work during latency measurements. If nested delegation is unavailable, launch
-fresh researchers on the arbiter's behalf and return only completion status.
+researcher conversations independent. Reserve two researcher slots for Electricity stage A and one otherwise.
+If two cannot run together, record the missing concurrency test explicitly.
+If nested delegation is unavailable, launch
+fresh researchers on the arbiter's behalf and return only completion status
+except for relaying resource messages during Electricity stage A.
 Use no inherited conversation for researchers. Respect host model restrictions.
 
 Collect each arbiter's notes, including blocked stages. Verify each tested source

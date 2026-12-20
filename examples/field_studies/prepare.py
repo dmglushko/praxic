@@ -9,8 +9,9 @@ import tempfile
 from pathlib import Path
 
 if __package__:
-    from . import evaluate
+    from . import electricity, evaluate
 else:
+    import electricity
     import evaluate
 
 HERE = Path(__file__).resolve().parent
@@ -59,6 +60,9 @@ def supply(spec, library, workspace, phase):
 def brief(workspace, spec, phase):
     config = case_config(spec)
     assignment = (spec / f"{phase}.md").read_text()
+    if phase == "first" and config.get("peer"):
+        role = "calendar" if workspace.name == "first" else config["peer"]
+        assignment = assignment.replace("ROLE", role)
     instructions = (spec / "instructions.md").read_text()
     if phase == "first" and (spec / "install.md").exists():
         assignment = (spec / "install.md").read_text() + "\n" + assignment
@@ -108,10 +112,12 @@ def start(run, case, library):
     (spec / "study.json").write_text(
         json.dumps({"case": case, "library": str(library.resolve() / case)}, indent=2) + "\n"
     )
-    first = run / "first"
-    (first / "handoff").mkdir(parents=True)
-    brief(first, spec, "first")
-    supply(spec, library / case, first, "first")
+    for name in ("first", config.get("peer")):
+        if name:
+            first = run / name
+            (first / "handoff").mkdir(parents=True)
+            brief(first, spec, "first")
+            supply(spec, library / case, first, "first")
 
 
 def freeze(source, target, required):
@@ -139,10 +145,14 @@ def follow(run, dest):
     phase, previous = ("third", "second") if third else ("second", "first")
     if not (spec / f"{phase}.md").is_file():
         raise ValueError("No further stage for this study")
-    if third:
+    if third and config.get("peer"):
+        evaluate.handoff(run)
+    elif third:
         first = freeze(run / "first/handoff", dest / "original", spec / "required.txt")
         if first != json.loads((run / "second/FROZEN.json").read_text()):
             raise ValueError("Original handoff changed")
+    if third:
+        dest.mkdir(exist_ok=True)
         shutil.copyfile(run / "second/TASK.md", dest / "PREVIOUS.md")
     required = spec / ("second-required.txt" if third else "required.txt")
     inventory = freeze(run / previous / "handoff", dest / "inherited", required)
@@ -150,6 +160,17 @@ def follow(run, dest):
     if pre_check == "pendulum_forecast":
         # Consume all rows before making any withheld data available.
         list(evaluate.forecast_rows((dest / "inherited/forecast.csv").read_bytes()))
+    elif pre_check == "electricity_forecasts":
+        peer = run / config["peer"]
+        other = freeze(peer / "handoff", dest / "peer", required)
+        (dest / "PEER.json").write_text(json.dumps(other, indent=2) + "\n")
+        shutil.copyfile(peer / "TASK.md", dest / "PEER.md")
+        for folder in ("inherited", "peer"):
+            electricity.validate(dest / folder / "forecast.csv", library / "input")
+    elif pre_check == "electricity_comparison":
+        for name, folder in (("calendar", "inherited"), ("weather", "peer")):
+            if inventory[f"{name}.csv"] != digest(run / "second" / folder / "forecast.csv"):
+                raise ValueError(f"Changed {name} forecast")
     (dest / "FROZEN.json").write_text(json.dumps(inventory, indent=2) + "\n")
     shutil.copyfile(run / "first/TASK.md", dest / "ORIGINAL.md")
     (dest / "handoff").mkdir()
@@ -186,3 +207,7 @@ def main():
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(((dest / "first" if new else dest) / "TASK.md").resolve())
+
+
+if __name__ == "__main__":
+    main()
