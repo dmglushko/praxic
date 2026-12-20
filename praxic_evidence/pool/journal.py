@@ -16,7 +16,7 @@ import tempfile
 from pathlib import Path
 
 from ..records import require
-from ..store import Error, canonical, digest, parse
+from ..store import BlobStreams, Error, canonical, digest, parse
 
 
 def read(path: Path) -> bytes:
@@ -53,11 +53,17 @@ def commit(path: Path, data: bytes) -> bool:
         os.unlink(tmp)
 
 
-class Spool:
+class Spool(BlobStreams):
     """The entire worker-side storage interface. Only the publisher needs a Store."""
 
     def __init__(self, directory):
         self.directory = Path(directory).resolve()
+
+    def _dir(self, name):
+        return os.open(self.directory / name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+    def _staging_dir(self):
+        return self._dir("blobs")
 
     def create(self):
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -57,6 +58,30 @@ def _spawn(data, log, *, child=False, python=None):
         )
 
 
+class _Outputs(Mapping):
+    """Read only the outputs a decision requests, for example a small status file."""
+
+    def __init__(self, spool, keys):
+        self.spool = spool
+        self._keys = keys
+
+    def __iter__(self):
+        return iter(self._keys)
+
+    def __len__(self):
+        return len(self._keys)
+
+    def __getitem__(self, name):
+        return self.spool.blob(self._keys[name])
+
+    def __contains__(self, name):
+        return name in self._keys
+
+    def copy_to(self, name, destination):
+        """Stream a verified copy to a private file before using it."""
+        return self.spool.copy_blob(self._keys[name], destination)
+
+
 def _execute(spool, data):
     """Publish a complete outcome separately from acceptance into the journal."""
     a = data["claim"]
@@ -74,7 +99,7 @@ def _execute(spool, data):
             program = spool.blob(data["expand"])
             # The decision is a trusted program frozen by the submitter.
             exec(compile(program, "<frozen pool decision>", "exec"), namespace)  # noqa: S102
-            outputs = {k: spool.blob(v) for k, v in data["outputs"].items()}
+            outputs = _Outputs(spool, data["outputs"])
             children = namespace["expand"](Task.load(data["task"]), outputs)
             rows = []
             for child in children:
@@ -84,8 +109,6 @@ def _execute(spool, data):
             result = {"children": rows}
         else:
             req = a["request"]
-            size = sum(len(spool.blob(f["blob"])) for f in (*req["code"], *req["inputs"]))
-            require(size <= capture.MAX_TOTAL_FILE_BYTES, "Staged inputs exceed 256 MiB")
             blobs = (
                 budget.Allowance(spool, a)
                 if "storage_limit" in a or a.get("compute_limited")
@@ -137,7 +160,7 @@ def _done(journal, name, result, *, missing="lost"):
             ):
                 result = ranks.refuse(result, problem)
             if "execution" in result:
-                size = check_captures(result["execution"], lambda key: len(journal.spool.blob(key)))
+                size = check_captures(result["execution"], journal.spool.blob_size)
                 if "storage_limit" in a:
                     result = {**result, "captured_bytes": size}
             state.check_result(a, result)

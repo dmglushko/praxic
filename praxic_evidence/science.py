@@ -166,10 +166,10 @@ def _reinterpretation(row):
     return [row["reinterprets"], *acknowledged]
 
 
-def _file_bytes(store, row):
+def _file_bytes(store, row, *, size_only=False):
     """A missing dependency of an existing file is an integrity failure."""
     try:
-        return _linked_bytes(store, row)
+        return _linked_bytes(store, row, size_only=size_only)
     except Error as exc:
         if exc.code == "not_found":
             raise Error(
@@ -178,7 +178,7 @@ def _file_bytes(store, row):
         raise
 
 
-def _linked_bytes(store, row):
+def _linked_bytes(store, row, *, size_only):
     artifact = typed(store, row["artifact"], "artifact")
     parents = [artifact["id"], *_reinterpretation(row)]
     if "run" in row:
@@ -195,6 +195,8 @@ def _linked_bytes(store, row):
         and row["sha256"] == artifact["blob"],
         "Invalid file result",
     )
+    if size_only:
+        return capture.verify_artifact(store, artifact)
     return capture.read_artifact(store, artifact)
 
 
@@ -449,7 +451,7 @@ class Science:
             fields.update(run=run, node=node, output=output)
             parents.append(run)
         item = typed(self.store, artifact, "artifact")
-        capture.read_artifact(self.store, item)
+        capture.verify_artifact(self.store, item)
         fields.update(artifact=artifact, sha256=item["blob"])
         return self.store.add(_FILE, self.study, fields, parents=[artifact, *parents])["id"]
 
@@ -1056,7 +1058,7 @@ class _Review:
             self.require_credible(row["artifact"])
             return []
         if kind == _FILE:
-            _file_bytes(self.view, row)
+            _file_bytes(self.view, row, size_only=True)
             self._interpretation(row)
             if "run" in row:
                 return experiments.run_plans(self.view, [row["run"]])
@@ -1112,7 +1114,7 @@ class _Review:
                 and citation["sha256"] == source["blob"],
                 "Invalid citation",
             )
-            capture.read_artifact(self.view, source)
+            capture.verify_artifact(self.view, source)
             parents.append(source["id"])
             if "result" in citation:
                 file = typed(self.view, citation["result"], _FILE)

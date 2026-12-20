@@ -43,7 +43,8 @@ def rebuild(source, destination, *, snapshot, key=None, require_conclusion=False
         with project.copying(copy, snapshot):
             names = {entry.name for entry in (project.path / "blobs").iterdir()}
             for name in names:
-                _write(copy.path / "blobs" / name, project.blob(name))
+                project.transfer_blob(name, copy)
+                (copy.path / "blobs" / name).chmod(0o400)
             view = View(copy)
             lineage.check_archive(lineage.references(view), names)
             result = {

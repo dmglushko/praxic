@@ -313,7 +313,7 @@ def _follow(pool, event, prior, waits, repeatable):
     state = producer.journal.refresh(check=True)
     row = state.nodes[name]
     for key in row["outputs"].values():
-        pool.put_blob(source.blob(key))
+        source.transfer_blob(key, pool)
     # Pin the complete prefix before the follower can release any children.
     # This also orders dependencies when two pools share work both ways.
     accounting = slurm.accounting(source, workers=state.workers)

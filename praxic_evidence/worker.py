@@ -280,10 +280,13 @@ def _check_request(request, environment=None):
     require(isinstance(outputs, list), "request outputs must be a list")
     check_paths(names["code"], names["inputs"], outputs)
     require(outputs == sorted(outputs), "request outputs must be sorted")
+    require(
+        request.get("stream_limit") == capture.MAX_STREAM_BYTES, "invalid diagnostic stream limit"
+    )
     limit = request.get("output_limit")
     require(
-        type(limit) is int and 0 < limit <= capture.MAX_OUTPUT_BYTES,
-        f"output_limit must be an integer from 1 to {capture.MAX_OUTPUT_BYTES}",
+        limit is None or (type(limit) is int and limit > 0),
+        "output_limit must be a positive integer or null",
     )
     _timeout(request.get("timeout_ms"), None)
 
@@ -500,7 +503,6 @@ def _stage(store, staging, request):
     root = os.open(staging, _DIR_FLAGS)
     try:
         for entry in request["code"] + request["inputs"]:
-            data = store.blob(entry["blob"])
             *dirs, name = entry["path"].split("/")
             folder = _descend(root, dirs, create=True)
             try:
@@ -511,7 +513,7 @@ def _stage(store, staging, request):
                     dir_fd=folder,
                 )
                 with os.fdopen(fd, "wb") as handle:
-                    handle.write(data)
+                    store.copy_blob(entry["blob"], handle)
             finally:
                 os.close(folder)
     finally:
@@ -625,7 +627,7 @@ def _run(store, request, attempt, staging, launcher=None):
     if status == "succeeded":
         truncated = [n for n in capture.STREAMS if output[n][1] > len(output[n][0])]
         if truncated:
-            error = f"{' and '.join(truncated)} exceeded {capture.MAX_OUTPUT_BYTES} bytes"
+            error = f"{' and '.join(truncated)} exceeded {capture.MAX_STREAM_BYTES} bytes"
         else:
             outputs, error = _capture(store, staging, request)
         if error is not None:
@@ -648,7 +650,7 @@ def _run(store, request, attempt, staging, launcher=None):
 
 def _capture(store, staging, request):
     """Return ``({name: blob}, None)`` for every declared output, or ``({}, reason)``."""
-    limit = request["output_limit"]
+    limit = request.get("output_limit")
     result = {}
     root = os.open(staging, _DIR_FLAGS)
     try:
@@ -679,10 +681,10 @@ def _capture(store, staging, request):
                 return {}, f"output is not a regular file: {name}"
             os.set_blocking(fd, True)
             with os.fdopen(fd, "rb") as handle:
-                data = handle.read(limit + 1)
-            if len(data) > limit:
-                return {}, f"output exceeds {limit} bytes: {name}"
-            result[name] = store.put_blob(data)
+                size = os.fstat(handle.fileno()).st_size
+                if limit is not None and size > limit:
+                    return {}, f"output exceeds {limit} bytes: {name}"
+                result[name] = store.put_stream(handle, size=size)
     finally:
         os.close(root)
     return result, None

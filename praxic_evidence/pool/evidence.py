@@ -24,10 +24,11 @@ def verify_blobs(source, state, *, destination=None):
 
     def size(key):
         if key not in sizes:
-            data = source.blob(key)
-            sizes[key] = len(data)
-            if destination is not None:
-                destination.put_blob(data)
+            sizes[key] = (
+                source.transfer_blob(key, destination)
+                if destination is not None
+                else source.blob_size(key)
+            )
         return sizes[key]
 
     for key in _materials(state.manifest):
@@ -53,6 +54,7 @@ class _Records:
         self.write = write
         self.get = source.get
         self.blob = source.blob
+        self.blob_size = source.blob_size
         self.view = View(source) if write else source
         self.view.require_complete()
         self.heads = None
@@ -262,7 +264,7 @@ def _step(records, req, row, run, nodes):
     if run["status"] == "succeeded":
         dispatch._worker(records, run, producer)
         for key in artifacts.values():
-            capture.read_artifact(records, typed(records, key, "artifact"))
+            capture.verify_artifact(records, typed(records, key, "artifact"))
     return {
         **fields,
         "result": receipt["id"],
@@ -381,7 +383,7 @@ def _submission(source, key, plan):
     for artifact, sha in plan["artifacts"].items():
         row = typed(source, artifact, "artifact")
         check(row["blob"] == sha, "Changed external artifact")
-        capture.read_artifact(source, row)
+        capture.verify_artifact(source, row)
     return sub
 
 

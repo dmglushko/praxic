@@ -132,7 +132,7 @@ class NativeEvidence(unittest.TestCase):
     def test_interrupted_staging_before_submission_preserves_the_original_candidates(self):
         self.publish("original", task("a"))
         with (
-            patch("praxic_evidence.pool.Spool.put_blob", side_effect=OSError("disk full")),
+            patch("praxic_evidence.pool.Spool.put_stream", side_effect=OSError("disk full")),
             self.assertRaisesRegex(OSError, "disk full"),
         ):
             self.plan("copy", task("b"))
@@ -195,9 +195,11 @@ class NativeEvidence(unittest.TestCase):
         sha = pool.collect()["tasks"]["a"]["outputs"]["out"]
         blob = pool.directory / "blobs" / sha
         original = blob.read_bytes()
+        blob.chmod(0o600)
         blob.write_bytes(b"counterfeit")
-        with self.assertRaisesRegex(Error, "Corrupt pool blob"):
+        with self.assertRaises(Error) as damaged:
             pool.collect()
+        self.assertEqual(damaged.exception.code, "corrupt")
         with self.assertRaises(Error):
             pool.publish(self.store)
         blob.write_bytes(original)

@@ -190,8 +190,7 @@ def freeze(view, cwd, tasks, *, expand, sources=(), runtimes=()):
         for key in step.get("inputs", {}).values():
             if isinstance(key, str) and key not in artifacts:
                 row = typed(view, key, "artifact")
-                data = capture.read_artifact(view, row)
-                require(len(data) <= capture.MAX_FILE_BYTES, "Upstream file too large")
+                capture.verify_artifact(view, row)
                 artifacts[key] = row["blob"]
     for key in about:
         require(view.get(key)["kind"] in flow_spec.EXPLANATIONS, "Invalid decision reference")
@@ -203,7 +202,7 @@ def freeze(view, cwd, tasks, *, expand, sources=(), runtimes=()):
     for path in paths:
         source = cwd / path
         require(source.resolve(strict=True) == source, f"Symlink in {path}", "unsafe_path")
-        files[path] = store.put_blob(capture._read_file(source, capture.MAX_FILE_BYTES))
+        files[path] = capture.snapshot_file(store, source)
     for path in dict.fromkeys([*runtimes, *(t.step["argv"][0] for t in tasks)]):
         require(Path(path).is_absolute(), "Supply an absolute runtime path")
         target, sha = capture._executable(path)
@@ -277,7 +276,8 @@ def request(plan, policy, task, nodes, observed, devices, *, cuda_order=None, la
         "conditions": conditions,
         "environment": command_environment(task.resources.cores, devices, cuda_order=cuda_order),
         "timeout_ms": 1000 * step.get("timeout", flow_spec.DEFAULT_SECONDS),
-        "output_limit": capture.MAX_OUTPUT_BYTES,
+        "output_limit": None,
+        "stream_limit": capture.MAX_STREAM_BYTES,
         "outputs": sorted(step.get("outputs", [])),
         "cache": decision["cache"],
         **{k: decision[k] for k in ("cache_name", "refresh_reason") if k in decision},

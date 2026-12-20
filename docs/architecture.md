@@ -88,8 +88,10 @@ The recorder cannot establish which files the program used, detect changes
 between reading and execution, or capture all environment dependencies. A
 declared runtime path can change. There is no execution sandbox for `run`.
 
-Code and input capture accepts up to 1,024 files, 64 MiB apiece and 256 MiB
-combined. An import accepts one file up to 64 MiB. The recorder keeps at most
+Code and input capture accepts up to 1,024 files. Imports, code, inputs,
+declared outputs and executable hashes have no fixed byte ceiling. Capture,
+staging and verification process files in 1 MiB chunks. Explicit byte reads
+still require memory for the requested artifact. The recorder keeps at most
 16 MiB from each output stream, counts the rest, and rejects truncated or
 unsuccessful output as measurement evidence. A timeout limits wall-clock time only.
 

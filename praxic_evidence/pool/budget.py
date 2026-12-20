@@ -3,7 +3,6 @@
 import time
 from functools import partial
 
-from .. import capture
 from ..records import require
 
 MS = 10**6
@@ -52,7 +51,7 @@ class Budget:
     def free_bytes(self):
         return self.storage - self.used_bytes - self.reserved_bytes
 
-    def reserve(self, claim, resources, parallelism, *, slots):
+    def reserve(self, claim, resources, parallelism):
         weight = 1 if claim["action"] == "expand" else resources.cores * resources.nodes
         claim["compute_weight"] = weight
         if self.compute is not None:
@@ -69,18 +68,9 @@ class Budget:
                 )
         self.reserved_ns += weight * claim["timeout_ms"] * MS
         if self.storage is not None and claim["action"] == "execute":
-            maximum = (
-                len(claim["request"]["outputs"]) + len(capture.STREAMS)
-            ) * capture.MAX_OUTPUT_BYTES
-            # With plenty of capacity the normal path needs no extra events.
-            # For a tight budget, reserve actual bytes on demand so the first
-            # tiny output cannot tie up the whole study's storage.
-            claim["storage_limit"] = (
-                min(maximum, self.free_bytes)
-                if slots == 1 or self.free_bytes >= maximum * slots
-                else 0
-            )
-            self.reserved_bytes += claim["storage_limit"]
+            # A declared file has no predetermined maximum. Grant its byte
+            # count before writing the private copy, even on a single worker.
+            claim["storage_limit"] = 0
 
     def extra_ms(self, claim):
         if not claim.get("compute_limited"):
@@ -94,12 +84,7 @@ class Budget:
         require(type(amount) is int and amount > 0, "Invalid budget increment", "corrupt")
         if unit == "bytes":
             require(
-                "storage_limit" in claim
-                and amount <= self.free_bytes
-                and amount <= capture.MAX_OUTPUT_BYTES
-                and claim["storage_limit"] + amount
-                <= (len(claim["request"]["outputs"]) + len(capture.STREAMS))
-                * capture.MAX_OUTPUT_BYTES,
+                "storage_limit" in claim and amount <= self.free_bytes,
                 "Excess capture reservation",
                 "corrupt",
             )
@@ -190,6 +175,7 @@ class Allowance:
     def __init__(self, spool, claim):
         self.spool = spool
         self.blob = spool.blob
+        self.copy_blob = spool.copy_blob
         self.claim = claim
         self.limit = claim.get("storage_limit")
         self.size = 0
@@ -205,8 +191,15 @@ class Allowance:
     def renew_timeout(self):
         return self._request() if self.claim.get("compute_limited") else None
 
+    def _charge(self, size):
+        if self.limit is not None and self.size + size > self.limit:
+            self.limit = self._request(self.size + size)
+        self.size += size
+
+    def put_stream(self, source, *, size):
+        self._charge(size)
+        return self.spool.put_stream(source, size=size)
+
     def put_blob(self, data):
-        if self.limit is not None and self.size + len(data) > self.limit:
-            self.limit = self._request(self.size + len(data))
-        self.size += len(data)
+        self._charge(len(data))
         return self.spool.put_blob(data)

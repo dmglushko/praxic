@@ -242,7 +242,7 @@ def capture_file(science, path, *, scope, origin=None, key=None, text=None):
             )
         row = rows[0]
         # Read like capture.import_file: absolute path, final symbolic link refused.
-        sha256 = digest(capture._read_file(os.path.abspath(path), capture.MAX_FILE_BYTES))
+        sha256 = capture.snapshot_file(None, os.path.abspath(path))
         differs = [
             field
             for field, same in (
@@ -424,7 +424,7 @@ def _bytes(view, row):
     info = {"sha256": row.get("sha256"), "present": False, "verified": False, "size": None}
     try:
         info["present"] = view.store.blob_present(row["sha256"])
-        info["size"] = len(_file_bytes(view, row))
+        info["size"] = _file_bytes(view, row, size_only=True)
         info["verified"] = True
     except (Error, KeyError, TypeError) as exc:
         info["error"] = {"code": getattr(exc, "code", "invalid_record"), "message": str(exc)}
@@ -756,9 +756,7 @@ def preview(plan):
             **limits,
             "launch_timeout": LAUNCH_TIMEOUT,
             "max_files": capture.MAX_FILES,
-            "max_file_bytes": capture.MAX_FILE_BYTES,
-            "max_total_file_bytes": capture.MAX_TOTAL_FILE_BYTES,
-            "max_output_bytes": capture.MAX_OUTPUT_BYTES,
+            "max_stream_bytes": capture.MAX_STREAM_BYTES,
         },
         "stages": stages,
         "history": plan.history(),

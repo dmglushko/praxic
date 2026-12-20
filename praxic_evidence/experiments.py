@@ -52,7 +52,7 @@ def _resolve(store, stages, scope):
                 files.add(key)
                 key = source["artifact"]
             artifact = typed(store, key, "artifact")
-            capture.read_artifact(store, artifact)
+            capture.verify_artifact(store, artifact)
             inputs[path] = key
         for key in step.get("about", []):
             require(
@@ -94,7 +94,7 @@ def _definition(store, row):
             for f in pin[role]:
                 path, sha = f["path"], f["blob"]
                 if path not in sources:
-                    store.blob(sha)
+                    store.blob_size(sha)
                     sources[path] = sha
                 require(sources[path] == sha, f"Two versions of {path} in one plan")
     return resolved, files, sources
@@ -196,7 +196,7 @@ def _restore(store, row, sources):
                     target = folder / path
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with target.open("xb") as stream:
-                        stream.write(store.blob(sha))
+                        store.copy_blob(sha, stream)
                     target.chmod(0o400)
                 folder.rename(dest)
         require(dest.resolve() == dest and dest.is_dir(), "Invalid saved source directory")

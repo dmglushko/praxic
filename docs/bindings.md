@@ -120,7 +120,7 @@ byte-only. It opts out of scoped withdrawals and `preview` marks it
 
 - `plan`, `text`, `scope`, `study`, `engine`, `status`, `snapshot`, `policy`
 - `limits`: job limit, per-stage seconds, default launch timeout and the
-  capture limits on files and output streams
+  file count limit (`max_files`) and diagnostic bytes per stream (`max_stream_bytes`)
 - `stages`: per node the argument vector, dependencies, typed inputs
   (`file`, `bytes` or `upstream` with status, scope and occurrence), stored
   code and data blobs with presence, declared outputs, conditions, probes, the

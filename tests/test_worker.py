@@ -68,7 +68,8 @@ class WorkerTest(unittest.TestCase):
             ],
             "conditions": None,
             "timeout_ms": timeout_ms,
-            "output_limit": capture.MAX_OUTPUT_BYTES,
+            "output_limit": None,
+            "stream_limit": capture.MAX_STREAM_BYTES,
             "token": None,
             "nonce": None,
             "retry_of": None,
@@ -198,7 +199,7 @@ class WorkerTest(unittest.TestCase):
             "too_large": ("open('r.dat', 'w').write('x' * 20)", "exceeds 10 bytes"),
             "stream": (
                 (
-                    f"import sys; sys.stdout.write('x' * {capture.MAX_OUTPUT_BYTES + 1});"
+                    f"import sys; sys.stdout.write('x' * {capture.MAX_STREAM_BYTES + 1});"
                     "open('r.dat', 'w').write('ok')"
                 ),
                 "stdout exceeded",

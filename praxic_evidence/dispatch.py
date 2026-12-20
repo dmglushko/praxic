@@ -161,7 +161,7 @@ def _load_node(store, submission, node, token):
             "Stream producer mismatch",
             "corrupt",
         )
-        capture.read_artifact(store, artifact)
+        capture.verify_artifact(store, artifact)
     for name, key in result["outputs"].items():
         artifact = typed(store, key, "artifact")
         require(
@@ -171,7 +171,7 @@ def _load_node(store, submission, node, token):
             "Output producer mismatch",
             "corrupt",
         )
-        capture.read_artifact(store, artifact)
+        capture.verify_artifact(store, artifact)
     require(
         result["id"] in record["parents"] and submission["id"] in record["parents"],
         "Unlinked scheduled step",
@@ -339,7 +339,7 @@ def inspect_run(store: Store, run_id: str) -> dict:
             "corrupt",
         )
         for f in (*req["inputs"], *req["code"]):
-            store.blob(f["blob"])
+            store.blob_size(f["blob"])
             if "artifact" in f:
                 artifact = typed(store, f["artifact"], "artifact")
                 require(artifact["blob"] == f["blob"], "Input bytes changed", "corrupt")

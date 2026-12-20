@@ -137,7 +137,7 @@ class CaptureTest(unittest.TestCase):
         self.assertEqual(output["stderr"], [b"last diagnostic", 15])
 
     def test_output_is_bounded(self):
-        with mock.patch.object(capture, "MAX_OUTPUT_BYTES", 10):
+        with mock.patch.object(capture, "MAX_STREAM_BYTES", 10):
             result = self.python("print('a' * 100)")
         execution = self.store.get(result["execution"])
         self.assertEqual((execution["stdout_bytes"], execution["stdout_truncated"]), (101, True))
@@ -261,8 +261,7 @@ class CaptureTest(unittest.TestCase):
             ("imported", None, str(path)),
         )
         self.assertEqual(capture.read_artifact(self.store, artifact), b'{"value": 100}')
-        with mock.patch.object(capture, "MAX_FILE_BYTES", 4):
-            self.assert_error("file_too_large", capture.import_file, self.store, "s1", path)
+        self.assertEqual(self.store.blob_size(artifact["blob"]), path.stat().st_size)
 
     def test_read_artifact_rejects_mismatched_records(self):
         result = self.python("print('ok')")

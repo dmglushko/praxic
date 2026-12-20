@@ -187,7 +187,7 @@ def _stage(store, spool, plan, view, policy, saved):
         require(commit(pending, canonical(key)), "Another export has started")
     spool.create()
     for sha in set(_materials(plan)):
-        spool.put_blob(store.blob(sha))
+        store.transfer_blob(sha, spool)
     sub = store.add(
         "submission", plan["study"], _submission_fields(plan, root), parents=_parents(plan)
     )

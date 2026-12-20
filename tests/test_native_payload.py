@@ -44,6 +44,12 @@ class Blobs:
         if hashlib.sha256(data).hexdigest() != sha:
             raise Error("corrupt_blob", sha)
         return data
+    def copy_blob(self, sha, destination):
+        destination.write(self.blob(sha))
+    def put_stream(self, source, *, size):
+        data = source.read()
+        assert len(data) == size
+        return self.put_blob(data)
     def put_blob(self, data):
         sha = hashlib.sha256(data).hexdigest()
         path = os.path.join(self.folder, sha)
@@ -318,7 +324,8 @@ class _Harness(unittest.TestCase):
             "inputs": [{"path": p, "blob": self.put(d)} for p, d in (files or {}).items()],
             "conditions": None,
             "timeout_ms": timeout_ms,
-            "output_limit": capture.MAX_OUTPUT_BYTES,
+            "output_limit": None,
+            "stream_limit": capture.MAX_STREAM_BYTES,
             "token": None,
             "nonce": None,
             "retry_of": None,

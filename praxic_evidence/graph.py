@@ -79,8 +79,13 @@ def check_index_fields(row):
         require(row["workflow"] in row["parents"], "Missing workflow link", "corrupt")
         require(nonempty(row.get("step")), "Missing workflow step", "corrupt")
     if kind == "request" and row.get("pool") is not None:
-        require(row["pool"] in row["parents"] and nonempty(row.get("node"))
-                and nonempty(row.get("step")), "Missing pool link", "corrupt")
+        require(
+            row["pool"] in row["parents"]
+            and nonempty(row.get("node"))
+            and nonempty(row.get("step")),
+            "Missing pool link",
+            "corrupt",
+        )
     if kind in {"disposition", "objection"}:
         require(row["parents"] == [row[field]], "Ambiguous annotation target", "corrupt")
         require(nonempty(row.get("reason")), "A reason is required", "corrupt")
@@ -350,6 +355,9 @@ class View:
         else:
             result.update(self._uses[key])
         return result
+
+    def blob_size(self, key):
+        return self.store.blob_size(key)
 
     def blob(self, key):
         return self.store.blob(key)

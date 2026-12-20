@@ -4,7 +4,7 @@ from pathlib import Path
 
 from . import capture, worker
 from .records import nonempty, require, typed
-from .store import canonical, digest, parse
+from .store import canonical, parse
 
 DEFAULT_STEPS = 100
 # Records a step may cite to explain why it was chosen.
@@ -26,26 +26,6 @@ _OPTIONS = {
     "about",
     "reason",
 }
-
-
-class _Snapshot:
-    """Apply one staging limit across local files and upstream artifacts, even at preview."""
-
-    def __init__(self, store):
-        self.store = store
-        self.size = 0
-
-    def charge(self, size):
-        self.size += size
-        require(
-            self.size <= capture.MAX_TOTAL_FILE_BYTES,
-            "Staged inputs exceed 256 MiB",
-            "file_too_large",
-        )
-
-    def put_blob(self, data):
-        self.charge(len(data))
-        return digest(data) if self.store is None else self.store.put_blob(data)
 
 
 def _paths(step, key):
@@ -160,9 +140,8 @@ def prepare(view, cwd, step, *, preview):
             f"Symlink in declared input {name}",
             "unsafe_path",
         )
-    snapshot = _Snapshot(view.store if not preview else None)
     fields = capture.prepare(
-        snapshot,
+        None if preview else view.store,
         step["argv"],
         cwd=cwd,
         code=code,
@@ -175,9 +154,7 @@ def prepare(view, cwd, step, *, preview):
         fields["observed"] = step["observed"]
     for name, key in sorted(step.get("inputs", {}).items()):
         parent = typed(view, key, "artifact")
-        data = capture.read_artifact(view, parent)
-        require(len(data) <= capture.MAX_FILE_BYTES, "Upstream file too large", "file_too_large")
-        snapshot.charge(len(data))
+        capture.verify_artifact(view, parent)
         fields["inputs"].append({"path": name, "blob": parent["blob"], "artifact": key})
     fields.update(
         step=step["name"],

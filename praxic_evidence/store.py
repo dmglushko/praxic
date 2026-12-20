@@ -237,7 +237,104 @@ def _insert(db, row, data):
 # --- Store ------------------------------------------------------------------
 
 
-class Store:
+def stream_digest(source, destination=None, *, size=None):
+    """Hash and optionally copy a binary stream without assembling it in memory."""
+    sha = hashlib.sha256()
+    count = 0
+    while chunk := source.read(1 << 20):
+        count += len(chunk)
+        if size is not None and count > size:
+            raise Error("changed_file", "File grew during capture")
+        sha.update(chunk)
+        if destination is not None and destination.write(chunk) != len(chunk):
+            raise Error("io_error", "Short write copying blob")
+    if size is not None and count != size:
+        raise Error("changed_file", "File shrank during capture")
+    return sha.hexdigest(), count
+
+
+class BlobStreams:
+    """Streaming operations shared by project storage and worker queues."""
+
+    @contextlib.contextmanager
+    def _open_blob(self, key):
+        _check_id(key)
+        folder = self._dir("blobs")
+        try:
+            fd = os.open(key, _READ_FLAGS, dir_fd=folder)
+        except FileNotFoundError:
+            raise Error("not_found", f"Missing blob {key}") from None
+        except OSError as exc:
+            raise _os_error(exc, Path(key)) from None
+        finally:
+            os.close(folder)
+        with os.fdopen(fd, "rb") as source:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise Error("unsafe_path", f"Not a regular blob: {key}")
+            os.set_blocking(fd, True)
+            yield source
+
+    def blob_size(self, key):
+        """Return the size only after verifying all bytes."""
+        return self.copy_blob(key, None)
+
+    def copy_blob(self, key, destination):
+        """Write to private staging only. Discard the copy on verification failure."""
+        with self._open_blob(key) as source:
+            actual, count = stream_digest(source, destination)
+        if actual != key:
+            raise Error("corrupt", f"blob content does not match its id: {key}")
+        return count
+
+    def transfer_blob(self, key, destination):
+        """Verify a blob before making it visible in a second store."""
+        with self._open_blob(key) as source:
+            destination.put_stream(source, expected=key)
+            return source.tell()
+
+    def put_stream(self, source, *, expected=None, size=None):
+        """Publish a complete file by hard link after hashing its private copy."""
+        if expected is not None:
+            try:
+                self.blob_size(expected)
+            except Error as exc:
+                if exc.code != "not_found":
+                    raise
+            else:
+                if stream_digest(source, size=size)[0] != expected:
+                    raise Error("corrupt", f"blob content does not match its id: {expected}")
+                return expected
+        temp = ".staging-" + secrets.token_hex(16)
+        with contextlib.ExitStack() as cleanup:
+            folder = self._dir("blobs")
+            cleanup.callback(os.close, folder)
+            staging = self._staging_dir()
+            cleanup.callback(os.close, staging)
+            try:
+                return self._publish_stream(source, expected, size, temp, staging, folder)
+            except OSError as exc:
+                raise _os_error(exc, Path(temp)) from None
+
+    def _publish_stream(self, source, expected, size, temp, staging, folder):
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o444, dir_fd=staging)
+        try:
+            with os.fdopen(fd, "wb") as target:
+                key, _ = stream_digest(source, target, size=size)
+                if expected is not None and expected != key:
+                    raise Error("corrupt", f"blob content does not match its id: {expected}")
+                target.flush()
+                os.fsync(target.fileno())
+            try:
+                os.link(temp, key, src_dir_fd=staging, dst_dir_fd=folder, follow_symlinks=False)
+            except FileExistsError:
+                self.blob_size(key)
+            os.fsync(folder)
+            return key
+        finally:
+            os.unlink(temp, dir_fd=staging)
+
+
+class Store(BlobStreams):
     """A project store. Construction touches nothing; call ``init`` to create it."""
 
     def __init__(self, root: Path | str):
@@ -376,6 +473,9 @@ class Store:
             raise _os_error(exc, self.path) from None
         finally:
             os.close(base)
+
+    def _staging_dir(self):
+        return self._work_dir("tmp")
 
     def _work_dir(self, name: str) -> int:
         """Restore a transient directory on the first write to an exported project."""

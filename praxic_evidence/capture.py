@@ -22,7 +22,6 @@ those files, and a file changed during the run is not detected.
 from __future__ import annotations
 
 import errno
-import hashlib
 import math
 import os
 import re
@@ -35,7 +34,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from .store import Error, Store, canonical, digest
+from .store import Error, Store, canonical, digest, stream_digest
 
 __all__ = [
     "ENVIRONMENT",
@@ -47,11 +46,8 @@ __all__ = [
     "run",
 ]
 
-MAX_FILE_BYTES = 64 << 20  # one code, input or imported file
-MAX_TOTAL_FILE_BYTES = 256 << 20  # all code and input files of one request
 MAX_FILES = 1024  # code plus input files of one request
-MAX_OUTPUT_BYTES = 16 << 20  # kept per stream; the rest is counted and discarded
-MAX_EXECUTABLE_BYTES = 1 << 30  # executable is hashed in chunks, never stored
+MAX_STREAM_BYTES = 16 << 20  # kept per stream; the rest is counted and discarded
 MAX_ARGS = 4096
 MAX_ARGV_BYTES = 1 << 20
 MAX_TOKEN_LENGTH = 256
@@ -90,6 +86,7 @@ PINNED = (
     "conditions",
     "timeout_ms",
     "output_limit",
+    "stream_limit",
 )
 
 
@@ -97,7 +94,7 @@ PINNED = (
 
 
 def prepare(
-    store: Store,
+    store: Store | None,
     argv: list[str],
     *,
     cwd: Path,
@@ -110,17 +107,18 @@ def prepare(
 
     Hashes the executable and stores the code and input files as blobs, so
     two preparations are equal exactly when the same bytes would run the same
-    way. Nothing else is written.
+    way. Pass None to hash files without storing them.
     """
     cwd = _directory(cwd)
     argv = _argv(argv)
     executable = os.path.join(cwd, argv[0])
     target, executable_digest = _executable(executable)
-    files = _read_files(cwd, code, inputs)
     if conditions is not None:
         if not isinstance(conditions, dict):
             raise Error("invalid_argument", "conditions must be a JSON object or None")
         canonical(conditions)
+    timeout_ms = _timeout(timeout)
+    files = _read_files(store, cwd, code, inputs)
     return {
         "argv": argv,
         "cwd": cwd,
@@ -128,11 +126,12 @@ def prepare(
         "executable_target": target,
         "executable_digest": executable_digest,
         "environment": dict(ENVIRONMENT),
-        "code": [{"path": p, "blob": store.put_blob(d)} for p, d in files["code"]],
-        "inputs": [{"path": p, "blob": store.put_blob(d)} for p, d in files["inputs"]],
+        "code": [{"path": p, "blob": d} for p, d in files["code"]],
+        "inputs": [{"path": p, "blob": d} for p, d in files["inputs"]],
         "conditions": conditions,
-        "timeout_ms": _timeout(timeout),
-        "output_limit": MAX_OUTPUT_BYTES,
+        "timeout_ms": timeout_ms,
+        "output_limit": None,
+        "stream_limit": MAX_STREAM_BYTES,
     }
 
 
@@ -180,7 +179,7 @@ def run(
 def import_file(store: Store, study: str, path: Path) -> dict:
     """Store a regular file as an imported artifact and return the artifact record."""
     source = os.path.abspath(os.fspath(path))
-    blob = store.put_blob(_read_file(source, MAX_FILE_BYTES))
+    blob = snapshot_file(store, source)
     return store.add(
         "artifact",
         study,
@@ -205,6 +204,15 @@ def read_artifact(store: Store, artifact: dict, *, diagnostic: bool = False) -> 
     portion of stdout or stderr from a failed or truncated process. Evidence
     extractors always use the stricter default.
     """
+    return store.blob(_artifact_key(store, artifact, diagnostic=diagnostic))
+
+
+def verify_artifact(store, artifact):
+    """Check provenance and the complete blob without retaining its bytes."""
+    return store.blob_size(_artifact_key(store, artifact))
+
+
+def _artifact_key(store, artifact, *, diagnostic=False):
     if not isinstance(artifact, dict):
         raise Error("invalid_record", "artifact must be a record dict")
     record = _expect(store, artifact.get("id"), "artifact")
@@ -233,7 +241,7 @@ def read_artifact(store: Store, artifact: dict, *, diagnostic: bool = False) -> 
         ):
             raise Error("invalid_record", "Reused artifact does not match its producer")
         _expect(store, hit["request"], "request")
-        return read_artifact(store, original)
+        return _artifact_key(store, original)
     elif origin == "captured":
         if stream not in (*STREAMS, "file"):
             raise Error("invalid_record", f"captured artifact has invalid stream: {stream!r}")
@@ -252,7 +260,7 @@ def read_artifact(store: Store, artifact: dict, *, diagnostic: bool = False) -> 
         if diagnostic:
             if record.get("truncated") is not execution.get(stream + "_truncated"):
                 raise Error("invalid_record", "Inconsistent stream truncation flag")
-            return store.blob(record["blob"])
+            return record["blob"]
         if execution.get("status") != "succeeded":
             raise Error(
                 "unsuccessful_execution",
@@ -266,7 +274,7 @@ def read_artifact(store: Store, artifact: dict, *, diagnostic: bool = False) -> 
             )
     else:
         raise Error("invalid_record", f"unknown artifact origin: {origin!r}")
-    return store.blob(record["blob"])
+    return record["blob"]
 
 
 # --- Submission and execution ---------------------------------------------------
@@ -465,9 +473,9 @@ def _result(request, execution, artifacts, *, duplicate):
 
 
 def _collect(proc, timeout_ms, output, *, renew=None, on_timeout=None):
-    """Read both pipes, keeping at most ``MAX_OUTPUT_BYTES`` each. Return True on timeout."""
+    """Read both pipes, keeping at most ``MAX_STREAM_BYTES`` each. Return True on timeout."""
     now = time.monotonic_ns
-    limit = MAX_OUTPUT_BYTES
+    limit = MAX_STREAM_BYTES
     started = now()
     deadline = None if timeout_ms is None else started + timeout_ms * 1_000_000
     checked_early = False
@@ -600,24 +608,22 @@ def _executable(path):
     if not os.access(target, os.X_OK):
         os.close(fd)
         raise Error("not_executable", f"not an executable file: {path}")
-    hasher, total = hashlib.sha256(), 0
     with os.fdopen(fd, "rb") as handle:
         if handle.peek(2).startswith(b"#!"):
             raise Error(
                 "implicit_runtime", "Pass an explicit interpreter path followed by the script"
             )
-        while chunk := handle.read(1 << 20):
-            total += len(chunk)
-            if total > MAX_EXECUTABLE_BYTES:
-                raise Error(
-                    "file_too_large", f"executable exceeds {MAX_EXECUTABLE_BYTES} bytes: {target}"
-                )
-            hasher.update(chunk)
-    return target, hasher.hexdigest()
+        return target, stream_digest(handle)[0]
 
 
-def _read_files(cwd, code, inputs):
-    result, seen, total = {}, set(), 0
+def snapshot_file(store, path):
+    """Pin one regular input, or just compute its digest during preview."""
+    with os.fdopen(_open(path), "rb") as handle:
+        return stream_digest(handle)[0] if store is None else store.put_stream(handle)
+
+
+def _read_files(store, cwd, code, inputs):
+    result, seen = {}, set()
     for role, names in (("code", code), ("inputs", inputs)):
         if isinstance(names, (str, bytes, os.PathLike)):
             raise Error("invalid_argument", f"{role} must be a list of paths")
@@ -634,14 +640,11 @@ def _read_files(cwd, code, inputs):
             seen.add(label)
             if len(seen) > MAX_FILES:
                 raise Error("invalid_argument", f"more than {MAX_FILES} code and input files")
-            data = _read_file(os.path.join(cwd, label), MAX_FILE_BYTES)
-            total += len(data)
-            if total > MAX_TOTAL_FILE_BYTES:
-                raise Error(
-                    "file_too_large", f"code and inputs exceed {MAX_TOTAL_FILE_BYTES} bytes"
-                )
-            result[role].append((label, data))
-    return result
+            result[role].append(label)
+    return {
+        role: [(label, snapshot_file(store, os.path.join(cwd, label))) for label in labels]
+        for role, labels in result.items()
+    }
 
 
 def _open(path):

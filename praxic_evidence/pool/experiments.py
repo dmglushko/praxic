@@ -3,7 +3,7 @@
 from dataclasses import asdict
 from pathlib import Path
 
-from .. import capture, experiments, worker
+from .. import experiments, worker
 from ..engines.scheduling import WorkerClass
 from ..graph import View
 from ..records import nonempty, require, typed
@@ -139,9 +139,9 @@ def definition(source, row, run_id="unscheduled"):
     )
     for path, sha in plan["files"].items():
         worker.check_paths([path], [], [])
-        check(len(source.blob(sha)) <= capture.MAX_FILE_BYTES, "Oversized experiment file")
+        source.blob_size(sha)
     if plan["expand"] is not None:
-        check(len(source.blob(plan["expand"])) <= MIB, "Oversized decision program")
+        check(source.blob_size(plan["expand"]) <= MIB, "Oversized decision program")
     for path, pin in plan["programs"].items():
         check(
             set(pin) == set(experiments._RUNTIME)

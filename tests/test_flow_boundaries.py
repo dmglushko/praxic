@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from praxic_evidence import capture, flow_cache, worker, workflow
+from praxic_evidence import flow_cache, worker, workflow
 from praxic_evidence.graph import View
 from praxic_evidence.store import Error, Store
 
@@ -113,11 +113,9 @@ class FlowBoundaries(unittest.TestCase):
         self.assertEqual(len(recovered.by_kind["attempt"]), 1)
         self.assertEqual(len(recovered.by_kind["cache_binding"]), 1)
 
-    def test_total_staging_limit_includes_upstream_artifacts(self):
+    def test_staging_combines_local_and_upstream_artifacts(self):
         flow = self.controller("limits")
         result = flow.step("first", self.command)
         (self.root / "file").write_bytes(b"abc")
-        with patch.object(capture, "MAX_TOTAL_FILE_BYTES", 4), self.assertRaises(Error) as err:
-            flow.step("second", self.command, files=["file"], inputs={"more": result["stdout"]})
-        self.assertEqual(err.exception.code, "file_too_large")
-        self.assertEqual(len(View(self.store).by_kind["attempt"]), 1)
+        flow.step("second", self.command, files=["file"], inputs={"more": result["stdout"]})
+        self.assertEqual(len(View(self.store).by_kind["attempt"]), 2)

@@ -880,15 +880,10 @@ same 72 commands and 55 leaves with eight workers. Both runners recovered
 from worker loss in their respective tests. These checks establish basic
 behavior. They do not measure throughput or memory pressure at cluster scale.
 
-**Open question: large declared outputs.** The recorder's 16 MiB stream
-limit also applies to each declared file. A native command producing
+**Large declared outputs (resolved in D36).** A native command producing
 exactly 16 MiB succeeded. One extra byte caused `output_error`. Of 2,131
 HDF5 files in the local Poisson results, 137 exceeded that limit. The
-largest was 40,769,438 bytes. The worker currently reads a complete file
-into memory, and reservation and replay checks use the same limit.
-Separating file capture from diagnostic streams and streaming files through
-storage and verification is an untested option. This entry leaves the
-file limit open for a separate decision.
+largest was 40,769,438 bytes.
 
 **Deferred work**
 
@@ -911,3 +906,62 @@ file limit open for a separate decision.
   runners can handle its actual outputs. Use the same allocation limits,
   inputs and failure scenarios. Compare verified results, utilization,
   wait times and total cost before choosing a runner on performance.
+
+## D36. Stream declared files and budget actual capture sizes
+
+D35 found that the diagnostic buffer size rejected real research files.
+The old implementation read complete files into memory, estimated storage
+from the same constant and loaded every output before calling an expansion
+function. These choices made file size part of scheduling and replay.
+
+Remove the 16 MiB declared output, 64 MiB input/import, 256 MiB combined
+input and 1 GiB executable ceilings. Hash files incrementally. Stage private
+copies and check their digests before use or publication. Expansion functions
+can inspect names without loading data and stream selected outputs with
+`copy_to`. Explicit requests for bytes still allocate the whole file.
+Keep 16 MiB per diagnostic pipe because these buffers reside in memory
+and commands can emit diagnostics indefinitely.
+
+Use the optional pool storage budget to grant each capture its measured size
+before writing. Lost or failed captures can spend all granted bytes. This
+costs journal operations and permits tasks to run before discovering a
+shortfall. It also avoids guessing output sizes to reserve space. Scratch
+files and temporary copies still require disk space. Revisit reservation
+hints if late failures waste significant compute time.
+
+A local test combined the eight largest Poisson HDF5 files into a
+326,155,504-byte artifact under a 192 MiB address-space limit per process.
+A downstream command reproduced an independently computed SHA-256. The
+cold pool charged exactly the file and 64 digest bytes. Warm reuse charged
+zero. Import, ordered copying and replay from a rebuilt store also passed.
+The test checked byte transport only. A separate 1 GiB plus one byte sparse
+executable matched the digest from `sha256sum`.
+
+Requests now pin diagnostic and file limits separately. This changes cache
+keys and pool replay. Use revision `8786cd3` for pre-change queues and
+receipts. Start new runs for the new contract. No records are migrated.
+
+### Other limits reviewed
+
+The following thresholds have no justification I could find in the decision
+log. Keep them pending measurements. Alternatives below are untested.
+
+| Existing behavior | Reason to revisit |
+| --- | --- |
+| Expansion decisions get 30 seconds and reserve at most 64 MiB. The reservation does not enforce memory use. | If analysis of large files times out or oversubscribes memory, give decisions explicit resource requests. |
+| Ordered plan JSON and native expansion source each have a 1 MiB cap. Native plan JSON lacks the same check. | Measure large generated plans and parser memory before choosing a common metadata policy. |
+| Requests limit file counts to 1,024 and command lines to 4,096 arguments and 1 MiB. | Test high fan-in workflows and Linux launch failures before changing these checks. File counts still affect metadata even with streaming. |
+| The payload accepts up to 65,536 CPU cores. | Compare with actual allocation and affinity constraints before relying on this ceiling for validation. |
+
+Step and task budgets, retries and worker walltimes already have caller
+overrides. Keep these separate from fixed implementation limits. The
+remaining Poisson comparisons in D35 stay deferred.
+
+**Deferred test review.** Under concurrent suite load the live fail-fast
+check once observed `good_child`. It assumes delaying `good_root` by 250 ms
+lets the pool accept the failure of `bad_root` first. The check rejects any
+launch of `good_child` without establishing this order. The failed run
+did not retain the queue. All 27 optional checks passed in isolation,
+so the cause is still unresolved. Capture the claim
+and failure order from the pool journal on recurrence. A synchronized
+fixture is an untested alternative to the fixed delay.

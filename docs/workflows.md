@@ -61,12 +61,14 @@ For cacheable steps, pass relative file arguments after the executable.
 Absolute paths and parent traversal in those arguments are rejected, including
 `--option=/path`. Script internals, system libraries and network reads remain
 outside the key unless you declare their identity. When in doubt, keep caching off.
-The combined declared code, local data and upstream inputs may total 256 MiB.
 
-Declare regular files in `outputs`. Praxic also captures `stdout` and
-`stderr`, which can feed later steps. Each output file and stream has a
-16 MiB limit. Missing or invalid outputs or overflowing streams turn an
-otherwise successful command into `output_error`. Outputs stay in the store.
+Declare large results as regular files in `outputs`. There is no fixed
+per-file or combined byte limit on code, data, upstream inputs or declared
+results. Allow disk space for staging and a temporary copy during capture.
+Praxic also captures `stdout` and `stderr`, which can feed later steps.
+Each stream has a 16 MiB limit. A missing or invalid output or a stream
+overflow turns an otherwise successful command into `output_error`.
+Outputs stay in the store.
 Pass a full artifact ID from the step result to `evidence read ARTIFACT_ID`
 for verified raw bytes or `evidence --json read ARTIFACT_ID` for base64 in JSON.
 
@@ -103,7 +105,7 @@ and `evidence science impact ARTIFACT_ID` to find downstream dependencies.
 
 Within a study, the content key covers argv, executable path, target and
 digest, fixed environment, conditions, code and input paths and bytes,
-timeout, output limit and declared outputs. Identical bytes under the same
+timeout, stream and file limits and declared outputs. Identical bytes under the same
 paths can match across artifact IDs. A hit checks the producer's archived
 code, inputs and output bytes,
 records the original execution and creates no attempt or new timing.

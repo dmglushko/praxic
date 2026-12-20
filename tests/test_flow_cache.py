@@ -37,7 +37,8 @@ class FlowCacheTest(unittest.TestCase):
             "inputs": [{"path": "data.csv", "blob": self.store.put_blob(b"1,2")}],
             "conditions": {"seed": 1},
             "timeout_ms": 1000,
-            "output_limit": capture.MAX_OUTPUT_BYTES,
+            "output_limit": None,
+            "stream_limit": capture.MAX_STREAM_BYTES,
             "token": None,
             "nonce": None,
             "retry_of": None,
@@ -154,6 +155,7 @@ class FlowCacheTest(unittest.TestCase):
             ("outputs", ["other.dat"]),
             ("timeout_ms", 2000),
             ("output_limit", 10),
+            ("stream_limit", 10),
         ]:
             with self.subTest(field=field):
                 self.assertNotEqual(flow_cache.key(a), flow_cache.key({**a, field: value}))

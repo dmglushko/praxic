@@ -48,13 +48,13 @@ def check_captures(run, size):
     for stream in capture.STREAMS:
         key = run[stream + "_blob"]
         if key is not None:
-            total += size(key)
+            length = size(key)
+            total += length
             check(
-                size(key) == min(run[stream + "_bytes"], capture.MAX_OUTPUT_BYTES),
+                length == min(run[stream + "_bytes"], capture.MAX_STREAM_BYTES),
                 "Invalid captured stream size",
             )
     for key in run["outputs"].values():
-        check(size(key) <= capture.MAX_OUTPUT_BYTES, "Oversized captured output")
         total += size(key)
     return total
 
@@ -143,7 +143,7 @@ def _outcome(result, attempt, allocation):
                 and re.fullmatch("[0-9a-f]{64}", key)
                 and type(count) is int
                 and count >= 0
-                and truncated is (count > capture.MAX_OUTPUT_BYTES),
+                and truncated is (count > capture.MAX_STREAM_BYTES),
                 "Invalid stream metadata",
             )
     if "started_monotonic_ns" in run:
@@ -1045,9 +1045,7 @@ class State:
         claim["deadline"] = w["start_mono"] + w["duration_ns"]
         limit = 30000 if decision else row["request"]["timeout_ms"]
         claim["timeout_ms"] = min(limit, (claim["deadline"] - event["mono"]) // 10**6)
-        self.budget.reserve(
-            claim, self.tasks[name].resources, self._parallelism(claim), slots=self.slots
-        )
+        self.budget.reserve(claim, self.tasks[name].resources, self._parallelism(claim))
         row["decisions" if decision else "attempts"].append(claim)
         self.running[name] = claim
         row["status"] = "running"

@@ -398,7 +398,7 @@ class Controls(unittest.TestCase):
         first = task("first")
         first.step["outputs"].append("z-missing")
         pool = self.plan(first, max_storage_bytes=10)
-        self.assertEqual(pool.run_local()["budget"]["storage_used_bytes"], 10)
+        self.assertEqual(pool.run_local()["budget"]["storage_used_bytes"], 2)
         report = pool.publish(self.store)
         (attempt,) = report["nodes"]["first"]["attempts"]
         self.assertEqual(attempt["status"], "output_error")

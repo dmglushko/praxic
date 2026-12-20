@@ -169,7 +169,7 @@ def _summary(view, request, receipt, *, duplicate):
                 f"Step result cites a different producer or output for {name}",
                 "corrupt",
             )
-            capture.read_artifact(view.store, artifact)
+            capture.verify_artifact(view.store, artifact)
     return result
 
 
@@ -199,7 +199,7 @@ def _publish_artifacts(store, request, execution, hit):
                 },
                 parents=[key, hit["id"]],
             )
-            capture.read_artifact(store, new)
+            capture.verify_artifact(store, new)
             artifacts[name] = new["id"]
         return artifacts
     artifacts = capture._artifacts(store, study, execution, {})

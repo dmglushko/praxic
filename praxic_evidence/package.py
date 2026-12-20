@@ -74,8 +74,7 @@ def _derive(project, key, pin):
     digests = sorted(p.name for p in (view.store.path / "blobs").iterdir())
     inventory = []
     for sha in digests:
-        data = view.store.blob(sha)
-        inventory.append({"sha256": sha, "size": len(data)})
+        inventory.append({"sha256": sha, "size": view.store.blob_size(sha)})
     refs = list(lineage.references(view))
     lineage.check_archive(refs, set(digests))
     runs = []

@@ -43,6 +43,7 @@ IDENTITY = (
     "executable_target",
     "inputs",
     "output_limit",
+    "stream_limit",
     "outputs",
     "timeout_ms",
 )
@@ -144,7 +145,7 @@ def _verify(source, study, request_id, execution_id, artifacts):
         # A named hit may point to different inputs than the current request.
         # Check the producer's archive even when its output still exists.
         for sha in dict.fromkeys(entry["blob"] for entry in pinned["code"] + pinned["inputs"]):
-            source.blob(sha)
+            source.blob_size(sha)
     except Error as exc:
         raise Error("corrupt", f"producer request {request_id}: {exc}") from None
     _check(
@@ -172,7 +173,7 @@ def _verify(source, study, request_id, execution_id, artifacts):
         )
         _check(artifact.get("blob") == expected[name], f"artifact for {name} cites other bytes")
         try:
-            source.blob(artifact["blob"])
+            source.blob_size(artifact["blob"])
         except Error as exc:
             raise Error("corrupt", f"bytes of {name} are unusable: {exc}") from None
     return request, execution

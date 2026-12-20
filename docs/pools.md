@@ -101,8 +101,12 @@ Keep the queue at its original absolute path until publication.
   Praxic validates paths, output names and whether any class can run each
   task before admission.
 * Set `expand=true` on a task to call `expand(task, outputs)` in a separate
-  process after a successful command or cache hit. `outputs` maps filenames
-  to bytes. Return or yield more `Task` objects in dependency order, or
+  process after a successful command or cache hit. `outputs` is a read-only
+  mapping. Listing names reads no file contents. `outputs[name]` loads that
+  file into memory. For large files, call `outputs.copy_to(name, destination)`
+  with a private binary file. Use the copy only after the method returns
+  the verified byte count. Discard it on error.
+  Return or yield more `Task` objects in dependency order, or
   return an empty iterable to stop. Entries can depend on previous decisions.
   The accepted list is recorded, including an empty one. Make the function
   deterministic and safe to repeat if its process disappears before acceptance.
@@ -139,17 +143,17 @@ records a reservation at claim time and any later grants to that attempt.
   scheduler waits and idle workers. Cleanup after a deadline can take
   additional time. This limit cannot predict the cluster bill.
 * `max_storage_bytes` bounds new captures of declared outputs and the two
-  diagnostic streams. In a parallel pool, a worker reserves the maximum
-  only if there is room for that amount on every CPU slot in the pool.
-  Otherwise it requests the actual byte count before writing each blob.
+  diagnostic streams. A worker requests the actual size of each blob
+  before writing it. A file that exceeds the remaining budget is refused
+  before copying. Without this option, declared files have no byte ceiling.
   Repeated bytes count again for each capture. The limit
   excludes staged inputs, reused results, scratch space, logs and journal
   metadata. Use a filesystem quota to limit total disk use.
 
-Lost attempts spend their reservations. If capture fails, the whole
-capture reservation can be charged because some outputs may already have
-been written. Check `budget` in the report for the limits, charges, active
-reservations and stop reason. Using the last byte still permits decisions
+Lost attempts spend their reservations. Failed captures spend the bytes
+already granted, since some files may have been written. Check `budget` in
+the report for limits, charges, active reservations and the stop reason.
+Using the last byte still permits decisions
 with remaining compute time. Reuse can still satisfy requests after
 either limit is reached. A miss cannot start an unfunded command. Publish
 the settled history to see which tasks finished or were cancelled.

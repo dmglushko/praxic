@@ -1,0 +1,139 @@
+"""Large declared files move independently of the bounded diagnostic streams."""
+
+import io
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from praxic_evidence import capture, dispatch, workflow
+from praxic_evidence.pool import prepare
+from praxic_evidence.pool.journal import Spool
+from praxic_evidence.store import Error, Store, digest
+from tests.test_native_evidence import CONTENT
+from tests.test_native_pool import CPU, task
+
+SIZE = (16 << 20) + 1
+WRITE = f"open('out','wb').truncate({SIZE})"
+
+
+class StreamingArtifacts(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.store = Store(self.root)
+        self.store.init()
+
+    def pool(self, name, *tasks, **options):
+        return prepare(
+            self.store,
+            "large",
+            name,
+            tasks,
+            cwd=self.root,
+            directory=self.root / name,
+            classes=[CPU],
+            allocation_limit=1,
+            policy=CONTENT,
+            **options,
+        )
+
+    def test_large_producer_staging_reuse_and_offline_verification(self):
+        tasks = (
+            task("first", WRITE),
+            task(
+                "second",
+                f"import os; assert os.stat('first').st_size == {SIZE}; open('out','wb').write(b'ok')",
+                deps=["first"],
+            ),
+        )
+        cold = self.pool("cold", *tasks, max_storage_bytes=SIZE + 2)
+        result = cold.run_local(timeout=30)
+        self.assertEqual(result["status"], "succeeded", result["failures"])
+        self.assertEqual(result["budget"]["storage_used_bytes"], SIZE + 2)
+        key = cold.collect()["tasks"]["first"]["outputs"]["out"]
+        original = self.store.blob
+
+        def small_only(sha):
+            self.assertNotEqual(sha, key, "whole artifact requested")
+            return original(sha)
+
+        with patch.object(self.store, "blob", side_effect=small_only):
+            report = cold.publish(self.store)
+            warm = self.pool("warm", *tasks)
+            self.assertEqual(warm.run_local(timeout=30)["status"], "succeeded")
+            hit = warm.publish(self.store)
+            self.assertTrue(all(node["cached"] for node in hit["nodes"].values()))
+            self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+            self.assertEqual(dispatch.inspect_run(self.store, hit["id"]), hit)
+        file = self.store.path / "blobs" / key
+        file.chmod(0o600)
+        with file.open("r+b") as output:
+            output.seek(SIZE - 1)
+            output.write(b"x")
+        with self.assertRaises(Error):
+            dispatch.inspect_run(self.store, report["id"])
+
+    def test_over_budget_file_never_enters_the_queue(self):
+        pool = self.pool("limited", task("big", WRITE), max_storage_bytes=SIZE - 1)
+        before = set((pool.directory / "blobs").iterdir())
+        report = pool.run_local(timeout=30)
+        self.assertEqual(report["status"], "budget_exhausted")
+        self.assertEqual(report["budget"]["storage_used_bytes"], 0)
+        self.assertEqual(report["budget"]["storage_reserved_bytes"], 0)
+        self.assertEqual(set((pool.directory / "blobs").iterdir()), before)
+        self.assertEqual(pool.publish(self.store)["status"], "budget_exhausted")
+
+    def test_large_import_and_combined_input_preview(self):
+        path = self.root / "source"
+        size = (64 << 20) + 1
+        with path.open("wb") as file:
+            file.truncate(size)
+        key = capture.import_file(self.store, "large", path)["blob"]
+        self.assertEqual(self.store.blob_size(key), size)
+        names = [f"input{i}" for i in range(4)]
+        for name in names:
+            (self.root / name).hardlink_to(path)
+        fields = capture.prepare(None, [sys.executable, "-c", "pass"], cwd=self.root, inputs=names)
+        self.assertEqual([entry["blob"] for entry in fields["inputs"]], [key] * 4)
+
+    def test_ordered_large_output_and_upstream(self):
+        flow = workflow.Workflow(self.store, "local", "trial", cwd=self.root)
+        run = flow.step("first", [sys.executable, "-c", WRITE], outputs=["out"])
+        key = run["outputs"]["out"]
+        self.assertEqual(capture.verify_artifact(self.store, self.store.get(key)), SIZE)
+        result = flow.step(
+            "again",
+            [sys.executable, "-c", "import os; print(os.stat('data').st_size)"],
+            inputs={"data": key},
+        )
+        self.assertEqual(
+            capture.read_artifact(self.store, self.store.get(result["stdout"])),
+            f"{SIZE}\n".encode(),
+        )
+
+    def test_corruption_and_changed_length_cannot_publish_partial_files(self):
+        spool = Spool(self.root / "queue")
+        spool.create()
+        for store, path in ((self.store, self.store.path), (spool, spool.directory)):
+            with self.subTest(path=path):
+                for size in (2, 4):
+                    with self.assertRaisesRegex(Error, "during capture"):
+                        store.put_stream(io.BytesIO(b"abc"), size=size)
+                with self.assertRaises(Error):
+                    store.put_stream(io.BytesIO(b"abc"), expected=digest(b"bad"))
+                self.assertEqual(list((path / "blobs").iterdir()), [])
+                self.assertEqual(list((path / "tmp").glob("*")), [])
+
+    def test_expansion_can_copy_without_loading_a_large_output(self):
+        decision = self.root / "choose.py"
+        decision.write_text(
+            "import tempfile\ndef expand(task, outputs):\n"
+            "    assert 'out' in outputs\n"
+            "    with tempfile.TemporaryFile() as f:\n"
+            f"        assert outputs.copy_to('out', f) == f.tell() == {SIZE}\n"
+            "    return []\n"
+        )
+        pool = self.pool("expand", task("first", WRITE, expand=True), expand=decision)
+        self.assertEqual(pool.run_local(timeout=30)["status"], "succeeded")
+        self.assertEqual(pool.publish(self.store)["status"], "succeeded")
