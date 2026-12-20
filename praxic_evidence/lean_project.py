@@ -1,7 +1,7 @@
 """Build an ordinary Lean source tree and inspect its checked declarations.
 
-Only explicit import and replay call Lean. Both start from the captured bytes
-in a fresh copy of the offline Lean sandbox.
+Import and replay always start from the captured bytes in a fresh sandbox.
+Drafts use a separate sandbox for compiler feedback only.
 """
 
 import os
@@ -9,11 +9,12 @@ import re
 import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
 from . import lean_sandbox
-from .records import require
+from .records import nonempty, require
 from .store import Error, canonical, parse
 
 PROTOCOL = "lean-project/v1"
@@ -134,18 +135,23 @@ def _report(output, names):
 
 # File and module names are positional arguments, never shell source. Keep
 # project diagnostics (including #eval output) off the inspector's JSON stream.
-_BUILD = """
+_COMPILE = """
 while [ "$1" != -- ]; do
     printf '%s%s\\n' "praxic-stage: lean " "$1" >&2
     lean -o "${1%.lean}.olean" -i "${1%.lean}.ilean" "$1" >&2
     shift
 done
 shift
+"""
+_BUILD = (
+    _COMPILE
+    + """
 printf '%s\\n' "praxic-stage: kernel" >&2
 /inspect --check "$@" >&2
 printf '%s\\n' "praxic-stage: inspect" >&2
 exec /inspect "$@"
 """
+)
 
 # Diagnostics describe what Lean reported. A failed tactic, an unsolved goal or
 # a timeout never refutes a proposition, so every summary says so explicitly.
@@ -309,7 +315,9 @@ def require_toolchain(toolchain):
             raise Error("lean_unavailable", f"Cannot start Lean. {exc}") from exc
 
 
-def inspect(files, toolchain, *, goals=(), timeout=lean_sandbox.TIMEOUT):
+@contextmanager
+def _workspace(files, toolchain, timeout, extra):
+    """Prepare a fresh sandbox and ask the pinned compiler for local build order."""
     names = modules(files)
     deadline = time.monotonic() + timeout
     with tempfile.TemporaryDirectory(prefix="praxic-import-") as directory:
@@ -317,14 +325,7 @@ def inspect(files, toolchain, *, goals=(), timeout=lean_sandbox.TIMEOUT):
         try:
             roots = {_library_root(Path(p)) for p in files if p.startswith(".lake/")}
             toolchain = Path(toolchain).resolve(strict=True)
-            sandbox = lean_sandbox.command(
-                toolchain,
-                project,
-                {
-                    **files,
-                    ".inspector/goals.json": canonical(sorted(goals)),
-                },
-            )
+            sandbox = lean_sandbox.command(toolchain, project, {**files, **extra})
 
             def run(*args, stage=None, inspector=b""):
                 mount = ["--perms", "0555", "--ro-bind-data", "0", "/inspect"] if inspector else []
@@ -356,22 +357,7 @@ def inspect(files, toolchain, *, goals=(), timeout=lean_sandbox.TIMEOUT):
                 raise failure
             headers = run("lean", "--deps-json", *names.values(), stage="imports")
             order = _order(names, parse(headers))
-            try:
-                inspector = lean_sandbox.inspector(toolchain, deadline)
-            except Error as failure:
-                failure.diagnostics = {**_summary("toolchain", []), "outcome": "toolchain"}
-                raise
-            output = run(
-                "/bin/sh",
-                "-ec",
-                _BUILD,
-                "build",
-                *(names[m] for m in order),
-                "--",
-                *order,
-                inspector=inspector,
-            )
-            return _report(parse(output), names)
+            yield run, {m: names[m] for m in order}, toolchain, deadline
         except subprocess.TimeoutExpired as exc:
             failure = Error("lean_timeout", f"Lean project exceeded {timeout} seconds")
             partial = (exc.stderr or b"") + (exc.stdout or b"")
@@ -384,3 +370,61 @@ def inspect(files, toolchain, *, goals=(), timeout=lean_sandbox.TIMEOUT):
             failure = Error("lean_unavailable", f"Cannot start Lean project check. {exc}")
             failure.diagnostics = {**_summary("toolchain", []), "outcome": "toolchain"}
             raise failure from exc
+
+
+def inspect(files, toolchain, *, goals=(), timeout=lean_sandbox.TIMEOUT):
+    extra = {".inspector/goals.json": canonical(sorted(goals))}
+    with _workspace(files, toolchain, timeout, extra) as (run, names, release, deadline):
+        try:
+            inspector = lean_sandbox.inspector(release, deadline)
+        except Error as failure:
+            failure.diagnostics = {**_summary("toolchain", []), "outcome": "toolchain"}
+            raise
+        output = run(
+            "/bin/sh", "-ec", _BUILD, "build", *names.values(), "--", *names, inspector=inspector
+        )
+        return _report(parse(output), names)
+
+
+# Each candidate is a new Lean process. Only the base modules produce build
+# artifacts. NUL separates compiler output from exit codes, even for #eval
+# output without a trailing newline. Reject ambiguous output for the whole batch.
+_DRAFTS = (
+    _COMPILE
+    + r"""
+for draft in "$@"; do
+    status=0
+    lean --stdin Draft.lean < "$draft" 2>&1 || status=$?
+    printf '\000%s\000' "$status"
+done
+"""
+)
+
+
+def check_drafts(directory, candidates, *, toolchain):
+    """Compile alternatives for a new Draft.lean against one disposable build.
+
+    Supply a sequence of complete module texts. Results are compiler feedback
+    only, in input order. Import the chosen source separately for verification.
+    """
+    require(
+        isinstance(candidates, (list, tuple)) and candidates and all(map(nonempty, candidates)),
+        "Supply a nonempty list of Lean module texts",
+    )
+    files = sources(directory)
+    require("Draft.lean" not in files, "Draft.lean already exists in the base project")
+    extra = {f".drafts/{i}": text.encode() for i, text in enumerate(candidates)}
+    with _workspace(files, toolchain, lean_sandbox.TIMEOUT, extra) as (run, names, _, _):
+        output = run("/bin/sh", "-ec", _DRAFTS, "drafts", *names.values(), "--", *extra)
+    parts = output.split(b"\0")
+    require(
+        len(parts) == 2 * len(candidates) + 1
+        and not parts[-1]
+        and all(code in (b"0", b"1") for code in parts[1::2]),
+        "Unexpected Lean draft output",
+        "lean_import",
+    )
+    return [
+        {"compiled": code == b"0", "output": _clip(text.decode(errors="replace"))}
+        for text, code in zip(parts[:-1:2], parts[1::2], strict=True)
+    ]

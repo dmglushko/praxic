@@ -9,8 +9,9 @@ For the project client, target-only repair, grouped readings, per-reading
 proof dependencies and import diagnostics, see [Lean exchange](exchange.md).
 
 Use Python 3.11+ on Linux and the [Lean 4.37.0 release and sandbox](#lean-release-and-sandbox).
-Only import and replay code and dependencies you trust. Lean can run code
-while compiling a module. No change to Lean, server or custom syntax is needed.
+Use trusted code and dependencies for drafts, imports and replay. Lean can
+run code while compiling a module. No change to Lean, server or custom
+syntax is needed.
 
 ## Lean release and sandbox
 
@@ -249,7 +250,7 @@ the release are trusted inputs. Praxic neither downloads packages nor runs
 custom Lake build steps. The 90-second import or replay budget per project
 includes any inspector setup needed during that check. When several targets
 are known together, [export and import them in
-one project](exchange.md#export) to share a build and replay.
+one project](exchange.md#try-several-proofs-or-group-known-targets) to share a build and replay.
 
 The tests cover small projects and a separately built library. Full Mathlib,
 custom native plugins and large builds have not been tested.

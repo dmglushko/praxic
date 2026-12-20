@@ -415,10 +415,11 @@ helper builds. Compare times only within each experiment.
   and still ran kernel checks on every submission. A fresh audit started
   empty. Reuse must account for source edits, changes to transitive imports
   and toolchain changes. Each project's goal matches must be recomputed.
-  [Group known targets](exchange.md#export) in one project. Revisit reuse
-  if rebuilding earlier modules dominates sequential work and independent
-  replay reproduces each report after edits and failures. See
-  [D23](#d23-bind-lean-targets-and-groups-in-a-versioned-export).
+  [Group known targets](exchange.md#try-several-proofs-or-group-known-targets)
+  in one project. Revisit reuse if rebuilding earlier modules dominates
+  sequential work and independent replay reproduces each report after
+  edits and failures. See [D23](#d23-bind-lean-targets-and-groups-in-a-versioned-export)
+  and the counterexample in [D32](#d32-share-lean-builds-only-within-a-batch-of-drafts).
 - **Precomputed type tables.** A worker without a compiler image loaded
   printed types for 534 standard library declarations. Median Poisson
   creation plus replay took 2.88 s with the table and 3.11 s without it.
@@ -646,3 +647,25 @@ an executable change, accepting a truncated stream, trusting a substituted
 task and allowing a payload to finish outside its recorded interval. These
 handpicked cases cover cache, dispatch, receipts and workflow evaluation
 only.
+
+## D32. Share Lean builds only within a batch of drafts
+
+**Adopted.** [Draft checks](exchange.md#try-several-proofs-or-group-known-targets)
+compile the base once for several alternatives. They return compiler messages
+and leave no records. Import still rebuilds all local modules and runs the
+kernel and inspector. Replay starts fresh too.
+
+A cache keyed by source and transitive imports reused a theorem after a file
+read by `include_str` changed. The kernel checked the old elaborated equality
+and a clean build rejected the new one. The [regression test](../tests/test_lean_drafts.py)
+changes that file after a successful draft and requires import to reject it.
+Revisit cross-project reuse only if every input to elaboration can be accounted
+for. When goals are known together, a single project already shares a build
+without depending on a cache.
+
+On a shared Linux host with Lean 4.37.0, six failed terms followed by a
+valid proof took a median 5.22 seconds with repeated imports, 2.71 with
+the experimental draft script and 2.79 with the public helper. Six rounds
+rotated all three paths. Each started with an exported goal and a prepared
+inspector, included fresh final import and produced the same project ID.
+Skip drafting for a known solution to avoid compiling it twice.

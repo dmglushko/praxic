@@ -7,7 +7,16 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import bindings, dispatch, inspection, lean_graph, lean_sandbox, science_lean, selection
+from . import (
+    bindings,
+    dispatch,
+    inspection,
+    lean_graph,
+    lean_project,
+    lean_sandbox,
+    science_lean,
+    selection,
+)
 from .assessment import assess, report
 from .inspection import EvidenceView
 from .policy import Policy
@@ -191,6 +200,10 @@ class Lean:
                 groups=groups,
             )
         )
+
+    def check_drafts(self, directory, candidates, *, toolchain):
+        """Get compiler feedback on alternative modules without creating evidence."""
+        return report(lean_project.check_drafts(directory, candidates, toolchain=toolchain))
 
     def import_project(
         self, path, *, toolchain, scope=None, targets=None, reasoning=None, record_failure=False

@@ -72,6 +72,12 @@ of modules. Run imports and replay only with trusted code and libraries.
    the assumption on trust with `science accept ID --reason TEXT`. Check the
    affected statements again. An incomplete proof still requires a proof.
 
+For [several proofs](exchange.md#try-several-proofs-or-group-known-targets),
+export known targets together and import once. For alternative proofs of the
+same goals, `lean.check_drafts` gives compiler feedback for a batch of trusted
+modules without recording evidence. Submit the selected source through a
+normal import even if the draft compiled.
+
 For one statement and a single proof term, skip writing the project:
 `science prove STATEMENT --using ID ... --proof FILE --toolchain PATH`
 records the same Lean project, proof and justification. Repeat `--using`
