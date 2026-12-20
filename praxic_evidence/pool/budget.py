@@ -1,5 +1,8 @@
 """Reservation accounting shared by workers and the offline journal reader."""
 
+import time
+from functools import partial
+
 from .. import capture
 from ..records import require
 
@@ -8,11 +11,7 @@ SECOND = 1000 * MS
 
 
 class Budget:
-    """Reserve each deadline and capture allowance before the command can launch.
-
-    Small remaining budgets can serialize work. Lost workers spend their reservation
-    because neither the elapsed time nor the amount captured can be established.
-    """
+    """Reserve time before launch and storage before writing a captured blob."""
 
     def __init__(self, plan):
         seconds = plan.get("max_compute_seconds")
@@ -39,31 +38,84 @@ class Budget:
             "storage_reserved_bytes": self.reserved_bytes,
         }
 
-    def available(self, resources, deciding):
+    def shortfall(self, resources, deciding):
         if self.compute is not None:
             weight = 1 if deciding else resources.cores * resources.nodes
             if self.compute - self.used_ns - self.reserved_ns < weight * MS:
-                return False
-        return (
-            deciding or self.storage is None or self.used_bytes + self.reserved_bytes < self.storage
-        )
+                return "compute_budget"
+        if not deciding and self.storage is not None and self.free_bytes <= 0:
+            return "storage_budget"
+        return None
 
-    def reserve(self, claim, resources):
+    @property
+    def free_bytes(self):
+        return self.storage - self.used_bytes - self.reserved_bytes
+
+    def reserve(self, claim, resources, parallelism, *, active):
         weight = 1 if claim["action"] == "expand" else resources.cores * resources.nodes
         claim["compute_weight"] = weight
         if self.compute is not None:
-            left = (self.compute - self.used_ns - self.reserved_ns) // (weight * MS)
+            # Share remaining time with peers. A long-running process can
+            # reclaim unused time up to its original deadline as peers exit.
+            left = max(
+                1, (self.compute - self.used_ns - self.reserved_ns) // (parallelism * weight * MS)
+            )
             if left < claim["timeout_ms"]:
-                claim.update(timeout_ms=left, compute_limited=True)
+                claim.update(
+                    timeout_ceiling_ms=claim["timeout_ms"], timeout_ms=left, compute_limited=True
+                )
         self.reserved_ns += weight * claim["timeout_ms"] * MS
         if self.storage is not None and claim["action"] == "execute":
             maximum = (
                 len(claim["request"]["outputs"]) + len(capture.STREAMS)
             ) * capture.MAX_OUTPUT_BYTES
-            claim["storage_limit"] = min(
-                maximum, self.storage - self.used_bytes - self.reserved_bytes
+            # With plenty of capacity the normal path needs no extra events.
+            # For a tight budget, reserve actual bytes on demand so the first
+            # tiny output cannot tie up the whole study's storage.
+            claim["storage_limit"] = (
+                min(maximum, self.free_bytes)
+                if (parallelism == 1 and not active)
+                or self.free_bytes >= maximum * (parallelism + active)
+                else 0
             )
             self.reserved_bytes += claim["storage_limit"]
+
+    def extra_ms(self, claim):
+        if not claim.get("compute_limited"):
+            return 0
+        left = (self.compute - self.used_ns - self.reserved_ns) // (claim["compute_weight"] * MS)
+        return min(left, claim["timeout_ceiling_ms"] - claim["timeout_ms"])
+
+    def grant(self, claim, unit, amount):
+        """Validate against the current prefix before a writer races for the grant."""
+        require(type(amount) is int and amount > 0, "Invalid budget increment", "corrupt")
+        if unit == "bytes":
+            require(
+                "storage_limit" in claim
+                and amount <= self.free_bytes
+                and amount <= capture.MAX_OUTPUT_BYTES
+                and claim["storage_limit"] + amount
+                <= (len(claim["request"]["outputs"]) + len(capture.STREAMS))
+                * capture.MAX_OUTPUT_BYTES,
+                "Excess capture reservation",
+                "corrupt",
+            )
+        else:
+            require(
+                unit == "ms" and amount <= self.extra_ms(claim),
+                "Excess compute reservation",
+                "corrupt",
+            )
+        return partial(self._grant, claim, unit, amount)
+
+    def _grant(self, claim, unit, amount):
+        if unit == "bytes":
+            self.reserved_bytes += amount
+            claim["storage_limit"] += amount
+        else:
+            self.reserved_ns += amount * claim["compute_weight"] * MS
+            claim["timeout_ms"] += amount
+            claim["compute_limited"] = claim["timeout_ms"] < claim["timeout_ceiling_ms"]
 
     def settle(self, claim, result):
         reserved = claim["timeout_ms"] * MS
@@ -89,19 +141,65 @@ class Budget:
             self.used_bytes += result.get("captured_bytes", 0)
 
 
-class CaptureLimit:
-    """Clip writes to the reserved amount, including diagnostic streams."""
+def request(journal, claim, *, size=None):
+    """An attempt cannot increase its reservation once its token has been fenced."""
+    state = journal.refresh()
+    name = claim["task"]
+    while True:
+        active = state.running.get(name)
+        if not active or active["token"] != claim["token"]:
+            # A fenced decision may race the supervising worker's last poll.
+            if claim["action"] == "expand":
+                return None
+            require(False, "Attempt no longer owns task")
+        if size is None:
+            amount = state.budget.extra_ms(active)
+            if not amount:
+                return active["timeout_ms"]
+        else:
+            amount = size - active["storage_limit"]
+            require(
+                0 < amount <= state.budget.free_bytes,
+                "Captured bytes exceed pool storage budget",
+                "storage_budget",
+            )
+        if journal.append(
+            {
+                "op": "grant",
+                "at": time.time_ns(),
+                "worker": active["worker"],
+                "task": name,
+                "token": claim["token"],
+                "unit": "ms" if size is None else "bytes",
+                "amount": amount,
+            }
+        ):
+            return active["timeout_ms"] if size is None else active["storage_limit"]
 
-    def __init__(self, spool, limit):
+
+class Allowance:
+    """A payload requests extra capacity only when it needs it."""
+
+    def __init__(self, spool, claim):
         self.spool = spool
         self.blob = spool.blob
-        self.limit = limit
+        self.claim = claim
+        self.limit = claim.get("storage_limit")
         self.size = 0
-        self.exceeded = False
+        self._journal = None
+
+    def _request(self, size=None):
+        from . import Pool
+
+        if self._journal is None:
+            self._journal = Pool(self.spool.directory).journal()
+        return request(self._journal, self.claim, size=size)
+
+    def renew_timeout(self):
+        return self._request() if self.claim.get("compute_limited") else None
 
     def put_blob(self, data):
-        if self.size + len(data) > self.limit:
-            self.exceeded = True
-        require(not self.exceeded, "Captured bytes exceed pool storage budget", "storage_budget")
+        if self.limit is not None and self.size + len(data) > self.limit:
+            self.limit = self._request(self.size + len(data))
         self.size += len(data)
         return self.spool.put_blob(data)

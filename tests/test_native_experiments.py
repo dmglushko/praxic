@@ -1,6 +1,7 @@
 """Saved native experiments use the same project graph as local file plans."""
 
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -8,8 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from praxic_evidence import bindings, lineage
 from praxic_evidence import client as px
-from praxic_evidence import lineage
 from praxic_evidence.graph import View
 from praxic_evidence.pool.experiments import verify
 from praxic_evidence.science import Science
@@ -30,6 +31,36 @@ def expand(task, outputs):
     })
 """
 CPU = px.WorkerClass("cpu", 1, 128)
+# Runs each batch script at once unless HOLD is set. sacct replays the rows.
+SBATCH = """
+import os, subprocess, sys
+from pathlib import Path
+here = Path(__file__).parent
+options = dict(arg.split('=', 1) for arg in sys.argv[1:] if '=' in arg)
+with (here / 'sbatch.calls').open('a') as f:
+    print(' '.join(sys.argv[1:]), file=f)
+account = here / 'account'
+rows = account.read_text().splitlines() if account.exists() else []
+job, name = str(100 + len(rows)), options['--job-name']
+if os.environ.get('HOLD'):
+    rows.append(f'{job}|{name}|PENDING|0:0')
+else:
+    root = Path(options['--chdir'])
+    env = dict(os.environ, SLURM_JOB_ID=job, SLURM_JOB_NAME=name,
+               SLURM_CPUS_PER_TASK=options['--cpus-per-task'],
+               SLURM_MEM_PER_NODE=options['--mem'].rstrip('M'))
+    with (root / options['--output'].replace('%j', job)).open('x') as out:
+        subprocess.run(['/bin/sh'], input=sys.stdin.read(), text=True, env=env, cwd=root,
+                       stdout=out, stderr=subprocess.STDOUT, timeout=60, check=True)
+    rows.append(f'{job}|{name}|COMPLETED|0:0')
+account.write_text('\\n'.join(rows) + '\\n')
+print(job)
+"""
+SACCT = """
+from pathlib import Path
+account = Path(__file__).with_name('account')
+print(account.read_text() if account.exists() else '')
+"""
 
 
 class NativeExperiments(unittest.TestCase):
@@ -167,11 +198,205 @@ class NativeExperiments(unittest.TestCase):
         run = plan.run("seed")
         pin = self.project.snapshot()
         shutil.rmtree(self.source)
-        result = self.project.reproduce(run, self.home / "copy", snapshot=pin, name="repeat")
+        with patch("praxic_evidence.pool.slurm._launch", side_effect=AssertionError("sbatch")):
+            result = self.project.reproduce(run, self.home / "copy", snapshot=pin, name="repeat")
         self.assertEqual(set(result.outputs), {"input", "child"})
         self.assertTrue(result.identical and result.fresh)
         self.assertEqual(result.source_plan, plan.id)
+        self.assertEqual((result.executor, result.extent), ("local", "saved_local_run"))
         self.assertEqual(self.project.snapshot(), pin)
+
+    def test_configure_changes_cluster_settings_but_not_frozen_materials(self):
+        plan = self.save(sharing=str(self.home / "shared"))
+        big = px.WorkerClass("big", 2, 256, walltime=600, python=sys.executable, account="lab")
+        derived = plan.configure(
+            pool={
+                "classes": [big],
+                "partitions": {"big": "compute"},
+                "slurm_memory": "per_cpu",
+                "slurm_mpi": "pmix",
+                "sharing": None,
+                "max_allocations": 5,
+                "max_compute_seconds": 600,
+                "max_storage_bytes": 10**6,
+                "max_tasks": 3,
+            },
+            allocation_limit=2,
+        )
+        before, after = plan.record.pool, derived.record.pool
+        for key in ("cwd", "files", "programs", "artifacts", "about", "expand"):
+            self.assertEqual(after[key], before[key], key)
+        self.assertEqual(derived.record.stages, plan.record.stages)
+        self.assertEqual(after.classes["big"].python, sys.executable)
+        self.assertEqual((after.partitions, after.slurm_mpi), ({"big": "compute"}, "pmix"))
+        self.assertIsNone(after.sharing)
+        limits = derived.preview().limits
+        self.assertEqual((limits.max_allocations, limits.allocation_limit), (5, 2))
+        self.assertEqual(
+            (limits.max_compute_seconds, limits.max_storage_bytes, limits.max_tasks),
+            (600, 10**6, 3),
+        )
+        # Settings are part of the plan identity and of each submission's check.
+        self.assertEqual(derived.configure().id, derived.id)
+        self.assertEqual(derived.configure(pool={"sharing": None, "max_tasks": 3}).id, derived.id)
+        queue = derived.prepare_pool("cluster", directory=self.home / "queue")
+        self.assertEqual(queue.manifest["partitions"], {"big": "compute"})
+        self.assertEqual(derived.open_pool("cluster").submission, queue.submission)
+        # Default local execution ignores Slurm settings and still runs the saved bytes.
+        local = derived.configure(pool={"max_tasks": 2}).run("local")
+        self.assertEqual(local.file("child", "reading.json").read_bytes(), b'{"value":7}')
+        self.assertEqual(self.project.get(derived.id).record.pool.max_tasks, 3)
+
+    def test_configure_rejects_invalid_or_material_changes(self):
+        plan = self.save()
+        tiny = px.WorkerClass("tiny", 1, 32)
+        cases = [
+            ({"files": {}}, "frozen materials"),
+            ({"runtimes": ["/bin/true"]}, "frozen materials"),
+            ({"walltime": 5}, "Unknown pool settings"),
+            ({"classes": [tiny]}, "fits no worker class"),
+            ({"partitions": {"gpu": "short"}}, "partitions"),
+            ({"slurm_memory": "auto"}, "memory mode"),
+            ({"slurm_mpi": "Bad MPI"}, "slurm_mpi"),
+            ({"sharing": "relative"}, "sharing directory"),
+            ({"sharing": str(self.root / ".praxic" / "x")}, "sharing directory"),
+            ({"max_allocations": 0}, "max_allocations"),
+            ({"max_compute_seconds": -1}, "max_compute_seconds"),
+            ({"classes": [{"name": "cpu", "cores": 1, "memory": 128, "pyhton": "x"}]}, "class"),
+            ({"classes": [px.WorkerClass("cpu", 1, 128, python="python3")]}, "Python path"),
+        ]
+        for changes, message in cases:
+            with self.subTest(changes=changes), self.assertRaisesRegex(px.Error, message):
+                plan.configure(pool=changes)
+        with self.assertRaises(px.Error) as raised:
+            plan.configure(jobs=2)
+        self.assertEqual(raised.exception.code, "invalid_argument")
+        with self.assertRaisesRegex(px.Error, "Two different"):
+            plan.configure(allocation_limit=2, pool={"allocation_limit": 3})
+        local = self.project.plan(
+            "Local",
+            scope="test",
+            cwd=self.source,
+            stages=[px.Stage("other", {"name": "other", "argv": ["/bin/true"]})],
+        )
+        with self.assertRaisesRegex(px.Error, "Only pools"):
+            local.configure(pool={"max_tasks": 2})
+
+    def fake_slurm(self):
+        tools = self.home / "bin"
+        tools.mkdir()
+        for name, body in (("sbatch", SBATCH), ("sacct", SACCT)):
+            command = tools / name
+            command.write_text(f"#!{sys.executable}\n" + body)
+            command.chmod(0o700)
+        self.enterContext(patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"}))
+        return tools
+
+    def test_slurm_reproduction_uses_a_shared_queue_and_a_local_copy(self):
+        plan = self.save(sharing=str(self.home / "shared"))
+        run = plan.run("seed")
+        pin = self.project.snapshot()
+        shared = sorted((self.home / "shared").rglob("*"))
+        tools = self.fake_slurm()
+        queue = self.home / "cluster" / "queue"
+        result = self.project.reproduce(
+            run,
+            self.home / "copy",
+            snapshot=pin,
+            name="cluster",
+            slurm={
+                "directory": str(queue),
+                "poll_seconds": 0.01,
+                "pool": {"partitions": {"cpu": "short"}},
+            },
+        )
+        self.assertTrue(result.identical and result.fresh)
+        self.assertEqual((result.executor, result.extent), ("slurm", "saved_slurm_run"))
+        self.assertEqual(result.queue, str(queue))
+        self.assertEqual(set(result.outputs), {"input", "child"})
+        calls = (tools / "sbatch.calls").read_text().splitlines()
+        self.assertTrue(calls and all("--partition=short" in c for c in calls))
+        # Workers saw only the queue. The evidence database stayed in the copy.
+        self.assertEqual(list(queue.rglob("records.db")), [])
+        self.assertTrue((self.home / "copy" / ".praxic" / "records.db").exists())
+        copy = px.open(self.home / "copy")
+        fresh = copy.get(result.run).report()
+        self.assertEqual(fresh.status, "succeeded")
+        derived = copy.get(result.plan).record.pool
+        self.assertEqual(derived.partitions, {"cpu": "short"})
+        self.assertIsNone(derived.sharing)
+        self.assertEqual(copy.get(result.plan).history()[0].directory, str(queue))
+        self.assertEqual(self.project.snapshot(), pin)
+        self.assertEqual(sorted((self.home / "shared").rglob("*")), shared)
+
+    def test_slurm_reproduction_is_explicit_and_checked_before_copying(self):
+        plan = self.save()
+        run = plan.run("seed")
+        pin = self.project.snapshot()
+        copy = self.home / "copy"
+
+        def refused(message, **options):
+            with self.assertRaisesRegex(px.Error, message) as raised:
+                self.project.reproduce(run, copy, snapshot=pin, name="again", **options)
+            self.assertFalse(copy.exists())
+            return raised.exception
+
+        queue = str(self.home / "queue")
+        refused("absolute", slurm={"directory": "queue"})
+        refused("apart from the copy", slurm={"directory": str(copy / "queue")})
+        refused("slurm as", slurm={"directory": queue, "partition": "short"})
+        refused("poll interval", slurm={"directory": queue, "poll_seconds": 0})
+        refused("shared computation", slurm={"directory": queue, "pool": {"sharing": queue}})
+        refused("frozen materials", slurm={"directory": queue, "pool": {"files": {}}})
+        with patch.object(bindings, "_filesystem", return_value="lustre"):
+            refused("local filesystem", slurm={"directory": queue})
+        with self.assertRaisesRegex(px.Error, "declared environment"):
+            bindings.reproduce(
+                Science(self.root),
+                run.id,
+                copy,
+                snapshot=pin,
+                name="again",
+                env={"A": "1"},
+                slurm={"directory": queue},
+            )
+        self.assertFalse(copy.exists())
+        local = self.project.plan(
+            "Local",
+            scope="test",
+            cwd=self.source,
+            stages=[px.Stage("other", {"name": "other", "argv": ["/bin/true"]})],
+        )
+        fixed = local.run("fixed")
+        with self.assertRaisesRegex(px.Error, "saved worker pool"):
+            self.project.reproduce(
+                fixed, copy, snapshot=self.project.snapshot(), name="x", slurm={"directory": queue}
+            )
+        self.assertFalse(copy.exists())
+
+    def test_slurm_reproduction_deadline_leaves_jobs_and_names_the_queue(self):
+        run = self.save().run("seed")
+        tools = self.fake_slurm()
+        queue = self.home / "queue"
+        with (
+            patch.dict(os.environ, {"HOLD": "1"}),
+            patch("praxic_evidence.bindings.time") as clock,
+        ):
+            clock.monotonic.side_effect = [0, 0, 5]
+            with self.assertRaises(px.Error) as raised:
+                self.project.reproduce(
+                    run,
+                    self.home / "copy",
+                    snapshot=self.project.snapshot(),
+                    name="held",
+                    timeout=1,
+                    slurm={"directory": str(queue), "poll_seconds": 0.5},
+                )
+        error = raised.exception
+        self.assertEqual(error.code, "manager_timeout")
+        self.assertIn(str(queue), str(error))
+        self.assertEqual(error.diagnostics["slurm"]["jobs"][0]["state"], "PENDING")
+        self.assertEqual(len((tools / "sbatch.calls").read_text().splitlines()), 1)
 
     def test_partial_reports_and_interrupted_launch_can_be_reopened(self):
         plan = self.save()
@@ -284,6 +509,62 @@ class NativeExperiments(unittest.TestCase):
         self.assertEqual(again["id"], run.id)
         result = self.api("launch", root=key, name="new")
         self.assertEqual(self.api("run_report", run=result.id).nodes["copy"].status, "succeeded")
+
+    def test_cli_and_json_configure_pool_settings_and_reproduce_options(self):
+        key = self.save().id
+        settings = self.home / "settings.json"
+        settings.write_text(
+            json.dumps(
+                {
+                    "classes": [{"name": "cpu", "cores": 1, "memory": 128, "account": "lab"}],
+                    "slurm_mpi": "pmix",
+                }
+            )
+        )
+        flags = ["--partition", "cpu=short", "--max-allocations", "4", "--slurm-memory", "per_cpu"]
+        result = self.cli("science", "configure", key, "--settings", settings, *flags)
+        pool = result["pool"]
+        self.assertEqual((pool["partitions"], pool["max_allocations"]), ({"cpu": "short"}, 4))
+        self.assertEqual((pool["slurm_memory"], pool["slurm_mpi"]), ("per_cpu", "pmix"))
+        self.assertEqual(pool["classes"]["cpu"]["account"], "lab")
+        self.assertNotIn("files", pool)
+        record = self.project.get(result["id"]).record.pool
+        self.assertEqual(record.files, self.project.get(key).record.pool.files)
+        shared = self.home / "shared"
+        joined = self.cli("science", "configure", result["id"], "--sharing", shared)
+        self.assertEqual(joined["pool"]["sharing"], str(shared))
+        left = self.cli("science", "configure", joined["id"], "--no-sharing")
+        self.assertEqual(left["id"], result["id"])
+        settings.write_text('{"partitions": {}}')
+        clash = run_cli(
+            self.root, "--json", "science", "configure", key, "--settings", settings, *flags
+        )
+        self.assertEqual(clash.returncode, 2, clash.stdout)
+        derived = self.api("configure", root=key, pool={"max_tasks": 3})
+        self.assertEqual(self.project.get(derived.id).record.pool.max_tasks, 3)
+        refused = self.project.request(
+            {
+                "schema": px.SCHEMA,
+                "operation": "configure",
+                "args": {"root": key, "pool": {"files": {}}},
+            }
+        )
+        self.assertEqual(refused.causes[0].code, "invalid_argument")
+        self.assertIsNone(self.project.describe("reproduce").reproduce.defaults.slurm)
+        wrong = self.project.request(
+            {
+                "schema": px.SCHEMA,
+                "operation": "reproduce",
+                "args": {
+                    "run": key,
+                    "destination": str(self.home / "copy"),
+                    "snapshot": self.project.snapshot(),
+                    "name": "x",
+                    "slurm": "queue",
+                },
+            }
+        )
+        self.assertIn("slurm must be an object", wrong.causes[0].message)
 
     def test_failed_run_is_in_history_and_names_are_unique_across_engines(self):
         step = {"name": "fail", "argv": ["/bin/false"]}

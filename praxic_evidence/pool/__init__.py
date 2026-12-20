@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import time
+from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
@@ -55,42 +56,50 @@ def _cache(view, plan, policy):
     result = {}
     study = plan["study"]
 
-    def reusable(stage):
+    def content_mode(stage):
         rule = policy.reuse.get(stage, policy.reuse.get("*", {}))
-        return rule.get("mode") in ("content", "read_only") and "cache_name" not in rule
+        if "cache_name" not in rule and rule.get("mode") in ("content", "read_only", "refresh"):
+            return rule["mode"]
+        return None
 
-    commands = {
-        tuple(task["step"]["argv"]) for task in plan["tasks"] if reusable(task["step"]["name"])
-    }
+    commands = {}
+    for task in plan["tasks"]:
+        step = task["step"]
+        if mode := content_mode(step["name"]):
+            commands.setdefault(tuple(step["argv"]), set()).add(mode)
     rules = policy.reuse.values()
     reads = {r.get("cache_name") for r in rules if r["mode"] in ("content", "named", "read_only")}
     writes = {r.get("cache_name") for r in rules if r["mode"] == "refresh"}
     for key, binding in flow_cache.pool_heads(view, study, names=reads | writes).items():
-        if binding["cache_name"] in writes:
-            result[key] = _candidate(view, study, binding, key, refresh_only=True)
-        if binding["cache_name"] not in reads:
-            continue
         if binding["cache_name"] is not None:
-            result[key] = _candidate(view, study, binding, key)
+            result[key] = _candidate(
+                view, study, binding, key, refresh_only=binding["cache_name"] not in reads
+            )
+            continue
+        if None not in reads and None not in writes:
             continue
         producer = view.get(binding["request"])
         if "pool" not in producer:
             continue
-        if tuple(producer["argv"]) not in commands:
-            # A decision can discover different argv. Include previous
-            # branches of this program and explicitly named reuse stages,
-            # without copying an entire study because it shares a runtime.
-            stage = producer["step"]
-            if not plan["expand"] or not reusable(stage):
-                continue
-            if stage not in policy.reuse and view.get(producer["pool"])["expand"] != plan["expand"]:
-                continue
+        modes = commands.get(tuple(producer["argv"]), set())
+        # A decision can discover different argv. Include previous
+        # branches of this program and explicitly named reuse stages,
+        # without copying an entire study because it shares a runtime.
+        stage = producer["step"]
+        if (
+            plan["expand"]
+            and (mode := content_mode(stage))
+            and (stage in policy.reuse or view.get(producer["pool"])["expand"] == plan["expand"])
+        ):
+            modes = modes | {mode}
+        if not modes:
+            continue
         program = plan["programs"].get(producer["executable"])
         if not program or any(producer[k] != value for k, value in program.items()):
             continue
         if any(plan["files"].get(c["path"]) != c["blob"] for c in producer["code"]):
             continue
-        result[key] = _candidate(view, study, binding, key)
+        result[key] = _candidate(view, study, binding, key, refresh_only=modes == {"refresh"})
     return result
 
 
@@ -355,15 +364,14 @@ class Pool(Spool):
         """Propose starts, classes and retirements. Pending jobs count against both limits."""
         state = self._read()
         queued, budget = slurm.pending(self, state.workers, state.budget.max_allocations)
-        if pending is None:
-            pending = queued
-        require(all(c in self.manifest["classes"] for c in pending), "Unknown pending class")
-        plan = planning.plan(state, pending)
-        plan["remaining_allocations"] = min(plan["remaining_allocations"], budget)
-        plan["launch"] = slurm.limit_classes(
-            self.manifest, plan["launch"], pending, state.live.values()
-        )[:budget]
-        return plan
+        if pending is not None:
+            pending = tuple(pending)
+            require(all(c in self.manifest["classes"] for c in pending), "Unknown pending class")
+            # The submitter can supply the same jobs the ledger already holds.
+            extra = Counter(pending) - Counter(queued)
+            budget -= extra.total()
+            queued.extend(extra.elements())
+        return planning.plan(state, queued, budget=budget)
 
     def worker(self, worker_class, *, cpus=None, devices=None, seconds=None, numa=None):
         """Occupy one allocation in this process until the pool completes or drains.
@@ -386,7 +394,9 @@ class Pool(Spool):
                 os.environ["CUDA_VISIBLE_DEVICES"] = visible
             os.sched_setaffinity(0, affinity)
 
-    def start_worker(self, worker_class, *, cpus=None, devices=None, seconds=None, numa=None):
+    def start_worker(
+        self, worker_class, *, cpus=None, devices=None, seconds=None, numa=None, _local_classes=None
+    ):
         """Start a local worker process. The caller owns the returned Popen handle."""
         data = {
             "directory": str(self.directory),
@@ -395,8 +405,10 @@ class Pool(Spool):
             "devices": devices,
             "seconds": seconds,
             "numa": numa,
+            "local_classes": _local_classes,
         }
-        return runtime._spawn(data, None)
+        require(worker_class in self.manifest["classes"], f"Unknown worker class {worker_class}")
+        return runtime._spawn(data, None, python=self.manifest["classes"][worker_class]["python"])
 
     def run_local(self, workers=None, *, cpus=None, devices=None, memory=None, timeout=None):
         """Respond to changing local demand within the host and lifetime budgets."""

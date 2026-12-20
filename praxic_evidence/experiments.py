@@ -221,19 +221,51 @@ class Experiment:
     def record(self):
         return typed(self.science.store, self.id, KIND)
 
-    def configure(self, *, jobs=None, policy=None, stage_seconds=None, allocation_limit=None):
-        """Derive a pool or local plan using the original archived materials."""
+    def configure(
+        self, *, jobs=None, policy=None, stage_seconds=None, allocation_limit=None, pool=None
+    ):
+        """Derive a pool or local plan using the original archived materials.
+
+        ``pool`` maps pool execution settings (worker classes, partitions,
+        Slurm memory and MPI modes, sharing and study limits) to new values.
+        Tasks, the decision program, source files and runtime pins stay frozen.
+        """
         row = self.record
         fields = {k: v for k, v in row.items() if k not in METADATA}
         if row["engine"] == "native":
-            require(jobs is None and stage_seconds is None, "Use allocation_limit for a pool")
+            from .pool.experiments import settings
+
+            require(
+                jobs is None and stage_seconds is None,
+                "Use allocation_limit or pool settings for a pool",
+                "invalid_argument",
+            )
+            require(
+                pool is None or isinstance(pool, dict),
+                "Supply pool settings as a mapping",
+                "invalid_argument",
+            )
+            changes = dict(pool or {})
+            if allocation_limit is not None:
+                require(
+                    changes.get("allocation_limit", allocation_limit) == allocation_limit,
+                    "Two different allocation limits",
+                    "invalid_argument",
+                )
+                changes["allocation_limit"] = allocation_limit
             if policy is not None:
                 require(isinstance(policy, Policy), "Supply a worker policy")
                 fields["policy"] = asdict(policy)
-            if allocation_limit is not None:
-                fields["pool"] = {**row["pool"], "allocation_limit": allocation_limit}
+            if changes or policy is not None:
+                fields["pool"] = settings(
+                    self.science.store, row, Policy(**fields["policy"]), changes
+                )
             return _save(self.science, row["study"], fields, row["parents"])
-        require(allocation_limit is None, "Only pools have an allocation limit")
+        require(
+            allocation_limit is None and pool is None,
+            "Only pools have an allocation limit or pool settings",
+            "invalid_argument",
+        )
         fields["engine"] = "local"
         if policy is not None:
             require(isinstance(policy, Policy), "Supply a worker policy")

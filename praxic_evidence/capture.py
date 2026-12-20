@@ -464,11 +464,26 @@ def _result(request, execution, artifacts, *, duplicate):
     }
 
 
-def _collect(proc, timeout_ms, output):
+def _collect(proc, timeout_ms, output, *, renew=None):
     """Read both pipes, keeping at most ``MAX_OUTPUT_BYTES`` each. Return True on timeout."""
     now = time.monotonic_ns
     limit = MAX_OUTPUT_BYTES
-    deadline = None if timeout_ms is None else now() + timeout_ms * 1_000_000
+    started = now()
+    deadline = None if timeout_ms is None else started + timeout_ms * 1_000_000
+
+    def extend(moment):
+        nonlocal deadline, renew
+        if renew is not None and deadline is not None:
+            margin = min(100_000_000, (deadline - started) // 5)
+            if moment + margin >= deadline:
+                # Only a pool with a shorter, reserved deadline can grant
+                # extra time. Do not retry an unchanged deadline in a loop.
+                new_limit = renew()
+                if new_limit and started + new_limit * 1_000_000 > deadline:
+                    deadline = started + new_limit * 1_000_000
+                else:
+                    renew = None
+
     exited = killed = None
     timed_out = False
     with selectors.DefaultSelector() as selector:
@@ -478,6 +493,9 @@ def _collect(proc, timeout_ms, output):
             selector.register(pipe, selectors.EVENT_READ, name)
         while selector.get_map():
             moment = now()
+            if killed is None and exited is None and renew is not None:
+                extend(moment)
+                moment = now()
             if killed is not None:
                 if moment - killed > GRACE_NS:
                     break  # a descendant left the process group but holds a pipe open
@@ -501,12 +519,17 @@ def _collect(proc, timeout_ms, output):
                 kept = output[key.data]
                 kept[0] += chunk[: max(0, limit - len(kept[0]))]
                 kept[1] += len(chunk)
-    if killed is None and deadline is not None:
+    while killed is None and deadline is not None:
         try:
             proc.wait(timeout=max(0, deadline - now()) / 1e9)
+            break
         except subprocess.TimeoutExpired:
+            extend(now())
+            if now() < deadline:
+                continue
             timed_out = True
             _kill(proc)
+            break
     proc.wait()
     return timed_out
 

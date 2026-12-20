@@ -63,10 +63,14 @@ def _slot(state, wid, index, now, mono, held=()):
     )
 
 
-def snapshot(state, *, owner=None, pending=(), exclude=(), local=False):
+def snapshot(state, *, owner=None, pending=(), exclude=(), local=False, budget=None):
     """Idle workers pull from one queue. They never reserve work on a peer's behalf."""
     now = time.time()
-    tokens = [k for k, w in state.live.items() if w["state"] == "active"]
+    live = state.live
+    tokens = [k for k, w in live.items() if w["state"] == "active"]
+    draining = tuple(w["class"] for w in live.values() if w["state"] == "draining")
+    if budget is None:
+        budget = state.budget.max_allocations - len(state.workers) - len(pending)
     mono = time.monotonic_ns() if owner else None
     held = state.held()
     slots = {
@@ -122,10 +126,12 @@ def snapshot(state, *, owner=None, pending=(), exclude=(), local=False):
         graph,
         estimates,
         state.manifest["allocation_limit"],
-        len(state.live),
+        len(live),
         tuple((name, now + classes[name].queue_delay) for name in pending),
         classes,
         durations,
+        draining_allocations=draining,
+        remaining_allocations=max(0, budget),
     )
 
 
@@ -133,19 +139,20 @@ def _policy(state, *, planning=True):
     return scheduling.Policy(starvation_wait=state.manifest["starvation_seconds"], plan=planning)
 
 
-def plan(state, pending=(), *, local_classes=None):
-    tokens, view = snapshot(state, pending=pending, local=local_classes is not None)
+def plan(state, pending=(), *, local_classes=None, budget=None):
+    tokens, view = snapshot(state, pending=pending, local=local_classes is not None, budget=budget)
     if local_classes is not None:
         view = replace(view, classes={k: v for k, v in view.classes.items() if k in local_classes})
-    decision = scheduling.decide(view, _policy(state))
-    budget = state.budget.max_allocations - len(state.workers) - len(pending)
+    decision = scheduling.decide(
+        view, _policy(state, planning=not (state.stopped or state.complete))
+    )
     return {
-        "launch": list(decision.launch[: max(0, budget)]) if not state.complete else [],
+        "launch": list(decision.launch),
         "retire": [tokens[i] for i in decision.retire],
         "drain": [tokens[i] for i in decision.drain],
         "starts": [[tokens[i], name] for i, name in decision.starts],
         "unplaced": list(decision.unschedulable),
-        "remaining_allocations": max(0, budget),
+        "remaining_allocations": view.remaining_allocations,
     }
 
 
@@ -233,7 +240,9 @@ def _select(state, wid, cpus, devices, mixed, pending, skipped):
         return None
     event, _, _ = state.offer(name, wid, cpus, devices, collect=True)
     if event is None:
-        # A match depending on a live probe is knowable only after placement.
+        # Exclusions for shared tickets are local to this pass. A match with
+        # a producer in this journal is valid until an assignment can change.
+        state.followers[wid].add(name)
         skipped.add(name)
         return None
     if event["op"] == "start":

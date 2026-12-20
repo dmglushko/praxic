@@ -6,15 +6,18 @@ occurrence of the output it reuses. Withdrawing a file Result withdraws one
 scoped interpretation. Discrediting an occurrence blocks every interpretation of
 it, including later ones, and every computation that staged it.
 
-Reading never launches a worker. ``launch`` and ``reproduce`` are the only
-functions here that execute saved code. ``reproduce`` writes only to a new
-scratch copy.
+Reading never launches a worker. ``launch``, ``launch_slurm`` and
+``reproduce`` are the only functions here that execute saved code. Only
+``launch_slurm``, or ``reproduce`` given ``slurm``, submits Slurm jobs.
+``reproduce`` writes only to a new scratch copy and its queue.
 """
 
 from __future__ import annotations
 
+import codecs
 import os
 import subprocess
+import time
 from dataclasses import asdict
 from pathlib import Path
 
@@ -42,6 +45,7 @@ __all__ = [
     "discredit",
     "historic_bytes",
     "launch",
+    "launch_slurm",
     "preview",
     "provenance",
     "reinterpret",
@@ -53,6 +57,27 @@ PROPAGATION = "occurrence/v1"
 LOG_LIMIT = 4096  # bytes kept from the end of each log excerpt
 LOG_LINES = 40
 LAUNCH_TIMEOUT = 600
+SLURM_POLL = 15  # seconds between Slurm accounting checks
+# SQLite needs working POSIX locks. Keep evidence copies off these filesystems.
+_SHARED_FILESYSTEMS = frozenset(
+    {
+        "afs",
+        "beegfs",
+        "ceph",
+        "cifs",
+        "fuse.ceph",
+        "fuse.glusterfs",
+        "fuse.sshfs",
+        "glusterfs",
+        "gpfs",
+        "lustre",
+        "nfs",
+        "nfs4",
+        "panfs",
+        "smb3",
+        "smbfs",
+    }
+)
 
 
 class DiagnosticError(Error):
@@ -833,13 +858,7 @@ def _diagnostics(plan, name):
     return result
 
 
-def launch(plan, name, **kwargs):
-    """Run a saved plan under a run name and return the manager-run ID.
-
-    Refuses before any submission when ``preview`` reports a blocker. Every
-    failure is a ``DiagnosticError`` whose ``diagnostics`` holds the records
-    found for that name and bounded log excerpts.
-    """
+def _require_launchable(plan, name):
     require(nonempty(name), "Supply a run name", "invalid_argument")
     info = preview(plan)
     if info["blockers"]:
@@ -849,8 +868,11 @@ def launch(plan, name, **kwargs):
             first["message"],
             {"plan": plan.id, "name": name, "blockers": info["blockers"], "submissions": []},
         )
+
+
+def _diagnosed(plan, name, call):
     try:
-        return plan.run(name, **kwargs)
+        return call()
     except DiagnosticError:
         raise
     except Error as exc:
@@ -865,19 +887,178 @@ def launch(plan, name, **kwargs):
         raise DiagnosticError("launch_failed", str(exc), _diagnostics(plan, name)) from exc
 
 
+def launch(plan, name, **kwargs):
+    """Run a saved plan under a run name and return the manager-run ID.
+
+    Refuses before any submission when ``preview`` reports a blocker. Every
+    failure is a ``DiagnosticError`` whose ``diagnostics`` holds the records
+    found for that name and bounded log excerpts.
+    """
+    _require_launchable(plan, name)
+    return _diagnosed(plan, name, lambda: plan.run(name, **kwargs))
+
+
+def launch_slurm(plan, name, directory, *, timeout=LAUNCH_TIMEOUT, poll_seconds=SLURM_POLL):
+    """Submit a saved pool to Slurm, follow it and publish the final run.
+
+    Unlike ``launch``, this calls ``sbatch``. Workers read only the shared
+    queue ``directory``. The project database is used only on this
+    host, before submission and at publication. On a deadline or an incomplete
+    queue the jobs are left as they are and the diagnostics name the queue.
+    """
+    from .pool import slurm
+
+    require(
+        type(timeout) is int and timeout > 0,
+        "Supply a positive timeout in seconds",
+        "invalid_argument",
+    )
+    require(
+        type(poll_seconds) in (int, float) and 0 < poll_seconds <= timeout,
+        "Supply a positive poll interval no longer than the timeout",
+        "invalid_argument",
+    )
+    require(plan.record["engine"] == "native", "Slurm runs need a saved pool", "invalid_argument")
+    _require_launchable(plan, name)
+
+    def follow():
+        pool = plan.prepare_pool(name, directory=directory)
+        deadline = time.monotonic() + timeout
+        missed = 0
+        while True:
+            state = slurm.submit(pool)
+            # Accounting may lag behind a new job. Hold its slot for a few polls.
+            missed = missed + 1 if state["reason"] == "unconfirmed" else 0
+            if state["reason"] not in ("waiting", "submitted", "unconfirmed") or missed >= 4:
+                break
+            if time.monotonic() >= deadline:
+                raise DiagnosticError(
+                    "manager_timeout",
+                    f"Slurm workers did not finish within {timeout} seconds. "
+                    f"Jobs may still be queued for {pool.directory}.",
+                    {**_diagnostics(plan, name), "slurm": state},
+                )
+            time.sleep(poll_seconds)
+        if not state["complete"]:
+            raise DiagnosticError(
+                "incomplete_graph",
+                f"Slurm submission stopped ({state['reason']}). Inspect {pool.directory}.",
+                {**_diagnostics(plan, name), "slurm": state},
+            )
+        run = pool.publish(plan.science.store)
+        if run["status"] != "succeeded":
+            raise DiagnosticError(
+                "run_failed",
+                f"Native run {run['id']} ended with status {run['status']}",
+                {**_diagnostics(plan, name), "slurm": state},
+            )
+        return run["id"]
+
+    return _diagnosed(plan, name, follow)
+
+
 # --- Reproduction ------------------------------------------------------------
 
 
-def reproduce(science, run_id, destination, *, snapshot, name, timeout=LAUNCH_TIMEOUT, env=None):
+def _filesystem(path):
+    """Return the type of the mounted filesystem that holds ``path``, if known."""
+    path = Path(path).resolve()
+    try:
+        lines = Path("/proc/self/mountinfo").read_text().splitlines()
+    except OSError:
+        return None
+    depth, kind = -1, None
+    for line in lines:
+        fields = line.split()
+        try:
+            mount = Path(codecs.decode(fields[4], "unicode_escape"))
+            fstype = fields[fields.index("-") + 1]
+        except (IndexError, ValueError):
+            continue
+        if path.is_relative_to(mount) and len(mount.parts) > depth:
+            depth, kind = len(mount.parts), fstype
+    return kind
+
+
+def _slurm_options(store, destination, slurm):
+    """Check an explicit cluster request before anything is copied or submitted."""
+    require(
+        isinstance(slurm, dict)
+        and "directory" in slurm
+        and set(slurm) <= {"directory", "poll_seconds", "pool"},
+        "Supply slurm as {directory, poll_seconds, pool}",
+        "invalid_argument",
+    )
+    queue = slurm["directory"]
+    require(
+        isinstance(queue, (str, Path)) and nonempty(str(queue)) and Path(queue).is_absolute(),
+        "Supply an absolute shared queue directory",
+        "invalid_argument",
+    )
+    queue = Path(queue).resolve()
+    target = Path(destination).absolute().resolve()
+    require(
+        not queue.is_relative_to(target)
+        and not target.is_relative_to(queue)
+        and not queue.is_relative_to(store.path.resolve()),
+        "Keep the queue directory apart from the copy and outside .praxic",
+        "invalid_argument",
+    )
+    # Workers only see the queue. The copy's SQLite database stays on this host.
+    fstype = _filesystem(target.parent)
+    require(
+        fstype not in _SHARED_FILESYSTEMS,
+        f"Keep the evidence copy on a local filesystem, not {fstype}. Only the queue is shared.",
+        "invalid_argument",
+    )
+    pool = slurm.get("pool") or {}
+    require(isinstance(pool, dict), "Supply pool settings as a mapping", "invalid_argument")
+    require(
+        "sharing" not in pool or pool["sharing"] is None,
+        "A fresh reproduction cannot join a shared computation directory",
+        "invalid_argument",
+    )
+    poll = slurm.get("poll_seconds", SLURM_POLL)
+    require(
+        type(poll) in (int, float) and poll > 0,
+        "Supply a positive poll interval",
+        "invalid_argument",
+    )
+    return {
+        "directory": queue,
+        "poll_seconds": poll,
+        "pool": pool,
+    }
+
+
+def reproduce(
+    science,
+    run_id,
+    destination,
+    *,
+    snapshot,
+    name,
+    timeout=LAUNCH_TIMEOUT,
+    env=None,
+    slurm=None,
+):
     """Repeat a saved run with fresh execution on a scratch copy of the project.
 
     The original project is only read. The copy derives a local plan that
     requests fresh execution of every stage, runs it under ``name`` and confirms
     that each node has a new producer. Outputs are compared byte for byte per
     stage and path. Logical comparisons of selected values are separate.
+
+    ``slurm={"directory": queue}`` runs a saved pool's copy through ``sbatch``
+    instead of local workers. Without it nothing is submitted to Slurm. The
+    optional ``pool`` mapping adjusts cluster settings of the copy, such as
+    ``classes`` or ``partitions``. ``poll_seconds`` sets the accounting interval.
     """
     require(nonempty(name), "Supply a run name", "invalid_argument")
     store = science.store
+    if slurm is not None:
+        slurm = _slurm_options(store, destination, slurm)
+        require(env is None, "Pool commands use the declared environment", "invalid_argument")
     view = View(store)
     view.require_complete()
     require(
@@ -886,7 +1067,13 @@ def reproduce(science, run_id, destination, *, snapshot, name, timeout=LAUNCH_TI
         "snapshot_mismatch",
     )
     original = dispatch.inspect_run(view, run_id)
-    if original["engine"] == "native":
+    native = original["engine"] == "native"
+    require(
+        native or slurm is None,
+        "Slurm reproduction needs a saved worker pool",
+        "invalid_argument",
+    )
+    if native:
         require(
             original["complete"] and original["status"] == "succeeded",
             "Reproduction requires a complete successful pool publication",
@@ -895,6 +1082,12 @@ def reproduce(science, run_id, destination, *, snapshot, name, timeout=LAUNCH_TI
     submission = view.get(original["submission"])
     plans = experiments.plan_ids(view, submission)
     require(len(plans) == 1, "The run has no saved plan to reproduce", "no_saved_plan")
+    if slurm is not None:
+        from .pool.experiments import settings
+
+        # Reject cluster settings before anything is copied.
+        row = typed(view, plans[0], experiments.KIND)
+        settings(store, row, Policy(**row["policy"]), {"sharing": None, **slurm["pool"]})
     from .handoff import rebuild
 
     root = rebuild(store, destination, snapshot=snapshot)["destination"]
@@ -902,10 +1095,20 @@ def reproduce(science, run_id, destination, *, snapshot, name, timeout=LAUNCH_TI
     plan = copy.open_experiment(plans[0])
     saved = asdict(Policy(**plan.record["policy"]))
     policy = Policy(**{**saved, "reuse": {"*": {"mode": "fresh"}}})
-    local = plan.configure(policy=policy)
-    fresh_id = launch(local, name, timeout=timeout, env=env)
+    if native:
+        # A shared computation directory could hand back another submission's result.
+        changes = {"sharing": None, **(slurm["pool"] if slurm else {})}
+        local = plan.configure(policy=policy, pool=changes)
+    else:
+        local = plan.configure(policy=policy)
+    if slurm is None:
+        fresh_id = launch(local, name, timeout=timeout, env=env)
+    else:
+        fresh_id = launch_slurm(
+            local, name, slurm["directory"], timeout=timeout, poll_seconds=slurm["poll_seconds"]
+        )
     fresh = dispatch.inspect_run(copy.store, fresh_id)
-    if original["engine"] == "native":
+    if native:
 
         def inventory(report):
             return {k: sorted(v["outputs"]) for k, v in report["nodes"].items()}
@@ -954,6 +1157,8 @@ def reproduce(science, run_id, destination, *, snapshot, name, timeout=LAUNCH_TI
         "original": run_id,
         "run": fresh_id,
         "root": str(root),
+        "executor": "local" if slurm is None else "slurm",
+        **({"queue": str(slurm["directory"])} if slurm else {}),
         "plan": local.id,
         "source_plan": plans[0],
         "snapshot": snapshot,

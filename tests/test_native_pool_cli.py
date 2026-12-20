@@ -106,7 +106,30 @@ class PoolCommands(unittest.TestCase):
         self.assertIn("Invalid Slurm memory mode", str(result))
         self.assertFalse(self.spool.exists())
 
+    def test_class_python_is_used_by_local_workers_and_replayed_offline(self):
+        python = self.root / "python for workers"
+        python.symlink_to(sys.executable)
+        self.config["classes"][0]["python"] = str(python)
+        self.prepare()
+        self.cli("local", self.spool)
+        report = self.cli("publish", self.spool)
+        (worker,) = report["workers"].values()
+        self.assertEqual(worker["python"], str(python))
+        python.unlink()
+        self.assertEqual(self.cli("inspect", report["id"]), report)
+
+    def test_class_python_requires_an_absolute_path(self):
+        for invalid in ("python", True, "/x\ny", ""):
+            with self.subTest(python=invalid):
+                self.config["classes"][0]["python"] = invalid
+                self.plan.write_text(json.dumps(self.config))
+                error = self.cli("prepare", self.plan, self.spool, code=2)
+                self.assertIn("absolute Python path", str(error))
+
     def test_batch_worker_dynamic_collection_and_offline_publication(self):
+        python = self.root / "cluster's python"
+        python.symlink_to(sys.executable)
+        self.config["classes"][0]["python"] = str(python)
         self.config["tasks"][0]["expand"] = True
         self.config.update(expand="choose.py", policy={"reuse": {"*": {"mode": "content"}}})
         (self.src / "choose.py").write_text(_EXPAND)
@@ -129,6 +152,7 @@ class PoolCommands(unittest.TestCase):
         self.assertEqual(report["reason"], "complete")
         self.assertEqual(report["status"], "succeeded")
         (job,) = report["jobs"]
+        self.assertEqual(job["worker_command"][0], str(python))
         self.assertEqual((job["job_id"], job["completed"]), (412, 2))
         worker = json.loads((self.spool / "slurm/412.log").read_text())
         self.assertEqual(job["worker_tokens"], [worker["worker"]])

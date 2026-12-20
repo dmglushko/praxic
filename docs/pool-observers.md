@@ -26,7 +26,11 @@ Substitute paths available to the allocated worker.
 
 In Python, pass the same mapping as `Task(..., probes=...)`. A task from
 an expansion can declare its own probes. Each new claim, including a retry
-or cache hit, gets a fresh reading. Use a [policy](policies.md) such as
+or cache hit, gets a fresh reading. While a matching producer is running,
+the worker remembers the match for the waiting task's CPU and device
+assignment. It can keep polling a producer in another pool without reading
+the probe paths each time. It checks again before accepting the result or
+launching after a failed producer. Use a [policy](policies.md) such as
 
 ```json
 {
@@ -45,7 +49,13 @@ or cache hit, gets a fresh reading. Use a [policy](policies.md) such as
   backend or plugins. A fingerprint alone cannot show which code ran.
 * `spack` takes a [bound manifest and ELF executable](instruments/spack.md).
   The worker checks the executable and current glibc resolution against
-  that manifest. The receipt includes the lock and verified file identities.
+  that manifest. Each claim records the verified file identities and the
+  lock digest. The queue stores the canonical lock once per digest. During
+  publication, Praxic copies the lock into the evidence store and lists its
+  digest in the manager run's `spack_locks`. A handoff checks these files
+  even if the submitting host never had the original worker paths.
+  Use revision `16483b7` to inspect experimental Spack receipts that
+  embedded the full lock in each event. This change leaves those stores intact.
   When the binary is a declared pool runtime, its digest must also agree
   with the frozen program. For a wrapper, supply the solver path and
   declare how the wrapper invokes it. Some Open MPI builds need `HOME`
@@ -54,7 +64,12 @@ or cache hit, gets a fresh reading. Use a [policy](policies.md) such as
 * `hwloc` needs [libhwloc](instruments/hwloc.md) on the allocation. It
   observes the task's CPU mask, core siblings and NUMA nodes. Include
   `hwloc.affinity` in `match` if placement must agree as well as topology.
-  For a multi-node step these probes describe the allocation worker's host.
+
+For a [multi-node step](pool-multinode.md) the allocation worker records
+the observations used to look up the request. Each launched rank also
+probes its own host and CPU mask. A missing required rank observation or
+a mismatch on a selected field prevents a successful result. A cache
+hit launches no ranks and preserves the producer's rank evidence.
 
 An unreadable library, stale Spack binding or unavailable requested hwloc
 probe fails that task with `probe_error` before a command or cache hit.

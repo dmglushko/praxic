@@ -58,6 +58,9 @@ def _references(row):
             )
             yield role, path, key
     elif kind in {"manager_run", "performance_check"}:
+        if kind == "manager_run":
+            for key in row.get("spack_locks", ()):
+                yield "spack_lock", None, key
         fields = (
             ("native", "plan", "receipts")
             if kind == "manager_run"

@@ -114,6 +114,25 @@ def parser():
     configure.add_argument("--jobs", type=int, help="Maximum concurrent stages (1 for serial)")
     configure.add_argument("--stage-seconds", type=int)
     configure.add_argument("--allocation-limit", type=int, help="Maximum concurrent pool workers")
+    configure.add_argument(
+        "--settings",
+        type=Path,
+        help="JSON object of pool settings: classes, partitions, slurm_memory, "
+        "slurm_mpi, sharing and study limits",
+    )
+    configure.add_argument("--max-allocations", type=int, help="Lifetime pool job budget")
+    configure.add_argument("--max-compute-seconds", type=int, help="Pool compute budget")
+    configure.add_argument("--max-storage-bytes", type=int, help="Pool output budget")
+    configure.add_argument(
+        "--partition",
+        action="append",
+        metavar="CLASS=NAME",
+        help="Slurm partition per worker class. Replaces the saved mapping.",
+    )
+    configure.add_argument("--slurm-memory", choices=["per_node", "per_cpu"])
+    sharing = configure.add_mutually_exclusive_group()
+    sharing.add_argument("--sharing", type=Path, help="Shared computation directory")
+    sharing.add_argument("--no-sharing", action="store_true", help="Leave shared computation")
     configure.add_argument("--policy", type=Path, help="Replace the policy from versioned JSON")
     configure.add_argument("--cpus", type=int, nargs="+", help="Change the worker CPU mask")
     history = actions.add_parser("history", help="List submissions and attempts for a saved plan")
@@ -252,6 +271,30 @@ WRITES = {
 }
 
 
+def _pool_settings(args):
+    """Collect pool settings from a JSON file and individual flags. None if absent."""
+    pool = {}
+    if args.get("settings"):
+        pool = parse(args["settings"].read_bytes())
+        require(isinstance(pool, dict), "Expected a JSON object of pool settings", "usage")
+    flags = {
+        "max_allocations": args.get("max_allocations"),
+        "max_compute_seconds": args.get("max_compute_seconds"),
+        "max_storage_bytes": args.get("max_storage_bytes"),
+        "slurm_memory": args.get("slurm_memory"),
+        "sharing": str(args["sharing"].absolute()) if args.get("sharing") else None,
+        "partitions": _named(args["partition"]) if args.get("partition") else None,
+    }
+    for key, value in flags.items():
+        if value is not None:
+            require(key not in pool, f"{key} appears in both --settings and a flag", "usage")
+            pool[key] = value
+    if args.get("no_sharing"):
+        require("sharing" not in pool, "sharing appears in both --settings and a flag", "usage")
+        pool["sharing"] = None
+    return pool or None
+
+
 def _named(items):
     result = {}
     for item in items:
@@ -334,16 +377,20 @@ def dispatch(store, study, command, **args):
                 stage_seconds=args["stage_seconds"],
                 allocation_limit=args.get("allocation_limit"),
                 policy=policy,
+                pool=_pool_settings(args),
             )
             record = saved.record
+            if record["engine"] == "native":
+                from .pool.experiments import SETTINGS
+
+                pool = {k: record["pool"][k] for k in SETTINGS if k in record["pool"]}
+                engine = {"allocation_limit": pool["allocation_limit"], "pool": pool}
+            else:
+                engine = {"jobs": record["jobs"]}
             return {
                 "id": saved.id,
                 "engine": record["engine"],
-                **(
-                    {"allocation_limit": record["pool"]["allocation_limit"]}
-                    if record["engine"] == "native"
-                    else {"jobs": record["jobs"]}
-                ),
+                **engine,
                 "policy": policy.digest,
             }
         if action == "history":

@@ -92,6 +92,7 @@ class Journal:
         self.spool = spool
         self.events = spool.directory / "events"
         self.state = state
+        self.state.observation_blobs = spool
         self.head = digest(canonical(state.manifest))
         self.length = 0
 

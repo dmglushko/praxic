@@ -6,12 +6,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic_evidence import dispatch, flow_cache
+from praxic_evidence import dispatch, flow_cache, tables
 from praxic_evidence.graph import View
 from praxic_evidence.policy import Policy
 from praxic_evidence.pool import Task, prepare
+from praxic_evidence.science import Science
 from praxic_evidence.store import METADATA, Error, Store, canonical, parse
 from praxic_evidence.workflow import Workflow
+from tests.record_damage import remove_record
 from tests.test_native_pool import CPU, OK, task
 
 NAMED = {"mode": "named", "cache_name": "reference"}
@@ -168,6 +170,60 @@ class NativeReuse(unittest.TestCase):
         warm = self.publish("warm", task("reader"), rule=READ)["reader"]
         self.assertEqual(warm["execution"], changed["execution"])
 
+    def test_content_refresh_only_pins_relevant_native_heads(self):
+        workflow = Workflow(self.store, "trial", "ordered", cwd=self.root)
+        workflow.step(**task("ordered").step, cache="use")
+        code = self.root / "source.py"
+        code.write_text("# old source")
+        cold = self.publish(
+            "old",
+            task("old"),
+            task("reader", NEW),
+            task("unrelated", OK + "\n"),
+            Task("changed", {**task("changed").step, "code": ["source.py"]}),
+            rule={"mode": "content"},
+        )
+        code.write_text("# updated source")
+        before, reader = cold["old"], cold["reader"]
+        sha = self.store.get(before["outputs"]["out"])["blob"]
+        (self.store.path / "blobs" / sha).unlink()
+        pool = self.prepare(
+            "new",
+            task("replace"),
+            task("reader", NEW),
+            Task("changed", {**task("changed").step, "code": ["source.py"]}),
+            policy=Policy(reuse={"*": REFRESH, "reader": {"mode": "read_only"}}),
+        )
+        cache = pool.manifest["cache"]
+        self.assertEqual(set(cache), {before["key"], reader["key"]})
+        self.assertEqual(
+            cache[before["key"]],
+            {"source": {"binding": before["binding"]}, "refresh_only": True, "outputs": {}},
+        )
+        self.assertIn("out", cache[reader["key"]]["outputs"])
+        nodes = self.finish(pool)["nodes"]
+        self.assertEqual(nodes["reader"]["execution"], reader["execution"])
+        self.assertEqual(
+            self.store.get(nodes["replace"]["binding"])["supersedes"], before["binding"]
+        )
+
+    def test_content_refresh_keeps_a_dynamic_branch_of_the_same_program(self):
+        branch = self.root / "expand.py"
+        branch.write_text(
+            "from praxic_evidence.pool import Task\n"
+            "def expand(task, outputs):\n"
+            f"    return [Task('child', {task('derive', NEW).step!r})]\n"
+        )
+        seed = task("seed", expand=True)
+        cold = self.publish("old", seed, rule={"mode": "content"}, expand=branch)
+        self.publish("other", task("unrelated", OK + "\n"), rule={"mode": "content"})
+        policy = Policy(reuse={"seed": {"mode": "fresh"}, "*": REFRESH})
+        pool = self.prepare("again", seed, policy=policy, expand=branch)
+        self.assertEqual(list(pool.manifest["cache"]), [cold["child"]["key"]])
+        child = self.finish(pool)["nodes"]["child"]
+        binding = self.store.get(child["binding"])
+        self.assertEqual(binding["supersedes"], cold["child"]["binding"])
+
     def test_named_hits_between_ordered_workflows_and_pools(self):
         workflow = Workflow(self.store, "trial", "ordered", cwd=self.root)
         first = workflow.step(**task("first").step, cache="use", cache_name="reference")
@@ -177,6 +233,68 @@ class NativeReuse(unittest.TestCase):
         second = self.publish("new", task("a", NEW), rule=REPLACE)["a"]
         result = workflow.step(**task("second").step, cache="read_only", cache_name="reference")
         self.assertEqual(second["execution"], result["execution"])
+
+    def test_compare_ordered_named_hit_without_inventing_a_manager_or_timing(self):
+        workflow = Workflow(self.store, "trial", "ordered", cwd=self.root)
+        conditions = {"variant": "original", "declared": {"variant": "nested"}}
+        first = workflow.step(
+            **task("first").step,
+            cache="use",
+            cache_name="reference",
+            conditions=conditions,
+            observed={
+                "architecture": "original",
+                "placement.cpus": [9],
+                "manager": "fake",
+                "elapsed_ns": 10,
+            },
+        )
+        original = self.store.get(first["request"])
+        pool = self.prepare("reader", task("a", NEW), rule=READ)
+        report = self.finish(pool)
+        shutil.rmtree(pool.directory)
+        self.publish("refresh", task("a", NEW), rule=REPLACE)
+        science = Science(self.store, study="review")
+
+        def compare(**criteria):
+            experiment = science.compare_runs(
+                [report["id"]],
+                node="a",
+                policy=Policy(comparison=criteria),
+                text="Review the original execution",
+                scope="trial",
+            )
+            return self.store.get(science[experiment]["table"]), science.manifest(experiment)
+
+        with patch("subprocess.Popen", side_effect=AssertionError("unexpected execution")):
+            table, doc = compare(fresh=False, match=["conditions.variant", "architecture"])
+            self.assertEqual(doc["metrics"][0]["eligible"], 1)
+            self.assertNotIn("elapsed_ns", doc["metrics"][1])
+            sample = doc["provenance"]["samples"][0]
+            self.assertTrue(sample["cached"])
+            self.assertFalse(sample["fresh"])
+            self.assertIsNone(sample["elapsed_ns"])
+            self.assertIsNone(sample["producer_submission"])
+            self.assertEqual(sample["producer_workflow"], original["workflow"])
+            self.assertEqual(sample["producer_step"], "first")
+            self.assertEqual(sample["producer_result"], first["result"])
+            self.assertEqual(sample["execution"], first["execution"])
+            self.assertEqual(sample["producer"], first["request"])
+            self.assertEqual(sample["facts"]["conditions"], conditions)
+            self.assertEqual(sample["facts"]["architecture"], "original")
+            self.assertEqual(sample["facts"]["argv"], original["argv"])
+            self.assertNotIn("elapsed_ns", sample["facts"])
+            for key in ("manager", "manager_version", "placement", "timer", "upstream"):
+                self.assertIsNone(sample["facts"][key])
+            self.assertIn(original["workflow"], table["parents"])
+            self.assertIn(first["result"], table["parents"])
+            self.assertEqual(compare()[1]["metrics"][0]["eligible"], 0)
+            self.assertEqual(
+                compare(fresh=False, match=["placement.cpus"])[1]["metrics"][0]["eligible"], 0
+            )
+            remove_record(self.store, first["result"])
+            with self.assertRaises(Error):
+                tables.read(self.store, table["id"])
 
     def test_refresh_after_cross_pool_reuse_replaces_the_shared_binding(self):
         sharing = self.root / "shared"

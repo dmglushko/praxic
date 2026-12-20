@@ -89,7 +89,11 @@ def _parents(runs, projection, document):
         # A cache hit's producing submission and a legacy execution's worker
         # need not be parents of the requesting graph.
         for sample in document["provenance"]["samples"]:
-            parents.update((sample["producer_submission"], sample["worker"]))
+            parents.add(sample["worker"])
+            if sample["producer_submission"] is None:
+                parents.update((sample["producer_workflow"], sample["producer_result"]))
+            else:
+                parents.add(sample["producer_submission"])
     return sorted(parents)
 
 

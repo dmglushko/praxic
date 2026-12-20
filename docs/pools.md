@@ -123,26 +123,31 @@ Keep the queue at its original absolute path until publication.
 
 ## Study budgets and cancellation
 
-Set either of the following positive integer limits in the plan. The
-worker reserves capacity in the same journal event that claims the work.
-Consequently a small remaining budget can serialize independent tasks.
+Set either or both positive integer limits in the plan. The journal
+records a reservation at claim time and any later grants to that attempt.
 
 * `max_compute_seconds` counts core-seconds. Each command reserves its
   deadline times its cores per node times its nodes. A decision uses one
-  core. The worker shortens the deadline to the remaining allowance and
-  returns unused time when the result arrives. Command time excludes
+  core. When capacity is tight, workers divide the remaining time among
+  ready tasks up to the pool's CPU capacity. A command or decision can
+  reclaim unused time as peers finish, up to its original deadline.
+  The estimate can still shorten a task's timeout. Command time excludes
   scheduler waits and idle workers. Cleanup after a deadline can take
   additional time. This limit cannot predict the cluster bill.
 * `max_storage_bytes` bounds new captures of declared outputs and the two
-  diagnostic streams. Repeated bytes count again for each capture. It
+  diagnostic streams. When reserving the maximum for every command would
+  prevent peers from starting, a worker requests the actual byte count
+  before writing each blob. Repeated bytes count again for each capture. It
   excludes staged inputs, reused results, scratch space, logs and journal
   metadata. Use a filesystem quota to limit total disk use.
 
 Lost attempts spend their reservations. If capture fails, the whole
 capture reservation can be charged because some outputs may already have
 been written. Check `budget` in the report for the limits, charges, active
-reservations and stop reason. When a study runs out of compute or storage,
-Praxic stops claiming work and the settled history can be published.
+reservations and stop reason. Using the last byte still permits decisions
+with remaining compute time. Reuse can still satisfy requests after
+either limit is reached. A miss cannot start an unfunded command. Publish
+the settled history to see which tasks finished or were cancelled.
 
 An exhausted allocation count leaves the run available for continuation.
 To raise that count, record a larger **total** and a reason. The original
@@ -253,7 +258,7 @@ keeps the binding used by its own followers.
 To share in-flight work, pass the same `sharing` directory to each
 `prepare` call or set that field in the JSON plans. Use a dedicated
 directory for one group of concurrent submissions in the same project
-and study. All workers must be able to read those queues and write to
+and study. All workers must be able to read and write those queues and
 the sharing directory. Keep them at their original paths until every
 submission has finished and published. Use a new directory for the next
 group. Workers never open the project database.
@@ -262,8 +267,8 @@ For an ordinary `content` miss a worker proposes its token and journal
 position before it starts a command. An identical request in another
 pool can wait without reserving CPUs and accept the producer's verified
 outputs. Named, fresh, refresh and allocation-local requests do not join
-this election. If a producer disappears, recover or sync its queue.
-An uncertain non-repeatable outcome blocks a duplicate launch. Publishing
+this election. A waiting follower [recovers a lost producer](pool-reuse.md#wait-for-a-producer-in-another-submission)
+in its original queue. An uncertain non-repeatable outcome blocks a duplicate launch. Publishing
 a follower first also imports a checked partial snapshot of its producer.
 
 `failure_mode` defaults to `fail_fast`. After observing a failure workers
@@ -298,8 +303,9 @@ Prepare on the evidence host. Supply an empty shared directory accessible
 at the same path to the submitter and workers. Use a private, trusted Linux
 filesystem with coherent reads, atomic hard links within a directory, rename
 and durable file and directory sync. Keep the SQLite project on local disk.
-Python, Praxic and the declared executables must be available at the same
-paths on compute nodes. The directory can contain sensitive code, arguments,
+Praxic and the declared executables must be available at the same
+paths on compute nodes. Each class can select its own
+[worker Python](pool-slurm.md#worker-python). The directory can contain sensitive code, arguments,
 inputs, outputs and logs.
 
 ```bash

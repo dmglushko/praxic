@@ -47,8 +47,9 @@ policy = Policy(reuse={
 The [ordered workflow](workflows.md) and native pools can use the same
 named results within a study. The fixed local file graph uses its own
 per-node cache scope and accepts only `fresh`, `content` and unnamed
-`read_only` rules. Comparing worker placements requires a producer with
-a manager receipt.
+`read_only` rules. A [comparison table](comparison-table.md) can follow a
+named hit back to an ordered workflow. It records the original step and
+worker. The requesting pool's placement only describes the request.
 
 ## Check what was reused
 
@@ -68,11 +69,14 @@ of the computation that actually produced its inputs.
 
 ## Preserve competing results
 
-Preparation freezes each reusable candidate and its output bytes. For a
-slot used only by refresh rules, the prior binding ID suffices. A refresh
-can replace a result whose old outputs are unavailable. Reopening the same
-submission keeps its original snapshot. Inside a pool, writers to one slot
-take turns. Each refresh launches its own command.
+Preparation freezes each reusable candidate and its output bytes. Content
+refreshes use the same candidate checks as content reads. The pool considers
+native producers for matching commands and possible dynamic branches, with
+matching executables and staged code. Ordered workflow bindings are available
+only by name. For a candidate used only by refresh rules, the prior binding
+ID suffices. A refresh can replace a result whose old outputs are unavailable.
+Reopening the same submission keeps its original snapshot. Inside a pool,
+writers to one slot take turns. Each refresh launches its own command.
 After a successful refresh, later requests can use its result. A failed
 command or failed branch decision leaves the previous binding in place.
 
@@ -87,3 +91,29 @@ An overlapping submission can still cite a pool-scoped producer through
 an explicit shared claim. Both submissions must belong to the same study
 and opt into the same sharing directory. Verification checks the original
 task and attempt token. The result remains outside ordinary study lookups.
+
+## Wait for a producer in another submission
+
+A follower never needs the producer's submitter, `pool recover` or
+`pool sync` to stop waiting. A waiting follower worker checks the producer
+queue at most once per `min(0.25, lease_seconds / 4)` seconds, using its own
+pool's lease. Its CPUs stay free for other ready tasks. The follower
+needs write access to the producer queue, because the producer journal
+remains the only authority over the shared claim.
+
+While it waits, a follower recovers the producer queue as a producer peer
+would. It first accepts a complete result left by a dead command. It fences
+a producer worker only if its process is gone on the same host or its
+heartbeats stop for the producer's `lease_seconds` on the follower's clock.
+A live producer worker keeps its claim however long its command runs.
+
+| Producer state | Follower behaviour |
+| --- | --- |
+| Ticket written, writer died before linking its start | The fencing event takes the ticket's position. The follower writes its own ticket and runs the command. |
+| Command running, worker lost | A `repeatable` task returns to `ready` and the follower runs it. Otherwise the producer task is `unknown_outcome` and the follower records `shared_unknown_outcome` without launching. |
+| Command succeeded, decision pending or running | The follower waits for a live producer worker. If none joins within one producer lease, it runs the command only when both tasks are `repeatable`. Otherwise it records `shared_unknown_outcome`. |
+| Command succeeded, decision failed or was cancelled | A new execution requires both tasks to be `repeatable`. Otherwise the follower records `shared_unknown_outcome`. |
+
+A follower does not wait for producer jobs that are still pending in Slurm.
+Resubmitting the producer afterwards is safe. Its result is no longer used
+by that follower.

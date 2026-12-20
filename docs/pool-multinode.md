@@ -86,8 +86,10 @@ explicit step options.
 On each node a small Praxic shim starts first. It records the rank, the
 Slurm node name, the job and step IDs, its CPU affinity and the names of
 the variables it passes on. It checks the command's executable against the
-frozen digest on that node, then replaces itself with the command in the
-shared staging directory. The command sees exactly the request environment
+frozen digest on that node and repeats the task's observations there (see
+[Observations on every node](#observations-on-every-node)). It writes its
+report, checks once more that the payload has not withdrawn the step, then
+replaces itself with the command in the shared staging directory. The command sees exactly the request environment
 (`LC_ALL`, `PATH`, the thread counts set to the task's cores and
 `CUDA_VISIBLE_DEVICES=-1`) plus the scheduler's own step and MPI wire-up
 variables. Those are names starting with `SLURM_`, `PMI_` or `PMIX_`, and
@@ -129,27 +131,109 @@ results, but the receipt shows which launcher ran each attempt. Memory is
 an admission reservation and is not part of the identity.
 
 Each attempt receipt contains one report per rank in `ranks`. A command
-counts as successful only if `srun` exited 0 and the reports show ranks
-`0` to `nodes - 1`, each on a distinct node, all in the worker's job and
-in one step, with no rank error. Otherwise the attempt is an
-`output_error` that names the problem. Published executions carry the
-same `ranks` list, and `pool inspect` checks it again offline together
-with the job's node count from the worker's join record.
+counts as successful only if `srun` exited 0 and the reports show:
+
+- ranks `0` to `nodes - 1`, each on a distinct node, with no rank error;
+- all ranks in the worker's job and in one ordinary step, whose ID is a
+  decimal number (never `batch`, `extern` or another special step);
+- exactly `cpus_per_rank` CPUs in each rank's affinity;
+- the declared rank observations, agreeing on every matched field.
+
+Otherwise the attempt is an `output_error` that names the problem, for
+example `rank 1 on node7 ran on 8 CPUs, not 4`. The exact CPU count needs
+Slurm to bind each task to its CPUs, with `TaskPlugin=task/affinity` or
+`task/cgroup`. Without binding every rank sees the whole node and no
+multi-node command can succeed.
+
+The receipt also has a `step_window`: the batch host's monotonic time just
+before `srun` started and when it ended, or `null` if it never started.
+Steps of one worker share a batch host, so their windows compare without
+clock skew. When a step finishes, its ranks must not share a CPU on any
+node with an earlier finished step of the same worker whose window
+overlaps its own, and they must not reuse that step's ID. The later step
+of such a pair becomes an `output_error` that names the shared CPUs. The
+earlier result is kept, because it was already accepted when it finished.
+
+Published executions carry the same `ranks` list. `pool inspect` replays
+the journal offline and checks all of the above again, with the job's node
+count from the worker's join record. Receipts written before `step_window`
+and rank CPU checks existed do not replay with this version.
 
 Expansion decisions of a multi-node task run on the batch host of a
 worker with the same node count, without `srun`, using one CPU and at most
 64 MiB. The node count only selects which workers may run the decision.
 
+## Observations on every node
+
+The worker still observes the batch host before it claims a task. That
+observation is the request's `observed` field and decides reuse, as for a
+single-node task. Each rank then repeats, on its own node and bound to its
+own CPUs:
+
+- the task's selected observers: `libraries`, `spack` and `hwloc`;
+- `architecture` and `cpu_model`, if the policy records them.
+
+The results are kept apart from the request, in each rank report's
+`observed` field. `hostname`, `affinity` and `slurm` describe one node by
+nature and are not repeated. Each rank stores its Spack lock by digest in
+the queue. Offline inspection checks each manifest against its own lock
+even if the batch host observed a different one. It verifies library and
+hwloc records as on the batch host, using the rank's CPU mask.
+
+A failed rank observation is a rank error, so the command does not start
+on that rank and the attempt fails. If the reuse policy matches a field
+that the ranks observe, for example `libraries.libmpi.so.40`, every rank
+must report the batch host's value. Otherwise the result becomes an
+`output_error` such as `rank 1 on node7 observed a different
+libraries.libmpi.so.40`, and it can never be reused for a matching
+request. A difference in a field the policy only records is kept in the
+reports and does not fail the attempt. `hwloc.affinity` and
+`hwloc.locality` follow each rank's own CPU binding, which Slurm chooses,
+so ranks are not compared on them. A match on all of `hwloc` compares the
+remaining fields, such as the topology and its digest.
+
+Rank observations run inside the step, so they count against its timeout.
+A reused result is chosen from the batch-host observation alone, because
+a reuse hit starts no ranks. The guarantee is about the producer: every
+one of its ranks agreed with its batch host on each matched field.
+
 ## Limits
 
 Peak memory and the out-of-memory verdict describe the `srun` process on
-the batch host, not the remote ranks. Per-task observers also describe the
-batch host. Use Slurm accounting for remote memory use.
+the batch host, not the remote ranks. Use Slurm accounting for remote
+memory use.
 
-If `srun` times out or is interrupted, the payload kills it and then runs
-`scancel JOB.STEP` with the `scancel` next to the pinned `srun`, for each
-step named in the rank reports. A step that never started a rank has no
-reported step ID to cancel. Ending the job always ends its steps.
+The CPU overlap check sees what each rank reported at its start. An
+interrupted or timed-out step can keep its CPUs after `srun` ended, until
+`scancel` takes effect. Slurm does not give those CPUs to another step
+meanwhile, but the check does not cover that interval.
+
+If the payload is interrupted, by `cancel --force`, the worker's walltime
+or the worker's death, it first withdraws the step by deleting
+`command.json`. A rank that has written its report but not yet passed its
+final check then exits without starting the command. The payload reads the
+reports and runs `scancel --quiet JOB.STEP` with the `scancel` next to the
+pinned `srun`, while `srun` is still running, and only then kills `srun`.
+After a timeout `srun` is killed first and the step is cancelled right
+after. Only a step ID taken from a valid report of the worker's own job is
+ever passed to `scancel`. A step that never wrote a report has no step ID
+to cancel, but its ranks cannot start the command after the withdrawal.
+Ending the job always ends its steps.
+
+The worker gives an interrupted multi-node payload 45 seconds after
+SIGTERM before it sends SIGKILL, instead of 2. Each `scancel` call may take
+15 seconds. If the payload still dies without removing `steps/TOKEN/`, the
+worker withdraws the step, cancels each reported step and removes the
+directory itself before it frees the claim's CPUs. When a peer or
+`pool sync` declares a worker lost, it does the same for that worker's
+running multi-node claims, without `scancel` if the job has already
+ended. A peer needs `scancel` at the same path as the lost worker's `srun`.
+
+The withdrawal relies on the shared file system showing a deleted
+`command.json` to a rank that opens it afterwards, like the other
+close-to-open guarantees below. A rank report that is not yet visible to
+the batch host leaves its step uncancelled. That step's ranks have already
+started the command and run until the step or job ends.
 
 Every node must see the pool directory at the same path, with coherent
 reads after a writer closes a file. Python, Praxic, the command and the
@@ -188,7 +272,8 @@ praxic --root "$project" --json pool publish "$queue"
 ```
 
 Add `partitions`, `slurm_memory` or class account options as the site
-requires. Expect `host.0` and `host.1` to differ. `env.*` should list only
+requires. Expect `host.0` and `host.1` to differ, and each rank's
+`affinity` to list exactly one CPU. `env.*` should list only
 the request environment and Slurm, PMI or PMIx variables. The attempt's
 `ranks` should name two nodes and one step. For an MPI program add
 `slurm_mpi` if the site needs it and run a small program such as a ring

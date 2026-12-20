@@ -315,6 +315,14 @@ Four smaller checks used the same storage arrangement.
   Cancelling the pool sent a filtered `USR1` request. The active command
   finished, its child never started and the batch job exited zero.
 
+Two more jobs tested rank evidence and interruption. A Python 3.11
+submitter selected a generic Python 3.13 interpreter for the two-node
+worker class. Both ranks recorded one CPU each and the same libc digest.
+The MPI sum again returned `2 3` with the same PMIx warning. A separate
+job ran two sleeping ranks. After both reported, `cancel(force=True)`
+interrupted the command. Slurm recorded a cancelled step and a clean
+batch exit. No step directory remained in the queue.
+
 The published snapshots matched offline inspection on a separate Linux
 host. Production-scale profiling and recovery during a network partition
 remain unmeasured.

@@ -98,6 +98,16 @@ def check_config(plan):
     for name, row in plan["classes"].items():
         wc = WorkerClass(**row)
         require(
+            wc.python is None
+            or (
+                nonempty(wc.python)
+                and Path(wc.python).is_absolute()
+                and Path(wc.python).name
+                and not any(c in wc.python for c in "\0\r\n")
+            ),
+            f"Supply an absolute Python path for worker class {name}",
+        )
+        require(
             nonempty(name)
             and wc.name == name
             and _capacity(wc)

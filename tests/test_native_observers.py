@@ -1,18 +1,20 @@
 """Use real worker-side probes and inspect their receipts without the original host."""
 
 import os
+import platform
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic_evidence import dispatch
+from praxic_evidence import dispatch, handoff, lineage, worker
+from praxic_evidence.graph import View
 from praxic_evidence.instruments import hwloc, spack
 from praxic_evidence.policy import Policy
-from praxic_evidence.pool import Task, WorkerClass, prepare
-from praxic_evidence.pool.state import State
+from praxic_evidence.pool import Task, WorkerClass, observers, planning, prepare, ranks, sharing
 from praxic_evidence.store import Error, Store, canonical, digest, parse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,7 +48,7 @@ class NativeObservers(unittest.TestCase):
         )
 
     def reject_claim(self, pool, damage):
-        state = State(pool.manifest)
+        state = pool.journal().state
         events = parse(canonical(pool._read().history))
         for event in events:
             if event["op"] == "start":
@@ -56,6 +58,42 @@ class NativeObservers(unittest.TestCase):
                 return
             state.apply(event)
         self.fail("No execution claim found")
+
+    def joined(self, pool, wid):
+        """Drive the worker loop one proposal at a time to count actual observations."""
+        journal = pool.journal()
+        identity = worker._identity(os.getpid())
+        cpus = CPUS[: journal.state.classes["cpu"].cores]
+        info = {
+            "host": platform.node(),
+            "pid": os.getpid(),
+            "class": "cpu",
+            "slurm": None,
+            "cpus": cpus,
+            "numa": [[0, cpus]],
+            "devices": [],
+            "memory": 512,
+            "boot_id": identity["boot_id"],
+            "start_ticks": identity["start_ticks"],
+            "facts": {},
+            "start_mono": time.monotonic_ns(),
+            "duration_ns": 60 * 10**9,
+        }
+        journal.append({"op": "join", "worker": wid, "at": time.time_ns(), "info": info})
+        return journal
+
+    def finish_failed(self, journal, claim):
+        journal.append(
+            {
+                "op": "finish",
+                "worker": claim["worker"],
+                "at": time.time_ns(),
+                "task": claim["task"],
+                "token": claim["token"],
+                "outcome": "error",
+                "result": {"error": "failed", "end": time.monotonic_ns()},
+            }
+        )
 
     def test_validate_task_probe_contract_before_work(self):
         for declaration in (
@@ -138,6 +176,65 @@ class NativeObservers(unittest.TestCase):
         self.assertTrue(nodes["next"]["fresh"])
 
     @unittest.skipUnless(len(CPUS) >= 2, "requires two logical CPUs")
+    def test_inflight_alias_probed_once_until_the_producer_finishes(self):
+        self.library.write_bytes(b"same")
+        pool = self.plan(
+            "local",
+            Task("a", STEP, probes=self.probes),
+            Task("b", STEP, probes=self.probes),
+            match=["libraries"],
+            cores=2,
+            failure_mode="continue_on_error",
+        )
+        wid = "1" * 32
+        log = self.joined(pool, wid)
+        producer = planning.proposal(log.state, wid)
+        log.append(producer)
+        with patch.object(observers, "collect", wraps=observers.collect) as probe:
+            for _ in range(5):
+                self.assertIsNone(planning.proposal(log.state, wid))
+                log.append({"op": "heartbeat", "worker": wid, "at": time.time_ns()})
+            self.assertEqual(probe.call_count, 1)
+            self.library.write_bytes(b"changed")
+            self.finish_failed(log, producer)
+            alias = planning.proposal(log.state, wid)
+            self.assertEqual(probe.call_count, 2)
+            self.assertEqual(alias["op"], "start")
+            self.assertNotEqual(producer["key"], alias["key"])
+
+    def test_cross_pool_alias_still_polls_and_rechecks_when_the_ticket_resolves(self):
+        self.library.write_bytes(b"same")
+        a, b = "1" * 32, "2" * 32
+        left, right = [
+            self.joined(
+                self.plan(
+                    run,
+                    Task("task", STEP, probes=self.probes),
+                    match=["libraries"],
+                    sharing=self.root / "shared",
+                ),
+                wid,
+            )
+            for run, wid in (("left", a), ("right", b))
+        ]
+        claim, _ = sharing.propose(left, a, (), sharing.Waits(0))
+        left.append(claim)
+        waits = sharing.Waits(0)
+        with patch.object(observers, "collect", wraps=observers.collect) as probe:
+            for _ in range(5):
+                self.assertEqual(sharing.propose(right, b, (), waits), (None, True))
+            self.assertEqual(probe.call_count, 1)
+            self.library.write_bytes(b"changed")
+            self.finish_failed(left, claim)
+            fence, _ = sharing.propose(right, b, (), waits)
+            self.assertEqual(fence["op"], "heartbeat")
+            right.append(fence)
+            self.assertEqual(probe.call_count, 2)
+            next_claim, _ = sharing.propose(right, b, (), waits)
+            self.assertEqual(next_claim["op"], "start")
+            self.assertNotEqual(claim["key"], next_claim["key"])
+
+    @unittest.skipUnless(len(CPUS) >= 2, "requires two logical CPUs")
     def test_probe_matches_coalesce_and_distinct_fingerprints_can_run(self):
         self.library.write_bytes(b"same")
         other = self.root / "other"
@@ -159,6 +256,26 @@ class NativeObservers(unittest.TestCase):
         self.assertEqual(sum(row["fresh"] for row in nodes.values()), 2)
 
     @unittest.skipUnless(Path("/usr/bin/ld.so").exists(), "requires glibc")
+    def test_remote_spack_lock_is_available_for_offline_replay(self):
+        self.enterContext(patch.dict(os.environ, {}, clear=True))
+        lock = ROOT / "examples/instruments/spack/glibc.lock"
+        binary = Path(STEP["argv"][0])
+        manifest = self.root / "rank.json"
+        manifest.write_bytes(canonical(spack.make_manifest(lock, binary)))
+        task = Task("a", STEP, probes={"spack": [str(manifest), str(binary)]})
+        pool = self.plan("rank", task, record=["spack"])
+        folder = pool.directory / "steps" / ("0" * 32)
+        folder.mkdir(parents=True)
+        observed = ranks._observe({"names": ["spack"], "probes": task.probes}, folder)
+        manifest.unlink()
+        row = {"rank": 1, "affinity": CPUS[:1], "observed": observed}
+        self.assertNotIn("spack_lock", observed["spack"])
+        ranks.check_observed(row, ["spack"], task, {}, pool)
+        observed["spack"]["packages"] = {}
+        with self.assertRaises(Error):
+            ranks.check_observed(row, ["spack"], task, {}, pool)
+
+    @unittest.skipUnless(Path("/usr/bin/ld.so").exists(), "requires glibc")
     def test_spack_manifest_checked_on_worker_and_reconstructed_from_archive(self):
         overrides = {k: "" for k in os.environ if k.startswith("LD_") or k == "GLIBC_TUNABLES"}
         self.enterContext(patch.dict(os.environ, overrides))
@@ -166,18 +283,48 @@ class NativeObservers(unittest.TestCase):
         binary = Path(STEP["argv"][0])
         manifest = self.root / "manifest.json"
         task = Task("a", STEP, probes={"spack": [str(manifest), str(binary)]})
-        pool = self.plan("spack", task, record=["spack"], match=["spack.spec_digest"])
+        pool = self.plan(
+            "spack",
+            task,
+            Task("b", STEP, probes=task.probes),
+            record=["spack"],
+            match=["spack.spec_digest"],
+        )
         data = spack.make_manifest(lock, binary)
         manifest.write_bytes(canonical(data))
         expected = spack.collect(manifest, binary)
         self.assertEqual(pool.run_local()["status"], "succeeded")
-        self.reject_claim(pool, lambda o: o["spack_lock"]["roots"].clear())
+        self.reject_claim(pool, lambda o: o.update(spack_lock="0" * 64))
+        sha = expected["lock_digest"]
+        refs = [e["observation"]["spack_lock"] for e in pool._read().history if "observation" in e]
+        self.assertEqual(refs, [sha, sha])
+        self.assertEqual(pool.blob(sha), canonical(data["spack_lock"]))
         manifest.unlink()
         with patch("subprocess.run", side_effect=AssertionError("unexpected loader")):
+            saved = pool.directory / "blobs" / sha
+            saved.write_bytes(b"damaged")
+            with self.assertRaises(Error):
+                pool.publish(self.store)
+            saved.write_bytes(canonical(data["spack_lock"]))
             result = pool.publish(self.store)
             self.assertEqual(result["nodes"]["a"]["facts"]["spack"], expected)
+            row = self.store.get(result["id"])
+            self.assertEqual(row["spack_locks"], [sha])
+            self.assertNotIn(b'"concrete_specs"', self.store.blob(row["native"]))
             shutil.rmtree(pool.directory)
             self.assertEqual(dispatch.inspect_run(self.store, result["id"]), result)
+            view = View(self.store)
+            links = list(lineage.references(view, [result["id"]]))
+            self.assertEqual([r["digest"] for r in links if r["role"] == "spack_lock"], [sha])
+            copy = self.root / "export"
+            handoff.rebuild(self.store, copy, snapshot=view.snapshot)
+            self.assertEqual(dispatch.inspect_run(Store(copy), result["id"]), result)
+            (self.store.path / "blobs" / sha).unlink()
+            with self.assertRaises(Error):
+                dispatch.inspect_run(self.store, result["id"])
+            with self.assertRaisesRegex(Error, "Missing archived file"):
+                handoff.rebuild(self.store, self.root / "missing", snapshot=view.snapshot)
+            self.store.put_blob(canonical(data["spack_lock"]))
         data["observed"]["libraries"]["libc.so.6"]["sha256"] = "0" * 64
         data.pop("spec_digest")
         data["spec_digest"] = digest(canonical(data))

@@ -600,12 +600,29 @@ class Project:
     def history(self, root):
         return report(self._plan(root).history())
 
-    def configure(self, root, *, jobs=None, stage_seconds=None, policy=None, allocation_limit=None):
+    def configure(
+        self,
+        root,
+        *,
+        jobs=None,
+        stage_seconds=None,
+        policy=None,
+        allocation_limit=None,
+        pool=None,
+    ):
+        """Derive a plan with new execution settings. A pool keeps its frozen materials.
+
+        ``pool`` maps settings such as ``classes``, ``partitions``,
+        ``slurm_memory``, ``slurm_mpi``, ``sharing`` and the study limits
+        (``max_allocations``, ``max_compute_seconds``, ``max_storage_bytes``,
+        ``max_tasks``, ``max_attempts``) to replacement values.
+        """
         plan = self._plan(root).configure(
             jobs=jobs,
             allocation_limit=allocation_limit,
             stage_seconds=stage_seconds,
             policy=Policy(**policy) if isinstance(policy, dict) else policy,
+            pool=pool,
         )
         return Plan(self, plan.id)
 
@@ -849,7 +866,24 @@ class Project:
 
         return compare(self._view(snapshot), self._id(before), self._id(after))
 
-    def reproduce(self, run, destination, *, snapshot, name, selections=(), resolve=None):
+    def reproduce(
+        self,
+        run,
+        destination,
+        *,
+        snapshot,
+        name,
+        selections=(),
+        resolve=None,
+        timeout=bindings.LAUNCH_TIMEOUT,
+        slurm=None,
+    ):
+        """Rerun a saved plan freshly on a scratch copy and compare its outputs.
+
+        Local workers run the copy unless ``slurm={"directory": queue}`` asks
+        for Slurm jobs that read a shared queue. The copy's database stays
+        local. ``timeout`` bounds the local launcher or the Slurm follow loop.
+        """
         from .differences import reproduce
 
         # A sender's index must not hide an external prerequisite before launch.
@@ -862,6 +896,8 @@ class Project:
                 name,
                 [self._id(s) for s in selections],
                 {self._id(k): v for k, v in (resolve or {}).items()},
+                timeout=timeout,
+                slurm=slurm,
             )
 
     def request(self, request):

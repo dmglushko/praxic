@@ -751,8 +751,10 @@ PMIx variables, so settings a program needs appear in `argv`. Revisit the
 allowlist if an MPI runtime needs another scheduler-provided variable.
 The fake Slurm tests include a missing rank report and a timed-out step.
 A two-node Open MPI reduction on DelftBlue returned the expected sum
-through PMIx. Remote memory accounting, step cleanup after killing the
-payload and multi-node GPU steps remain untested.
+through PMIx. In a separate two-node job, forced cancellation after both
+ranks reported left a cancelled Slurm step and an empty staging directory.
+The fake Slurm tests also kill a payload wrapper independently of its job.
+Remote memory accounting and multi-node GPU steps remain untested.
 
 ## D33. Keep the local runners and use native pools for distributed work
 
@@ -792,3 +794,34 @@ overlapping studies. A shared transactional service remains untested.
 The experimental native plan and receipt now include placement, budget
 and partial-publication fields. Use revision `c71f6f8` to inspect queues
 from the previous trial. Existing research data is left in place.
+
+## D34. Recover shared work and account for each active claim
+
+Killing a producer between ticket creation and its journal entry left a
+follower waiting indefinitely. Let a waiting worker recover the producer
+in the producer's own journal. That preserves the order of ownership and
+the evidence for a completed command. A follower must have write access
+to every queue in the group. A lost non-repeatable command can still
+require investigation. Revisit this arrangement if studies need to share
+results across trust boundaries.
+
+The original budget reservation could assign the entire capture allowance
+to one tiny command and then prevent a decision after an exact fit. The
+new journal grants additional time or bytes only to a current claim.
+Divide scarce compute time across ready work, return unused time at
+completion and reserve scarce storage before each write. An exact fit
+leaves decisions and lookups eligible when they have enough resources.
+This adds journal traffic and the initial time share can be too short
+when tasks have very different costs. Revisit the split with measurements
+of deadline failures and metadata cost on larger studies.
+
+An allocation that records a hit cannot supply the producer's private
+state. Resolve local children to the original execution in this queue
+and fail if there is none. Automatically rerunning a producer might
+repeat external effects. Recovery of a whole repeatable group remains
+untested.
+
+The experimental receipts now include reservation grants, references
+to Spack locks, worker interpreter paths and per-rank observations.
+Use revision `16483b7` to inspect the earlier trial. No existing research
+data was migrated.

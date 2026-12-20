@@ -20,8 +20,9 @@ from praxic_evidence.engines.scheduling import (
     split,
 )
 from praxic_evidence.pool import Resources, prepare
-from praxic_evidence.pool.state import LOCALITY_LOST
+from praxic_evidence.pool.state import LOCALITY_CACHED, LOCALITY_LOST
 from praxic_evidence.store import METADATA, Error, Store, canonical, parse
+from tests.test_native_evidence import CONTENT
 from tests.test_native_pool import CPUS, OK, task, wait_until
 from tests.test_native_scheduling import run, slot, state
 from tests.test_native_scheduling import task as view
@@ -264,6 +265,87 @@ class PoolPlacement(unittest.TestCase):
             report["nodes"]["child"]["allocation"]["worker"],
             report["nodes"]["parent"]["allocation"]["worker"],
         )
+
+    def test_imported_hit_cannot_supply_allocation_local_state(self):
+        cpu = WorkerClass("cpu", 1, 256)
+        first = self.pool([task("seed")], classes=[cpu], run="first", policy=CONTENT)
+        first.run_local()
+        first.publish(self.store)
+        child = task("after", deps=("seed",), resources=Resources(local_to="seed"))
+        warm = self.pool([task("seed"), child], classes=[cpu], policy=CONTENT)
+        self.assertEqual(warm.run_local()["failures"], {"after": LOCALITY_CACHED})
+        report = warm.publish(self.store)
+        self.assertTrue(report["nodes"]["seed"]["cached"])
+        self.assertFalse(report["nodes"]["after"]["attempts"])
+        self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
+    def test_worker_does_not_hold_a_local_cpu_needed_by_its_other_parent(self):
+        x, y = (WorkerClass(k, 1, 256, walltime=30) for k in ("x", "y"))
+        pool = self.pool(
+            [
+                task("a", resources=Resources(worker_class="x")),
+                task("c", deps=("a",), resources=Resources(worker_class="y")),
+                task("b", deps=("a", "c"), resources=Resources(local_to="a")),
+            ],
+            classes=[x, y],
+            limit=2,
+            idle_seconds=0,
+        )
+        report = pool.run_local(cpus=CPUS[:1], timeout=10)
+        self.assertEqual(report["failures"], {"b": LOCALITY_LOST})
+        self.assertEqual(report["statuses"]["c"], "succeeded")
+
+    @unittest.skipUnless(len(CPUS) >= 2, "needs two allocations")
+    def test_pin_survives_gap_before_the_next_allocation_is_requested(self):
+        x, y = (WorkerClass(k, 1, 256, walltime=30) for k in ("x", "y"))
+        pool = self.pool(
+            [
+                task("a", resources=Resources(worker_class="x")),
+                task("c", deps=("a",), resources=Resources(worker_class="y")),
+                task("b", deps=("a", "c"), resources=Resources(local_to="a")),
+            ],
+            classes=[x, y],
+            limit=2,
+            idle_seconds=0,
+        )
+        first = self.launch(pool, "x", CPUS[:1])
+        wait_until(lambda: pool.status()["statuses"]["a"] == "succeeded")
+        # No worker or scheduler is running c yet.
+        time.sleep(0.35)
+        self.assertIsNone(first.poll())
+        self.assertEqual(pool.plan()["launch"], ["y"])
+        second = self.launch(pool, "y", CPUS[1:2])
+        for proc in (first, second):
+            self.assertEqual(proc.wait(timeout=10), 0)
+        report = pool.publish(self.store)
+        self.assertEqual(report["status"], "succeeded")
+        placed = {k: v["allocation"]["worker"] for k, v in report["nodes"].items()}
+        self.assertEqual(placed["a"], placed["b"])
+        self.assertNotEqual(placed["b"], placed["c"])
+
+    @unittest.skipUnless(len(CPUS) >= 2, "needs two allocations")
+    def test_pin_to_same_pool_alias_follows_actual_producer(self):
+        x, y = (WorkerClass(k, 1, 256, walltime=30) for k in ("x", "y"))
+        pool = self.pool(
+            [
+                task("a", resources=Resources(worker_class="x")),
+                task("alias", resources=Resources(worker_class="y")),
+                task("b", deps=("alias",), resources=Resources(local_to="alias")),
+            ],
+            classes=[x, y],
+            limit=2,
+            policy=CONTENT,
+        )
+        first = self.launch(pool, "x", CPUS[:1])
+        wait_until(lambda: pool.status()["statuses"]["a"] == "succeeded")
+        second = self.launch(pool, "y", CPUS[1:2])
+        for proc in (first, second):
+            self.assertEqual(proc.wait(timeout=10), 0)
+        report = pool.publish(self.store)
+        self.assertTrue(report["nodes"]["alias"]["cached"])
+        placed = {k: v["allocation"]["worker"] for k, v in report["nodes"].items()}
+        self.assertEqual(placed["a"], placed["b"])
+        self.assertNotEqual(placed["alias"], placed["b"])
 
     def gated(self, *, idle_seconds):
         """``b`` needs the allocation of ``a`` and the output of ``c``, which waits for a file."""

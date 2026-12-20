@@ -4,12 +4,34 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .. import capture, experiments, worker
+from ..engines.scheduling import WorkerClass
 from ..graph import View
 from ..records import nonempty, require, typed
-from ..store import canonical, digest
-from . import Pool, Task, _freeze, _submit
+from ..store import Error, canonical, digest
+from . import Pool, Task, _freeze, _submit, spec
 from .spec import MIB
 from .state import State, check
+
+# Execution settings a derived plan may change. The task graph, decision
+# program, source files, artifacts and runtime pins stay frozen.
+SETTINGS = (
+    "allocation_limit",
+    "classes",
+    "partitions",
+    "slurm_memory",
+    "slurm_mpi",
+    "sharing",
+    "max_allocations",
+    "max_compute_seconds",
+    "max_storage_bytes",
+    "max_tasks",
+    "max_attempts",
+    "failure_mode",
+    "lease_seconds",
+    "idle_seconds",
+    "starvation_seconds",
+)
+MATERIALS = ("cwd", "files", "programs", "artifacts", "about", "expand")
 
 
 def create(science, text, *, tasks, scope, **options):
@@ -32,6 +54,54 @@ def create(science, text, *, tasks, scope, **options):
         },
     }
     return experiments._save(science, science.study, fields, parents)
+
+
+def settings(store, row, policy, changes):
+    """Return the pool fields of a derived plan. Validate them like a new recipe."""
+    frozen = sorted(changes.keys() & {*MATERIALS, "sources", "runtimes", "tasks"})
+    require(
+        not frozen,
+        f"Save a new plan to change frozen materials: {', '.join(frozen)}",
+        "invalid_argument",
+    )
+    unknown = sorted(set(changes) - set(SETTINGS))
+    require(not unknown, f"Unknown pool settings: {', '.join(unknown)}", "invalid_argument")
+    pool = row["pool"]
+    merged = {k: pool.get(k) for k in SETTINGS}
+    merged.update(changes)
+    merged["slurm_memory"] = merged["slurm_memory"] or "per_node"
+    classes = merged.pop("classes")
+    if isinstance(classes, dict):
+        classes = list(classes.values())
+    require(
+        isinstance(classes, (list, tuple)), "Supply worker classes as a list", "invalid_argument"
+    )
+    try:
+        classes = [WorkerClass(**c) if isinstance(c, dict) else c for c in classes]
+    except TypeError as exc:
+        raise Error("invalid_argument", f"Invalid worker class: {exc}") from exc
+    sharing = merged["sharing"]
+    if sharing is not None:
+        require(
+            isinstance(sharing, (str, Path))
+            and nonempty(str(sharing))
+            and Path(sharing).is_absolute()
+            and not Path(sharing).resolve().is_relative_to(store.path.resolve()),
+            "Supply an absolute sharing directory outside .praxic",
+            "invalid_argument",
+        )
+    config = spec.config(
+        row["study"],
+        "unscheduled",
+        classes,
+        merged.pop("allocation_limit"),
+        policy=policy,
+        **merged,
+    )
+    result = {k: v for k, v in config.items() if k not in {"study", "run_id", "policy"}}
+    # Keep the archived bytes and pins exactly. Only execution settings change.
+    result.update({k: pool[k] for k in MATERIALS})
+    return result
 
 
 def definition(source, row, run_id="unscheduled"):

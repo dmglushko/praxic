@@ -12,6 +12,17 @@ recorded policy observations against that receipt. The producer's task ID
 can differ from the selected task ID. A reused output has no new timing.
 Two published snapshots of one recovered execution still count it once.
 
+A pool can reuse a [named result](pool-reuse.md) from an ordered workflow.
+The table checks that workflow's completed step against the binding, original
+worker and execution. The sample identifies the workflow record, step name
+and result in `producer_workflow`, `producer_step` and `producer_result`.
+`producer_submission` is null. The sample keeps the requesting pool's
+placement separate from the producer's facts. Those facts include the
+original command, declared conditions and any recorded observations.
+Manager, placement, upstream manager keys and timer are unavailable.
+With `fresh=False` the execution can qualify once, but a rule requiring
+any of those missing facts remains ineligible.
+
 ## Link the decision and timings to a hypothesis
 
 Suppose `store` holds two fresh runs of the

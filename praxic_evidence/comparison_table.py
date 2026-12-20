@@ -2,11 +2,11 @@
 
 from dataclasses import asdict
 
-from . import dispatch, performance
+from . import dispatch, performance, workflow
 from .engines import valid_id
 from .graph import View
 from .policy import Policy
-from .records import require, typed
+from .records import nonempty, require, typed
 from .store import Error, canonical, digest, parse
 
 _SOLVERS = {"p1_solve_native": 1, "p2_solve_native": 2}
@@ -26,17 +26,21 @@ class _PoolReports:
         self.candidates = {}
         self.inspected = {r["id"]: r for r in reports if r["engine"] == "native"}
 
+    @property
+    def view(self):
+        if not isinstance(self.store, View):
+            self.store = View(self.store)
+        return self.store
+
     def origins(self, report, submission):
         if report["submission"] == submission:
             yield report
             return
         # A submission can have snapshots before and after an explicit retry.
         if submission not in self.candidates:
-            if not isinstance(self.store, View):
-                self.store = View(self.store)
             self.candidates[submission] = [
                 row["id"]
-                for row in self.store.related("manager_run", submission)
+                for row in self.view.related("manager_run", submission)
                 if row.get("submission") == submission and row.get("engine") == "native"
             ]
         for key in self.candidates[submission]:
@@ -52,9 +56,42 @@ class _PoolReports:
                 yield self.inspected[key]
 
 
+def _ordered_origin(view, study, job, request):
+    """A named hit can come from an ordered workflow with no manager submission."""
+    require(
+        job["cached"]
+        and nonempty(request.get("cache_name"))
+        and nonempty(request.get("workflow"))
+        and request["workflow"] in request["parents"]
+        and canonical(request.get("observed", {})) == canonical(job["facts"]),
+        "Inconsistent ordered producer",
+        "corrupt",
+    )
+    run = typed(view, request["workflow"], "workflow_run")
+    binding = typed(view, job["binding"], "cache_binding")
+    receipt = workflow._receipt(view, request)
+    result = receipt["step_result"]
+    # Native inspection already verified the captured bytes and original worker.
+    # Require the workflow's own completed step to cite that same binding.
+    require(
+        result
+        and result["study"] == run["study"] == request["study"] == study
+        and result["hit"] is None
+        and result["binding"] == binding["id"]
+        and result["execution"] == job["execution"] == (receipt["execution"] or {}).get("id")
+        and workflow._mapping(result) == binding["artifacts"]
+        and result["parents"]
+        == sorted({request["id"], job["execution"], binding["id"], *binding["artifacts"].values()}),
+        "Missing or inconsistent ordered producer receipt",
+        "corrupt",
+    )
+    return result
+
+
 def _pool_producer(store, study, report, node, job, request, pools):
     """A shared producer can have a different task ID, even in the same submission."""
-    require("pool" in request, "A comparison requires a producer with a manager receipt")
+    if "pool" not in request:
+        return request, _ordered_origin(pools.view, study, job, request), None
     submission = typed(store, request["pool"], "submission")
     require(
         submission["engine"] == "native"
@@ -207,7 +244,8 @@ def _solver(store, report, node, request, execution, row):
 def _sample(store, study, report, node, measurement, pools):
     job = report["nodes"][node]
     require(job.get("status", "succeeded") == "succeeded", "Select a successful task")
-    request, submission, placement = _producer(store, study, report, node, job, pools)
+    request, origin, placement = _producer(store, study, report, node, job, pools)
+    ordered = origin["kind"] == "step_result"
     execution = typed(store, job["execution"], "execution")
     require(
         job["fresh"] is (not job["cached"] and not job["duplicate"])
@@ -215,7 +253,7 @@ def _sample(store, study, report, node, measurement, pools):
         and execution["status"] == "succeeded"
         and execution["worker"] == job["worker"]
         and execution["request"] == request["id"]
-        and (job["cached"] or submission["id"] == report["submission"])
+        and (job["cached"] or origin["id"] == report["submission"])
         and canonical(job["elapsed_ns"])
         == canonical(execution["elapsed_ns"] if job["fresh"] else None),
         "Inconsistent execution or freshness",
@@ -225,12 +263,11 @@ def _sample(store, study, report, node, measurement, pools):
         placement.update(report["placement"])
     inputs, code = _files(request["inputs"]), _files(request["code"])
     facts = {
-        **job["facts"],
-        "manager": submission["engine"],
+        "manager": None if ordered else origin["engine"],
         "manager_version": report["version"] if job["fresh"] else None,
         "placement": placement,
-        "conditions": request["conditions"]["declared"],
-        "upstream": request["conditions"].get("upstream"),
+        "conditions": request["conditions"] if ordered else request["conditions"]["declared"],
+        "upstream": None if ordered else request["conditions"].get("upstream"),
         "inputs": inputs,
         "inputs_digest": digest(canonical(inputs)),
         "code": code,
@@ -240,7 +277,7 @@ def _sample(store, study, report, node, measurement, pools):
         "executable_target": request["executable_target"],
         "executable_digest": request["executable_digest"],
         "environment": request["environment"],
-        "timer": "command/monotonic_ns",
+        "timer": None if ordered else "command/monotonic_ns",
     }
     sample = {
         "manager_run": report["id"],
@@ -251,7 +288,7 @@ def _sample(store, study, report, node, measurement, pools):
         "scheduled_step": job["id"],
         "request": job["request"],
         "allocation": job["allocation"],
-        "producer_submission": submission["id"],
+        "producer_submission": None if ordered else origin["id"],
         "producer": request["id"],
         "worker": job["worker"],
         "execution": execution["id"],
@@ -261,6 +298,16 @@ def _sample(store, study, report, node, measurement, pools):
         "elapsed_ns": job["elapsed_ns"],
         "facts": facts,
     }
+    if ordered:
+        sample.update(
+            producer_workflow=request["workflow"],
+            producer_step=request["step"],
+            producer_result=origin["id"],
+        )
+    # Ordered observations are caller-supplied. A dotted key such as
+    # placement.cpus must not shadow a field derived from the receipt.
+    reserved = facts.keys() | sample.keys()
+    facts.update({k: v for k, v in job["facts"].items() if k.partition(".")[0] not in reserved})
     if measurement == "poisson-solver":
         return _solver(store, report, node, request, execution, sample)
     return sample

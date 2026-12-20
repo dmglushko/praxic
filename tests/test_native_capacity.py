@@ -1,0 +1,158 @@
+"""Admission when an allocation still holds a seat but cannot take more work."""
+
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from praxic_evidence.pool import Resources, WorkerClass, planning, prepare, slurm
+from praxic_evidence.store import Store
+from tests.test_native_pool import CPU, CPUS, OK, task, wait_until
+
+
+class Capacity(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.store = Store(self.root)
+        self.store.init()
+
+    def pool(self, tasks, classes, *, limit=2, budget=2):
+        return prepare(
+            self.store,
+            "experiment",
+            "trial",
+            tasks,
+            cwd=self.root,
+            directory=self.root / "trial",
+            classes=classes,
+            allocation_limit=limit,
+            max_allocations=budget,
+        )
+
+    @unittest.skipUnless(len(CPUS) >= 2, "needs a worker with two CPUs")
+    def test_fail_fast_while_an_expiring_worker_finishes_another_command(self):
+        release = self.root / "release"
+        slow = (
+            "from pathlib import Path\nimport time\n"
+            f"while not Path({str(release)!r}).exists(): time.sleep(0.01)\n" + OK
+        )
+        pool = self.pool(
+            [
+                task("slow", slow, resources=Resources(seconds=10)),
+                task("fail", "raise SystemExit(1)"),
+            ],
+            [WorkerClass("cpu", 2, 256, walltime=30, queue_delay=40)],
+        )
+        proc = pool.start_worker("cpu", cpus=CPUS[:2])
+        try:
+            wait_until(lambda: pool.status()["failures"])
+            status = pool.status()
+            self.assertTrue(status["stopped"])
+            self.assertFalse(status["complete"])
+            self.assertEqual(list(status["running"]), ["slow"])
+            self.assertEqual(pool.plan()["launch"], [])
+            with (
+                patch.object(slurm, "_launch") as submit,
+                patch.object(pool, "start_worker") as start,
+            ):
+                self.assertEqual(slurm.submit(pool)["reason"], "waiting")
+                self.assertTrue(pool.run_local(["cpu"])["stopped"])
+                submit.assert_not_called()
+                start.assert_not_called()
+        finally:
+            release.touch()
+            proc.wait(timeout=15)
+        self.assertEqual(pool.status()["status"], "failed")
+
+    def stop(self, pool):
+        pool.journal().append(
+            {"op": "cancel", "at": time.time_ns(), "reason": "done", "force": False}
+        )
+
+    def test_slurm_stops_between_requests_in_one_batch(self):
+        pool = self.pool([task("one"), task("two")], [CPU])
+
+        def stop(*args):
+            self.stop(pool)
+            return "SUBMITTED"
+
+        with patch.object(slurm, "_launch", side_effect=stop) as launch:
+            self.assertEqual(pool.plan()["launch"], ["cpu", "cpu"])
+            self.assertEqual(slurm.submit(pool)["reason"], "submitted")
+            launch.assert_called_once()
+
+    @unittest.skipUnless(len(CPUS) >= 2, "needs two local workers")
+    def test_local_stops_between_requests_in_one_batch(self):
+        pool = self.pool([task("one"), task("two")], [CPU])
+        start = pool.start_worker
+
+        def stop(*args, **kwargs):
+            self.stop(pool)
+            return start(*args, **kwargs)
+
+        with patch.object(pool, "start_worker", side_effect=stop) as launch:
+            self.assertEqual(pool.run_local(["cpu", "cpu"])["status"], "cancelled")
+            launch.assert_called_once()
+
+    def occupied(self, *, delay=0, job=None, flexible=False):
+        first = WorkerClass("a", 1, 128, walltime=30, queue_delay=delay, max_concurrent=1)
+        tasks = [task("first", resources=Resources(worker_class="a"))]
+        tasks.append(task("second", resources=Resources(worker_class=None if flexible else "cpu")))
+        pool = self.pool(tasks, [first, CPU])
+        journal = pool.journal()
+        wid = "1" * 32
+        info = {
+            "class": "a",
+            "host": "remote",
+            "pid": 42,
+            "slurm": job,
+            "cpus": [0],
+            "numa": [[0, [0]]],
+            "devices": [],
+            "memory": 128,
+            "boot_id": "test",
+            "start_ticks": 1,
+            "facts": {},
+            "start_mono": time.monotonic_ns(),
+            "duration_ns": 30 * 10**9,
+        }
+        journal.append({"op": "join", "worker": wid, "at": time.time_ns(), "info": info})
+        return pool, journal, wid
+
+    def check_last_seat(self, pool, journal):
+        self.assertEqual(pool.plan()["remaining_allocations"], 1)
+        self.assertEqual(pool.plan()["launch"], ["cpu"])
+        self.assertEqual(
+            planning.plan(journal.state, local_classes={"a", "cpu"})["launch"], ["cpu"]
+        )
+        with patch.object(slurm, "_launch", return_value="SUBMITTED") as launch:
+            self.assertEqual(slurm.submit(pool)["reason"], "submitted")
+            self.assertEqual(launch.call_args.args[-1], "cpu")
+
+    def test_draining_worker_holds_its_class_seat(self):
+        pool, journal, wid = self.occupied()
+        journal.append({"op": "drain", "worker": wid, "at": time.time_ns(), "reason": "signal"})
+        self.check_last_seat(pool, journal)
+
+    def test_expiring_worker_holds_its_class_seat_and_can_still_take_work(self):
+        pool, journal, wid = self.occupied(delay=40)
+        self.assertEqual(pool.plan()["starts"], [[wid, "first"]])
+        self.check_last_seat(pool, journal)
+
+    def test_flexible_work_can_use_another_class_while_cheapest_class_drains(self):
+        pool, journal, wid = self.occupied(flexible=True)
+        journal.append({"op": "drain", "worker": wid, "at": time.time_ns(), "reason": "signal"})
+        self.check_last_seat(pool, journal)
+
+    def test_exited_worker_awaiting_accounting_spends_only_one_lifetime_allocation(self):
+        job = {"job_id": 321, "name": "a-job"}
+        pool, journal, wid = self.occupied(job=job)
+        journal.append({"op": "leave", "worker": wid, "at": time.time_ns(), "reason": "signal"})
+        pending = {**job, "state": "SUBMITTED", "class": "a"}
+        with patch.object(slurm, "_read", return_value=[pending]):
+            plan = pool.plan()
+            self.assertEqual(pool.plan(["a"]), plan)
+            self.assertEqual(pool.plan(["a", "cpu"])["remaining_allocations"], 0)
+        self.assertEqual(plan["remaining_allocations"], 1)
+        self.assertEqual(plan["launch"], ["cpu"])

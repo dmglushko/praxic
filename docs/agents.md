@@ -20,7 +20,10 @@ journal. Use `pool plan`, `pool status` and `pool collect --expected FILE`
 for read-only checks. Compare the expected task IDs and outputs, inspect
 failed and zero-work jobs and retain all attempts. Use `pool sync` explicitly
 to refresh Slurm accounting. Investigate `unknown_outcome` before retrying.
-Only `pool submit` requests Slurm jobs. Use `pool publish DIRECTORY --partial`
+Use `science configure PLAN_ID --settings pool.json` to retarget a saved
+pool. Both `pool submit` and an explicit `slurm` option in
+[reproduction](experiments.md#save-a-native-pool) can request Slurm jobs.
+Use `pool publish DIRECTORY --partial`
 for a snapshot of successful branches. Use `pool extend DIRECTORY
 --max-allocations N --reason TEXT` before resuming an exhausted allocation
 budget. Use `pool cancel DIRECTORY --reason TEXT` to stop new claims and

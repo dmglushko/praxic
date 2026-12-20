@@ -174,7 +174,10 @@ def run(
     """Execute ``request`` once in this dedicated process and return its outcome.
 
     ``staging_root`` and ``command`` pass through to the staging worker, for
-    a trusted launcher that runs the request on other nodes.
+    a trusted launcher that runs the request on other nodes. Such a launcher
+    can add a ``stop()`` hook that ends its remote work on interruption,
+    before the launcher process is killed. The caller should allow the hook
+    time after SIGTERM before it sends SIGKILL.
 
     Raises ``Error`` before running anything if the process is not
     single-threaded or the placement is invalid. Otherwise returns::

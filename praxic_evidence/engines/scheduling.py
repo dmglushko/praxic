@@ -39,6 +39,8 @@ class WorkerClass:
     ``None`` promises only a single CPU, enough for a one-core NUMA task."""
     max_concurrent: int | None = None
     nodes: int = 1
+    python: str | None = None
+    """Interpreter path on this class's hosts, independent of the submitter."""
     # Slurm request options. Other suppliers ignore them.
     account: str | None = None
     qos: str | None = None
@@ -130,7 +132,10 @@ class State:
     for graph tasks. ``allocation_limit`` caps live plus pending workers and may
     change between calls. ``pending_allocations`` lists ``(class, expected
     start)`` for requested workers. ``observed_durations`` maps a task kind to
-    completed run times.
+    completed run times. ``draining_allocations`` gives the classes of active
+    allocations no longer accepting tasks, which are absent from ``slots``.
+    ``remaining_allocations`` is the lifetime budget left for new requests,
+    after counting pending workers.
     """
 
     now: float
@@ -143,6 +148,8 @@ class State:
     pending_allocations: tuple[tuple[str, float], ...] = ()
     classes: dict[str, WorkerClass] = field(default_factory=dict)
     observed_durations: dict[str, tuple[float, ...]] = field(default_factory=dict)
+    draining_allocations: tuple[str, ...] = ()
+    remaining_allocations: int | None = None
 
 
 @dataclass(frozen=True)
@@ -557,13 +564,31 @@ def _plan(view: _View) -> tuple[list[str], list[int], set[int]]:
     classes = state.classes
     slots = state.slots
     cap = state.allocation_limit
-    live = max(state.active_allocations, len(slots)) + len(state.pending_allocations)
+    live = max(state.active_allocations, len(slots) + len(state.draining_allocations))
+    live += len(state.pending_allocations)
+    budget = state.remaining_allocations
 
     def cost(c: WorkerClass):
         return (c.gpu, c.memory, c.cores, c.queue_delay, c.name)
 
     def delay(name: str) -> float:
         return classes[name].queue_delay if name in classes else 0.0
+
+    def expiring(slot: SlotView) -> bool:
+        return slot.remaining < delay(slot.worker_class) + policy.useful_seconds
+
+    # Pending and useful workers satisfy demand. Draining and expiring
+    # workers still occupy their class seats until they actually leave.
+    have = Counter(name for name, _ in state.pending_allocations)
+    unavailable = Counter(state.draining_allocations)
+    for slot in slots.values():
+        counts = unavailable if expiring(slot) else have
+        counts[slot.worker_class] += 1
+    capacity = {
+        c.name: max(0, c.max_concurrent - unavailable[c.name])
+        for c in classes.values()
+        if c.max_concurrent is not None
+    }
 
     # Demand per cheapest class, in worker-seconds and simultaneous workers.
     load: dict[str, float] = defaultdict(float)
@@ -576,7 +601,11 @@ def _plan(view: _View) -> tuple[list[str], list[int], set[int]]:
         if task.eligible is not None:
             continue
         estimate = view.eff[key]
-        options = [c for c in classes.values() if fits_class(task, c, estimate)]
+        options = [
+            c
+            for c in classes.values()
+            if capacity.get(c.name) != 0 and fits_class(task, c, estimate)
+        ]
         if not options:
             continue
         best = min(options, key=cost)
@@ -598,22 +627,15 @@ def _plan(view: _View) -> tuple[list[str], list[int], set[int]]:
             load[slot.worker_class] += (view.running_end(run) - now) / copies
             width[slot.worker_class] += 1 / copies
 
-    def expiring(slot: SlotView) -> bool:
-        return slot.remaining < delay(slot.worker_class) + policy.useful_seconds
-
-    have = Counter(name for name, _ in state.pending_allocations)
-    for slot in slots.values():
-        if not expiring(slot):
-            have[slot.worker_class] += 1
     target = {}
     for name, work in load.items():
-        if work <= 0:
+        if work <= 0 or capacity.get(name) == 0:
             continue
         typical = sum(queued[name]) / len(queued[name]) if queued[name] else 0.0
         by_work = math.ceil(work / (delay(name) + max(policy.useful_seconds, typical)))
         target[name] = max(1, min(math.ceil(width[name] - 1e-9), by_work))
-        if (limit := classes[name].max_concurrent) is not None:
-            target[name] = min(target[name], limit)
+        if name in capacity:
+            target[name] = min(target[name], capacity[name])
 
     # Seats under the cap: one per class with demand, then largest work per worker.
     def seat_key(name):
@@ -621,10 +643,11 @@ def _plan(view: _View) -> tuple[list[str], list[int], set[int]]:
         return (not starving, have[name] == 0, -oldest.get(name, 0.0), name)
 
     seats: Counter[str] = Counter()
+    seat_limit = cap if budget is None else min(cap, have.total() + budget)
     for name in sorted(target, key=seat_key):
-        if seats.total() < cap:
+        if seats.total() < seat_limit:
             seats[name] = 1
-    while seats.total() < cap:
+    while seats.total() < seat_limit:
         options = [n for n in target if seats[n] < target[n]]
         if not options:
             break
@@ -670,6 +693,8 @@ def _plan(view: _View) -> tuple[list[str], list[int], set[int]]:
 
     free = cap - live
     for name in [n for n in sorted(target, key=seat_key) for _ in range(seats[n] - count[n])]:
+        if budget is not None and len(launch) + len(drain) >= budget:
+            break
         if free > 0:
             launch.append(name)
             count[name] += 1

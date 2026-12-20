@@ -150,7 +150,7 @@ def _check_inputs(view, run, rows, resolve):
     return checks
 
 
-def reproduce(project, run, destination, snapshot, name, selections, resolve):
+def reproduce(project, run, destination, snapshot, name, selections, resolve, **options):
     from .project import Project
 
     require(snapshot, "Supply the trusted inventory pin")
@@ -158,7 +158,9 @@ def reproduce(project, run, destination, snapshot, name, selections, resolve):
     rows = [selection.load(view, key) for key in selections]
     sources = [_source(view, row, run) for row in rows]
     checks = _check_inputs(view, run, rows, resolve)
-    result = bindings.reproduce(project._science, run, destination, snapshot=snapshot, name=name)
+    result = bindings.reproduce(
+        project._science, run, destination, snapshot=snapshot, name=name, **options
+    )
     if not result["fresh"]:
         raise bindings.DiagnosticError("reproduction_failed", "Unconfirmed fresh producers", result)
     copy = Project(result["root"], study=view.get(run)["study"])
@@ -186,7 +188,7 @@ def reproduce(project, run, destination, snapshot, name, selections, resolve):
             "copy_snapshot": copy.snapshot(),
             "external": checks,
             "external_role": "verified_prerequisites_only",
-            "extent": "saved_local_run",
+            "extent": f"saved_{result['executor']}_run",
             "support_transferred": False,
         }
     )

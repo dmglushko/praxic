@@ -32,6 +32,8 @@ def verify_blobs(source, state, *, destination=None):
 
     for key in _materials(state.manifest):
         size(key)
+    for key in state.spack_locks:
+        size(key)
     for row in state.nodes.values():
         for attempt in row["attempts"]:
             run = (attempt.get("result") or {}).get("execution")
@@ -383,7 +385,7 @@ def _submission(source, key, plan):
     return sub
 
 
-def _fields(sub, nodes, native, status):
+def _fields(sub, nodes, native, status, spack_locks):
     return {
         "engine": "native",
         "version": 1,
@@ -391,6 +393,7 @@ def _fields(sub, nodes, native, status):
         "status": status,
         "nodes": {k: v["id"] for k, v in nodes.items()},
         "native": native,
+        **({"spack_locks": sorted(spack_locks)} if spack_locks else {}),
         "plan": sub["plan"],
     }
 
@@ -444,7 +447,7 @@ def _publish(store, sub, state, receipt):
         spool = Spool(owner["directory"])
         snapshot = parse(spool.blob(shared["native"]))
         check(snapshot["partial"] is True, "Expected a shared snapshot")
-        earlier = State(plan)
+        earlier = State(plan, blobs=spool)
         for event in snapshot["events"]:
             earlier.apply(event)
         producer = earlier.nodes[shared["task"]]
@@ -461,7 +464,13 @@ def _publish(store, sub, state, receipt):
     native = store.put_blob(canonical(receipt))
     with store.lock("workflow:" + sub["study"]), store.batch():
         nodes = _project(_Records(store, write=True), sub, state, partial=partial)
-        fields = _fields(sub, nodes, native, "partial" if partial else state.report()["status"])
+        fields = _fields(
+            sub,
+            nodes,
+            native,
+            "partial" if partial else state.report()["status"],
+            state.spack_locks,
+        )
         run = store.add(
             "manager_run", sub["study"], fields, parents=[sub["id"], *fields["nodes"].values()]
         )
@@ -483,7 +492,7 @@ def inspect_run(source, run):
             and type(receipt["partial"]) is bool,
             "Invalid pool receipt",
         )
-        state = State(plan)
+        state = State(plan, blobs=source)
         for event in receipt["events"]:
             state.apply(event)
         partial = receipt["partial"]
@@ -500,7 +509,9 @@ def inspect_run(source, run):
         report = state.report()
         checked = _Records(source, write=False)
         nodes = _project(checked, sub, state, partial=partial)
-        fields = _fields(sub, nodes, run["native"], "partial" if partial else report["status"])
+        fields = _fields(
+            sub, nodes, run["native"], "partial" if partial else report["status"], state.spack_locks
+        )
         expected = checked.add(
             "manager_run", sub["study"], fields, parents=[sub["id"], *fields["nodes"].values()]
         )

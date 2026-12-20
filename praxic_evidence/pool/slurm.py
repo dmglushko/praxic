@@ -208,7 +208,7 @@ def _launch(pool, jobs, worker_class):
     name = "px-" + secrets.token_hex(12)
     args = _arguments(pool.manifest, pool.directory.resolve(), worker_class, name)
     cmd = [
-        sys.executable,
+        pool.manifest["classes"][worker_class].get("python") or sys.executable,
         "-I",
         "-B",
         "-c",
@@ -642,6 +642,9 @@ def verify(report, workers, manifest, directory, *, partial=False, max_allocatio
             and name not in names
             and cls in manifest["classes"]
             and job["command"] == _arguments(manifest, directory, cls, name)
+            and nonempty(job["worker_command"][0])
+            and Path(job["worker_command"][0]).is_absolute()
+            and manifest["classes"][cls].get("python") in (None, job["worker_command"][0])
             and job["worker_command"][1:5] == ["-I", "-B", "-c", _BOOTSTRAP]
             and job["worker_command"][6:]
             == ["--json", "pool", "worker", str(directory), "--class", cls]
@@ -800,13 +803,19 @@ def _advance(pool, jobs):
     pending, budget = _pending(
         pool.manifest, status["workers"], jobs, status.get("budget", {}).get("max_allocations")
     )
-    if status["complete"]:
+    if status["complete"] or status.get("stopped"):
         return "waiting" if pending or active else "complete"
     # Planned retirements consume slots until sacct confirms their exit.
     free = pool.manifest["allocation_limit"] - len(active) - len(pending)
     wanted = limit_classes(pool.manifest, pool.plan(pending=pending)["launch"], pending, active)
     launches = wanted[: max(0, min(free, budget))]
-    for worker_class in launches:
+    for index, worker_class in enumerate(launches):
+        # Planning or an earlier sbatch call can overlap a stop on another host.
+        status = pool.status()
+        if status["complete"] or status.get("stopped"):
+            if index:
+                return "submitted"
+            return "waiting" if pending or active else "complete"
         state = _launch(pool, jobs, worker_class)
         if state != "SUBMITTED":
             return "unknown_outcome" if state == "UNKNOWN" else "submission_failed"

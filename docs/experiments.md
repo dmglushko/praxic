@@ -170,9 +170,48 @@ evidence. The default local queue lives under `PROJECT/pools/`. If you pass
 prepare a queue and manage workers separately. A published failed run
 appears in history even though `run` raises an error. Each history entry
 includes the queue directory and a `publications` mapping from run IDs to
-statuses. Reopening a published result by ID needs no queue. For a new
-policy or concurrency limit, use
-`saved.configure(policy=..., allocation_limit=...)` and a new run name.
+statuses. Reopening a published result by ID needs no queue.
+
+### Change execution settings
+
+`saved.configure(...)` saves a derived plan and leaves the original
+unchanged. Use a new run name for the derived plan. It accepts `policy=`,
+`allocation_limit=` and `pool=`, a mapping of replacement settings:
+
+```python
+cluster = saved.configure(pool={
+    "classes": [px.WorkerClass("cpu", 4, 8192, walltime=3600,
+                               python="/sw/python/3.12/bin/python3",
+                               account="lab")],
+    "partitions": {"cpu": "compute"},
+    "slurm_memory": "per_cpu",
+    "slurm_mpi": "pmix",
+    "sharing": None,
+    "max_allocations": 20,
+    "max_compute_seconds": 36000,
+})
+```
+
+The accepted keys are `allocation_limit`, `classes`, `partitions`,
+`slurm_memory`, `slurm_mpi`, `sharing`, `max_allocations`,
+`max_compute_seconds`, `max_storage_bytes`, `max_tasks`, `max_attempts`,
+`failure_mode`, `lease_seconds`, `idle_seconds` and `starvation_seconds`.
+`classes` replaces the whole list, and each initial task must still fit one
+class. `sharing=None` leaves shared computation. The derived plan is
+validated like a new recipe. The tasks, decision program, source files,
+artifacts and runtime pins are copied unchanged. A change to `files`,
+`sources`, `runtimes` or other frozen material is refused. Save a new plan
+for those.
+
+Local runs use the classes, limits and policy. They ignore partitions,
+accounts, the Slurm memory mode and the MPI type.
+
+From the command line, `science configure KEY --settings pool.json`
+reads the same mapping. The flags `--max-allocations`,
+`--max-compute-seconds`, `--max-storage-bytes`, `--slurm-memory`,
+`--partition CLASS=NAME` (repeatable, replaces the mapping), `--sharing DIR`
+and `--no-sharing` set single keys. The JSON `configure` operation takes
+`pool` as an object.
 
 For Slurm, call `saved.prepare_pool("batch-1", directory=queue)` on the
 evidence host. Start workers with [pool submit](pools.md#slurm).
@@ -180,9 +219,19 @@ evidence host. Start workers with [pool submit](pools.md#slurm).
 `project.publish_pool(queue, partial=True)` imports a snapshot for early
 analysis. Once the jobs settle, `project.publish_pool(queue)` imports
 the final run. Both return a `Run`. Use `run.report()` to distinguish a
-partial publication from a complete result. Reproduction on a local copy
+partial publication from a complete result. Reproduction on a copy
 requires a complete successful run and checks the dynamic task and
 output names before comparing bytes.
+
+Reproduction runs local workers unless you ask for Slurm. Pass
+`slurm={"directory": queue}` to `project.reproduce` or the JSON
+`reproduce` operation. The project copy and its SQLite database stay on
+the evidence host. Only `queue` must be on a filesystem shared with the
+compute nodes. The copy runs every task fresh and does not join a
+sharing directory. `slurm["pool"]` can change cluster settings of the
+copy, such as `partitions` or `classes`. `timeout` bounds the wait for the
+jobs, and `slurm["poll_seconds"]` sets the accounting interval (15 seconds
+by default). See [reproduce a run](bindings.md#reproduce-a-run-on-a-scratch-copy).
 
 `Science.pool_plan` accepts task objects and record IDs. Reopen it with
 `Science.open_experiment`. The JSON API accepts the same task and class

@@ -21,9 +21,8 @@ from ..engines.scheduling import split
 from ..instruments import slurm
 from ..records import require
 from ..store import Error, canonical, parse
-from . import observers, ranks, sharing
+from . import budget, observers, planning, ranks, sharing
 from . import slurm as submissions
-from .budget import CaptureLimit
 from .journal import Spool, commit, read
 from .spec import Task
 from .state import SECOND, check_captures, classify
@@ -35,7 +34,7 @@ _BOOT = (
 )
 
 
-def _spawn(data, log, *, child=False):
+def _spawn(data, log, *, child=False, python=None):
     """Pass even large manifests by private descriptor, never through a shell."""
     env = None
     if child:
@@ -47,7 +46,7 @@ def _spawn(data, log, *, child=False):
         f.write(canonical(data))
         f.seek(0)
         return subprocess.Popen(
-            [sys.executable, "-I", "-B", "-c", _BOOT, _SOURCE],
+            [python or sys.executable, "-I", "-B", "-c", _BOOT, _SOURCE],
             cwd="/",
             env=env,
             stdin=f,
@@ -86,7 +85,11 @@ def _execute(spool, data):
             req = a["request"]
             size = sum(len(spool.blob(f["blob"])) for f in (*req["code"], *req["inputs"]))
             require(size <= capture.MAX_TOTAL_FILE_BYTES, "Staged inputs exceed 256 MiB")
-            blobs = CaptureLimit(spool, a["storage_limit"]) if "storage_limit" in a else spool
+            blobs = (
+                budget.Allowance(spool, a)
+                if "storage_limit" in a or a.get("compute_limited")
+                else spool
+            )
             args = (
                 dict(req, id=a["key"]),
                 {"id": a["token"], "timeout_ms": a["timeout_ms"]},
@@ -116,7 +119,7 @@ def entry():
     if "claim" in data:
         _execute(Spool(path), data)
     else:
-        Pool(path).worker(**data)
+        work(Pool(path), **data)
 
 
 def _done(journal, name, result, *, missing="lost"):
@@ -125,6 +128,13 @@ def _done(journal, name, result, *, missing="lost"):
     a = state.running[name]
     if result is not None:
         try:
+            # Replay accepts no success that shared CPUs with an earlier step.
+            if (
+                "ranks" in result
+                and result["execution"]["status"] == "succeeded"
+                and (problem := state.rank_conflict(a, result))
+            ):
+                result = ranks.refuse(result, problem)
             if "execution" in result:
                 size = check_captures(result["execution"], lambda key: len(journal.spool.blob(key)))
                 if "storage_limit" in a:
@@ -199,6 +209,7 @@ def recover(pool, journal, *, finished_jobs=(), seen=None):
             while time.monotonic() < until and any(not pool.result(t).exists() for t in tokens):
                 time.sleep(0.01)
             journal.refresh()
+        steps = [a for a in state.running.values() if a["worker"] == wid]
         while wid in state.live and state.workers[wid]["heartbeat_ns"] == heartbeat:
             rescued = False
             for name, a in list(state.running.items()):
@@ -215,6 +226,9 @@ def recover(pool, journal, *, finished_jobs=(), seen=None):
                         "reason": "job ended" if terminal else "worker lost",
                     }
                 )
+        # A fenced multi-node step must not keep its CPUs or staging directory.
+        for a in steps:
+            _release(pool, state, a, cancel=not terminal)
 
 
 @contextmanager
@@ -296,6 +310,11 @@ def _numa_nodes(numa):
 
 def _allocation(state, worker_class, cpus, devices, seconds, numa=None):
     wc = state.classes[worker_class]
+    require(
+        wc.python in (None, sys.executable),
+        f"Start the {worker_class} worker with {wc.python}",
+        "placement_mismatch",
+    )
     allowed = os.sched_getaffinity(0)
     if mask := state.policy.cpus():
         allowed &= set(mask)
@@ -362,6 +381,7 @@ def _allocation(state, worker_class, cpus, devices, seconds, numa=None):
     return {
         **extra,
         "class": worker_class,
+        "python": sys.executable,
         "pid": pid,
         "host": platform.node(),
         "slurm": job,
@@ -390,7 +410,12 @@ def _launch(pool, state, name, log):
         )
     elif "launch" in a["request"]["conditions"]:
         # The payload's own environment is fixed. Only srun learns the job.
+        task = state.tasks[name]
         data["slurm"] = {
+            "observe": {
+                "names": ranks.observed_names(state.policy, task),
+                "probes": task.probes or {},
+            },
             "job_id": state.workers[a["worker"]]["slurm"]["job_id"],
             "memory_mode": pool.manifest.get("slurm_memory", "per_node"),
             "srun_env": ranks.srun_environment(),
@@ -398,14 +423,42 @@ def _launch(pool, state, name, log):
     return _spawn(data, log, child=True)
 
 
-def _stop(proc):
+def _stop(proc, grace=2):
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=2)
+            proc.wait(timeout=grace)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+
+
+def _claim(state, name, token):
+    """The claim that owns ``token``, also after it finished."""
+    a = state.running.get(name)
+    if a and a["token"] == token:
+        return a
+    return next((c for c in state.nodes[name]["attempts"] if c["token"] == token), None)
+
+
+def _grace(pool, token):
+    """A stopped multi-node wrapper still has to cancel its step and clean up."""
+    return ranks.STOP_SECONDS if ranks.step_folder(pool.directory, token).exists() else 2
+
+
+def _release(pool, state, a, *, cancel=True):
+    """Clean up after a multi-node wrapper that died before removing its step directory."""
+    if a is None or a["action"] != "execute" or "launch" not in a["request"]["conditions"]:
+        return
+    w = state.workers[a["worker"]]
+    ranks.release(
+        ranks.step_folder(pool.directory, a["token"]),
+        w["launcher"],
+        w["slurm"]["job_id"],
+        a["request"]["conditions"]["launch"]["nodes"],
+        ranks.srun_environment(),
+        cancel=cancel,
+    )
 
 
 def _poll(pool, journal, processes, abort):
@@ -414,33 +467,48 @@ def _poll(pool, journal, processes, abort):
     for token, (name, proc) in list(processes.items()):
         a = state.running.get(name)
         if not a or token != a["token"]:
-            _stop(proc)
+            _stop(proc, _grace(pool, token))
+            _release(pool, state, _claim(state, name, token))
             del processes[token]
             continue
         expired = now >= a["mono"] + a["timeout_ms"] * 10**6
+        if expired and not abort and a["action"] == "expand" and state.budget.extra_ms(a):
+            if budget.request(journal, a) is None:
+                continue
+            expired = now >= a["mono"] + a["timeout_ms"] * 10**6
         cause = abort or ("timeout" if expired and a["action"] == "expand" else None)
         if cause:
-            _stop(proc)
+            _stop(proc, _grace(pool, token))
         elif proc.poll() is None:
             continue
+        # Before the claim's CPUs are free again, end a step its wrapper left.
+        _release(pool, state, a)
         result = _result(pool, token)
         if _done(journal, name, result, missing=cause or "lost"):
             del processes[token]
 
 
-def _holding(state, wid, w, pending):
+def _holding(state, wid, w, pending, local_classes=None):
     """Stay for work pinned to this allocation while the pool can still progress."""
-    if not (state.running or pending):
+    if not (state.local or state.expanding) or state.stopped:
         return False
     available = state.available_ns(w, time.monotonic_ns() - w["start_mono"])
-    return any(
-        state.nodes[name]["status"] != "ready"
-        or state.tasks[name].resources.seconds * SECOND <= available
+    if not any(
+        name in state.expanding or state.tasks[name].resources.seconds * SECOND <= available
         for name in state.held().get(wid, ())
-    )
+    ):
+        return False
+    if state.running or pending:
+        return True
+    # A parent can be ready before the next submitter poll. Hold the
+    # allocation across this gap only if another worker can make progress.
+    plan = planning.plan(state, local_classes=local_classes)
+    return bool(plan["launch"] or any(owner != wid for owner, _ in plan["starts"]))
 
 
-def work(pool, worker_class, *, cpus=None, devices=None, seconds=None, numa=None):
+def work(
+    pool, worker_class, *, cpus=None, devices=None, seconds=None, numa=None, local_classes=None
+):
     """Run until completion, retirement or drain. Called in a dedicated allocation process."""
     journal = pool.journal()
     state = journal.refresh(check=True)
@@ -454,14 +522,16 @@ def work(pool, worker_class, *, cpus=None, devices=None, seconds=None, numa=None
     ledger = []
     mixed = len(state.classes) > 1
     lease = state.manifest["lease_seconds"]
+    # A follower rechecks a producer at the recovery cadence, not every poll.
+    waits = sharing.Waits(min(0.25, lease / 4))
     heartbeat, last_work, sweep = time.monotonic(), time.monotonic(), 0
     with (
         _signals() as signals,
         (pool.directory / "logs" / f"{wid}.log").open("xb", buffering=0) as log,
     ):
         while True:
-            if state.cancellation:
-                return {"state": "exited", "reason": "cancelled before admission"}
+            if state.stopped:
+                return {"state": "exited", "reason": "pool stopped before admission"}
             submissions.check_admission(pool, state, info)
             if journal.append(event):
                 break
@@ -514,7 +584,7 @@ def work(pool, worker_class, *, cpus=None, devices=None, seconds=None, numa=None
                     pending = ()
                 offer, waiting = None, False
                 if w["state"] == "active" and not state.complete:
-                    offer, waiting = sharing.propose(journal, wid, pending)
+                    offer, waiting = sharing.propose(journal, wid, pending, waits)
                 if offer:
                     if journal.append(offer) and offer["op"] == "start":
                         name = offer["task"]
@@ -531,25 +601,26 @@ def work(pool, worker_class, *, cpus=None, devices=None, seconds=None, numa=None
                         reason = "complete"
                     elif w["state"] == "draining":
                         reason = "drained"
-                    elif (
-                        state.ready
-                        and not state.running
-                        and not pending
-                        and (not state.waiting or now - last_work >= state.manifest["idle_seconds"])
-                    ):
-                        reason = "no compatible work"
-                    elif (
-                        now - last_work >= state.manifest["idle_seconds"]
-                        and (len(state.live) > 1 or pending)
-                        and not _holding(state, wid, w, pending)
-                    ):
-                        reason = "idle"
+                    else:
+                        idle = now - last_work >= state.manifest["idle_seconds"]
+                        if (
+                            state.ready
+                            and not state.running
+                            and not pending
+                            and (not state.waiting or idle)
+                        ):
+                            reason = "no compatible work"
+                        elif idle and (len(state.live) > 1 or pending):
+                            reason = "idle"
+                        if reason and _holding(state, wid, w, pending, local_classes):
+                            reason = None
                     if reason and journal.append(
                         {"op": "leave", "worker": wid, "at": time.time_ns(), "reason": reason}
                     ):
                         break
                 time.sleep(0.01 if processes else 0.03)
         finally:
-            for _, proc in processes.values():
-                _stop(proc)
+            for token, (name, proc) in processes.items():
+                _stop(proc, _grace(pool, token))
+                _release(pool, state, _claim(state, name, token))
     return {"worker": wid, **state.workers[wid]}

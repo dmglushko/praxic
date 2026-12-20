@@ -27,6 +27,7 @@ SECOND = 10**9
 LIVE = {"active", "draining"}
 LOCALITY_LOST = "local_to allocation ended"
 LOCALITY_UNFIT = "local_to allocation cannot host task"
+LOCALITY_CACHED = "local_to requires an execution in this pool. Use fresh for the upstream"
 
 
 def check(condition, message):
@@ -64,21 +65,9 @@ def _outcome(result, attempt, allocation):
         result = dict(result)
         size = result.pop("captured_bytes")
         check(type(size) is int and 0 <= size <= attempt["storage_limit"], "Invalid capture charge")
-    launch = attempt["request"]["conditions"].get("launch")
-    if launch is not None:
-        result = dict(result)
-        reports = result.pop("ranks")
-        check(isinstance(reports, list), "Missing rank reports")
-        for row in reports:
-            ranks.check_report(row)
-        numbers = [r["rank"] for r in reports]
-        check(
-            numbers == sorted(set(numbers)) and all(n < launch["nodes"] for n in numbers),
-            "Invalid rank reports",
-        )
-        if result["execution"]["status"] == "succeeded":
-            job = allocation["slurm"]["job_id"]
-            check(ranks.complete(reports, launch["nodes"], job) is None, "Incomplete job step")
+    if "launch" in attempt["request"]["conditions"]:
+        # State.check_ranks verifies these with the task, policy and earlier steps.
+        result = {k: v for k, v in result.items() if k not in ("ranks", "step_window")}
     run, proc = result["execution"], result["worker"]
     check(
         result.keys() == {"execution", "worker", "affinity", "peak_mib", "oom", "oom_kills", "end"}
@@ -92,6 +81,7 @@ def _outcome(result, attempt, allocation):
         and proc["start_ticks"] >= 0
         and _positive(proc["claimed_ns"])
         and nonempty(proc["python"])
+        and allocation.get("python", proc["python"]) == proc["python"]
         and nonempty(proc["package"])
         and type(result["peak_mib"]) is int
         and result["peak_mib"] >= 0
@@ -213,11 +203,12 @@ def _outcome(result, attempt, allocation):
 
 
 class State:
-    def __init__(self, manifest):
+    def __init__(self, manifest, *, blobs=None):
         self.manifest = manifest
         self.budget = Budget(manifest)
         self.cancellation = None
         self.exhausted = None
+        self.budget_skipped = None
         self.policy = spec.check_config(manifest)
         self.classes = {k: WorkerClass(**v) for k, v in manifest["classes"].items()}
         self.tasks = {}
@@ -230,12 +221,16 @@ class State:
         self.running = {}
         self.producing = {}
         self.followers = {}
+        self.waiting_probes = {}
+        self.observation_blobs = blobs
+        self.spack_locks = set()
         self.failed_keys = {}
         self.waiters = defaultdict(list)
         self.bindings = {k: v for k, v in manifest["cache"].items() if not v.get("refresh_only")}
         # Tasks that must share the allocation of an upstream, by upstream
         # and, once released, by the worker that ran it.
         self.local = defaultdict(list)
+        self.expanding = set()
         self.pins = defaultdict(list)
         self.workers = {}
         self.peaks = Counter()
@@ -296,16 +291,33 @@ class State:
             self.waiting.pop(name, None)
             row.update(status="ready", released_ns=now)
             self.ready[name] = None
+            if self.tasks[name].resources.local_to is None:
+                return
             if (wid := self.pinned(name)) is not None:
                 self.pins[wid].append(name)
                 self._check_pin(name)
+            elif not self.stopped:
+                # Imported artifacts cannot recreate an allocation's private state.
+                self.ready.pop(name)
+                self._fail(name, "failed", LOCALITY_CACHED, {})
 
     def pinned(self, name):
         """The worker a task must run on, once its local_to upstream has succeeded."""
         upstream = self.tasks[name].resources.local_to
         if upstream is None or self.nodes[upstream]["status"] != "succeeded":
             return None
-        return self.nodes[upstream]["allocation"]["worker"]
+        return self._producer_worker(upstream)
+
+    def _producer_worker(self, upstream):
+        row = self.nodes[upstream]
+        if "reuse" in row:
+            # A same-pool alias can be accepted by a worker other than
+            # the one that actually materialized this computation.
+            origin = row["reuse"]["source"].get("task")
+            if origin is None:
+                return None
+            row = self.nodes[origin]
+        return row["attempts"][-1]["worker"]
 
     def domains(self, wid):
         """CPU IDs of a worker grouped by NUMA node, in node order."""
@@ -359,8 +371,14 @@ class State:
         Nodes are kept in dependency order, so one pass finds every task
         behind a failure. A worker holding such work should not retire idle.
         """
+        result = defaultdict(list)
+        # A decision may run on a different worker and return local children.
+        # Keep the actual producer until the new dependencies are known.
+        for name in self.expanding:
+            if (wid := self._producer_worker(name)) is not None:
+                result[wid].append(name)
         if not self.local:
-            return {}
+            return result
         dead = set()
         for name, row in self.nodes.items():
             status = row["status"]
@@ -373,11 +391,12 @@ class State:
                 or (status == "waiting" and any(p in dead for p in self.tasks[name].dependencies))
             ):
                 dead.add(name)
-        result = defaultdict(list)
         for upstream, consumers in self.local.items():
             if self.nodes[upstream]["status"] != "succeeded":
                 continue
-            wid = self.nodes[upstream]["allocation"]["worker"]
+            wid = self._producer_worker(upstream)
+            if wid is None:
+                continue
             for name in consumers:
                 status = self.nodes[name]["status"]
                 if status in ("waiting", "ready", "blocked") and name not in dead:
@@ -395,9 +414,32 @@ class State:
         )
 
     def affordable(self, name):
-        return self.budget.available(
+        if not self.shortfall(name):
+            return True
+        if self.running or self.nodes[name]["status"] == "deciding":
+            return False
+        # A cache lookup costs no command time or output capacity. A miss
+        # must be recorded so it cannot hide another ready task's hit.
+        rules = self.policy.reuse
+        mode = rules.get(self.tasks[name].step["name"], rules.get("*", {})).get("mode")
+        return (
+            mode == "read_only"
+            or (mode in ("content", "named") and bool(self.bindings))
+            or (mode == "content" and bool(self.manifest.get("sharing")))
+        )
+
+    def shortfall(self, name):
+        return self.budget.shortfall(
             self.tasks[name].resources, self.nodes[name]["status"] == "deciding"
         )
+
+    def _parallelism(self, claim):
+        if (self.budget.compute is None and self.budget.storage is None) or not self.ready:
+            return 1
+        # Bound competing reservations by the worker capacity of the pool.
+        slots = self.manifest["allocation_limit"] * max(w.cores for w in self.classes.values())
+        free = slots - sum(len(a["cpus"]) for a in self.running.values())
+        return max(1, min(len(self.ready) + 1, free // len(claim["cpus"])))
 
     @property
     def complete(self):
@@ -490,16 +532,17 @@ class State:
             # A positive remainder can still be too small to start even one
             # millisecond on the fewest cores required by any ready task.
             if (
-                self.budget.compute is not None
+                (self.budget.compute is not None or self.budget.storage is not None)
                 and not self.running
-                and self.ready
+                and (self.ready or self.budget_skipped)
                 and not self.stopped
                 and not any(map(self.affordable, self.ready))
             ):
-                self.exhausted = "compute_budget"
+                self.exhausted = self.budget_skipped or self.shortfall(next(iter(self.ready)))
             self.history.append(event)
             if event["op"] != "heartbeat":
                 self.followers.clear()
+                self.waiting_probes.clear()
 
         return accept
 
@@ -561,7 +604,16 @@ class State:
         if op == "heartbeat":
             check(event.keys() == keys, "Invalid heartbeat")
             return partial(w.update, heartbeat_ns=now)
-        if op in ("start", "reuse", "miss", "block", "probe_error"):
+        if op == "grant":
+            claim = self.running[event["task"]]
+            check(
+                event.keys() == keys | {"task", "token", "unit", "amount"}
+                and claim["token"] == event["token"]
+                and claim["worker"] == wid,
+                "Budget increment on a superseded attempt",
+            )
+            return self.budget.grant(claim, event["unit"], event["amount"])
+        if op in ("start", "reuse", "miss", "block", "probe_error", "budget_skip"):
             return self._check_start(event, w)
         if op == "finish":
             name, outcome, result = event["task"], event["outcome"], event["result"]
@@ -616,6 +668,10 @@ class State:
         w = event["info"]
         wc = self.classes[w["class"]]
         cpus, devices = w["cpus"], w["devices"]
+        check(
+            wc.python is None or w.get("python") == wc.python,
+            "Worker used a different Python interpreter",
+        )
         check(
             _token(wid)
             and wid not in self.workers
@@ -750,11 +806,14 @@ class State:
         task = self.tasks[name]
         observed = None
         if names := observers.selected(self.policy, task):
+            check("spack" not in names or self.observation_blobs is not None, "Missing Spack blobs")
             args = names, task, event["cpus"], self.manifest["programs"]
             if collect:
-                observation = observers.collect(*args)
+                observation = self.waiting_probes.get(observers.assignment(event))
+                if observation is None:
+                    observation = observers.collect(*args, blobs=self.observation_blobs)
             else:
-                observers.verify(observation, *args)
+                observers.verify(observation, *args, blobs=self.observation_blobs)
             event["observation"] = observation
             if "error" in observation:
                 event.update(op="probe_error")
@@ -789,6 +848,8 @@ class State:
                 event.update(op="block", producer=self.failed_keys[slot])
             elif policy["cache"] == "read_only":
                 event.update(op="miss")
+        if event["op"] == "start" and not self.running and (reason := self.shortfall(name)):
+            event.update(op="budget_skip", error=reason)
         return event, req, policy
 
     def _check_start(self, event, w):
@@ -828,10 +889,11 @@ class State:
             name, wid, cpus, devices, observation=event.get("observation")
         )
         expected.update(at=event["at"], mono=event["mono"])
-        if expected["op"] == "start" and event["op"] in ("reuse", "miss"):
+        if expected["op"] in ("start", "budget_skip") and event["op"] in ("reuse", "miss"):
             from .sharing import eligible
 
             check(eligible(self.manifest, self.tasks[name], req), "Sharing disabled for request")
+            expected.pop("error", None)
             if event["op"] == "reuse":
                 source = event["source"]
                 shared = source["shared"]
@@ -862,7 +924,7 @@ class State:
                 )
                 expected.update(op="miss", error="shared_unknown_outcome", uncertain=ref)
         if expected["op"] == "start":
-            check(self.affordable(name), "Study budget exhausted")
+            check(not self.shortfall(name), "Study budget exhausted")
             token = event["token"]
             check(_token(token) and token not in self.tokens, "Invalid claim")
             expected["token"] = token
@@ -884,6 +946,12 @@ class State:
         row = self.nodes[name]
         w["last_mono"] = event["mono"]
         del self.ready[name]
+        if "spack_lock" in event.get("observation", {}):
+            self.spack_locks.add(event["observation"]["spack_lock"])
+        if event["op"] == "budget_skip":
+            self.budget_skipped = event["error"]
+            row.update(status="cancelled", error=event["error"])
+            return
         if event["op"] == "probe_error":
             self._fail(name, "failed", "probe_error: " + event["observation"]["error"], w)
             return
@@ -934,7 +1002,9 @@ class State:
         claim["deadline"] = w["start_mono"] + w["duration_ns"]
         limit = 30000 if decision else row["request"]["timeout_ms"]
         claim["timeout_ms"] = min(limit, (claim["deadline"] - event["mono"]) // 10**6)
-        self.budget.reserve(claim, self.tasks[name].resources)
+        self.budget.reserve(
+            claim, self.tasks[name].resources, self._parallelism(claim), active=len(self.running)
+        )
         row["decisions" if decision else "attempts"].append(claim)
         self.running[name] = claim
         row["status"] = "running"
@@ -942,9 +1012,11 @@ class State:
     def _success(self, name, now):
         row = self.nodes[name]
         if self.tasks[name].expand and "children" not in row:
+            self.expanding.add(name)
             row.update(status="deciding", released_ns=now)
             self.ready[name] = None
         else:
+            self.expanding.discard(name)
             row.update(status="succeeded", finished_ns=now)
             slot = flow_cache.pool_slot(row["request"], row["key"])
             # A failed decision must not turn a failed logical stage into
@@ -974,6 +1046,7 @@ class State:
                 self._release(child, now)
 
     def _fail(self, name, status, reason, allocation):
+        self.expanding.discard(name)
         row = self.nodes[name]
         row.update(status=status, error=reason)
         allocation.setdefault("failed_tasks", []).append(name)
@@ -999,6 +1072,74 @@ class State:
             return self.validate(result["children"])
         else:
             _outcome(result, attempt, self.workers[attempt["worker"]])
+            if "launch" in attempt["request"]["conditions"]:
+                self.check_ranks(attempt, result)
+        return None
+
+    def check_ranks(self, attempt, result):
+        """Rank reports, their own observations and the step's CPUs, live and on replay."""
+        launch = attempt["request"]["conditions"]["launch"]
+        reports, window = result["ranks"], result["step_window"]
+        run = result["execution"]
+        task = self.tasks[attempt["task"]]
+        names = ranks.observed_names(self.policy, task)
+        check(isinstance(reports, list), "Missing rank reports")
+        for row in reports:
+            ranks.check_report(row)
+            if "observed" in row:
+                ranks.check_observed(
+                    row, names, task, self.manifest["programs"], self.observation_blobs
+                )
+        numbers = [r["rank"] for r in reports]
+        check(
+            numbers == sorted(set(numbers)) and all(n < launch["nodes"] for n in numbers),
+            "Invalid rank reports",
+        )
+        started = run.get("started_monotonic_ns")
+        check(
+            (window is None and not reports and started is None)
+            or (
+                isinstance(window, list)
+                and len(window) == 2
+                and all(_positive(t) for t in window)
+                and attempt["mono"] <= window[0] <= window[1] <= result["end"]
+                and (
+                    started is None
+                    or (window[0] <= started and window[1] == started + run["elapsed_ns"])
+                )
+            ),
+            "Invalid step window",
+        )
+        if run["status"] == "succeeded":
+            job = self.workers[attempt["worker"]]["slurm"]["job_id"]
+            match = ranks.matched(attempt["request"])
+            check(
+                ranks.complete(reports, launch, job, names, match) is None,
+                "Incomplete job step",
+            )
+            check(self.rank_conflict(attempt, result) is None, "Concurrent steps shared CPUs")
+
+    def rank_conflict(self, attempt, result):
+        """Why a step shared CPUs with an earlier finished step of its worker, or None.
+
+        The later of two overlapping steps is the one refused. Both windows
+        come from the same batch host, so they compare without clock skew.
+        """
+        window, reports = result.get("step_window"), result.get("ranks")
+        if not window or not reports:
+            return None
+        for row in self.nodes.values():
+            for other in row["attempts"]:
+                prior = other.get("result")
+                if (
+                    other["worker"] == attempt["worker"]
+                    and other["token"] != attempt["token"]
+                    and isinstance(prior, dict)
+                    and prior.get("step_window")
+                ):
+                    problem = ranks.overlap(reports, window, prior["ranks"], prior["step_window"])
+                    if problem:
+                        return problem
         return None
 
     def _end(self, name, outcome, now, result=None, children=None):
@@ -1006,19 +1147,14 @@ class State:
         self.budget.settle(a, result)
         if outcome in ("storage_budget", "compute_budget"):
             self.exhausted = outcome
-        elif not self.running:
-            if self.budget.storage is not None and self.budget.used_bytes >= self.budget.storage:
-                self.exhausted = "storage_budget"
-            if (
-                self.budget.compute is not None
-                and self.budget.compute - self.budget.used_ns < 10**6
-            ):
-                self.exhausted = "compute_budget"
         row, task = self.nodes[name], self.tasks[name]
         w = self.workers[a["worker"]]
         expanding = a["action"] == "expand"
         if result is not None:
             w["last_mono"] = max(w["last_mono"], result["end"])
+            for rank in result.get("ranks", ()):
+                if "spack" in rank.get("observed", {}):
+                    self.spack_locks.add(rank["observed"]["spack"]["lock_digest"])
         a.update(status=outcome, finished_ns=now, result=result)
         if children is not None:
             row["children"] = [t.id for t in children]
@@ -1097,6 +1233,7 @@ class State:
         return {
             "status": status,
             "complete": self.complete,
+            "stopped": self.stopped,
             "cancellation": self.cancellation,
             "budget": {**self.budget.report(), "exhausted": self.exhausted},
             "counts": dict(counts),

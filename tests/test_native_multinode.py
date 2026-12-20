@@ -3,16 +3,21 @@
 import json
 import os
 import shlex
+import signal
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from praxic_evidence import capture
 from praxic_evidence.engines import scheduling
 from praxic_evidence.policy import Policy
-from praxic_evidence.pool import Resources, Task, WorkerClass, ranks, spec
-from praxic_evidence.store import Error, Store
+from praxic_evidence.pool import Pool, Resources, Task, WorkerClass, ranks, spec
+from praxic_evidence.store import Error, Store, canonical
 from tests.cli import cli_process, run_cli
 
 _SBATCH = """
@@ -50,8 +55,9 @@ print(Path(__file__).with_name('account').read_text())
 """
 
 # --export=NONE: each rank sees only what slurmstepd and the MPI plugin provide.
+# Each call is a new step with its own block of CPUs, bound like task/affinity.
 _SRUN = """
-import json, os, subprocess, sys
+import fcntl, json, os, subprocess, sys, time
 from pathlib import Path
 here = Path(__file__).parent
 args = sys.argv[1:]
@@ -60,16 +66,36 @@ options = dict(a[2:].split('=', 1) if '=' in a else (a[2:], True) for a in args[
 command = args[split:]
 with (here / 'srun.calls').open('a') as f:
     print(json.dumps({'options': options, 'command': command, 'env': sorted(os.environ)}), file=f)
+(here / 'srun.pid').write_text(str(os.getpid()))
 assert options['export'] == 'NONE' and options['exclusive'] is True
+with (here / 'steps').open('a+') as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    f.seek(0)
+    step = len(f.read())
+    f.write('x')
+cores = int(options['cpus-per-task']) + (here / 'wide').exists()
+# The payload binds srun to its claim. Slurm places ranks from the whole node.
+available = json.loads((here / 'node-cpus').read_text())
+block = 0 if (here / 'overlap').exists() else step
+cpus = {available[(block * cores + i) % len(available)] for i in range(cores)}
 ranks = int(options['ntasks'])
 skip = (here / 'skip-rank').exists()
+mutate = here / 'mutate'
 procs = []
 for rank in range(ranks):
     if skip and rank:
         continue
+    if rank and mutate.exists():
+        # Rank 1 runs on a node where a probed library differs.
+        report = Path(options['chdir']) / 'ranks' / '0'
+        for _ in range(3000):
+            if report.exists():
+                break
+            time.sleep(0.01)
+        Path(mutate.read_text()).write_text('another build')
     env = {
         'SLURM_JOB_ID': os.environ['SLURM_JOB_ID'],
-        'SLURM_STEP_ID': '0',
+        'SLURM_STEP_ID': str(step),
         'SLURM_PROCID': str(rank),
         'SLURM_LOCALID': '0',
         'SLURMD_NODENAME': f'node{rank}',
@@ -77,15 +103,33 @@ for rank in range(ranks):
         'PMIX_NAMESPACE': 'slurm.pmix.412.0',
         'LD_PRELOAD': 'set by a site prolog',
     }
-    procs.append(subprocess.Popen(command, env=env, cwd=options['chdir']))
+    procs.append(subprocess.Popen(
+        command, env=env, cwd=options['chdir'], preexec_fn=lambda: os.sched_setaffinity(0, cpus)
+    ))
+(here / f'step-{step}').write_text(' '.join(str(p.pid) for p in procs))
 raise SystemExit(max(p.wait() for p in procs))
 """
 
 _SCANCEL = """
-import sys
+import os, signal, sys
 from pathlib import Path
-with Path(__file__).with_name('scancel.calls').open('a') as f:
+here = Path(__file__).parent
+with (here / 'scancel.calls').open('a') as f:
     print(' '.join(sys.argv[1:]), file=f)
+step = here / ('step-' + sys.argv[-1].partition('.')[2])
+for pid in step.read_text().split() if step.exists() else ():
+    try:
+        os.kill(int(pid), signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+# Was the step's srun still running, not even a zombie, when it was cancelled?
+try:
+    pid = (here / 'srun.pid').read_text()
+    alive = Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()[0] != 'Z'
+except (FileNotFoundError, ProcessLookupError):
+    alive = False
+with (here / 'scancel.srun').open('a') as f:
+    print('alive' if alive else 'ended', file=f)
 """
 
 _RANK = """
@@ -93,6 +137,7 @@ import json, os, time
 from pathlib import Path
 rank = os.environ['SLURM_PROCID']
 Path('sleep').exists() and time.sleep(30)
+Path('pause').exists() and time.sleep(1.5)
 Path(f'rank{rank}').write_text(json.dumps({
     'variables': sorted(os.environ),
     'threads': os.environ['OMP_NUM_THREADS'],
@@ -123,6 +168,7 @@ class MultiNodePool(unittest.TestCase):
             command = self.bin / name
             command.write_text(f"#!{sys.executable}\n" + body)
             command.chmod(0o700)
+        (self.bin / "node-cpus").write_text(json.dumps(sorted(os.sched_getaffinity(0))))
         self.config = {
             "run_id": "trial",
             "classes": [{"name": "mpi", "cores": 2, "memory": 512, "nodes": 2}],
@@ -267,6 +313,187 @@ class MultiNodePool(unittest.TestCase):
         self.assertEqual(report["status"], "failed")
         cancelled = (self.bin / "scancel.calls").read_text().split()
         self.assertEqual(cancelled, ["--quiet", "412.0"])
+        # A timeout kills srun first, then cancels the step it reported.
+        self.assertEqual((self.bin / "scancel.srun").read_text().split(), ["ended"])
+
+    def test_rank_cpu_count_must_equal_cpus_per_rank(self):
+        (self.bin / "wide").write_text("")
+        _, report = self.submit()
+        self.assertEqual(report["status"], "failed")
+        task = self.cli("collect", self.spool)["tasks"]["solve"]
+        execution = task["attempts"][0]["result"]["execution"]
+        self.assertEqual(execution["status"], "output_error")
+        self.assertEqual(execution["error"], "rank 0 on node0 ran on 3 CPUs, not 2")
+        self.cli("publish", self.spool)
+
+    def concurrent(self, *, overlap):
+        """Two two-node steps of 2 CPUs per node share one worker of 4 CPUs per node."""
+        (self.src / "pause").write_text("")
+        if overlap:
+            (self.bin / "overlap").write_text("")
+        self.config["classes"][0]["cores"] = 4
+        task = self.config["tasks"][0]
+        task["step"]["files"] = ["input", "pause"]
+        twin = json.loads(json.dumps(task))
+        twin["id"], twin["step"]["name"] = "twin", "twin"
+        self.config["tasks"].append(twin)
+        _, report = self.submit()
+        tasks = self.cli("collect", self.spool)["tasks"]
+        runs = {name: tasks[name]["attempts"][0]["result"] for name in ("solve", "twin")}
+        windows = [r["step_window"] for r in runs.values()]
+        self.assertTrue(windows[0][0] < windows[1][1] and windows[1][0] < windows[0][1])
+        published = self.cli("publish", self.spool)
+        self.spool.rename(self.root / "no-spool")
+        self.assertEqual(self.cli("inspect", published["id"]), published)
+        return report, runs
+
+    def test_concurrent_steps_on_disjoint_cpus_both_succeed(self):
+        report, runs = self.concurrent(overlap=False)
+        self.assertEqual(report["status"], "succeeded")
+        cpus = [set(r["ranks"][0]["affinity"]) for r in runs.values()]
+        self.assertFalse(cpus[0] & cpus[1])
+
+    def test_concurrent_steps_that_share_cpus_refuse_the_later_result(self):
+        report, runs = self.concurrent(overlap=True)
+        self.assertEqual(report["status"], "failed")
+        statuses = sorted(r["execution"]["status"] for r in runs.values())
+        self.assertEqual(statuses, ["output_error", "succeeded"])
+        (refused,) = (r for r in runs.values() if r["execution"]["status"] == "output_error")
+        self.assertIn("shared CPUs [", refused["execution"]["error"])
+        self.assertEqual(refused["execution"]["outputs"], {})
+
+    def observe(self, *, match):
+        library = self.root / "lib" / "libx.so"
+        library.parent.mkdir()
+        library.write_text("one build")
+        self.config["tasks"][0]["probes"] = {"libraries": {"libx": str(library)}}
+        self.config["policy"] = {
+            "record": ["architecture", "libraries"],
+            "reuse": {"solve": {"mode": "content", "match": ["libraries.libx"] if match else []}},
+        }
+        (self.bin / "mutate").write_text(str(library))
+        _, report = self.submit()
+        attempt = self.cli("collect", self.spool)["tasks"]["solve"]["attempts"][0]
+        published = self.cli("publish", self.spool)
+        self.spool.rename(self.root / "no-spool")
+        self.assertEqual(self.cli("inspect", published["id"]), published)
+        return report, attempt
+
+    def test_rank_observation_that_differs_on_a_matched_field_refuses_the_result(self):
+        report, attempt = self.observe(match=True)
+        self.assertEqual(report["status"], "failed")
+        execution = attempt["result"]["execution"]
+        self.assertEqual(execution["status"], "output_error")
+        self.assertEqual(execution["error"], "rank 1 on node1 observed a different libraries.libx")
+        observed = [r["observed"] for r in attempt["result"]["ranks"]]
+        self.assertEqual(attempt["request"]["observed"]["libraries"], observed[0]["libraries"])
+        self.assertNotEqual(observed[0]["libraries"], observed[1]["libraries"])
+
+    def test_rank_observations_are_recorded_beside_the_batch_host(self):
+        report, attempt = self.observe(match=False)
+        self.assertEqual(report["status"], "succeeded")
+        observed = [r["observed"] for r in attempt["result"]["ranks"]]
+        self.assertEqual({o["architecture"] for o in observed}, {os.uname().machine})
+        # An unmatched difference is evidence, not a reason to refuse the result.
+        self.assertNotEqual(observed[0]["libraries"], observed[1]["libraries"])
+        self.assertEqual(attempt["request"]["observed"]["libraries"], observed[0]["libraries"])
+
+    def test_forced_cancel_cancels_the_step_before_srun_is_killed(self):
+        (self.src / "sleep").write_text("")
+        self.config["tasks"][0]["step"]["files"] = ["input", "sleep"]
+
+        def cancel():
+            for _ in range(3000):
+                if len(list(self.spool.glob("steps/*/ranks/[01]"))) == 2:
+                    break
+                time.sleep(0.01)
+            Pool(self.spool).cancel(reason="stop the solver", force=True)
+
+        thread = threading.Thread(target=cancel)
+        thread.start()
+        started = time.monotonic()
+        _, report = self.submit()
+        thread.join()
+        self.assertLess(time.monotonic() - started, 25)
+        # An interrupted command that is not repeatable has an uncertain outcome.
+        self.assertEqual(report["status"], "unknown_outcome")
+        calls = (self.bin / "scancel.calls").read_text().splitlines()
+        self.assertEqual(calls.count("--quiet 412.0"), 1)
+        # The wrapper's stop hook cancelled the step while srun was still running.
+        states = (self.bin / "scancel.srun").read_text().split()
+        self.assertEqual(states[calls.index("--quiet 412.0")], "alive")
+        self.assertEqual(list((self.spool / "steps").iterdir()), [])
+        execution = self.cli("collect", self.spool)["tasks"]["solve"]["attempts"][0]["result"]
+        self.assertEqual(execution["execution"]["status"], "interrupted")
+        self.assertEqual([r["step_id"] for r in execution["ranks"]], ["0", "0"])
+
+    def test_worker_cancels_the_step_of_a_killed_wrapper(self):
+        (self.src / "sleep").write_text("")
+        self.config["tasks"][0]["step"]["files"] = ["input", "sleep"]
+
+        def kill():
+            for _ in range(3000):
+                if len(list(self.spool.glob("steps/*/ranks/[01]"))) == 2:
+                    break
+                time.sleep(0.01)
+            srun = (self.bin / "srun.pid").read_text()
+            stat = Path(f"/proc/{srun}/stat").read_text()
+            wrapper = int(stat.rpartition(")")[2].split()[1])
+            os.kill(wrapper, signal.SIGKILL)
+
+        thread = threading.Thread(target=kill)
+        thread.start()
+        started = time.monotonic()
+        _, report = self.submit()
+        thread.join()
+        self.assertLess(time.monotonic() - started, 25)
+        self.assertEqual(report["status"], "unknown_outcome")
+        self.assertEqual((self.bin / "scancel.calls").read_text().split(), ["--quiet", "412.0"])
+        self.assertEqual(list((self.spool / "steps").iterdir()), [])
+        attempt = self.cli("collect", self.spool)["tasks"]["solve"]["attempts"][0]
+        self.assertEqual((attempt["status"], attempt["result"]), ("lost", None))
+
+
+class Shim(unittest.TestCase):
+    def test_withdrawn_command_never_starts_after_the_report(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "ranks").mkdir()
+        marker = folder / "ran"
+        target, sha = capture._executable("/bin/sh")
+        data = {
+            "argv": ["/bin/sh", "-c", f"touch {marker}"],
+            "executable": "/bin/sh",
+            "executable_digest": sha,
+            "executable_target": target,
+            "environment": {"PATH": "/usr/bin:/bin"},
+            "cwd": str(folder),
+            "observe": {"names": [], "probes": {}},
+        }
+        (folder / "command.json").write_bytes(canonical(data))
+        # The payload withdraws the command just as this rank writes its report.
+        script = (
+            "import os, sys; sys.path.insert(0, sys.argv.pop(1))\n"
+            "from praxic_evidence.pool import ranks\n"
+            "write = ranks.canonical\n"
+            "def withdraw(row):\n"
+            "    os.unlink(os.path.join(sys.argv[1], 'command.json'))\n"
+            "    return write(row)\n"
+            "ranks.canonical = withdraw\n"
+            "ranks.entry()\n"
+        )
+        env = {"SLURM_PROCID": "0", "SLURM_JOB_ID": "7", "SLURM_STEP_ID": "3", "PATH": "/bin"}
+        root = str(Path(__file__).resolve().parents[1])
+        proc = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", script, root, str(folder)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 127, proc.stderr)
+        self.assertIn("withdrawn", proc.stderr)
+        self.assertEqual(json.loads((folder / "ranks" / "0").read_text())["step_id"], "3")
+        self.assertFalse(marker.exists())
 
 
 class Validation(unittest.TestCase):
@@ -335,20 +562,92 @@ class RankReports(unittest.TestCase):
 
     def test_complete_requires_one_rank_on_each_distinct_node(self):
         good = [self.row(0), self.row(1)]
+        launch = ranks.launch(2, 2, None)
         for row in good:
             ranks.check_report(row)
-        self.assertIsNone(ranks.complete(good, 2, 7))
+        self.assertIsNone(ranks.complete(good, launch, 7))
         for bad in (
             [self.row(0)],
             [self.row(0), self.row(1, node="n0")],
             [self.row(0), self.row(1, job_id=8)],
             [self.row(0), self.row(1, step_id="4")],
             [self.row(0), self.row(1, error="executable changed")],
+            [self.row(0), self.row(1, affinity=[0, 1, 2])],
+            [self.row(0), self.row(1, affinity=[5])],
         ):
             with self.subTest(bad=bad):
-                self.assertIsNotNone(ranks.complete(bad, 2, 7))
+                self.assertIsNotNone(ranks.complete(bad, launch, 7))
+        for bad in (
+            self.row(0, variables=["SECRET_TOKEN"]),
+            self.row(0, step_id="batch"),
+            self.row(0, step_id="4294967294"),
+            self.row(0, step_id="1 --signal=KILL"),
+            self.row(0, job_id=0),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(Error):
+                ranks.check_report(bad)
+
+    def test_rank_observations_must_agree_on_matched_fields(self):
+        same = {"libraries": {"libx": "a" * 64}, "architecture": "x86_64"}
+        other = {"libraries": {"libx": "b" * 64}, "architecture": "x86_64"}
+        launch = ranks.launch(2, 2, None)
+        names = ["architecture", "libraries"]
+        rows = [self.row(0, observed=same), self.row(1, observed=other)]
+        # Recorded but not matched: the difference stays visible in the reports.
+        self.assertIsNone(ranks.complete(rows, launch, 7, names, {"architecture": "x86_64"}))
+        problem = ranks.complete(rows, launch, 7, names, {"libraries.libx": "a" * 64})
+        self.assertEqual(problem, "rank 1 on n1 observed a different libraries.libx")
+        # A field the ranks cannot observe themselves is left to the batch host.
+        self.assertIsNone(ranks.complete(rows, launch, 7, names, {"hostname": "n0"}))
+        # hwloc compares the node, not each rank's own CPU binding.
+        topology = {"version": "2", "topology_digest": "t", "affinity": [0], "locality": {}}
+        bound = [
+            self.row(0, observed={"hwloc": topology}),
+            self.row(1, observed={"hwloc": {**topology, "affinity": [4], "locality": {"x": 1}}}),
+        ]
+        for path in ("hwloc", "hwloc.affinity", "hwloc.topology_digest"):
+            value = {"hwloc": topology}
+            expected = ranks._get(value, path)
+            self.assertIsNone(ranks.complete(bound, launch, 7, ["hwloc"], {path: expected}))
+        changed = [bound[0], self.row(1, observed={"hwloc": {**topology, "version": "3"}})]
+        self.assertIsNotNone(ranks.complete(changed, launch, 7, ["hwloc"], {"hwloc": topology}))
+        self.assertIsNotNone(ranks.complete([self.row(0), self.row(1)], launch, 7, names))
+        self.assertIsNotNone(ranks.complete(rows, launch, 7, ["libraries"]))
+
+    def test_concurrent_steps_may_not_share_cpus_on_a_node(self):
+        first = [self.row(0, step_id="1"), self.row(1, step_id="1")]
+        second = [self.row(0, step_id="2", affinity=[2, 3]), self.row(1, step_id="2")]
+        self.assertIsNone(ranks.overlap(second, [10, 20], first, [20, 30]))
+        self.assertIsNone(ranks.overlap(second, [10, 20], first, [0, 10]))
+        self.assertEqual(
+            ranks.overlap(second, [10, 20], first, [15, 30]),
+            "rank 1 on n1 shared CPUs [0, 1] with a concurrent step",
+        )
+        moved = [self.row(0, step_id="2", affinity=[2, 3]), self.row(1, step_id="2", node="n9")]
+        self.assertIsNone(ranks.overlap(moved, [10, 20], first, [15, 30]))
+        self.assertIn("reused job step", ranks.overlap(first, [10, 20], first, [15, 30]))
+
+    def test_release_cancels_only_valid_steps_of_the_job_and_removes_the_folder(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        tool = root / "bin" / "scancel"
+        tool.parent.mkdir()
+        tool.write_text(f"#!{sys.executable}\n" + _SCANCEL)
+        tool.chmod(0o700)
+        launcher = {"executable": str(root / "bin" / "srun")}
+        folder = ranks.step_folder(root / "pool", "a" * 32)
+        (folder / "ranks").mkdir(parents=True)
+        (folder / "command.json").write_text("{}")
+        for rank, row in enumerate(
+            (self.row(0, step_id="5"), self.row(1, step_id="5"), self.row(2, job_id=8))
+        ):
+            (folder / "ranks" / str(rank)).write_bytes(canonical(row))
+        (folder / "ranks" / "3").write_text('{"step_id": "batch"}')
+        self.assertTrue(ranks.release(folder, launcher, 7, 4, {}))
+        self.assertEqual((root / "bin" / "scancel.calls").read_text().split(), ["--quiet", "7.5"])
+        self.assertFalse(folder.exists())
+        self.assertFalse(ranks.release(folder, launcher, 7, 4, {}))
         with self.assertRaises(Error):
-            ranks.check_report(self.row(0, variables=["SECRET_TOKEN"]))
+            ranks.step_folder(root, "../" + "a" * 29)
 
     def test_step_arguments_follow_memory_mode(self):
         launcher = {"executable": "/usr/bin/srun"}

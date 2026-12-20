@@ -42,27 +42,43 @@ QOS, GPU type, constraint and exclusivity each job requested.
 within the class CPUs, memory and GPUs.
 
 DelftBlue's V100 partition accepted `gpu_type="tesla_v100s"` with
-`gpus_per_task=True`. Choose a Python build that runs on both the
-login and GPU hosts. In the trial, a CPU-specific build stopped with
-an illegal instruction before the worker could join. The generic
-x86-64-v3 build ran on both.
+`gpus_per_task=True`.
+
+## Worker Python
+
+Set `WorkerClass(..., python="/shared/venvs/compute/bin/python")` or
+the class's JSON `python` field to an absolute path on the compute nodes.
+Slurm and the local launcher use it to start Praxic. With no override
+they use the submitter's interpreter. Start a manual worker with the
+configured path too. The worker records its interpreter at admission
+and replay checks the path. Command executables in `argv` stay unchanged.
+
+Choose a build compatible with every node in the class. In the first
+DelftBlue V100 trial a CPU-specific login Python stopped with an illegal
+instruction before the worker could join. The generic x86-64-v3 build
+ran on both hosts.
 
 ## Class limits
 
-`WorkerClass.max_concurrent` caps simultaneous allocations of one class. The
-planner and the journal enforce it for workers that have joined. The Slurm
-submitter also counts jobs that are not yet workers:
+`WorkerClass.max_concurrent` caps simultaneous allocations of one class.
+The planner checks class limits and the remaining lifetime budget before
+choosing launches. If one class is full, the planner can spend the last
+allocation on another class with ready work.
 
-* At submission, a class counts its queued and unconfirmed jobs plus its
-  active and draining workers. Manually started workers count too. Praxic
-  skips a planned launch that would exceed the cap and keeps the remaining
-  planned launches.
+* Queued and unconfirmed jobs, active workers and draining workers hold
+  class seats. This includes manually started workers and workers too
+  close to their walltime to count on for future work.
 * A worker that exited still holds its class seat until accounting confirms
-  that its job ended. This matches the pool-wide `allocation_limit`.
+  that its job ended. Its job counts once against `max_allocations`.
 * A manually started worker that matches no open submission is refused with
   `pool_busy` when queued jobs and live workers already fill its class. A
   worker started by a tracked job is admitted, because its seat was counted
   when the job was submitted.
+
+When `pool.status()["stopped"]` is true, the planner, local launcher and
+Slurm submitter stop requesting workers. This can happen before
+`complete` becomes true, for example when a command fails under
+`fail_fast` and another command is still finishing.
 
 ## Confirming job states
 

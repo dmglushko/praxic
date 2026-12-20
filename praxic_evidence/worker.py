@@ -465,6 +465,8 @@ def _execute(
     staging directory is removed. ``staging_root`` holds the staging directory.
     ``command(staging)`` can return the ``(argv, executable, env)`` of a
     trusted launcher that runs the request itself, for example on other nodes.
+    A fourth element, ``stop()``, runs with stop signals blocked before an
+    interrupted launcher is killed, so it can end work the launcher started.
     """
     staging = None
     launcher = None
@@ -553,7 +555,7 @@ def _child_setup(libc, worker):
 def _run(store, request, attempt, staging, launcher=None):
     output = {name: [bytearray(), 0] for name in capture.STREAMS}
     setup = functools.partial(_child_setup, _libc(), os.getpid())
-    argv, executable, env = launcher or (
+    argv, executable, env, *stop = launcher or (
         request["argv"],
         request["executable"],
         request["environment"],
@@ -584,9 +586,13 @@ def _run(store, request, attempt, staging, launcher=None):
         )
     try:
         try:
-            timed_out = capture._collect(proc, attempt["timeout_ms"], output)
+            renew = getattr(store, "renew_timeout", None)
+            timed_out = capture._collect(proc, attempt["timeout_ms"], output, renew=renew)
         except BaseException as exc:  # noqa: BLE001 - recorded as interrupted
             _block_signals()
+            if stop:
+                with suppress(Exception):
+                    stop[0]()
             capture._kill(proc)
             proc.wait()
             return _fields(

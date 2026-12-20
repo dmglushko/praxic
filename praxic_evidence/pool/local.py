@@ -53,7 +53,7 @@ def _fits(wc, cpus, devices, memory, nodes=None):
     )
 
 
-def _reserve(classes, limits, allocations, wanted, *, explicit, nodes=None):
+def _reserve(classes, limits, allocations, wanted, *, explicit, count=None, nodes=None):
     """Check a full local launch batch before the first subprocess starts."""
     cpus, devices, ram = limits
     available, free = set(cpus), list(devices)
@@ -64,6 +64,8 @@ def _reserve(classes, limits, allocations, wanted, *, explicit, nodes=None):
             ram -= wc.memory
     launches = []
     for name in wanted:
+        if len(launches) == count:
+            break
         require(name in classes, f"Unknown class {name}")
         wc = classes[name]
         require(wc.nodes == 1, f"Worker class {name} spans nodes. Submit it to Slurm.")
@@ -95,7 +97,7 @@ def run(pool, workers, cpus, devices, memory, *, timeout=None):
     journal = pool.journal()
     state = journal.refresh(check=True)
     runtime.recover(pool, journal)
-    if state.complete:
+    if state.complete or state.stopped:
         return pool.status()
     require(not state.live, "Workers are still active", "pool_busy")
     queued, budget = slurm.pending(pool, state.workers, state.budget.max_allocations)
@@ -146,12 +148,16 @@ def run(pool, workers, cpus, devices, memory, *, timeout=None):
             for proc in allocations:
                 if joined.get(proc.pid, {}).get("state") == "lost":
                     runtime._stop(proc)
-            if not state.complete and budget and len(allocations) < cap:
+            if not (state.complete or state.stopped) and budget and len(allocations) < cap:
                 pending = [
-                    wc.name for proc, (wc, _, _) in allocations.items() if proc.pid not in joined
+                    wc.name
+                    for proc, (wc, _, _) in allocations.items()
+                    if joined.get(proc.pid, {}).get("state") not in ("active", "draining")
                 ]
                 if workers is None:
-                    wanted = planning.plan(state, pending, local_classes=eligible)["launch"]
+                    wanted = planning.plan(state, pending, local_classes=eligible, budget=budget)[
+                        "launch"
+                    ]
                 else:
                     wanted = workers
                 count = min(budget, cap - len(allocations))
@@ -159,13 +165,32 @@ def run(pool, workers, cpus, devices, memory, *, timeout=None):
                     state.classes,
                     limits,
                     allocations,
-                    wanted[:count],
+                    wanted,
                     explicit=workers is not None,
+                    count=count,
                     nodes=nodes,
                 )
                 workers = None
                 for wc, mask, visible in launches:
-                    proc = pool.start_worker(wc.name, cpus=mask, devices=visible, numa=layout)
+                    journal.refresh()
+                    if state.complete or state.stopped:
+                        break
+                    # A pinned worker must not wait for a class that cannot
+                    # coexist with it under this launcher's local limits.
+                    peers = [
+                        name
+                        for name in eligible
+                        if _fits(
+                            state.classes[name],
+                            set(limits[0]) - set(mask),
+                            set(limits[1]) - set(visible),
+                            None if limits[2] is None else limits[2] - wc.memory,
+                            nodes,
+                        )
+                    ]
+                    proc = pool.start_worker(
+                        wc.name, cpus=mask, devices=visible, numa=layout, _local_classes=peers
+                    )
                     allocations[proc] = wc, mask, visible
                     budget -= 1
             if not allocations:

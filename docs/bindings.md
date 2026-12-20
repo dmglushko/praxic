@@ -143,6 +143,12 @@ to `Experiment.run`. Both engines accept `timeout`. Fixed graphs accept
 any submission is recorded. Every failure is a `DiagnosticError`, a subclass of
 `Error` with the original `code` and a JSON `diagnostics` mapping.
 
+`launch_slurm(plan, name, directory, *, timeout=600, poll_seconds=15)` is the
+explicit Slurm form for a saved pool. It stages the queue in `directory`,
+submits workers with `sbatch` until the pool completes, publishes the run and
+returns its ID. Reproduction on Slurm uses it. Neither `launch` nor
+`Experiment.run` submits to Slurm.
+
 ```json
 {"plan": "...", "name": "first", "blockers": [],
  "submissions": [{"id": "...", "plan": true, "runs": [],
@@ -184,7 +190,7 @@ JSON-compatible data.
 
 ## Reproduce a run on a scratch copy
 
-`reproduce(science, run_id, destination, *, snapshot, name, timeout=600, env=None)`
+`reproduce(science, run_id, destination, *, snapshot, name, timeout=600, env=None, slurm=None)`
 
 1. Requires the current inventory to equal `snapshot` and checks the original
    run with the manager's validation.
@@ -209,9 +215,38 @@ with `run_conflict`.
 
 For a saved pool, reproduction requires a successful final publication.
 The copy starts local workers using the saved class settings and limits.
-It checks both task IDs and output names before comparing digests.
+It leaves any sharing directory, so no task can take another submission's
+result. It checks both task IDs and output names before comparing digests.
 A different inventory gives `reproduction_failed`, including both inventories
 and the fresh run ID in the diagnostics.
+
+### Reproduce on Slurm
+
+Nothing is submitted to Slurm unless `slurm` is given. It is a mapping:
+
+- `directory`: absolute queue directory shared with the compute nodes.
+  It must be empty or new, outside `.praxic`, and apart from `destination`.
+- `poll_seconds`: interval between accounting checks, 15 by default.
+- `pool`: [settings](experiments.md#change-execution-settings) for the
+  copy, such as `classes` or `partitions`. `sharing` is not allowed.
+
+The checks run before anything is copied. `destination` must not be on a
+network filesystem such as NFS, Lustre or GPFS. The copy's SQLite database
+needs local locks and is never read by workers. `env` must be omitted.
+
+The copy saves a derived plan with fresh reuse, stages the queue and calls
+`sbatch` within the allocation limits until the pool completes. It then
+publishes the run into the copy and makes the same producer, inventory and
+byte checks as a local reproduction. `timeout` bounds the wait. On a
+deadline it raises `manager_timeout`. An exhausted budget or an uncertain
+outcome raises `incomplete_graph`, and a failed task raises `run_failed`.
+In each case the queued jobs are left as they are and the diagnostics
+include the queue directory and the Slurm accounting. Inspect or cancel them
+with [pool commands](pools.md#slurm) on the copy.
+
+The result adds `executor` (`local` or `slurm`) and, for Slurm, `queue`.
+`project.reproduce` reports `extent` as `saved_local_run` or
+`saved_slurm_run`.
 
 The copy needs the same executables and runtime libraries as the original.
 A local rerun repeats the saved computation. It does not repeat an external

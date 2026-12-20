@@ -1,17 +1,50 @@
 """Cross-pool followers can publish first and verify without either queue."""
 
+import os
+import secrets
 import shutil
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
-from praxic_evidence import dispatch
+from praxic_evidence import dispatch, worker
 from praxic_evidence.graph import View
-from praxic_evidence.pool import prepare
+from praxic_evidence.pool import prepare, sharing
 from praxic_evidence.store import Error, Store
 from tests.test_native_evidence import CONTENT
-from tests.test_native_pool import CPU, OK, task, wait_until
+from tests.test_native_pool import CPU, CPUS, OK, task, wait_until
+
+
+def ghost(pool, pid=2**30):
+    """Join a worker for a process that is already gone, as after SIGKILL."""
+    journal = pool.journal()
+    journal.refresh(check=True)
+    me = worker._identity(os.getpid())
+    wid = secrets.token_hex(16)
+    info = {
+        "host": os.uname().nodename,
+        "pid": pid,
+        "class": "cpu",
+        "slurm": None,
+        "cpus": [CPUS[0]],
+        "numa": [[0, [CPUS[0]]]],
+        "devices": [],
+        "memory": 256,
+        "boot_id": me["boot_id"],
+        "start_ticks": me["start_ticks"] if pid == os.getpid() else 1,
+        "facts": {},
+        "start_mono": time.monotonic_ns(),
+        "duration_ns": 30 * 10**9,
+    }
+    assert journal.append({"op": "join", "worker": wid, "at": time.time_ns(), "info": info})
+    return journal, wid
+
+
+def ops(pool):
+    return [e["op"] for e in pool.journal().refresh(check=True).history]
 
 
 class Sharing(unittest.TestCase):
@@ -142,3 +175,139 @@ class Sharing(unittest.TestCase):
         nodes = [next(iter(p.publish(self.store)["nodes"].values())) for p in pools]
         self.assertEqual(nodes[0]["execution"], nodes[1]["execution"])
         self.assertEqual(sum(row["fresh"] for row in nodes), 1)
+
+    def counted(self, name):
+        marker = self.root / name
+        command = f"open({str(marker)!r},'a').write('!')\n" + OK
+        return marker, command
+
+    def test_follower_voids_a_ticket_whose_writer_died_before_start(self):
+        marker, command = self.counted("launched")
+        producer = self.plan("producer", task("first", command))
+        journal, wid = ghost(producer)
+        # The dead writer linked its ticket, then never linked the start.
+        event, _ = sharing.propose(journal, wid, (), sharing.Waits(0))
+        self.assertEqual(event["op"], "start")
+        follower = self.plan("follower", task("second", command))
+        self.assertEqual(follower.run_local(timeout=20)["status"], "succeeded")
+        self.assertEqual(marker.read_text(), "!")
+        # The follower fenced the writer at the ticket's position.
+        self.assertEqual(ops(producer)[journal.length], "lost")
+        self.assertEqual(producer.status()["statuses"], {"first": "ready"})
+        self.assertEqual(len(follower.status()["workers"]), 1)
+        node = follower.publish(self.store)["nodes"]["second"]
+        self.assertTrue(node["fresh"])
+
+    def test_follower_fences_a_dead_producer_after_start(self):
+        for repeatable in (False, True):
+            with self.subTest(repeatable=repeatable):
+                marker, command = self.counted(f"launched-{repeatable}")
+                producer = self.plan(
+                    f"producer-{repeatable}", task("first", command, repeatable=repeatable)
+                )
+                journal, wid = ghost(producer)
+                event, _ = sharing.propose(journal, wid, (), sharing.Waits(0))
+                self.assertTrue(journal.append(event))
+                follower = self.plan(
+                    f"follower-{repeatable}", task("second", command, repeatable=repeatable)
+                )
+                result = follower.run_local(timeout=20)
+                self.assertEqual(len(follower.status()["workers"]), 1)
+                self.assertIn("lost", ops(producer))
+                if repeatable:
+                    # A lost repeatable attempt may run again, here in the follower.
+                    self.assertEqual(result["status"], "succeeded")
+                    self.assertEqual(marker.read_text(), "!")
+                    self.assertEqual(producer.status()["statuses"], {"first": "ready"})
+                    continue
+                self.assertEqual(result["status"], "failed")
+                self.assertFalse(marker.exists())
+                self.assertEqual(producer.status()["status"], "unknown_outcome")
+                refused = follower.publish(self.store)
+                self.assertEqual(refused["failures"]["second"], "shared_unknown_outcome")
+                self.assertFalse(refused["nodes"]["second"]["attempts"])
+
+    def test_follower_stops_waiting_for_a_decision_nobody_can_run(self):
+        marker, command = self.counted("launched")
+        entered = self.root / "entered"
+        decision = self.root / "decision.py"
+        decision.write_text(
+            "from pathlib import Path\nimport time\ndef expand(task, outputs):\n"
+            f"    Path({str(entered)!r}).touch()\n"
+            "    time.sleep(60)\n"
+            "    return []\n"
+        )
+        producer = self.plan(
+            "producer", task("first", command, expand=True), expand=decision, lease_seconds=1
+        )
+        owner = producer.start_worker("cpu", cpus=[CPUS[0]])
+        self.addCleanup(lambda: owner.poll() is None and owner.kill())
+        wait_until(entered.exists)
+        owner.kill()
+        owner.wait(timeout=10)
+        follower = self.plan("follower", task("second", command), lease_seconds=1)
+        started = time.monotonic()
+        result = follower.run_local(timeout=20)
+        self.assertLess(time.monotonic() - started, 15)
+        # The execution is known but its stage cannot finish. A non-repeatable
+        # command is never run a second time by the follower.
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(marker.read_text(), "!")
+        self.assertEqual(producer.status()["statuses"], {"first": "deciding"})
+        self.assertEqual(len(follower.status()["workers"]), 1)
+        refused = follower.publish(self.store)
+        self.assertEqual(refused["failures"]["second"], "shared_unknown_outcome")
+
+    def test_failed_decision_does_not_authorize_another_nonrepeatable_launch(self):
+        marker, command = self.counted("executions")
+        decision = self.root / "invalid.py"
+        decision.write_text("def expand(task, outputs): raise ValueError('bad decision')\n")
+        producer = self.plan("producer", task("first", command, expand=True), expand=decision)
+        self.assertEqual(producer.run_local()["status"], "failed")
+        other = self.plan("other", task("second", command))
+        self.assertEqual(other.run_local()["failures"], {"second": "shared_unknown_outcome"})
+        self.assertEqual(marker.read_text(), "!")
+
+    def test_follower_waits_for_a_live_producer_beyond_its_lease(self):
+        marker, go = self.root / "launches", self.root / "release"
+        command = (
+            "from pathlib import Path\nimport time\n"
+            f"open({str(marker)!r},'a').write('!')\n"
+            f"while not Path({str(go)!r}).exists(): time.sleep(0.02)\n" + OK
+        )
+        left = self.plan("left", task("producer", command), lease_seconds=1)
+        right = self.plan("right", task("follower", command), lease_seconds=1)
+        with ThreadPoolExecutor(2) as threads:
+            first = threads.submit(left.run_local, timeout=20)
+            try:
+                wait_until(marker.exists)
+                second = threads.submit(right.run_local, timeout=20)
+                wait_until(lambda: right.status()["workers"])
+                time.sleep(2.5)
+                self.assertNotIn("lost", ops(left))
+                self.assertEqual(right.status()["statuses"], {"follower": "ready"})
+            finally:
+                go.touch()
+            for future in (first, second):
+                self.assertEqual(future.result(timeout=20)["status"], "succeeded")
+        self.assertEqual(marker.read_text(), "!")
+        self.assertEqual(len(right.status()["workers"]), 1)
+        self.assertTrue(right.publish(self.store)["nodes"]["follower"]["cached"])
+
+    def test_waiting_follower_rechecks_its_producer_at_an_interval(self):
+        producer = self.plan("producer", task("first"))
+        journal, wid = ghost(producer, pid=os.getpid())
+        event, _ = sharing.propose(journal, wid, (), sharing.Waits(0))
+        self.assertTrue(journal.append(event))
+        follower = self.plan("follower", task("second"))
+        mine, me = ghost(follower, pid=os.getpid())
+        waits = sharing.Waits(60)
+        with patch.object(sharing, "_judge", wraps=sharing._judge) as judge:
+            self.assertEqual(sharing.propose(mine, me, (), waits), (None, True))
+            # One look before and one after recovery, which found a live owner.
+            self.assertEqual(judge.call_count, 2)
+            for _ in range(20):
+                self.assertEqual(sharing.propose(mine, me, (), waits), (None, True))
+            self.assertEqual(judge.call_count, 2)
+        # The live producer was never fenced while the follower waited.
+        self.assertNotIn("lost", ops(producer))

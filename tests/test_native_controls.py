@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from praxic_evidence import dispatch
 from praxic_evidence.graph import View
+from praxic_evidence.policy import Policy
 from praxic_evidence.pool import Pool, Resources, WorkerClass, prepare, runtime
 from praxic_evidence.pool.state import State
 from praxic_evidence.store import Error, Store, parse
@@ -131,7 +132,7 @@ class Controls(unittest.TestCase):
         job = {"job_id": 321, "name": "other-job", "class": "other", "state": "SUBMITTED"}
         observed = []
 
-        def between_sweeps(journal, wid, pending):
+        def between_sweeps(journal, wid, pending, waits):
             observed.append(list(pending))
             if len(observed) == 2:
                 # Exit both synthetic workers without ever launching the task.
@@ -216,6 +217,97 @@ class Controls(unittest.TestCase):
         self.assertEqual(budget["storage_reserved_bytes"], 0)
         self.assertGreater(budget["compute_used_ns"], 0)
         self.assertLess(budget["compute_used_ns"], 10**10)
+
+    def test_exact_storage_allows_decisions_and_cache_hits_but_never_a_new_command(self):
+        decision = self.root / "finish.py"
+        decision.write_text("def expand(task,outputs): return []\n")
+        # A local alias requires no new capture, even if a different ready
+        # command misses the cache after we hit the byte limit.
+        pool = self.plan(
+            task("one", expand=True),
+            task("two"),
+            task("different", OK + "\n# miss", deps=("one",)),
+            expand=decision,
+            policy=CONTENT,
+            max_storage_bytes=2,
+        )
+        report = pool.run_local(timeout=12)
+        self.assertEqual(
+            report["statuses"], {"one": "succeeded", "two": "succeeded", "different": "cancelled"}
+        )
+        self.assertEqual(len(pool.collect()["tasks"]["one"]["decisions"]), 1)
+        result = pool.publish(self.store)
+        self.assertEqual(result["budget"]["storage_used_bytes"], 2)
+        self.assertEqual(result["nodes"]["one"]["execution"], result["nodes"]["two"]["execution"])
+        self.assertEqual(result["nodes"]["different"]["attempts"], [])
+        self.assertEqual(dispatch.inspect_run(self.store, result["id"]), result)
+
+    def test_exact_storage_can_follow_a_foreign_ticket_without_starting_a_command(self):
+        policy = Policy(reuse={"seed": {"mode": "fresh"}, "*": {"mode": "content"}})
+        opts = {"policy": policy, "sharing": self.root / "shared"}
+        first = self.plan(task("seed"), task("foreign", deps=("seed",)), run="producer", **opts)
+        self.assertEqual(first.run_local()["status"], "succeeded")
+        follower = self.plan(
+            task("seed"),
+            task("hit", deps=("seed",)),
+            task("miss", OK + "\n# other", deps=("seed",)),
+            max_storage_bytes=2,
+            **opts,
+        )
+        report = follower.run_local(timeout=10)
+        self.assertEqual(
+            report["statuses"], {"seed": "succeeded", "hit": "succeeded", "miss": "cancelled"}
+        )
+        published = follower.publish(self.store)
+        self.assertTrue(published["nodes"]["hit"]["cached"])
+        self.assertEqual(dispatch.inspect_run(self.store, published["id"]), published)
+
+    def test_exact_storage_can_finish_an_expandable_task(self):
+        decision = self.root / "finish.py"
+        decision.write_text("def expand(task,outputs): return []\n")
+        pool = self.plan(task("finish", expand=True), expand=decision, max_storage_bytes=2)
+        self.assertEqual(pool.run_local(timeout=10)["status"], "succeeded")
+        self.assertEqual(pool.publish(self.store)["status"], "succeeded")
+
+    @unittest.skipUnless(len(CPUS) >= 2, "requires two logical CPUs")
+    def test_tight_budgets_are_shared_and_unused_compute_time_is_reclaimed(self):
+        release = self.root / "release"
+        code = (
+            "import time\nfrom pathlib import Path\n"
+            f"while not Path({str(release)!r}).exists(): time.sleep(.01)\n"
+        )
+        pool = self.plan(
+            task("short", code + OK),
+            task("long", code + "time.sleep(2.2)\n" + OK),
+            classes=[WorkerClass("cpu", 2, 256)],
+            max_storage_bytes=4,
+            max_compute_seconds=4,
+        )
+        with ThreadPoolExecutor(1) as threads:
+            worker = threads.submit(pool.run_local, timeout=12)
+            try:
+                status = wait_until(
+                    lambda: r if len((r := pool.status())["running"]) == 2 else None
+                )
+                self.assertEqual(status["budget"]["compute_reserved_ns"], 4_000_000_000)
+            finally:
+                release.touch()
+            self.assertEqual(worker.result(timeout=12)["status"], "succeeded")
+        report = pool.publish(self.store)
+        self.assertEqual(report["budget"]["storage_used_bytes"], 4)
+        self.assertEqual(report["budget"]["storage_reserved_bytes"], 0)
+        self.assertLessEqual(report["budget"]["compute_used_ns"], 4_000_000_000)
+        events = pool._read().history
+        grants = [e for e in events if e["op"] == "grant"]
+        self.assertEqual({e["unit"] for e in grants}, {"ms", "bytes"})
+        self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+        for unit in ("ms", "bytes"):
+            altered = State(pool.manifest)
+            with self.assertRaisesRegex(Error, "reservation"):
+                for event in events:
+                    if event.get("unit") == unit:
+                        event = dict(event, amount=10**12)
+                    altered.apply(event)
 
     def test_failed_output_set_cannot_refund_untracked_bytes(self):
         first = task("first")

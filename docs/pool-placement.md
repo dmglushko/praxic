@@ -97,15 +97,19 @@ solve = Task(
 A decision program can return children with `local_to` set to its own
 task ID. They then run where its command ran.
 
-A cache hit runs no command. A task local to a reused upstream follows the
-worker that recorded the hit, where no upstream state was written. Give
-producers of machine-local state the `fresh` [reuse policy](policies.md).
+A cache hit runs no command. For a hit from this pool the child follows
+the worker that executed the original command, even if a different
+worker recorded the hit. Results imported from another run or shared
+queue have no local allocation in this pool. A child requiring one
+fails before launch. Give producers of machine-local state the `fresh`
+[reuse policy](policies.md) to ensure a new execution.
 
-While unfinished work is pinned to an idle worker, it does not retire for
-idleness as long as another task runs or a Slurm job is pending. The
-planner also keeps that worker's seat. When the pool has no other running
-work, the usual `idle_seconds` rule applies, so a pinned worker cannot
-hold the pool open by itself.
+The planner holds the producer's allocation while a decision can add
+local children or an unfinished child still needs it. The worker waits
+through gaps between submitter polls when another allocation can make
+progress. The local launcher checks which classes can fit alongside
+the worker. If no other work can proceed, a pin alone cannot keep an
+idle allocation open.
 
 ### When the upstream allocation ends
 

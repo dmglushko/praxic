@@ -267,7 +267,7 @@ def execute(project, request):
         ):
             if key in args:
                 require(isinstance(args[key], list), f"{key} must be an array")
-        for key in ("resolve", "names", "targets", "groups"):
+        for key in ("resolve", "names", "targets", "groups", "pool", "slurm"):
             if key in args and args[key] is not None:
                 require(isinstance(args[key], dict), f"{key} must be an object")
         if operation == "verify" and "lean" in args:
