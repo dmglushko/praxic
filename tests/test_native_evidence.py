@@ -334,6 +334,8 @@ class NativeEvidence(unittest.TestCase):
     def test_offline_verifier_checks_timing_placement_inventory_and_job_counts(self):
         report = self.publish("original", task("a"), task("b", deps=["a"]))
         run = self.store.get(report["id"])
+        self.assertEqual(run["version"], 2)
+        self.assertEqual(report["version"], str(run["version"]))
         original = self.store.blob(run["native"])
         shutil.rmtree(self.root / "original")
         for defect in (

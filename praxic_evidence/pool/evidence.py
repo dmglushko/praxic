@@ -443,7 +443,7 @@ def _fields(sub, nodes, native, status, state):
     claims = {shared["native"] for _, shared in _claims(state)}
     return {
         "engine": "native",
-        "version": 1,
+        "version": state.manifest["version"],
         "submission": sub["id"],
         "status": status,
         "nodes": {k: v["id"] for k, v in nodes.items()},
@@ -594,7 +594,7 @@ def _inspect_run(source, run, archive):
             "submission": sub["id"],
             **({"experiment": plan["experiment"]} if "experiment" in plan else {}),
             "engine": "native",
-            "version": "1",
+            "version": str(plan["version"]),
             "nodes": nodes,
             "slurm": receipt["slurm"],
             "placement": {

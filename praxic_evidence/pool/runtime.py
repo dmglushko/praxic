@@ -226,11 +226,13 @@ def recover(pool, journal, *, finished_jobs=(), seen=None, foreign=False):
         terminal = (info["slurm"] or {}).get("job_id") in finished_jobs
         dead = local and not worker._alive(info)
         if not (terminal or dead):
-            if seen is None:
-                continue
             lease = Lease(pool, wid)
             generation = lease.generation()
+            # A previous observer can crash between winning expiry and
+            # publishing the loss. Even a one-shot recovery can finish it.
             if generation is not None:
+                if seen is None:
+                    continue
                 marker, since = seen.get(wid, (None, None))
                 if marker != generation:
                     seen[wid] = generation, time.monotonic()

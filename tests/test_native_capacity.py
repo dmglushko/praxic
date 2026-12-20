@@ -140,6 +140,15 @@ class Capacity(unittest.TestCase):
         seen = {wid: (0, time.monotonic() - pool.manifest["lease_seconds"] - 1)}
         return pool, journal, wid, seen, folder
 
+    def test_recover_finishes_expiry_after_observer_dies_before_recording_loss(self):
+        pool, journal, wid = self.occupied()
+        lease = runtime.Lease(pool, wid)
+        self.assertTrue(lease.advance(0, expire=True))
+        self.assertFalse(lease.advance(0))
+        self.assertEqual(journal.state.workers[wid]["state"], "active")
+        pool.recover()
+        self.assertEqual(journal.refresh().workers[wid]["state"], "lost")
+
     def test_heartbeat_winning_a_recovery_race_keeps_steps_alive(self):
         pool, journal, wid, seen, folder = self.running_step()
         advance = runtime.Lease.advance
