@@ -14,7 +14,6 @@ Reading never launches a worker. ``launch``, ``launch_slurm`` and
 
 from __future__ import annotations
 
-import codecs
 import os
 import subprocess
 from dataclasses import asdict
@@ -23,6 +22,7 @@ from pathlib import Path
 from . import capture, dispatch, experiments, workflow
 from .graph import View
 from .inspection import EvidenceView
+from .mountinfo import mounts
 from .policy import Policy
 from .records import nonempty, require, typed
 from .science import (
@@ -928,18 +928,9 @@ def launch_slurm(plan, name, directory, *, timeout=LAUNCH_TIMEOUT, poll_seconds=
 def _filesystem(path):
     """Return the type of the mounted filesystem that holds ``path``, if known."""
     path = Path(path).resolve()
-    try:
-        lines = Path("/proc/self/mountinfo").read_text().splitlines()
-    except OSError:
-        return None
     depth, kind = -1, None
-    for line in lines:
-        fields = line.split()
-        try:
-            mount = Path(codecs.decode(fields[4], "unicode_escape"))
-            fstype = fields[fields.index("-") + 1]
-        except (IndexError, ValueError):
-            continue
+    for _, point, fstype, _ in mounts():
+        mount = Path(point)
         if path.is_relative_to(mount) and len(mount.parts) > depth:
             depth, kind = len(mount.parts), fstype
     return kind

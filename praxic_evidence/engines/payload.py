@@ -27,6 +27,7 @@ import sys
 import time
 
 from .. import capture, worker
+from ..mountinfo import mounts
 from ..records import require
 
 __all__ = [
@@ -408,8 +409,6 @@ def _cgroups(proc):
     try:
         with open(os.path.join(proc, "self", "cgroup"), encoding="utf-8") as handle:
             lines = handle.read().splitlines()
-        with open(os.path.join(proc, "self", "mountinfo"), encoding="utf-8") as handle:
-            mounts = handle.read().splitlines()
     except OSError:
         return {}
     paths = {}
@@ -421,15 +420,10 @@ def _cgroups(proc):
         elif "memory" in controllers.split(","):
             paths.setdefault("v1", path)
     found = {}
-    for line in mounts:
-        fields, _, tail = line.partition(" - ")
-        fields, tail = fields.split(), tail.split()
-        if len(fields) < 5 or len(tail) < 3:
-            continue
-        root, point = _unescape(fields[3]), _unescape(fields[4])
-        if tail[0] == "cgroup2":
+    for root, point, kind, options in mounts(proc):
+        if kind == "cgroup2":
             key = "v2"
-        elif tail[0] == "cgroup" and "memory" in tail[2].split(","):
+        elif kind == "cgroup" and "memory" in options.split(","):
             key = "v1"
         else:
             continue
@@ -445,7 +439,3 @@ def _cgroups(proc):
         if os.path.isdir(folder):
             found[key], found[key + "_mount"] = folder, os.path.normpath(point)
     return found
-
-
-def _unescape(text):
-    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), text)

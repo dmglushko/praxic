@@ -15,7 +15,7 @@ from praxic_evidence.graph import View
 from praxic_evidence.pool import slurm
 from praxic_evidence.pool.experiments import verify
 from praxic_evidence.science import Science
-from praxic_evidence.store import digest
+from praxic_evidence.store import Error, Store, digest
 from tests.cli import run_cli
 from tests.fake_slurm import install
 
@@ -314,6 +314,21 @@ class NativeExperiments(unittest.TestCase):
         self.assertEqual(copy.get(result.plan).history()[0].directory, str(queue))
         self.assertEqual(self.project.snapshot(), pin)
         self.assertEqual(sorted((self.home / "shared").rglob("*")), shared)
+
+    def test_non_ascii_shared_mount_cannot_host_the_evidence_copy(self):
+        shared = self.home / "données de recherche"
+        mount = str(shared).replace(" ", r"\040")
+        info = (
+            "1 0 0:1 / / rw - ext4 root rw\n"
+            f"2 1 0:2 / {mount} rw - nfs4 server rw\n"
+            f"3 2 0:3 / {mount}/local rw - ext4 disk rw\n"
+        )
+        with patch.object(Path, "read_bytes", return_value=info.encode()):
+            self.assertEqual(bindings._filesystem(shared / "local" / "copy"), "ext4")
+            with self.assertRaisesRegex(Error, "local filesystem, not nfs4"):
+                bindings._slurm_options(
+                    Store(self.root), shared / "copy", {"directory": self.home / "queue"}
+                )
 
     def test_slurm_reproduction_is_explicit_and_checked_before_copying(self):
         plan = self.save()

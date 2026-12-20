@@ -245,11 +245,12 @@ class MemoryLimitTest(unittest.TestCase):
         self.assertEqual(payload._memory_limit(str(self.proc)), 1)
 
     def test_namespaced_and_escaped_mounts(self):
-        cg = self.root / "cg"
+        cg = self.root / r"données de calcul\cg"
+        point = str(cg).replace("\\", r"\134").replace(" ", r"\040")
         self.mount(
             "0::/job/step\n",
-            f"30 1 0:25 /job {cg} rw - cgroup2 cgroup2 rw",
-            {"cg/step": {"memory.max": "52428800\n"}},
+            f"30 1 0:25 /job {point} rw - cgroup2 cgroup2 rw",
+            {cg / "step": {"memory.max": "52428800\n"}},
         )
         self.assertEqual(payload._memory_limit(str(self.proc)), 50)
         (self.proc / "self" / "cgroup").write_text("0::/other\n")
