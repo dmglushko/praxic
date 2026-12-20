@@ -186,22 +186,24 @@ This first stops new claims in the journal and then calls
 The Slurm operation takes the submission lock itself. When the ledger has
 no open job, it returns without taking the lock.
 
-It refreshes job states first (a failed refresh does not stop it), then
-sends these requests for every open job with a known ID:
+Praxic tries to refresh job states before sending requests. If the
+refresh fails, it uses the last known state. The ledger records the
+following actions for each open job with a known ID.
 
 | Observed state | Default | `force=True` |
 | --- | --- | --- |
-| started (`RUNNING`, `CONFIGURING`, `COMPLETING`, `SUSPENDED` and similar) | signal | cancel |
-| anything else, including an unconfirmed `SUBMITTED` | withdraw, then signal | cancel |
+| Started (`RUNNING`, `CONFIGURING`, `COMPLETING` and similar) | `signal` | `force` |
+| Other, including an unconfirmed `SUBMITTED` | `withdraw`, then `signal` | `force` |
 
-* **withdraw**: `scancel --state=PENDING`. Slurm cancels the job only if it
-  is still pending.
-* **signal**: `scancel --state=RUNNING --batch --signal=USR1`. The batch step
-  is the worker itself, which drains on `USR1`, finishes or hands back its
-  current work, and exits. A pending job that starts between the query and
-  the request gets this signal from the second request.
-* **cancel**: plain `scancel`. Slurm terminates the job and its tasks. Work
-  in progress may end as an unknown outcome.
+* **`withdraw`** uses `scancel --state=PENDING`. Slurm cancels the job
+  only if it is still pending.
+* **`signal`** uses `scancel --state=RUNNING --batch --signal=USR1`.
+  The batch step is the worker itself. It drains on `USR1`, finishes or
+  hands back its current work, and exits. This also covers a pending job
+  that starts between the query and the withdrawal.
+* **`force`** uses `scancel` without a state filter or signal option.
+  Slurm terminates the job and its tasks. Work in progress may end as an
+  unknown outcome.
 
 Every request also passes `--name=JOB_NAME --user=UID` and, when recorded,
 `--clusters=NAME`. Scancel applies these filters together with the job ID,

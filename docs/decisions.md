@@ -1095,3 +1095,25 @@ A two-node DelftBlue MPI job verified the memory rule. Its four-core,
 1000 MiB allocation per node used 250 MiB per CPU for the batch request.
 A one-core step requesting 512 MiB per node ran on both nodes, returned
 the expected reduction and passed offline inspection.
+
+## D41. Preserve uncertainty when a retry or diagnostic capture cannot proceed
+
+A manual retry used to replace an unknown outcome with a failure or
+cancellation even when the pinned allocation was gone or the study
+could no longer fund an attempt. Check eligibility before appending
+the decision and during replay. Keep cache lookups available where the
+plan permits them. The lifetime allocation count can still be extended.
+
+A denied storage grant for diagnostics must leave the interruption visible.
+Keep the reason in the receipt and omit the streams without spending any
+bytes. A declared file changing size during capture after a successful
+exit is an output error. A storage system error still propagates separately.
+
+A temporary gap in lease visibility cannot prove worker loss. A peer
+checks once per sweep and requires a full interval of continuous
+observation before expiring a generation. Repeatedly unreadable markers
+report corruption without taking ownership away from the worker.
+
+Slurm reproduction and cgroup discovery now decode the same octal escapes
+in Linux mount paths. This keeps a non-ASCII mount name from hiding a
+shared filesystem under a local parent during the evidence copy check.

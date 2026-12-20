@@ -193,11 +193,13 @@ cluster = saved.configure(pool={
 ```
 
 The accepted keys are `allocation_limit`, `classes`, `partitions`,
-`slurm_memory`, `slurm_mpi`, `sharing`, `max_allocations`,
+`slurm_memory`, `slurm_mpi`, `sharing`, `cache_slots`, `max_allocations`,
 `max_compute_seconds`, `max_storage_bytes`, `max_tasks`, `max_attempts`,
 `failure_mode`, `lease_seconds`, `idle_seconds` and `starvation_seconds`.
 `classes` replaces the whole list, and each initial task must still fit one
-class. `sharing=None` leaves shared computation. The derived plan is
+class. `sharing=None` leaves shared computation. Use `cache_slots` to
+[select imported cache entries](pools.md#reuse-and-failures) by content
+key or `name:LABEL`. An empty list skips imported hits. The derived plan is
 validated like a new recipe. The tasks, decision program, source files,
 artifacts and runtime pins are copied unchanged. A change to `files`,
 `sources`, `runtimes` or other frozen material is refused. Save a new plan
@@ -207,7 +209,8 @@ Local runs use the classes, limits and policy. They ignore partitions,
 accounts, the Slurm memory mode and the MPI type.
 
 From the command line, `science configure KEY --settings pool.json`
-reads the same mapping. The flags `--max-allocations`,
+reads the same mapping. Use `--allocation-limit` for concurrent workers
+and `--max-allocations` for the whole run. The flags
 `--max-compute-seconds`, `--max-storage-bytes`, `--slurm-memory`,
 `--partition CLASS=NAME` (repeatable, replaces the mapping), `--sharing DIR`
 and `--no-sharing` set single keys. The JSON `configure` operation takes

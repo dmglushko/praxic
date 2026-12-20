@@ -187,7 +187,10 @@ To end a run, use `praxic pool cancel "$queue" --reason "Study stopped"`.
 This records a permanent stop, drains active commands and requests
 withdrawal of queued jobs. Use `--force` to interrupt running commands,
 including after an earlier drain request. An interrupted non-repeatable
-command can have an unknown outcome. Repeating cancellation retries
+command can have an unknown outcome. If the storage budget cannot cover
+its diagnostics, the receipt still records the interruption and why the
+streams were omitted. Those streams consume no storage grant.
+Repeating cancellation retries
 scheduler requests. Use `pool sync` until Slurm confirms the jobs have
 ended, then publish. In Python use `pool.extend(12, reason=...)` and
 `pool.cancel(reason=..., force=False)`.
@@ -309,7 +312,9 @@ a follower first also imports a checked partial snapshot of its producer.
 `failure_mode` defaults to `fail_fast`. After observing a failure workers
 stop claiming new work and finish active commands. `continue_on_error`
 keeps independent branches eligible and blocks consumers of failed inputs.
-An invalid expansion fails its task and cannot seed the cache.
+An invalid expansion fails its task and cannot seed the cache. If a
+declared output grows or shrinks during capture after a successful exit,
+the attempt records `output_error` and publishes no outputs.
 
 A dead worker can leave a complete result. Praxic checks that result first.
 If unavailable, only a task marked `repeatable` may automatically try again
@@ -329,10 +334,20 @@ praxic pool retry "$queue" TASK --reason "Scheduler audit found no accepted subm
 times heartbeat silence using its own monotonic clock. Renewal and expiry
 compete to rename one lease marker per worker. Only ownership changes need
 permanent journal entries. Set `lease_seconds`
-(default 60) above normal pauses and filesystem latency. A one-shot reader
-cannot infer a dead remote worker from clock skew. Use `pool sync` to confirm
-ended Slurm jobs. A retry requires idle workers and an explicit investigation.
-Continue with `local` or `submit`. Earlier published snapshots remain valid.
+(default 60) above normal pauses and filesystem latency. A peer checks
+each directory once per sweep. Losing sight of the marker restarts the
+observation period. A continuously unreadable marker for one lease
+reports corruption and leaves the worker's ownership intact. A one-shot
+reader retries an inconsistent listing for up to 2.55 seconds and cannot
+infer a dead remote worker from clock skew. Use `pool sync` to confirm
+ended Slurm jobs.
+
+A retry requires an investigation and no live workers. A `local_to` task
+cannot retry after its original allocation ends. An exhausted compute or
+capture budget also prevents a retry unless a cache lookup is still
+eligible. A refused retry leaves `unknown_outcome` and the journal intact.
+You can extend the lifetime allocation count separately. Continue with
+`local` or `submit`. Earlier published snapshots remain valid.
 
 ## Slurm
 

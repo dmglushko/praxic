@@ -116,8 +116,10 @@ in the step. The trial's measured solver supports one rank and one thread.
 Its wrapper reports these settings. A CPU mask alone cannot verify how many
 threads ran. Policy files reject launch controls such as `threads` or `jobs`.
 
-`record` accepts the four default observers plus `hostname`, `hwloc` and
-`spack`. Hostnames can be sensitive. The CPU model can be unknown for a
+`record` defaults to `cpu_model`, `affinity`, `architecture` and `libraries`.
+It also accepts `hostname`, `hwloc`, `spack`, [`cuda`](instruments/cuda.md)
+and `slurm`. The Slurm observer records allocation details when the worker
+runs inside a Slurm job. Hostnames can be sensitive. The CPU model can be unknown for a
 mixed allocation. When requested, hwloc must be available. Libraries and
 Spack need absolute worker paths in the relevant `Stage.probes`. For example,
 supply this mapping on the solve stage, substituting paths for your system.

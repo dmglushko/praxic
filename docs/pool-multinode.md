@@ -174,9 +174,11 @@ the journal offline and checks all of the above again, with the job's node
 count from the worker's join record. Receipts written before `step_window`
 and rank CPU checks existed do not replay with this version.
 
-Expansion decisions of a multi-node task run on the batch host of a
-worker with the same node count, without `srun`, using one CPU and at most
-64 MiB. The node count only selects which workers may run the decision.
+Expansion decisions run on the batch host of a worker with the same node
+count, without `srun`. Each uses one CPU. By default the scheduler reserves
+the smaller of 64 MiB and the task's memory per node. Set `expand_memory`
+in MiB to request a different reservation, including one above 64 MiB.
+At least one class with that node count must be able to provide it.
 
 ## Observations on every node
 
