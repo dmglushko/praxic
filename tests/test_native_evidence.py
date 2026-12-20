@@ -154,6 +154,46 @@ class NativeEvidence(unittest.TestCase):
         self.assertEqual(second.run_local()["status"], "succeeded")
         self.assertEqual(second.publish(self.store)["status"], "succeeded")
 
+    def test_cache_selection_and_unused_bytes_do_not_affect_publication(self):
+        old = task("old", "open('out','w').write('copy-' + open('data').read())")
+        data = self.root / "data"
+        data.write_text("old-data")
+        old.step["files"] = ["data"]
+        published = self.publish("original", old)["nodes"]["old"]
+        key = published["key"]
+        blob = self.store.get(published["outputs"]["out"])["blob"]
+        excluded = self.plan("excluded", old, cache_slots=[])
+        self.assertFalse(excluded.manifest["cache"])
+        self.assertFalse((excluded.directory / "blobs" / blob).exists())
+        # A different input prevents a hit on the same argv.
+        changed = task("new", old.step["argv"][-1])
+        changed.step["files"] = ["data"]
+        data.write_text("new-data")
+        pool = self.plan("unchosen", changed, cache_slots=[key])
+        self.assertEqual(list(pool.manifest["cache"]), [key])
+        (pool.directory / "blobs" / blob).unlink()
+        self.assertEqual(pool.run_local()["status"], "succeeded")
+        self.assertEqual(pool.collect()["status"], "succeeded")
+        result = pool.publish(self.store)
+        self.assertTrue(result["nodes"]["new"]["fresh"])
+        (self.store.path / "blobs" / blob).unlink()
+        self.assertEqual(dispatch.inspect_run(self.store, result["id"]), result)
+
+    def test_publication_and_replay_verify_a_large_blob_once_per_operation(self):
+        command = "open('out','wb').write(b'x' * (2**20 + 1))"
+        pool = self.plan("data", task("a", command), task("b", command))
+        self.assertEqual(pool.run_local()["status"], "succeeded")
+        sha = pool.collect()["tasks"]["a"]["outputs"]["out"]
+        with patch.object(pool, "transfer_blob", wraps=pool.transfer_blob) as transfer:
+            report = pool.publish(self.store)
+        self.assertEqual(sum(call.args[0] == sha for call in transfer.call_args_list), 1)
+        with patch.object(self.store, "blob_size", wraps=self.store.blob_size) as size:
+            self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+        self.assertEqual(sum(call.args[0] == sha for call in size.call_args_list), 1)
+        (self.store.path / "blobs" / sha).unlink()
+        with self.assertRaises(Error):
+            dispatch.inspect_run(self.store, report["id"])
+
     def test_overlapping_submissions_share_within_each_and_do_not_replace_the_head(self):
         # Both exported their policy and empty cache before either returned.
         left, right = [self.plan(name, task("one"), task("two")) for name in ("left", "right")]

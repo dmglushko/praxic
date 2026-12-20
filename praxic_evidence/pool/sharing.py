@@ -9,7 +9,9 @@ fences dead producer workers in the producer's own journal, as a producer
 peer would, and gives up a stage that no live producer worker can finish.
 """
 
+import re
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 from ..records import require
@@ -31,14 +33,19 @@ def eligible(plan, task, request):
 class Waits:
     """What one follower worker learned about the producers it waits for.
 
-    A waiting task is elected again only after ``interval`` seconds. Each
-    producer queue is replayed once and then followed incrementally.
+    A waiting task is elected again only after ``interval`` seconds. The
+    most recently used producer journals stay open for incremental replay.
     """
 
     def __init__(self, interval):
         self.interval = interval
         self.until = {}
-        self.producers = {}
+        # Only a bounded number of full, replayed journals stay resident.
+        # Keep small timers across eviction so contention cannot reset a lease.
+        self.producers = OrderedDict()
+        self.timers = {}
+        self.prefixes = {}
+        self.retained = set()
 
     def deferred(self, state):
         now = time.monotonic()
@@ -52,29 +59,31 @@ class Waits:
         directory = prior["directory"]
         info = (Path(directory) / "plan.json").stat(follow_symlinks=False)
         stamp = (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size)
-        previous, producer = self.producers.get(directory, (None, None))
+        previous, producer = self.producers.pop(directory, (None, None))
         if stamp != previous:
-            self.producers.pop(directory, None)
             pool = Pool(directory)
             if pool.submission != prior["submission"]:
                 return None
-            producer = _Producer(pool)
-            self.producers[directory] = stamp, producer
+            producer = _Producer(pool, self.timers.setdefault(pool.submission, {}))
+        self.producers[directory] = stamp, producer
+        if len(self.producers) > 8:
+            self.producers.popitem(last=False)
         return producer if producer.pool.submission == prior["submission"] else None
 
 
 class _Producer:
     """A follower's incremental view of another queue and its recovery timers."""
 
-    def __init__(self, pool):
+    def __init__(self, pool, timers=None):
         self.pool = pool
         self.journal = self.pool.journal()
         self.journal.refresh(check=True)
         # Heartbeat silence and idleness are timed on this worker's own clock.
-        self.seen = {}
+        timers = {} if timers is None else timers
+        self.seen = timers.setdefault("seen", {})
         self.swept = 0.0
-        self.stalled = {}
-        self.queued = {}
+        self.stalled = timers.setdefault("stalled", {})
+        self.queued = timers.setdefault("queued", {})
 
     def _waiting_for_job(self, state, task, now):
         resources = state.resources(task)
@@ -103,7 +112,7 @@ class _Producer:
 
         now = time.monotonic()
         if now >= self.swept:
-            recover(self.pool, self.journal, seen=self.seen)
+            recover(self.pool, self.journal, seen=self.seen, foreign=True)
             self.swept = now + interval
         state = self.journal.refresh()
         verdict = _judge(state, prior, key)
@@ -151,7 +160,7 @@ def propose(journal, wid, pending, waits):
             return event, False
         name = event["task"]
         _, request, _ = state.offer(
-            name, wid, *state.free(wid)[:2], observation=event.get("observation")
+            name, wid, event["cpus"], event["devices"], observation=event.get("observation")
         )
         if not eligible(state.manifest, state.tasks[name], request):
             return event, bool(waiting)
@@ -159,7 +168,7 @@ def propose(journal, wid, pending, waits):
         if observers.changed_while_waiting(state, event, result):
             # A new producer ticket might already name this journal position.
             # Fence it before proposing the task again under its new identity.
-            return {"op": "heartbeat", "worker": wid, "at": event["at"]}, True
+            return {"op": "fence", "worker": wid, "at": event["at"]}, True
         if result is not None:
             waits.until.pop(name, None)
             return result, bool(waiting)
@@ -310,23 +319,29 @@ def _follow(pool, event, prior, waits, repeatable):
         return "void"
     if verdict in ("decline", "unfinished"):
         return _decline(event, prior)
-    state = producer.journal.refresh(check=True)
+    state = producer.journal.state
     row = state.nodes[name]
-    for key in row["outputs"].values():
-        source.transfer_blob(key, pool)
-    # Pin the complete prefix before the follower can release any children.
-    # This also orders dependencies when two pools share work both ways.
-    accounting = slurm.accounting(source, workers=state.workers)
-    receipt = {"events": state.history, "slurm": accounting, "partial": True}
-    native = source.put_blob(canonical(receipt))
-    shared = {
-        "submission": source.submission,
-        "task": name,
-        "token": prior["token"],
-        "native": native,
-    }
+    # Keep an append-only copy in the follower. Another hit from this
+    # producer needs only events since the last accepted prefix.
+    prefix = waits.prefixes.get(source.submission)
+    position = prefix["length"] if prefix else 0
+    if position < len(state.history):
+        events = state.history[position:]
+        _retain(source, pool, events, waits.retained)
+        chunk = {"previous": prefix["chunk"] if prefix else None, "events": events}
+        accounting = slurm.accounting(source, workers=state.workers)
+        prefix = {
+            "length": len(state.history),
+            "chunk": pool.put_blob(canonical(chunk)),
+            "slurm": pool.put_blob(canonical(accounting)),
+        }
+        waits.prefixes[source.submission] = prefix
+    shared = {"submission": source.submission, "task": name, "token": prior["token"]}
+    claim = {**shared, "key": event["key"], "outputs": row["outputs"], "prefix": prefix}
+    shared["native"] = pool.put_blob(canonical(claim))
     result = dict(event, op="reuse", source={"shared": shared}, outputs=row["outputs"])
     result.pop("token", None)
+    result.pop("timeout_ms", None)
     result.pop("error", None)
     return result
 
@@ -339,4 +354,89 @@ def _decline(event, prior):
         uncertain={"submission": prior["submission"], "token": prior["token"]},
     )
     result.pop("token", None)
+    result.pop("timeout_ms", None)
     return result
+
+
+def check_claim(blobs, shared, key, outputs):
+    """Bind the proposed hit to the selected producer before releasing its children."""
+    require(blobs is not None, "Missing shared claim", "corrupt")
+    claim = parse(blobs.blob(shared["native"]))
+    require(
+        isinstance(claim, dict)
+        and claim.get("key") == key
+        and claim.get("outputs") == outputs
+        and all(claim.get(k) == shared[k] for k in ("submission", "task", "token"))
+        and isinstance(claim.get("prefix"), dict)
+        and type(claim["prefix"].get("length")) is int
+        and claim["prefix"]["length"] > 0
+        and all(
+            isinstance(claim["prefix"].get(field), str)
+            and re.fullmatch("[0-9a-f]{64}", claim["prefix"][field])
+            for field in ("chunk", "slurm")
+        ),
+        "Shared claim differs from producer",
+        "corrupt",
+    )
+
+
+def _retain(source, target, events, retained):
+    """Carry the evidence needed to publish, including earlier shared claims.
+
+    Both queues belong to one project, which already owns the frozen inputs
+    and previously published cache bindings. Only new captures, observations
+    and journal chunks need to cross queues. Visit each nested chunk once.
+    """
+
+    def copy(key):
+        if key and key not in retained:
+            source.transfer_blob(key, target)
+            retained.add(key)
+
+    pending = [events]
+    while pending:
+        for event in pending.pop():
+            copy(event.get("observation", {}).get("spack_lock"))
+            result = event.get("result") or {}
+            for rank in result.get("ranks", ()):
+                copy(rank.get("observed", {}).get("spack", {}).get("lock_digest"))
+            if run := result.get("execution"):
+                copy(run["stdout_blob"])
+                copy(run["stderr_blob"])
+                for key in run["outputs"].values():
+                    copy(key)
+            shared = event.get("source", {}).get("shared")
+            if shared:
+                copy(shared["native"])
+                prefix = parse(target.blob(shared["native"]))["prefix"]
+                copy(prefix["slurm"])
+                key = prefix["chunk"]
+                # A task may have captured identical bytes as an ordinary
+                # output. Traversal and byte copying need separate markers.
+                while key and ("chunk", key) not in retained:
+                    copy(key)
+                    retained.add(("chunk", key))
+                    chunk = parse(target.blob(key))
+                    pending.append(chunk["events"])
+                    key = chunk["previous"]
+
+
+def snapshot(spool, prefix):
+    """Reassemble one producer prefix for ordinary partial publication."""
+    key = prefix["chunk"]
+    chunks = []
+    while key is not None:
+        chunk = parse(spool.blob(key))
+        require(
+            isinstance(chunk, dict)
+            and chunk.keys() == {"previous", "events"}
+            and isinstance(chunk["events"], list)
+            and chunk["events"],
+            "Malformed shared journal chunk",
+            "corrupt",
+        )
+        chunks.append(chunk["events"])
+        key = chunk["previous"]
+    events = [event for chunk in reversed(chunks) for event in chunk]
+    require(len(events) == prefix["length"], "Invalid shared prefix length", "corrupt")
+    return {"events": events, "slurm": parse(spool.blob(prefix["slurm"])), "partial": True}

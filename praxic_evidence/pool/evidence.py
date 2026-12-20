@@ -7,6 +7,7 @@ each expected row must already exist at its exact content address.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from graphlib import TopologicalSorter
 
 from .. import capture, dispatch, flow_cache, workflow
@@ -14,51 +15,99 @@ from ..graph import View
 from ..policy import matches
 from ..records import require, typed
 from ..store import SCHEMA, Error, canonical, digest, parse
-from . import _materials, _parents, _submission_fields, slurm
+from . import _materials, _parents, _submission_fields, sharing, slurm
 from .state import State, check, check_captures
 
 
-def verify_blobs(source, state, *, destination=None):
-    """Check all declared input and output bytes, including diagnostic streams."""
+class _Archive:
+    """One publish or inspect operation. Retain lengths, never file contents."""
+
+    def __init__(self, source):
+        self.source = source
+        self.get = source.get
+        self.blob = source.blob
+        self.sizes = {}
+        self.transferred = set()
+
+    def blob_size(self, key):
+        if key not in self.sizes:
+            self.sizes[key] = self.source.blob_size(key)
+        return self.sizes[key]
+
+    def transfer(self, spool, key):
+        # The spool and the archive are distinct copies. Check each once,
+        # even if a shared producer and its follower both reference it.
+        if key not in self.transferred:
+            if key in self.sizes:
+                spool.blob_size(key)
+            else:
+                self.sizes[key] = spool.transfer_blob(key, self.source)
+            self.transferred.add(key)
+        return self.sizes[key]
+
+
+def _claims(state):
+    for row in state.nodes.values():
+        shared = row.get("reuse", {}).get("source", {}).get("shared")
+        if shared:
+            yield row, shared
+
+
+def verify_blobs(source, state, *, destination=None, foreign=False):
+    """Check declared inputs, captured bytes and used hits. Ignore unused cache hints."""
     sizes = {}
 
     def size(key):
         if key not in sizes:
             sizes[key] = (
-                source.transfer_blob(key, destination)
+                destination.transfer(source, key)
                 if destination is not None
                 else source.blob_size(key)
             )
         return sizes[key]
 
-    for key in _materials(state.manifest):
-        size(key)
+    # The follower carries new captures from a foreign queue. Its frozen
+    # inputs and ordinary cache hits already belong to the same archive.
+    if not foreign:
+        for key in _materials(state.manifest, include_cache=False):
+            size(key)
     for key in state.spack_locks:
         size(key)
+    for _, shared in _claims(state):
+        size(shared["native"])
+    limit = state.manifest["execution"]["stream_limit"]
     for row in state.nodes.values():
         for attempt in row["attempts"]:
             run = (attempt.get("result") or {}).get("execution")
             if run:
-                total = check_captures(run, size)
+                total = check_captures(run, size, stream_limit=limit)
                 if "storage_limit" in attempt:
                     check(total == attempt["result"]["captured_bytes"], "Wrong storage charge")
-        for key in row["outputs"].values():
-            size(key)
+        if not foreign:
+            for key in row["outputs"].values():
+                size(key)
 
 
 class _Records:
     """Route ordinary workflow publication to a transaction or to exact read-only checks."""
 
-    def __init__(self, source, *, write):
+    def __init__(self, source, archive, *, write):
         self.source = source
         self.write = write
         self.get = source.get
         self.blob = source.blob
-        self.blob_size = source.blob_size
+        self.blob_size = archive.blob_size
+        self.groups = {}
+        self.producers = {}
         self.view = View(source) if write else source
         self.view.require_complete()
         self.heads = None
         self.names = set()
+
+    def sharing_group(self, key):
+        if key not in self.groups:
+            self.groups[key] = parse(self.blob(key)).get("sharing")
+        return self.groups[key]
 
     def add(self, kind, study, fields, *, parents=()):
         if self.write:
@@ -168,9 +217,12 @@ def _attempt(records, req, claim):
     return attempt, run
 
 
-def _lookup_shared(view, shared):
+def _lookup_shared(view, shared, producers):
     """Find a published execution by its immutable producer claim, even after refresh."""
-    for run in view.related("manager_run", shared["submission"]):
+    owner = shared["submission"]
+    if owner not in producers:
+        producers[owner] = view.related("manager_run", owner)
+    for run in producers[owner]:
         if run.get("submission") != shared["submission"] or shared["task"] not in run["nodes"]:
             continue
         step = typed(view, run["nodes"][shared["task"]], "scheduled_step")
@@ -194,7 +246,7 @@ def _lookup_shared(view, shared):
 
 
 def _shared_binding(records, shared):
-    binding = _lookup_shared(records.view, shared)
+    binding = _lookup_shared(records.view, shared, records.producers)
     check(binding, "Missing shared producer")
     return binding
 
@@ -387,7 +439,8 @@ def _submission(source, key, plan):
     return sub
 
 
-def _fields(sub, nodes, native, status, spack_locks):
+def _fields(sub, nodes, native, status, state):
+    claims = {shared["native"] for _, shared in _claims(state)}
     return {
         "engine": "native",
         "version": 1,
@@ -395,7 +448,8 @@ def _fields(sub, nodes, native, status, spack_locks):
         "status": status,
         "nodes": {k: v["id"] for k, v in nodes.items()},
         "native": native,
-        **({"spack_locks": sorted(spack_locks)} if spack_locks else {}),
+        **({"spack_locks": sorted(state.spack_locks)} if state.spack_locks else {}),
+        **({"shared_claims": sorted(claims)} if claims else {}),
         "plan": sub["plan"],
     }
 
@@ -408,8 +462,9 @@ def publish(store, pool, *, partial=False):
         "Pool still has live workers or outstanding work",
         "incomplete_graph",
     )
-    sub = _submission(store, pool.submission, pool.manifest)
-    verify_blobs(pool, state, destination=store)
+    archive = _Archive(store)
+    sub = _submission(archive, pool.submission, pool.manifest)
+    verify_blobs(pool, state, destination=archive)
     accounting = slurm.accounting(pool, workers=state.workers)
     require(
         partial or not accounting["outstanding"],
@@ -425,68 +480,80 @@ def publish(store, pool, *, partial=False):
         max_allocations=state.budget.max_allocations,
     )
     receipt = {"events": state.history, "slurm": accounting, "partial": partial}
-    return _publish(store, sub, state, receipt)
+    return _publish(archive, pool, sub, state, receipt)
 
 
-def _publish(store, sub, state, receipt):
-    """Import earlier producer snapshots first, without holding the local study lock."""
-    from .journal import Spool
-
+def _publish(archive, spool, sub, state, receipt):
+    """Import one prefix per producer, before acquiring the local study lock."""
+    store = archive.source
     partial = receipt["partial"]
-    for node in state.nodes.values():
-        shared = node.get("reuse", {}).get("source", {}).get("shared")
-        if not shared or _lookup_shared(View(store), shared):
+    groups = defaultdict(list)
+    for node, shared in _claims(state):
+        groups[shared["submission"]].append((node, shared))
+    for owner_id, hits in groups.items():
+        view, producers = View(store), {}
+        if all(_lookup_shared(view, shared, producers) for _, shared in hits):
             continue
-        owner = typed(store, shared["submission"], "submission")
+        owner = typed(store, owner_id, "submission")
         plan = parse(store.blob(owner["plan"]))
         check(
             owner["study"] == sub["study"]
-            and owner["id"] != sub["id"]
+            and owner_id != sub["id"]
             and plan["sharing"] == state.manifest["sharing"],
             "Invalid shared source",
         )
-        _submission(store, owner["id"], plan)
-        spool = Spool(owner["directory"])
-        snapshot = parse(spool.blob(shared["native"]))
-        check(snapshot["partial"] is True, "Expected a shared snapshot")
+        _submission(archive, owner_id, plan)
+        # Later prefixes include all earlier successes. Never reopen the
+        # producer queue, which may have retired since the follower's hit.
+        prefix = max(
+            (parse(spool.blob(shared["native"]))["prefix"] for _, shared in hits),
+            key=lambda row: row["length"],
+        )
+        snapshot = sharing.snapshot(spool, prefix)
         earlier = State(plan, blobs=spool)
         for event in snapshot["events"]:
             earlier.apply(event)
-        producer = earlier.nodes[shared["task"]]
-        check(
-            producer["status"] == "succeeded"
-            and producer["key"] == node["key"]
-            and producer["outputs"] == node["outputs"]
-            and producer["attempts"]
-            and producer["attempts"][-1]["token"] == shared["token"],
-            "Shared result does not match the producing claim",
-        )
-        verify_blobs(spool, earlier, destination=store)
-        _publish(store, owner, earlier, snapshot)
+        for node, shared in hits:
+            producer = earlier.nodes.get(shared["task"])
+            check(
+                producer
+                and producer["status"] == "succeeded"
+                and producer["key"] == node["key"]
+                and producer["outputs"] == node["outputs"]
+                and producer["attempts"]
+                and producer["attempts"][-1]["token"] == shared["token"],
+                "Shared result does not match the producing claim",
+            )
+        verify_blobs(spool, earlier, destination=archive, foreign=True)
+        _publish(archive, spool, owner, earlier, snapshot)
     native = store.put_blob(canonical(receipt))
     with store.lock("workflow:" + sub["study"]), store.batch():
-        nodes = _project(_Records(store, write=True), sub, state, partial=partial)
+        nodes = _project(_Records(store, archive, write=True), sub, state, partial=partial)
         fields = _fields(
             sub,
             nodes,
             native,
             "partial" if partial else state.report()["status"],
-            state.spack_locks,
+            state,
         )
         run = store.add(
             "manager_run", sub["study"], fields, parents=[sub["id"], *fields["nodes"].values()]
         )
-        report = inspect_run(View(store), run)
+        report = _inspect_run(View(store), run, archive)
     return report
 
 
 def inspect_run(source, run):
     """Rebuild the independent inventory from the frozen inputs and recorded decisions."""
+    if not isinstance(source, View):
+        source = View(source)
+    return _inspect_run(source, run, _Archive(source))
+
+
+def _inspect_run(source, run, archive):
     try:
-        if not isinstance(source, View):
-            source = View(source)
         plan = parse(source.blob(run["plan"]))
-        sub = _submission(source, run["submission"], plan)
+        sub = _submission(archive, run["submission"], plan)
         receipt = parse(source.blob(run["native"]))
         check(
             receipt.keys() == {"events", "slurm", "partial"}
@@ -507,12 +574,12 @@ def inspect_run(source, run):
             partial=partial,
             max_allocations=state.budget.max_allocations,
         )
-        verify_blobs(source, state)
+        verify_blobs(archive, state)
         report = state.report()
-        checked = _Records(source, write=False)
+        checked = _Records(source, archive, write=False)
         nodes = _project(checked, sub, state, partial=partial)
         fields = _fields(
-            sub, nodes, run["native"], "partial" if partial else report["status"], state.spack_locks
+            sub, nodes, run["native"], "partial" if partial else report["status"], state
         )
         expected = checked.add(
             "manager_run", sub["study"], fields, parents=[sub["id"], *fields["nodes"].values()]

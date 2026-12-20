@@ -379,9 +379,15 @@ def _pool_scope(source, binding, producer, pool, shared):
         and owner["study"] == follower["study"] == binding["study"] == producer["study"],
         "Shared producer belongs to another study",
     )
-    group = parse(source.blob(owner["plan"])).get("sharing")
+
+    def sharing_group(plan):
+        if hasattr(source, "sharing_group"):
+            return source.sharing_group(plan)
+        return parse(source.blob(plan)).get("sharing")
+
+    group = sharing_group(owner["plan"])
     _check(
-        nonempty(group) and group == parse(source.blob(follower["plan"])).get("sharing"),
+        nonempty(group) and group == sharing_group(follower["plan"]),
         "Shared producer is outside the sharing group",
     )
     execution = _get(source, binding["execution"], "execution")

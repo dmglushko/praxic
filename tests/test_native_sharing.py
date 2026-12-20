@@ -15,7 +15,7 @@ from unittest.mock import patch
 from praxic_evidence import dispatch, worker
 from praxic_evidence.graph import View
 from praxic_evidence.pool import Resources, prepare, sharing, slurm
-from praxic_evidence.store import Error, Store
+from praxic_evidence.store import Error, Store, parse
 from tests.test_native_evidence import CONTENT
 from tests.test_native_pool import CPU, CPUS, OK, task, wait_until
 
@@ -106,6 +106,91 @@ class Sharing(unittest.TestCase):
         shutil.rmtree(right.directory)
         self.assertEqual(dispatch.inspect_run(self.store, follower["id"]), follower)
         self.assertEqual(dispatch.inspect_run(self.store, producer["id"]), producer)
+
+    def test_one_prefix_covers_multiple_claims_after_the_producer_is_removed(self):
+        tasks = [task(f"item{i}", f"open('out','w').write('{i}')") for i in range(4)]
+        owner = self.plan("owner", *tasks)
+        follower = self.plan("follower", *tasks)
+        self.assertEqual(owner.run_local()["status"], "succeeded")
+        self.assertEqual(follower.run_local()["status"], "succeeded")
+        shutil.rmtree(owner.directory)
+        rows = follower.collect()["tasks"].values()
+        claims = [parse(follower.blob(row["reuse"]["source"]["shared"]["native"])) for row in rows]
+        self.assertEqual(len({claim["prefix"]["chunk"] for claim in claims}), 1)
+        with patch.object(sharing, "snapshot", wraps=sharing.snapshot) as snapshots:
+            report = follower.publish(self.store)
+        self.assertEqual(snapshots.call_count, 1)
+        self.assertTrue(all(node["cached"] for node in report["nodes"].values()))
+        self.assertEqual(len(View(self.store).related("manager_run", owner.submission)), 1)
+        shutil.rmtree(follower.directory)
+        self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
+    def test_later_hit_retains_just_new_events_and_imports_the_longer_prefix(self):
+        started, go = self.root / "started", self.root / "release"
+        command = (
+            "from pathlib import Path\nimport time\n"
+            f"Path({str(started)!r}).touch()\n"
+            f"while not Path({str(go)!r}).exists(): time.sleep(0.01)\n" + OK
+        )
+        tasks = [task("a"), task("b", command, deps=["a"])]
+        owner = self.plan("owner", *tasks)
+        follower = self.plan("follower", *tasks)
+        journal, wid = ghost(follower, pid=os.getpid())
+        waits = sharing.Waits(0)
+
+        def adopt():
+            event, _ = sharing.propose(journal, wid, (), waits)
+            self.assertEqual(event["op"], "reuse")
+            self.assertTrue(journal.append(event))
+            claim = parse(follower.blob(event["source"]["shared"]["native"]))
+            return claim["prefix"]
+
+        with ThreadPoolExecutor(1) as threads:
+            worker = threads.submit(owner.run_local, timeout=20)
+            try:
+                wait_until(started.exists)
+                first = adopt()
+            finally:
+                go.touch()
+            self.assertEqual(worker.result()["status"], "succeeded")
+        last = adopt()
+        chunk = parse(follower.blob(last["chunk"]))
+        self.assertEqual(chunk["previous"], first["chunk"])
+        self.assertEqual(len(chunk["events"]), last["length"] - first["length"])
+        self.assertTrue(
+            journal.append({"op": "leave", "worker": wid, "at": time.time_ns(), "reason": "done"})
+        )
+        shutil.rmtree(owner.directory)
+        self.assertEqual(follower.publish(self.store)["status"], "succeeded")
+        self.assertEqual(len(View(self.store).related("manager_run", owner.submission)), 1)
+
+    def test_transitive_sharing_survives_retiring_both_earlier_queues(self):
+        first = task("first")
+        second = task("second", OK + "\n# second")
+        left = self.plan("left", first)
+        middle = self.plan("middle", first, second)
+        right = self.plan("right", second)
+        self.assertEqual(left.run_local()["status"], "succeeded")
+        self.assertEqual(middle.run_local()["status"], "succeeded")
+        shutil.rmtree(left.directory)
+        self.assertEqual(right.run_local()["status"], "succeeded")
+        shutil.rmtree(middle.directory)
+        report = right.publish(self.store)
+        self.assertTrue(report["nodes"]["second"]["cached"])
+        self.assertEqual(len(View(self.store).by_kind["execution"]), 2)
+        self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
+    def test_swapping_a_shared_output_before_commit_is_rejected(self):
+        owner = self.plan("owner", task("a"))
+        follower = self.plan("follower", task("b"))
+        self.assertEqual(owner.run_local()["status"], "succeeded")
+        journal, wid = ghost(follower, pid=os.getpid())
+        event, _ = sharing.propose(journal, wid, (), sharing.Waits(0))
+        self.assertEqual(event["op"], "reuse")
+        wrong = dict(event, outputs={"out": "a" * 64})
+        with self.assertRaisesRegex(Error, "Shared claim"):
+            journal.append(wrong)
+        self.assertTrue(journal.append(event))
 
     def test_sharing_directory_must_be_separate(self):
         for folder in (

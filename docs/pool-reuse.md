@@ -75,6 +75,15 @@ native producers for matching commands and possible dynamic branches, with
 matching executables and staged code. Ordered workflow bindings are available
 only by name. For a candidate used only by refresh rules, the prior binding
 ID suffices. A refresh can replace a result whose old outputs are unavailable.
+
+By default preparation stages all matching candidates. To limit copying,
+list the desired computation digests or named slots such as
+`"name:calibration"` in `cache_slots`. An empty list excludes all imported hits.
+Refreshes still remember the previous binding ID to detect a competing
+publication.
+Collection, publication and inspection verify the outputs used by a hit.
+Unused cache candidates do not count as evidence for the run.
+
 Reopening the same submission keeps its original snapshot. Inside a pool,
 writers to one slot take turns. Each refresh launches its own command.
 After a successful refresh, later requests can use its result. A failed
@@ -101,10 +110,12 @@ pool's lease. Its CPUs stay free for other ready tasks. The follower
 needs write access to the producer queue, because the producer journal
 remains the only authority over the shared claim.
 
-While it waits, a follower recovers the producer queue as a producer peer
-would. It first accepts a complete result left by a dead command. It fences
-a producer worker only if its process is gone on the same host or its
-heartbeats stop for the producer's `lease_seconds` on the follower's clock.
+While it waits, a follower can commit a complete result left by a dead
+producer or mark its worker lost. It never cancels a foreign Slurm step.
+Only the producer or a peer on its own queue handles step cleanup.
+A follower fences a producer worker only if its process is gone on the
+same host or its heartbeats stop for the producer's `lease_seconds` on
+the follower's clock.
 A live producer worker keeps its claim however long its command runs.
 
 | Producer state | Follower behaviour |
@@ -118,8 +129,17 @@ A live producer worker keeps its claim however long its command runs.
 Each pending decision gets a separate grace period. A draining worker
 can finish its own claim but cannot take a new decision. An active worker
 must meet the decision's host, node count and memory requirements.
-Keep producer queues until all followers have published. A follower that
-already accepted a result can still need that queue to import its evidence.
+
+Keep a producer queue until its followers have accepted their hits. Before
+releasing downstream work, each follower retains the producer journal,
+diagnostics and captured outputs needed to publish a partial run. Successive
+hits append just the new events. Publication groups hits by producer and
+checks them against the latest retained prefix. This can retain unrelated
+outputs that finished earlier in the same producer queue. Use ordinary
+published cache hits when transporting that evidence would cost more than
+waiting for publication. Removing the producer queue after acceptance does
+not prevent the follower from publishing.
+
 A follower checks the plan before extending a cached journal. A new
 submission at the old path cannot take ownership of the old ticket.
 A missing file in an existing queue remains an error.
