@@ -240,22 +240,10 @@ def recover(pool, journal, *, finished_jobs=(), seen=None, foreign=False, cleanu
         local = info["boot_id"] == boot and info["host"] == platform.node()
         terminal = (info["slurm"] or {}).get("job_id") in finished_jobs
         dead = local and not worker._alive(info)
-        if not (terminal or dead):
-            lease = Lease(pool, wid)
-            generation = lease.generation()
-            # A previous observer can crash between winning expiry and
-            # publishing the loss. Even a one-shot recovery can finish it.
-            if generation is not None:
-                if seen is None:
-                    continue
-                marker, since = seen.get(wid, (None, None))
-                if marker != generation:
-                    seen[wid] = generation, time.monotonic()
-                    continue
-                if time.monotonic() - since < state.manifest["lease_seconds"]:
-                    continue
-                if not lease.advance(generation, expire=True):
-                    continue
+        if not (terminal or dead) and not Lease(pool, wid).expire_if_stale(
+            seen, state.manifest["lease_seconds"]
+        ):
+            continue
         if dead and not terminal:
             # Parent death interrupts the payload. Give a finishing wrapper a
             # bounded interval to publish its diagnostic or successful result.
@@ -697,7 +685,7 @@ def work(
         ThreadPoolExecutor() as cleaner,
         (pool.directory / "logs" / f"{wid}.log").open("xb", buffering=0) as log,
     ):
-        recover(pool, journal, cleanup=cleanup)
+        recover(pool, journal, seen=seen, cleanup=cleanup)
         while True:
             if state.stopped:
                 return {"state": "exited", "reason": "pool stopped before admission"}

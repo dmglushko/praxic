@@ -125,25 +125,56 @@ class Lease:
         _sync_directory(self.directory)
         _sync_directory(parent)
 
-    def generation(self):
+    _UNAVAILABLE = object()
+
+    def _read(self):
         # A concurrent rename can cross the directory iterator's cursor.
         # A newly joined worker's directory can also take time to appear.
-        for delay in (0, 0.01, 0.02, 0.04, 0.08):
-            if delay:
-                time.sleep(delay)
-            try:
-                names = os.listdir(self.directory)
-                if len(names) != 1:
-                    continue
+        try:
+            names = os.listdir(self.directory)
+            if len(names) == 1:
                 if names[0] == "expired":
                     # The observer that renamed it may have died before fsync.
                     _sync_directory(self.directory)
                     return None
                 if re.fullmatch(r"0|[1-9][0-9]*", names[0]):
                     return int(names[0])
-            except (FileNotFoundError, NotADirectoryError):
-                continue
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        return self._UNAVAILABLE
+
+    def generation(self):
+        """One-shot reads can wait for visibility but cannot infer a loss."""
+        for delay in (0, 0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28):
+            if delay:
+                time.sleep(delay)
+            marker = self._read()
+            if marker is not self._UNAVAILABLE:
+                return marker
         raise Error("corrupt", f"Missing or invalid worker lease {self.directory.name}")
+
+    def expire_if_stale(self, seen, seconds):
+        """Observe once per sweep without sleeping in the worker's heartbeat loop."""
+        if seen is None:
+            # A previous observer may have expired the lease but died
+            # before publishing the loss. A one-shot reader can finish it.
+            return self.generation() is None
+        marker = self._read()
+        if marker is None:
+            return True
+        now = time.monotonic()
+        worker = self.directory.name
+        previous, since = seen.get(worker, (None, None))
+        if previous != marker:
+            # A gap in visibility breaks the observation period. Start a
+            # full new lease even if the same generation reappears.
+            seen[worker] = marker, now
+            return False
+        if now - since < seconds:
+            return False
+        if marker is self._UNAVAILABLE:
+            raise Error("corrupt", f"Missing or invalid worker lease {worker}")
+        return self.advance(marker, expire=True)
 
     def advance(self, generation, *, expire=False):
         target = self.directory / ("expired" if expire else str(generation + 1))

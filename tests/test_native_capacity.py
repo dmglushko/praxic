@@ -63,6 +63,20 @@ class WorkerLease(unittest.TestCase):
         self.assertEqual(pause.call_count, 3)
         self.assertTrue(all(call.args[0] > 0 for call in pause.call_args_list))
 
+    def test_one_shot_read_tolerates_directory_lag_beyond_150_ms(self):
+        delays = []
+
+        def listing(path):
+            if sum(delays) < 0.5:
+                raise FileNotFoundError
+            return ["4"]
+
+        with (
+            patch.object(os, "listdir", side_effect=listing),
+            patch.object(time, "sleep", delays.append),
+        ):
+            self.assertEqual(self.lease.generation(), 4)
+
     def test_missing_and_malformed_leases_fail_as_corrupt(self):
         for names in (None, [], ["0", "expired"], ["01"]):
             with (
@@ -231,6 +245,43 @@ class Capacity(unittest.TestCase):
         (folder / "command.json").write_text("{}")
         seen = {wid: (0, time.monotonic() - pool.manifest["lease_seconds"] - 1)}
         return pool, journal, wid, seen, folder
+
+    def test_sweeps_do_not_sleep_or_expire_a_temporarily_unreadable_lease(self):
+        pool, journal, wid = self.occupied(lease_seconds=2)
+        seen = {wid: (0, 0.0)}
+        with (
+            patch.object(time, "monotonic") as clock,
+            patch.object(time, "sleep", side_effect=AssertionError("blocked heartbeat")),
+            patch.object(
+                os,
+                "listdir",
+                side_effect=[FileNotFoundError(), [], ["0", "1"], ["0"], ["0"], ["0"]],
+            ),
+        ):
+            for now in (10, 10.5, 11, 11.5, 13):
+                clock.return_value = now
+                runtime.recover(pool, journal, seen=seen)
+                self.assertEqual(journal.state.workers[wid]["state"], "active")
+            clock.return_value = 13.5
+            runtime.recover(pool, journal, seen=seen)
+            self.assertEqual(journal.state.workers[wid]["state"], "lost")
+
+    def test_persistent_missing_lease_reports_corruption_without_fencing(self):
+        pool, journal, wid = self.occupied(lease_seconds=2)
+        seen = {}
+        with (
+            patch.object(time, "monotonic") as clock,
+            patch.object(time, "sleep", side_effect=AssertionError("blocked heartbeat")),
+            patch.object(os, "listdir", return_value=[]),
+        ):
+            clock.return_value = 10
+            runtime.recover(pool, journal, seen=seen)
+            clock.return_value = 12
+            with self.assertRaisesRegex(Error, "worker lease") as raised:
+                runtime.recover(pool, journal, seen=seen)
+        self.assertEqual(raised.exception.code, "corrupt")
+        self.assertEqual(journal.state.workers[wid]["state"], "active")
+        self.assertEqual(Lease(pool, wid).generation(), 0)
 
     def test_recover_finishes_expiry_after_observer_dies_before_recording_loss(self):
         pool, journal, wid = self.occupied()
