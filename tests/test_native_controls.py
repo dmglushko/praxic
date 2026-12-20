@@ -245,6 +245,119 @@ class Controls(unittest.TestCase):
                 self.assertFalse(final["nodes"]["next"]["attempts"])
                 self.assertEqual(dispatch.inspect_run(self.store, final["id"]), final)
 
+    def test_expansion_distinguishes_its_own_timeout_from_budget_exhaustion(self):
+        decision = self.root / "slow.py"
+        decision.write_text("import time\ndef expand(task,outputs): time.sleep(20); return []\n")
+        for seconds, ceiling, cause in ((1, 10, "compute_budget"), (10, 1, "timeout")):
+            with self.subTest(cause=cause):
+                pool = self.plan(
+                    task("first", expand=True, expand_timeout=ceiling),
+                    expand=decision,
+                    run=cause,
+                    max_compute_seconds=seconds,
+                )
+                status = pool.run_local(timeout=12)
+                limited = cause == "compute_budget"
+                self.assertEqual(status["status"], "budget_exhausted" if limited else "failed")
+                self.assertEqual(status["budget"]["exhausted"], cause if limited else None)
+                self.assertEqual(status["budget"]["compute_reserved_ns"], 0)
+                final = pool.publish(self.store)
+                self.assertEqual(final["nodes"]["first"]["decisions"][0]["status"], cause)
+                self.assertEqual(dispatch.inspect_run(self.store, final["id"]), final)
+
+    def test_recovery_does_not_release_children_from_a_late_decision(self):
+        decision = self.root / "expand.py"
+        decision.write_text(
+            "from praxic_evidence.pool import Task\n"
+            "def expand(task,outputs): return [Task('child',task.step)]\n"
+        )
+        pool = self.plan(task("first", expand=True), expand=decision, max_compute_seconds=10)
+        finish = runtime._done
+
+        def delayed(journal, name, result, **kwargs):
+            claim = journal.state.running[name]
+            if claim["action"] == "expand":
+                self.assertEqual(result["children"][0]["id"], "child")
+                result["end"] = claim["mono"] + claim["timeout_ms"] * 10**6 + 1
+            return finish(journal, name, result, **kwargs)
+
+        with patch.object(runtime, "_done", side_effect=delayed):
+            pool.worker("cpu")
+        report = pool.publish(self.store)
+        self.assertEqual(report["status"], "budget_exhausted")
+        self.assertEqual(set(report["nodes"]), {"first"})
+        self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
+    def test_missed_grants_cannot_be_charged_or_mistaken_for_a_command_timeout(self):
+        # The worker is delayed while the wrapper reaches the initial
+        # cutoff. An extension may still commit before the worker reads
+        # the result. Only the repeatable case can launch again.
+        finish = runtime._done
+        for extend, repeatable in ((True, True), (True, False), (False, False)):
+            with self.subTest(extend=extend, repeatable=repeatable):
+                job = task("work", "import time; time.sleep(.4); " + OK, repeatable=repeatable)
+                job.step["timeout"] = 2
+                pool = self.plan(job, run=f"late-{extend}-{repeatable}", max_compute_seconds=3)
+
+                def delayed(journal, name, result, *, extend=extend, **kwargs):
+                    if result["execution"]["status"] == "timeout":
+                        self.assertEqual(result["cutoff_ms"], 100)
+                        claim = journal.state.running[name]
+                        if extend:
+                            self.assertTrue(
+                                journal.append(
+                                    {
+                                        "op": "grant",
+                                        "at": time.time_ns(),
+                                        "task": name,
+                                        "worker": claim["worker"],
+                                        "token": claim["token"],
+                                        "unit": "ms",
+                                        "amount": 1900,
+                                    }
+                                )
+                            )
+                            # Omitting the cutoff would assert the command ran for two seconds.
+                            without = dict(result)
+                            del without["cutoff_ms"]
+                            with self.assertRaisesRegex(Error, "Invalid compute cutoff"):
+                                journal.state.check_result(claim, without)
+                        # A smaller value was never granted to this attempt.
+                        with self.assertRaisesRegex(Error, "Invalid compute cutoff"):
+                            journal.state.check_result(claim, dict(result, cutoff_ms=99))
+                    return finish(journal, name, result, **kwargs)
+
+                with (
+                    patch.object(Budget, "propose_timeout", side_effect=[100, 2000]),
+                    patch.object(runtime.budget, "service"),
+                    patch.object(runtime, "_done", side_effect=delayed),
+                ):
+                    pool.worker("cpu")
+                report = pool.publish(self.store)
+                self.assertEqual(report["status"], "succeeded" if repeatable else "unknown_outcome")
+                attempts = report["nodes"]["work"]["attempts"]
+                self.assertEqual(len(attempts), 2 if repeatable else 1)
+                self.assertEqual(attempts[0]["status"], "grant_timeout")
+                self.assertEqual(self.store.get(attempts[0]["id"])["timeout_ms"], 100)
+                self.assertIsNone(report["budget"]["exhausted"])
+                self.assertEqual(report["budget"]["compute_reserved_ns"], 0)
+                if not repeatable:
+                    self.assertEqual(report["budget"]["compute_used_ns"], 100_000_000)
+                self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
+    def test_timeout_after_receiving_the_full_grant_is_a_command_timeout(self):
+        job = task("work", "import time; time.sleep(20); " + OK, repeatable=True)
+        job.step["timeout"] = 1
+        pool = self.plan(job, max_compute_seconds=3)
+        with patch.object(Budget, "propose_timeout", return_value=500):
+            pool.worker("cpu")
+        report = pool.publish(self.store)
+        (attempt,) = report["nodes"]["work"]["attempts"]
+        self.assertEqual(attempt["status"], "timeout")
+        self.assertEqual(self.store.get(attempt["id"])["timeout_ms"], 1000)
+        self.assertIsNone(report["budget"]["exhausted"])
+        self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
     def test_exact_capture_and_released_reservations(self):
         pool = self.plan(
             task("a"),
@@ -388,6 +501,7 @@ class Controls(unittest.TestCase):
             self.assertFalse(capture._collect(proc, 1000, {}, update_timeout=limits.update_timeout))
             kill.assert_not_called()
         self.assertIsNone(limits.update_timeout())
+        self.assertEqual(limits.timeout_ms, 2000)
 
     def test_replay_accepts_different_fairness_but_enforces_ceiling_and_hard_cap(self):
         accounting = Budget({"max_allocations": 1, "max_compute_seconds": 2})
@@ -414,7 +528,7 @@ class Controls(unittest.TestCase):
             )
 
         pool = self.plan(
-            task("long", gated(release)),
+            task("long", gated(release), resources=Resources(seconds=35)),
             task("early", gated(first)),
             task("parent", gated(second)),
             task("child", gated(release), deps=["parent"]),
@@ -426,13 +540,15 @@ class Controls(unittest.TestCase):
             try:
                 wait_until(lambda: set(pool._read().running) == {"early", "long", "parent"})
                 first.touch()
-                wait_until(lambda: set(pool._read().running) == {"long", "parent"})
+                # The long command receives a share while its original
+                # twenty-second deadline is still far away.
+                wait_until(lambda: pool._read().running["long"]["timeout_ms"] > 21_000)
                 second.touch()
                 wait_until(lambda: "child" in pool._read().running)
                 state = pool._read()
                 self.assertEqual(set(state.running), {"long", "child"})
                 self.assertFalse(state.ready)
-                self.assertGreater(state.budget.extra_ms(state.running["long"]), 1000)
+                self.assertGreater(state.running["long"]["timeout_ms"], 21_000)
                 self.assertGreater(state.running["child"]["timeout_ms"], 1000)
             finally:
                 first.touch()

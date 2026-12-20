@@ -21,6 +21,7 @@ class Budget:
         self.used_ns = self.reserved_ns = 0
         self.used_bytes = self.reserved_bytes = 0
         self._renewing = set()
+        self._deadlines = {}
         self.max_allocations = plan["max_allocations"]
         self.extensions = []
 
@@ -91,15 +92,39 @@ class Budget:
         claim["compute_weight"] = self._weight(claim, resources)
         if claim["timeout_ms"] < claim["timeout_ceiling_ms"]:
             claim["compute_limited"] = True
+            self._deadlines[claim["token"]] = {claim["timeout_ms"]}
         self.reserved_ns += claim["compute_weight"] * claim["timeout_ms"] * MS
         if self.storage is not None and claim["action"] == "execute":
             claim["storage_limit"] = 0
 
-    def extra_ms(self, claim):
+    def extra_ms(self, state, claim, now):
+        """Offer returned time to claims likely to outlast their reservation.
+
+        Halfway through a reservation, renew even underestimated commands
+        and reclaim time left idle by tasks that could not start.
+        """
         if not claim.get("compute_limited"):
             return 0
         left = self.free_ns // (claim["compute_weight"] * MS)
-        shares = len(self._renewing) + (claim["token"] not in self._renewing)
+        if not left:
+            return 0
+        waiting = 0
+        duration = claim["timeout_ms"] * MS
+        elapsed = now - claim["mono"]
+        # Refreshing the journal may itself have taken the decision past its deadline.
+        if claim["action"] == "expand" and elapsed >= duration:
+            return 0
+        if elapsed < duration // 2:
+            if claim["token"] not in self._renewing:
+                return 0
+            if (
+                claim["action"] == "execute"
+                and state.tasks[claim["task"]].resources.seconds * SECOND < duration
+            ):
+                return 0
+            if state.ready:
+                waiting = state._parallelism(claim)
+        shares = waiting + len(self._renewing) + (claim["token"] not in self._renewing)
         return min((left + shares - 1) // shares, claim["timeout_ceiling_ms"] - claim["timeout_ms"])
 
     def grant(self, claim, unit, amount):
@@ -130,8 +155,38 @@ class Budget:
             self.reserved_ns += amount * claim["compute_weight"] * MS
             claim["timeout_ms"] += amount
             claim["compute_limited"] = claim["timeout_ms"] < claim["timeout_ceiling_ms"]
-            if not claim["compute_limited"]:
-                self._renewing.discard(claim["token"])
+            self._deadlines[claim["token"]].add(claim["timeout_ms"])
+            self._renewing.discard(claim["token"])
+
+    def check_cutoff(self, claim, result):
+        """The payload can expire on an earlier grant while an extension is in flight."""
+        cutoff = result.get("cutoff_ms", claim["timeout_ms"])
+        run = result["execution"]
+        require(
+            type(cutoff) is int
+            and ("cutoff_ms" not in result or cutoff in self._deadlines.get(claim["token"], ()))
+            and run["status"] == "timeout"
+            and run["elapsed_ns"] >= cutoff * MS,
+            "Invalid compute cutoff",
+            "corrupt",
+        )
+
+    def timeout_reason(self, claim, result=None):
+        """Classify a cutoff from the recorded grants, independently of live scheduling."""
+        cutoff = (result or {}).get("cutoff_ms")
+        if cutoff is not None and cutoff < claim["timeout_ms"]:
+            return "grant_timeout"
+        if claim.get("compute_limited"):
+            # A shortened deadline with available time is a missed renewal.
+            # Older command receipts did not record an applied cutoff.
+            if (claim["action"] == "expand" or cutoff is not None) and (
+                self.free_ns >= claim["compute_weight"] * MS
+            ):
+                return "grant_timeout"
+            return "compute_budget"
+        if claim["action"] == "execute" and claim["timeout_ms"] < claim["request"]["timeout_ms"]:
+            return "walltime"
+        return "timeout"
 
     def settle(self, claim, result, running):
         reserved = claim["timeout_ms"] * MS
@@ -140,6 +195,10 @@ class Budget:
             elapsed = result.get("execution", {}).get("elapsed_ns")
             if elapsed is None:
                 elapsed = result["end"] - claim["mono"]
+        self._deadlines.pop(claim.get("token"), None)
+        if result is not None and "cutoff_ms" in result:
+            # Release an undelivered grant even if cleanup outlasted it.
+            elapsed = result["cutoff_ms"] * MS
         weight = claim["compute_weight"]
         self.reserved_ns -= weight * reserved
         # The subprocess can take longer to reap than the deadline it was given.
@@ -168,7 +227,7 @@ def request(journal, claim, *, size=None):
         if not active or active["token"] != claim["token"]:
             return None
         if size is None:
-            amount = state.budget.extra_ms(active)
+            amount = state.budget.extra_ms(state, active, time.monotonic_ns())
             if not amount:
                 return active["timeout_ms"]
         else:
@@ -199,6 +258,7 @@ class Limits:
 
     def __init__(self, fd, claim):
         self.socket = socket.socket(fileno=fd)
+        self.timeout_ms = claim.get("timeout_ms")
         self.update_timeout = self._timeout if claim.get("compute_limited") else None
         self.reserve = self._reserve if "storage_limit" in claim else None
         self.storage_exhausted = False
@@ -210,6 +270,8 @@ class Limits:
                 latest = int(message)
         except BlockingIOError:
             pass
+        if latest is not None:
+            self.timeout_ms = latest
         return latest
 
     def _reserve(self, size):
@@ -241,11 +303,7 @@ def service(channel, journal, claim, now=None):
             if granted is not None:
                 channel.sendall(b"ok" if granted else b"denied")
         elif now is not None and claim.get("compute_limited"):
-            # Start early enough to allow one poll and a journal append. Keep
-            # checking if no peer has returned capacity yet.
-            duration = claim["timeout_ms"] * MS
-            remaining = claim["mono"] + duration - now
-            if remaining > min(100 * MS, duration // 5) or not journal.state.budget.extra_ms(claim):
+            if not journal.state.budget.extra_ms(journal.state, claim, now):
                 return
             # A slow payload may still be staging when many peers return
             # short grants. Never wait for it to drain pending extensions.
