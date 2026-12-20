@@ -219,6 +219,70 @@ class Sharing(unittest.TestCase):
         self.assertEqual(len(View(self.store).by_kind["execution"]), 2)
         self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
 
+    def test_interrupted_ancestor_transfer_retries_the_entire_traversal(self):
+        first = task("first", "open('out','w').write('ancestor')")
+        second = task("second")
+        left = self.plan("left", first)
+        middle = self.plan("middle", first, second)
+        right = self.plan("right", second)
+        self.assertEqual(left.run_local()["status"], "succeeded")
+        self.assertEqual(middle.run_local()["status"], "succeeded")
+        output = left.collect()["tasks"]["first"]["outputs"]["out"]
+        journal, wid = ghost(right, pid=os.getpid())
+        waits = sharing.Waits(0)
+        transfer = type(middle).transfer_blob
+
+        def interrupt(source, key, destination):
+            if key == output:
+                raise OSError("interrupted transfer")
+            return transfer(source, key, destination)
+
+        with (
+            patch.object(type(middle), "transfer_blob", interrupt),
+            self.assertRaisesRegex(OSError, "interrupted transfer"),
+        ):
+            sharing.propose(journal, wid, (), waits)
+        event, _ = sharing.propose(journal, wid, (), waits)
+        self.assertEqual(event["op"], "reuse")
+        self.assertTrue(journal.append(event))
+        self.assertEqual(right.blob(output), b"ancestor")
+        shutil.rmtree(left.directory)
+        shutil.rmtree(middle.directory)
+        self.assertTrue(right.publish(self.store, partial=True)["nodes"]["second"]["cached"])
+
+    def test_shared_snapshot_includes_extension_spent_during_accounting(self):
+        owner = self.plan("producer", task("stage"), max_allocations=1)
+        follower = self.plan("follower", task("stage"))
+        self.assertEqual(owner.run_local()["status"], "succeeded")
+        journal, wid = ghost(follower, pid=os.getpid())
+        accounting = slurm.accounting
+        extended = False
+
+        def extend_between_reads(pool, *, workers):
+            nonlocal extended
+            if pool.submission == owner.submission and not extended:
+                extended = True
+                owner.extend(2, reason="additional allocation")
+                with (
+                    slurm._locked(owner) as jobs,
+                    patch(
+                        "subprocess.run", return_value=subprocess.CompletedProcess([], 0, "42", "")
+                    ),
+                ):
+                    self.assertEqual(slurm._launch(owner, jobs, "cpu"), "SUBMITTED")
+            return accounting(pool, workers=workers)
+
+        with patch.object(slurm, "accounting", side_effect=extend_between_reads):
+            event, _ = sharing.propose(journal, wid, (), sharing.Waits(0))
+        self.assertTrue(extended)
+        self.assertTrue(journal.append(event))
+        shutil.rmtree(owner.directory)
+        self.assertTrue(follower.publish(self.store, partial=True)["nodes"]["stage"]["cached"])
+        (run,) = View(self.store).related("manager_run", owner.submission)
+        self.assertEqual(
+            dispatch.inspect_run(self.store, run["id"])["budget"]["max_allocations"], 2
+        )
+
     def test_swapping_a_shared_output_before_commit_is_rejected(self):
         owner = self.plan("owner", task("a"))
         follower = self.plan("follower", task("b"))

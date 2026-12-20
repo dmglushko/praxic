@@ -296,6 +296,20 @@ def _discarded(prior):
         return True
 
 
+def accounted_prefix(pool, journal):
+    """Read the ledger inside a stable journal prefix, without a controller lock.
+
+    A new allocation can spend an extension committed just after the first
+    refresh. Never pair that newer ledger with a prefix missing the extension.
+    """
+    state = journal.refresh(check=journal.length == 0)
+    while True:
+        accounting = slurm.accounting(pool, workers=state.workers)
+        if not journal.next.exists():
+            return state, accounting
+        journal.refresh()
+
+
 def _follow(pool, event, prior, waits, repeatable):
     producer = waits.producer(prior)
     if producer is None:
@@ -326,10 +340,10 @@ def _follow(pool, event, prior, waits, repeatable):
     prefix = waits.prefixes.get(source.submission)
     position = prefix["length"] if prefix else 0
     if position < len(state.history):
+        state, accounting = accounted_prefix(source, producer.journal)
         events = state.history[position:]
         _retain(source, pool, events, waits.retained)
         chunk = {"previous": prefix["chunk"] if prefix else None, "events": events}
-        accounting = slurm.accounting(source, workers=state.workers)
         prefix = {
             "length": len(state.history),
             "chunk": pool.put_blob(canonical(chunk)),
@@ -393,6 +407,9 @@ def _retain(source, target, events, retained):
             source.transfer_blob(key, target)
             retained.add(key)
 
+    # A copied chunk is traversed only once all its descendants are safe.
+    # If a transfer fails, retry the traversal and reuse any complete blobs.
+    visiting = set()
     pending = [events]
     while pending:
         for event in pending.pop():
@@ -413,12 +430,13 @@ def _retain(source, target, events, retained):
                 key = prefix["chunk"]
                 # A task may have captured identical bytes as an ordinary
                 # output. Traversal and byte copying need separate markers.
-                while key and ("chunk", key) not in retained:
+                while key and ("chunk", key) not in retained and ("chunk", key) not in visiting:
                     copy(key)
-                    retained.add(("chunk", key))
+                    visiting.add(("chunk", key))
                     chunk = parse(target.blob(key))
                     pending.append(chunk["events"])
                     key = chunk["previous"]
+    retained.update(visiting)
 
 
 def snapshot(spool, prefix):
