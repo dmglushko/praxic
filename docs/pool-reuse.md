@@ -58,7 +58,9 @@ observations to match, such as `"match": ["libraries.libblas.so.3"]`.
 A different output contract or a missing or different required observation
 on the producer gives `cache_incompatible`. Missing observations on the
 requesting worker disable publication and reuse. For `read_only` they
-produce `missing_observations`.
+produce `missing_observations`. When the worker must run with caching off,
+the request omits the cache name and refresh reason. The decision still
+records the configured rule.
 
 Inspect the published node's `key` and `producer_key`. The first identifies
 the requested computation and the second identifies the one that ran.
@@ -66,6 +68,10 @@ the requested computation and the second identifies the one that ran.
 execution, has no new elapsed time and reports the original worker's facts.
 With the default upstream identity policy, a downstream step uses the key
 of the computation that actually produced its inputs.
+
+If a retry stops before launch, the earlier executions remain in the
+attempt history. The step has no execution or result for that retry. A
+failed probe leaves no new request either.
 
 ## Preserve competing results
 
@@ -137,11 +143,18 @@ hits append just the new events. Publication groups hits by producer and
 checks them against the latest retained prefix. If two queues supply
 results to each other, publication orders individual tasks by dependency
 and commits one run per participating queue in a single transaction.
+After taking the study lock, the follower checks for producers that
+published while it copied their files and reuses their receipts.
 The retained prefix can include unrelated outputs that finished earlier
 in the same producer queue. Use ordinary
 published cache hits when transporting that evidence would cost more than
 waiting for publication. Removing the producer queue after acceptance does
 not prevent the follower from publishing.
+
+Partial runs list only successful steps. Archives also retain the streams
+and output files of other attempts needed to verify the journal. When a
+comparison follows a hit, it can use any intact snapshot that proves the
+same execution, even if another snapshot of that queue is damaged.
 
 A follower checks the plan before extending a cached journal. A new
 submission at the old path cannot take ownership of the old ticket.

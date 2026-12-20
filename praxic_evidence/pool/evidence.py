@@ -179,7 +179,7 @@ def _attempt(records, req, claim):
             "nonce": claim["token"],
             "worker": details,
             "started_ns": claim["at"],
-            "timeout_ms": claim["timeout_ms"],
+            "timeout_ms": result.get("cutoff_ms", claim["timeout_ms"]),
             "allocation": claim["worker"],
             "cpus": claim["cpus"],
             "devices": claim["devices"],
@@ -401,8 +401,10 @@ def _project_step(records, sub, state, name, status, dependencies, nodes):
                 "status": claim["status"],
             }
         )
-    if "request" in row and (not req or "reuse" in row or "blocked_by" in row):
-        req = _request(records, sub, task, row["request"], nodes)
+    # A retry may end at a probe, lookup or budget check. Its request and
+    # allocation must never be paired with the previous attempt's outcome.
+    if row.get("request_op") != "start":
+        req = _request(records, sub, task, row["request"], nodes) if "request" in row else None
         run = None
     detail = {
         "outputs": {},
@@ -467,8 +469,24 @@ def _submission(source, key, plan):
     return sub
 
 
+def _partial_captures(state, nodes):
+    """Archive bytes checked on replay even when no step row was published."""
+    for name, row in state.nodes.items():
+        if name in nodes:
+            continue
+        yield from row["outputs"].values()
+        for attempt in row["attempts"]:
+            run = (attempt.get("result") or {}).get("execution")
+            if run:
+                for stream in capture.STREAMS:
+                    if key := run[stream + "_blob"]:
+                        yield key
+                yield from run["outputs"].values()
+
+
 def _fields(sub, nodes, native, status, state):
     claims = {shared["native"] for _, shared in _claims(state)}
+    captures = set(_partial_captures(state, nodes)) if status == "partial" else set()
     return {
         "engine": "native",
         "version": state.manifest["version"],
@@ -478,13 +496,14 @@ def _fields(sub, nodes, native, status, state):
         "native": native,
         **({"spack_locks": sorted(state.spack_locks)} if state.spack_locks else {}),
         **({"shared_claims": sorted(claims)} if claims else {}),
+        **({"partial_captures": sorted(captures)} if captures else {}),
         "plan": sub["plan"],
     }
 
 
 def publish(store, pool, *, partial=False):
     require(type(partial) is bool, "Expected a boolean partial flag")
-    state = pool._read()
+    state, accounting = sharing.accounted_prefix(pool, pool.journal())
     require(
         partial or (not state.live and state.complete),
         "Pool still has live workers or outstanding work",
@@ -493,7 +512,6 @@ def publish(store, pool, *, partial=False):
     archive = _Archive(store)
     sub = _submission(archive, pool.submission, pool.manifest)
     verify_blobs(pool, state, destination=archive)
-    accounting = slurm.accounting(pool, workers=state.workers)
     require(
         partial or not accounting["outstanding"],
         "Run pool sync to confirm outstanding Slurm jobs",
@@ -509,13 +527,16 @@ def publish(store, pool, *, partial=False):
     )
     receipt = {"events": state.history, "slurm": accounting, "partial": partial}
     plans = _producers(archive, pool, sub, state, receipt)
-    native = {key: store.put_blob(canonical(item)) for key, (_, _, item) in plans.items()}
     with store.lock("workflow:" + sub["study"]), store.batch():
-        projected = _project(_Records(store, archive, write=True), plans)
+        records = _Records(store, archive, write=True)
+        if len(plans) > 1:
+            plans = _unpublished(records, plans, sub["id"])
+        projected = _project(records, plans)
         runs = {}
         for key, (owner, earlier, item) in plans.items():
             status = "partial" if item["partial"] else earlier.report()["status"]
-            fields = _fields(owner, projected[key], native[key], status, earlier)
+            native = store.put_blob(canonical(item))
+            fields = _fields(owner, projected[key], native, status, earlier)
             runs[key] = store.add(
                 "manager_run", sub["study"], fields, parents=[key, *fields["nodes"].values()]
             )
@@ -566,6 +587,22 @@ def _producers(archive, spool, sub, state, receipt):
             plans[key] = owner, earlier, snapshot
             pending.append(key)
     return plans
+
+
+def _unpublished(records, plans, root):
+    """Drop imports made redundant while staging producer bytes outside the lock."""
+    needed = {root: plans[root]}
+    pending = deque([root])
+    while pending:
+        current = pending.popleft()
+        for _, shared in _claims(plans[current][1]):
+            owner = shared["submission"]
+            if owner in needed or _lookup_shared(records.view, shared, records.producers):
+                continue
+            check(owner in plans, "Missing shared producer")
+            needed[owner] = plans[owner]
+            pending.append(owner)
+    return needed
 
 
 def inspect_run(source, run):

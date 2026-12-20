@@ -6,10 +6,11 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic_evidence import dispatch, flow_cache, lineage
+from praxic_evidence import dispatch, flow_cache, handoff, lineage
 from praxic_evidence.graph import View
 from praxic_evidence.policy import Policy
 from praxic_evidence.pool import Pool, Task, prepare
@@ -209,6 +210,121 @@ class NativeEvidence(unittest.TestCase):
         warm = self.publish("warm", task("one"))
         self.assertEqual(warm["nodes"]["one"]["execution"], a["nodes"]["one"]["execution"])
         self.assertEqual(len(flow_cache.content_heads(View(self.store), "experiment")), 1)
+
+    def test_partial_archive_tracks_captures_from_unpublished_steps(self):
+        branch = self.root / "expand.py"
+        branch.write_text("def expand(task, outputs): raise RuntimeError('invalid branch')")
+        shared = self.root / "shared"
+        failed = task("broken", 'print("diagnostic"); open("out","w").write("hidden")', expand=True)
+        owner = self.plan(
+            "owner",
+            failed,
+            task("seed"),
+            expand=branch,
+            sharing=shared,
+            failure_mode="continue_on_error",
+        )
+        follower = self.plan("follower", task("seed"), sharing=shared)
+        self.assertEqual(owner.run_local()["status"], "failed")
+        self.assertEqual(follower.run_local()["status"], "succeeded")
+        # Automatically imported producer snapshots have the same archive contract.
+        follower.publish(self.store)
+        view = View(self.store)
+        (run,) = view.related("manager_run", owner.submission)
+        self.assertEqual(run["status"], "partial")
+        self.assertEqual(list(run["nodes"]), ["seed"])
+        attempt = owner._read().nodes["broken"]["attempts"][0]
+        execution = attempt["result"]["execution"]
+        output = execution["outputs"]["out"]
+        diagnostic = execution["stdout_blob"]
+        refs = {r["digest"] for r in lineage.references(view, [run["id"]])}
+        self.assertLessEqual({output, diagnostic}, refs)
+        snapshot = owner.publish(self.store, partial=True)
+        self.assertEqual(snapshot["id"], run["id"])
+        target = self.root / "intact"
+        handoff.rebuild(self.store, target, snapshot=view.snapshot)
+        self.assertEqual(dispatch.inspect_run(Store(target), run["id"]), snapshot)
+        for key in (output, diagnostic):
+            with self.subTest(key=key):
+                (self.store.path / "blobs" / key).unlink()
+                with self.assertRaisesRegex(Error, "Missing archived file"):
+                    handoff.rebuild(self.store, self.root / "missing", snapshot=view.snapshot)
+                self.store.put_blob(owner.blob(key))
+
+    def test_follower_rechecks_the_producer_after_taking_the_study_lock(self):
+        shared = self.root / "shared"
+        owner = self.plan("owner", task("a"), sharing=shared)
+        follower = self.plan("follower", task("a"), sharing=shared)
+        owner.run_local()
+        follower.run_local()
+        lock = self.store.lock
+
+        @contextmanager
+        def finish_owner_first(key):
+            # The full receipt appears after the follower staged its inputs.
+            owner.publish(Store(self.root))
+            with lock(key):
+                yield
+
+        with patch.object(self.store, "lock", finish_owner_first):
+            report = follower.publish(self.store)
+        self.assertTrue(report["nodes"]["a"]["cached"])
+        (producer,) = View(self.store).related("manager_run", owner.submission)
+        self.assertEqual(producer["status"], "succeeded")
+        self.assertEqual(report, dispatch.inspect_run(self.store, report["id"]))
+
+    def test_retry_without_launch_cannot_relabel_an_old_execution(self):
+        for outcome in ("miss", "probe_error", "budget_skip", "cancel"):
+            with self.subTest(outcome=outcome):
+                library = self.root / f"{outcome}.so"
+                library.write_bytes(b"first")
+                opts = {
+                    "policy": Policy(
+                        record=["libraries"],
+                        reuse={"*": {"mode": "content", "match": ["libraries.lib"]}},
+                    ),
+                    "sharing": self.root / f"shared-{outcome}",
+                }
+                command = (
+                    'import os, signal; os.write(1, b"old"); os.kill(os.getpid(),signal.SIGKILL)'
+                )
+                job = task("a", command, probes={"libraries": {"lib": str(library)}})
+                budget = 3 if outcome == "budget_skip" else None
+                pool = self.plan(outcome, job, max_storage_bytes=budget, **opts)
+                self.assertEqual(pool.run_local()["status"], "unknown_outcome")
+                if outcome == "probe_error":
+                    library.unlink()
+                else:
+                    library.write_bytes(b"second")
+                if outcome == "miss":
+                    # The other queue owns the changed computation, but cannot
+                    # confirm what happened. A retry must decline that ticket.
+                    other = self.plan("other", job, **opts)
+                    self.assertEqual(other.run_local()["status"], "unknown_outcome")
+                pool.retry("a", reason="No external effects from the original command")
+                if outcome == "cancel":
+                    pool.cancel(reason="Withdraw retry before scheduling")
+                else:
+                    pool.run_local()
+                self.assertIn(outcome, [e["op"] for e in pool._read().history])
+                report = pool.publish(self.store)
+                row = report["nodes"]["a"]
+                (attempt,) = row["attempts"]
+                previous = self.store.get(attempt["execution"])
+                self.assertEqual(previous["status"], "failed")
+                self.assertIsNone(row["execution"])
+                self.assertIsNone(row["result"])
+                if outcome in ("probe_error", "cancel"):
+                    self.assertIsNone(row["request"])
+                    self.assertIsNone(row["decision"])
+                else:
+                    self.assertNotEqual(row["request"], previous["request"])
+                    current = self.store.get(row["request"])
+                    self.assertEqual(
+                        current["observed"]["libraries"], row["allocation"]["libraries"]
+                    )
+                    self.assertEqual(row["key"], flow_cache.key(current))
+                self.assertEqual(report, dispatch.inspect_run(self.store, report["id"]))
 
     def test_disk_full_during_binding_rolls_back_the_batch(self):
         pool = self.plan("once", task("a"), task("b", deps=["a"]))

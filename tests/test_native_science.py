@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from praxic_evidence import bindings, dispatch, tables
 from praxic_evidence.graph import View
+from praxic_evidence.inspection import EvidenceView
 from praxic_evidence.policy import Policy
 from praxic_evidence.pool import Task, WorkerClass, prepare
 from praxic_evidence.science import Science
@@ -174,6 +175,31 @@ class NativeScience(unittest.TestCase):
         (self.store.path / "blobs" / self.store.get(cold)["native"]).unlink()
         with self.assertRaises(Error):
             tables.read(self.store, table["id"])
+
+    def test_damaged_siblings_do_not_invalidate_a_verified_producer(self):
+        projection = {"comparison": asdict(Policy()), "node": self.alias, "measurement": "command"}
+        table = tables.record(self.store, [self.runs["warm"]], projection=projection)
+        original = self.store.get(self.runs["cold"])
+        damaged = self.store.put_blob(b"sibling")
+        missing = self.store.put_blob(b"missing")
+        siblings = [revise(self.store, original, native=key) for key in (damaged, missing)]
+        blob = self.store.path / "blobs" / damaged
+        blob.chmod(0o600)
+        blob.write_bytes(b"corrupt")
+        (self.store.path / "blobs" / missing).unlink()
+        view = EvidenceView(self.store)
+        related = view.related
+
+        def lookup(kind, key):
+            if kind == "manager_run" and key == original["submission"]:
+                return [*siblings, original]
+            return related(kind, key)
+
+        with patch.object(view, "related", lookup):
+            document = tables.read(view, table["id"])
+        self.assertTrue(document["provenance"]["samples"][0]["cached"])
+        self.assertFalse(view.failures)
+        self.assertIn(original["native"], view.checked)
 
     def test_reject_swapped_sibling_and_fabricated_fresh_timing(self):
         record = self.store.get(self.runs["cold"])

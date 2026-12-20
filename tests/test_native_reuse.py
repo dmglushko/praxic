@@ -70,6 +70,19 @@ class NativeReuse(unittest.TestCase):
         with self.assertRaisesRegex(Error, "native pool"):
             dispatch.validate([dispatch.Stage("a", task("a").step)], "local", policy, 1, 60)
 
+    def test_missing_observations_strip_inapplicable_cache_metadata(self):
+        for mode, rule in (("named", NAMED), ("refresh", REPLACE), ("content", REFRESH)):
+            with self.subTest(mode=mode):
+                policy = Policy(record=[], reuse={"*": {**rule, "match": ["hostname"]}})
+                row = self.publish(mode, task("a"), policy=policy)["a"]
+                req = self.store.get(row["request"])
+                self.assertEqual(req["cache"], "off")
+                self.assertNotIn("cache_name", req)
+                self.assertNotIn("refresh_reason", req)
+                self.assertEqual(row["decision"]["missing"], ["hostname"])
+                self.assertTrue(row["fresh"])
+                self.assertIsNone(row["binding"])
+
     def test_named_hit_discloses_drift_and_downstream_follows_actual_producer(self):
         policy = Policy(reuse={"a": NAMED, "b": {"mode": "content"}})
         b = task("b", deps=["a"])

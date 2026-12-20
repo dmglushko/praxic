@@ -334,7 +334,11 @@ def request(plan, policy, task, nodes, observed, devices, *, cuda_order=None, la
         "stream_limit": settings["stream_limit"],
         "outputs": sorted(step.get("outputs", [])),
         "cache": decision["cache"],
-        **{k: decision[k] for k in ("cache_name", "refresh_reason") if k in decision},
+        **{
+            k: decision[k]
+            for k in ("cache_name", "refresh_reason")
+            if decision["cache"] != "off" and k in decision
+        },
         "step": step["name"],
         "observed": observed,
         "about": step.get("about", []),

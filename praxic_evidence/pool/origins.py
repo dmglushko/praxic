@@ -2,6 +2,7 @@
 
 from .. import dispatch, workflow
 from ..graph import View
+from ..inspection import EvidenceView
 from ..policy import Policy
 from ..records import nonempty, require, typed
 from ..store import Error, canonical, parse
@@ -46,13 +47,19 @@ class Reports:
             ]
         for key in self.candidates[submission]:
             if key not in self.inspected:
+                # Probe sibling snapshots against the same record inventory,
+                # keeping their failures out of the selected evidence path.
+                view = self.view
+                candidate = view.context() if isinstance(view, EvidenceView) else view
                 try:
-                    self.inspected[key] = dispatch.inspect_run(self.store, key)
+                    self.inspected[key] = dispatch.inspect_run(candidate, key)
                 except Error as exc:
-                    # A corrupt sibling is no evidence for or against this execution.
-                    if exc.code != "corrupt":
+                    if exc.code not in ("corrupt", "not_found"):
                         raise
                     self.inspected[key] = None
+                else:
+                    if candidate is not view:
+                        view.checked.update(candidate.checked)
             if self.inspected[key] is not None:
                 yield self.inspected[key]
 
