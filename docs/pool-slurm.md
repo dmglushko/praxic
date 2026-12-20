@@ -8,9 +8,20 @@ the code lives in `praxic_evidence/pool/slurm.py`.
 ## Coordinate launchers
 
 Use one host for all local and Slurm launchers, accounting updates,
-reconciliation and cancellation for a queue. The shared filesystem must
-honor Linux `flock` between processes on that host. Workers on other hosts
-use the journal and read the ledger without taking those locks.
+reconciliation and cancellation for a queue. The first launcher or ledger
+writer claims `.controller-host` by atomic hard link before taking any
+locks. A command on another host returns `pool_busy` and names the host
+to use. Connect to that host directly if the login address balances
+connections across machines. Workers on other hosts can still join the
+journal and read the ledger. Inspection and publication need no controller.
+
+Login hosts must have distinct, stable hostnames. The filesystem must
+support atomic hard links between clients and honor Linux `flock` between
+processes on the same host. Locks confined to that host are sufficient.
+The host claim has no timeout. To move control, first stop all launchers
+and ledger writers and ensure they cannot restart on the old host.
+Then remove only the `.controller-host` marker and resume on the new host.
+Keep the ledger and lock files in place.
 
 A local launcher holds an exclusive lock on `.supplier.lock` until its
 subprocesses exit. This covers the gap between starting a process and
@@ -120,28 +131,34 @@ Slurm submitter stop requesting workers. This can happen before
 ## Confirming job states
 
 Praxic only frees a seat after a terminal state with a valid exit code for
-the exact job it submitted. Queries go in this order:
+the exact job it submitted. If `sbatch` returns a cluster name, every
+lookup and cancellation for that job passes `--clusters=NAME`. Requests
+are grouped by cluster and replies are matched within that group. A job
+without a cluster name uses the default controller. Job numbers must
+remain distinct across a pool, including when it spans clusters. A
+duplicate number leaves the later submission unresolved and its seat
+reserved. Use separate queues for clusters with overlapping job numbers.
 
-1. `sacct` for all outstanding jobs. A malformed row or a repeated job ID
-   keeps every seat, and Praxic asks no other tool, because the extra row
-   could be a second record of a job it would otherwise release. A row with
-   the right name and the wrong ID keeps that job's seat, and the controller
-   is not asked about it.
-2. If `sacct` failed, or returned no row for a known job ID (for example
-   accounting lag or a disabled database), Praxic asks the controller:
-   * `squeue --states=all --jobs=...` in one call. A row counts only if the
-     ID, unique job name and numeric user ID all match and the state is not
-     terminal. squeue reports no exit code, so it can confirm that a job is
-     still pending or running but never frees a seat. Jobs submitted to a
-     named cluster skip this step.
-   * `scontrol --json show job ID`, with the checks described in the pool
-     guide.
-   * If the JSON form is unavailable (an older Slurm or one built without a
-     JSON data parser), `scontrol --oneliner show job ID`. The line must
+Praxic tries the following queries in order.
+
+1. `sacct` for outstanding jobs on each cluster. A malformed row or repeated
+   job ID could be a second record of a job about to be released. Praxic
+   keeps every seat in that group and skips controller queries for it.
+   A row with the right name and the wrong ID keeps that job's seat and
+   prevents a controller query for that job.
+2. If `sacct` failed or returned no row for a known ID, Praxic asks the
+   controller for that job. This covers accounting lag or a disabled database.
+   * `squeue --states=all --jobs=...` in one call per cluster. A row counts
+     only if the ID, unique job name and numeric user ID all match and the
+     state is nonterminal. `squeue` reports no exit code, so it can confirm
+     that a job is still pending or running but never frees a seat.
+   * `scontrol --json show job ID` for each unresolved ID. The reply must
+     identify one matching job, name and user, and match the recorded
+     cluster if one was supplied.
+   * If JSON yields no usable record, Praxic asks the same controller for
+     `scontrol --oneliner show job ID`. The line must
      contain `JobId`, `JobName`, `UserId`, `JobState` and `ExitCode` exactly
      once. A repeated key, for example inside a comment, rejects the reply.
-     When the submission recorded a cluster, the plain query passes
-     `--clusters=NAME`, because the plain output does not name the cluster.
 3. Anything else leaves the job unconfirmed and its seat held.
 
 A missing tool only raises `slurm_accounting` when `sacct` itself failed and
@@ -153,9 +170,10 @@ Each job records `observed_by` (`sacct`, `squeue` or `scontrol`). A live state
 seen by squeue has `exit_code: null`. Verification still requires every
 closed job to have a terminal state observed by `sacct` or `scontrol`.
 
-The commands run with `SCANCEL_*`, `SQUEUE_*` and `SLURM_CLUSTERS` removed
-from the environment. Those variables could add filters or prompts, or
-redirect a query to another cluster.
+Queries and cancellations run with `SACCT_*`, `SCONTROL_*`, `SCANCEL_*`,
+`SQUEUE_*` and `SLURM_CLUSTERS` removed from the environment. Those
+variables could add filters or prompts, or redirect a query to another
+cluster.
 
 ## Cancellation
 
@@ -196,8 +214,9 @@ The ledger keeps the history. Each request is appended to the job's
 `exit` is missing if the command could not run or the submitter stopped
 first. `error` keeps the first 2 KiB of a failure. A failed request is
 retried by calling `cancel` again. Verification checks that every entry is
-well formed, belongs to a job with an ID, is not older than the
-submission and appears in time order.
+well formed and belongs to a job with an ID. The order of entries in the
+ledger records the order of requests. Their positive wall-clock timestamps
+can move backwards during a clock correction.
 
 A request never frees a seat by itself. The job stays outstanding until
 `sacct` or `scontrol` confirms a terminal state, for example through

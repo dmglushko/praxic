@@ -378,16 +378,48 @@ class Fallback(Control):
             job = slurm.submit(self.pool)["jobs"][0]
         ident = job["job_id"]
         self.account("")
-        # squeue -M output has no reliable shape, so it is not asked.
         (self.root / "squeue-rows").write_text(f"{ident}|{job['name']}|RUNNING|{os.getuid()}")
-        self.assertEqual(slurm.submit(self.pool)["reason"], "unconfirmed")
-        self.assertEqual(self.lines("squeue-calls"), [])
+        result = slurm.submit(self.pool)
+        self.assertEqual(result["reason"], "waiting")
+        self.assertEqual(result["jobs"][0]["observed_by"], "squeue")
+        self.assertIn("--clusters=cluster", self.lines("lookups")[-1])
+        self.assertIn("--clusters=cluster", self.lines("squeue-calls")[-1])
+        (self.root / "squeue-rows").unlink()
         (self.root / f"plain-{ident}").write_text(_plain(ident, job["name"], "RUNNING"))
         self.assertEqual(slurm.submit(self.pool)["reason"], "waiting")
         self.assertEqual(
-            json.loads(self.lines("controller")[-1]),
-            ["--clusters=cluster", "--oneliner", "show", "job", str(ident)],
+            [json.loads(c) for c in self.lines("controller")],
+            [
+                ["--clusters=cluster", "--json", "show", "job", str(ident)],
+                ["--clusters=cluster", "--oneliner", "show", "job", str(ident)],
+            ],
         )
+
+    def test_queries_are_batched_and_matched_within_each_cluster(self):
+        first, second = slurm.submit(self.pool)["jobs"]
+        jobs = slurm._read(self.pool)
+        jobs[0]["cluster"] = "east"
+        jobs[1]["cluster"] = "west"
+        slurm._save(self.pool, jobs)
+
+        # A stray row for the other cluster cannot close its job.
+        def observe(args):
+            if "--clusters=east" in args:
+                return {second["name"]: [(102, "COMPLETED", "0:0", "sacct")]}, None, True
+            self.assertIn("--clusters=west", args)
+            return {}, None, True
+
+        with patch.object(slurm, "_sacct", side_effect=observe):
+            self.assertEqual(slurm.submit(self.pool)["reason"], "unconfirmed")
+        self.assertFalse(self.pool.finished)
+        queries = self.lines("squeue-calls")
+        self.assertEqual(len(queries), 2)
+        for cluster, job in (("east", first), ("west", second)):
+            self.assertTrue(
+                any(
+                    f"--clusters={cluster}" in q and f"--jobs={job['job_id']}" in q for q in queries
+                )
+            )
 
     def test_accounting_failure_still_requires_the_controller(self):
         self.pool.manifest["allocation_limit"] = 1
@@ -476,6 +508,21 @@ class Cancel(Control):
         with patch.object(slurm, "_locked", side_effect=AssertionError("locked")):
             self.assertEqual(slurm.cancel(self.pool)["requested"], [])
         self.assertEqual(self.cancels, [])
+
+    def test_clock_correction_does_not_invalidate_ordered_cancel_requests(self):
+        self.pool.manifest["allocation_limit"] = 1
+        job = slurm.submit(self.pool)["jobs"][0]
+        self.account(f"101|{job['name']}|PENDING|0:0")
+        with patch.object(slurm, "time", wraps=slurm.time) as clock:
+            clock.time_ns.side_effect = [200, 100]
+            slurm.cancel(self.pool)
+        self.account(f"101|{job['name']}|CANCELLED|0:0")
+        slurm.sync(self.pool)
+        report = self.verify()
+        requests = report["jobs"][0]["cancellations"]
+        self.assertEqual(
+            [(r["action"], r["at"]) for r in requests], [("withdraw", 200), ("signal", 100)]
+        )
 
     def test_withdraw_pending_and_drain_running_jobs(self):
         first, second = self.submit_two()
@@ -606,7 +653,8 @@ class Cancel(Control):
         for change in (
             lambda r: r[0].update(action="nuke"),
             lambda r: r[0].update(at=0),
-            lambda r: r[1].update(at=r[0]["at"] - 1),
+            lambda r: r[1].update(at=False),
+            lambda r: r[0].update(observed="COMPLETED"),
             lambda r: r[0].update(exit="0"),
             lambda r: r[0].update(extra=True),
         ):

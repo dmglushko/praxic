@@ -7,6 +7,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -152,8 +153,8 @@ class Submission(unittest.TestCase):
                 if text is None:
                     return subprocess.CompletedProcess(args, 1, "", "Invalid job id")
                 return subprocess.CompletedProcess(args, 0, text, "")
-            self.assertEqual(args[:4], ["scontrol", "--json", "show", "job"])
-            reply = replies[int(args[4])]
+            self.assertEqual(args[:-1], ["scontrol", "--clusters=cluster", "--json", "show", "job"])
+            reply = replies[int(args[-1])]
             if reply is None:
                 return subprocess.CompletedProcess(args, 1, "", "Invalid job id")
             return subprocess.CompletedProcess(args, 0, json.dumps(reply), "")
@@ -177,6 +178,39 @@ class Submission(unittest.TestCase):
             self.assertEqual(slurm.sync(self.pool)["workers"], {})
             self.assertFalse(slurm.cancel(self.pool)["requested"])
         self.assertEqual(slurm.submit(self.pool)["reason"], "submitted")
+
+    def test_only_one_controller_host_wins_even_with_node_local_locks(self):
+        names = threading.local()
+        start = threading.Barrier(2)
+
+        def claim(host):
+            names.host = host
+            start.wait(timeout=5)
+            try:
+                slurm.check_controller(self.pool, claim=True)
+            except Error as exc:
+                self.assertEqual(exc.code, "pool_busy")
+                return None
+            return host
+
+        with (
+            patch.object(slurm.socket, "gethostname", side_effect=lambda: names.host),
+            concurrent.futures.ThreadPoolExecutor(2) as executor,
+        ):
+            owners = list(executor.map(claim, ("login1", "login2")))
+            (names.host,) = [h for h in owners if h]
+            jobs = slurm.submit(self.pool)["jobs"]
+            names.host = "login3"
+            with patch.object(slurm.fcntl, "flock", side_effect=AssertionError("foreign lock")):
+                # Remote workers can still read the ledger for admission and recovery.
+                self.assertEqual(slurm.accounting(self.pool)["jobs"], jobs)
+                self.assertEqual(slurm.pending(self.pool, {})[0], ["cpu", "gpu"])
+                for operation in (slurm.submit, slurm.sync, slurm.cancel):
+                    with self.subTest(operation=operation), self.assertRaisesRegex(Error, "login"):
+                        operation(self.pool)
+                with self.assertRaisesRegex(Error, "login"), slurm.supplier(self.pool, local=True):
+                    pass
+        self.assertEqual(len(self.calls), 2)
 
     def test_submitter_checks_its_deadline_between_jobs(self):
         with patch.object(slurm, "time", wraps=slurm.time) as clock:
@@ -408,12 +442,45 @@ class Submission(unittest.TestCase):
                 self.assertEqual(slurm.pending(self.pool, {}), (["cpu"], 3))
         self.assertEqual(len(self.calls), 1)
 
+    def test_json_without_cluster_evidence_can_fall_back_to_scoped_plain_query(self):
+        self.pool.manifest["allocation_limit"] = 1
+        jobs = slurm.submit(self.pool)["jobs"]
+        replies = self.controller(jobs)
+        del replies[101]["jobs"][0]["cluster"]
+        self.plain[101] = (
+            f"JobId=101 JobName={jobs[0]['name']} UserId=me({os.getuid()}) "
+            "JobState=COMPLETED ExitCode=0:0"
+        )
+        slurm.sync(self.pool)
+        self.assertEqual(self.pool.finished, {101})
+        self.assertEqual(
+            [args[0] for args in self.commands], ["sacct", "squeue", "scontrol", "scontrol"]
+        )
+        self.assertTrue(all("--clusters=cluster" in args for args in self.commands))
+
     def test_controller_does_not_guess_a_lost_job_id(self):
         with patch.dict(os.environ, {"LOSE_ID": "1"}):
             unknown = slurm.submit(self.pool)["unknown"]
         self.controller([])
         self.assertEqual(slurm.submit(self.pool)["unknown"], unknown)
         self.assertEqual(len(self.calls), 1)
+
+    def test_numeric_id_collision_across_clusters_keeps_both_seats(self):
+        replies = [
+            subprocess.CompletedProcess([], 0, f"101;{host}", "") for host in ("east", "west")
+        ]
+        with patch("subprocess.run", side_effect=replies):
+            report = slurm.submit(self.pool)
+        first, second = report["jobs"]
+        self.assertEqual(report["reason"], "unknown_outcome")
+        self.assertEqual((first["job_id"], second["job_id"]), (101, None))
+        self.assertEqual(second["cluster"], "west")
+        self.assertIn("already tracked", second["error"])
+        self.queue.write_text(f"101|{second['name']}|RUNNING|0:0")
+        slurm.sync(self.pool)
+        self.assertEqual(slurm.accounting(self.pool)["unknown"], [second["name"]])
+        self.assertEqual(slurm.pending(self.pool, {}), (["cpu", "gpu"], 2))
+        self.assertIn("--clusters=west", (self.root / "lookups").read_text())
 
     def test_published_accounting_must_agree_with_worker_identity(self):
         self.pool.manifest["allocation_limit"] = 1

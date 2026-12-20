@@ -12,18 +12,19 @@ import os
 import re
 import secrets
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 from itertools import pairwise
 from pathlib import Path
 
 from ..records import nonempty, require
 from ..store import Error, canonical, digest, parse
-from .journal import read
+from .journal import commit, read
 
 _TERMINAL = {
     "BOOT_FAIL",
@@ -115,6 +116,22 @@ def _save(pool, jobs):
             os.close(directory)
 
 
+def check_controller(pool, *, claim=False):
+    """Keep both flock domains on one host, even on a mount with node-local locks."""
+    path = pool.directory / ".controller-host"
+    host = socket.gethostname()
+    try:
+        owner = parse(read(path))
+    except FileNotFoundError:
+        # Two login nodes can both observe an empty directory. Only the
+        # winner of the same atomic link used for journal writes may proceed.
+        if not claim or commit(path, canonical(host)):
+            return
+        owner = parse(read(path))
+    require(nonempty(owner), "Invalid pool controller host", "corrupt")
+    require(owner == host, f"Run pool control commands on {owner}", "pool_busy")
+
+
 @contextmanager
 def supplier(pool, *, local):
     """Exclude competing launches on the submission host without blocking ledger updates.
@@ -122,6 +139,7 @@ def supplier(pool, *, local):
     A local launcher owns unjoined subprocesses that have no journal entry yet.
     Slurm submitters can share this lock because the ledger serializes sbatch.
     """
+    check_controller(pool, claim=True)
     mode = fcntl.LOCK_EX if local else fcntl.LOCK_SH
     with (pool.directory / ".supplier.lock").open("a+") as lock:
         try:
@@ -133,6 +151,7 @@ def supplier(pool, *, local):
 
 @contextmanager
 def _locked(pool):
+    check_controller(pool, claim=True)
     folder = pool.directory / "slurm"
     folder.mkdir(exist_ok=True)
     with (folder / "submit.lock").open("a") as lock:
@@ -316,8 +335,15 @@ def _launch(pool, jobs, worker_class):
         job["error"] = str(exc)
     else:
         match = re.fullmatch(r"([1-9][0-9]{0,19})(?:;([^\s;]+))?", proc.stdout.strip())
-        if not proc.returncode and match and all(j["job_id"] != int(match[1]) for j in jobs):
-            job.update(state="SUBMITTED", job_id=int(match[1]), cluster=match[2])
+        if not proc.returncode and match and _single_cluster(match[2]):
+            job["cluster"] = match[2]
+            ident = int(match[1])
+            # Worker recovery uses numeric IDs. Never conflate allocations
+            # when two controllers happen to return the same number.
+            if any(j["job_id"] == ident for j in jobs):
+                job["error"] = f"Slurm job ID {ident} already tracked in this pool"
+            else:
+                job.update(state="SUBMITTED", job_id=ident)
         else:
             job["error"] = f"sbatch exit {proc.returncode}: {proc.stderr or proc.stdout}"[:2048]
     _save(pool, jobs)
@@ -330,12 +356,24 @@ def _valid_exit_code(code):
     return all(int(part) <= 255 and str(int(part)) == part for part in code.split(":"))
 
 
+def _single_cluster(cluster):
+    return cluster is None or (
+        isinstance(cluster, str) and _NAME.fullmatch(cluster) and cluster.lower() != "all"
+    )
+
+
+def _clusters(cluster):
+    require(_single_cluster(cluster), "Invalid Slurm cluster", "corrupt")
+    return [f"--clusters={cluster}"] if cluster else []
+
+
 def _run(args, timeout):
     # These variables could add filters or prompts, or redirect a command to another cluster.
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("SCANCEL_", "SQUEUE_")) and k != "SLURM_CLUSTERS"
+        if not k.startswith(("SCANCEL_", "SQUEUE_", "SACCT_", "SCONTROL_"))
+        and k != "SLURM_CLUSTERS"
     }
     return subprocess.run(
         args,
@@ -380,7 +418,10 @@ def _json_row(job, data):
             or (state == "COMPLETED" and code["set"] is not True)
         ):
             return None
-        return ident, state, f"{code['number']}:{sig['number']}", "scontrol"
+        status = f"{code['number']}:{sig['number']}"
+        if state not in _STATES or not _valid_exit_code(status):
+            return None
+        return ident, state, status, "scontrol"
     except (KeyError, AttributeError, IndexError, TypeError, ValueError):
         return None
 
@@ -415,31 +456,29 @@ def _plain_row(job, text):
 
 
 def _controller(job):
-    """Ask slurmctld about one of our own known IDs, in JSON or plain form.
-
-    Plain output names no cluster, so a recorded cluster is passed to scontrol.
-    """
+    """Ask the same controller for plain text when JSON is unavailable or unusable."""
     ident = str(job["job_id"])
-    reply = _run(["scontrol", "--json", "show", "job", ident], 30)
-    if not reply.returncode:
-        try:
+    clusters = _clusters(job.get("cluster"))
+    try:
+        reply = _run(["scontrol", *clusters, "--json", "show", "job", ident], 30)
+        if not reply.returncode:
             data = json.loads(reply.stdout)
-        except ValueError:
-            pass  # Built without a JSON data parser.
-        else:
-            return _json_row(job, data) if isinstance(data, dict) else None
-    clusters = [f"--clusters={job['cluster']}"] if job.get("cluster") else []
+            if row := _json_row(job, data):
+                return row
+    except (ValueError, subprocess.TimeoutExpired):
+        pass
     reply = _run(["scontrol", *clusters, "--oneliner", "show", "job", ident], 30)
     return None if reply.returncode else _plain_row(job, reply.stdout)
 
 
 def _queue(waiting):
     """squeue reports no exit code, so it only confirms that a job is still alive."""
-    jobs = {j["job_id"]: j for j in waiting if not j.get("cluster")}
+    jobs = {j["job_id"]: j for j in waiting}
     if not jobs:
         return {}
     args = [
         "squeue",
+        *_clusters(waiting[0].get("cluster")),
         "--noheader",
         "--states=all",
         "--jobs=" + ",".join(map(str, jobs)),
@@ -533,20 +572,17 @@ def _consistent(workers, name, ident):
     return True
 
 
-def _refresh(pool, jobs, journal=None):
-    """Check exact IDs and unique names. Absence from sacct never proves termination."""
-    waiting = [j for j in jobs if j["state"] not in _CLOSED]
-    if not waiting:
-        return True
+def _query(waiting):
+    """Query one cluster per batch. Only a scoped reply can identify a job."""
     args = [
         "sacct",
+        *_clusters(waiting[0].get("cluster")),
         "--allocations",
         "--noheader",
         "--parsable2",
         "--format=JobIDRaw,JobName%64,State%32,ExitCode",
     ]
-    missing_id = any(j["job_id"] is None for j in waiting)
-    if missing_id:
+    if any(j["job_id"] is None for j in waiting):
         # Lost the sbatch response. Search by our unique name as far back as the intent.
         start = min(j["submitted_ns"] for j in waiting) // 10**9 - 86400
         args += [
@@ -561,11 +597,22 @@ def _refresh(pool, jobs, journal=None):
         known = [j for j in waiting if j["job_id"] is not None and j["name"] not in matches]
         if known:
             matches.update(_controller_rows(known, failure))
+    return matches
+
+
+def _refresh(pool, jobs, journal=None):
+    """Check exact IDs and unique names. Absence from sacct never proves termination."""
+    waiting = [j for j in jobs if j["state"] not in _CLOSED]
+    groups = defaultdict(list)
+    for job in waiting:
+        groups[job.get("cluster")].append(job)
+    by_cluster = {cluster: _query(group) for cluster, group in groups.items()}
+    missing_id = any(j["job_id"] is None for j in waiting)
     workers = pool.status(_journal=journal)["workers"] if missing_id else {}
     confirmed = True
     changed = False
     for job in waiting:
-        rows = matches.get(job["name"], [])
+        rows = by_cluster[job.get("cluster")].get(job["name"], [])
         if len(rows) != 1 or job["job_id"] not in (None, rows[0][0]):
             confirmed = False
             continue
@@ -674,22 +721,23 @@ def _report(jobs, workers):
 
 def _check_cancellations(job):
     requests = job.get("cancellations", [])
-    times = [r.get("at") if isinstance(r, dict) else None for r in requests]
+    # Ledger append order is authoritative. The wall clock can step back.
     require(
         isinstance(requests, list)
         and (not requests or type(job["job_id"]) is int)
         and all(
             isinstance(r, dict)
             and r.keys() <= {"at", "action", "observed", "exit", "error"}
-            and r.get("action") in _ACTIONS
-            and type(r["at"]) is int
-            and r["at"] >= job["submitted_ns"]
+            and isinstance(r.get("action"), str)
+            and r["action"] in _ACTIONS
+            and type(r.get("at")) is int
+            and r["at"] > 0
             and isinstance(r.get("observed"), str)
+            and r["observed"] in _ALIVE | {"SUBMITTED"}
             and (r.get("exit") is None or type(r["exit"]) is int)
             and (r.get("error") is None or isinstance(r["error"], str))
             for r in requests
-        )
-        and times == sorted(times),
+        ),
         "Inconsistent Slurm cancellation",
         "corrupt",
     )
@@ -710,6 +758,7 @@ def verify(report, workers, manifest, directory, *, partial=False, max_allocatio
             re.fullmatch(r"px-[0-9a-f]{24}", name)
             and name not in names
             and cls in manifest["classes"]
+            and _single_cluster(job.get("cluster"))
             and _matches_launch(job, manifest, directory)
             and type(job["submitted_ns"]) is int
             and job["submitted_ns"] > 0,
@@ -965,8 +1014,7 @@ def submit(pool, *, follow=False, poll_seconds=15, timeout=None):
 def _scancel(job, action):
     # The name and user filters stop a reused or mistyped ID from reaching another job.
     args = ["scancel", f"--name={job['name']}", f"--user={os.getuid()}"]
-    if job.get("cluster"):
-        args.append(f"--clusters={job['cluster']}")
+    args.extend(_clusters(job.get("cluster")))
     if action == "withdraw":
         args.append("--state=PENDING")
     elif action == "signal":
