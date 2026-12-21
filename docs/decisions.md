@@ -930,3 +930,8 @@ deferred ideas here instead of opening a numbered decision.
 - **[Cross-project provenance](decisions/field-study-requests.md#4-import-evidence-across-projects) (hard).**
   Start with a frozen, verified import. Live support needs a policy for
   missing parents, later withdrawals and divergent histories.
+- **BLAKE3 hashing for records and blobs.** Keep SHA-256 while using Python's
+  standard library with no extra dependency keeps record and snapshot hashing
+  simple and compatible across stores. Revisit BLAKE3 if profiling shows blob
+  hashing (rather than disk I/O or Python startup) dominates real multi-gigabyte
+  studies, noting that changing the hash changes every content-addressed ID.
