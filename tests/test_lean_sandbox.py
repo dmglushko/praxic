@@ -1,4 +1,6 @@
+import resource
 import subprocess
+import sys
 import tempfile
 import unittest
 from itertools import pairwise
@@ -16,9 +18,7 @@ class SandboxTest(unittest.TestCase):
             toolchain, project = root / "lean", root / "project"
             files = {"Main.lean": b"theorem t : True := trivial\n", ".lake/x/A.olean": b"x"}
             command = lean_sandbox.command(toolchain, project, files)
-            self.assertEqual(
-                command[:4], ["/usr/bin/prlimit", "--core=0", "--fsize=67108864", "--"]
-            )
+            self.assertEqual(command[:3], ["/usr/bin/prlimit", "--core=0", "--fsize=67108864"])
             self.assertIn("--unshare-all", command)
             for flag in ("--share-net", "--bind", "--dev-bind"):
                 self.assertNotIn(flag, command)
@@ -30,6 +30,31 @@ class SandboxTest(unittest.TestCase):
             self.assertIn(("--ro-bind", str(toolchain / "bin")), pairs)
         self.assertNotIn("LEAN_PATH", lean_sandbox.ENV)
         self.assertEqual(lean_sandbox.ENV["LEAN_SYSROOT"], "/lean")
+
+    def test_address_space_limit_is_enforced_and_never_raises_a_lower_limit(self):
+        for inherited, expected in ((resource.RLIM_INFINITY, 16 << 30), (256 << 20, 256 << 20)):
+            with (
+                self.subTest(inherited=inherited),
+                patch("resource.getrlimit", return_value=(inherited, resource.RLIM_INFINITY)),
+            ):
+                command = lean_sandbox._base(Path("/release"))
+                self.assertIn(f"--as={expected}", command)
+        # Exercise the actual prlimit prefix without needing user namespaces or a toolchain.
+        with patch.object(lean_sandbox, "ADDRESS_SPACE", 128 << 20):
+            command = lean_sandbox._base(Path("/release"))
+        probe = """
+import mmap, resource
+assert resource.getrlimit(resource.RLIMIT_AS) == (128 << 20, 128 << 20)
+try:
+    mmap.mmap(-1, 129 << 20)
+except OSError:
+    pass
+else:
+    raise AssertionError("address space limit did not apply")
+"""
+        subprocess.run(
+            [*command[: command.index("--") + 1], sys.executable, "-c", probe], check=True
+        )
 
     def test_only_the_installed_helper_is_compiled_and_reused(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

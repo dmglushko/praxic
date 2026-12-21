@@ -7,7 +7,14 @@ A project stores its records in `.praxic/records.db` using Python's standard
 canonical UTF-8 JSON bytes with sorted keys, compact separators and no
 embedded ID. Every record carries schema version 1, kind, study and sorted
 parent IDs. Numbers in records and extracted JSON documents are integers.
-Duplicate keys are errors. Blobs of every size remain ordinary files at
+Duplicate keys are errors. Evidence JSON allows 256 nested containers,
+including the root. Record integers allow up to 4,300 decimal digits,
+excluding the sign. Both writing and reading enforce these bounds without
+changing interpreter settings. Measurement sources can also contain
+exact decimals. See [D45](decisions.md#d45-separate-evidence-validity-from-execution-resources)
+for the audited limits, evidence and intentional changes.
+
+Blobs of every size remain ordinary files at
 `.praxic/blobs/<sha256>`.
 
 Use a local Linux filesystem with working SQLite and advisory file locks.
@@ -88,7 +95,7 @@ The recorder cannot establish which files the program used, detect changes
 between reading and execution, or capture all environment dependencies. A
 declared runtime path can change. There is no execution sandbox for `run`.
 
-Code and input capture accepts up to 1,024 files. Imports, code, inputs,
+There is no fixed file count ceiling. Imports, code, inputs,
 declared outputs and executable hashes have no fixed byte ceiling. Capture,
 staging and verification process files in 1 MiB chunks. Explicit byte reads
 still require memory for the requested artifact. The recorder keeps at most

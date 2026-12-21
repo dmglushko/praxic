@@ -356,6 +356,9 @@ class View:
             result.update(self._uses[key])
         return result
 
+    def copy_blob(self, key, destination):
+        return self.store.copy_blob(key, destination)
+
     def blob_size(self, key):
         return self.store.blob_size(key)
 

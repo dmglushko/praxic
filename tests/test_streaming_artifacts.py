@@ -38,6 +38,19 @@ class StreamingArtifacts(unittest.TestCase):
             **options,
         )
 
+    def test_large_ordered_plan_and_many_declared_paths(self):
+        from praxic_evidence import flow_spec
+
+        names = [f"file{i}" for i in range(1025)]
+        for name in names:
+            (self.root / name).touch()
+        prepared = capture.prepare(None, ["/bin/true"], cwd=self.root, inputs=names)
+        self.assertEqual(len(prepared["inputs"]), len(names))
+        worker.check_paths([], names, ["out"])
+        plan = self.root / "plan.json"
+        plan.write_bytes(b" " * (1 << 20) + b'{"steps":[{"name":"a","argv":["/bin/true"]}]}')
+        self.assertEqual(flow_spec.load(plan)["steps"][0]["name"], "a")
+
     def test_large_producer_staging_reuse_and_offline_verification(self):
         tasks = (
             task("first", WRITE),

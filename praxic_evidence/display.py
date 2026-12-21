@@ -1,7 +1,8 @@
 """Render project-supplied values safely in terminal and handoff reports."""
 
-import json
 import re
+
+from . import json_codec
 
 # Characters that can hide, reorder or overwrite neighbouring text: C0 and C1
 # controls, bidirectional controls, line and paragraph separators, invisible
@@ -35,7 +36,9 @@ def _escape(match):
 def plain(value):
     """Supplied text on one line, with each hidden or control character shown as an escape."""
     if isinstance(value, (dict, list, tuple, bool)) or value is None:
-        value = json.dumps(value, ensure_ascii=False)
+        value = json_codec.dumps(value, ensure_ascii=False)
+    if type(value) is int:
+        return json_codec.integer_text(value)
     return _HIDDEN_CHAR.sub(_escape, str(value))
 
 

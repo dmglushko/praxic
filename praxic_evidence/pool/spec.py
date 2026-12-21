@@ -15,7 +15,6 @@ from ..records import nonempty, require, typed
 from ..store import canonical
 from . import ranks, slurm
 
-MIB = 1024**2
 VERSION = 3
 
 
@@ -257,7 +256,7 @@ def freeze(view, cwd, tasks, *, expand, sources=(), runtimes=()):
         require(Path(path).is_absolute(), "Supply an absolute runtime path")
         target, sha = capture._executable(path)
         programs[path] = {"executable": path, "executable_digest": sha, "executable_target": target}
-    decision = None if expand is None else store.put_blob(capture._read_file(expand, MIB))
+    decision = None if expand is None else capture.snapshot_file(store, expand)
     return {
         "cwd": str(cwd),
         "files": files,

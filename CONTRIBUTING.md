@@ -55,6 +55,12 @@ must never launch a process or write to the inspected store. Explicit
 `science replay` runs the trusted Lean verifier in a scratch directory
 and leaves the inspected store unchanged.
 
+For a new fixed limit, document what it protects, the evidence for its
+value, how failure is reported and when to revisit it. Identify whether
+it governs evidence validity, resource use or display. Test both sides of
+the boundary. Evidence checks must agree across supported readers and
+writers. See [D45](docs/decisions.md#d45-separate-evidence-validity-from-execution-resources).
+
 Update the relevant [guide](docs/agents.md) and [decision log](docs/decisions.md)
 for changes to observable behavior. Keep examples synthetic and redistributable.
 Do not check in a generated project, credentials or private inputs.

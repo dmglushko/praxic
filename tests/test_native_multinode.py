@@ -303,6 +303,17 @@ class MultiNodePool(unittest.TestCase):
         with patch("subprocess.Popen", side_effect=AssertionError("process on inspection")):
             self.assertEqual(self.cli("inspect", published["id"]), published)
 
+    def test_rank_argument_too_long_is_diagnosed_without_retry(self):
+        item = self.config["tasks"][0]
+        item["repeatable"] = True
+        item["step"]["argv"].append("x" * (32 * os.sysconf("SC_PAGE_SIZE")))
+        _, report = self.submit()
+        self.assertEqual(report["status"], "failed")
+        (attempt,) = self.cli("collect", self.spool)["tasks"]["solve"]["attempts"]
+        execution = attempt["result"]["execution"]
+        self.assertEqual(execution["status"], "failed")
+        self.assertIn(b"E2BIG", (self.spool / "blobs" / execution["stderr_blob"]).read_bytes())
+
     def test_missing_rank_report_is_not_success(self):
         self.config["tasks"][0]["step"]["outputs"] = ["rank0"]
         (self.bin / "skip-rank").write_text("")

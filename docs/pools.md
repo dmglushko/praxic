@@ -129,7 +129,11 @@ Keep the queue at its original absolute path until publication.
   If a worker runs out of walltime first, another worker can retry just the
   decision within `max_attempts`. Reaching `expand_timeout` itself fails
   the decision. Memory is a scheduling reservation. Use the worker Python environment
-  for installed dependencies. Keep the decision source small and self-contained.
+  for installed dependencies. There is no byte cap on the decision source.
+  It is loaded and compiled in memory each time the decision runs.
+* Linux checks argument and environment size on each execution host.
+  Look for `E2BIG` in the launch error or, for remote Slurm ranks, in
+  the step's stderr. The pool does not automatically retry those failures.
 
 ## Study budgets and cancellation
 
@@ -202,6 +206,13 @@ Class and task memory are integer MiB. `cores` counts Linux logical CPUs,
 The latter estimates the runtime and must leave room for worker startup in
 at least one class. The step's `timeout` is a separate command deadline.
 `queue_delay` estimates seconds waiting for a worker class.
+
+Reserve space for worker overhead. The reported `peak_mib` measures
+the largest child resident set. It excludes the Python wrapper and does
+not sum concurrent processes. Diagnostic streams spill to temporary
+storage above 64 KiB each. Allow up to 16 MiB of scratch per stream with
+the default settings. A memory-backed temporary directory also consumes
+host memory. The storage grant charges the retained bytes on capture.
 
 Workers use the intersection of inherited affinity and any policy CPU mask.
 The local launcher supplies more workers as branches appear. Narrow its

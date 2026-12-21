@@ -2,13 +2,14 @@
 
 import argparse
 import hashlib
-import json
 import math
 import subprocess
 import sys
 import tempfile
 from importlib import metadata
 from pathlib import Path
+
+from .. import json_codec
 
 # ReFrame discovers a test in its own Python file. Keep this source fixed and
 # pass only numbers and digests as data, never sample text or paths as code.
@@ -69,7 +70,7 @@ def _finite(text):
 
 
 def _parse(raw):
-    return json.loads(
+    return json_codec.loads(
         raw.decode("utf-8"),
         object_pairs_hook=_unique,
         parse_float=_finite,
@@ -79,7 +80,7 @@ def _parse(raw):
 
 def _key(value):
     # Preserve JSON types (in particular, true != 1) and ignore object key order.
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return json_codec.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
 def _target(conditions):
@@ -428,7 +429,7 @@ def main():
         result = evaluate(args.input_json, out.parent)
         with tempfile.TemporaryDirectory(dir=out.parent) as directory:
             temp = Path(directory) / "summary.json"
-            temp.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+            temp.write_text(json_codec.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
             temp.replace(out)
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
         parser.error(str(exc))

@@ -13,7 +13,7 @@ The command rebuilds the table through `tables.read`, then checks all five
 runs with HDF5 enabled. Success prints one strict JSON object with per-mesh
 errors, integer ceilings, gate decisions, residuals and reader versions.
 Missing evidence, a mismatch or a missing numerical dependency gives a
-nonzero exit. No scheduler, Poisson checkout, worker or write access is needed.
+nonzero exit. No scheduler, Poisson checkout, worker or project write access is needed.
 
 ## Check one recorded branch
 
@@ -47,7 +47,8 @@ execution, input bindings, case, material, assembly, solver, full measured
 volume and exact-reference settings. It counts vertices and tetrahedra in
 the original ASCII Gmsh 2.2 file and reconstructs the free and constrained
 degrees of freedom and matrix nonzero count. P2 adds one value per unique
-edge. It reads HDF5 bytes by digest and checks their signatures only.
+edge. It streams each HDF5 file through the digest check, retaining only its
+eight-byte signature.
 
 Each reported relative error must be the exact `repr` of the binary64 error
 norm divided by its own positive reference norm. The checker also tests the
@@ -58,9 +59,11 @@ $\lceil 10^9 r\rceil \le 1000\,\mathrm{limit\_ppm}$ and agree with the worker's
 binary64 comparison. A later scientific claim may use a strict inequality.
 
 **HDF5 review checks the recorded discrete model.** It uses trusted local
-NumPy, h5py and HDF5 libraries. It opens verified blobs in memory, checks
-schema, type and shape before reading arrays, and rejects indirect links,
-virtual datasets, external storage and filters. It never imports archived
+NumPy, h5py and HDF5 libraries. It verifies one HDF5 file at a time into a
+private temporary file before opening it with h5py. Allow temporary storage
+for the largest HDF5 file and memory for the mesh, arrays and calculations.
+The checker validates schema, type and shape before reading arrays. It
+rejects indirect links, virtual datasets, external storage and filters. It never imports archived
 packages or runs saved executables. Use a trusted Python environment and
 native library search path. These checks do not sandbox the native parsers.
 

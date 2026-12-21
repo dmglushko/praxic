@@ -105,8 +105,6 @@ def check_paths(code, inputs, outputs) -> None:
             if name in seen:
                 raise Error("path_collision", f"path listed twice: {name}")
             seen.add(name)
-    if len(seen) > capture.MAX_FILES:
-        raise Error("invalid_argument", f"more than {capture.MAX_FILES} files")
     for name in seen:
         parts = name.split("/")
         for end in range(1, len(parts)):
@@ -473,7 +471,7 @@ def _execute(
     limits=None,
     grace_ns=None,
 ):
-    """Stage, run and capture one request; ``store`` needs only ``blob`` and ``put_blob``.
+    """Stage, run and capture one request through the blob transport.
 
     ``environment`` is the exact environment the request must carry (see
     ``_check_request``). ``settle`` runs after the program ends and before the
@@ -569,8 +567,12 @@ def _child_setup(libc, worker):
 
 
 def _run(store, request, attempt, staging, launcher=None, *, limits=None, grace_ns=None):
+    with capture._diagnostics() as output:
+        return _launch(store, request, attempt, staging, launcher, limits, grace_ns, output)
+
+
+def _launch(store, request, attempt, staging, launcher, limits, grace_ns, output):
     stream_limit = request.get("stream_limit", request.get("output_limit"))
-    output = {name: [bytearray(), 0] for name in capture.STREAMS}
     setup = functools.partial(_child_setup, _libc(), os.getpid())
     argv, executable, env, *stop = launcher or (
         request["argv"],
@@ -628,7 +630,7 @@ def _run(store, request, attempt, staging, launcher=None, *, limits=None, grace_
             error = _describe(exc)
             if reserve is not None:
                 try:
-                    reserve(sum(len(kept) for kept, _ in output.values()))
+                    reserve(sum(kept.tell() for kept, _ in output.values()))
                 except Error as denied:
                     if denied.code != "storage_budget":
                         raise
@@ -653,14 +655,14 @@ def _run(store, request, attempt, staging, launcher=None, *, limits=None, grace_
     code = proc.returncode
     status = "timeout" if timed_out else "succeeded" if code == 0 else "failed"
     outputs, error = {}, None
-    truncated = [n for n in capture.STREAMS if output[n][1] > len(output[n][0])]
+    truncated = [n for n in capture.STREAMS if output[n][1] > output[n][0].tell()]
     sizes = None
     if status == "succeeded" and not truncated and (reserve or len(request["outputs"]) > 1):
         # Preflight the entire set before copying a prefix. A known-incomplete
         # set can only contribute diagnostics to the storage budget.
         sizes, error = _capture(None, staging, request)
     if reserve is not None:
-        reserve(sum((sizes or {}).values()) + sum(len(kept) for kept, _ in output.values()))
+        reserve(sum((sizes or {}).values()) + sum(kept.tell() for kept, _ in output.values()))
     if status == "succeeded":
         if truncated:
             error = f"{' and '.join(truncated)} exceeded {stream_limit} bytes"
@@ -765,11 +767,7 @@ def _fields(
         "finished_ns": time.time_ns() if elapsed_ns is not None else None,
         "outputs": dict(outputs or {}),
     }
-    for name in capture.STREAMS:
-        kept, seen = output[name] if output else (None, None)
-        fields[name + "_blob"] = None if kept is None else store.put_blob(bytes(kept))
-        fields[name + "_bytes"] = seen
-        fields[name + "_truncated"] = None if kept is None else seen > len(kept)
+    fields.update(capture._stream_fields(store, output))
     return fields
 
 
@@ -777,7 +775,7 @@ def _describe(exc):
     if isinstance(exc, Error):
         return f"{exc.code}: {exc}"
     if isinstance(exc, OSError):
-        return f"{type(exc).__name__}: {exc.strerror or exc}"
+        return capture._os_error(exc)
     return f"{type(exc).__name__}: {exc}"
 
 

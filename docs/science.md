@@ -17,6 +17,15 @@ A **Result** names a file or selects an exact
 integer measurement. A **Note** annotates any of these objects and cannot
 serve as a premise.
 
+Exact decimal measurements support 1,024 coefficient digits, an absolute
+decimal exponent up to 2,048 and a positive integer scale up to $10^{1024}$.
+Praxic refuses values outside that range before expanding the ratio.
+The short Lean proof interface accepts up to 128 direct premises, a
+16,384-character proposition with at most 128 nested parentheses and a
+generated UTF-8 module of at most 1 MiB including the wrapper. See
+[the limit review](decisions.md#d45-separate-evidence-validity-from-execution-resources)
+for the reasons and the separate sandbox limits.
+
 For an [ordinary Lean project](lean-projects.md), export these same objects
 as Lean modules or import a project directly. Each new axiom starts as
 an unresolved Assumption. A Justification records the decision to accept

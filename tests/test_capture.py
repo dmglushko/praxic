@@ -111,7 +111,7 @@ class CaptureTest(unittest.TestCase):
 
     def test_slow_timeout_hook_preserves_the_full_pipe_drain_window(self):
         proc = mock.Mock()
-        output = {name: [bytearray(), 0] for name in capture.STREAMS}
+        output = self.enterContext(capture._diagnostics())
         writers = {}
         for name in capture.STREAMS:
             reader, writer = os.pipe()
@@ -134,7 +134,30 @@ class CaptureTest(unittest.TestCase):
             mock.patch.object(capture.os, "read", side_effect=lambda fd, n: read(fd, min(n, 4))),
         ):
             self.assertTrue(capture._collect(proc, 0, output, on_timeout=cancel))
-        self.assertEqual(output["stderr"], [b"last diagnostic", 15])
+        stream, seen = output["stderr"]
+        stream.seek(0)
+        self.assertEqual((stream.read(), seen), (b"last diagnostic", 15))
+
+    def test_linux_decides_argument_limits(self):
+        result = capture.run(self.store, "s1", ["/bin/true"] + ["a"] * 4096, cwd=self.root)
+        self.assertEqual(result["status"], "succeeded")
+        # No one string is too long here, but the aggregate exceeds ARG_MAX.
+        count = os.sysconf("SC_ARG_MAX") // 1024 + 1
+        result = capture.run(self.store, "s1", ["/bin/true"] + ["x" * 1024] * count, cwd=self.root)
+        self.assertEqual(result["status"], "launch_failed")
+        self.assertIn("E2BIG", self.store.get(result["execution"])["error"])
+
+    def test_large_diagnostics_stream_into_storage(self):
+        size = 1 << 20
+        with mock.patch.object(self.store, "put_blob", side_effect=AssertionError("full read")):
+            result = self.python(
+                f"import sys; sys.stdout.write('o'*{size}); sys.stderr.write('e'*{size})"
+            )
+        run = self.store.get(result["execution"])
+        for name, byte in (("stdout", b"o"), ("stderr", b"e")):
+            self.assertEqual(run[name + "_bytes"], size)
+            self.assertFalse(run[name + "_truncated"])
+            self.assertEqual(self.store.blob(run[name + "_blob"]), byte * size)
 
     def test_output_is_bounded(self):
         with mock.patch.object(capture, "MAX_STREAM_BYTES", 10):

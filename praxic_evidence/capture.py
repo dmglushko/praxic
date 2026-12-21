@@ -30,8 +30,9 @@ import selectors
 import signal
 import stat
 import subprocess
+import tempfile
 import time
-from contextlib import suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 from .store import Error, Store, canonical, digest, stream_digest
@@ -46,10 +47,8 @@ __all__ = [
     "run",
 ]
 
-MAX_FILES = 1024  # code plus input files of one request
 MAX_STREAM_BYTES = 16 << 20  # kept per stream; the rest is counted and discarded
-MAX_ARGS = 4096
-MAX_ARGV_BYTES = 1 << 20
+_PIPE_CHUNK = 1 << 16
 MAX_TOKEN_LENGTH = 256
 GRACE_NS = 2_000_000_000  # wait for descendants holding the pipes, and after a kill
 POLL_SECONDS = 0.05
@@ -207,6 +206,12 @@ def read_artifact(store: Store, artifact: dict, *, diagnostic: bool = False) -> 
     return store.blob(_artifact_key(store, artifact, diagnostic=diagnostic))
 
 
+def copy_artifact(store, artifact, destination, *, diagnostic=False):
+    """Stream into private scratch. Use the copy only after verification succeeds."""
+    key = _artifact_key(store, artifact, diagnostic=diagnostic)
+    return store.copy_blob(key, destination)
+
+
 def verify_artifact(store, artifact):
     """Check provenance and the complete blob without retaining its bytes."""
     return store.blob_size(_artifact_key(store, artifact))
@@ -340,7 +345,11 @@ def _execute(store, study, request):
         },
         parents=[request["id"]],
     )
-    output = {name: [bytearray(), 0] for name in STREAMS}
+    with _diagnostics() as output:
+        return _launch(store, study, request, attempt, output)
+
+
+def _launch(store, study, request, attempt, output):
     start = time.monotonic_ns()
     try:
         proc = subprocess.Popen(
@@ -361,7 +370,7 @@ def _execute(store, study, request):
             request,
             attempt,
             "launch_failed",
-            error=f"{type(exc).__name__}: {exc.strerror or exc}",
+            error=_os_error(exc),
             elapsed_ns=time.monotonic_ns() - start,
         )
         return _result(request, execution, _artifacts(store, study, execution, {}), duplicate=False)
@@ -425,11 +434,7 @@ def _record(
         "elapsed_ns": elapsed_ns,
         "finished_ns": time.time_ns() if elapsed_ns is not None else None,
     }
-    for name in STREAMS:
-        kept, seen = output[name] if output else (None, None)
-        fields[name + "_blob"] = None if kept is None else store.put_blob(bytes(kept))
-        fields[name + "_bytes"] = seen
-        fields[name + "_truncated"] = None if kept is None else seen > len(kept)
+    fields.update(_stream_fields(store, output))
     return store.add("execution", study, fields, parents=[request["id"], attempt["id"]])
 
 
@@ -470,6 +475,48 @@ def _result(request, execution, artifacts, *, duplicate):
         "status": execution["status"],
         "duplicate": duplicate,
     }
+
+
+def _os_error(exc):
+    if exc.errno == errno.E2BIG:
+        return (
+            "E2BIG: Linux rejected the argument or environment size "
+            f"(ARG_MAX={os.sysconf('SC_ARG_MAX')} bytes, "
+            f"per string={32 * os.sysconf('SC_PAGE_SIZE')} bytes including NUL). "
+            "Pass large data through a staged file."
+        )
+    return f"{type(exc).__name__}: {exc.strerror or exc}"
+
+
+@contextmanager
+def _diagnostics():
+    # Keep one pipe read in RAM per stream. Larger prefixes use scratch
+    # until the worker knows the combined size for its storage grant.
+    with ExitStack() as stack:
+        yield {
+            name: [stack.enter_context(tempfile.SpooledTemporaryFile(max_size=_PIPE_CHUNK)), 0]
+            for name in STREAMS
+        }
+
+
+def _stream_fields(store, output):
+    fields = {}
+    for name in STREAMS:
+        blob = seen = truncated = None
+        if output is not None:
+            kept, seen = output[name]
+            size = kept.tell()
+            truncated = seen > size
+            kept.seek(0)
+            blob = (
+                store.put_blob(kept.read())
+                if size <= _PIPE_CHUNK
+                else store.put_stream(kept, size=size)
+            )
+        fields[name + "_blob"] = blob
+        fields[name + "_bytes"] = seen
+        fields[name + "_truncated"] = truncated
+    return fields
 
 
 def _collect(
@@ -526,14 +573,14 @@ def _collect(
                 wait = min(wait, max(0, deadline - now()) / 1e9)
             for key, _ in selector.select(wait):
                 try:
-                    chunk = os.read(key.fd, 1 << 16)
+                    chunk = os.read(key.fd, _PIPE_CHUNK)
                 except BlockingIOError:
                     continue
                 if not chunk:
                     selector.unregister(key.fileobj)
                     continue
                 kept = output[key.data]
-                kept[0] += chunk[: max(0, limit - len(kept[0]))]
+                kept[0].write(chunk[: max(0, limit - kept[0].tell())])
                 kept[1] += len(chunk)
     while killed is None and deadline is not None:
         try:
@@ -586,12 +633,8 @@ def _directory(cwd):
 def _argv(argv):
     if isinstance(argv, (str, bytes)) or not isinstance(argv, (list, tuple)) or not argv:
         raise Error("invalid_argument", "argv must be a non-empty list of strings")
-    if len(argv) > MAX_ARGS:
-        raise Error("invalid_argument", f"argv has more than {MAX_ARGS} items")
     if not all(isinstance(a, str) and "\0" not in a for a in argv):
         raise Error("invalid_argument", "argv items must be strings without NUL characters")
-    if sum(len(a.encode("utf-8", "surrogateescape")) for a in argv) > MAX_ARGV_BYTES:
-        raise Error("invalid_argument", f"argv exceeds {MAX_ARGV_BYTES} bytes")
     if "/" not in argv[0]:
         raise Error(
             "invalid_argument",
@@ -637,8 +680,6 @@ def _read_files(store, cwd, code, inputs):
             if label in seen:
                 raise Error("invalid_argument", f"path listed twice: {label}")
             seen.add(label)
-            if len(seen) > MAX_FILES:
-                raise Error("invalid_argument", f"more than {MAX_FILES} code and input files")
             result[role].append(label)
     return {
         role: [(label, snapshot_file(store, os.path.join(cwd, label))) for label in labels]
@@ -661,14 +702,6 @@ def _open(path):
         raise Error("unsafe_path", f"not a regular file: {path}")
     os.set_blocking(fd, True)
     return fd
-
-
-def _read_file(path, limit):
-    with os.fdopen(_open(path), "rb") as handle:
-        data = handle.read(limit + 1)
-    if len(data) > limit:
-        raise Error("file_too_large", f"file exceeds {limit} bytes: {path}")
-    return data
 
 
 def _timeout(timeout):

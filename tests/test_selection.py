@@ -1,13 +1,16 @@
 """One request selects many individually addressable readings, then reviews recheck each."""
 
+import csv
+import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from praxic_evidence import bindings, dispatch, selection
+from praxic_evidence import bindings, csv_rows, dispatch, selection
 from praxic_evidence.graph import View
 from praxic_evidence.policy import Policy
 from praxic_evidence.science import Science, readout
@@ -159,6 +162,131 @@ class SelectionTest(unittest.TestCase):
         )
 
     # --- Keyed CSV -----------------------------------------------------------
+
+    def test_csv_quotes_and_line_endings_match_strict_reader_across_chunks(self):
+        class TinyChunks(io.StringIO):
+            def read(self, size):
+                return super().read(1)
+
+        for delimiter in (",", ";", "|", "\t"):
+            for text in (
+                'a,b\r\n"1,2","3""4"\r"α\r\nβ",x\n',
+                'a"b,""\n\n,,\n"",',
+                'x,"unterminated',
+                '"extra"characters',
+            ):
+                text = text.replace(",", delimiter)
+                try:
+                    expected = list(
+                        csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
+                    )
+                except csv.Error:
+                    with self.assertRaises(ValueError):
+                        list(csv_rows.rows(TinyChunks(text, newline=""), delimiter))
+                else:
+                    self.assertEqual(
+                        list(csv_rows.rows(TinyChunks(text, newline=""), delimiter)), expected
+                    )
+
+    def test_skipped_columns_still_require_valid_syntax(self):
+        rows = csv_rows.rows(io.StringIO('k,unused,v\na,"b,\n""c",1\n'), ",", {"k", "v"})
+        self.assertEqual(list(rows), [["k", "unused", "v"], ["a", "", "1"]])
+        bad = self.file("bad.csv", 'k,unused,v\na,"b"c,1\n')
+        self.assertCode(
+            "invalid_csv",
+            preview,
+            self.g,
+            bad,
+            fields={"v": column("v", unit="u")},
+            csv={"keys": [{"column": "k", "type": "string"}]},
+        )
+
+    def test_failed_csv_staging_cannot_publish_readings(self):
+        f = self.file("data.csv", TABLE)
+        before = self.g.store.ids()
+        with mock.patch.object(
+            selection.tempfile, "TemporaryFile", side_effect=OSError("disk full")
+        ):
+            self.assertCode("io_error", select, self.g, f, fields=self.certify(), csv=self.table())
+        self.assertEqual(self.g.store.ids(), before)
+
+    def test_csv_replays_across_field_limits_without_changing_python_settings(self):
+        key = "a" * 131073
+        f = self.file("wide.csv", f'\ufeffk,v,notes\r\n"{key}",1,"a\nb"\r\n')
+        roster = self.roster(f"k\n{key}\n")
+        spec = {"keys": [{"column": "k", "type": "string"}], "roster": roster}
+        before = csv.field_size_limit()
+        with mock.patch.object(self.g.store, "blob", side_effect=AssertionError("whole blob")):
+            chosen = select(self.g, f, fields={"v": column("v", unit="u")}, csv=spec)
+        self.assertEqual(csv.field_size_limit(), before)
+        code = """
+import csv, sys
+from pathlib import Path
+from praxic_evidence.selection import load
+from praxic_evidence.store import Store
+csv.field_size_limit(1)
+assert load(Store(Path(sys.argv[1])), sys.argv[2])["id"] == sys.argv[2]
+assert csv.field_size_limit() == 1
+"""
+        subprocess.run(
+            [sys.executable, "-c", code, self.root / "project", chosen["id"]], check=True
+        )
+
+    def test_filtered_input_can_exceed_a_million_rows(self):
+        source = self.file("long.csv", "id,v\n" + "0,0\n" * 1_000_000 + "1,2\n")
+        spec = {
+            "keys": [{"column": "id", "type": "integer"}],
+            "filters": [{"column": "id", "in": [1]}],
+        }
+        result = preview(self.g, source, fields={"m": column("v", unit="s")}, csv=spec)
+        self.assertEqual(result["readings"]["m[1]"]["row"], 1_000_001)
+
+    def test_csv_uses_record_digit_range_and_rejects_unrepresentable_exponents(self):
+        key = "9" * 700
+        spec = {"keys": [{"column": "id", "type": "integer"}]}
+        fields = {"m": column("v", unit="s")}
+        source = self.file("integer.csv", f"id,v\n{key},1\n")
+        result = preview(self.g, source, fields=fields, csv=spec)
+        self.assertIn(f"m[{key}]", result["readings"])
+        bad = self.file("invalid.csv", "id,v\n1,1e" + "9" * 32 + "\n")
+        self.assertCode("invalid_measurement", preview, self.g, bad, fields=fields, csv=spec)
+
+    def test_csv_refuses_unrepresentable_rosters_before_generating_keys(self):
+        f = self.file("one.csv", "a,b,c,v\n1,2,3,4\n")
+        roster = {
+            "file": self.file("roster.json", "[{}]"),
+            "pointer": "",
+            "product": [{"column": name, "values": list(range(4096))} for name in "abc"],
+        }
+        spec = {"keys": [{"column": name, "type": "integer"} for name in "abc"], "roster": roster}
+        with mock.patch.object(selection.itertools, "product", side_effect=AssertionError):
+            error = self.assertCode(
+                "invalid_roster", select, self.g, f, fields={"v": column("v", unit="u")}, csv=spec
+            )
+        self.assertIn("after expansion", str(error))
+
+    def test_csv_refuses_oversized_selections_before_roster_lookup(self):
+        f = self.file("trials.csv", TABLE)
+        spec = self.table(roster=self.roster())
+        fields = self.certify() | {"time": column("seconds", unit="ns", scale=10**9)}
+        with (
+            mock.patch.object(selection, "MAX_MEMBERS", 7),
+            mock.patch.object(selection, "_roster", side_effect=AssertionError),
+        ):
+            self.assertCode("invalid_selection", preview, self.g, f, fields=fields, csv=spec)
+
+    def test_csv_samples_invalid_rows_and_retains_only_selected_cells(self):
+        f = self.file("trials.csv", TABLE)
+        spec = selection._csv_spec(self.table())
+        table = selection._table(self.g.store, self.g[f], spec, ["seconds"])
+        self.assertEqual(table["columns"], {"seconds": 0})
+        self.assertEqual(table["slots"][("original", "slab", 16, 0)]["cells"], ["3.8279094"])
+        bad = self.file("bad.csv", TABLE + "short,row\n" * 1100)
+        error = self.assertCode(
+            "invalid_csv", select, self.g, bad, fields=self.certify(), csv=self.table()
+        )
+        self.assertEqual(error.details["count"], 1100)
+        self.assertEqual(len(error.details["malformed_rows"]), 1000)
 
     def test_csv_without_roster_reports_unknown_coverage(self):
         g = self.g

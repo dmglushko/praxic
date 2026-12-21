@@ -6,15 +6,16 @@ or bounds the error of the continuous problem. See docs/poisson-check.md.
 """
 
 import argparse
-import json
 import math
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
-from io import BytesIO
 from itertools import combinations, permutations
+from tempfile import TemporaryFile
 
+from . import json_codec
 from .records import require, typed
 from .store import Error, Store, canonical, parse
 
@@ -88,7 +89,7 @@ def _native(data):
         )
         return value
 
-    result = json.loads(
+    result = json_codec.loads(
         data.decode("utf-8"), object_pairs_hook=unique, parse_float=real, parse_constant=real
     )
     require(isinstance(result, dict), "Expected a native JSON object")
@@ -224,8 +225,8 @@ def _read(store, report, degree, branch=""):
     )
     require(
         source("diff", "--config") == case
-        and json.dumps(_native(store.blob(case)), sort_keys=True)
-        == json.dumps(_REFERENCE, sort_keys=True)
+        and json_codec.dumps(_native(store.blob(case)), sort_keys=True)
+        == json_codec.dumps(_REFERENCE, sort_keys=True)
         and argument("mesh", "--screening") == "on"
         and argument("case", "--geo-out") == "geometry.geo"
         and argument("case", "--materials-out") == "materials.yaml"
@@ -271,10 +272,44 @@ def _read(store, report, degree, branch=""):
     require(limit.isascii() and limit.isdecimal(), "Invalid assessment limit")
     metrics = parse(store.blob(outputs["assess"]["metrics.json"]))
     gmsh = store.blob(outputs["gmsh"]["out.msh"])
-    blobs = {k: store.blob(outputs[k]["out.h5"]) for k in _H5}
-    for name, data in blobs.items():
-        require(data.startswith(b"\x89HDF\r\n\x1a\n"), f"Invalid HDF5 signature at {name}")
-    return info, metrics, int(limit), gmsh, blobs, outputs["mesh"]["out.h5"]
+    blobs = {k: outputs[k]["out.h5"] for k in _H5}
+    return info, metrics, int(limit), gmsh, blobs, blobs["mesh"]
+
+
+_HDF5_SIGNATURE = b"\x89HDF\r\n\x1a\n"
+
+
+class _Prefix:
+    """Keep only the signature while copy_blob checks the entire digest."""
+
+    def __init__(self):
+        self.data = b""
+
+    def write(self, chunk):
+        self.data += chunk[: len(_HDF5_SIGNATURE) - len(self.data)]
+        return len(chunk)
+
+
+def _signatures(store, blobs):
+    for name, key in blobs.items():
+        prefix = _Prefix()
+        store.copy_blob(key, prefix)
+        require(prefix.data == _HDF5_SIGNATURE, f"Invalid HDF5 signature at {name}")
+
+
+@contextmanager
+def _verified_hdf5(h5py, store, name, key):
+    """Expose one private, digest-checked file at a time to the native reader."""
+    with TemporaryFile() as staged:
+        size = store.copy_blob(key, staged)
+        staged.seek(0)
+        require(
+            staged.read(len(_HDF5_SIGNATURE)) == _HDF5_SIGNATURE,
+            f"Invalid HDF5 signature at {name}",
+        )
+        staged.seek(0)
+        with h5py.File(staged, "r") as root:
+            yield root, size
 
 
 @dataclass
@@ -467,7 +502,7 @@ def _measurements(info, metrics, grid, degree, limit):
     return {**expected, "l2_rel_ceil_ppb": ceiling, "n_dofs": grid.size, "n_free": free}
 
 
-def _arrays(h5py, np, blobs, grid, info, row):
+def _arrays(h5py, np, store, blobs, grid, info, row):
     """Only dereference the hard-linked, unfiltered numeric arrays of the trial schema."""
     n, m, b = len(grid.nodes), len(grid.tets), len(grid.faces)
     f, k = row["n_free"], len(grid.fixed)
@@ -533,7 +568,7 @@ def _arrays(h5py, np, blobs, grid, info, row):
 
     arrays = {}
     for name, schema in _H5.items():
-        with h5py.File(BytesIO(blobs[name]), "r") as root:
+        with _verified_hdf5(h5py, store, name, blobs[name]) as (root, size):
             attribute(root, "schema", schema.encode(), f"S{len(schema)}")
             attribute(root, "schema_version", 3 if name == "solution" else 1)
             if name in ("solution", "problem") and (row["degree"] == 2 or "degree" in root.attrs):
@@ -564,7 +599,7 @@ def _arrays(h5py, np, blobs, grid, info, row):
                     and not ds.is_virtual
                     and not ds.external
                     and ds.id.get_create_plist().get_nfilters() == 0
-                    and ds.nbytes <= len(blobs[name]),
+                    and ds.nbytes <= size,
                     f"Invalid HDF5 dataset {name}/{path}",
                 )
                 values = ds[...]
@@ -812,7 +847,7 @@ def _contributions(np, a, diff, row, x, gradients, volume, basis):
     return ceiling
 
 
-def _deep(blobs, grid, info, row):
+def _deep(store, blobs, grid, info, row):
     try:
         import h5py
         import numpy as np
@@ -822,7 +857,7 @@ def _deep(blobs, grid, info, row):
         ) from exc
 
     with np.errstate(over="raise", invalid="raise", divide="raise"):
-        arrays = _arrays(h5py, np, blobs, grid, info, row)
+        arrays = _arrays(h5py, np, store, blobs, grid, info, row)
         x, gradients, volume = _geometry(np, arrays, grid, info["stats"])
         basis = _basis(np, grid, row["degree"])
         residual = _system(np, arrays, grid, volume, gradients, basis, info["solver"]["residual"])
@@ -844,12 +879,14 @@ def check(store, report, degree, *, hdf5=False, branch=""):
 
     A consistent failed accuracy gate returns passes=0. Only an inconsistent
     or unavailable measurement raises store.Error. A branch such as "m0_"
-    prefixes every node except the shared case definition. Nothing is written.
+    prefixes every node except the shared case definition. The store is never modified.
     """
     require(type(degree) is int and degree in (1, 2), "Select degree 1 or 2")
     require(type(hdf5) is bool, "Expected a Boolean hdf5 flag")
     try:
         info, metrics, limit, gmsh, blobs, mesh = _read(store, report, degree, branch)
+        if not hdf5:
+            _signatures(store, blobs)
         grid = _grid(gmsh, degree)
         row = _measurements(info, metrics, grid, degree, limit)
         return {
@@ -858,7 +895,7 @@ def check(store, report, degree, *, hdf5=False, branch=""):
             "case_id": mesh,
             "manager_run": report["id"],
             **row,
-            **(_deep(blobs, grid, info, row) if hdf5 else {}),
+            **(_deep(store, blobs, grid, info, row) if hdf5 else {}),
         }
     except Error:
         raise

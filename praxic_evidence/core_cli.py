@@ -1,11 +1,10 @@
 """Praxic core command vocabulary. The API command also accepts every operation as JSON."""
 
-import json
 import sys
 import warnings
 from pathlib import Path
 
-from . import research
+from . import json_codec, research
 from .assessment import SCHEMA
 from .display import plain, support_label
 from .project import Project
@@ -297,5 +296,5 @@ def run(root, study, command, compact, **args):
     elif command in {"review", "verify"} and "support" in answer and not expanded:
         _short(answer)
     else:
-        print(json.dumps(answer, indent=2, ensure_ascii=False))
+        print(json_codec.dumps(answer, indent=2, ensure_ascii=False))
     return answer["exit_code"]

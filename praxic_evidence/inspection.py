@@ -39,8 +39,11 @@ class EvidenceView(View):
     def blob_size(self, key):
         if key in self._bytes:
             return len(self._bytes[key])
+        return self.copy_blob(key, None)
+
+    def copy_blob(self, key, destination):
         try:
-            size = self.store.blob_size(key)
+            size = self.store.copy_blob(key, destination)
         except Error as exc:
             self.failures[key] = "missing" if exc.code == "not_found" else "corrupt"
             raise

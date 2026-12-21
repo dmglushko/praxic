@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 from . import lean_project, science_lean
+from .json_codec import integer_text
 from .records import nonempty, require, typed
 from .store import SCHEMA, Error, canonical, digest, parse
 
@@ -252,7 +253,7 @@ def _module(view, spec, origins=None):
         if kind == "result":
             readout = symbol("readout", key)
             symbol("quantity", key)
-            lines.append(f"axiom {name} : {readout} = ({row['value']} : Int)")
+            lines.append(f"axiom {name} : {readout} = ({integer_text(row['value'])} : Int)")
             role = "equality"
         elif kind == "science_assumption":
             if "declaration" in row:
@@ -300,7 +301,7 @@ def _module(view, spec, origins=None):
                 lines.append(f"abbrev {alias}{suffix} := {kind}_{key}")
                 link(alias + suffix, key, kind)
             value = view.get(key)["value"]
-            lines.append(f"theorem {alias}_eq : {alias} = ({value} : Int) := {name}")
+            lines.append(f"theorem {alias}_eq : {alias} = ({integer_text(value)} : Int) := {name}")
             alias += "_eq"
         else:
             lines.append(f"abbrev {alias} := @{name}")
@@ -361,13 +362,13 @@ def _additions(view, spec, module, lines, bindings, imports, link, original, pro
             kind = "List (Int × Int × Int)"
             terms = ", ".join("(" + ", ".join(m) + ")" for m in members)
             literal = ", ".join(
-                "(" + ", ".join(str(v) for v in values[i : i + 3]) + ")"
+                "(" + ", ".join(integer_text(v) for v in values[i : i + 3]) + ")"
                 for i in range(0, len(values), 3)
             )
         else:
             kind = "List Int"
             terms = ", ".join(members)
-            literal = ", ".join(str(v) for v in values)
+            literal = ", ".join(integer_text(v) for v in values)
         rewrites = ", ".join(dict.fromkeys(a + "_eq" for a in flat))
         # Derived from the scalar equalities by rewriting. No list axiom is added.
         # Unfold by definitional equality, so Lean adds no equation lemma to this module.
