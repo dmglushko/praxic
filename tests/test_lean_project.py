@@ -96,7 +96,7 @@ class SourceFiles(unittest.TestCase):
     def test_explicit_support_controls_an_authored_assumption(self):
         g = self.g
         assumption = g.assume("An interpretation", "True", scope=SCOPE)
-        self.assertTrue(g.status(assumption)["usable"])
+        self.assertFalse(g.status(assumption)["usable"])
         ref = g.reference("Second study", locator="§3", scope=SCOPE)
         g.support(assumption, evidence=[ref], reasoning="Matches the measured batch")
         self.assertTrue(g.status(assumption)["usable"])
@@ -177,6 +177,7 @@ class LeanProjects(unittest.TestCase):
         cls.guarantee = g.assume(
             "Independent guarantee", f"{quantity(cls.left)} ≤ {readout(cls.left)}", scope=SCOPE
         )
+        g.accept(cls.guarantee, reasoning="Test premise")
         cls.goal = g.hypothesis("Intended reading", f"{quantity(cls.left)} < 26", scope=SCOPE)
         cls.exact = g.hypothesis("Exact", f"{readout(cls.left)} = 25", scope=SCOPE)
         cls.wrong = g.hypothesis("Other instrument", f"{readout(cls.right)} = 25", scope=SCOPE)
@@ -652,6 +653,7 @@ run_meta do
         g = self.g
         r = reading(g, self.home / "data", "east")
         assumption = g.assume("Interpret reading", f"{quantity(r)} = {readout(r)}", scope=SCOPE)
+        g.accept(assumption, reasoning="Test premise")
         previous = g.hypothesis("Below 26", f"{quantity(r)} < 26", scope=SCOPE)
         old = g.prove(
             previous, "by rw [h0, h1]; decide", using=[assumption, r], toolchain=TOOLCHAIN

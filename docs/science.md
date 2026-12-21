@@ -2,9 +2,9 @@
 
 For new Python code use the [project client](core.md) and its
 [complete example](../examples/science/core.py). The `Science` class
-below exposes the underlying record operations. Its original authored
-assumptions can be usable on creation. New `Project.assume` premises
-require an explicit decision.
+below exposes the underlying record operations. Both APIs now require
+`accept` or `support` with nonempty evidence for new assumptions.
+An identical record can already have an acceptance.
 
 A statement has one immutable ID. `Science.status(id)` calls it a **Hypothesis**
 until Lean accepts a proof of its formal proposition. It is then a
@@ -163,6 +163,7 @@ exp = g.experiment("examples/science/manifest.json", text="P2 cases", scope=scop
 r = g.result(exp, "mesh-01", "l2_rel_ceil_ppb")
 a = g.assume("This reading bounds the intended ceiling",
              f"{quantity(r)} ≤ {readout(r)}", scope=scope)
+g.accept(a, reasoning="Use the reported ceiling as a bound for this example")
 h = g.hypothesis("Case one clears the threshold",
                  f"{quantity(r)} < 1000000", scope=scope)
 term = "Int.lt_of_le_of_lt h0 (by rw [h1]; decide)"

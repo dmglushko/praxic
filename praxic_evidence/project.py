@@ -784,9 +784,7 @@ class Project:
     def assume(self, text, proposition, *, scope, lean=True):
         return Assumption(
             self,
-            self._science._statement(
-                "science_assumption", text, proposition, scope, raw=lean, pending=True
-            ),
+            self._science.assume(text, proposition, scope=scope, lean=lean),
         )
 
     def justify(self, target, *, proof, reasoning):

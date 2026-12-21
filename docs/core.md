@@ -41,9 +41,10 @@ answer separately.
   Objections, withdrawn premises and missing decisions can disable an accepted
   deduction. Check `blocked_by`, `blockers`, `decisions` and `assumptions`.
   An `unchecked` assumption with `legacy_trust` can still support a proof
-  without any recorded acceptance. The flag describes a trust rule, not
-  the age of a record. The lower-level `Science.assume` now records
-  `requires_decision=false`. Historical records can lack that field.
+  without any recorded acceptance. This applies to historical authored
+  records where `requires_decision` is absent or false. Both authoring APIs
+  now set it to true. Repeating an identical assumption in the same study
+  returns the existing ID, which can already be accepted. Check its status.
 * **Evidence** reports verified digests, missing or corrupt blobs, issues and
   external data. The manager validates an entire run when reading one output.
   A missing sibling therefore blocks even an intact selected output.

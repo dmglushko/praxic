@@ -228,8 +228,9 @@ currently holds.
   `verified`. Its `status` is `supported` while at least one proof has every
   premise live, and `unsupported` otherwise. Without a proof it stays a
   Hypothesis with status `proposed`.
-- An assumption is `unchecked` until a justification accepts it, then
-  `accepted`. A Lean axiom or a premise awaiting a decision is `unresolved`.
+- A new assumption is `unresolved` until a justification accepts it, then
+  `accepted`. Historical implicitly trusted premises can be `unchecked`.
+  Repeating identical authoring preserves existing decisions.
 - `retracted` and `superseded` mark withdrawn versions. A record whose
   evidence bytes are missing or corrupt becomes `unavailable`.
 - An `archived` field counts records this version no longer reads, such as

@@ -145,6 +145,7 @@ class ScienceTest(unittest.TestCase):
             locator="Table 1, row 4",
             explanation="Same boundary conditions",
         )
+        g.accept(a, reasoning="Test premise")
         self.path.unlink()
         item = g.status(a)
         self.assertEqual(item["role"], "Assumption")
@@ -310,7 +311,7 @@ class ScienceTest(unittest.TestCase):
         self.assertIn(withdrawal, g.trace(key, snapshot=snapshot)["records"])
         # A consistent earlier copy has no dangling links to reveal the missing withdrawal.
         stale = Science(earlier)
-        self.assertEqual(stale.status(key)["status"], "unchecked")
+        self.assertEqual(stale.status(key)["status"], "unresolved")
         for query in (stale.status, stale.trace, stale.impact):
             with self.assertRaises(Error) as failure:
                 query(key, snapshot=snapshot)

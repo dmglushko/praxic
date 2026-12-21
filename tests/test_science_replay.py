@@ -36,6 +36,7 @@ class ReplayPreflight(unittest.TestCase):
         self.root = Path(directory.name)
         self.graph = Science(self.root)
         self.a = self.graph.assume("Assumed", fact("a"), scope="example")
+        self.graph.accept(self.a, reasoning="Test premise")
         self.h = self.graph.hypothesis("Proposed", fact("a"), scope="example")
 
     def test_command_free_queries_and_no_submissions(self):
@@ -115,6 +116,7 @@ class RealReplay(unittest.TestCase):
         cls.left, cls.right = [g.result(exp, case, "q") for case in ("left", "right")]
         x, y = quantity(cls.left), readout(cls.left)
         cls.old = g.assume("Exact", f"{x} = {y}", scope="data")
+        g.accept(cls.old, reasoning="Test premise")
         cls.h = g.hypothesis("Bound", f"{x} < 8", scope="data")
         cls.first = g.prove(
             cls.h, "by rw [h0, h1]; decide", using=[cls.old, cls.left], toolchain=cls.tc
@@ -128,6 +130,7 @@ class RealReplay(unittest.TestCase):
             cls.false, "by rw [h0, h1]; decide", using=[cls.old, cls.left], toolchain=cls.tc
         )
         cls.upper = g.assume("Upper", f"{x} ≤ {y}", scope="data")
+        g.accept(cls.upper, reasoning="Test premise")
         g.retract(cls.old, replacement=cls.upper, reason="Revised premise")
         cls.alternative = g.prove(
             cls.h,

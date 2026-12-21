@@ -486,6 +486,13 @@ class Exchange(unittest.TestCase):
             f"{quantity(r['trial'])} = {readout(r['trial'])}",
             scope=SCOPE,
         )
+        # Reconstruct a historical record with the previous implicit trust rule.
+        row = g[scoring]
+        scoring = g.store.add(
+            row["kind"], row["study"],
+            {k: row[k] for k in ("text", "scope", "proposition")} | {"requires_decision": False},
+            parents=row["parents"],
+        )["id"]
         goal = g.hypothesis(
             "Lower loss", f"{quantity(r['trial'])} < {quantity(r['base'])}", scope=SCOPE
         )
@@ -612,6 +619,7 @@ class Exchange(unittest.TestCase):
         g = self.g
         east = readings(g, self.home, {"east": 25})["east"]
         interp = g.assume("Interpret", f"{quantity(east)} = {readout(east)}", scope=SCOPE)
+        g.accept(interp, reasoning="Test premise")
         goal = g.hypothesis("Below 26", f"{quantity(east)} < 26", scope=SCOPE)
         old = g.prove(goal, "by rw [h0, h1]; decide", using=[interp, east], toolchain=TOOLCHAIN)
         self.assertEqual(old["status"], "accepted")

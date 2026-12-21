@@ -68,7 +68,7 @@ def register(science, prior, original, bounds, experiment, toolchain):
     downstream = prior["downstream"]
     scope = science[target]["scope"]
     upper = prior["assumptions"]["upper"]
-    require(science.status(upper)["status"] == "unchecked", "Original premise is unavailable")
+    require(science.status(upper)["usable"], "Original premise is unavailable")
     require(len(bounds) == len(original) == len(prior["cases"]) == 5, "Expected five meshes")
     low, high, old, comparisons, rows = [], [], [], [], []
     for base, row, case in zip(original, bounds, prior["cases"], strict=True):
@@ -135,6 +135,7 @@ def register(science, prior, original, bounds, experiment, toolchain):
         "integration and outward bounds have their documented meaning. The numerical checker "
         "recomputes the intervals. Lean verifies the deductions from this correspondence.",
     )
+    science.accept(premise, reasoning="Use the documented interval interpretation for this correction.")
 
     def status():
         return {
@@ -374,7 +375,7 @@ def verify(project, data, pin, toolchain):
     science = Science(store)
     require(
         science.status(data["old_upper"])["status"] == "superseded"
-        and science.status(data["premise"])["status"] == "unchecked",
+        and science.status(data["premise"])["status"] == "accepted",
         "Review premise status changed",
     )
     result = {}

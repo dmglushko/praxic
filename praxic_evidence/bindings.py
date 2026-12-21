@@ -203,7 +203,6 @@ def _require_usable_binding(review, key, row=None):
 
 
 def _add_file(science, fields, parents):
-    science._init()
     return science.store.add(_FILE, science.study, fields, parents=parents)["id"]
 
 
@@ -320,17 +319,18 @@ def run_file(science, run_id, node, output, *, scope, text=None):
         "producer": producer,
     }
     require(nonempty(fields["text"]), "Describe the file", "invalid_argument")
-    review = _review(science)
-    found = review.discredited(artifact)
-    if found:
-        raise DiagnosticError(
-            "occurrence_discredited",
-            "This output reads a discredited occurrence",
-            {"artifact": artifact, "occurrence": occurrence, "discredits": found},
-        )
-    parents = [artifact, run_id]
-    _require_usable_binding(review, _record_id(science, fields, parents), fields)
-    return _add_file(science, fields, parents)
+    with science.store.batch():
+        review = _review(science)
+        found = review.discredited(artifact)
+        if found:
+            raise DiagnosticError(
+                "occurrence_discredited",
+                "This output reads a discredited occurrence",
+                {"artifact": artifact, "occurrence": occurrence, "discredits": found},
+            )
+        parents = [artifact, run_id]
+        _require_usable_binding(review, _record_id(science, fields, parents), fields)
+        return _add_file(science, fields, parents)
 
 
 def reinterpret(science, file_id, *, scope, reason, text=None):
@@ -342,6 +342,11 @@ def reinterpret(science, file_id, *, scope, reason, text=None):
     """
     _scope(scope)
     require(nonempty(reason), "Explain the reinterpretation", "invalid_argument")
+    with science.store.batch():
+        return _reinterpret(science, file_id, scope, reason, text)
+
+
+def _reinterpret(science, file_id, scope, reason, text):
     review = _review(science)
     source = typed(review.view, file_id, _FILE)
     occurrence, producer = _occurrence(review.view, source["artifact"])
@@ -397,19 +402,20 @@ def discredit(science, file_id, *, reason, snapshot=None):
     acquisition with identical bytes is unaffected. History stays readable.
     """
     require(nonempty(reason), "Explain why the source is discredited", "invalid_argument")
-    review = _review(science, snapshot)
-    row = typed(review.view, file_id, _FILE)
-    occurrence, producer = _occurrence(review.view, row["artifact"])
-    fields = {
-        "target": occurrence,
-        "file": file_id,
-        "reason": reason,
-        "propagation": PROPAGATION,
-        "snapshot": review.view.snapshot,
-    }
-    if producer is not None:
-        fields["producer"] = producer
-    return science.store.add(_DISCREDIT, science.study, fields, parents=[file_id, occurrence])["id"]
+    with science.store.batch():
+        review = _review(science, snapshot)
+        row = typed(review.view, file_id, _FILE)
+        occurrence, producer = _occurrence(review.view, row["artifact"])
+        fields = {
+            "target": occurrence,
+            "file": file_id,
+            "reason": reason,
+            "propagation": PROPAGATION,
+            "snapshot": review.view.snapshot,
+        }
+        if producer is not None:
+            fields["producer"] = producer
+        return science.store.add(_DISCREDIT, science.study, fields, parents=[file_id, occurrence])["id"]
 
 
 def historic_bytes(science, file_id, *, snapshot=None):

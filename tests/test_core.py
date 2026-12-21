@@ -411,11 +411,22 @@ class CoreTest(unittest.TestCase):
     def test_decisions_are_local(self):
         p = self.p
         a = p.assume("First", "True", scope="test")
-        old = Science(p.root).assume("Historical", "True", scope="test")
-        self.assertTrue(p.status(old).usable)
+        g = Science(p.root, study="lab")
+        self.assertEqual(g.assume("First", "True", scope="test", lean=True), a.id)
+        with self.assertRaisesRegex(px.Error, "accept"):
+            g.support(a.id, evidence=[], reasoning="Missing")
+        with self.assertRaisesRegex(px.Error, "accept"):
+            p.support(a, evidence=[], reasoning="Missing")
+        for fields in ({}, {"requires_decision": False}):
+            old = g.store.add("science_assumption", "lab", {
+                "text": "First", "proposition": "True", "language": "lean", "scope": "test", **fields
+            })
+            self.assertTrue(p.status(old["id"]).usable)
         self.assertFalse(p.status(a).usable)
         accepted = p.support(a, evidence=[self.v], reasoning="Only on this set")
-        self.assertTrue(p.status(a).usable)
+        again = p.assume("First", "True", scope="test")
+        self.assertEqual(again.id, a.id)
+        self.assertTrue(p.status(again).usable)
         b = p.assume("Second", "True", scope="test")
         draft = p.draft(accepted, b)
         self.assertEqual(draft.record.copied_from, accepted.id)

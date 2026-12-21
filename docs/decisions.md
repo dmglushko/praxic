@@ -53,6 +53,7 @@ explicitly chose not to decide or build yet under
   exact transfer against the recipient's IDs and pin.
 - [D49](#d49-carry-the-complete-pin-with-only-the-blobs-used-by-empirical-checks):
   Send the full pinned inventory with only the blobs needed for offline checks.
+- [D50](#d50-publish-decisions-against-the-checked-inventory): Check decisions inside the transaction and require explicit trust.
 
 ### Storage and identity
 
@@ -882,6 +883,18 @@ travel with the selection. Compare the exact directory contents. Show
 transfer sizes and unrelated metadata exposure before export. This format
 serves offline checks only. It grants no new support to a different project.
 See [self-contained transfers](core.md#transfer-without-a-source-project).
+
+## D50. Publish decisions against the checked inventory
+
+A pin checked before publication allowed an intervening append. Check
+the pin, occurrence credibility and competing interpretations where
+applicable under the same SQLite write transaction as publication. This
+can hold the writer while evaluating current interpretations.
+
+Apply D21 to both authoring APIs. New assumptions need explicit trust or
+nonempty evidence. Keep historical implicit trust readable. Identical
+authoring refers to the same record, including its existing decisions.
+Revisit if repeated evaluations need independent identities.
 
 ## Deferred ideas
 

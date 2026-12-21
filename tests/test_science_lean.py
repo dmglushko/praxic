@@ -110,7 +110,9 @@ class RealScienceTest(unittest.TestCase):
     def test_cli_prove_with_ordered_premises_and_rejection(self):
         g = self.graph
         a = g.assume("First", "True", scope="logic")
+        g.accept(a, reasoning="Test premise")
         b = g.assume("Second", "1 = 1", scope="logic")
+        g.accept(b, reasoning="Test premise")
         key = g.hypothesis("Both", "True ∧ 1 = 1", scope="logic")
         proof = self.root / "proof.lean"
 
@@ -143,7 +145,9 @@ class RealScienceTest(unittest.TestCase):
     def test_reproving_after_a_premise_changes_proof_uses_a_new_module(self):
         g = self.graph
         a1 = g.assume("First source", "True", scope="logic")
+        g.accept(a1, reasoning="Test premise")
         a2 = g.assume("Second source", "True", scope="logic")
+        g.accept(a2, reasoning="Test premise")
         h1, h2, h3, h4 = (g.hypothesis(f"H{i}", "True", scope="logic") for i in range(1, 5))
 
         def prove(key, using):
@@ -185,12 +189,14 @@ class RealScienceTest(unittest.TestCase):
             locator="Section 2",
             explanation="Assume the same instrument was used",
         )
+        g.accept(ab, reasoning="Test premise")
         a_key = g.hypothesis("Calibrated", a, scope="sensor")
         b_key = g.hypothesis("Both", f"{b} ∧ {a}", scope="sensor")
         g.prove(a_key, "h0.1", using=[ab], toolchain=self.toolchain)
         # Supply a fresh, separate unchecked B. A has a path through B ∧ A
         # and a path from the initial conjunction independent of that cycle.
         other = g.assume("Usable", b, scope="sensor")
+        g.accept(other, reasoning="Test premise")
         g.prove(b_key, "⟨h1, h0⟩", using=[a_key, other], toolchain=self.toolchain)
         g.prove(a_key, "h0.2", using=[b_key], toolchain=self.toolchain)
         self.assertEqual(len(g.status(a_key)["supports"]), 2)

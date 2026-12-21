@@ -109,6 +109,7 @@ def alternate(project, prior, manifest, toolchain):
         "norm of the matching stored fields. For nonnegative integer x, strict lower and "
         "weak upper comparisons of the squared ratio give the stated ppb ceiling tests.",
     )
+    graph.accept(assumption, reasoning="Trust the independent interval calculation for this mesh.")
     require(graph[assumption]["citation"]["sha256"] == SHA256, "Cited source changed")
 
     def prove(key, proof, using):
@@ -205,7 +206,7 @@ def demonstrate(revised, output, pin, toolchain):
         # Lean reports premises sorted by ID, with results the target names.
         and added["ceilings"] in live[added["proof"]]["using"]
         and set(live[prior["proof"]]["using"]) >= {prior["premise"], prior["gate"]}
-        and graph.status(added["assumption"])["status"] == "unchecked",
+        and graph.status(added["assumption"])["status"] == "accepted",
         "Replay did not establish both deductions",
     )
     result = {

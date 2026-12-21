@@ -69,6 +69,49 @@ class Base(unittest.TestCase):
         return self.g.plan("Add two", stages=stages, scope=self.scope, cwd=self.work, **kw)
 
 
+class AtomicDecisions(Base):
+    def interleave(self, write):
+        # A separate writer commits immediately before BEGIN IMMEDIATE.
+        original = self.g.store.batch
+        other = Science(self.g.store.root, study=self.g.study)
+
+        def batch():
+            write(other)
+            self.after = other.store.ids()
+            return original()
+
+        return patch.object(self.g.store, "batch", batch)
+
+    def test_pinned_decisions(self):
+        file = self.capture()["id"]
+        for action in (self.g.retract, lambda *a, **kw: bindings.discredit(self.g, *a, **kw)):
+            pin = View(self.g.store).snapshot
+            with self.interleave(lambda g: g.note(pin)), self.assertRaises(Error) as caught:
+                action(file, reason="bad", snapshot=pin)
+            self.assertEqual(caught.exception.code, "snapshot_mismatch")
+            self.assertEqual(self.g.store.ids(), self.after)
+
+    def test_competing_reinterpretations(self):
+        file = self.capture()["id"]
+        self.g.retract(file, reason="wrong")
+        with self.interleave(
+            lambda g: bindings.reinterpret(g, file, reason="first", scope=self.scope)
+        ), self.assertRaises(Error) as caught:
+            bindings.reinterpret(self.g, file, reason="second", scope=self.scope)
+        self.assertEqual(caught.exception.code, "interpretation_exists")
+        self.assertEqual(self.g.store.ids(), self.after)
+
+    def test_run_binding_after_discredit(self):
+        file = self.capture()["id"]
+        run = bindings.launch(self.plan([self.stage(file)]), "race")
+        with self.interleave(
+            lambda g: bindings.discredit(g, file, reason="wrong")
+        ), self.assertRaises(Error) as caught:
+            bindings.run_file(self.g, run, "add", "out.json", scope=self.scope)
+        self.assertEqual(caught.exception.code, "occurrence_discredited")
+        self.assertEqual(self.g.store.ids(), self.after)
+
+
 class FileBindingTest(Base):
     def test_equal_bytes_from_two_instruments_stay_distinct(self):
         first = self.capture("a.txt", origin="thermometer A")

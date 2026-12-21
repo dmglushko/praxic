@@ -165,6 +165,7 @@ def poisson_trial(
         correspondence("="),
         scope=scope,
     )
+    graph.accept(exact, reasoning="Assume exact correspondence for this demonstration.")
     statement = graph.hypothesis(
         f"The intended error ceiling is strictly below {limit_ppb} ppb in every selected case.",
         threshold(limit_ppb),
@@ -204,6 +205,7 @@ def poisson_trial(
         correspondence("≤"),
         scope=scope,
     )
+    graph.accept(upper, reasoning="Use the weaker upper bound for the second deduction.")
     change = graph.retract(
         exact, replacement=upper, reason="What if the measurements only give upper bounds?"
     )

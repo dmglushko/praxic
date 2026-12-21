@@ -483,7 +483,7 @@ class Science:
         return self.store.add("result", self.study, fields, parents=[file])["id"]
 
     def _statement(
-        self, kind, text, proposition, scope, citation=None, *, raw=False, pending=False
+        self, kind, text, proposition, scope, citation=None, *, raw=False
     ):
         require(nonempty(text), "Describe the statement separately from its formal proposition")
         _scope(scope)
@@ -493,9 +493,7 @@ class Science:
         self._init()
         fields = {"text": text, "proposition": proposition, "scope": scope}
         if kind == _ASSUMPTION:
-            # Old records lack this field. Make implicit trust explicit for
-            # new calls through the lower-level Science.assume entry point.
-            fields["requires_decision"] = pending
+            fields["requires_decision"] = True
         if raw:
             fields["language"] = "lean"
         if citation:
@@ -566,6 +564,10 @@ class Science:
 
     def support(self, assumption, *, evidence, reasoning):
         """Accept a premise conditionally on the listed evidence. This is a scientific judgement."""
+        require(evidence, "Use accept for an explicit trust decision")
+        return self._justify_assumption(assumption, evidence, reasoning)
+
+    def _justify_assumption(self, assumption, evidence, reasoning):
         row = typed(self.store, assumption, _ASSUMPTION)
         require(nonempty(reasoning), "Explain why this assumption is accepted")
         require(
@@ -586,7 +588,7 @@ class Science:
 
     def accept(self, assumption, *, reasoning):
         """Explicitly take this version of an assumption on trust."""
-        return self.support(assumption, evidence=[], reasoning=reasoning)
+        return self._justify_assumption(assumption, [], reasoning)
 
     def object(self, key, *, reason):
         return records.objection(self.store, self.study, key, reason)["id"]
@@ -673,8 +675,12 @@ class Science:
 
     def retract(self, key, *, reason, replacement=None, snapshot=None):
         """Withdraw only this version. Never rewrite a checked proof's premise IDs."""
-        if snapshot is not None:
+        with self.store.batch():
             _Review(self.store, snapshot)
+            fields, parents = self._retraction(key, reason, replacement)
+            return self.store.add(_CHANGE, self.study, fields, parents=parents)["id"]
+
+    def _retraction(self, key, reason, replacement):
         item = self[key]
         require(
             item["kind"] != _DISCREDIT,
@@ -704,7 +710,7 @@ class Science:
                     require(item.get(field) == other.get(field), f"Replacement {field} differs")
         fields = {"target": key, "replacement": replacement, "reason": reason}
         parents = [key] if replacement is None else [key, replacement]
-        return self.store.add(_CHANGE, self.study, fields, parents=parents)["id"]
+        return fields, parents
 
     def proof_source(self, target, proof, *, using):
         """The module ``prove`` would compile for this term, without writing or running Lean."""
