@@ -5,7 +5,8 @@ Praxic is experimental. Interfaces, evidence formats and support rules may chang
 Praxic records computational experiments and checks what their results support.
 An external agent chooses what to run. Another agent can ask which assumptions a
 finding depends on, which conclusions a correction affects, and which of them
-still have independent support.
+still have independent support. Read [the vision](vision.md) for what we are
+building and why.
 
 Start with the [project client and review guide](docs/core.md). Given a copy
 and independently supplied IDs, run `praxic --root copy verify ID --snapshot PIN`.
