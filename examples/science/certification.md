@@ -100,7 +100,7 @@ p.note(
 pin = p.snapshot()
 p.pack(proof, "copy", snapshot=pin)
 review = px.open("copy").verify(
-    proof, target=target, snapshot=pin, handoff=True, lean=lean, require_fresh=True, include="paths"
+    proof, target=target, snapshot=pin, handoff=True, toolchain=lean, require_fresh=True, include="paths"
 )
 assert len(review.paths[0].reading_roles.readings) == 252
 ```

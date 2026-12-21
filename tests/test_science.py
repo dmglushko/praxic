@@ -145,6 +145,7 @@ class ScienceTest(unittest.TestCase):
             locator="Table 1, row 4",
             explanation="Same boundary conditions",
         )
+        g.accept(a, reasoning="Test premise")
         self.path.unlink()
         item = g.status(a)
         self.assertEqual(item["role"], "Assumption")
@@ -310,13 +311,13 @@ class ScienceTest(unittest.TestCase):
         self.assertIn(withdrawal, g.trace(key, snapshot=snapshot)["records"])
         # A consistent earlier copy has no dangling links to reveal the missing withdrawal.
         stale = Science(earlier)
-        self.assertEqual(stale.status(key)["status"], "unchecked")
+        self.assertEqual(stale.status(key)["status"], "unresolved")
         for query in (stale.status, stale.trace, stale.impact):
             with self.assertRaises(Error) as failure:
                 query(key, snapshot=snapshot)
             self.assertEqual(failure.exception.code, "snapshot_mismatch")
         run = run_cli(earlier, "science", "trace", key, "--snapshot", snapshot)
-        self.assertEqual(run.returncode, 2)
+        self.assertEqual(run.returncode, 5)
         self.assertEqual(json.loads(run.stderr)["error"], "snapshot_mismatch")
 
     def test_read_only_cli(self):
@@ -329,7 +330,7 @@ class ScienceTest(unittest.TestCase):
         for action, key, *extra in (("status", h), ("trace", h), ("impact", h), proof_source):
             result = run_cli(self.root, "--json", "science", action, key, *extra)
             result.check_returncode()
-            self.assertTrue(json.loads(result.stdout))
+            self.assertTrue(json.loads(result.stdout)["result"])
         self.assertEqual(g.store.ids(), ids)
 
     def test_decimal_conversion_and_bad_poisson_manifests(self):

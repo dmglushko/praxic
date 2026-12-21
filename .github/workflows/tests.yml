@@ -24,4 +24,4 @@ jobs:
           cd "$RUNNER_TEMP"
           praxic --version
           praxic --json api --describe verify
-          python -c "from praxic_evidence import client as px; assert px.SCHEMA == 'praxic/1'"
+          python -c "from praxic_evidence import client as px; assert px.SCHEMA == 'praxic/2'"

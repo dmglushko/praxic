@@ -89,7 +89,7 @@ class FlowRecoveryTests(unittest.TestCase):
             self.command, cwd=ROOT, capture_output=True, timeout=15, check=False
         )
         self.assertEqual(result.returncode, code, result)
-        (step,) = json.loads(result.stdout)["steps"]
+        (step,) = json.loads(result.stdout)["result"]["steps"]
         self.assertEqual(step["attempt"], self.attempt)
         self.assertTrue(step["duplicate"])
         self.assertEqual(self.launches.read_text(), self.marker)
@@ -122,7 +122,8 @@ class FlowRecoveryTests(unittest.TestCase):
             self.staging.rmdir()
         stdout, stderr = self.coordinator.communicate(timeout=10)
         self.assertEqual(self.coordinator.returncode, 1, (stdout, stderr))
-        (original,) = json.loads(stdout)["steps"]
+        self.assertEqual(json.loads(stdout)["causes"][0]["code"], "unknown_outcome")
+        (original,) = json.loads(stdout)["result"]["steps"]
         for step in (original, self.resume(1)):
             self.assertEqual(step["status"], "unknown_outcome")
             self.assertEqual(step["attempt"], self.attempt)

@@ -21,8 +21,8 @@ def register(commands):
 
     p = commands.add_parser(
         "api",
-        help="Inspect project operations or submit a praxic/1 JSON request",
-        description="Read one praxic/1 request from FILE or stdin. Operations include "
+        help="Inspect project operations or submit a praxic/2 JSON request",
+        description="Read one praxic/2 request from FILE or stdin. Operations include "
         + ", ".join(sorted(OPERATIONS)),
     )
     p.set_defaults(core=True)
@@ -44,7 +44,7 @@ def register(commands):
         ("review", "Inspect saved evidence without executing code"),
         (
             "verify",
-            "Check a pinned finding, file Result, selection or run. --lean executes trusted Lean sources",
+            "Check a pinned finding, file Result, reading, selection or run. --toolchain executes trusted Lean sources",
         ),
     ):
         p = command(op, help_text)
@@ -60,7 +60,7 @@ def register(commands):
         )
         p.add_argument("--also", action="append", default=[], metavar="ID")
         if op == "verify":
-            p.add_argument("--lean", metavar="TOOLCHAIN")
+            p.add_argument("--toolchain", metavar="TOOLCHAIN")
             p.add_argument("--resolve", action="append", default=[], metavar="ID=PATH")
             p.add_argument("--audit-external", action="store_true")
             p.add_argument(
@@ -104,7 +104,23 @@ def register(commands):
     p.add_argument("--snapshot", required=True)
     p.add_argument("--selection", action="append", dest="selections", default=[])
     p.add_argument("--resolve", action="append", default=[], metavar="ID=PATH")
-    p = command("what-if", "Preview withdrawing several IDs together")
+    for action, purpose in (
+        ("retract", "Withdraw a version"),
+        ("discredit", "Discredit an acquisition"),
+    ):
+        p = command(action, purpose)
+        p.add_argument("root_id", metavar="ID")
+        p.add_argument("--reason", required=True)
+        p.add_argument("--snapshot")
+        if action == "retract":
+            p.add_argument("--replacement")
+    p = command("preview-change", "Evaluate one exact correction without publishing it")
+    p.add_argument("kind", choices=("retract", "discredit"))
+    p.add_argument("root_id", metavar="ID")
+    p.add_argument("--reason", required=True)
+    p.add_argument("--replacement")
+    p.add_argument("--snapshot", required=True)
+    p = command("what-if", "Simulate omission of several IDs together")
     p.add_argument("withdraw", nargs="*")
     p.add_argument("--digest", action="append", dest="digests", default=[])
     p.add_argument("--snapshot")
@@ -117,6 +133,11 @@ def register(commands):
     p.add_argument("--scope", required=True)
     p.add_argument("--key")
     p.add_argument("--origin", help="JSON origin description")
+    p = command("launch", "Execute or resume a trusted saved plan")
+    p.add_argument("root_id", metavar="PLAN")
+    p.add_argument("--name", required=True)
+    p.add_argument("--directory")
+    p.add_argument("--timeout", type=int)
     p = command("run-outputs", "List run outputs and existing file bindings without writing")
     p.add_argument("run", metavar="RUN_ID")
     p.add_argument("--snapshot")
@@ -168,10 +189,9 @@ def _request(command, args):
         command = "lean.export" if args.pop("action") == "export" else "lean.import_project"
     if "root_id" in args:
         args["root"] = args.pop("root_id")
-    if "require" in args:
-        if args["require"] == "fresh":
-            args["require_fresh"] = True
-        args["require_support"] = bool(args.pop("require"))
+    if command == "preview-change":
+        snapshot = args.pop("snapshot")
+        args = {"snapshot": snapshot, "change": {k: v for k, v in args.items() if v is not None}}
     for name in ("resolve", "targets", "names"):
         if name in args:
             args[name] = _named(args[name])
@@ -248,6 +268,8 @@ def _short(item):
             f"{plain(item.support)}  |  measurements {plain(item.measurements)}"
         )
         print(f"Root       {plain(item.root)}\nInventory  {plain(item.snapshot)}")
+        if "reading" in item:
+            print(f"Reading    {_field(item.reading.metric)} = {item.value}  from {item.source.id}")
         print(f"Checked {', '.join(item.checked)} ({item.evidence.verified_blobs} blobs).")
         print("Skipped Lean and numerical reproduction.")
         for entry in item.blockers:
@@ -334,8 +356,10 @@ def run(root, study, command, compact, **args):
         answer = failure(exc, command)
     if compact:
         print(canonical(answer).decode())
-    elif command in {"review", "verify"} and "support" in answer and not expanded:
-        _short(answer)
+    elif command in {"review", "verify"} and answer.result and not expanded:
+        item = answer.result
+        item.update(exit_code=answer.exit_code, causes=answer.causes)
+        _short(item)
     else:
         print(json_codec.dumps(answer, indent=2, ensure_ascii=False))
     return answer["exit_code"]

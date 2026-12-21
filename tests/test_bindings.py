@@ -8,12 +8,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic_evidence import bindings, client, dispatch, selection
+from praxic_evidence import bindings, client, dispatch, protocol, selection
 from praxic_evidence.bindings import DiagnosticError
 from praxic_evidence.graph import View
 from praxic_evidence.policy import Policy
 from praxic_evidence.science import Science
 from praxic_evidence.store import Error, parse
+from tests.cli import cli_process
 
 PYTHON = [sys.executable, "-B", "-I", "-S"]
 
@@ -67,6 +68,56 @@ class Base(unittest.TestCase):
     def plan(self, stages, **kw):
         kw.setdefault("policy", Policy(reuse={"*": {"mode": "content"}}))
         return self.g.plan("Add two", stages=stages, scope=self.scope, cwd=self.work, **kw)
+
+
+class AtomicDecisions(Base):
+    def interleave(self, write):
+        # A separate writer commits immediately before BEGIN IMMEDIATE.
+        original = self.g.store.batch
+        other = Science(self.g.store.root, study=self.g.study)
+
+        def batch():
+            write(other)
+            self.after = other.store.ids()
+            return original()
+
+        return patch.object(self.g.store, "batch", batch)
+
+    def test_pinned_decisions(self):
+        file = self.capture()["id"]
+        for action in (self.g.retract, lambda *a, **kw: bindings.discredit(self.g, *a, **kw)):
+            pin = View(self.g.store).snapshot
+            with (
+                self.interleave(lambda g, pin=pin: g.note(pin)),
+                self.assertRaises(Error) as caught,
+            ):
+                action(file, reason="bad", snapshot=pin)
+            self.assertEqual(caught.exception.code, "snapshot_mismatch")
+            self.assertEqual(self.g.store.ids(), self.after)
+
+    def test_competing_reinterpretations(self):
+        file = self.capture()["id"]
+        self.g.retract(file, reason="wrong")
+        with (
+            self.interleave(
+                lambda g: bindings.reinterpret(g, file, reason="first", scope=self.scope)
+            ),
+            self.assertRaises(Error) as caught,
+        ):
+            bindings.reinterpret(self.g, file, reason="second", scope=self.scope)
+        self.assertEqual(caught.exception.code, "interpretation_exists")
+        self.assertEqual(self.g.store.ids(), self.after)
+
+    def test_run_binding_after_discredit(self):
+        file = self.capture()["id"]
+        run = bindings.launch(self.plan([self.stage(file)]), "race")
+        with (
+            self.interleave(lambda g: bindings.discredit(g, file, reason="wrong")),
+            self.assertRaises(Error) as caught,
+        ):
+            bindings.run_file(self.g, run, "add", "out.json", scope=self.scope)
+        self.assertEqual(caught.exception.code, "occurrence_discredited")
+        self.assertEqual(self.g.store.ids(), self.after)
 
 
 class FileBindingTest(Base):
@@ -324,6 +375,160 @@ class WorkflowBindingTest(Base):
         self.assertEqual(caught.exception.diagnostics["submissions"], [])
         self.assertEqual(self.g.store.ids(), before)
 
+    def test_effects_follow_original_cache_producer_and_byte_only_occurrences(self):
+        p = client.open(self.g.store.root, study="bench")
+        a, b = self.capture("a"), self.capture("b")
+        cold = self.plan([self.stage(a["artifact"])])
+        warm = self.plan([self.stage(b["id"])])
+        p.launch(cold.id, "cold")
+        reused = p.launch(warm.id, "warm")
+        output = reused.file("add", "out.json")
+        self.assertTrue(reused.launch.nodes.add.cached)
+        pin = p.snapshot()
+        withdraw = p.preview_change(client.Retraction(a["id"], "labels"), snapshot=pin)
+        self.assertEqual(withdraw.stage_effects, [])
+        change = client.Discredit(a["id"], "instrument")
+        preview = p.preview_change(change, snapshot=pin)
+        entries = {item.plan: item for item in preview.stage_effects}
+        self.assertTrue(entries[cold.id].plan_blocked)
+        self.assertFalse(entries[warm.id].plan_blocked)
+        node = entries[warm.id].stages.add
+        self.assertEqual(node.execution, reused.launch.nodes.add.execution)
+        self.assertEqual(node.effect, "direct")
+        self.assertEqual(node.inputs[0].via, "producer")
+        self.assertEqual(node.inputs[0].source, a["artifact"])
+        self.assertIn(output.id, preview.newly_blocked_interpretations)
+        self.assertNotIn(warm.id, preview.lost_objects)
+
+    def test_launch_contract_for_fresh_cached_and_recovered_work(self):
+        plan = self.plan([self.stage(self.capture()["id"])])
+
+        def launch(name):
+            request = {
+                "schema": client.SCHEMA,
+                "operation": "launch",
+                "args": {"root": plan.id, "name": name},
+            }
+            proc = cli_process(
+                self.g.store.root, "--json", "--study", "bench", "api", body=json.dumps(request)
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout)
+            return json.loads(proc.stdout)["result"]
+
+        cold, warm, resumed = launch("cold"), launch("warm"), launch("cold")
+        self.assertGreater(cold["fresh_timings_ns"]["add"], 0)
+        self.assertNotEqual(cold["submission"], warm["submission"])
+        self.assertEqual(cold["submission"], resumed["submission"])
+        self.assertTrue(warm["cached"])
+        self.assertFalse(warm["recovered"])
+        self.assertTrue(resumed["recovered"])
+        self.assertFalse(resumed["cached"])
+        for run in (warm, resumed):
+            self.assertEqual(run["fresh_timings_ns"], {})
+            self.assertIsNone(run["nodes"]["add"]["elapsed_ns"])
+            self.assertEqual(
+                run["nodes"]["add"]["original_producer"]["submission"], cold["submission"]
+            )
+        self.assertEqual(len(View(self.g.store).by_kind["execution"]), 1)
+
+    def test_lost_launch_response_keeps_identity_without_repeating_work(self):
+        plan = self.plan([self.stage(self.capture()["id"])])
+        p = client.open(self.g.store.root, study=self.g.study)
+        request = {
+            "schema": client.SCHEMA,
+            "operation": "launch",
+            "args": {"root": plan.id, "name": "submitted"},
+        }
+        wire = protocol._wire
+
+        def convert(value):
+            if isinstance(value, client.Run):
+                raise TypeError("conversion")
+            return wire(value)
+
+        with patch.object(protocol, "_wire", side_effect=convert):
+            reply = p.request(request)
+        self.assertEqual(reply.causes[0].code, "unknown_outcome")
+        self.assertEqual(reply.result.submission, plan.history()[0]["submission"])
+        self.assertEqual([reply.result.id], plan.history()[0]["runs"])
+        self.assertEqual(len(View(self.g.store).by_kind["execution"]), 1)
+
+    def test_unreadable_launch_receipt_preserves_error_and_identity(self):
+        plan = self.plan([self.stage(self.capture()["id"])])
+        p = client.open(self.g.store.root, study=self.g.study)
+        run = dispatch.Submission.run
+        for code, status in (("io_error", 1), ("corrupt", 5)):
+            with self.subTest(code=code):
+                completed = []
+
+                def lose_receipt(submission, *args, code=code, completed=completed, **kwargs):
+                    completed.append(run(submission, *args, **kwargs)["id"])
+                    raise Error(code, "Cannot read the completed run")
+
+                with patch.object(dispatch.Submission, "run", lose_receipt):
+                    reply = p.request({
+                        "schema": client.SCHEMA,
+                        "operation": "launch",
+                        "args": {"root": plan.id, "name": code},
+                    })
+                self.assertEqual(len(completed), 1)
+                self.assertEqual((reply.exit_code, reply.causes[0].code), (status, code))
+                self.assertEqual(reply.result.outcome, "unknown_outcome")
+                self.assertEqual(reply.result.runs, completed)
+                saved = self.g.store.get(completed[0])
+                self.assertEqual(reply.result.submission, saved["submission"])
+
+    def test_published_run_keeps_identity_when_report_inspection_fails(self):
+        plan = self.plan([self.stage(self.capture()["id"])])
+        p = client.open(self.g.store.root, study=self.g.study)
+        with patch.object(bindings, "_launch_receipt", side_effect=Error("corrupt", "receipt")):
+            reply = p.request({
+                "schema": client.SCHEMA,
+                "operation": "launch",
+                "args": {"root": plan.id, "name": "published"},
+            })
+        (saved,) = plan.history()
+        self.assertEqual((reply.exit_code, reply.causes[0].code), (5, "corrupt"))
+        self.assertEqual(reply.result.outcome, "published")
+        self.assertEqual(reply.result.submission, saved["submission"])
+        self.assertEqual([reply.result.id], saved["runs"])
+        self.assertEqual(len(View(self.g.store).by_kind["execution"]), 1)
+
+    def test_inspection_failure_cannot_mask_a_lost_manager_response(self):
+        plan = self.plan([self.stage(self.capture()["id"])])
+        p = client.open(self.g.store.root, study=self.g.study)
+        with (
+            patch.object(dispatch.Submission, "run", side_effect=Error("manager_failed", "lost")) as run,
+            patch.object(bindings, "_diagnostics", side_effect=Error("io_error", "unreadable")),
+        ):
+            reply = p.request({
+                "schema": client.SCHEMA,
+                "operation": "launch",
+                "args": {"root": plan.id, "name": "lost"},
+            })
+        run.assert_called_once()
+        self.assertEqual(reply.causes[0].code, "manager_failed")
+        self.assertEqual(reply.causes[0].diagnostics.inspection_error, "unreadable")
+        self.assertEqual(reply.result.outcome, "unknown_outcome")
+        self.assertEqual(reply.result.plan, plan.id)
+
+    def test_unknown_launch_outcome_is_not_retried(self):
+        plan = self.plan([self.stage(self.capture()["id"])])
+        p = client.open(self.g.store.root, study=self.g.study)
+        request = {
+            "schema": client.SCHEMA,
+            "operation": "launch",
+            "args": {"root": plan.id, "name": "lost"},
+        }
+        with patch.object(
+            dispatch.Submission, "run", side_effect=Error("manager_failed", "lost")
+        ) as launch:
+            reply = p.request(request)
+        launch.assert_called_once()
+        self.assertEqual(reply.causes[0].code, "unknown_outcome")
+        self.assertEqual(reply.result.outcome, "unknown_outcome")
+        self.assertEqual(reply.result.submission, plan.history()[0]["submission"])
+
     def test_manager_log_reads_only_the_regular_file_tail(self):
         log = self.home / "manager.log"
         with log.open("wb") as out:
@@ -353,6 +558,17 @@ class WorkflowBindingTest(Base):
             bindings.launch(plan, "broken")
         error = caught.exception
         self.assertEqual(error.code, "manager_failed")
+        p = client.open(self.g.store.root, study=self.g.study)
+        failed = p.request(
+            {
+                "schema": client.SCHEMA,
+                "operation": "launch",
+                "args": {"root": plan.id, "name": "another"},
+            }
+        )
+        self.assertEqual((failed.exit_code, failed.causes[0].code), (1, "execution_failed"))
+        self.assertEqual(failed.result.outcome, "execution_failed")
+        self.assertEqual(failed.result.submission, failed.causes[0].diagnostics.submissions[0].id)
         json.dumps(error.diagnostics)
         [submission] = error.diagnostics["submissions"]
         self.assertTrue(submission["plan"])
@@ -369,7 +585,7 @@ class WorkflowBindingTest(Base):
             self.assertEqual(bindings._stream(view, step["execution"], "stderr"), stderr)
         [failure] = submission["failures"]
         self.assertIn("log", failure)
-        self.assertEqual(plan.history()[0]["failures"], [failure["id"]])
+        self.assertIn([failure["id"]], [row["failures"] for row in plan.history()])
 
 
 class ReproduceTest(Base):
@@ -393,7 +609,9 @@ class ReproduceTest(Base):
         fixed = p.run_file(self.cold, "tick", "fixed", scope=self.scope)
         sibling = p.run_file(self.cold, "tick", "clock", scope=self.scope)
         value = p.select(fixed, fields={"v": client.decimal("", unit="ticks", metric="fixed")})["v"]
-        claim = p.state("Seven", f"{client.readout(value)} = 7", scope=self.scope, lean=False)
+        claim = p.state(
+            "Seven", f"{client.readout(value)} = 7", scope=self.scope, language="restricted"
+        )
         p.prove(claim, "h0", using=[value], toolchain=os.environ["PRAXIC_LEAN_TOOLCHAIN"])
         self.assertTrue(p.review(claim).supported)
         pin = p.snapshot()

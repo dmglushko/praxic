@@ -20,7 +20,10 @@ Blobs of every size remain ordinary files at
 Use a local Linux filesystem with working SQLite and advisory file locks.
 A write transaction appends records and their lookup entries together.
 A selection commits its readings and group together. A Lean import compiles
-first, then commits the whole project. Within one transaction the writer
+first, then commits the whole project. Retractions and discredits recheck
+the supplied pin in the write transaction. Reinterpretations and run output
+bindings check competing interpretations and occurrence credibility there
+as well. Within one transaction the writer
 remembers the last parent it validated. Blobs are synced and hard-linked
 into place independently, so an interrupted operation can leave unused
 blobs. A workflow commits its attempt before starting a process. It publishes
@@ -51,6 +54,12 @@ Verification checks bytes for the selected evidence. A handoff check
 also checks the whole archive and its summaries. Neither repairs the source.
 Use [rebuild](agents.md#review-a-handoff) to create a checked working copy.
 
+An [exact correction preview](core.md#preview-an-exact-correction) also
+reconstructs the pinned records. Only the private database accepts the
+hypothetical decision. The preview compares support before and after that
+append and discards the database. Publication on the source requires an
+explicit decision with the same study, arguments and pin to match the preview.
+
 Share the store while idle. Keep a rollback journal with its database after
 a crash. On a trusted project, `praxic --root PROJECT init` lets SQLite
 recover the last commit. Readers open the source read-only. This format
@@ -65,11 +74,13 @@ explains which checks to use on a received project.
 ## Core boundary
 
 The [project client](core.md) translates handles to record IDs.
-`protocol` dispatches the same operations for JSON requests. `assessment`
+`protocol` uses the same operation definitions for [JSON discovery and
+validation](core.md#use-the-same-operations-through-json). `assessment`
 selects roots and reads the scientific fixed point. Each assessment has a
 bounded `EvidenceView` for verified blobs and parsed sources. Independent
 replay passes have independent views. `selection` recomputes readings,
-`bindings` interprets local and pool receipts, and `package` rebuilds the derived
+`bindings` interprets local and pool receipts, `stage_effects` explains paths
+through planned and recorded inputs, and `package` rebuilds the derived
 handoff index. None of those indexes grants support.
 
 ## What ran

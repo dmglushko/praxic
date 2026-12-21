@@ -41,9 +41,12 @@ answer separately.
   Objections, withdrawn premises and missing decisions can disable an accepted
   deduction. Check `blocked_by`, `blockers`, `decisions` and `assumptions`.
   An `unchecked` assumption with `legacy_trust` can still support a proof
-  without any recorded acceptance. The flag describes a trust rule, not
-  the age of a record. The lower-level `Science.assume` now records
-  `requires_decision=false`. Historical records can lack that field.
+  without any recorded acceptance. This applies to historical authored
+  records where `requires_decision` is absent or false. Both authoring APIs
+  now set it to true. Repeating an identical assumption in the same study
+  returns the existing ID, which can already be accepted. The JSON
+  `assume` response includes the current `status` and `usable` flag. In
+  Python, check `p.status(assumption)`.
 * **Evidence** reports verified digests, missing or corrupt blobs, issues and
   external data. The manager validates an entire run when reading one output.
   A missing sibling therefore blocks even an intact selected output.
@@ -102,9 +105,77 @@ When a selection cannot be rechecked, inspect `p.get(id, raw=True).record` or
 `p.legend(id, raw=True)` for the recorded values. Neither checks the source
 bytes. A normal selection lookup still rechecks the readings.
 
+## Preview an exact correction
+
+Use the same study, inventory pin and reason for the preview and publication.
+The reason is part of the decision ID. A reinterpretation acknowledges
+specific withdrawals. Repeating one of them leaves it usable. A different
+reason creates another withdrawal and can block that interpretation too.
+
+```python
+pin = p.snapshot()
+change = px.Retraction(root=file, reason="Wrong units", replacement=corrected_file)
+impact = p.preview_change(change, snapshot=pin)
+print(impact.decision, impact.already_recorded, impact.newly_blocked_readings)
+print(impact.newly_blocked_interpretations, impact.lost_arguments)
+# After reviewing the impact, publish explicitly.
+record = p.retract(file, reason=change.reason, replacement=corrected_file, snapshot=pin)
+assert record.id == impact.decision
+```
+
+Omit `replacement` for a simple withdrawal. Use `px.Discredit(root=file,
+reason="Failed calibration")` and `p.discredit` for an acquisition. The
+preview rebuilds a private inventory, checks saved receipts and reports
+each lost or surviving argument by justification ID, including separate
+uses of one proof. Survivors cover the whole inventory. Inspect `issues`
+for already unavailable evidence. The preview never runs a prover or worker.
+`what_if` simulates omissions and cannot predict a specific decision.
+
+```sh
+praxic --root copy preview-change retract "$file" --reason "Wrong units" --replacement "$fixed" --snapshot "$pin"
+praxic --root copy preview-change discredit "$file" --reason "Failed calibration" --snapshot "$pin"
+```
+
+The JSON operation is `preview_change`. Pass `snapshot` and a `change` object
+with `kind` (`retract` or `discredit`), `root`, `reason` and optionally
+`replacement` for a retraction. The separate `retract` and `discredit`
+commands take the same arguments after the action.
+
+## Understand stage effects
+
+`preview_change` and `what_if` report `stage_effects` for newly blocked plans
+and affected executions. `impact` can show the paths for a saved input without
+making a decision (`plan_blocked` is null). A blocked plan's `preview()`
+shows its initial recipe and unavailable inputs.
+
+```python
+for effect in impact.stage_effects:
+    print(effect.plan, effect.run, effect.plan_blocked, effect.uncertainty)
+    for name, stage in effect.stages.items():
+        print(name, stage.effect, stage.path, stage.dependencies)
+```
+
+A `direct` stage receives the affected input. A `downstream` stage depends
+on one through output references or an expansion decision. Each path
+starts at a source ID and lists one shortest chain of stage names. Inspect
+`inputs` and `dependencies` for additional paths through a join. A
+`plan_only` stage shares the plan without such a path. Withdrawing July
+weather can block January work in that plan even if January uses separate
+inputs. The entire plan stays blocked, including every stage's outputs.
+
+`basis` distinguishes a saved recipe from a checked execution. The latter
+includes the execution ID, original producer and any recorded expansion parent. A cached
+stage can lose its producer even when its submitted input is an independent
+acquisition of the same bytes. In that case `plan_blocked` can be false,
+`via` can be `producer`, and unrelated stages show `no_path`.
+Check `uncertainty` and `unknown` when a receipt is missing, a run is
+incomplete or future branches are undecided. Any staged input could affect
+every output of that stage. These reports cannot establish what a program
+actually read or predict reuse after substitution.
+
 ## Verify empirical evidence offline
 
-Use a full file Result, selection or manager run ID and an inventory pin
+Use a full file Result, reading, selection or manager run ID and an inventory pin
 obtained independently of the copy. Open the received project directly.
 
 ```sh
@@ -114,7 +185,10 @@ praxic --root copy verify "$run" --snapshot "$pin" --include evidence
 ```
 
 ```python
-checked = px.open("copy").verify(selection_id, snapshot=pin)
+reader = px.open("copy")
+one = reader.verify(reading_id, snapshot=pin, require_support=True)
+print(one.value, one.source, one.dependencies)
+checked = reader.verify(selection_id, snapshot=pin)
 print(checked.integrity, checked.support, checked.coverage)
 for reading in checked.readings:
     print(reading.alias, reading.value, reading.id)
@@ -123,8 +197,13 @@ for reading in checked.readings:
 The check rebuilds the inventory privately, hashes linked blobs and checks
 complete producing runs including sibling outputs. It follows staged inputs
 of both the selected request and the actual producer through cache hits.
-`artifacts`, `requests` and `runs` identify those links. For a selection it
-also regenerates the ordered readings, group and any declared roster.
+`artifacts`, `requests` and `runs` identify those links. For a single reading
+it re-extracts the value and checks its dependencies, including a declared
+CSV roster. Its `not_run` list names the checks left to a selection
+(`selection_members`, `selection_order` and `group_coverage`).
+Verify a selection separately for membership, ordering and group coverage.
+Withdrawing a different member can block the group while this reading
+remains supported.
 Coverage remains unknown for CSV without a roster. A run check covers the
 recorded execution, its plan and staged acquisitions. Withdrawing an
 output interpretation leaves the underlying run intact.
@@ -264,16 +343,16 @@ substitute proof of an aggregate can omit an earlier subclaim.
 
 `verify` requires a pin. It checks linked evidence and can also check a complete
 package, hash external files or execute Lean. **Compiling Lean can run code.**
-Only supply `--lean` for trusted sources and an explicitly trusted toolchain.
+Only supply `--toolchain` for trusted sources and an explicitly trusted toolchain.
 
 ```sh
 praxic --root copy --json verify "$proof" --target "$claim" --snapshot "$pin" \
-    --lean "$toolchain" --require fresh
+    --toolchain "$toolchain" --require fresh
 ```
 
 Use `--require fresh` or `require_fresh=True` to make omission of the toolchain
-an error. A support gate with `--lean` also requires a fresh confirmation.
-Without `--lean`, the deduction comes from saved receipts. With it,
+an error. A support gate with `--toolchain` also requires a fresh confirmation.
+Without `--toolchain`, the deduction comes from saved receipts. With it,
 check `replay.proofs`, `replay.integrity`, `replay.live` and the exit code.
 On each path, `outcome` and `current` describe the saved receipt at this pin.
 Use `fresh_outcome` and `fresh_current` for the replay of that exact application.
@@ -289,7 +368,7 @@ proof of the positive target.
 ```python
 try:
     result = p.verify(proof, target=claim, snapshot=pin, also=[extra],
-                      lean=toolchain, require_fresh=True)
+                      toolchain=toolchain, require_fresh=True)
 except px.GateError as error:
     print(error.exit_code, error.result.causes, error.result.also)
 except px.Error as error:
@@ -305,6 +384,9 @@ except px.Error as error:
 | 4 | Incomplete check, such as an unavailable toolchain |
 | 5 | Integrity failure, wrong target or pin mismatch |
 
+Both `trace` and `science trace` return 5 for a stale snapshot. A failed
+manager returns 1. JSON flags require booleans. A null verification
+toolchain requests an offline check. Malformed stages return 2.
 Malformed CSV data, failed coverage and unusable selections return 3.
 A failed Lean build with no verdict returns 4. A missing blob linked from
 an existing file or a handoff for a different root returns 5.
@@ -316,12 +398,12 @@ unexpected output and missing responses as failures.
 ## Author a study
 
 The [runnable example](../examples/science/core.py) saves a plan, launches
-one local stage, selects its output and, with `--lean`, proves a bound, exports
+one local stage, selects its output and, with `--toolchain`, proves a bound, exports
 a complete handoff, replays the proof on the copy and previews a withdrawal.
 Run from an installed environment and give it a new directory.
 
 ```sh
-python3 examples/science/core.py /tmp/new-study --lean "$toolchain"
+python3 examples/science/core.py /tmp/new-study --toolchain "$toolchain"
 ```
 
 Keep a scoped file as a plan input. A `File` dependency preserves withdrawals.
@@ -365,7 +447,7 @@ print(source.provenance())
   `p.lean.import_project` returns the declaration details, proof handles,
   assumptions and justifications. `record_failure=True` preserves diagnostics.
 * `p.state(text, proposition, scope=...)` and `p.assume(...)` take ordinary Lean
-  propositions. Pass `lean=False` for the restricted [proposition language](science.md#formal-language-and-trust),
+  propositions. Pass `language="restricted"` for the restricted [proposition language](science.md#formal-language-and-trust),
   which `p.prove(target, term, using=[...], toolchain=...)` can check with a
   single Lean term. `p.proof_source(...)` shows the generated module.
   `px.readout(reading)` names a recorded integer. `px.quantity(reading)` names
@@ -435,18 +517,68 @@ Only run requests you trust. Run `praxic api --describe` to list all
 operations or `praxic api --describe verify` for one operation's required
 arguments and defaults. The Python equivalent is `p.describe("verify")`.
 Discovery never opens the project or executes an operation.
-Each takes the keyword arguments of the corresponding project method, with
-full IDs in place of handles. Stage and policy objects use their JSON fields.
+Each description gives the required arguments, defaults and accepted JSON
+types. `access` distinguishes reads from writes, including writing a new
+destination. `execution` is `never`, `always` for operations that request
+execution, or `if_toolchain` for verification. A launch may recover completed
+work or hit the cache. `project` distinguishes `none`, `create` (can initialize
+a project) and `existing`. Only the last sets `requires_project` to true.
+
+Use full IDs in place of handles. Stage and policy objects use their JSON
+fields. Specify `language` as `lean` or `restricted` when authoring. Use
+`toolchain` for a trusted compiler path. Pass `require` as null for no gate,
+`supported` to require live support, or `fresh` for verification with an
+explicit toolchain. Python methods still take `require_support=True` or
+`require_fresh=True`. The protocol rejects both of those keyword names.
 
 ```json
-{"schema":"praxic/1","operation":"find","args":{"kind":"science_statement"}}
+{"schema":"praxic/2","operation":"find","args":{"kind":"science_statement"}}
 ```
 
-`p.request(request)` returns the same JSON-compatible answer. Every response
-contains `schema`, `operation`, `exit_code` and `causes`. Review and verification
-fields are at the top level, including `verify_export` and `verify_bundle`. Other operations return `result`, with handles
-encoded as `id` and `kind`. Use `get` for a full record. Use `read_file` for
-Base64-encoded bytes. Capture reports `reused` and `occurrence`. If a key
-refers to a withdrawn file, the diagnostic lists available reinterpretations.
+`p.request(request)` and the CLI return the same envelope. Read the five
+fields `schema`, `operation`, `exit_code`, `causes` and `result`. For example,
+after verifying a reading, inspect `result.value` and `result.supported`.
+Failed gates preserve the assessment under `result`. A malformed request
+returns null there. Version 1 requests are rejected. The global `--json`
+option also wraps utility commands such as `science.trace` and `pool.publish`
+and sends errors to stdout. Only operations listed by discovery accept
+requests via `api`.
+
+```python
+reply = p.request({
+    "schema": px.SCHEMA, "operation": "verify",
+    "args": {"root": reading.id, "snapshot": pin, "require": "supported"},
+})
+if reply.exit_code:
+    print(reply.causes, reply.result)
+else:
+    print(reply.result.value)
+```
+
+Handles have `id` and `kind`. Use `get` for the full record and `read_file`
+for Base64-encoded bytes. Capture reports `reused` and `occurrence`.
 The JSON reader rejects duplicate keys, floats and nonfinite numbers.
 File selectors handle decimal measurements exactly.
+
+## Inspect a launch
+
+Use `praxic --root project --json launch PLAN --name NAME`, the `launch`
+operation or `run = plan.run(name)`. Python keeps the launch report on
+`run.launch`. In JSON read it under `result`. Keep the submission ID, run
+name and plan ID. Each successful node identifies the selected request and
+the `original_producer`, including its execution and producing request.
+`cached` identifies cache reuse. `recovered` identifies work recovered for
+the same submission. Both can apply to one node. Only fresh executions enter
+`fresh_timings_ns`. A manager's elapsed time measures coordination too.
+
+An `execution_failed` result has evidence of failure. `unknown_outcome`
+means that work might have finished. If storage or integrity errors prevent
+confirmation during launch, the JSON response keeps the original error and
+exit code, marks the outcome unknown and includes the submission ID and
+recorded runs when identifiable. If the manager returned a saved run ID
+but inspecting its receipt failed, the outcome is `published`. Keep that
+ID and check the run before using its results. Inspect the submission, attempts and
+worker records before deciding what to do. Never automatically resubmit
+after an unknown outcome, timeout or lost response. In particular a new
+name can repeat real work. Use `history`, `run_report` or `open_pool` to
+inspect a submission without launching a worker.

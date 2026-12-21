@@ -29,7 +29,7 @@ praxic_demo pool local "$queue"
 praxic_demo pool status "$queue"
 praxic_demo pool collect "$queue" --expected examples/workflow/expected.json
 praxic_demo pool publish "$queue" > "$project/run.json"
-run=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$project/run.json")
+run=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["result"]["id"])' "$project/run.json")
 praxic_demo pool inspect "$run"
 ```
 

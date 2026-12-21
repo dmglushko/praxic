@@ -803,6 +803,19 @@ class Store(BlobStreams):
             yield self
 
     @contextlib.contextmanager
+    def _simulation(self, snapshot):
+        """Rebuild the pin for a hypothetical record append. Only the private DB is writable."""
+        scratch = Store(self.root)
+        with self._checked_source() as source, _database_errors(), contextlib.closing(
+            sqlite3.connect("")
+        ) as db:
+            scratch._local.db = db
+            scratch._local.parent = None
+            db.executescript(_DATABASE)
+            scratch._reconstruct(self._primary_rows(source), snapshot)
+            yield scratch
+
+    @contextlib.contextmanager
     def copying(self, target, snapshot):
         """Guard the source through both record reconstruction and blob transfer."""
         with self._checked_source() as source:

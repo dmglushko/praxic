@@ -61,13 +61,14 @@ class FileResultTest(unittest.TestCase):
             with self.assertRaises(Error):
                 g.assume("Reading", self.p, **(self.citation | change))
         a = g.assume("Reading", self.p, **self.citation)
-        self.assertEqual(g.status(a)["status"], "unchecked")
+        g.accept(a, reasoning="Test premise")
+        self.assertEqual(g.status(a)["status"], "accepted")
         self.assertIn(self.file, g.trace(a)["objects"])
         self.assertIn(a, g.impact(self.file)["records"])
         self.source.write_bytes(b"replacement")
         new = g.file_result(source=self.source, **self.label)
         g.retract(self.file, replacement=new, reason="Revised the field")
-        self.assertEqual(g.status(a)["status"], "unavailable")
+        self.assertEqual(g.status(a)["status"], "unresolved")
         self.assertEqual(g.status(new)["status"], "available")
         self.assertEqual(g.read_file(self.file), self.payload)
         with self.assertRaises(Error):
@@ -76,13 +77,14 @@ class FileResultTest(unittest.TestCase):
     def test_lost_or_misidentified_bytes_block_the_interpretation(self):
         g = self.graph
         a = g.assume("Reading", self.p, **self.citation)
+        g.accept(a, reasoning="Test premise")
         row = g[self.file]
         fields = {k: v for k, v in row.items() if k not in METADATA}
         fields["sha256"] = "0" * 64
         forged = g.store.add("file_result", "science", fields, parents=row["parents"])["id"]
         self.assertEqual(g.status(forged)["status"], "unavailable")
         (g.store.path / "blobs" / row["sha256"]).unlink()
-        self.assertEqual(g.status(a)["status"], "unavailable")
+        self.assertEqual(g.status(a)["status"], "unresolved")
         self.assertEqual(g.status(self.file)["status"], "unavailable")
         with self.assertRaises(Error):
             g.read_file(self.file)
@@ -118,6 +120,7 @@ class FileResultTest(unittest.TestCase):
     def test_replay_preserves_the_deduction_after_file_withdrawal(self):
         g = self.graph
         a = g.assume("Interpreted field", f"{self.p} ∧ {fact('degree two')}", **self.citation)
+        g.accept(a, reasoning="Test premise")
         target = g.hypothesis("Field quality", self.p, scope=self.scope)
         toolchain = os.environ["PRAXIC_LEAN_TOOLCHAIN"]
         proof = g.prove(target, "h0.1", using=[a], toolchain=toolchain)

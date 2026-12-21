@@ -40,6 +40,13 @@ def _resolve(store, stages, scope):
     parents, resolved, files = set(), [], set()
     for stage in stages:
         step = stage.step
+        require(
+            isinstance(step, dict)
+            and isinstance(step.get("inputs", {}), dict)
+            and isinstance(step.get("about", []), list),
+            "Invalid stage inputs",
+            "invalid_plan",
+        )
         inputs = {}
         for path, key in step.get("inputs", {}).items():
             if isinstance(key, dict):
@@ -236,8 +243,14 @@ class Experiment:
             from .pool.experiments import configure
 
             return configure(
-                self.science, row, fields, jobs=jobs, stage_seconds=stage_seconds, policy=policy,
-                allocation_limit=allocation_limit, pool=pool,
+                self.science,
+                row,
+                fields,
+                jobs=jobs,
+                stage_seconds=stage_seconds,
+                policy=policy,
+                allocation_limit=allocation_limit,
+                pool=pool,
             )
         require(
             allocation_limit is None and pool is None,

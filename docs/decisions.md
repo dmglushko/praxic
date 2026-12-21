@@ -53,6 +53,18 @@ explicitly chose not to decide or build yet under
   exact transfer against the recipient's IDs and pin.
 - [D49](#d49-carry-the-complete-pin-with-only-the-blobs-used-by-empirical-checks):
   Send the full pinned inventory with only the blobs needed for offline checks.
+- [D50](#d50-publish-decisions-against-the-checked-inventory):
+  Check decisions inside the transaction and require explicit trust.
+- [D51](#d51-validate-request-shapes-before-dispatch):
+  Classify malformed arguments separately from execution and integrity failures.
+- [D52](#d52-preview-exact-decisions-in-a-private-inventory):
+  Preview corrections by their full content and compare individual arguments.
+- [D53](#d53-verify-a-reading-independently-of-its-selection):
+  Check an individual value and its own dependencies at a pin.
+- [D54](#d54-share-one-versioned-machine-contract):
+  Discover and validate operations with the same definitions in `praxic/2`.
+- [D55](#d55-explain-stage-dependencies-while-keeping-plan-wide-blocking):
+  Explain direct, downstream and plan-only effects without granting support.
 
 ### Storage and identity
 
@@ -883,6 +895,75 @@ transfer sizes and unrelated metadata exposure before export. This format
 serves offline checks only. It grants no new support to a different project.
 See [self-contained transfers](core.md#transfer-without-a-source-project).
 
+## D50. Publish decisions against the checked inventory
+
+A pin checked before publication allowed an intervening append. Check
+the pin, occurrence credibility and competing interpretations where
+applicable under the same SQLite write transaction as publication. This
+can hold the writer while evaluating current interpretations.
+
+Apply D21 to both authoring APIs. New assumptions need explicit trust or
+nonempty evidence. Keep historical implicit trust readable. Identical
+authoring refers to the same record, including its existing decisions.
+Revisit if repeated evaluations need independent identities.
+
+## D51. Validate request shapes before dispatch
+
+Malformed stage objects caused internal errors. String flags silently
+enabled options and discovery advertised a null toolchain that validation
+rejected. Validate the argument set and JSON types before dispatch and
+accept the advertised defaults. Keep domain checks next to their data.
+Use the same exit classification for both CLI entry points. A failed
+manager is an operational failure. A stale pin is an integrity failure.
+
+## D52. Preview exact decisions in a private inventory
+
+The same omission can describe several decisions with different effects.
+A new reason changes a retraction ID, so a later interpretation may have
+acknowledged only one of them. Use the same candidate fields and storage
+identity as publication in a disposable reconstruction. Compare current
+justifications before and after, even for multiple uses of one proof.
+An incomplete lookup index hid a withdrawal and made an already blocked
+reading appear newly blocked. Rebuilding the index from the pinned records
+avoids that error at the cost of a full inventory evaluation. Keep omission
+simulation separate and require an explicit write to publish a decision.
+
+## D53. Verify a reading independently of its selection
+
+A reading can occur in more than one selection or none at all. Recheck
+the stored extraction rule, source, producing runs and roster dependencies
+using the empirical verifier. Use the existing supported gate for decisions.
+A selection additionally checks its ordered membership and group coverage.
+Verification of one reading therefore cannot establish a group's completeness.
+
+## D54. Share one versioned machine contract
+
+Version 1 mixed flat assessments with wrapped results and overloaded
+`lean`. Use a uniform response envelope even for gate failures, a single
+`require` option in requests, and separate language and toolchain options.
+Declare access, execution and project requirements in discovery. The
+global JSON flag uses the same envelope for utility commands.
+
+A run ID alone hid whether a submission recovered work or reused another
+producer. Report both separately, with timings only for fresh stages.
+A lost worker or lost response can conceal completed work. Preserve
+submission identity where known. Distinguish a known publication with an
+unreadable receipt from an unconfirmed launch. Never retry
+a call to recover a response. See the [contract](core.md#use-the-same-operations-through-json).
+
+## D55. Explain stage dependencies while keeping plan-wide blocking
+
+The Electricity study lost January and calendar results after July weather
+was withdrawn. Show paths through saved inputs and verified run receipts,
+including expansion decisions and the inputs of original cache producers.
+Any staged file could have been read. Keep every output of a stage together.
+Incomplete receipts and unresolved expansions cannot establish independence.
+
+Keep the conservative plan-wide rule. A path explains exposure, without
+predicting a replacement's bytes, cache eligibility or scientific validity.
+Revisit narrower support after comparing proposed substitutions with actual
+runs. See [stage effects](core.md#understand-stage-effects).
+
 ## Deferred ideas
 
 Ideas we considered and explicitly chose not to decide or build yet. Add new
@@ -925,7 +1006,8 @@ deferred ideas here instead of opening a numbered decision.
   Describe the saved bytes first. Defer numerical extraction until an
   independent reader can check the conversion.
 - **[Withdrawal and replacement previews](decisions/field-study-requests.md#3-explain-withdrawal-impact-and-preview-input-replacement) (hard).**
-  Explain stage dependencies and compare predicted reuse with real reruns
+  After [D55](#d55-explain-stage-dependencies-while-keeping-plan-wide-blocking),
+  preview input substitutions and compare reuse predictions with actual reruns
   before relaxing plan-wide blocking.
 - **[Cross-project provenance](decisions/field-study-requests.md#4-import-evidence-across-projects) (hard).**
   Start with a frozen, verified import. Live support needs a policy for

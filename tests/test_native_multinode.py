@@ -165,7 +165,8 @@ class MultiNodePool(unittest.TestCase):
         proc = run_cli(self.project, "--json", "--study", "trial", "pool", *args)
         if code is not None:
             self.assertEqual(proc.returncode, code, proc.stderr or proc.stdout)
-        return json.loads(proc.stderr if code == 2 else proc.stdout)
+        reply = json.loads(proc.stdout)
+        return reply["causes"][0] if code == 2 else reply["result"]
 
     def submit(self):
         (self.src / "plan.json").write_text(json.dumps(self.config))

@@ -65,6 +65,7 @@ def run(root, toolchain):
         f"{quantity(reading)} = {readout(reading)}",
         scope=scope,
     )
+    science.accept(assumption, reasoning="Assume the quadrature output has the stated meaning.")
     statement = science.hypothesis(
         "The estimate divided by 500000 differs from 1/3 by less than 0.0001.",
         f"Int.natAbs (3 * {quantity(reading)} - 500000) < 150",

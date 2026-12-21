@@ -87,6 +87,24 @@ class NativeExperiments(unittest.TestCase):
             plan.run("large").file("child", "reading.json").read_bytes(), self.data.read_bytes()
         )
 
+    def test_expansion_without_staging_the_parent_still_depends_on_it(self):
+        self.branch.write_text(
+            "from praxic_evidence.pool import Task\n"
+            "def expand(task, outputs):\n"
+            "    if outputs['data']:\n"
+            f"        yield Task('extra', {{'name':'extra','argv':[{sys.executable!r},'-V']}})\n"
+        )
+        run = self.save().run("decide")
+        with patch("subprocess.Popen", side_effect=AssertionError):
+            preview = self.project.preview_change(
+                px.Retraction(self.file, reason="bad units"), snapshot=self.project.snapshot()
+            )
+        (effect,) = preview.stage_effects
+        self.assertEqual(effect.run, run.id)
+        self.assertEqual(effect.stages.extra.effect, "downstream")
+        self.assertEqual(effect.stages.extra.path, [self.file.id, "input", "extra"])
+        self.assertEqual(effect.stages.extra.inputs, [])
+
     def test_scoped_plan_freezes_dynamic_sources_and_reopens_without_queue(self):
         with patch("subprocess.Popen", side_effect=AssertionError("unexpected launch")):
             plan = self.save()
@@ -141,6 +159,16 @@ class NativeExperiments(unittest.TestCase):
             self.assertEqual(graph[reading]["value"], 7)
             self.assertIn(plan.id, graph.trace(reading)["records"])
             self.assertEqual(len(experiment.history()), 2)
+            change = px.Retraction(self.file, reason="Invalid calibration")
+            preview = project.preview_change(change, snapshot=project.snapshot())
+            effects = {e.run: e for e in preview.stage_effects}
+            self.assertTrue(effects[None].uncertainty)
+            for run in (cold, warm):
+                child = effects[run.id].stages.child
+                self.assertEqual(child.origin, "input")
+                self.assertEqual(child.effect, "downstream")
+                self.assertEqual(child.path, [self.file.id, "input", "child"])
+                self.assertEqual(child.cached, run == warm)
             project.retract(self.file, reason="Invalid calibration")
             self.assertFalse(saved.preview().launchable)
             self.assertFalse(project.status(output).usable)
@@ -463,12 +491,21 @@ class NativeExperiments(unittest.TestCase):
                 snapshot, self.home / "scratch", snapshot=self.project.snapshot(), name="again"
             )
         final = plan.run("start")
+        self.assertTrue(final.launch.resumed and final.launch.recovered)
+        self.assertEqual(final.launch.fresh_timings_ns, {})
+        self.assertIsNone(final.launch.nodes.child.elapsed_ns)
         self.assertEqual(
             final.report().nodes.child.execution, snapshot.report().nodes.child.execution
         )
         history = plan.history()[0]
         self.assertCountEqual(history.runs, [snapshot.id, final.id])
         self.assertEqual(history.publications, {snapshot.id: "partial", final.id: "succeeded"})
+        preview = self.project.preview_change(
+            px.Retraction(self.file, reason="bad units"), snapshot=self.project.snapshot()
+        )
+        effects = {effect.run: effect for effect in preview.stage_effects}
+        self.assertTrue(effects[snapshot.id].uncertainty)
+        self.assertFalse(effects[final.id].uncertainty)
         self.assertEqual(history.directory, str(queue.directory))
 
     def test_extra_runtime_drift_blocks_local_launch_but_leaves_the_recipe_readable(self):
@@ -504,7 +541,7 @@ class NativeExperiments(unittest.TestCase):
     def cli(self, *args):
         process = run_cli(self.root, "--json", "--study", "trial", *args)
         self.assertEqual(process.returncode, 0, process.stderr or process.stdout)
-        return json.loads(process.stdout)
+        return json.loads(process.stdout)["result"]
 
     def api(self, operation, **args):
         result = self.project.request({"schema": px.SCHEMA, "operation": operation, "args": args})
@@ -554,6 +591,12 @@ class NativeExperiments(unittest.TestCase):
         self.assertEqual(again["id"], run.id)
         result = self.api("launch", root=key, name="new")
         self.assertEqual(self.api("run_report", run=result.id).nodes["copy"].status, "succeeded")
+        self.assertEqual(result.nodes["copy"].original_producer.submission, result.submission)
+        self.assertTrue(result.fresh_timings_ns["copy"] > 0)
+        resumed = self.api("launch", root=key, name="new")
+        self.assertEqual(resumed.submission, result.submission)
+        self.assertTrue(resumed.nodes["copy"].recovered)
+        self.assertEqual(resumed.fresh_timings_ns, {})
 
     def test_cli_and_json_configure_pool_settings_and_reproduce_options(self):
         key = self.save().id
@@ -609,7 +652,7 @@ class NativeExperiments(unittest.TestCase):
                 },
             }
         )
-        self.assertIn("slurm must be an object", wrong.causes[0].message)
+        self.assertEqual(wrong.causes[0].code, "invalid_request")
 
     def test_failed_run_is_in_history_and_names_are_unique_across_engines(self):
         step = {"name": "fail", "argv": ["/bin/false"]}
@@ -623,7 +666,7 @@ class NativeExperiments(unittest.TestCase):
         )
         with self.assertRaises(px.Error) as raised:
             plan.run("broken")
-        self.assertEqual(raised.exception.code, "run_failed")
+        self.assertEqual(raised.exception.code, "execution_failed")
         self.assertEqual(
             raised.exception.diagnostics["submissions"][0]["nodes"]["fail"]["status"], "failed"
         )

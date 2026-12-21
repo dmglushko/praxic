@@ -8,7 +8,7 @@ from .records import require
 from .science import _DECISIONS, _apply_replay, _replay, _Review, _selection, _support_summary
 from .store import Error
 
-SCHEMA = "praxic/1"
+SCHEMA = "praxic/2"
 
 
 class Report(dict):

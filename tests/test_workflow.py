@@ -57,11 +57,11 @@ with open({str(self.log)!r}, 'a') as log:
             result = cli_process(self.root, "--json", *args, timeout=30)
         else:
             result = run_cli(self.root, "--json", *args)
-        self.assertEqual(result.returncode, 2 if error else 0, result)
+        self.assertEqual(result.returncode, 5 if error == "corrupt" else 2 if error else 0, result)
         if error:
-            self.assertEqual(json.loads(result.stderr)["error"], error)
+            self.assertEqual(json.loads(result.stdout)["causes"][0]["code"], error)
         else:
-            return json.loads(result.stdout)
+            return json.loads(result.stdout)["result"]
 
     def write_plan(self, **limits):
         self.plan.write_text(json.dumps({"steps": [self.copy, self.double], **limits}))
@@ -230,7 +230,7 @@ with open({str(self.log)!r}, 'a') as log:
             self.root, "--json", "flow", "run", self.plan, "--run-id", "bad", timeout=10
         )
         self.assertEqual(result.returncode, 1, result)
-        log = json.loads(result.stdout)["steps"][0]["stderr"]
+        log = json.loads(result.stdout)["result"]["steps"][0]["stderr"]
         self.cli("read", log, error="unsuccessful_execution")
         diagnostic = self.cli("read", log, "--diagnostic")
         self.assertTrue(diagnostic["diagnostic"])

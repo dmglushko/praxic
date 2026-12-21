@@ -44,6 +44,10 @@
     [evaluation](../examples/workflow_evaluation/README.md#native-results)
     includes multi-host CPU workers, MPI, GPU placement and worker loss.
     Sustained production loads and network partitions remain open.
+14. **Pinned corrections and verification.** [Preview an exact decision](core.md#preview-an-exact-correction),
+    inspect its stage dependencies and verify an individual reading offline.
+    The [version 2 protocol](core.md#use-the-same-operations-through-json)
+    reports launch outcomes and distinguishes cached, recovered and fresh work.
 
 Milestones 1 to 3 and 7 were retired in milestone 11. Their checks, data
 formats and the manager receipt verifiers remain in Praxic revision d50d0d5.

@@ -54,11 +54,15 @@ Path("summary.csv").write_text(f"trial,count\\n1,{total}\\n")
                           "filters": [{"column": "trial", "in": [1]}]})
     pin = p.snapshot()
     reader = px.open(root)
+    checked = reader.verify(group["total[1]"].id, snapshot=pin, require_support=True)
+    assert checked.value == 42
     assert reader.verify(group.id, snapshot=pin).supported
-    checked = reader.get(group.id, snapshot=pin)
-    assert checked["total[1]"].value == 42
+    change = px.Retraction(root=raw, reason="Calibration questioned")
+    effect, = p.preview_change(change, snapshot=pin).stage_effects
+    assert effect.stages.split.effect == "direct"
+    assert effect.stages.combine.path == [raw.id, "split", "combine"]
     assert reader.snapshot() == pin
-    print(checked["total[1]"].value)
+    print(checked.value)
 ```
 
 See [offline verification](core.md#verify-empirical-evidence-offline) for a received copy.
@@ -217,7 +221,9 @@ classes, source digests and the decision digest. `executables` checks the
 declared runtimes for both initial and future tasks. The preview leaves
 dynamic task discovery and actual hardware availability to the workers.
 
-`launch(plan, name, **kwargs)` returns the manager-run ID. Keyword arguments go
+The [public launch report](core.md#inspect-a-launch) distinguishes recovered
+work, cache hits, confirmed failures and unknown outcomes. The lower-level
+`bindings.launch(plan, name, **kwargs)` returns the manager-run ID. Keyword arguments go
 to `Experiment.run`. Both engines accept `timeout`. Fixed graphs accept
 `env`, and pools accept a queue `directory`. A blocker from `preview` raises before
 any submission is recorded. Every failure is a `DiagnosticError`, a subclass of
@@ -235,7 +241,7 @@ returns its ID. Reproduction on Slurm uses it. Neither `launch` nor
    "failures": [{"id": "...", "reason": "exit 1",
                  "log": {"path": ".../manager.log", "excerpt": "...", "bytes": 812, "truncated": false}}],
    "nodes": {"reduce": {"steps": [{"request": "...", "attempt": "...", "execution": "...",
-              "status": "failed", "exit_code": 3, "signal": null, "elapsed_ns": 8029086,
+              "status": "failed", "exit_code": 3, "signal": null, "producer_elapsed_ns": 8029086,
               "stderr": {"artifact": "...", "excerpt": "...", "bytes": 26000, "truncated": true}}]}}}]}
 ```
 

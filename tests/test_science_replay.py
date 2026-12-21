@@ -36,6 +36,7 @@ class ReplayPreflight(unittest.TestCase):
         self.root = Path(directory.name)
         self.graph = Science(self.root)
         self.a = self.graph.assume("Assumed", fact("a"), scope="example")
+        self.graph.accept(self.a, reasoning="Test premise")
         self.h = self.graph.hypothesis("Proposed", fact("a"), scope="example")
 
     def test_command_free_queries_and_no_submissions(self):
@@ -51,7 +52,7 @@ class ReplayPreflight(unittest.TestCase):
             self.assertFalse(audit["live"]["supported"])
             with self.assertRaises(Error):
                 g.replay(self.a, toolchain=self.root)
-        self.assertEqual(cli(self.root, self.root, self.h, "--require-supported").returncode, 1)
+        self.assertEqual(cli(self.root, self.root, self.h, "--require-supported").returncode, 3)
         self.assertEqual(inventory(self.root), before)
 
     def test_repeated_status_queries_are_pure(self):
@@ -89,8 +90,8 @@ class ReplayPreflight(unittest.TestCase):
                 g.replay(self.h, toolchain=self.root)
             self.assertEqual(caught.exception.code, "corrupt")
         run = cli(self.root, self.root, self.h, "--snapshot", snap)
-        self.assertEqual(run.returncode, 2)
-        self.assertEqual(json.loads(run.stderr)["error"], "snapshot_mismatch")
+        self.assertEqual(run.returncode, 5)
+        self.assertEqual(json.loads(run.stdout)["causes"][0]["code"], "snapshot_mismatch")
 
 
 @unittest.skipUnless(os.environ.get("PRAXIC_LEAN_TOOLCHAIN"), "optional Lean 4.37.0 replay")
@@ -115,6 +116,7 @@ class RealReplay(unittest.TestCase):
         cls.left, cls.right = [g.result(exp, case, "q") for case in ("left", "right")]
         x, y = quantity(cls.left), readout(cls.left)
         cls.old = g.assume("Exact", f"{x} = {y}", scope="data")
+        g.accept(cls.old, reasoning="Test premise")
         cls.h = g.hypothesis("Bound", f"{x} < 8", scope="data")
         cls.first = g.prove(
             cls.h, "by rw [h0, h1]; decide", using=[cls.old, cls.left], toolchain=cls.tc
@@ -128,6 +130,7 @@ class RealReplay(unittest.TestCase):
             cls.false, "by rw [h0, h1]; decide", using=[cls.old, cls.left], toolchain=cls.tc
         )
         cls.upper = g.assume("Upper", f"{x} ≤ {y}", scope="data")
+        g.accept(cls.upper, reasoning="Test premise")
         g.retract(cls.old, replacement=cls.upper, reason="Revised premise")
         cls.alternative = g.prove(
             cls.h,
@@ -215,7 +218,7 @@ class RealReplay(unittest.TestCase):
             self.root, self.tc, self.downstream, "--snapshot", self.snapshot, "--require-supported"
         )
         self.assertEqual(run.returncode, 0, run.stderr)
-        audit = json.loads(run.stdout)
+        audit = json.loads(run.stdout)["result"]
         self.assertTrue(audit["ok"])
         self.assertTrue(audit["pinned"])
         self.assertEqual(audit["provenance"], "fresh_lean_replay")
@@ -250,7 +253,7 @@ class RealReplay(unittest.TestCase):
         self.assertEqual(self.g[self.rejected["id"]]["kind"], "lean_attempt")
         run = cli(self.root, self.tc, self.false)
         self.assertEqual(run.returncode, 0, run.stderr)
-        negative = json.loads(run.stdout)
+        negative = json.loads(run.stdout)["result"]
         self.assertTrue(negative["ok"])
         self.assertEqual(negative["replayed_proofs"], 0)
         self.assertFalse(negative["live"]["supported"])
@@ -270,11 +273,11 @@ class RealReplay(unittest.TestCase):
         self.assertEqual(mixed["lean_runs"], 3)
         before = inventory(self.root)
         pin = cli(self.root, self.tc, self.h, "--snapshot", self.snapshot)
-        self.assertEqual(pin.returncode, 2)
-        self.assertEqual(json.loads(pin.stderr)["error"], "snapshot_mismatch")
+        self.assertEqual(pin.returncode, 5)
+        self.assertEqual(json.loads(pin.stdout)["causes"][0]["code"], "snapshot_mismatch")
         run = cli(self.root, self.tc, self.downstream)
-        self.assertEqual(run.returncode, 1, run.stderr)
-        audit = json.loads(run.stdout)
+        self.assertEqual(run.returncode, 4, run.stderr)
+        audit = json.loads(run.stdout)["result"]
         self.assertFalse(audit["ok"])
         self.assertTrue(audit["recorded"]["supported"])
         paths = {p["id"]: p for p in audit["proofs"]}

@@ -19,10 +19,10 @@ def command(root, *args, compact=True, success=True):
     if success:
         if result.returncode:
             raise AssertionError(result.stderr)
-        return parse(result.stdout) if compact else result.stdout
+        return parse(result.stdout)["result"] if compact else result.stdout
     if not result.returncode:
         raise AssertionError(result.stdout)
-    return parse(result.stderr)["error"]
+    return parse(result.stdout)["causes"][0]["code"] if compact else parse(result.stderr)["error"]
 
 
 class ReadingTest(unittest.TestCase):
@@ -206,6 +206,8 @@ class ProofPathsTest(unittest.TestCase):
         g = Science(src)
         p = fact("calibration")
         a, b = [g.assume(name, p, scope="test") for name in ("source a", "source b")]
+        for premise in (a, b):
+            g.accept(premise, reasoning="Independent calibration")
         target = g.hypothesis("Calibrated", p, scope="test")
         results = [g.prove(target, "h0", using=[key], toolchain=toolchain) for key in (a, b)]
         proofs = [result["id"] for result in results]

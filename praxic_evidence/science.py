@@ -18,6 +18,7 @@ from . import (
     lineage,
     measurements,
     records,
+    stage_effects,
 )
 from . import science_lean as lean
 from .graph import Lookup, View
@@ -482,20 +483,18 @@ class Science:
         )
         return self.store.add("result", self.study, fields, parents=[file])["id"]
 
-    def _statement(
-        self, kind, text, proposition, scope, citation=None, *, raw=False, pending=False
-    ):
+    def _statement(self, kind, text, proposition, scope, citation=None, *, language="restricted"):
         require(nonempty(text), "Describe the statement separately from its formal proposition")
         _scope(scope)
+        require(language in ("lean", "restricted"), "Choose lean or restricted")
+        raw = language == "lean"
         refs = _proposition_refs(proposition, raw)
         for key in refs:
             _same_scope(typed(self.store, key, "result"), scope)
         self._init()
         fields = {"text": text, "proposition": proposition, "scope": scope}
         if kind == _ASSUMPTION:
-            # Old records lack this field. Make implicit trust explicit for
-            # new calls through the lower-level Science.assume entry point.
-            fields["requires_decision"] = pending
+            fields["requires_decision"] = True
         if raw:
             fields["language"] = "lean"
         if citation:
@@ -505,8 +504,8 @@ class Science:
                 refs.append(citation["result"])
         return self.store.add(kind, self.study, fields, parents=refs)["id"]
 
-    def hypothesis(self, text, proposition, *, scope, lean=False):
-        return self._statement(_STATEMENT, text, proposition, scope, raw=lean)
+    def hypothesis(self, text, proposition, *, scope, language="restricted"):
+        return self._statement(_STATEMENT, text, proposition, scope, language=language)
 
     def assume(
         self,
@@ -518,7 +517,7 @@ class Science:
         source_result=None,
         locator=None,
         explanation=None,
-        lean=False,
+        language="restricted",
     ):
         """Record an unchecked premise, optionally citing a frozen paper or dataset."""
         citation = None
@@ -547,7 +546,7 @@ class Science:
             }
             if source_result is not None:
                 citation["result"] = source_result
-        return self._statement(_ASSUMPTION, text, proposition, scope, citation, raw=lean)
+        return self._statement(_ASSUMPTION, text, proposition, scope, citation, language=language)
 
     def reference(self, text, *, scope, locator, source=None, result=None):
         """Cite a publication or dataset. A local copy can be a named file Result."""
@@ -566,6 +565,10 @@ class Science:
 
     def support(self, assumption, *, evidence, reasoning):
         """Accept a premise conditionally on the listed evidence. This is a scientific judgement."""
+        require(evidence, "Use accept for an explicit trust decision")
+        return self._justify_assumption(assumption, evidence, reasoning)
+
+    def _justify_assumption(self, assumption, evidence, reasoning):
         row = typed(self.store, assumption, _ASSUMPTION)
         require(nonempty(reasoning), "Explain why this assumption is accepted")
         require(
@@ -586,7 +589,7 @@ class Science:
 
     def accept(self, assumption, *, reasoning):
         """Explicitly take this version of an assumption on trust."""
-        return self.support(assumption, evidence=[], reasoning=reasoning)
+        return self._justify_assumption(assumption, [], reasoning)
 
     def object(self, key, *, reason):
         return records.objection(self.store, self.study, key, reason)["id"]
@@ -673,8 +676,12 @@ class Science:
 
     def retract(self, key, *, reason, replacement=None, snapshot=None):
         """Withdraw only this version. Never rewrite a checked proof's premise IDs."""
-        if snapshot is not None:
+        with self.store.batch():
             _Review(self.store, snapshot)
+            fields, parents = self._retraction(key, reason, replacement)
+            return self.store.add(_CHANGE, self.study, fields, parents=parents)["id"]
+
+    def _retraction(self, key, reason, replacement):
         item = self[key]
         require(
             item["kind"] != _DISCREDIT,
@@ -704,7 +711,7 @@ class Science:
                     require(item.get(field) == other.get(field), f"Replacement {field} differs")
         fields = {"target": key, "replacement": replacement, "reason": reason}
         parents = [key] if replacement is None else [key, replacement]
-        return self.store.add(_CHANGE, self.study, fields, parents=parents)["id"]
+        return fields, parents
 
     def proof_source(self, target, proof, *, using):
         """The module ``prove`` would compile for this term, without writing or running Lean."""
@@ -1095,7 +1102,8 @@ class _Review:
             expected = _reading(exp, self._document(exp), row["case_id"], row["metric"])
             require(
                 row["parents"] == [exp["id"]]
-                and canonical({k: row[k] for k in expected}) == canonical(expected),
+                and canonical({k: v for k, v in row.items() if k not in METADATA})
+                == canonical(expected),
                 "Result differs from its manifest",
                 "result_mismatch",
             )
@@ -1396,6 +1404,9 @@ class _Review:
         graph["objects"] = {
             item: self.status(item) for item in graph["records"] if item in self.objects
         }
+        if forward:
+            roots = {f["record"] for f in graph["matches"]} if by_digest else {key}
+            graph["stage_effects"] = stage_effects.explain(self, set(), roots=roots, reach=True)
         declarations = {
             item: view.records[item]
             for item in graph["records"]

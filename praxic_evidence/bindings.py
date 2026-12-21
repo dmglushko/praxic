@@ -20,7 +20,7 @@ import subprocess
 from dataclasses import asdict
 from pathlib import Path
 
-from . import capture, dispatch, experiments, workflow
+from . import capture, dispatch, experiments, stage_effects, workflow
 from .graph import View
 from .inspection import EvidenceView
 from .mountinfo import mounts
@@ -45,6 +45,7 @@ __all__ = [
     "discredit",
     "historic_bytes",
     "launch",
+    "launch_report",
     "launch_slurm",
     "preview",
     "provenance",
@@ -203,7 +204,6 @@ def _require_usable_binding(review, key, row=None):
 
 
 def _add_file(science, fields, parents):
-    science._init()
     return science.store.add(_FILE, science.study, fields, parents=parents)["id"]
 
 
@@ -320,17 +320,18 @@ def run_file(science, run_id, node, output, *, scope, text=None):
         "producer": producer,
     }
     require(nonempty(fields["text"]), "Describe the file", "invalid_argument")
-    review = _review(science)
-    found = review.discredited(artifact)
-    if found:
-        raise DiagnosticError(
-            "occurrence_discredited",
-            "This output reads a discredited occurrence",
-            {"artifact": artifact, "occurrence": occurrence, "discredits": found},
-        )
-    parents = [artifact, run_id]
-    _require_usable_binding(review, _record_id(science, fields, parents), fields)
-    return _add_file(science, fields, parents)
+    with science.store.batch():
+        review = _review(science)
+        found = review.discredited(artifact)
+        if found:
+            raise DiagnosticError(
+                "occurrence_discredited",
+                "This output reads a discredited occurrence",
+                {"artifact": artifact, "occurrence": occurrence, "discredits": found},
+            )
+        parents = [artifact, run_id]
+        _require_usable_binding(review, _record_id(science, fields, parents), fields)
+        return _add_file(science, fields, parents)
 
 
 def reinterpret(science, file_id, *, scope, reason, text=None):
@@ -342,6 +343,11 @@ def reinterpret(science, file_id, *, scope, reason, text=None):
     """
     _scope(scope)
     require(nonempty(reason), "Explain the reinterpretation", "invalid_argument")
+    with science.store.batch():
+        return _reinterpret(science, file_id, scope, reason, text)
+
+
+def _reinterpret(science, file_id, scope, reason, text):
     review = _review(science)
     source = typed(review.view, file_id, _FILE)
     occurrence, producer = _occurrence(review.view, source["artifact"])
@@ -396,8 +402,14 @@ def discredit(science, file_id, *, reason, snapshot=None):
     and every plan, run output or experiment that staged it. A different
     acquisition with identical bytes is unaffected. History stays readable.
     """
+    with science.store.batch():
+        review = _review(science, snapshot)
+        fields, parents = _discredit(review, file_id, reason)
+        return science.store.add(_DISCREDIT, science.study, fields, parents=parents)["id"]
+
+
+def _discredit(review, file_id, reason):
     require(nonempty(reason), "Explain why the source is discredited", "invalid_argument")
-    review = _review(science, snapshot)
     row = typed(review.view, file_id, _FILE)
     occurrence, producer = _occurrence(review.view, row["artifact"])
     fields = {
@@ -409,7 +421,7 @@ def discredit(science, file_id, *, reason, snapshot=None):
     }
     if producer is not None:
         fields["producer"] = producer
-    return science.store.add(_DISCREDIT, science.study, fields, parents=[file_id, occurrence])["id"]
+    return fields, [file_id, occurrence]
 
 
 def historic_bytes(science, file_id, *, snapshot=None):
@@ -663,11 +675,13 @@ def preview(plan):
             entries.append((stage, pin, _executable(pin), {}))
     policy = Policy(**row["policy"])
     stages = []
+    unavailable = set()
     for stage, pin, check, stage_details in entries:
         step = stage.step
         inputs = [_input(science, review, p, r) for p, r in step.get("inputs", {}).items()]
         for item in inputs:
             if item.get("status", "available") != "available" or item.get("discredits"):
+                unavailable.add(item["id"])
                 blockers.append(
                     {
                         "code": "input_unavailable",
@@ -726,6 +740,11 @@ def preview(plan):
         "status": state["status"],
         "snapshot": review.view.snapshot,
         "launchable": not blockers,
+        "stage_effects": (
+            [stage_effects.blocked_recipe(review, row, unavailable)]
+            if state["status"] != "available"
+            else []
+        ),
         "blockers": blockers,
         "policy": row["policy"],
         "limits": {
@@ -824,6 +843,7 @@ def _diagnostics(plan, name):
             if info["plan"]:
                 try:
                     status = plan.open_pool(name).status()
+                    info["status"] = status["status"]
                     info["nodes"] = {
                         k: {"status": v, "error": status["failures"].get(k)}
                         for k, v in status["statuses"].items()
@@ -851,7 +871,8 @@ def _diagnostics(plan, name):
                     state.update(
                         exit_code=execution.get("exit_code"),
                         signal=execution.get("signal"),
-                        elapsed_ns=execution.get("elapsed_ns"),
+                        original_producer=_producer(view, execution["id"]),
+                        producer_elapsed_ns=execution.get("elapsed_ns"),
                         stderr=_stream(view, execution["id"], "stderr"),
                     )
                 states.append(state)
@@ -872,21 +893,28 @@ def _require_launchable(plan, name):
         )
 
 
+def _launch_error(plan, name, code, message):
+    try:
+        details = _diagnostics(plan, name)
+    except (Error, OSError) as exc:
+        # A second read failure must not hide the original launch error.
+        details = {"plan": plan.id, "name": name, "submissions": [], "inspection_error": str(exc)}
+    return DiagnosticError(code, message, details)
+
+
 def _diagnosed(plan, name, call):
     try:
         return call()
     except DiagnosticError:
         raise
     except Error as exc:
-        raise DiagnosticError(exc.code, exc.message, _diagnostics(plan, name)) from exc
+        raise _launch_error(plan, name, exc.code, exc.message) from exc
     except subprocess.TimeoutExpired as exc:
-        raise DiagnosticError(
-            "manager_timeout",
-            f"The scheduler exceeded {exc.timeout} seconds",
-            _diagnostics(plan, name),
+        raise _launch_error(
+            plan, name, "manager_timeout", f"The scheduler exceeded {exc.timeout} seconds"
         ) from exc
     except OSError as exc:
-        raise DiagnosticError("launch_failed", str(exc), _diagnostics(plan, name)) from exc
+        raise _launch_error(plan, name, "launch_failed", str(exc)) from exc
 
 
 def launch(plan, name, **kwargs):
@@ -898,6 +926,121 @@ def launch(plan, name, **kwargs):
     """
     _require_launchable(plan, name)
     return _diagnosed(plan, name, lambda: plan.run(name, **kwargs))
+
+
+def _launch_failure(error):
+    """Distinguish a worker's terminal receipt from loss of the coordinator."""
+    details = error.diagnostics
+    if "blockers" in details or error.code not in {
+        "corrupt",
+        "io_error",
+        "manager_failed",
+        "manager_timeout",
+        "launch_failed",
+        "run_failed",
+        "incomplete_graph",
+        "unknown_outcome",
+        "missing_pool",
+        "pool_busy",
+    }:
+        return
+    error.result = {
+        "plan": details["plan"],
+        "name": details["name"],
+        "outcome": "unknown_outcome",
+    }
+    submissions = [s for s in details["submissions"] if s["plan"]]
+    if len(submissions) != 1:
+        return
+    sub = submissions[0]
+    error.result.update(submission=sub["id"], runs=sub["runs"])
+    if error.code in {"corrupt", "io_error"}:
+        return  # Keep the original diagnostic and avoid inferring success from a partial read.
+    statuses = {
+        step["status"] for node in sub["nodes"].values() for step in node.get("steps", [node])
+    }
+    uncertain = statuses.intersection(
+        {
+            "unknown", "unknown_outcome", "pending", "running", "needs_resume",
+            "interrupted", "worker_error",
+        }
+    )
+    if uncertain or sub.get("status") == "unknown_outcome":
+        outcome = "unknown_outcome"
+    elif statuses.intersection({"failed", "timeout", "output_error", "launch_failed"}):
+        outcome = "execution_failed"
+    elif sub.get("status") in {"incomplete", "budget_exhausted", "cancelled"}:
+        outcome = "incomplete"
+    else:
+        outcome = "unknown_outcome"
+    error.result.update(outcome=outcome, nodes=sub["nodes"])
+    if outcome != "incomplete":
+        details["manager_error"] = error.code
+        error.code = outcome
+
+
+def launch_report(plan, name, **options):
+    """Report only timings attributable to this launch, including a resumed pool."""
+    prior = next((h for h in plan.history() if h["name"] == name), None)
+    completed, attempts = set(), set()
+    if prior and plan.record["engine"] == "native":
+        try:
+            state = plan.open_pool(name)._read()
+        except (Error, OSError):
+            # Preparation itself may have been interrupted. The pool verifies
+            # the saved journal before allowing any continuation.
+            attempts = None
+        else:
+            completed = {k for k, row in state.nodes.items() if row["status"] == "succeeded"}
+            attempts = state.tokens
+    try:
+        key = launch(plan, name, **options)
+    except DiagnosticError as error:
+        _launch_failure(error)
+        raise
+    try:
+        return _launch_receipt(plan, name, key, prior, completed, attempts)
+    except (Error, OSError) as exc:
+        # The manager has already published this run. Keep its ID even if
+        # inspecting the receipt is no longer possible.
+        error = _launch_error(plan, name, getattr(exc, "code", "io_error"), str(exc))
+        error.result = {"plan": plan.id, "name": name, "id": key, "outcome": "published"}
+        for sub in error.diagnostics["submissions"]:
+            if sub["plan"] and key in sub["runs"]:
+                error.result["submission"] = sub["id"]
+                break
+        raise error from exc
+
+
+def _launch_receipt(plan, name, key, prior, completed, attempts):
+    view = View(plan.science.store)
+    run = dispatch.inspect_run(view, key)
+    nodes = {}
+    for node, step in run["nodes"].items():
+        producer = _producer(view, step["execution"])
+        recovered = step["duplicate"] or node in completed
+        if run["engine"] == "native" and not step["cached"]:
+            token = view.get(producer["attempt"])["nonce"]
+            recovered = recovered or attempts is None or token in attempts
+        fresh = step["fresh"] and not recovered
+        nodes[node] = {
+            **step,
+            "original_producer": producer,
+            "recovered": recovered,
+            "fresh": fresh,
+            "elapsed_ns": step["elapsed_ns"] if fresh else None,
+        }
+    return {
+        **run,
+        "nodes": nodes,
+        "plan": plan.id,
+        "name": name,
+        "outcome": "succeeded",
+        "resumed": prior is not None,
+        "recovered": any(n["recovered"] for n in nodes.values()),
+        "cached": any(n["cached"] for n in nodes.values()),
+        "fresh_timings_ns": {k: v["elapsed_ns"] for k, v in nodes.items() if v["fresh"]},
+    }
 
 
 def launch_slurm(plan, name, directory, *, timeout=LAUNCH_TIMEOUT, poll_seconds=SLURM_POLL):

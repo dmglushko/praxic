@@ -162,6 +162,7 @@ def prove(g, prior, data, toolchain):
         "integer tests count all outside Bernstein coefficients correctly. On each tetrahedron "
         "the Bernstein weights are nonnegative and sum to one.",
     )
+    g.accept(assumption, reasoning="Trust the stated field numbering and reader.")
     require(
         g[data["plan"]]["materials"]["range"]["code"][0]["blob"]
         == g[assumption]["citation"]["sha256"],

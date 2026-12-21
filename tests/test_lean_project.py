@@ -29,7 +29,7 @@ def reading(graph, path, case):
 def cli(root, *args):
     result = cli_process(root, "--json", "science", *args)
     result.check_returncode()
-    return parse(result.stdout)
+    return parse(result.stdout)["result"]
 
 
 class SourceFiles(unittest.TestCase):
@@ -96,7 +96,7 @@ class SourceFiles(unittest.TestCase):
     def test_explicit_support_controls_an_authored_assumption(self):
         g = self.g
         assumption = g.assume("An interpretation", "True", scope=SCOPE)
-        self.assertTrue(g.status(assumption)["usable"])
+        self.assertFalse(g.status(assumption)["usable"])
         ref = g.reference("Second study", locator="§3", scope=SCOPE)
         g.support(assumption, evidence=[ref], reasoning="Matches the measured batch")
         self.assertTrue(g.status(assumption)["usable"])
@@ -107,7 +107,7 @@ class SourceFiles(unittest.TestCase):
 
     def test_formal_paths_are_separate(self):
         g = self.g
-        h = g.hypothesis("Map", "∀ xs : List Nat, xs.reverse.reverse = xs", scope=SCOPE, lean=True)
+        h = g.hypothesis("Map", "∀ xs : List Nat, xs.reverse.reverse = xs", scope=SCOPE, language="lean")
         self.assertEqual(g.status(h)["role"], "Hypothesis")
         with self.assertRaisesRegex(Error, "export_lean"):
             g.proof_source(h, "by simp", using=[])
@@ -177,11 +177,12 @@ class LeanProjects(unittest.TestCase):
         cls.guarantee = g.assume(
             "Independent guarantee", f"{quantity(cls.left)} ≤ {readout(cls.left)}", scope=SCOPE
         )
+        g.accept(cls.guarantee, reasoning="Test premise")
         cls.goal = g.hypothesis("Intended reading", f"{quantity(cls.left)} < 26", scope=SCOPE)
         cls.exact = g.hypothesis("Exact", f"{readout(cls.left)} = 25", scope=SCOPE)
         cls.wrong = g.hypothesis("Other instrument", f"{readout(cls.right)} = 25", scope=SCOPE)
         cls.list_goal = g.hypothesis(
-            "Reverse twice", "∀ xs : List Nat, xs.reverse.reverse = xs", scope=SCOPE, lean=True
+            "Reverse twice", "∀ xs : List Nat, xs.reverse.reverse = xs", scope=SCOPE, language="lean"
         )
         g.export_lean(
             cls.src,
@@ -480,7 +481,7 @@ class IndependentlyAuthored(unittest.TestCase):
 
     def test_an_alias_cannot_change_a_pinned_raw_proposition(self):
         result = reading(self.g, self.home / "data", "east")
-        goal = self.g.hypothesis("A reading", "east = 25", scope=SCOPE, lean=True)
+        goal = self.g.hypothesis("A reading", "east = 25", scope=SCOPE, language="lean")
         source = self.home / "source"
         self.g.export_lean(source, {"east": result, "goal": goal})
         (source / "Client.lean").write_text(
@@ -652,6 +653,7 @@ run_meta do
         g = self.g
         r = reading(g, self.home / "data", "east")
         assumption = g.assume("Interpret reading", f"{quantity(r)} = {readout(r)}", scope=SCOPE)
+        g.accept(assumption, reasoning="Test premise")
         previous = g.hypothesis("Below 26", f"{quantity(r)} < 26", scope=SCOPE)
         old = g.prove(
             previous, "by rw [h0, h1]; decide", using=[assumption, r], toolchain=TOOLCHAIN

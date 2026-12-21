@@ -15,6 +15,12 @@ from tests.cli import run_cli
 from tests.record_damage import record_db
 
 
+def payload(answer):
+    return {
+        k: v for k, v in answer.items() if k not in {"operation", "schema", "exit_code", "causes"}
+    }
+
+
 class Example(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -85,6 +91,59 @@ class Example(unittest.TestCase):
 
 
 class VerifyTest(Example):
+    def test_standalone_reading_ignores_group_but_checks_its_own_dependencies(self):
+        p = self.p
+        reading = self.group["v[1]"]
+        p.retract(self.group["v[2]"], reason="unrelated observation")
+        pin = p.snapshot()
+        before = self.tree(p.root)
+        self.assertFalse(p.verify(self.group, snapshot=pin).supported)
+        with (
+            patch("praxic_evidence.selection.load", side_effect=AssertionError),
+            patch("subprocess.Popen", side_effect=AssertionError),
+        ):
+            checked = p.verify(reading, snapshot=pin, require_support=True)
+            self.assertEqual(checked.value, 15)
+            self.assertEqual(checked.source.roster, self.roster.id)
+            self.assertEqual(set(checked.dependencies), {self.table.id, self.roster.id})
+            self.assertEqual(checked.reading.id, reading.id)
+            self.assertIn("csv_roster", checked.checked)
+            self.assertNotIn("selection_members", checked.checked)
+            self.assertTrue(
+                {"selection_members", "selection_order", "group_coverage"} <= set(checked.not_run)
+            )
+            self.assertNotIn("coverage", checked)
+            self.assertEqual(
+                payload(checked),
+                self.cli("verify", reading.id, "--snapshot", pin, "--require", "supported")[
+                    "result"
+                ],
+            )
+        self.assertEqual(self.tree(p.root), before)
+        p.retract(self.roster, reason="bad roster")
+        with record_db(self.store) as db:
+            db.execute("DELETE FROM links WHERE kind='science_change'")
+        with self.assertRaises(px.GateError) as caught:
+            p.verify(reading, snapshot=p.snapshot(), require_support=True)
+        self.assertEqual(caught.exception.exit_code, 3)
+        self.assertEqual(caught.exception.result.integrity, "verified")
+
+    def test_standalone_json_and_damaged_readings(self):
+        p = self.p
+        source = self.capture('{"v":1.5}')
+        value = p.select(source, fields={"v": px.decimal("/v", unit="K", scale=10)})["v"]
+        forged = [self.forge(r.record, value=16) for r in (value, self.group["v[1]"])]
+        pin = p.snapshot()
+        self.assertEqual(p.verify(value, snapshot=pin).value, 15)
+        for key in forged:
+            with self.assertRaises(px.GateError) as caught:
+                p.verify(key, snapshot=pin)
+            self.assertEqual(caught.exception.result.causes[0].code, "result_mismatch")
+        (self.store.path / "blobs" / source.record.sha256).unlink()
+        with self.assertRaises(px.GateError) as caught:
+            p.verify(value, snapshot=pin)
+        self.assertEqual(caught.exception.result.causes[0].code, "missing_evidence")
+
     def test_read_only_offline_and_pin(self):
         p = self.p
         pin = p.snapshot()
@@ -92,7 +151,7 @@ class VerifyTest(Example):
         with self.assertRaises(TypeError):
             p.verify(self.group)
         with self.assertRaises(px.Error):
-            p.verify(self.group, snapshot=pin, lean="absent")
+            p.verify(self.group, snapshot=pin, toolchain="absent")
         self.freeze(p.root)
         before = self.tree(p.root)
         with patch("subprocess.Popen", side_effect=AssertionError):
@@ -102,12 +161,31 @@ class VerifyTest(Example):
             self.assertEqual(checked.integrity, "verified")
             self.assertEqual(checked.not_run, ["lean", "numerical_reproduction"])
             args = ["verify", self.table.id, "--snapshot", pin]
-            self.assertEqual(self.cli(*args), p.verify(self.table, snapshot=pin))
+            self.assertEqual(self.cli(*args)["result"], payload(p.verify(self.table, snapshot=pin)))
             self.assertIn("integrity verified", run_cli(p.root, *args).stdout)
             stale = self.cli("verify", self.group.id, "--snapshot", "0" * 64)
             self.assertEqual(stale["causes"][0]["code"], "snapshot_mismatch")
         self.assertEqual(self.tree(p.root), before)
         self.assertEqual(p.snapshot(), pin)
+
+    def test_preview_does_not_count_a_hidden_withdrawal_twice(self):
+        p = self.p
+        p.retract(self.table, reason="bad units")
+        pin = p.snapshot()
+        with record_db(self.store) as db:
+            db.execute("DELETE FROM links WHERE kind='science_change'")
+        before = self.tree(p.root)
+        change = px.Discredit(self.table, reason="faulty sensor")
+        preview = p.preview_change(change, snapshot=pin)
+        self.assertEqual(preview.newly_blocked_interpretations, [])
+        self.assertEqual(preview.newly_blocked_readings, [])
+        self.assertEqual(self.tree(p.root), before)
+        copy = px.open(shutil.copytree(p.root, self.home / "copy"), study="lab")
+        decision = copy.discredit(self.table.id, reason=change.reason, snapshot=pin)
+        self.assertEqual(preview.decision, decision.id)
+        for root in (self.table.id, *self.group.record.members.values()):
+            self.assertFalse(p.verify(root, snapshot=pin).supported)
+            self.assertFalse(copy.verify(root, snapshot=copy.snapshot()).supported)
 
     def test_withdrawal_hidden_in_index_and_member_decisions(self):
         p = self.p
@@ -147,7 +225,7 @@ class VerifyTest(Example):
             result = self.cli("verify", root, "--snapshot", pin)
             self.assertEqual(result["exit_code"], 5)
             self.assertEqual(result["causes"][0]["code"], code)
-            self.assertFalse(result["supported"])
+            self.assertFalse(result["result"]["supported"])
             self.assertEqual(p.snapshot(), pin)
 
     def test_cache_hit_and_original_acquisition(self):
@@ -170,13 +248,23 @@ class VerifyTest(Example):
         ext = p.external(
             second, name="outside", required_for=["reproduce"], path=self.home / "input"
         )
+        change = px.Discredit(self.table, reason="original instrument")
+        preview = p.preview_change(change, snapshot=p.snapshot())
+        effects = {e.run: e for e in preview.stage_effects}
+        self.assertEqual(set(effects), {run.id, second.id})
+        self.assertFalse(effects[second.id].plan_blocked)
+        cached = effects[second.id].stages["copy"]
+        self.assertTrue(cached.cached)
+        self.assertEqual(cached.effect, "direct")
+        self.assertEqual(cached.inputs[0].via, "producer")
+        self.assertEqual(cached.inputs[0].source, self.table.artifact.id)
         p.discredit(self.table, reason="original instrument")
         pin = p.snapshot()
         copy = self.home / "received"
         shutil.copytree(self.store.path, copy / ".praxic")
         reader = px.open(copy)
         with patch("subprocess.Popen", side_effect=AssertionError):
-            for root in (out, selected, second):
+            for root in (out, selected, selected["v[1]"], second):
                 result = reader.verify(root.id, snapshot=pin)
                 self.assertEqual(result.integrity, "verified")
                 self.assertIn("cache_hits", result.checked)
@@ -217,6 +305,9 @@ class VerifyTest(Example):
         self.assertEqual(p.verify(group, snapshot=pin).missing_external[exp.id], [ext.id])
         checked = p.verify(group, snapshot=pin, resolve={ext: path}, require_support=True)
         self.assertEqual(checked.readings[0].value, 7)
+        self.assertEqual(p.verify(group["x"], snapshot=pin).missing_external[exp.id], [ext.id])
+        reading = p.verify(group["x"], snapshot=pin, resolve={ext: path}, require_support=True)
+        self.assertEqual((reading.value, reading.source.id), (7, exp.id))
         path.write_text("changed")
         with self.assertRaises(px.GateError) as caught:
             p.verify(group, snapshot=pin, resolve={ext: path})
@@ -317,8 +408,8 @@ class VerifyExportTest(Example):
         self.assertEqual(
             self.cli(
                 "verify-export", self.dest, *(k.id for k in self.roots), "--snapshot", self.pin
-            ),
-            result,
+            )["result"],
+            payload(result),
         )
         self.assertEqual(result.integrity, "verified")
         self.assertEqual(result.measurements, "verified")
@@ -412,7 +503,8 @@ class BundleTest(Example):
             before = self.tree(self.dest)
             checked = px.verify_bundle(roots, self.dest, snapshot=pin)
             self.assertEqual(
-                checked, self.cli("verify-bundle", self.dest, selected.id, "--snapshot", pin)
+                payload(checked),
+                self.cli("verify-bundle", self.dest, selected.id, "--snapshot", pin)["result"],
             )
             self.assertEqual(checked.integrity, "verified")
             self.assertEqual(checked.measurements, "verified")

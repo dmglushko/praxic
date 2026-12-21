@@ -105,7 +105,7 @@ with s.batch(), s.connection() as db:
         destination = self.home / "trusted"
         rebuild_cmd = cli_process(copy, "--json", "rebuild", destination, "--snapshot", pin)
         rebuild_cmd.check_returncode()
-        self.assertEqual(json.loads(rebuild_cmd.stdout)["records"], 2)
+        self.assertEqual(json.loads(rebuild_cmd.stdout)["result"]["records"], 2)
         trusted = client.open(destination)
         self.assertEqual(trusted.review(claim.id, snapshot=pin).support, "retracted")
         self.assertIn(withdrawal.id, trusted.trace(claim.id).records)

@@ -30,6 +30,7 @@ def example(project, paper, toolchain):
         explanation="Set p = 1 on a one-point space of unit mass. Use integer-valued constants.",
         scope=SCOPE,
     )
+    graph.accept(source, reasoning="Use the cited specialization pending a local proof.")
     require(graph[source]["citation"]["sha256"] == SHA256, "Source changed while reading")
     lemma = graph.hypothesis("A bound on the magnitude of an integer sum.", TRIANGLE, scope=SCOPE)
     bound = graph.hypothesis(
@@ -49,7 +50,7 @@ def example(project, paper, toolchain):
     )
     before = graph.status(lemma)
     require(
-        before["supports"] == [conditional] and graph.status(source)["status"] == "unchecked",
+        before["supports"] == [conditional] and graph.status(source)["status"] == "accepted",
         "The cited path must remain conditional",
     )
     local = prove(lemma, "Int.natAbs_add_le", [])

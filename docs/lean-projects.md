@@ -120,8 +120,8 @@ end Sensor
 LEAN
 praxic --root "$trial" --json science import-lean "$trial/Sensor.lean" \
   --scope "sensor A, batch 7" --toolchain "$PRAXIC_LEAN_TOOLCHAIN" > "$trial/import.json"
-premise=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["assumptions"]["Sensor.calibrated"])' "$trial/import.json")
-claim=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["statements"]["Sensor.small"])' "$trial/import.json")
+premise=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["result"]["assumptions"]["Sensor.calibrated"])' "$trial/import.json")
+claim=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["result"]["statements"]["Sensor.small"])' "$trial/import.json")
 praxic --root "$trial" science brief "$claim"
 praxic --root "$trial" science accept "$premise" --reason "Take the calibration on trust for this trial"
 praxic --root "$trial" science brief "$claim"
@@ -199,7 +199,7 @@ Experiments enter through Results. References and notes remain in Praxic.
   use `g.justify(goal, theorem=proof_id, reasoning="...")` to add the link
   afterwards. A unique theorem name also works. A previously unseen target
   needs an import with `targets` so Lean can compare the types.
-- Use `lean=True` with `g.hypothesis` or `g.assume` for a Lean proposition
+- Use `language="lean"` with `g.hypothesis` or `g.assume` for a Lean proposition
   beyond the [fixed proof language](science.md#formal-language-and-trust).
   It elaborates separately with Lean's default imports and the Praxic
   symbols returned by `readout`, `quantity` and `fact`. Put project-specific

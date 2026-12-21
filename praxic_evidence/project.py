@@ -22,7 +22,7 @@ from .inspection import EvidenceView
 from .policy import Policy
 from .pool import Pool, Task, WorkerClass
 from .records import nonempty, require
-from .science import _ROLES, Science, _Review
+from .science import _CHANGE, _DISCREDIT, _ROLES, Science, _Review
 from .store import Error, canonical
 
 _ID = re.compile("[0-9a-f]{64}")
@@ -98,7 +98,10 @@ class Plan(Ref):
         return self.project.configure(self, **options)
 
 
+@dataclass(frozen=True)
 class Run(Ref):
+    launch: dict | None = field(default=None, compare=False, repr=False, kw_only=True)
+
     def outputs(self, *, snapshot=None):
         return self.project.run_outputs(self, snapshot=snapshot)
 
@@ -128,6 +131,19 @@ class Proof(Ref):
 
 class Decision(Ref):
     pass
+
+
+@dataclass(frozen=True)
+class Retraction:
+    root: Ref | str
+    reason: str
+    replacement: Ref | str | None = None
+
+
+@dataclass(frozen=True)
+class Discredit:
+    root: File | str
+    reason: str
 
 
 class Reading(Ref):
@@ -277,6 +293,16 @@ class Lean:
         return Ref(
             self._p, self._p._science.link_result(self._p._id(declaration), self._p._id(result))
         )
+
+
+def _policy(value):
+    if isinstance(value, dict):
+        try:
+            return Policy(**value)
+        except TypeError as exc:
+            raise Error("invalid_request", f"Invalid policy: {exc}") from exc
+    require(value is None or isinstance(value, Policy), "Expected a policy")
+    return value
 
 
 class Project:
@@ -473,14 +499,22 @@ class Project:
         require_support=False,
         require_fresh=False,
         also=(),
-        lean=None,
+        toolchain=None,
         resolve=None,
         audit_external=False,
         handoff=False,
         timeout=lean_sandbox.TIMEOUT,
         max_proofs=None,
     ):
-        """Verify a pinned finding, file Result, selection or manager run."""
+        """Verify a pinned finding, file Result, reading, selection or manager run."""
+        require(
+            all(type(flag) is bool for flag in (handoff, audit_external, require_fresh)),
+            "Use boolean flags",
+        )
+        require(
+            toolchain is None or isinstance(toolchain, Path) or nonempty(toolchain),
+            "Supply a Lean toolchain path",
+        )
         key = self._id(root)
         options = self._review_args(include, target, refutes, require_support, also)
         with self._verified(snapshot) as checked:
@@ -491,7 +525,7 @@ class Project:
             row = view.get(key)
             if row["kind"] in empirical.KINDS:
                 require(
-                    lean is None
+                    toolchain is None
                     and not handoff
                     and require_fresh is False
                     and timeout == lean_sandbox.TIMEOUT
@@ -519,7 +553,7 @@ class Project:
                 pinned=True,
                 verify=True,
                 require_fresh=require_fresh,
-                lean=lean,
+                lean=toolchain,
                 resolve=paths,
                 audit_external=audit_external,
                 timeout=timeout,
@@ -560,6 +594,31 @@ class Project:
             )
         )
 
+    def preview_change(self, change: Retraction | Discredit, *, snapshot):
+        """Evaluate one exact decision in a private reconstruction of the pinned project."""
+        from .research import decision_effects
+
+        require(isinstance(change, (Retraction, Discredit)), "Supply a Retraction or Discredit")
+        key = self._id(change.root)
+        self._id(snapshot)
+        g = self._science
+        with g.store._simulation(snapshot) as scratch:
+            before = _Review(scratch, snapshot)
+            if isinstance(change, Retraction):
+                replacement = (
+                    self._id(change.replacement) if change.replacement is not None else None
+                )
+                kind = _CHANGE
+                fields, parents = Science(scratch, study=g.study)._retraction(
+                    key, change.reason, replacement
+                )
+            else:
+                kind = _DISCREDIT
+                fields, parents = bindings._discredit(before, key, change.reason)
+            before._assess(before.view.records)
+            candidate = scratch.add(kind, g.study, fields, parents=parents)
+            return report(decision_effects(before, _Review(scratch), candidate))
+
     def capture(self, path, *, scope, origin=None, key=None, text=None) -> File:
         item = bindings.capture_file(
             self._science, path, scope=scope, origin=origin, key=key, text=text
@@ -587,7 +646,10 @@ class Project:
         )
 
     def plan(self, text, *, stages, scope, cwd, policy=None, jobs=None, stage_seconds=120) -> Plan:
-        stages = [dispatch.Stage(**s) if isinstance(s, dict) else s for s in stages]
+        try:
+            stages = [dispatch.Stage(**s) if isinstance(s, dict) else s for s in stages]
+        except TypeError as exc:
+            raise Error("invalid_request", f"Invalid stage: {exc}") from exc
         require(all(isinstance(s, dispatch.Stage) for s in stages), "Expected workflow stages")
         raw = [dispatch.Stage(s.id, self._ids(s.step), s.probes) for s in stages]
         plan = self._science.plan(
@@ -596,7 +658,7 @@ class Project:
             scope=scope,
             cwd=cwd,
             jobs=jobs,
-            policy=Policy(**policy) if isinstance(policy, dict) else policy,
+            policy=_policy(policy),
             stage_seconds=stage_seconds,
         )
         return Plan(self, plan.id)
@@ -617,7 +679,7 @@ class Project:
                 cwd=cwd,
                 classes=classes,
                 allocation_limit=allocation_limit,
-                policy=Policy(**policy) if isinstance(policy, dict) else policy,
+                policy=_policy(policy),
                 **options,
             )
         except TypeError as exc:
@@ -667,7 +729,7 @@ class Project:
             jobs=jobs,
             allocation_limit=allocation_limit,
             stage_seconds=stage_seconds,
-            policy=Policy(**policy) if isinstance(policy, dict) else policy,
+            policy=_policy(policy),
             pool=pool,
         )
         return Plan(self, plan.id)
@@ -675,10 +737,10 @@ class Project:
     def launch(
         self, root, name, *, env=None, timeout=bindings.LAUNCH_TIMEOUT, directory=None
     ) -> Run:
-        return Run(
-            self,
-            bindings.launch(self._plan(root), name, env=env, timeout=timeout, directory=directory),
+        receipt = bindings.launch_report(
+            self._plan(root), name, env=env, timeout=timeout, directory=directory
         )
+        return Run(self, receipt["id"], launch=report(receipt))
 
     def run_report(self, run):
         return report(dispatch.inspect_run(self._science.store, self._id(run)))
@@ -778,15 +840,15 @@ class Project:
     def read_file(self, root, *, snapshot=None):
         return self.file(root, snapshot=snapshot).read_bytes(snapshot=snapshot)
 
-    def state(self, text, proposition, *, scope, lean=True):
-        return Statement(self, self._science.hypothesis(text, proposition, scope=scope, lean=lean))
+    def state(self, text, proposition, *, scope, language="lean"):
+        return Statement(
+            self, self._science.hypothesis(text, proposition, scope=scope, language=language)
+        )
 
-    def assume(self, text, proposition, *, scope, lean=True):
+    def assume(self, text, proposition, *, scope, language="lean"):
         return Assumption(
             self,
-            self._science._statement(
-                "science_assumption", text, proposition, scope, raw=lean, pending=True
-            ),
+            self._science.assume(text, proposition, scope=scope, language=language),
         )
 
     def justify(self, target, *, proof, reasoning):
