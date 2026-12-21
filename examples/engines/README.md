@@ -1,20 +1,19 @@
 # Reproduce the Poisson experiments
 
-[Results and recommendations](../../docs/evaluation.md) · [Local execution](../../docs/engines.md) · [Science API](../../docs/science.md)
+[Local execution](../../docs/engines.md) · [Science API](../../docs/science.md)
 
 The shortest path is to inspect the saved handoff. A fresh five-mesh study
 runs with the local Praxic runner and needs the Poisson programs, three
-instruments and Lean. The [comparison guide](../../docs/evaluation.md#reopen-a-comparison-implementation) identifies
-the revision containing the six managers’ launchers and Slurm fixture.
+instruments and Lean. Commit `1693c41` contains
+the six managers’ launchers and Slurm fixture.
 Run these commands in Bash from a trusted Praxic checkout on Linux. Use a new
 directory for each study.
 
 ## Inspect the saved result
 
 On the machine used for the trial the revised study is under
-`$HOME/praxic-lab/verified/revised`. Use the independent inventory digest
-in the [evaluation](../../docs/evaluation.md), or one obtained separately
-from your research partner. For a different run, substitute its digest.
+`$HOME/praxic-lab/verified/revised`. Use the inventory digest in
+the commands below, or one obtained separately from your research partner. For a different run, substitute its digest.
 Read-only review needs no Poisson checkout, manager, active job or network.
 
 That saved study predates [D26](../../docs/decisions.md#d26-keep-one-evidence-graph-one-lean-route-and-one-runner).
@@ -55,7 +54,7 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 "$py" -B examples/science/correct_slab.
 shared Poisson checkout and makes a portable copy of the initial history.
 Five further local jobs then consume the stored meshes and solutions. They
 correct an unsupported assumption about quadrature without repeating any
-solver. Finally, [a new field analysis](../../docs/extend.md) combines
+solver. Finally, [a new field analysis](../science/extend.py) combines
 fresh observations and the earlier conclusion in a new Lean proof. The
 output includes each history, its inventory digest and a fresh proof replay.
 The saved trial ran the five meshes through Parsl. The script now uses the
@@ -78,10 +77,10 @@ cat "$base/study/extended/report.json"
 Each separate `handoff` directory holds a portable snapshot. Keep the
 inventory digests separately. Set `PRAXIC_CPU` to choose the CPU for every
 step (default: the lowest allowed CPU). Set `PRAXIC_WITNESS=1` to include
-the [independent intervals](../../docs/independent-integrals.md) and both
+the [independent intervals](../science/external_bounds.py) and both
 withdrawal orders. This requires the exact original mesh and field hashes.
 The unchecked model correspondence and the exact rounding calculation are
-described in [the derivation](../../docs/slab-integral.md). Use
+described in [the derivation](../science/slab_integral.py). Use
 [the midpoint example](../../docs/science.md#start-with-a-computed-result)
 for a three-step, single-host trial without Poisson.
 

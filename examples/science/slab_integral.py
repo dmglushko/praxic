@@ -1,7 +1,45 @@
-"""Bound the relative L2 error of the saved P2 slab fields by rational integration.
+r"""Bound the relative L2 error of the saved P2 slab fields by rational integration.
 
 Only the file reader uses floating point, to decode the exact stored binary64
-values. See docs/slab-integral.md for the moment formula and trust assumptions.
+values.
+
+Scope of the premise. Assume the saved mesh describes the intended single
+screened slab, the stored coefficients and degree-of-freedom ordering represent
+the intended piecewise quadratic field, and the prescribed analytic solution is
+the reference of interest. Also assume this derivation and program were applied
+correctly to those files. The upper endpoints then bound the intended relative
+error. Lean checks only the later integer inferences. Another mesh, boundary
+condition or solution family requires a new review.
+
+Polynomial integrals. On the box [0,4] x [0,2] x [0,2] let S(x) = sinh(2x/3)
+and u = S/S(4). The relative error of the stored field v is
+||S(4)v - S|| / ||S||. With P the degree-25 odd Taylor polynomial of S at zero,
+compute the rationals A = int v^2, B = int vP and C = int P^2. On a tetrahedron
+with barycentric coordinates l_i, vertex values v_i and edge midpoints v_ij,
+
+    v = sum_i v_i l_i^2 + sum_{i<j} (4 v_ij - v_i - v_j) l_i l_j.
+
+For vertex abscissae x_i put z_i = 2 x_i/3 and let J be the absolute determinant
+of the edge vectors. For a multi-index a,
+
+    int l^a (sum_i z_i l_i)^k / k! dx
+        = J prod_i a_i! / (k+|a|+3)! [t^k] prod_i (1 - z_i t)^-(1+a_i).
+
+This follows from the multinomial theorem and
+int l^b dx = J prod_i b_i! / (|b|+3)!. No point quadrature is used.
+
+Remainder and rounding. With b = 8/3 and n = 25, the omitted positive terms
+satisfy 0 <= S - P <= E everywhere in the box, where
+
+    E = b^(n+2)/(n+2)! / (1 - b^2/((n+3)(n+4))).
+
+Let F = P(4)^2 A - 2 P(4) B + C and r = E (sqrt(A) + 4). Then
+
+    max(0, sqrt(F) - r) / (sqrt(C) + 4E) <= relative error
+        <= (sqrt(F) + r) / sqrt(C).
+
+Integer square roots bound each root, and the final endpoints are rounded
+outward to multiples of 1e-15.
 """
 
 from __future__ import annotations

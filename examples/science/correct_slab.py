@@ -129,8 +129,8 @@ def register(science, prior, original, bounds, experiment, toolchain):
             f"{quantity(key)} ≤ {rounded(bound)}" for key, bound in zip(old, high, strict=True)
         ),
         scope=scope,
-        source=HERE.parents[1] / "docs/slab-integral.md",
-        locator="Scope of the premise",
+        source=HERE / "slab_integral.py",
+        locator="Module docstring, Scope of the premise",
         explanation="Assume the saved mesh, P2 representation, mathematical model, integer "
         "integration and outward bounds have their documented meaning. The numerical checker "
         "recomputes the intervals. Lean verifies the deductions from this correspondence.",

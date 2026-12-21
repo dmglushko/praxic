@@ -38,13 +38,13 @@ again and preview the effect of a withdrawal before recording it.
 
 ## See a conclusion change with the evidence
 
-The [Poisson trial](evaluation.md) started with a hypothesis about five
+The [Poisson study](../examples/engines/README.md) started with a hypothesis about five
 P2 fields. Every manager agreed on the solver readings. A second
 analysis then found that three reported error ceilings were too small.
-The [correction](slab-integral.md) withdraws the assumption that rounded
+The [correction](../examples/science/correct_slab.py) withdraws the assumption that rounded
 quadrature readings bound integrated error. It links new measurements to
 the original artifacts and restores the same statement with a different
-proof. The [external evidence example](independent-integrals.md) supplies
+proof. The [external evidence example](../examples/science/external_bounds.py) supplies
 another argument for that statement. Either can be withdrawn independently.
 
 An intermediate conclusion is a statement that another proof can use.
@@ -76,7 +76,7 @@ error below $0.0001$ against $1/3$. The scaled discrepancy is 50. Inspect
 the links from statement through measurement table to the workers with
 `science trace`.
 
-To [extend an earlier conclusion](extend.md), link some existing files to
+To [extend an earlier conclusion](../examples/science/extend.py), link some existing files to
 a saved plan, run a new analysis, and [compare the attempts](comparison-table.md).
 The example uses a policy decision and new observations in a second Lean proof.
 
@@ -261,7 +261,7 @@ explicit assumption about its interpretation.
 
 Lean can use the integer reading. A ceiling on a reported decimal does
 not account for error in the original numerical calculation. See the
-[five-mesh correction](slab-integral.md) for a case where this mattered.
+[five-mesh correction](../examples/science/correct_slab.py) for a case where this mattered.
 
 ## Replace a cited premise
 

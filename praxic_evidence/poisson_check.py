@@ -2,7 +2,7 @@
 
 The default trusts the native JSON summaries. Deep mode also checks the saved
 arrays against a particular discrete model. Neither authenticates the producer
-or bounds the error of the continuous problem. See docs/poisson-check.md.
+or bounds the error of the continuous problem.
 """
 
 import argparse

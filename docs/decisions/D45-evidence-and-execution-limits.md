@@ -67,7 +67,7 @@ commands supporting
   by execution and verify its entire digest while keeping only the excerpt. A
   symlink or pipe at the manager log path produces a diagnostic error. The log
   excerpt never establishes scientific support.
-- **[Poisson verification](../poisson-check.md).** Shallow checks hash every
+- **[Poisson verification](../../praxic_evidence/poisson_check.py).** Shallow checks hash every
   HDF5 byte and keep the eight-byte signature. Deep checks open a verified
   private copy, so allow scratch space for the largest HDF5 file in addition to
   memory for numerical arrays. Neither path modifies the evidence store.

@@ -99,7 +99,7 @@ directories as needed.
   the same materials with fresh execution requested. Use a new run name.
   An unchanged local configuration keeps the same plan ID.
 
-Plans from the [manager comparison](evaluation.md) can still be opened.
+Plans from the [retired workflow managers](decisions.md#d17-run-new-file-graphs-with-the-praxic-scheduler) can still be opened.
 Their history, reports and outputs retain the original scheduler identity.
 Running an external plan directly raises `archived_engine` before restoring
 sources or creating a submission. Call `local = plan.configure()` or use

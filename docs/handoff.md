@@ -89,7 +89,8 @@ sharing it. Launch directories and caches are omitted. Send the trusted
 inventory digest separately. A digest supplied only by the copy cannot
 establish that no withdrawal was removed.
 
-For a real example, see the [two arguments for the same Poisson result](evaluation.md).
+For a real example, run the [five-mesh study](../examples/engines/README.md) with
+`PRAXIC_WITNESS=1`. It supports one conclusion with two independent arguments.
 Remove either assumption with `what-if` and the other argument survives.
 Remove both together and the downstream conclusion loses support.
 
@@ -98,5 +99,5 @@ before execution. `configure PLAN_ID --cpus 2 3` writes a local
 plan using the requested default mask. Choose CPUs available on your host
 and check any per-stage masks in the policy. `run NEW_PLAN_ID --run-id NEW_NAME`
 then executes the plan. Names in the archived history remain reserved.
-See [saved experiments](experiments.md), [policy profiles](policies.md) and
-[extending a result with new measurements](extend.md).
+See [saved experiments](experiments.md), [policy profiles](policies.md) and an
+[extension with new measurements](../examples/science/extend.py).

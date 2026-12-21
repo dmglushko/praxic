@@ -249,8 +249,8 @@ account for withdrawals. See the [science guide](science.md).
 
 **Status:** Superseded by [D17](#d17-run-new-file-graphs-with-the-praxic-scheduler); retired by [D26](#d26-keep-one-evidence-graph-one-lean-route-and-one-runner)
 
-[The comparison](evaluation.md) found that the same 14 producers survived five
-manager changes. Ask each manager to schedule a fresh wrapper and report native
+The manager comparison (summarized in D17) found that the same 14 producers
+survived five manager changes. Ask each manager to schedule a fresh wrapper and report native
 completion. The common worker decides whether to launch the calculation. This
 costs a wrapper on warm paths and keeps performance eligibility and provenance
 consistent. Preserve the original Poisson route for workloads where that extra
@@ -265,8 +265,11 @@ probes. The trial kept all adapters optional.
 
 **Status:** Active
 
-[The manager trial](evaluation.md) reproduced the same numerical files with six
-adapters. Placement, scientific identity, staging, recovery and reuse already
+The manager trial ran one Poisson study through Parsl, Snakemake, redun,
+Nextflow, AiiDA and the original Poisson runner. All six reproduced the same
+numerical files, and all six agreed on error ceilings that a later analysis
+found too small on three of five meshes. Agreement between managers says
+nothing about the interpretation of a measurement. Placement, scientific identity, staging, recovery and reuse already
 belong to Praxic. Maintaining six launch paths adds setup and validation work
 to every change in that protocol. Keep one local execution path and retain the
 independent evidence readers. This supersedes D16's recommendation to keep all
@@ -278,8 +281,8 @@ A [saved plan](experiments.md) names the scheduler that produced its runs.
 Inspect those runs with their original checks. To run the computation locally,
 derive a new plan from the recorded materials. Keep the archived receipts and
 their original plan IDs intact. The launchers and comparison scripts are in the
-[comparison revision](evaluation.md#reopen-a-comparison-implementation)
-(`1693c41`).
+comparison revision (`1693c41`). The full report and timings are in
+`docs/evaluation.md` and `docs/evaluation.json` at revision `087b30b`.
 
 The Slurm trial used a single CPU on one host. Revisit distributed execution
 with a representative workload that needs either per-stage accounting or shared
@@ -593,9 +596,17 @@ builds the captured base once and checks each alternative in a fresh sandbox
 with a real candidate file, preventing a rejected draft from leaving files for
 its successor. Import and replay have no access to the session.
 
-In the [prototype study](lean-incremental-study.md), reusing the base paid off
-after two failed attempts. Rebuilding from scratch on any captured change
-avoids tracking undeclared dependencies. Keep the session local to one Python
+In a prototype study, reusing the base paid off after two failed attempts.
+Rebuilding from scratch on any captured change avoids tracking undeclared
+dependencies. Any proposal to reuse more must handle three counterexamples:
+
+- Showing Lean only the declared inputs can silently change a theorem. A macro
+  that tests whether a file exists passes the kernel check either way.
+- The same project bytes can yield different reports, for example when a
+  definition reads the clock during elaboration.
+- A rejected draft can leave a file that lets the next candidate compile.
+
+The study is `docs/lean-incremental-study.md` at revision `087b30b`. Keep the session local to one Python
 process; revisit base-copying cost if it dominates larger projects.
 
 ## D34. Share allocations and publish evidence locally

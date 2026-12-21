@@ -38,9 +38,6 @@ For adaptive branches, per-task resource requests or Slurm allocations,
 use a [native worker pool](docs/pools.md). The workers share a queue while
 the evidence database stays on its local host.
 Placement, recording, reuse and comparison have separate policies.
-Runs from the [Poisson manager comparison](docs/evaluation.md) stay in their
-stores. Praxic revision d50d0d5 still checks them. See the [comparison guide](docs/evaluation.md#reopen-a-comparison-implementation)
-for the source revision of the original launchers and Slurm fixtures.
 
 ## Try it
 
@@ -91,8 +88,7 @@ See [graph storage changes and trade-offs](docs/storage.md) and
 - [Compare repeated runs under an explicit policy](docs/comparison-table.md)
 - [Agent commands and examples](docs/agents.md)
 - [Data model, checks and trust assumptions](docs/architecture.md)
-- [Milestones](docs/roadmap.md) and [design decisions](docs/decisions.md)
-- [What a new agent recovered from the records alone](docs/verification.md)
+- [Design decisions](docs/decisions.md)
 - [Test and contribution guide](CONTRIBUTING.md)
 
 A result marked `supported` is conditional on the stated evidence and
