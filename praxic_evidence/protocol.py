@@ -39,6 +39,7 @@ OPERATIONS = frozenset(
         "configure",
         "launch",
         "run_report",
+        "run_outputs",
         "run_file",
         "experiment",
         "from_runs",

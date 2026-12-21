@@ -37,9 +37,15 @@ Exchange histories by bundle. The arbiter keeps both feedback forms private.
 Both researchers inherit the launcher's CPU affinity. The execution log
 records the initial CPU set. Let the researchers decide how to share the
 machine. The calendar researcher coordinates stage A resource planning.
-Relay their resource proposals and updates as plain messages, without
-sharing methods, code or results. If the host cannot relay messages, tell
-both researchers to decide independently and record that limitation.
+After both proposals, write only resource details for each recipient in
+`coordinator/resources-first.md` and `coordinator/resources-weather.md`.
+The launcher mounts the corresponding file read-only as /work/RESOURCES.md
+on the next invocation. Paste the recipient's plan directly into their
+resume message. If the host only supports a short cue, direct the researcher
+to read /work/RESOURCES.md through the launcher. Keep the plan out of
+thread links and use the same procedure for updates. Never include methods,
+code or results. If coordination is unavailable, put instructions to decide
+independently in both files and record that limitation.
 
 Record what they agreed, any adjustments and observed contention. Distinguish
 overlap of research sessions from overlap of workflow jobs. Avoid other

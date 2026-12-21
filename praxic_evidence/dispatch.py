@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from . import capture, flow_cache, flow_spec, workflow
-from .engines import read_plan, receipts, valid_id
+from .engines import ID_PATTERN, read_plan, receipts, valid_id
 from .graph import View
 from .instruments import slurm
 from .policy import Policy
@@ -594,7 +594,8 @@ def validate(stages, engine, policy, jobs, stage_seconds):
         require(isinstance(stage, Stage) and isinstance(stage.step, dict), "Invalid stage")
         step = stage.step
         require(nonempty(step.get("name")), "A stage needs a name")
-        require(valid_id(stage.id) and stage.id not in previous, "Invalid or duplicate stage ID")
+        require(valid_id(stage.id), f"Invalid stage ID {stage.id!r}, expected {ID_PATTERN}")
+        require(stage.id not in previous, f"Duplicate stage ID {stage.id!r}")
         require(
             not {"cache", "cache_name", "observed", "refresh_reason"}.intersection(step),
             "Use the policy to control reuse and observation",

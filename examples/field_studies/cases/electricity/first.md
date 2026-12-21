@@ -2,7 +2,11 @@
 
 Your assignment is **ROLE**. Work independently on your branch in `code/`.
 You share the machine with the other researcher. Before heavy computation,
-send the arbiter a short resource proposal in your reply. The calendar
+send the arbiter a short resource proposal in your reply and end that turn.
+Use the resource plan in the resume message. If it is absent, read
+/work/RESOURCES.md through the usual sandbox command.
+If the plan is missing or unclear, ask the arbiter in your reply and pause.
+Never open a thread link or use a host tool to retrieve a message. The calendar
 researcher coordinates the plan with the weather researcher through the
 arbiter. Decide together how to schedule work, use memory and choose jobs
 and threads. Adjust as needed. Share only resource information. Record

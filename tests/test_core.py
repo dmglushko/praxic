@@ -446,6 +446,40 @@ class CoreTest(unittest.TestCase):
             self.cli("diff", self.group.id, same.id)["result"], p.diff(self.group, same)
         )
 
+    def test_run_outputs_lists_only_existing_bindings_at_the_pin(self):
+        p = self.p
+        (self.home / "emit.py").write_text("for name in 'ab': open(name, 'w').write('same')")
+        stage = px.Stage(
+            "emit",
+            {
+                "name": "emit",
+                "argv": [sys.executable, "-I", "-S", "emit.py"],
+                "code": ["emit.py"],
+                "outputs": ["b", "a"],
+            },
+        )
+        run = p.plan("Emit", scope="test", cwd=self.home, stages=[stage]).run("trial")
+        before = p.snapshot()
+        self.assertEqual([x.bindings for x in run.outputs(snapshot=before).outputs], [[], []])
+        self.assertEqual(before, p.snapshot())
+        first = run.file("emit", "a")
+        second = run.file("emit", "a", scope="other")
+        p.retract(first, reason="scope changed")
+        pin = p.snapshot()
+        listed = p.run_outputs(run.id, snapshot=pin)
+        self.assertEqual((listed.snapshot, listed.run), (pin, run.id))
+        a, b = listed.outputs
+        self.assertEqual((a.node, a.output, b.output), ("emit", "a", "b"))
+        self.assertEqual(a.artifact, first.artifact.id)
+        self.assertEqual(a.sha256, b.sha256)
+        self.assertEqual(a.bindings, sorted([first.id, second.id]))
+        self.assertEqual(b.bindings, [])
+        self.assertEqual(self.cli("run-outputs", run.id, "--snapshot", pin)["result"], listed)
+        with self.assertRaises(px.Error) as caught:
+            run.outputs(snapshot=before)
+        self.assertEqual(caught.exception.code, "snapshot_mismatch")
+        self.assertEqual(pin, p.snapshot())
+
     def test_reproduction_on_a_copy(self):
         p = self.p
         (self.home / "reduce.py").write_text(
@@ -468,10 +502,28 @@ class CoreTest(unittest.TestCase):
         result = run.file("measure", "result.json")
         self.assertEqual(result.provenance().workflow.run, run.id)
         picked = p.select(result, fields=self.fields, case="c")
+        ambiguous = p.select(
+            result,
+            fields={
+                "lower": {**self.fields["v"], "rounding": "floor"},
+                "upper": {**self.fields["v"], "rounding": "ceil"},
+            },
+            case="c",
+        )
+        dest = self.home / "scratch"
+        with patch("praxic_evidence.bindings.reproduce") as launch:
+            with self.assertRaises(px.Error) as conflict:
+                p.reproduce(
+                    run, dest, snapshot=p.snapshot(), name="copy", selections=[picked, ambiguous]
+                )
+            launch.assert_not_called()
+        self.assertFalse(dest.exists())
+        self.assertEqual(conflict.exception.code, "ambiguous")
+        for detail in ("'c'", "'value'", "'lower'", "'upper'", "floor", "ceil"):
+            self.assertIn(detail, str(conflict.exception))
         ext = p.external(
             plan, name="required inventory", path=self.path, required_for=["reproduce"]
         )
-        dest = self.home / "scratch"
         pin = p.snapshot()
         with record_db(p._science.store) as db:
             deleted = db.execute("DELETE FROM links WHERE kind='external_file'")

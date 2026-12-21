@@ -1,5 +1,8 @@
 # Run a file graph locally
 
+Try the [self-contained two-stage example](bindings.md#run-two-stages-and-check-a-reading-offline)
+to run a plan and check a CSV reading with Python alone.
+
 For dynamic branches, reusable allocations and Slurm, see
 [Run a native worker pool](pools.md).
 
@@ -15,6 +18,9 @@ In the midpoint example both sums can run at once. The reduction waits
 for both. Each worker uses a small fixed environment and a private staging
 directory. Only submit trusted code. Logs and archives may include arguments
 and paths.
+
+Stage IDs must be unique within the plan and match `[a-z][a-z0-9_]{0,62}`.
+Use `first_step` instead of `first-step`.
 
 ## Set a job limit
 

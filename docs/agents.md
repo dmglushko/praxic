@@ -1,5 +1,8 @@
 # Agent guide
 
+Try the [self-contained two-stage example](bindings.md#run-two-stages-and-check-a-reading-offline)
+to run a plan and check a CSV reading with Python alone.
+
 Praxic currently supports Linux only. Use Python 3.11 or newer and keep
 the project on a local Linux filesystem. On Windows, run Praxic inside WSL.
 

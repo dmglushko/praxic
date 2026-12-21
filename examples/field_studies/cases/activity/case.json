@@ -1,3 +1,4 @@
 {
+  "reference_threads": 2,
   "requirements": ["-r", "input/requirements.lock"]
 }

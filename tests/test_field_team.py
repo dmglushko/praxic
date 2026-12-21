@@ -49,6 +49,30 @@ class TeamStudy(unittest.TestCase):
             log = root / "coordinator" / f"exec-audit-{role}.jsonl"
             self.assertEqual(json.loads(log.read_text())["cpus"], sorted(cpus))
 
+    def test_arbiter_checks_do_not_change_researcher_counts(self):
+        root = self.run_dir
+        argv = ["lab.py", "check", str(root / "first"), "cat", "TASK.md"]
+        with patch.object(sys, "argv", argv), patch.object(lab.os, "execvp") as execute:
+            lab.main()
+        execute.assert_called_once()
+        self.assertFalse((root / "coordinator/exec-audit-first.jsonl").exists())
+        log = root / "coordinator/check-audit-first.jsonl"
+        self.assertEqual(json.loads(log.read_text())["args"], ["cat", "TASK.md"])
+
+    def test_resource_plan_is_private_to_each_first_stage_workspace(self):
+        root = self.run_dir
+        for role in ("first", "weather"):
+            plan = root / "coordinator" / f"resources-{role}.md"
+            plan.write_text(role)
+        for role in ("first", "weather", "second", "third"):
+            cmd = lab.command(root / role, root / "wheels", ["true"])
+            if role in ("first", "weather"):
+                index = cmd.index("/work/RESOURCES.md")
+                plan = root / "coordinator" / f"resources-{role}.md"
+                self.assertEqual(cmd[index - 2:index], ["--ro-bind", str(plan)])
+            else:
+                self.assertNotIn("/work/RESOURCES.md", cmd)
+
     def test_runtime_defaults(self):
         root = self.run_dir
         cmd = lab.command(root / "first", root / "wheels", ["true"])

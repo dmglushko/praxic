@@ -921,3 +921,12 @@ deferred ideas here instead of opening a numbered decision.
   allocation limits, inputs and failure scenarios. Compare verified results,
   utilization, wait times and total cost before choosing a runner on
   performance.
+- **[Binary layout metadata](decisions/field-study-requests.md#2-describe-binary-outputs) (medium).**
+  Describe the saved bytes first. Defer numerical extraction until an
+  independent reader can check the conversion.
+- **[Withdrawal and replacement previews](decisions/field-study-requests.md#3-explain-withdrawal-impact-and-preview-input-replacement) (hard).**
+  Explain stage dependencies and compare predicted reuse with real reruns
+  before relaxing plan-wide blocking.
+- **[Cross-project provenance](decisions/field-study-requests.md#4-import-evidence-across-projects) (hard).**
+  Start with a frozen, verified import. Live support needs a policy for
+  missing parents, later withdrawals and divergent histories.

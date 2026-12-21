@@ -1,5 +1,8 @@
 # Review and build evidence with Praxic
 
+Try the [self-contained two-stage example](bindings.md#run-two-stages-and-check-a-reading-offline)
+to run a plan and check a CSV reading with Python alone.
+
 Use the installed `praxic` command or `from praxic_evidence import client as px` from a trusted directory.
 Pass the project directory containing `.praxic` as `--root`. Opening a project
 does no work. The first write initializes a new store. Use full IDs for automation.
@@ -403,7 +406,11 @@ praxic --root copy reproduce "$run" scratch --snapshot "$pin" --name repeat \
 before running trusted saved code on a new copy. It requires fresh producers
 and compares each output digest. Supply one or more selection IDs for logical
 comparisons. A selection must come from an output of that run or a single-run
-manifest projected from it. The comparison can report different values after a
+manifest projected from it. Before creating the scratch copy, Praxic checks
+that each selection has unique pairs of case (or CSV key) and metric.
+Different aliases or rounding rules do not distinguish these pairs. If
+`ambiguous` names two aliases, put them in separate selections or assign
+distinct metrics when they represent different quantities. The comparison can report different values after a
 successful execution. Inspect each comparison before drawing a conclusion.
 Repeating a local analysis says nothing about whether an outside acquisition
 was repeated or independently witnessed.

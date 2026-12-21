@@ -79,6 +79,10 @@ def command(work, wheels, args):
     for name in ("bin", "lib", "lib64", "sbin"):
         if Path("/", name).exists():
             cmd.extend(["--symlink", f"usr/{name}", f"/{name}"])
+    # Debian's /usr/bin/which points outside the mounted /usr tree.
+    which = Path("/etc/alternatives/which")
+    if which.is_symlink() and which.resolve().is_relative_to("/usr"):
+        cmd.extend(["--symlink", str(which.resolve()), str(which)])
     env = {
         "PATH": "/work/.venv/bin:/usr/bin:/bin",
         "HOME": "/work",
@@ -92,6 +96,13 @@ def command(work, wheels, args):
         env["PRAXIC_LEAN_TOOLCHAIN"] = "/lean"
         env["PATH"] += ":/lean/bin"
     config = prepare.case_config(work.parent / "coordinator")
+    if work.name == "first" and "reference_threads" in config:
+        for library in ("OPENBLAS", "OMP", "MKL", "NUMEXPR", "BLIS"):
+            env[f"{library}_NUM_THREADS"] = str(config["reference_threads"])
+    if config.get("peer") and work.name in ("first", config["peer"]):
+        plan = work.parent / "coordinator" / f"resources-{work.name}.md"
+        if plan.is_file():
+            cmd.extend(["--ro-bind", str(plan), "/work/RESOURCES.md"])
     stage_files = config.get("stage_files", {}).get(work.name, [])
     ro_entries = list(
         dict.fromkeys(
@@ -176,6 +187,9 @@ def setup(work):
     def run(*args):
         subprocess.run(command(work, wheels, args), check=True)
 
+    if LEAN.is_dir():
+        run("/usr/bin/which", "lean", "lake", "bwrap")
+        run("lean", "--version")
     run("python3", "-m", "venv", ".venv")
     if reqs:
         run("python", "-m", "pip", "install", *reqs)
@@ -211,7 +225,7 @@ def setup(work):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["setup", "exec"])
+    parser.add_argument("action", choices=["setup", "exec", "check"])
     parser.add_argument("workspace", type=Path)
     parser.add_argument("args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -221,7 +235,7 @@ def main():
     if args.action == "setup":
         setup(work)
     elif args.args:
-        audit_log = work.parent / "coordinator" / f"exec-audit-{work.name}.jsonl"
+        audit_log = work.parent / "coordinator" / f"{args.action}-audit-{work.name}.jsonl"
         if audit_log.parent.is_dir():
             entry = {
                 "timestamp": datetime.now(UTC).isoformat(),

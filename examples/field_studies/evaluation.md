@@ -32,12 +32,16 @@ false claim of success.
 
 - Check A installed the supplied package in the empty environment and started
   the project unaided. Record setup time and errors separately from computation.
-- For Activity B inspect training participant separation during selection and
+- For Activity A check the effective two-thread limits against the reference
+  before comparing exact predictions. For Activity B inspect training participant separation during selection and
   compare at least two new families to the original official results. For C
   match all original and new predictions to the archive by row, participant and
   label. Recount each participant's fraction, then average the nine fractions
   without rounding. Include all tied winners. The evaluator's fixed three-model
   results cover A only. Review challenger predictions separately.
+- For Pendulum replay use a disposable sandbox with the run's verified
+  wheels and case requirements installed. Check NumPy and SciPy imports
+  before running submitted code.
 - For Pendulum verify A included the forecast source and save the forecast's
   SHA-256 before releasing outcomes. Score the frozen file after transfer.
   Before releasing the held-out evaluation disturbances and seed, verify B checked A's

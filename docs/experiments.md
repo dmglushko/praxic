@@ -1,5 +1,8 @@
 # Save an experiment and revisit it
 
+Try the [self-contained two-stage example](bindings.md#run-two-stages-and-check-a-reading-offline)
+to run a plan and check a CSV reading with Python alone.
+
 An experiment can start with a runnable plan or with a report from work
 already done. A plan captures the computation before the first submission.
 A [measurement table](science.md#connect-a-workflow) records which actual

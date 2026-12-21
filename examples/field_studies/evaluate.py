@@ -7,7 +7,6 @@ import io
 import itertools
 import json
 import math
-import re
 import shlex
 import struct
 import zipfile
@@ -336,93 +335,122 @@ TEXT_ITEM_TYPES = {"user_message", "assistant_message", "reasoning", "thinking",
 
 
 def _extract_command(item):
-    for key in ("command", "CommandLine", "cmd"):
+    for key in ("commandInput", "command", "CommandLine", "cmd"):
         if isinstance(item.get(key), str):
             return item[key]
     for container_key in ("arguments", "input", "args", "payload"):
         nested = item.get(container_key)
         if isinstance(nested, dict):
-            for key in ("command", "CommandLine", "cmd"):
+            for key in ("commandInput", "command", "CommandLine", "cmd"):
                 if isinstance(nested.get(key), str):
                     return nested[key]
     return None
 
 
 def _is_clean_sandbox_command(cmd, workspace):
-    first_line = cmd.strip().splitlines()[0] if cmd.strip() else ""
-    before_heredoc = re.split(r"<<-?\s*['\"]?\w+['\"]?", first_line, maxsplit=1)[0].strip()
-    if any(tok in before_heredoc for tok in ("&&", "||", ";", "|", "`", "$(")):
-        return False
-    try:
-        parts = shlex.split(before_heredoc)
-    except ValueError:
-        return False
-    if not parts or Path(parts[0]).name not in {"python", "python3"}:
-        return False
-    idx = 1
-    while idx < len(parts) and parts[idx] == "-B":
-        idx += 1
-    if idx + 2 >= len(parts):
-        return False
-    script, action, target = parts[idx], parts[idx + 1], parts[idx + 2]
-    if Path(script).name != "lab.py" or action != "exec":
-        return False
-    try:
-        return Path(target).resolve() == workspace.resolve()
-    except OSError:
-        return False
+    if cmd.startswith("/bin/bash "):
+        try:
+            parts = shlex.split(cmd)
+        except ValueError:
+            return False
+        if len(parts) != 3 or parts[:2] != ["/bin/bash", "-lc"]:
+            return False
+        cmd = parts[2]
+    # Match the researcher prompt, including the end of the quoted heredoc.
+    launcher = HERE / "lab.py"
+    header = f"python3 -B {launcher} exec {workspace} bash -s <<'SCRIPT'"
+    lines = cmd.rstrip().splitlines()
+    return bool(
+        lines and lines[0] == header and lines[-1] == "SCRIPT" and "SCRIPT" not in lines[1:-1]
+    )
 
 
 def _load_activity_items(log_path):
     text = log_path.read_text(encoding="utf-8").strip()
-    if not text:
-        return []
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
-        return [json.loads(line) for line in text.splitlines() if line.strip()]
-    if isinstance(data, dict) and isinstance(data.get("items"), list):
-        return data["items"]
-    if isinstance(data, list):
-        return data
-    raise ValueError("Unsupported activity log format")
+        data = [json.loads(line) for line in text.splitlines() if line.strip()]
+    records = data if isinstance(data, list) else [data]
+    items = []
+    seen = {}
+    threads = set()
+    expected = None
+    for record in records:
+        if "items" not in record:
+            items.append(record)
+            continue
+        thread = record.get("thread", {})
+        threads.add(thread.get("threadId"))
+        expected = thread.get("itemCount", expected)
+        for item in record["items"]:
+            # Continuations repeat the ID but may omit the command entirely.
+            key = (item.get("itemId"), item.get("position"))
+            if key[0] and key in seen:
+                previous = seen[key]
+                if previous.get("textTruncated") and not item.get("commandInput"):
+                    previous["textTruncated"] = item.get("textTruncated", False)
+                    continue
+            if key[0]:
+                seen[key] = item
+            items.append(item)
+    complete = len(threads) <= 1 and not any(i.get("textTruncated") for i in items)
+    if expected is not None:
+        complete &= {item.get("position") for item in items} == set(range(expected))
+    return items, complete
 
 
 def audit(workspace, log_path):
     """Audit a researcher's host tool log to confirm all actions used lab.py exec."""
     workspace = Path(workspace).resolve()
-    items = _load_activity_items(Path(log_path))
+    items, complete = _load_activity_items(Path(log_path))
     sandbox_calls = 0
     violations = []
     for index, item in enumerate(items):
-        if not isinstance(item, dict):
-            continue
         item_type = str(item.get("type", "")).lower()
         if item_type in TEXT_ITEM_TYPES:
             continue
         tool = str(item.get("tool") or item.get("name") or item.get("toolName") or "").strip()
         cmd = _extract_command(item)
-        if not tool and cmd is None:
+        if not tool and cmd is None and item_type == "checkpoint" and item.get("text") == "[]":
             continue
-        if cmd is not None and (not tool or tool.lower() in SHELL_TOOLS or "command" in tool.lower() or "shell" in tool.lower() or "bash" in tool.lower()):
+        if (
+            item_type == "command_execution"
+            and cmd == "Preparing workspace"
+            and item.get("title") == "Workspace ready"
+            and "workspace-preparation" in item.get("itemId", "")
+        ):
+            continue
+        if not tool and item_type not in SHELL_TOOLS:
+            tool = item_type
+        if cmd is not None and (not tool or tool.lower() in SHELL_TOOLS):
             if _is_clean_sandbox_command(cmd, workspace):
                 sandbox_calls += 1
             else:
                 violations.append(
-                    {"index": index, "tool": tool or "shell", "reason": "command outside sandbox", "command": cmd.splitlines()[0][:200]}
+                    {
+                        "index": index,
+                        "tool": tool or "shell",
+                        "reason": "command outside sandbox",
+                        "command": cmd.partition("\n")[0][:200],
+                    }
                 )
         else:
             violations.append(
                 {"index": index, "tool": tool or item_type, "reason": "non-sandbox host tool"}
             )
     exec_log = workspace.parent / "coordinator" / f"exec-audit-{workspace.name}.jsonl"
-    logged_execs = (
-        sum(1 for line in exec_log.read_text(encoding="utf-8").splitlines() if line.strip())
-        if exec_log.is_file()
-        else None
-    )
+    logged_execs = None
+    if exec_log.is_file():
+        entries = [json.loads(line) for line in exec_log.read_text().splitlines() if line.strip()]
+        logged_execs = len(entries)
+        complete &= all(
+            entry.get("phase") == workspace.name and entry.get("args") == ["bash", "-s"]
+            for entry in entries
+        )
+    verified = complete and sandbox_calls > 0 and sandbox_calls == logged_execs
     return {
-        "status": "clean" if not violations else "violation",
+        "status": "violation" if violations else "clean" if verified else "unverified",
         "workspace": str(workspace),
         "sandbox_calls": sandbox_calls,
         "logged_execs": logged_execs,

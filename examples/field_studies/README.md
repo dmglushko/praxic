@@ -36,7 +36,7 @@ tools=examples/field_studies
 run=../praxic-lab/field-runs/activity-02
 python3 -B "$tools/prepare.py" start activity "$run"
 python3 -B "$tools/lab.py" setup "$run/first"
-python3 -B "$tools/lab.py" exec "$run/first" cat TASK.md
+python3 -B "$tools/lab.py" check "$run/first" cat TASK.md
 ```
 
 Launch researcher A. After the arbiter checks the submission, run the following
@@ -63,11 +63,13 @@ edits. It excludes the decision log because it describes the pilot. It obtains d
 pip's configured index on cache misses, and records file hashes under
 `coordinator/environment.json`. Researchers work offline in /work. Use
 `distribution/README.md` and `distribution/docs/` for documentation. The optional
-local Lean toolchain is mounted at /lean when present. The host's Praxic
-installation and prior projects are outside the sandbox.
+local Lean toolchain is mounted at /lean when present. Setup checks tool discovery
+and Lean startup in that sandbox. The host's Praxic installation and prior projects are outside the sandbox.
 
 The launcher inherits Linux CPU affinity and leaves BLAS, OpenMP and Lean
-thread counts to the researcher and runtime. Check the available CPUs and
+thread counts to the researcher and runtime except for Activity A, which
+sets numerical thread limits to two to match the reference predictions.
+Check the available CPUs and
 [workflow job limits](../../docs/engines.md) together. A study can run several
 jobs at once and each job may start threads. For a smaller allocation launch
 the coordinator under the desired CPU affinity. Keep single-thread measurements

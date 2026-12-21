@@ -11,7 +11,10 @@ scikit-learn's `train_test_split` on pooled row indices, stratifying by activity
 shuffle enabled, random state 20261218 and 2,947 test windows. Keep returned order.
 
 Use the versions in `input/requirements.lock`. For each model and split, fit a fresh
-StandardScaler on training rows only. Use defaults except for these settings.
+StandardScaler on training rows only. For exact label comparisons keep the launcher's
+two-thread limits for BLAS and OpenMP during fitting and prediction, including in
+workers. Record the effective thread counts with threadpoolctl.
+Use defaults except for these settings.
 
 - KNeighborsClassifier with one neighbor, brute-force Euclidean distance and n_jobs=1.
 - LogisticRegression with C=1, lbfgs, max_iter=3000 and tol=0.0001.

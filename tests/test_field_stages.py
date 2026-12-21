@@ -1,5 +1,8 @@
 """Offline checks for staged assignments and the control experiment."""
 
+import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,6 +27,24 @@ class Stages(unittest.TestCase):
         (first / "handoff/REPORT.md").write_text("first result")
         (first / "FEEDBACK.md").write_text("private")
         return first
+
+    def test_only_activity_reference_stage_sets_numerical_threads(self):
+        first = self.stage("activity")
+        for stage in (first, self.run_dir / "second"):
+            cmd = lab.command(stage, self.run_dir / "wheels", ["true"])
+            for name in ("OPENBLAS", "OMP", "MKL", "NUMEXPR", "BLIS"):
+                key = f"{name}_NUM_THREADS"
+                if stage == first:
+                    self.assertEqual(cmd[cmd.index(key) + 1], "2")
+                else:
+                    self.assertNotIn(key, cmd)
+
+    @unittest.skipUnless(shutil.which("bwrap") and lab.LEAN.is_dir(), "needs local Lean")
+    def test_sandbox_resolves_lean_prerequisites(self):
+        first = self.stage("orbit")
+        cmd = lab.command(first, self.run_dir, ["/usr/bin/which", "lean", "lake", "bwrap"])
+        result = subprocess.run(cmd, check=True, capture_output=True, text=True)
+        self.assertIn("/lean/bin/lean", result.stdout.splitlines())
 
     def test_package_snapshot_excludes_studies_and_pilot(self):
         target = self.run_dir / "distribution"
@@ -173,8 +194,6 @@ class Audit(unittest.TestCase):
         self.ws.mkdir()
 
     def test_clean_sandbox_activity_passes_and_counts_exec_log(self):
-        import json
-
         (self.root / "coordinator/exec-audit-first.jsonl").write_text(
             json.dumps({"phase": "first", "args": ["bash", "-s"]}) + "\n"
         )
@@ -188,7 +207,7 @@ class Audit(unittest.TestCase):
                             "type": "tool_call",
                             "tool": "run_command",
                             "arguments": {
-                                "CommandLine": f"python3 -B /repo/examples/field_studies/lab.py exec {self.ws} bash -s <<'SCRIPT'\ncat TASK.md\nSCRIPT"
+                                "CommandLine": f"python3 -B {Path(lab.__file__).resolve()} exec {self.ws} bash -s <<'SCRIPT'\ncat TASK.md\nSCRIPT"
                             },
                         },
                         {"type": "assistant_message", "text": "done"},
@@ -202,9 +221,46 @@ class Audit(unittest.TestCase):
         self.assertEqual(result["logged_execs"], 1)
         self.assertEqual(result["violations"], [])
 
-    def test_audit_flags_host_tools_wrong_workspace_and_chaining(self):
-        import json
+    def test_t3_pages_count_wrapped_command_once_and_flag_host_lookup(self):
+        command = f"python3 -B {lab.__file__} exec {self.ws} bash -s <<'SCRIPT'\nls\nSCRIPT"
+        event = {
+            "type": "command_execution", "itemId": "exec-1", "position": 1,
+            "commandInput": f'/bin/bash -lc "{command}"', "textTruncated": True,
+        }
+        pages = [
+            {"thread": {"itemCount": 3}, "items": [
+                {"type": "command_execution", "title": "Workspace ready", "position": 0,
+                 "itemId": "workspace-preparation:1", "commandInput": "Preparing workspace"},
+                event,
+            ]},
+            {"items": [dict(event, commandInput="", textTruncated=False),
+                       {"type": "checkpoint", "position": 2, "text": "[]"}]},
+        ]
+        log = self.root / "pages.jsonl"
+        launcher = self.root / "coordinator/exec-audit-first.jsonl"
+        entry = json.dumps({"phase": "first", "args": ["bash", "-s"]}) + "\n"
+        launcher.write_text(entry)
 
+        def check():
+            log.write_text("\n".join(map(json.dumps, pages)))
+            return evaluate.audit(self.ws, log)
+
+        self.assertEqual(check()["status"], "clean")
+        launcher.write_text(entry * 2)
+        self.assertEqual(check()["status"], "unverified")
+        launcher.unlink()
+        self.assertEqual(check()["status"], "unverified")
+        launcher.write_text(entry)
+        pages[1]["items"].append({"type": "dynamic_tool", "position": 3})
+        self.assertEqual(check()["violations"][0]["tool"], "dynamic_tool")
+        pages.pop()
+        self.assertEqual(check()["status"], "unverified")
+        event["commandInput"] = command + "\nls"
+        self.assertEqual(check()["status"], "violation")
+        pages.clear()
+        self.assertEqual(check()["status"], "unverified")
+
+    def test_audit_flags_host_tools_wrong_workspace_and_chaining(self):
         other = self.root / "second"
         other.mkdir()
         log = self.root / "activity.jsonl"

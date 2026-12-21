@@ -99,6 +99,9 @@ class Plan(Ref):
 
 
 class Run(Ref):
+    def outputs(self, *, snapshot=None):
+        return self.project.run_outputs(self, snapshot=snapshot)
+
     def file(self, node, output, *, scope=None) -> File:
         return self.project.run_file(self, node, output, scope=scope)
 
@@ -679,6 +682,30 @@ class Project:
 
     def run_report(self, run):
         return report(dispatch.inspect_run(self._science.store, self._id(run)))
+
+    def run_outputs(self, run, *, snapshot=None):
+        """List declared outputs and historical binding IDs without creating a File."""
+        view = self._view(snapshot)
+        key = self._id(run)
+        nodes = dispatch.inspect_run(view, key)["nodes"]
+        bound = {}
+        for row in view.by_kind["file_result"]:
+            if row.get("run") == key:
+                source = tuple(row.get(k) for k in ("node", "output", "artifact"))
+                if all(nonempty(part) for part in source):
+                    bound.setdefault(source, []).append(row["id"])
+        outputs = [
+            {
+                "node": node,
+                "output": output,
+                "artifact": artifact,
+                "sha256": view.get(artifact)["blob"],
+                "bindings": sorted(bound.get((node, output, artifact), [])),
+            }
+            for node, task in sorted(nodes.items())
+            for output, artifact in sorted(task["outputs"].items())
+        ]
+        return report({"snapshot": view.snapshot, "run": key, "outputs": outputs})
 
     def run_file(self, run, node, output, *, scope=None) -> File:
         key = self._id(run)

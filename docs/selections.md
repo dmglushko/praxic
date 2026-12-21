@@ -104,6 +104,21 @@ Only `keys` is required.
 | `order` | Sort keys by listed values or, for a bare column name, ascending |
 | `group` | Key columns that collect members into ordered lists |
 
+For example, to keep just trials 2 and 4 for sample A, use this table
+description as `csv`. The two filters must both match.
+
+```json
+{
+  "keys": [{"column": "sample", "type": "string"},
+           {"column": "trial", "type": "integer"}],
+  "filters": [{"column": "sample", "in": ["A"]},
+              {"column": "trial", "in": [2, 4]}]
+}
+```
+
+See the [runnable CSV example](bindings.md#run-two-stages-and-check-a-reading-offline)
+for the corresponding field and member lookup.
+
 ### Parsing
 
 The file must be strict UTF-8. A leading byte order mark is ignored. The

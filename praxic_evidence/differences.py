@@ -4,9 +4,29 @@ from . import bindings, inspection, selection
 from .assessment import report
 from .records import require, typed
 from .science import _Review
-from .store import canonical
+from .store import Error, canonical
 
 _METHOD = ("extractor", "pointer", "column", "scale", "rounding", "table")
+
+
+def _comparison_items(view, members):
+    items = {}
+    for alias, rid in members.items():
+        item = view.get(rid)
+        case = item.get("key", item["case_id"])
+        if case == item.get("file"):
+            case = None  # The default file ID is provenance, not a logical case label.
+        slot = canonical([case, item["metric"]])
+        if slot in items:
+            previous, _, other = items[slot]
+            raise Error(
+                "ambiguous",
+                f"Ambiguous case {case!r} and metric {item['metric']!r}: "
+                f"{previous!r} (rounding={other.get('rounding')}) and {alias!r} "
+                f"(rounding={item.get('rounding')}). Compare individual readings.",
+            )
+        items[slot] = alias, case, item
+    return items
 
 
 def _entries(view, key):
@@ -19,22 +39,13 @@ def _entries(view, key):
             f"Could not recheck reading {key}",
             "result_mismatch",
         )
-        ids = [key]
+        members = {key: key}
     else:
         group = selection.load(view, key)
-        ids = [group["members"][name] for name in group["order"]]
+        members = {name: group["members"][name] for name in group["order"]}
     result = {}
-    for rid in ids:
-        item = view.get(rid)
-        case = item.get("key", item["case_id"])
-        if case == item.get("file"):
-            case = None  # The default file ID is provenance, not a logical case label.
-        slot = canonical([case, item["metric"]])
-        require(
-            slot not in result,
-            "Ambiguous case and metric. Compare individual readings.",
-            "ambiguous",
-        )
+    for slot, (_, case, item) in _comparison_items(view, members).items():
+        rid = item["id"]
         source = item.get("file") or item["experiment"]
         method = {k: item.get(k) for k in _METHOD}
         if "experiment" in item and "table" in view.get(source):
@@ -157,6 +168,8 @@ def reproduce(project, run, destination, snapshot, name, selections, resolve, **
     view = project._view(snapshot)
     rows = [selection.load(view, key) for key in selections]
     sources = [_source(view, row, run) for row in rows]
+    for row in rows:
+        _comparison_items(view, row["members"])
     checks = _check_inputs(view, run, rows, resolve)
     result = bindings.reproduce(
         project._science, run, destination, snapshot=snapshot, name=name, **options

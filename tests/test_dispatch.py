@@ -123,6 +123,16 @@ class DispatchTests(unittest.TestCase):
             policy=policy or self.policy,
         )
 
+    def test_stage_id_diagnostics(self):
+        bad = replace(self.nodes[0], id="first-step")
+        with self.assertRaises(Error) as caught:
+            self.graph("bad", stages=[bad])
+        self.assertIn("'first-step'", str(caught.exception))
+        self.assertIn("[a-z][a-z0-9_]{0,62}", str(caught.exception))
+        with self.assertRaisesRegex(Error, "Duplicate stage ID 'write'"):
+            self.graph("bad", stages=[self.nodes[0]] * 2)
+        self.assertEqual(self.store.ids(), [])
+
     def test_placement_keys_must_name_submitted_nodes(self):
         for placement in (
             {"nodes": {"write": [1]}},

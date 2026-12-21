@@ -24,7 +24,9 @@ researcher conversations independent. Reserve two researcher slots for Electrici
 If two cannot run together, record the missing concurrency test explicitly.
 If nested delegation is unavailable, launch
 fresh researchers on the arbiter's behalf and return only completion status
-except for relaying resource messages during Electricity stage A.
+except during Electricity stage A. Relay the resource plan as plain text in
+each researcher's own conversation following [the team protocol](team.md).
+Never send a thread reference for a researcher to retrieve.
 Use no inherited conversation for researchers. Respect host model restrictions.
 
 Collect each arbiter's notes, including blocked stages. Verify each tested source

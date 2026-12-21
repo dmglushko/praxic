@@ -30,8 +30,11 @@ class Plan:
     nodes: tuple[Node, ...]
 
 
+ID_PATTERN = r"[a-z][a-z0-9_]{0,62}"
+
+
 def valid_id(name: str) -> bool:
-    return isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,62}", name) is not None
+    return isinstance(name, str) and re.fullmatch(ID_PATTERN, name) is not None
 
 
 def read_plan(path: str | Path) -> Plan:
