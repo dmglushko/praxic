@@ -7,7 +7,7 @@ from .records import require, typed
 from .science import _DECISIONS, _occurrence, _Review
 from .store import Error
 
-KINDS = {"file_result", selection.KIND, "manager_run"}
+KINDS = {"result", "file_result", selection.KIND, "manager_run"}
 
 
 class _Check(_Review):
@@ -165,6 +165,19 @@ class _Check(_Review):
             artifacts=self.artifacts,
             reuse=self.hits,
         )
+        if row["kind"] == "result":
+            # _Review re-extracts this reading and visits its own parents. A
+            # selection that happens to include it is outside this check.
+            item.update(
+                reading=row,
+                value=row["value"],
+                source=selection.legend(self.view, key)["source"],
+                dependencies=self.references[key],
+                measurements="verified",
+            )
+            item["checked"].append("reading_value")
+            if item["source"].get("roster"):
+                item["checked"].append("csv_roster")
         if row["kind"] == "file_result":
             item.update(artifact=row["artifact"], **self.artifacts[row["artifact"]])
         item["checked"].extend(["linked_bytes", "artifact_provenance"])
@@ -234,7 +247,7 @@ def verify(view, row, *, details=(), require_support=False, resolve=None, audit_
         "integrity": "unconfirmed",
         "reproduction": "not_run",
         "provenance": "unconfirmed",
-        "measurements": "unconfirmed" if row["kind"] == selection.KIND else "not_requested",
+        "measurements": "unconfirmed" if row["kind"] in {"result", selection.KIND} else "not_requested",
         "support": "unconfirmed",
         "supported": False,
         "blockers": [],

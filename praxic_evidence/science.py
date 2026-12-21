@@ -1102,7 +1102,7 @@ class _Review:
             expected = _reading(exp, self._document(exp), row["case_id"], row["metric"])
             require(
                 row["parents"] == [exp["id"]]
-                and canonical({k: row[k] for k in expected}) == canonical(expected),
+                and canonical({k: v for k, v in row.items() if k not in METADATA}) == canonical(expected),
                 "Result differs from its manifest",
                 "result_mismatch",
             )

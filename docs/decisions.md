@@ -56,6 +56,7 @@ explicitly chose not to decide or build yet under
 - [D50](#d50-publish-decisions-against-the-checked-inventory): Check decisions inside the transaction and require explicit trust.
 - [D51](#d51-validate-request-shapes-before-dispatch): Classify malformed arguments separately from execution and integrity failures.
 - [D52](#d52-preview-exact-decisions-in-a-private-inventory): Preview corrections by their full content and compare individual arguments.
+- [D53](#d53-verify-a-reading-independently-of-its-selection): Check an individual value and its own dependencies at a pin.
 
 ### Storage and identity
 
@@ -916,6 +917,14 @@ identity as publication in a disposable reconstruction. Compare current
 justifications before and after, even for multiple uses of one proof.
 This costs a full inventory evaluation. Keep omission simulation separate
 and require a distinct, explicit write to publish a decision.
+
+## D53. Verify a reading independently of its selection
+
+A reading can occur in more than one selection or none at all. Recheck
+the stored extraction rule, source, producing runs and roster dependencies
+using the empirical verifier. Use the existing supported gate for decisions.
+A selection additionally checks its ordered membership and group coverage.
+Verification of one reading therefore cannot establish a group's completeness.
 
 ## Deferred ideas
 

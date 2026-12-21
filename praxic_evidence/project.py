@@ -503,7 +503,7 @@ class Project:
         timeout=lean_sandbox.TIMEOUT,
         max_proofs=None,
     ):
-        """Verify a pinned finding, file Result, selection or manager run."""
+        """Verify a pinned finding, file Result, reading, selection or manager run."""
         require(
             all(type(flag) is bool for flag in (handoff, audit_external, require_fresh)),
             "Use boolean flags",

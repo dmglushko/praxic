@@ -141,7 +141,7 @@ commands take the same arguments after the action.
 
 ## Verify empirical evidence offline
 
-Use a full file Result, selection or manager run ID and an inventory pin
+Use a full file Result, reading, selection or manager run ID and an inventory pin
 obtained independently of the copy. Open the received project directly.
 
 ```sh
@@ -151,7 +151,10 @@ praxic --root copy verify "$run" --snapshot "$pin" --include evidence
 ```
 
 ```python
-checked = px.open("copy").verify(selection_id, snapshot=pin)
+reader = px.open("copy")
+one = reader.verify(reading_id, snapshot=pin, require_support=True)
+print(one.value, one.source, one.dependencies)
+checked = reader.verify(selection_id, snapshot=pin)
 print(checked.integrity, checked.support, checked.coverage)
 for reading in checked.readings:
     print(reading.alias, reading.value, reading.id)
@@ -160,8 +163,12 @@ for reading in checked.readings:
 The check rebuilds the inventory privately, hashes linked blobs and checks
 complete producing runs including sibling outputs. It follows staged inputs
 of both the selected request and the actual producer through cache hits.
-`artifacts`, `requests` and `runs` identify those links. For a selection it
-also regenerates the ordered readings, group and any declared roster.
+`artifacts`, `requests` and `runs` identify those links. For a single reading
+it re-extracts the value and checks its dependencies, including a declared
+CSV roster. It makes no claim about which selections include that reading.
+Verify a selection separately for membership, ordering and group coverage.
+Withdrawing a different member can block the group while this reading
+remains supported.
 Coverage remains unknown for CSV without a roster. A run check covers the
 recorded execution, its plan and staged acquisitions. Withdrawing an
 output interpretation leaves the underlying run intact.

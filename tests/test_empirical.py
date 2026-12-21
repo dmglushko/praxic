@@ -85,6 +85,52 @@ class Example(unittest.TestCase):
 
 
 class VerifyTest(Example):
+    def test_standalone_reading_ignores_group_but_checks_its_own_dependencies(self):
+        p = self.p
+        reading = self.group["v[1]"]
+        p.retract(self.group["v[2]"], reason="unrelated observation")
+        pin = p.snapshot()
+        before = self.tree(p.root)
+        self.assertFalse(p.verify(self.group, snapshot=pin).supported)
+        with patch("praxic_evidence.selection.load", side_effect=AssertionError), patch(
+            "subprocess.Popen", side_effect=AssertionError
+        ):
+            checked = p.verify(reading, snapshot=pin, require_support=True)
+            self.assertEqual(checked.value, 15)
+            self.assertEqual(checked.source.roster, self.roster.id)
+            self.assertEqual(set(checked.dependencies), {self.table.id, self.roster.id})
+            self.assertEqual(checked.reading.id, reading.id)
+            self.assertIn("csv_roster", checked.checked)
+            self.assertNotIn("selection_members", checked.checked)
+            self.assertNotIn("coverage", checked)
+            self.assertEqual(checked, self.cli(
+                "verify", reading.id, "--snapshot", pin, "--require", "supported"
+            ))
+        self.assertEqual(self.tree(p.root), before)
+        p.retract(self.roster, reason="bad roster")
+        with record_db(self.store) as db:
+            db.execute("DELETE FROM links WHERE kind='science_change'")
+        with self.assertRaises(px.GateError) as caught:
+            p.verify(reading, snapshot=p.snapshot(), require_support=True)
+        self.assertEqual(caught.exception.exit_code, 3)
+        self.assertEqual(caught.exception.result.integrity, "verified")
+
+    def test_standalone_json_and_damaged_readings(self):
+        p = self.p
+        source = self.capture('{"v":1.5}')
+        value = p.select(source, fields={"v": px.decimal("/v", unit="K", scale=10)})["v"]
+        forged = [self.forge(r.record, value=16) for r in (value, self.group["v[1]"])]
+        pin = p.snapshot()
+        self.assertEqual(p.verify(value, snapshot=pin).value, 15)
+        for key in forged:
+            with self.assertRaises(px.GateError) as caught:
+                p.verify(key, snapshot=pin)
+            self.assertEqual(caught.exception.result.causes[0].code, "result_mismatch")
+        (self.store.path / "blobs" / source.record.sha256).unlink()
+        with self.assertRaises(px.GateError) as caught:
+            p.verify(value, snapshot=pin)
+        self.assertEqual(caught.exception.result.causes[0].code, "missing_evidence")
+
     def test_read_only_offline_and_pin(self):
         p = self.p
         pin = p.snapshot()
@@ -176,7 +222,7 @@ class VerifyTest(Example):
         shutil.copytree(self.store.path, copy / ".praxic")
         reader = px.open(copy)
         with patch("subprocess.Popen", side_effect=AssertionError):
-            for root in (out, selected, second):
+            for root in (out, selected, selected["v[1]"], second):
                 result = reader.verify(root.id, snapshot=pin)
                 self.assertEqual(result.integrity, "verified")
                 self.assertIn("cache_hits", result.checked)
@@ -217,6 +263,9 @@ class VerifyTest(Example):
         self.assertEqual(p.verify(group, snapshot=pin).missing_external[exp.id], [ext.id])
         checked = p.verify(group, snapshot=pin, resolve={ext: path}, require_support=True)
         self.assertEqual(checked.readings[0].value, 7)
+        self.assertEqual(p.verify(group["x"], snapshot=pin).missing_external[exp.id], [ext.id])
+        reading = p.verify(group["x"], snapshot=pin, resolve={ext: path}, require_support=True)
+        self.assertEqual((reading.value, reading.source.id), (7, exp.id))
         path.write_text("changed")
         with self.assertRaises(px.GateError) as caught:
             p.verify(group, snapshot=pin, resolve={ext: path})

@@ -54,11 +54,11 @@ Path("summary.csv").write_text(f"trial,count\\n1,{total}\\n")
                           "filters": [{"column": "trial", "in": [1]}]})
     pin = p.snapshot()
     reader = px.open(root)
+    checked = reader.verify(group["total[1]"].id, snapshot=pin, require_support=True)
+    assert checked.value == 42
     assert reader.verify(group.id, snapshot=pin).supported
-    checked = reader.get(group.id, snapshot=pin)
-    assert checked["total[1]"].value == 42
     assert reader.snapshot() == pin
-    print(checked["total[1]"].value)
+    print(checked.value)
 ```
 
 See [offline verification](core.md#verify-empirical-evidence-offline) for a received copy.

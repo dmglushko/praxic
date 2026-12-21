@@ -44,7 +44,7 @@ def register(commands):
         ("review", "Inspect saved evidence without executing code"),
         (
             "verify",
-            "Check a pinned finding, file Result, selection or run. --lean executes trusted Lean sources",
+            "Check a pinned finding, file Result, reading, selection or run. --lean executes trusted Lean sources",
         ),
     ):
         p = command(op, help_text)
@@ -264,6 +264,8 @@ def _short(item):
             f"{plain(item.support)}  |  measurements {plain(item.measurements)}"
         )
         print(f"Root       {plain(item.root)}\nInventory  {plain(item.snapshot)}")
+        if "reading" in item:
+            print(f"Reading    {_field(item.reading.metric)} = {item.value}  from {item.source.id}")
         print(f"Checked {', '.join(item.checked)} ({item.evidence.verified_blobs} blobs).")
         print("Skipped Lean and numerical reproduction.")
         for entry in item.blockers:
