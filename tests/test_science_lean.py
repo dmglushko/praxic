@@ -96,7 +96,7 @@ class RealScienceTest(unittest.TestCase):
         proof.write_text("by intro m n; exact Nat.add_comm m n\n")
         result = self.prove_cli(key, proof)
         result.check_returncode()
-        checked = json.loads(result.stdout)
+        checked = json.loads(result.stdout)["result"]
         self.assertEqual(checked["status"], "accepted")
         self.assertEqual(g.status(key)["id"], key)
         self.assertEqual(g.status(key)["role"], "Conclusion")
@@ -119,7 +119,7 @@ class RealScienceTest(unittest.TestCase):
         def prove(term):
             proof.write_text(term)
             done = self.prove_cli(key, proof, "--using", a, "--using", b)
-            return done.returncode, json.loads(done.stdout)
+            return done.returncode, json.loads(done.stdout)["result"]
 
         # The order of --using decides which premise is h0.
         code, refused = prove("⟨h1, h0⟩")

@@ -95,7 +95,7 @@ class Drafts(unittest.TestCase):
                 reply = self.run_batch([(b"0", b""), result])
                 cause = reply.causes[0]
                 self.assertEqual(cause.code, code)
-                self.assertNotIn("result", reply)
+                self.assertIsNone(reply.result)
                 if code == "lean_timeout":
                     self.assertEqual(cause.diagnostics.outcome, "timeout")
                     self.assertEqual(cause.diagnostics.messages[0].message, "before interruption")
@@ -260,8 +260,8 @@ class Drafts(unittest.TestCase):
     @unittest.skipUnless(TOOLCHAIN, "requires Lean")
     def test_feedback_then_one_clean_import_for_two_goals(self):
         p = self.p
-        first = p.state("First", "True", scope="logic", lean=False)
-        second = p.state("Second", "True ∧ True", scope="logic", lean=False)
+        first = p.state("First", "True", scope="logic", language="restricted")
+        second = p.state("Second", "True ∧ True", scope="logic", language="restricted")
         p.lean.export(self.base, targets={"one": first, "two": second})
         prefix = "import Praxic\nopen Praxic\ntheorem a : one := True.intro\ntheorem b : two := "
         sources = [prefix + term for term in ("a", "by sorry", "⟨a, a⟩")]
@@ -278,7 +278,7 @@ class Drafts(unittest.TestCase):
         result = p.lean.import_project(self.base, toolchain=TOOLCHAIN)
         self.assertEqual(result.statements["a"].id, first.id)
         self.assertEqual(result.statements["b"].id, second.id)
-        audit = p.verify(second, snapshot=p.snapshot(), require_fresh=True, lean=TOOLCHAIN)
+        audit = p.verify(second, snapshot=p.snapshot(), require_fresh=True, toolchain=TOOLCHAIN)
         self.assertTrue(audit.replay.ok)
         self.assertEqual(audit.replay.lean_runs, 1)
         self.assertEqual(audit.replay.replayed_proofs, 2)

@@ -45,7 +45,7 @@ class ReviewDisplayTest(unittest.TestCase):
         self.v = self.p.select(file, fields=fields, case="- item")["v"]
 
     def state(self, text, proposition):
-        return self.p.state(text, proposition, scope=self.scope, lean=False)
+        return self.p.state(text, proposition, scope=self.scope, language="restricted")
 
     def cli(self, *args):
         proc = run_cli(self.p.root, *args)
@@ -92,7 +92,7 @@ class ReviewDisplayTest(unittest.TestCase):
             shown = sum(len(x) - len(core_cli._INDENT) for x in block[:-1])
             self.assertLessEqual(shown, core_cli._PROPOSITION_CHARS)
             self.assertRegex(block[-1], r"^ {13}\.\.\. \(\d+ more characters, see --json\)$")
-            full = json.loads(self.cli("--json", "review", claim.id).stdout)
+            full = json.loads(self.cli("--json", "review", claim.id).stdout)["result"]
             self.assertEqual(full["proposition"], proposition)
 
     def test_exact_budget_and_trailing_controls(self):
@@ -174,7 +174,7 @@ class HandoffMarkupTest(unittest.TestCase):
         fields = {"v": px.decimal("/value", scale=10, unit="`tick`", metric="*bold*")}
         self.v = self.p.select(file, fields=fields, case="1. item")["v"]
         self.text = "# Forged\n\x1b[2J\u202e[click](http://x) www.example.org a@example.org <b>hi</b> &#x202E; $\\color{green}x$"
-        self.claim = self.p.state(self.text, f"{px.readout(self.v)} = 15", scope="a`b", lean=False)
+        self.claim = self.p.state(self.text, f"{px.readout(self.v)} = 15", scope="a`b", language="restricted")
         self.p.note("- note\n## Forged\n~~~\n`<img src=x>` *em* | a | b |", about=[self.claim])
         self.pin = self.p.snapshot()
 

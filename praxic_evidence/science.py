@@ -482,12 +482,11 @@ class Science:
         )
         return self.store.add("result", self.study, fields, parents=[file])["id"]
 
-    def _statement(
-        self, kind, text, proposition, scope, citation=None, *, raw=False
-    ):
+    def _statement(self, kind, text, proposition, scope, citation=None, *, language="restricted"):
         require(nonempty(text), "Describe the statement separately from its formal proposition")
         _scope(scope)
-        require(type(raw) is bool, "lean must be a boolean")
+        require(language in ("lean", "restricted"), "Choose lean or restricted")
+        raw = language == "lean"
         refs = _proposition_refs(proposition, raw)
         for key in refs:
             _same_scope(typed(self.store, key, "result"), scope)
@@ -504,8 +503,8 @@ class Science:
                 refs.append(citation["result"])
         return self.store.add(kind, self.study, fields, parents=refs)["id"]
 
-    def hypothesis(self, text, proposition, *, scope, lean=False):
-        return self._statement(_STATEMENT, text, proposition, scope, raw=lean)
+    def hypothesis(self, text, proposition, *, scope, language="restricted"):
+        return self._statement(_STATEMENT, text, proposition, scope, language=language)
 
     def assume(
         self,
@@ -517,7 +516,7 @@ class Science:
         source_result=None,
         locator=None,
         explanation=None,
-        lean=False,
+        language="restricted",
     ):
         """Record an unchecked premise, optionally citing a frozen paper or dataset."""
         citation = None
@@ -546,7 +545,7 @@ class Science:
             }
             if source_result is not None:
                 citation["result"] = source_result
-        return self._statement(_ASSUMPTION, text, proposition, scope, citation, raw=lean)
+        return self._statement(_ASSUMPTION, text, proposition, scope, citation, language=language)
 
     def reference(self, text, *, scope, locator, source=None, result=None):
         """Cite a publication or dataset. A local copy can be a named file Result."""
@@ -1102,7 +1101,8 @@ class _Review:
             expected = _reading(exp, self._document(exp), row["case_id"], row["metric"])
             require(
                 row["parents"] == [exp["id"]]
-                and canonical({k: v for k, v in row.items() if k not in METADATA}) == canonical(expected),
+                and canonical({k: v for k, v in row.items() if k not in METADATA})
+                == canonical(expected),
                 "Result differs from its manifest",
                 "result_mismatch",
             )

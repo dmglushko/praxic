@@ -19,10 +19,10 @@ def command(root, *args, compact=True, success=True):
     if success:
         if result.returncode:
             raise AssertionError(result.stderr)
-        return parse(result.stdout) if compact else result.stdout
+        return parse(result.stdout)["result"] if compact else result.stdout
     if not result.returncode:
         raise AssertionError(result.stdout)
-    return parse(result.stderr)["error"]
+    return parse(result.stdout)["causes"][0]["code"] if compact else parse(result.stderr)["error"]
 
 
 class ReadingTest(unittest.TestCase):

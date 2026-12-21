@@ -330,7 +330,7 @@ class ScienceTest(unittest.TestCase):
         for action, key, *extra in (("status", h), ("trace", h), ("impact", h), proof_source):
             result = run_cli(self.root, "--json", "science", action, key, *extra)
             result.check_returncode()
-            self.assertTrue(json.loads(result.stdout))
+            self.assertTrue(json.loads(result.stdout)["result"])
         self.assertEqual(g.store.ids(), ids)
 
     def test_decimal_conversion_and_bad_poisson_manifests(self):

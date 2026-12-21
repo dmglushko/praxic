@@ -98,7 +98,10 @@ class Plan(Ref):
         return self.project.configure(self, **options)
 
 
+@dataclass(frozen=True)
 class Run(Ref):
+    launch: dict | None = field(default=None, compare=False, repr=False, kw_only=True)
+
     def outputs(self, *, snapshot=None):
         return self.project.run_outputs(self, snapshot=snapshot)
 
@@ -496,7 +499,7 @@ class Project:
         require_support=False,
         require_fresh=False,
         also=(),
-        lean=None,
+        toolchain=None,
         resolve=None,
         audit_external=False,
         handoff=False,
@@ -508,6 +511,10 @@ class Project:
             all(type(flag) is bool for flag in (handoff, audit_external, require_fresh)),
             "Use boolean flags",
         )
+        require(
+            toolchain is None or isinstance(toolchain, Path) or nonempty(toolchain),
+            "Supply a Lean toolchain path",
+        )
         key = self._id(root)
         options = self._review_args(include, target, refutes, require_support, also)
         with self._verified(snapshot) as checked:
@@ -518,7 +525,7 @@ class Project:
             row = view.get(key)
             if row["kind"] in empirical.KINDS:
                 require(
-                    lean is None
+                    toolchain is None
                     and not handoff
                     and require_fresh is False
                     and timeout == lean_sandbox.TIMEOUT
@@ -546,7 +553,7 @@ class Project:
                 pinned=True,
                 verify=True,
                 require_fresh=require_fresh,
-                lean=lean,
+                lean=toolchain,
                 resolve=paths,
                 audit_external=audit_external,
                 timeout=timeout,
@@ -598,7 +605,9 @@ class Project:
         with g.store._simulation(snapshot) as scratch:
             before = _Review(scratch, snapshot)
             if isinstance(change, Retraction):
-                replacement = self._id(change.replacement) if change.replacement is not None else None
+                replacement = (
+                    self._id(change.replacement) if change.replacement is not None else None
+                )
                 kind = _CHANGE
                 fields, parents = Science(scratch, study=g.study)._retraction(
                     key, change.reason, replacement
@@ -728,10 +737,10 @@ class Project:
     def launch(
         self, root, name, *, env=None, timeout=bindings.LAUNCH_TIMEOUT, directory=None
     ) -> Run:
-        return Run(
-            self,
-            bindings.launch(self._plan(root), name, env=env, timeout=timeout, directory=directory),
+        receipt = bindings.launch_report(
+            self._plan(root), name, env=env, timeout=timeout, directory=directory
         )
+        return Run(self, receipt["id"], launch=report(receipt))
 
     def run_report(self, run):
         return report(dispatch.inspect_run(self._science.store, self._id(run)))
@@ -831,13 +840,15 @@ class Project:
     def read_file(self, root, *, snapshot=None):
         return self.file(root, snapshot=snapshot).read_bytes(snapshot=snapshot)
 
-    def state(self, text, proposition, *, scope, lean=True):
-        return Statement(self, self._science.hypothesis(text, proposition, scope=scope, lean=lean))
+    def state(self, text, proposition, *, scope, language="lean"):
+        return Statement(
+            self, self._science.hypothesis(text, proposition, scope=scope, language=language)
+        )
 
-    def assume(self, text, proposition, *, scope, lean=True):
+    def assume(self, text, proposition, *, scope, language="lean"):
         return Assumption(
             self,
-            self._science.assume(text, proposition, scope=scope, lean=lean),
+            self._science.assume(text, proposition, scope=scope, language=language),
         )
 
     def justify(self, target, *, proof, reasoning):

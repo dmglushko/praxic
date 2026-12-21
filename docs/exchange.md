@@ -25,7 +25,7 @@ A target alias such as `goal` also exports `goal_neg`, the proposition
 `¬ goal`. A theorem with that type gets its own statement and proof.
 The Lean kernel compares the type with the negative target. Inspect
 `result.negations` for matches and use
-`p.verify(proof, snapshot=pin, refutes=claim, require_fresh=True, lean=lean)`
+`p.verify(proof, snapshot=pin, refutes=claim, require_fresh=True, toolchain=lean)`
 to require current support for this exact refutation. The claim itself does
 not acquire support or a withdrawal. The [core tests](../tests/test_core.py)
 check that an application to the positive target fails.
@@ -44,8 +44,8 @@ the one you want. Use a new directory with the project client above.
 from pathlib import Path
 
 directory = Path("Pair")
-first = p.state("First", "True", scope="logic", lean=False)
-second = p.state("Second", "True ∧ True", scope="logic", lean=False)
+first = p.state("First", "True", scope="logic", language="restricted")
+second = p.state("Second", "True ∧ True", scope="logic", language="restricted")
 p.lean.export(directory, targets={"one": first, "two": second})
 
 prefix = """import Praxic

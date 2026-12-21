@@ -26,7 +26,9 @@ class CoreTest(unittest.TestCase):
         self.fields = {"v": px.decimal("/value", scale=10, unit="ticks", metric="value")}
         self.group = self.p.select(self.file, fields=self.fields, case="c")
         self.v = self.group["v"]
-        self.claim = self.p.state("Value", f"{px.readout(self.v)} = 15", scope="test", lean=False)
+        self.claim = self.p.state(
+            "Value", f"{px.readout(self.v)} = 15", scope="test", language="restricted"
+        )
 
     def cli(self, *args, body=None):
         if body is None:
@@ -209,22 +211,30 @@ class CoreTest(unittest.TestCase):
         p = self.p
         pin = p.snapshot()
         args = {**p.describe("verify").verify.defaults, "root": self.claim.id, "snapshot": pin}
-        self.assertEqual(p.request(dict(schema=px.SCHEMA, operation="verify", args=args)).exit_code, 0)
-        plan = dict(text="bad", cwd=str(self.home), scope="x")
+        self.assertEqual(
+            p.request({"schema": px.SCHEMA, "operation": "verify", "args": args}).exit_code, 0
+        )
+        plan = {"text": "bad", "cwd": str(self.home), "scope": "x"}
         for operation, args in [
-            *(("plan", {**plan, "stages": [stage]}) for stage in (
-                {}, None, {"id": "test", "step": {}, "other": 1}, {"id": [], "step": {}},
-            )),
+            *(
+                ("plan", {**plan, "stages": [stage]})
+                for stage in (
+                    {},
+                    None,
+                    {"id": "test", "step": {}, "other": 1},
+                    {"id": [], "step": {}},
+                )
+            ),
             ("plan", {**plan, "stages": [], "policy": {"other": 1}}),
-            ("state", dict(text="bad", scope="x", proposition="True", lean="false")),
-            ("assume", dict(text="bad", scope="x", proposition="True", lean="false")),
-            ("verify", dict(root=self.claim.id, snapshot=pin, handoff="false")),
+            ("state", {"text": "bad", "scope": "x", "proposition": "True", "lean": "false"}),
+            ("assume", {"text": "bad", "scope": "x", "proposition": "True", "lean": "false"}),
+            ("verify", {"root": self.claim.id, "snapshot": pin, "handoff": "false"}),
             ("find", {"query": []}),
             ("trace", {"root": self.file.id, "files": 1}),
             ("publish_pool", {"directory": "missing", "partial": "false"}),
         ]:
             with self.subTest(operation=operation, args=args):
-                reply = p.request(dict(schema=px.SCHEMA, operation=operation, args=args))
+                reply = p.request({"schema": px.SCHEMA, "operation": operation, "args": args})
                 self.assertEqual(reply.exit_code, 2, reply)
         self.assertEqual(p.snapshot(), pin)
 
@@ -234,22 +244,73 @@ class CoreTest(unittest.TestCase):
             self.assertEqual(result.returncode, 5)
             self.assertIn("snapshot_mismatch", result.stdout + result.stderr)
 
+    def test_version_two_discovery_is_the_request_contract(self):
+        p = px.open(self.home / "absent")
+        methods = p.describe()
+        self.assertEqual(px.SCHEMA, "praxic/2")
+        for key, definition in methods.items():
+            self.assertEqual(
+                set(definition.arguments), set(definition.required) | definition.defaults.keys()
+            )
+            self.assertIn(definition.access, {"read", "write"})
+            self.assertIn(definition.execution, {"never", "always", "if_toolchain"})
+            self.assertEqual(definition.requires_project, definition.project == "existing")
+            self.assertFalse(
+                {"lean", "require_support", "require_fresh"} & definition.arguments.keys()
+            )
+            for name, value in definition.defaults.items():
+                self.assertIn(protocol._type(value), definition.arguments[name].types, key)
+        self.assertEqual(methods.verify.execution, "if_toolchain")
+        self.assertEqual(methods.launch.execution, "always")
+        self.assertFalse(methods.verify_bundle.requires_project)
+        self.assertEqual(methods.state.arguments.language.choices, ["lean", "restricted"])
+        self.assertEqual(methods.verify.arguments.require.choices, [None, "supported", "fresh"])
+        self.assertFalse(p.root.exists())
+        for request in (
+            {},
+            {"schema": "praxic/1", "operation": "describe", "args": {}},
+            {
+                "schema": px.SCHEMA,
+                "operation": "state",
+                "args": {"text": "x", "proposition": "True", "scope": "x", "language": "false"},
+            },
+            {
+                "schema": px.SCHEMA,
+                "operation": "verify",
+                "args": {
+                    "root": self.claim.id,
+                    "snapshot": self.p.snapshot(),
+                    "require": "current",
+                },
+            },
+        ):
+            response = p.request(request)
+            self.assertEqual(
+                set(response), {"schema", "operation", "exit_code", "causes", "result"}
+            )
+            self.assertEqual(response.exit_code, 2)
+            self.assertIsNone(response.result)
+        self.assertFalse(p.root.exists())
+
     def test_api_cli_gates_and_preflight(self):
         p = self.p
         methods = self.cli("api", "--describe")["result"]
         self.assertEqual(methods, p.describe())
         self.assertEqual(methods["verify"]["required"], ["root", "snapshot"])
-        self.assertFalse(methods["verify"]["defaults"]["require_fresh"])
+        self.assertIsNone(methods["verify"]["defaults"]["require"])
         self.assertEqual(
             self.cli("api", "--describe", "lean.export")["result"], p.describe("lean.export")
         )
         self.assertEqual(self.cli("api", "--describe", "_science")["exit_code"], 2)
         pin = p.snapshot()
-        args = {"root": self.claim.id, "snapshot": pin, "require_support": True}
+        args = {"root": self.claim.id, "snapshot": pin, "require": "supported"}
         request = {"schema": px.SCHEMA, "operation": "review", "args": args}
         r = p.request(request)
         self.assertEqual(r.exit_code, 3)
-        self.assertIn("record_inventory", r.checked)
+        self.assertIn("record_inventory", r.result.checked)
+        self.assertEqual(set(r), {"schema", "operation", "exit_code", "causes", "result"})
+        self.assertFalse(set(r).intersection(r.result))
+        self.assertFalse(r.result.supported)
         self.assertEqual(r, self.cli("api", body=json.dumps(request)))
         self.assertEqual(
             r, self.cli("review", self.claim.id, "--require", "supported", "--snapshot", pin)
@@ -265,7 +326,7 @@ class CoreTest(unittest.TestCase):
         )
         self.assertEqual(
             5,
-            self.cli("verify", self.claim.id, "--snapshot", "0" * 64, "--lean", "absent")[
+            self.cli("verify", self.claim.id, "--snapshot", "0" * 64, "--toolchain", "absent")[
                 "exit_code"
             ],
         )
@@ -275,12 +336,12 @@ class CoreTest(unittest.TestCase):
                 ({"snapshot": pin, "target": "1" * 64}, "target_mismatch"),
             ):
                 with self.assertRaises(px.Error) as caught:
-                    p.verify(self.claim, lean=self.home, **options)
+                    p.verify(self.claim, toolchain=self.home, **options)
                 self.assertEqual(caught.exception.code, code)
             self.assertFalse(p.review(self.claim, include="all").supported)
-            self.assertFalse(p.verify(self.claim, snapshot=pin, lean=self.home).supported)
+            self.assertFalse(p.verify(self.claim, snapshot=pin, toolchain=self.home).supported)
             with self.assertRaises(px.GateError) as caught:
-                p.verify(self.claim, snapshot=pin, lean=self.home, require_fresh=True)
+                p.verify(self.claim, snapshot=pin, toolchain=self.home, require_fresh=True)
             self.assertEqual(caught.exception.exit_code, 3)
             with self.assertRaises(px.Error):
                 p.verify(self.claim, snapshot=pin, require_fresh=True)
@@ -449,11 +510,13 @@ class CoreTest(unittest.TestCase):
         decision = p.support(premise, evidence=[self.v], reasoning="Only if current")
         surviving = p.accept(premise, reasoning="Independent inspection")
         pin = p.snapshot()
-        for i, change in enumerate((
-            px.Retraction(self.file, "wrong"),
-            px.Retraction(self.file, "wrong", sibling),
-            px.Discredit(self.file, "bad acquisition"),
-        )):
+        for i, change in enumerate(
+            (
+                px.Retraction(self.file, "wrong"),
+                px.Retraction(self.file, "wrong", sibling),
+                px.Discredit(self.file, "bad acquisition"),
+            )
+        ):
             with self.subTest(change=change):
                 with patch.object(store.Store, "batch", side_effect=AssertionError("write")):
                     preview = p.preview_change(change, snapshot=pin)
@@ -461,19 +524,27 @@ class CoreTest(unittest.TestCase):
                 self.assertFalse(preview.already_recorded)
                 self.assertEqual(preview.newly_blocked_readings, [self.v.id])
                 self.assertEqual([a.justification for a in preview.lost_arguments], [decision.id])
-                self.assertEqual([a.justification for a in preview.surviving_arguments], [surviving.id])
+                self.assertEqual(
+                    [a.justification for a in preview.surviving_arguments], [surviving.id]
+                )
                 self.assertEqual(p.snapshot(), pin)
                 copy = px.open(shutil.copytree(p.root, self.home / str(i)), study="lab")
                 if isinstance(change, px.Retraction):
-                    result = copy.retract(self.file.id, reason=change.reason,
-                                          replacement=change.replacement, snapshot=pin)
+                    result = copy.retract(
+                        self.file.id,
+                        reason=change.reason,
+                        replacement=change.replacement,
+                        snapshot=pin,
+                    )
                 else:
                     result = copy.discredit(self.file.id, reason=change.reason, snapshot=pin)
                 self.assertEqual(result.id, preview.decision)
                 self.assertEqual(result.record, preview.candidate)
                 files = [self.file.id, sibling, other.id, independent.id]
-                self.assertEqual(preview.newly_blocked_interpretations,
-                                 sorted(k for k in files if copy.status(k).status != "available"))
+                self.assertEqual(
+                    preview.newly_blocked_interpretations,
+                    sorted(k for k in files if copy.status(k).status != "available"),
+                )
                 self.assertFalse(copy.status(self.v.id).usable)
 
     def test_repeated_correction_identity_and_cli(self):
@@ -482,14 +553,28 @@ class CoreTest(unittest.TestCase):
         successor = p.reinterpret(self.file, reason="fixed", scope="test")
         pin = p.snapshot()
         same = p.preview_change(px.Retraction(self.file, "withdrawn"), snapshot=pin)
-        self.assertEqual((same.already_recorded, same.decision, same.lost_objects), (True, old.id, []))
+        self.assertEqual(
+            (same.already_recorded, same.decision, same.lost_objects), (True, old.id, [])
+        )
         new = p.preview_change(px.Retraction(self.file, "different"), snapshot=pin)
         self.assertEqual(new.newly_blocked_interpretations, [successor.id])
-        self.assertEqual(new, self.cli("--study", "lab", "preview-change", "retract",
-                                      self.file.id, "--reason", "different", "--snapshot", pin)["result"])
+        self.assertEqual(
+            new,
+            self.cli(
+                "--study",
+                "lab",
+                "preview-change",
+                "retract",
+                self.file.id,
+                "--reason",
+                "different",
+                "--snapshot",
+                pin,
+            )["result"],
+        )
         for change in ({"kind": "retract"}, {"kind": "discredit", "reason": " "}):
-            args = dict(change=dict(change, root=self.file.id), snapshot=pin)
-            reply = p.request(dict(schema=px.SCHEMA, operation="preview_change", args=args))
+            args = {"change": dict(change, root=self.file.id), "snapshot": pin}
+            reply = p.request({"schema": px.SCHEMA, "operation": "preview_change", "args": args})
             self.assertEqual(reply.exit_code, 2)
         self.assertEqual(p.snapshot(), pin)
         self.assertEqual(p.retract(self.file, reason="withdrawn", snapshot=pin).id, old.id)
@@ -503,15 +588,23 @@ class CoreTest(unittest.TestCase):
         p = self.p
         a = p.assume("First", "True", scope="test")
         g = Science(p.root, study="lab")
-        self.assertEqual(g.assume("First", "True", scope="test", lean=True), a.id)
+        self.assertEqual(g.assume("First", "True", scope="test", language="lean"), a.id)
         with self.assertRaisesRegex(px.Error, "accept"):
             g.support(a.id, evidence=[], reasoning="Missing")
         with self.assertRaisesRegex(px.Error, "accept"):
             p.support(a, evidence=[], reasoning="Missing")
         for fields in ({}, {"requires_decision": False}):
-            old = g.store.add("science_assumption", "lab", {
-                "text": "First", "proposition": "True", "language": "lean", "scope": "test", **fields
-            })
+            old = g.store.add(
+                "science_assumption",
+                "lab",
+                {
+                    "text": "First",
+                    "proposition": "True",
+                    "language": "lean",
+                    "scope": "test",
+                    **fields,
+                },
+            )
             self.assertTrue(p.status(old["id"]).usable)
         self.assertFalse(p.status(a).usable)
         accepted = p.support(a, evidence=[self.v], reasoning="Only on this set")
@@ -655,7 +748,7 @@ class ProofTest(unittest.TestCase):
         f = p.capture(self.path, scope="A", origin="sensor")
         self.value = p.select(f, fields={"n": px.decimal("/n", unit="ticks")})["n"]
         self.target = p.state(
-            "Strict bound", f"{px.readout(self.value)} < 8", scope="A", lean=False
+            "Strict bound", f"{px.readout(self.value)} < 8", scope="A", language="restricted"
         )
         self.proof = p.prove(
             self.target, "by rw [h0]; decide", using=[self.value], toolchain=self.tool
@@ -664,7 +757,9 @@ class ProofTest(unittest.TestCase):
 
     def test_prove_request_exit_codes(self):
         p = self.p
-        goal = p.state("Wrong bound", f"{px.readout(self.value)} < 7", scope="A", lean=False)
+        goal = p.state(
+            "Wrong bound", f"{px.readout(self.value)} < 7", scope="A", language="restricted"
+        )
         args = {
             "target": goal.id,
             "proof": "by rw [h0]; decide",
@@ -682,13 +777,13 @@ class ProofTest(unittest.TestCase):
 
     def test_drafts_do_not_grant_support(self):
         p = self.p
-        first = p.assume("First", "True", scope="A", lean=False)
-        second = p.assume("Second", "True", scope="A", lean=False)
+        first = p.assume("First", "True", scope="A", language="restricted")
+        second = p.assume("Second", "True", scope="A", language="restricted")
         decision = p.accept(first, reasoning="local assumption")
         draft = p.draft(decision, second)
         self.assertFalse(p.status(second).usable)
         approval = p.accept(second, reasoning="independent acceptance")
-        goal = p.state("Conditional", "True", scope="A", lean=False)
+        goal = p.state("Conditional", "True", scope="A", language="restricted")
         proof = p.prove(goal, "h0", using=[second], toolchain=self.tool)
         self.assertEqual(proof.record.status, "accepted")
         p.retract(approval, reason="independent decision withdrawn")
@@ -711,20 +806,20 @@ class ProofTest(unittest.TestCase):
 
     def test_an_independent_route_survives_a_discredit(self):
         p = self.p
-        t = p.state("Conditional", "True", scope="A", lean=False)
+        t = p.state("Conditional", "True", scope="A", language="restricted")
         old = p.prove(t, "True.intro", using=[self.value], toolchain=self.tool)
         other = p.prove(t, "True.intro", toolchain=self.tool)
         p.discredit(self.value.record.file, reason="Sensor failure")
         pin = p.snapshot()
-        result = p.verify(t, snapshot=pin, require_fresh=True, lean=self.tool)
+        result = p.verify(t, snapshot=pin, require_fresh=True, toolchain=self.tool)
         self.assertTrue(result.supported)
         self.assertEqual([x.proof for x in result.paths if x.current], [other.id])
         self.assertEqual([x.proof for x in result.paths if x.fresh_current], [other.id])
-        audit = p.verify(old, snapshot=pin, lean=self.tool)
+        audit = p.verify(old, snapshot=pin, toolchain=self.tool)
         self.assertFalse(audit.supported)
         self.assertTrue(audit.replay.ok)
         with self.assertRaises(px.GateError) as caught:
-            p.verify(old, snapshot=pin, lean=self.tool, require_support=True)
+            p.verify(old, snapshot=pin, toolchain=self.tool, require_support=True)
         self.assertEqual(caught.exception.exit_code, 3)
 
     def test_checked_negation_is_a_separate_conditional_theorem(self):
@@ -749,7 +844,7 @@ class ProofTest(unittest.TestCase):
         pin = p.snapshot()
         self.assertFalse(p.review(goal).supported)
         self.assertFalse(p.review(original).supported)
-        fresh = p.verify(proof, snapshot=pin, require_fresh=True, lean=self.tool, refutes=goal)
+        fresh = p.verify(proof, snapshot=pin, require_fresh=True, toolchain=self.tool, refutes=goal)
         self.assertTrue(fresh.supported)
         self.assertEqual([a.justification for a in fresh.paths if a.current], [new.id])
         with self.assertRaises(px.Error) as caught:
@@ -777,7 +872,7 @@ class ProofTest(unittest.TestCase):
             target=self.target,
             snapshot=pin,
             require_support=True,
-            lean=self.tool,
+            toolchain=self.tool,
             resolve={ext: self.path},
         )
         self.assertTrue(answer.supported and answer.replay.live.supported)
@@ -797,7 +892,7 @@ class ProofTest(unittest.TestCase):
             p.verify(
                 self.proof,
                 snapshot=pin,
-                lean=self.tool,
+                toolchain=self.tool,
                 require_fresh=True,
                 resolve={ext: self.path},
             )
@@ -855,7 +950,9 @@ class ProofTest(unittest.TestCase):
 
     def test_paths_rejection_also_and_damage(self):
         p = self.p
-        wrong = p.state("False bound", f"{px.readout(self.value)} < 7", scope="A", lean=False)
+        wrong = p.state(
+            "False bound", f"{px.readout(self.value)} < 7", scope="A", language="restricted"
+        )
         rejected = p.prove(wrong, "by rw [h0]; decide", using=[self.value], toolchain=self.tool)
         self.assertEqual(rejected.status, "rejected")
         extra = p.state("Additional finding", "False", scope="A")
@@ -866,7 +963,7 @@ class ProofTest(unittest.TestCase):
                 p.review(root, snapshot=pin, require_support=True, also=also)
             self.assertEqual(exc.exception.exit_code, 3)
         with self.assertRaises(px.GateError) as exc:
-            p.verify(self.proof, snapshot=pin, lean=self.home / "none", require_support=True)
+            p.verify(self.proof, snapshot=pin, toolchain=self.home / "none", require_support=True)
         self.assertEqual(exc.exception.exit_code, 4)
         failed = exc.exception.result
         self.assertEqual(failed.support, "unconfirmed")

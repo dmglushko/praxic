@@ -396,8 +396,11 @@ def dispatch(store, study, command, **args):
             return graph.open_experiment(key).history()
         if action == "run":
             plan = graph.open_experiment(key)
-            run = plan.run(args["run_id"], timeout=args["timeout"], directory=args.get("directory"))
-            return plan.report(run)
+            from .bindings import launch_report
+
+            return launch_report(
+                plan, args["run_id"], timeout=args["timeout"], directory=args.get("directory")
+            )
         if action in ("prove", "proof-source"):
             with args["proof"].open("rb") as source:
                 raw = source.read(science_lean.LIMIT + 1)
@@ -502,7 +505,26 @@ def dispatch(store, study, command, **args):
     raise Error("usage", f"Unknown command {command}")
 
 
+def _exit_code(command, args, result):
+    if command == "science" and args["action"] == "prove":
+        return {"accepted": 0, "rejected": 3}.get(result["status"], 4)
+    if command == "science" and args["action"] == "replay":
+        if not result["ok"]:
+            return 4
+        return 3 if args["require_supported"] and not result["live"]["supported"] else 0
+    if command == "pool":
+        return pool_cli.exit_code(args["action"], result)
+    if command == "flow" and args["action"] == "run":
+        return int(result["status"] != "succeeded")
+    return int(command == "run" and result["status"] != "succeeded")
+
+
 def main(argv=None):
+    from .protocol import envelope, failure
+
+    argv = sys.argv[1:] if argv is None else argv
+    compact = "--json" in argv
+    operation = None
     try:
         args = vars(parser().parse_args(argv))
         compact = args.pop("json")
@@ -511,7 +533,9 @@ def main(argv=None):
             from .core_cli import run
 
             return run(compact=compact, **args)
+        operation = command + ("." + args["action"] if "action" in args else "")
         result = dispatch(Store(args.pop("root")), **args)
+        status = _exit_code(command, args, result)
         if command == "read":
             if not compact:
                 sys.stdout.buffer.write(result["data"])
@@ -522,20 +546,25 @@ def main(argv=None):
 
             print(render(result))
         elif compact:
-            print(canonical(result).decode("utf-8"))
+            causes = []
+            if status:
+                reason = (
+                    "unsupported"
+                    if status == 3
+                    else "inconclusive"
+                    if status == 4
+                    else "execution_failed"
+                )
+                if status == 1 and (
+                    result.get("status") in {"unknown_outcome", "pending", "needs_resume"}
+                    or result.get("reason") == "unknown_outcome"
+                ):
+                    reason = "unknown_outcome"
+                causes.append({"code": reason})
+            print(canonical(envelope(operation, result, status, causes)).decode())
         else:
             print(json_codec.dumps(result, indent=2, ensure_ascii=False))
-        if command == "science" and args["action"] == "prove":
-            return {"accepted": 0, "rejected": 3}.get(result["status"], 4)
-        if command == "science" and args["action"] == "replay":
-            if not result["ok"]:
-                return 4
-            return 3 if args["require_supported"] and not result["live"]["supported"] else 0
-        if command == "pool":
-            return pool_cli.exit_code(args["action"], result)
-        if command == "flow" and args["action"] == "run":
-            return int(result["status"] != "succeeded")
-        return int(command == "run" and result["status"] != "succeeded")
+        return status
     except (
         Error,
         OSError,
@@ -545,10 +574,8 @@ def main(argv=None):
         RecursionError,
         subprocess.TimeoutExpired,
     ) as exc:
-        from .protocol import failure
-
-        response = failure(exc, getattr(exc, "operation", None))
-        if hasattr(exc, "operation"):
+        response = failure(exc, getattr(exc, "operation", operation))
+        if compact or hasattr(exc, "operation"):
             print(canonical(response).decode())
             return response.exit_code
         code = (

@@ -214,7 +214,7 @@ class ExperimentTest(unittest.TestCase):
         def invoke(*args):
             result = cli_process(g.store.root, "--json", "science", *args)
             result.check_returncode()
-            return parse(result.stdout)
+            return parse(result.stdout)["result"]
 
         catalog = invoke("catalog")
         entries = {item["id"]: item for item in catalog["objects"]}
@@ -224,7 +224,8 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(invoke("history", plan.id), [])
         self.assertEqual(g.catalog(snapshot=catalog["snapshot"]), catalog)
         run = invoke("run", plan.id, "--run-id", "two")
-        self.assertEqual(run, plan.report(run["id"]))
+        self.assertEqual(run["submission"], plan.report(run["id"])["submission"])
+        self.assertEqual(run["outcome"], "succeeded")
         self.assertEqual(invoke("history", plan.id), plan.history())
         with self.assertRaises(Error):
             g.catalog(snapshot=catalog["snapshot"])

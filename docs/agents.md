@@ -83,7 +83,7 @@ It copies the entire evidence store, including unrelated data. It omits
 handoff summaries, working files and launch directories. Use `review`,
 `status`, `trace` and `impact` on this local project. Read the
 [review guide](core.md) for proof-specific gates, external files, fresh
-verification, reproduction on a copy and the `praxic/1` JSON protocol.
+verification, reproduction on a copy and the `praxic/2` JSON protocol.
 Use `find` to locate a record. Retain the immutable ID for automation.
 
 ## Investigate a scientific conclusion with the lower-level commands
@@ -138,7 +138,7 @@ For one statement and a single proof term, skip writing the project:
 `science prove STATEMENT --using ID ... --proof FILE --toolchain PATH`
 records the same Lean project, proof and justification. Repeat `--using`
 once per premise, in order. The term sees them as `h0`, `h1` and so on.
-A rejected term exits 1 and is kept only as a diagnostic attempt.
+A rejected term exits 3 and is kept only as a diagnostic attempt.
 `science proof-source` with the same arguments, minus the toolchain, prints
 the generated module without running Lean.
 
@@ -156,12 +156,13 @@ results keep the original producer and supply no fresh timing.
 
 ## Command reference
 
-`read ARTIFACT` emits the raw bytes. Other commands emit JSON by default. `--json` selects compact
-JSON and encodes artifact bytes as Base64.
-Successful inspection exits 0 even for a negative or unresolved result.
-Read `status` and `issues`. An unsuccessful `run` or `flow run` exits 1 with
-the execution result on stdout. Invalid requests exit 2 with a JSON
-diagnostic on stderr. Use `COMMAND --help` for the argument list.
+`read ARTIFACT` emits raw bytes. For automation, use `--json` to receive
+the [version 2 envelope](core.md#use-the-same-operations-through-json)
+on stdout even on failure. Artifact bytes use Base64. Inspect `exit_code`
+and `causes`, then read `result`. Successful inspection exits 0 even for
+a negative or unresolved result. An unsuccessful `run` or `flow run`
+exits 1 and invalid requests exit 2. A stale pin exits 5. Check
+[launch outcomes](core.md#inspect-a-launch) before any retry.
 
 | Goal | Command |
 | --- | --- |
@@ -176,7 +177,7 @@ diagnostic on stderr. Use `COMMAND --help` for the argument list.
 | Inspect the catalog | `list [--kind KIND] [--in-study NAME]`, `show ID` |
 | Retrieve verified bytes | `read ARTIFACT`, `read ARTIFACT --diagnostic` for failed or partial process logs, `read --blob DIGEST` for stored bytes alone |
 | Preview, run or resume a workflow | `flow plan PLAN [--run-id NAME]`, `flow run PLAN --run-id NAME`, `flow status NAME` |
-| Review or check a finding | `review ID --snapshot PIN`, `verify ID --snapshot PIN [--lean PATH]` |
+| Review or check a finding | `review ID --snapshot PIN`, `verify ID --snapshot PIN [--toolchain PATH]` |
 | Follow dependencies | `trace ID [--files] [--snapshot PIN]`, `impact ID [--snapshot PIN]`, `impact DIGEST --digest` |
 
 Repeat `--code`, `--input` or `--about` once per item. File paths for

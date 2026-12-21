@@ -57,6 +57,7 @@ explicitly chose not to decide or build yet under
 - [D51](#d51-validate-request-shapes-before-dispatch): Classify malformed arguments separately from execution and integrity failures.
 - [D52](#d52-preview-exact-decisions-in-a-private-inventory): Preview corrections by their full content and compare individual arguments.
 - [D53](#d53-verify-a-reading-independently-of-its-selection): Check an individual value and its own dependencies at a pin.
+- [D54](#d54-share-one-versioned-machine-contract): Discover and validate operations with the same definitions in `praxic/2`.
 
 ### Storage and identity
 
@@ -925,6 +926,20 @@ the stored extraction rule, source, producing runs and roster dependencies
 using the empirical verifier. Use the existing supported gate for decisions.
 A selection additionally checks its ordered membership and group coverage.
 Verification of one reading therefore cannot establish a group's completeness.
+
+## D54. Share one versioned machine contract
+
+Version 1 mixed flat assessments with wrapped results and overloaded
+`lean`. Use a uniform response envelope even for gate failures, a single
+`require` option in requests, and separate language and toolchain options.
+Declare access, execution and project requirements in discovery. The
+global JSON flag uses the same envelope for utility commands.
+
+A run ID alone hid whether a submission recovered work or reused another
+producer. Report both separately, with timings only for fresh stages.
+A lost worker or lost response can conceal completed work. Preserve
+submission identity where known, report uncertainty and never retry
+a call to recover a response. See the [contract](core.md#use-the-same-operations-through-json).
 
 ## Deferred ideas
 

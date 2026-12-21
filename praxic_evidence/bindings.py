@@ -45,6 +45,7 @@ __all__ = [
     "discredit",
     "historic_bytes",
     "launch",
+    "launch_report",
     "launch_slurm",
     "preview",
     "provenance",
@@ -835,6 +836,7 @@ def _diagnostics(plan, name):
             if info["plan"]:
                 try:
                     status = plan.open_pool(name).status()
+                    info["status"] = status["status"]
                     info["nodes"] = {
                         k: {"status": v, "error": status["failures"].get(k)}
                         for k, v in status["statuses"].items()
@@ -862,7 +864,8 @@ def _diagnostics(plan, name):
                     state.update(
                         exit_code=execution.get("exit_code"),
                         signal=execution.get("signal"),
-                        elapsed_ns=execution.get("elapsed_ns"),
+                        original_producer=_producer(view, execution["id"]),
+                        producer_elapsed_ns=execution.get("elapsed_ns"),
                         stderr=_stream(view, execution["id"], "stderr"),
                     )
                 states.append(state)
@@ -909,6 +912,98 @@ def launch(plan, name, **kwargs):
     """
     _require_launchable(plan, name)
     return _diagnosed(plan, name, lambda: plan.run(name, **kwargs))
+
+
+def _launch_failure(error):
+    """Distinguish a worker's terminal receipt from loss of the coordinator."""
+    details = error.diagnostics
+    submissions = [s for s in details.get("submissions", []) if s["plan"]]
+    if len(submissions) != 1 or error.code not in {
+        "manager_failed",
+        "manager_timeout",
+        "launch_failed",
+        "run_failed",
+        "incomplete_graph",
+        "unknown_outcome",
+        "missing_pool",
+        "pool_busy",
+    }:
+        return
+    sub = submissions[0]
+    statuses = {
+        step["status"] for node in sub["nodes"].values() for step in node.get("steps", [node])
+    }
+    uncertain = statuses.intersection(
+        {"unknown", "unknown_outcome", "pending", "running", "needs_resume"}
+    )
+    if uncertain or sub.get("status") == "unknown_outcome":
+        outcome = "unknown_outcome"
+    elif statuses.intersection({"failed", "timeout", "output_error", "launch_failed"}):
+        outcome = "execution_failed"
+    elif sub.get("status") in {"incomplete", "budget_exhausted", "cancelled"}:
+        outcome = "incomplete"
+    else:
+        outcome = "unknown_outcome"
+    error.result = {
+        "outcome": outcome,
+        "submission": sub["id"],
+        "name": details["name"],
+        "plan": details["plan"],
+        "nodes": sub["nodes"],
+        "runs": sub["runs"],
+    }
+    if outcome != "incomplete":
+        details["manager_error"] = error.code
+        error.code = outcome
+
+
+def launch_report(plan, name, **options):
+    """Report only timings attributable to this launch, including a resumed pool."""
+    prior = next((h for h in plan.history() if h["name"] == name), None)
+    completed, attempts = set(), set()
+    if prior and plan.record["engine"] == "native":
+        try:
+            state = plan.open_pool(name)._read()
+        except (Error, OSError):
+            # Preparation itself may have been interrupted. The pool verifies
+            # the saved journal before allowing any continuation.
+            attempts = None
+        else:
+            completed = {k for k, row in state.nodes.items() if row["status"] == "succeeded"}
+            attempts = state.tokens
+    try:
+        key = launch(plan, name, **options)
+    except DiagnosticError as error:
+        _launch_failure(error)
+        raise
+    view = View(plan.science.store)
+    run = dispatch.inspect_run(view, key)
+    nodes = {}
+    for node, step in run["nodes"].items():
+        producer = _producer(view, step["execution"])
+        recovered = step["duplicate"] or node in completed
+        if run["engine"] == "native" and not step["cached"]:
+            token = view.get(producer["attempt"])["nonce"]
+            recovered = recovered or attempts is None or token in attempts
+        fresh = step["fresh"] and not recovered
+        nodes[node] = {
+            **step,
+            "original_producer": producer,
+            "recovered": recovered,
+            "fresh": fresh,
+            "elapsed_ns": step["elapsed_ns"] if fresh else None,
+        }
+    return {
+        **run,
+        "nodes": nodes,
+        "plan": plan.id,
+        "name": name,
+        "outcome": "succeeded",
+        "resumed": prior is not None,
+        "recovered": any(n["recovered"] for n in nodes.values()),
+        "cached": any(n["cached"] for n in nodes.values()),
+        "fresh_timings_ns": {k: v["elapsed_ns"] for k, v in nodes.items() if v["fresh"]},
+    }
 
 
 def launch_slurm(plan, name, directory, *, timeout=LAUNCH_TIMEOUT, poll_seconds=SLURM_POLL):

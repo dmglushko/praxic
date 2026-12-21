@@ -42,7 +42,9 @@ def example(work, toolchain):
     output = run.file("count", "out.json")
     chosen = p.select(output, case="one", fields={"n": px.decimal("/count", unit="items")})
     reading = chosen["n"]
-    print("Reading", reading.id, reading.value)
+    check = p.verify(reading, snapshot=p.snapshot(), require_support=True)
+    print("Reading", reading.id, check.value)
+    print("Submission", run.launch.submission, run.launch.fresh_timings_ns)
     print("Run", run.id, output.provenance().workflow.reuse)
     print("Selection", chosen.id)
     if toolchain is None:
@@ -62,17 +64,18 @@ def example(work, toolchain):
     p.pack(target, work / "copy", snapshot=pin)
     recipient = px.open(work / "copy")
     result = recipient.verify(
-        target.id, snapshot=pin, require_support=True, handoff=True, lean=toolchain, include="paths"
+        target.id, snapshot=pin, require_support=True, handoff=True, toolchain=toolchain, include="paths"
     )
     print("Statement", target.id, result.support)
     print("Proof", proof.id)
     print("Snapshot", pin)
-    print("After withdrawal", p.what_if(withdraw=[sample], snapshot=pin).conclusions)
+    change = px.Retraction(root=sample, reason="Sensor calibration questioned")
+    print("Arguments at risk", p.preview_change(change, snapshot=pin).lost_arguments)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", type=Path, help="A new directory")
-    parser.add_argument("--lean", type=Path, help="Trusted Lean 4.37.0 toolchain")
+    parser.add_argument("--toolchain", type=Path, help="Trusted Lean 4.37.0 toolchain")
     args = parser.parse_args()
-    example(args.work.resolve(), args.lean)
+    example(args.work.resolve(), args.toolchain)

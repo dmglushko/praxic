@@ -7,78 +7,71 @@ from pathlib import Path
 
 from .assessment import SCHEMA, GateError, report
 from .pool import Pool, _freeze
-from .project import Discredit, File, Ref, Retraction, Selection
+from .project import Discredit, File, Ref, Retraction, Run, Selection
 from .records import require
 from .store import Error, canonical
 
-OPERATIONS = frozenset(
-    [
-        "describe",
-        "snapshot",
-        "find",
-        "get",
-        "file",
-        "label",
-        "status",
-        "review",
-        "verify",
-        "trace",
-        "impact",
-        "what_if",
-        "preview_change",
-        "capture",
-        "provenance",
-        "reinterpret",
-        "discredit",
-        "plan",
-        "pool_plan",
-        "prepare_pool",
-        "open_pool",
-        "publish_pool",
-        "preview",
-        "history",
-        "configure",
-        "launch",
-        "run_report",
-        "run_outputs",
-        "run_file",
-        "experiment",
-        "from_runs",
-        "manifest",
-        "preview_selection",
-        "select",
-        "legend",
-        "state",
-        "assume",
-        "reference",
-        "note",
-        "accept",
-        "support",
-        "retract",
-        "object",
-        "draft",
-        "justify",
-        "resolve",
-        "external",
-        "prove",
-        "proof_source",
-        "preview_export",
-        "export_evidence",
-        "verify_bundle",
-        "verify_export",
-        "pack",
-        "check_handoff",
-        "diff",
-        "reproduce",
-        "lean.export",
-        "lean.check_drafts",
-        "lean.import_project",
-        "lean.source",
-        "lean.aliases",
-        "read_file",
-        "lean.agree",
-    ]
-)
+# (project access, execution, project requirement). Export targets and
+# scratch directories count as writes even when the source stays unchanged.
+OPERATIONS = {
+    key: (access, execution, project)
+    for access, execution, project, names in (
+        ("read", "never", "none", "describe verify_bundle"),
+        (
+            "read",
+            "never",
+            "existing",
+            (
+                "snapshot find get file status review trace impact what_if preview_change "
+                "provenance open_pool preview history run_report run_outputs manifest preview_selection "
+                "legend proof_source preview_export verify_export check_handoff diff lean.source "
+                "lean.aliases read_file"
+            ),
+        ),
+        ("read", "if_toolchain", "existing", "verify"),
+        ("read", "always", "none", "lean.check_drafts"),
+        (
+            "write",
+            "never",
+            "create",
+            "capture plan pool_plan experiment state assume reference note",
+        ),
+        (
+            "write",
+            "never",
+            "existing",
+            (
+                "label reinterpret discredit prepare_pool publish_pool configure run_file from_runs "
+                "select accept support retract object draft justify resolve external export_evidence "
+                "pack lean.export lean.agree"
+            ),
+        ),
+        ("write", "always", "create", "lean.import_project"),
+        ("write", "always", "existing", "launch prove reproduce"),
+    )
+    for key in names.split()
+}
+_GATES = {"review", "verify", "verify_export", "verify_bundle"}
+_JSON_TYPES = {str: "string", bool: "boolean", int: "integer", list: "array", dict: "object"}
+
+
+def envelope(operation, result=None, exit_code=0, causes=()):
+    return report(
+        {
+            "schema": SCHEMA,
+            "operation": operation,
+            "exit_code": exit_code,
+            "causes": list(causes),
+            "result": result,
+        }
+    )
+
+
+def _assessment(operation, result):
+    data = {
+        k: v for k, v in result.items() if k not in {"schema", "operation", "exit_code", "causes"}
+    }
+    return envelope(operation or result.operation, data, result.exit_code, result.causes)
 
 
 def _wire(value):
@@ -88,6 +81,8 @@ def _wire(value):
             "directory": str(value.directory),
             "status": value.status(),
         }
+    if isinstance(value, Run) and value.launch is not None:
+        return {"kind": "manager_run", **_wire(value.launch)}
     if isinstance(value, Ref):
         row = value.record
         data = {"kind": row.kind, "id": value.id}
@@ -117,10 +112,7 @@ def _wire(value):
 
 def failure(exc, operation=None):
     if isinstance(exc, GateError):
-        # A transfer may fail inside verification of one of its selected roots.
-        if operation and operation != exc.result.operation:
-            return report({**exc.result, "operation": operation})
-        return exc.result
+        return _assessment(operation, exc.result)
     code = (
         exc.code
         if isinstance(exc, Error)
@@ -163,6 +155,7 @@ def failure(exc, operation=None):
         "manager_timeout",
         "external_required",
         "archived_engine",
+        "pool_busy",
     }:
         status = 4
     elif code in {
@@ -189,6 +182,8 @@ def failure(exc, operation=None):
         "duplicate_key",
         "reproduction_failed",
         "occurrence_discredited",
+        "plan_unavailable",
+        "experiment_drift",
     }:
         status = 3
     elif code in {
@@ -205,14 +200,14 @@ def failure(exc, operation=None):
         status = 1
     else:
         status = 2
+    if getattr(exc, "result", {}).get("outcome") == "incomplete":
+        status = 4
     cause = {"code": code, "message": str(exc)}
     if hasattr(exc, "details"):
         cause["details"] = exc.details
     if hasattr(exc, "diagnostics"):
         cause["diagnostics"] = exc.diagnostics
-    return report(
-        {"schema": SCHEMA, "operation": operation, "exit_code": status, "causes": [cause]}
-    )
+    return envelope(operation, getattr(exc, "result", None), status, [cause])
 
 
 def _method(project, operation):
@@ -229,6 +224,11 @@ def _parameters(project, name):
             (k, v)
             for k, v in inspect.signature(_freeze).parameters.items()
             if v.default is not inspect.Parameter.empty
+        )
+    if name in _GATES:
+        params = {k: v for k, v in params.items() if k not in ("require_support", "require_fresh")}
+        params["require"] = inspect.Parameter(
+            "require", inspect.Parameter.KEYWORD_ONLY, default=None
         )
     return params
 
@@ -290,39 +290,56 @@ def _types(operation, key, param):
     return (str,)
 
 
-def _validate(project, operation, args):
-    params = _parameters(project, operation)
-    missing = {k for k, p in params.items() if p.default is inspect.Parameter.empty} - args.keys()
-    extra = args.keys() - params.keys()
-    require(not missing, f"Missing arguments: {sorted(missing)}", "invalid_request")
-    require(not extra, f"Unknown arguments: {sorted(extra)}", "invalid_request")
-    for key, value in args.items():
-        param = params[key]
-        if value is None and param.default is None:
-            continue
-        types = _types(operation, key, param)
-        require(type(value) in types, f"Invalid type for {key}", "invalid_request")
-        if isinstance(value, list) and key != "fields":
-            kind = dict if key in {"stages", "tasks", "classes"} else str
-            require(
-                all(isinstance(v, kind) for v in value), f"Invalid {key} entry", "invalid_request"
-            )
-        if key in {"names", "targets", "resolve", "env", "partitions"}:
-            require(
-                all(isinstance(v, str) for v in value.values()),
-                f"Invalid {key} mapping",
-                "invalid_request",
-            )
-        if key in {
-            "toolchain",
-            "lean",
-            "path",
-            "directory",
-            "destination",
-            "cwd",
-            "manifest",
-        } and isinstance(value, str):
-            require(value.strip() and "\0" not in value, f"Invalid {key}", "invalid_request")
+def _argument(name, key, param):
+    types = [_JSON_TYPES[t] for t in _types(name, key, param)]
+    if param.default is None:
+        types.append("null")
+    spec = {"types": types}
+    if "array" in types and key != "fields":
+        spec["items"] = "object" if key in {"stages", "tasks", "classes"} else "string"
+    if key in {"names", "targets", "resolve", "env", "partitions"} or (
+        name == "lean.import_project" and key == "reasoning"
+    ):
+        spec["values"] = "string"
+    if key == "require":
+        spec["choices"] = [None, "supported", "fresh"] if name == "verify" else [None, "supported"]
+    if key == "language":
+        spec["choices"] = ["lean", "restricted"]
+    if key in {
+        "toolchain",
+        "path",
+        "directory",
+        "destination",
+        "cwd",
+        "manifest",
+        "expand",
+        "sharing",
+    }:
+        spec["path"] = True
+    if key == "change":
+        spec["variants"] = {
+            "retract": {"required": ["root", "reason"], "optional": ["replacement"]},
+            "discredit": {"required": ["root", "reason"], "optional": []},
+        }
+    return spec
+
+
+def _definition(project, name):
+    access, execution, source = OPERATIONS[name]
+    params = _parameters(project, name)
+    return {
+        "access": access,
+        "execution": execution,
+        "project": source,
+        "requires_project": source == "existing",
+        "arguments": {k: _argument(name, k, v) for k, v in params.items()},
+        "required": [k for k, p in params.items() if p.default is inspect.Parameter.empty],
+        "defaults": {
+            k: _wire(p.default)
+            for k, p in params.items()
+            if p.default is not inspect.Parameter.empty
+        },
+    }
 
 
 def describe(project, operation=None):
@@ -331,22 +348,80 @@ def describe(project, operation=None):
         "Unknown project operation",
         "invalid_request",
     )
-    result = {}
-    for name in sorted(OPERATIONS) if operation is None else [operation]:
-        params = _parameters(project, name)
-        result[name] = {
-            "required": [k for k, p in params.items() if p.default is inspect.Parameter.empty],
-            "defaults": {
-                k: _wire(p.default)
-                for k, p in params.items()
-                if p.default is not inspect.Parameter.empty
-            },
-        }
-    return report(result)
+    names = sorted(OPERATIONS) if operation is None else [operation]
+    return report({name: _definition(project, name) for name in names})
+
+
+def _type(value):
+    if isinstance(value, dict):
+        return "object"
+    return "null" if value is None else _JSON_TYPES.get(type(value))
+
+
+def _arguments(project, operation, args):
+    definition = _definition(project, operation)
+    missing = set(definition["required"]) - args.keys()
+    extra = args.keys() - definition["arguments"].keys()
+    require(not missing, f"Missing arguments: {sorted(missing)}", "invalid_request")
+    require(not extra, f"Unknown arguments: {sorted(extra)}", "invalid_request")
+    args = dict(args)
+    for key, value in args.items():
+        spec = definition["arguments"][key]
+        valid = _type(value) in spec["types"]
+        if value is not None and valid:
+            if "choices" in spec:
+                valid = value in spec["choices"]
+            if isinstance(value, list) and "items" in spec:
+                valid = all(_type(v) == spec["items"] for v in value)
+            if "values" in spec:
+                valid = all(_type(v) == spec["values"] for v in value.values())
+            if spec.get("path"):
+                valid = value.strip() and "\0" not in value
+        require(valid, f"Invalid {key}, expected {spec}", "invalid_request")
+    if operation in _GATES:
+        gate = args.pop("require", None)
+        args["require_support"] = gate is not None
+        if gate == "fresh":
+            require(
+                args.get("toolchain"), "Fresh verification needs a toolchain", "invalid_request"
+            )
+            args["require_fresh"] = True
+    if operation == "preview_change":
+        change = dict(args["change"])
+        action = change.pop("kind", None)
+        variants = definition["arguments"]["change"]["variants"]
+        require(isinstance(action, str) and action in variants, "Expected retract or discredit")
+        variant = variants[action]
+        required = set(variant["required"])
+        require(required <= change.keys() <= required.union(variant["optional"]), "Invalid change")
+        args["change"] = (Retraction if action == "retract" else Discredit)(**change)
+    return args
+
+
+def _unconfirmed(args, result, exc):
+    # A transport or serialization failure may follow completed work. Do
+    # not retry the method to obtain a better report.
+    info = {"plan": args["root"], "name": args["name"], "outcome": "unknown_outcome"}
+    if isinstance(result, Run):
+        info["id"] = result.id
+        if result.launch:
+            info["submission"] = result.launch.get("submission")
+    return envelope(
+        "launch",
+        info,
+        1,
+        [
+            {
+                "code": "unknown_outcome",
+                "message": f"{type(exc).__name__} during launch. Inspect the submission before any retry.",
+            }
+        ],
+    )
 
 
 def execute(project, request):
-    operation = None
+    operation = result = None
+    launching = False
     try:
         canonical(request)
         require(
@@ -354,40 +429,28 @@ def execute(project, request):
             and set(request) == {"schema", "operation", "args"}
             and request["schema"] == SCHEMA,
             f"Expected {SCHEMA} schema, operation and args",
+            "invalid_request",
+        )
+        require(
+            isinstance(request["operation"], str), "Expected an operation name", "invalid_request"
         )
         operation, args = request["operation"], request["args"]
         require(
-            isinstance(operation, str) and operation in OPERATIONS and isinstance(args, dict),
+            operation in OPERATIONS and isinstance(args, dict),
             "Unknown operation or invalid args",
+            "invalid_request",
         )
-        _validate(project, operation, args)
-        if operation == "preview_change":
-            change = dict(args["change"])
-            action = change.pop("kind", None)
-            require(action in ("retract", "discredit"), "Expected retract or discredit")
-            cls = Retraction if action == "retract" else Discredit
-            try:
-                args = {"change": cls(**change), "snapshot": args["snapshot"]}
-            except TypeError as exc:
-                raise Error("invalid_request", str(exc)) from exc
-        method = _method(project, operation)
-        result = method(**args)
-        if operation in {"review", "verify", "verify_export", "verify_bundle"}:
-            body = result
+        args = _arguments(project, operation, args)
+        launching = operation == "launch"
+        result = _method(project, operation)(**args)
+        if operation in _GATES:
+            body = _assessment(operation, result)
         else:
             data = _wire(result)
             if operation == "get":
                 data["record"] = result.record
-            body = {
-                "schema": SCHEMA,
-                "operation": operation,
-                "exit_code": 0,
-                "causes": [],
-                "result": data,
-            }
+            body = envelope(operation, data)
             if operation == "prove" and data.get("status") != "accepted":
-                # Lean refused the term (3) or ran out of time (4). Either way only
-                # a diagnostic attempt was recorded.
                 cause = {"code": data["status"], "attempt": data["id"], "lean": data.get("code")}
                 body.update(exit_code=3 if data["status"] == "rejected" else 4, causes=[cause])
         try:
@@ -399,6 +462,8 @@ def execute(project, request):
             ) from exc
         return report(body)
     except (Error, OSError, subprocess.TimeoutExpired) as exc:
+        if launching and (result is not None or not isinstance(exc, Error)):
+            return _unconfirmed(args, result, exc)
         return failure(exc, operation)
     except (
         TypeError,
@@ -409,6 +474,8 @@ def execute(project, request):
         RuntimeError,
         ArithmeticError,
     ) as exc:
+        if launching:
+            return _unconfirmed(args, result, exc)
         return failure(
             Error(
                 "internal_error",

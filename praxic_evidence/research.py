@@ -233,7 +233,8 @@ def render(info):
         f"{info['role']} · {info['status']} · saved receipts",
         info["text"],
         info["id"],
-        "Scope  " + (scope if isinstance(scope, str) else json_codec.dumps(scope, ensure_ascii=False)),
+        "Scope  "
+        + (scope if isinstance(scope, str) else json_codec.dumps(scope, ensure_ascii=False)),
     ]
     if info.get("archived"):
         lines.append(archived_line(info["archived"]))
@@ -402,7 +403,9 @@ def _arguments(review):
             for link in review.justifications[key]:
                 if link["id"] in review.live:
                     arguments[link["id"]] = {
-                        "target": key, "justification": link["id"], "evidence": link["evidence"]
+                        "target": key,
+                        "justification": link["id"],
+                        "evidence": link["evidence"],
                     }
     return arguments
 

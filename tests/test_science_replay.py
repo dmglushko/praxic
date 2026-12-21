@@ -91,7 +91,7 @@ class ReplayPreflight(unittest.TestCase):
             self.assertEqual(caught.exception.code, "corrupt")
         run = cli(self.root, self.root, self.h, "--snapshot", snap)
         self.assertEqual(run.returncode, 5)
-        self.assertEqual(json.loads(run.stderr)["error"], "snapshot_mismatch")
+        self.assertEqual(json.loads(run.stdout)["causes"][0]["code"], "snapshot_mismatch")
 
 
 @unittest.skipUnless(os.environ.get("PRAXIC_LEAN_TOOLCHAIN"), "optional Lean 4.37.0 replay")
@@ -218,7 +218,7 @@ class RealReplay(unittest.TestCase):
             self.root, self.tc, self.downstream, "--snapshot", self.snapshot, "--require-supported"
         )
         self.assertEqual(run.returncode, 0, run.stderr)
-        audit = json.loads(run.stdout)
+        audit = json.loads(run.stdout)["result"]
         self.assertTrue(audit["ok"])
         self.assertTrue(audit["pinned"])
         self.assertEqual(audit["provenance"], "fresh_lean_replay")
@@ -253,7 +253,7 @@ class RealReplay(unittest.TestCase):
         self.assertEqual(self.g[self.rejected["id"]]["kind"], "lean_attempt")
         run = cli(self.root, self.tc, self.false)
         self.assertEqual(run.returncode, 0, run.stderr)
-        negative = json.loads(run.stdout)
+        negative = json.loads(run.stdout)["result"]
         self.assertTrue(negative["ok"])
         self.assertEqual(negative["replayed_proofs"], 0)
         self.assertFalse(negative["live"]["supported"])
@@ -274,10 +274,10 @@ class RealReplay(unittest.TestCase):
         before = inventory(self.root)
         pin = cli(self.root, self.tc, self.h, "--snapshot", self.snapshot)
         self.assertEqual(pin.returncode, 5)
-        self.assertEqual(json.loads(pin.stderr)["error"], "snapshot_mismatch")
+        self.assertEqual(json.loads(pin.stdout)["causes"][0]["code"], "snapshot_mismatch")
         run = cli(self.root, self.tc, self.downstream)
         self.assertEqual(run.returncode, 4, run.stderr)
-        audit = json.loads(run.stdout)
+        audit = json.loads(run.stdout)["result"]
         self.assertFalse(audit["ok"])
         self.assertTrue(audit["recorded"]["supported"])
         paths = {p["id"]: p for p in audit["proofs"]}

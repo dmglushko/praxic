@@ -247,7 +247,9 @@ def verify(view, row, *, details=(), require_support=False, resolve=None, audit_
         "integrity": "unconfirmed",
         "reproduction": "not_run",
         "provenance": "unconfirmed",
-        "measurements": "unconfirmed" if row["kind"] in {"result", selection.KIND} else "not_requested",
+        "measurements": "unconfirmed"
+        if row["kind"] in {"result", selection.KIND}
+        else "not_requested",
         "support": "unconfirmed",
         "supported": False,
         "blockers": [],

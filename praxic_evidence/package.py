@@ -180,7 +180,7 @@ def _derive(project, key, pin):
         "~~~",
         "",
         (
-            "Use --lean with a trusted toolchain for fresh proof replay. Reproduce a saved "
+            "Use --toolchain with a trusted toolchain for fresh proof replay. Reproduce a saved "
             "local computation only on a new copy. An external experiment needs a separate audit."
         ),
         "",

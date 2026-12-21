@@ -15,6 +15,12 @@ from tests.cli import run_cli
 from tests.record_damage import record_db
 
 
+def payload(answer):
+    return {
+        k: v for k, v in answer.items() if k not in {"operation", "schema", "exit_code", "causes"}
+    }
+
+
 class Example(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -92,8 +98,9 @@ class VerifyTest(Example):
         pin = p.snapshot()
         before = self.tree(p.root)
         self.assertFalse(p.verify(self.group, snapshot=pin).supported)
-        with patch("praxic_evidence.selection.load", side_effect=AssertionError), patch(
-            "subprocess.Popen", side_effect=AssertionError
+        with (
+            patch("praxic_evidence.selection.load", side_effect=AssertionError),
+            patch("subprocess.Popen", side_effect=AssertionError),
         ):
             checked = p.verify(reading, snapshot=pin, require_support=True)
             self.assertEqual(checked.value, 15)
@@ -103,9 +110,12 @@ class VerifyTest(Example):
             self.assertIn("csv_roster", checked.checked)
             self.assertNotIn("selection_members", checked.checked)
             self.assertNotIn("coverage", checked)
-            self.assertEqual(checked, self.cli(
-                "verify", reading.id, "--snapshot", pin, "--require", "supported"
-            ))
+            self.assertEqual(
+                payload(checked),
+                self.cli("verify", reading.id, "--snapshot", pin, "--require", "supported")[
+                    "result"
+                ],
+            )
         self.assertEqual(self.tree(p.root), before)
         p.retract(self.roster, reason="bad roster")
         with record_db(self.store) as db:
@@ -138,7 +148,7 @@ class VerifyTest(Example):
         with self.assertRaises(TypeError):
             p.verify(self.group)
         with self.assertRaises(px.Error):
-            p.verify(self.group, snapshot=pin, lean="absent")
+            p.verify(self.group, snapshot=pin, toolchain="absent")
         self.freeze(p.root)
         before = self.tree(p.root)
         with patch("subprocess.Popen", side_effect=AssertionError):
@@ -148,7 +158,7 @@ class VerifyTest(Example):
             self.assertEqual(checked.integrity, "verified")
             self.assertEqual(checked.not_run, ["lean", "numerical_reproduction"])
             args = ["verify", self.table.id, "--snapshot", pin]
-            self.assertEqual(self.cli(*args), p.verify(self.table, snapshot=pin))
+            self.assertEqual(self.cli(*args)["result"], payload(p.verify(self.table, snapshot=pin)))
             self.assertIn("integrity verified", run_cli(p.root, *args).stdout)
             stale = self.cli("verify", self.group.id, "--snapshot", "0" * 64)
             self.assertEqual(stale["causes"][0]["code"], "snapshot_mismatch")
@@ -193,7 +203,7 @@ class VerifyTest(Example):
             result = self.cli("verify", root, "--snapshot", pin)
             self.assertEqual(result["exit_code"], 5)
             self.assertEqual(result["causes"][0]["code"], code)
-            self.assertFalse(result["supported"])
+            self.assertFalse(result["result"]["supported"])
             self.assertEqual(p.snapshot(), pin)
 
     def test_cache_hit_and_original_acquisition(self):
@@ -366,8 +376,8 @@ class VerifyExportTest(Example):
         self.assertEqual(
             self.cli(
                 "verify-export", self.dest, *(k.id for k in self.roots), "--snapshot", self.pin
-            ),
-            result,
+            )["result"],
+            payload(result),
         )
         self.assertEqual(result.integrity, "verified")
         self.assertEqual(result.measurements, "verified")
@@ -461,7 +471,8 @@ class BundleTest(Example):
             before = self.tree(self.dest)
             checked = px.verify_bundle(roots, self.dest, snapshot=pin)
             self.assertEqual(
-                checked, self.cli("verify-bundle", self.dest, selected.id, "--snapshot", pin)
+                payload(checked),
+                self.cli("verify-bundle", self.dest, selected.id, "--snapshot", pin)["result"],
             )
             self.assertEqual(checked.integrity, "verified")
             self.assertEqual(checked.measurements, "verified")

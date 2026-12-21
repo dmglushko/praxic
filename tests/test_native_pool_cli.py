@@ -62,7 +62,8 @@ class PoolCommands(unittest.TestCase):
     def cli(self, *args, code=0):
         proc = run_cli(self.project, "--json", "--study", "trial", "pool", *args)
         self.assertEqual(proc.returncode, code, proc.stderr or proc.stdout)
-        return json.loads(proc.stderr if code == 2 else proc.stdout)
+        reply = json.loads(proc.stdout)
+        return reply["causes"][0] if code == 2 else reply["result"]
 
     def prepare(self):
         self.plan.write_text(json.dumps(self.config))
@@ -136,7 +137,7 @@ class PoolCommands(unittest.TestCase):
         (job,) = report["jobs"]
         self.assertEqual(job["worker_command"][0], str(python))
         self.assertEqual((job["job_id"], job["completed"]), (412, 2))
-        worker = json.loads((self.spool / "slurm/412.log").read_text())
+        worker = json.loads((self.spool / "slurm/412.log").read_text())["result"]
         self.assertEqual(job["worker_tokens"], [worker["worker"]])
         self.assertFalse(self.project.exists())
         self.assertFalse((self.spool / ".praxic").exists())
@@ -154,7 +155,7 @@ class PoolCommands(unittest.TestCase):
             self.assertEqual(result["tasks"]["first"]["children"], ["child"])
             expected.write_text('["first"]')
             error = self.cli("collect", self.spool, "--expected", expected, code=2)
-            self.assertEqual(error["error"], "incomplete_graph")
+            self.assertEqual(error["code"], "incomplete_graph")
         self.assertEqual(_snapshot(self.spool), before)
 
         hidden.rename(self.project)
@@ -192,7 +193,7 @@ class PoolCommands(unittest.TestCase):
             timeout=30,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(json.loads(proc.stdout)["failed_attempts"], 1)
+        self.assertEqual(json.loads(proc.stdout)["result"]["failed_attempts"], 1)
         self.assertEqual(self.cli("recover", self.spool)["status"], "unknown_outcome")
         self.assertEqual(self.cli("local", self.spool, code=1)["status"], "unknown_outcome")
         report = self.cli("retry", self.spool, "first", "--reason", "No external effects")
@@ -209,14 +210,14 @@ class PoolCommands(unittest.TestCase):
         self.assertEqual(held["launch"], [])
         self.assertEqual(held["remaining_allocations"], 2)
         args = ["reconcile", self.spool, report["unknown"][0], "--reason", "Job never accepted"]
-        self.assertEqual(self.cli(*args, code=2)["error"], "usage")
+        self.assertEqual(self.cli(*args, code=2)["code"], "usage")
         self.assertEqual(self.cli(*args, "--not-submitted")["state"], "NOT_SUBMITTED")
         self.assertEqual(self.cli("plan", self.spool)["launch"], ["cpu"])
 
     def test_malformed_plan_fails_before_launch(self):
         self.plan.write_text('{"run_id":"missing"}')
         result = self.cli("prepare", self.plan, self.spool, code=2)
-        self.assertEqual(result["error"], "invalid_plan")
+        self.assertEqual(result["code"], "invalid_plan")
         self.assertFalse(self.spool.exists())
 
     def test_device_assignment_is_verifiable_without_gpu_access(self):
