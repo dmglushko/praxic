@@ -9,8 +9,8 @@ The command and record designs below are suggestions. For current behavior see
 ### 1. Check and export empirical evidence offline
 
 Implemented in [D46 to D49](../decisions.md#d46-verify-empirical-evidence-at-an-independent-inventory-pin).
-See [verification](../core.md#verify-empirical-evidence-offline) and
-[transfers](../core.md#transfer-selected-files) for project-backed and
+See [verification](../agents.md#check-a-finding) and
+[transfers](../agents.md#share-and-reproduce) for project-backed and
 self-contained checks. The original request follows.
 
 Researchers wrote their own scripts to match exported files and readings

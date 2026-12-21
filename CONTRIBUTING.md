@@ -33,7 +33,7 @@ Keep tests compatible with standard-library `unittest`. For text commands,
 the test depends on startup, stdin or isolation across calls. To lint,
 run `ruff check praxic_evidence tests examples`. Packaging uses setuptools.
 
-Run optional real Lean checks on a [supported host](docs/lean-projects.md#lean-release-and-sandbox) with
+Run optional real Lean checks on a [supported host](docs/lean.md#lean-release-and-sandbox) with
 `PRAXIC_LEAN_TOOLCHAIN=/path/to/lean-4.37.0-linux python3 -m unittest discover -s tests`.
 Without this setting the toolchain-dependent tests skip. Optional evidence and
 instrument tests have separate switches. The [field trial guide](examples/engines/README.md)

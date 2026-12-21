@@ -1,76 +1,9 @@
 # Bind files, inspect plans and reproduce runs
 
-Use the [project client](core.md) to bind files to scopes, inspect a plan,
+Use the [project client](agents.md) to bind files to scopes, inspect a plan,
 launch it, or repeat a completed run on a scratch copy. Pass the file
-handle directly in stage inputs to keep the scientific dependency.
-
-## Run two stages and check a reading offline
-
-Run this block with Python 3.11+ on Linux from a trusted checkout or with
-Praxic installed. It creates a temporary project and needs no example files,
-network or Lean. The first stage splits a captured file into two outputs.
-The second reads both under local names and writes a CSV.
-
-```python
-import sys
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from praxic_evidence import client as px
-
-with TemporaryDirectory() as work:
-    src = Path(work) / "src"
-    src.mkdir()
-    (src / "counts").write_text("17 25")
-    (src / "split.py").write_text("""
-from pathlib import Path
-a, b = Path("raw").read_text().split()
-Path("first").write_text(a)
-Path("second").write_text(b)
-""")
-    (src / "combine.py").write_text("""
-from pathlib import Path
-total = sum(int(Path(name).read_text()) for name in ("left", "right"))
-Path("summary.csv").write_text(f"trial,count\\n1,{total}\\n")
-""")
-    root = Path(work) / "project"
-    p = px.open(root, study="counts")
-    raw = p.capture(src / "counts", scope="batch")
-    python = [sys.executable, "-I", "-B", "-S"]
-    split = px.Stage("split", {
-        "name": "split", "code": ["split.py"], "argv": [*python, "split.py"],
-        "inputs": {"raw": raw}, "outputs": ["first", "second"],
-    })
-    combine = px.Stage("combine", {
-        "name": "combine", "code": ["combine.py"], "argv": [*python, "combine.py"],
-        "inputs": {"left": {"step": "split", "output": "first"},
-                   "right": {"step": "split", "output": "second"}},
-        "outputs": ["summary.csv"],
-    })
-    plan = p.plan("Total counts", stages=[split, combine], scope="batch", cwd=src)
-    run = plan.run("first")
-    summary = run.file("combine", "summary.csv")
-    group = p.select(summary, fields={"total": px.column("count", unit="items")},
-                     csv={"keys": [{"column": "trial", "type": "integer"}],
-                          "filters": [{"column": "trial", "in": [1]}]})
-    pin = p.snapshot()
-    reader = px.open(root)
-    checked = reader.verify(group["total[1]"].id, snapshot=pin, require_support=True)
-    assert checked.value == 42
-    assert reader.verify(group.id, snapshot=pin).supported
-    change = px.Retraction(root=raw, reason="Calibration questioned")
-    effect, = p.preview_change(change, snapshot=pin).stage_effects
-    assert effect.stages.split.effect == "direct"
-    assert effect.stages.combine.path == [raw.id, "split", "combine"]
-    assert reader.snapshot() == pin
-    print(checked.value)
-```
-
-See [offline verification](core.md#verify-empirical-evidence-offline) for a received copy.
-The example prints `42` and removes the project on exit. On a trusted copy,
-reopening the selection checks its saved readings against the CSV at the
-given inventory pin. This does not establish that the program is correct
-or authenticate a sender's indexes. Keep the selection ID and pin separately
-when handing off a persistent project.
+handle directly in stage inputs to keep the scientific dependency. The guide has a
+[complete two-stage example](agents.md#run-an-experiment).
 
 ## Bind an existing input
 
@@ -221,7 +154,7 @@ classes, source digests and the decision digest. `executables` checks the
 declared runtimes for both initial and future tasks. The preview leaves
 dynamic task discovery and actual hardware availability to the workers.
 
-The [public launch report](core.md#inspect-a-launch) distinguishes recovered
+The [public launch report](agents.md#launch-outcomes) distinguishes recovered
 work, cache hits, confirmed failures and unknown outcomes. The lower-level
 `bindings.launch(plan, name, **kwargs)` returns the manager-run ID. Keyword arguments go
 to `Experiment.run`. Both engines accept `timeout`. Fixed graphs accept

@@ -228,7 +228,7 @@ evidence of alternative arguments on affected claims. Keep file presence
 distinct from a successful integrity check.
 
 Two requests can use the same generator. Allow a
-[digest lookup](agents.md#find-the-studies-behind-a-file-version) to find all
+[digest lookup](agents.md#trace-and-find) to find all
 references, including in another study. Keep the specific request ID on each
 match. The calibration tests in revision `d50d0d5` changed the working script,
 retrieved the original version and followed its claims. Lookups scan the
@@ -243,7 +243,7 @@ can be a premise of another proof. Keep proof records separate so that two
 derivations of the same statement can have different dependencies. Withdrawing
 one assumption can leave a second path intact. Check the proof again on a
 transferred project and use an independently recorded inventory digest to
-account for withdrawals. See the [science guide](science.md).
+account for withdrawals. See the [guide](agents.md#draw-a-conclusion).
 
 ## D16. Keep scientific reuse independent of the selected manager
 
@@ -321,7 +321,7 @@ that assumption before scheduling work across machines.
 Let researchers write ordinary Lean and import generated modules when they need
 Praxic observations. Give every declaration its own immutable record, including
 intermediate lemmas. Follow the elaborated type and proof separately. A
-[worked example](lean-projects.md) traces a conclusion through a helper theorem
+[worked example](lean.md) traces a conclusion through a helper theorem
 to three workers. Withdrawing the interpretation leaves the numerical
 observation and its proof intact.
 
@@ -370,7 +370,7 @@ untouched.
 
 The same aggregate finding survived through an alternative proof that omitted
 checks of the individual components. A single supported flag could therefore
-answer the wrong question. [Review](core.md) distinguishes a statement, a
+answer the wrong question. [Review](agents.md#check-a-finding) distinguishes a statement, a
 particular proof or application, and additional required findings. Each root
 has its own support calculation at the same pin. Preserve the cost of checking
 all upstream alternatives in the selected replay scope. A fresh check of a
@@ -417,7 +417,7 @@ its negation; an unsuccessful tactic has no such meaning. See the
 [negative control](../tests/test_core.py).
 
 An imported target can require carrying earlier modules, including unrelated
-declarations. The [export](exchange.md) lists these files. Existing exports
+declarations. The [export](lean.md#write-your-own-files) lists these files. Existing exports
 keep their original rendering so their recorded bytes remain checkable. Revisit
 module extraction if the carried files repeatedly prevent sharing. Extracting
 isolated declarations without changing their meaning is untested.
@@ -518,7 +518,7 @@ Local queries trust local lookups, while `verify` and rebuild reconstruct
 lookups independently from canonical records. Computing a pin still scans all
 eligible IDs on snapshot requests. Legacy loose-file directories fail with
 `legacy_store` (use `8b3fae0` to inspect them; no automatic migration). See
-[storage.md](storage.md#rejected-designs) for rejected designs, deferred
+the [D28 companion](decisions/D28-storage-design.md) for rejected designs, deferred
 optimizations and full lab measurements, and
 [architecture.md](architecture.md#storage-and-identity) for recovery rules.
 
@@ -575,7 +575,7 @@ source or scheduler files.
 
 **Status:** Active (extended by [D33](#d33-reuse-a-read-only-base-across-draft-checks))
 
-[Draft checks](exchange.md#try-several-proofs-or-group-known-targets) compile
+[Draft checks](lean.md#try-drafts) compile
 the base once for several alternatives, return compiler messages and leave no
 records. Import and replay always rebuild all local modules cleanly and run the
 kernel and inspector.
@@ -591,7 +591,7 @@ cross-project reuse only if every input to elaboration can be accounted for.
 
 **Status:** Active
 
-A [Python draft session](exchange.md#adapt-a-proof-after-each-diagnostic)
+A [Python draft session](lean.md#try-drafts)
 builds the captured base once and checks each alternative in a fresh sandbox
 with a real candidate file, preventing a rejected draft from leaving files for
 its successor. Import and replay have no access to the session.
@@ -879,7 +879,7 @@ as for statement verification, then check each selected artifact, the whole
 producing run and the staged inputs of both sides of reuse. Use the existing
 selection checker and scientific support rules. Preserve intact history when
 a decision removes support. Keep runtime execution and Lean outside this read.
-See [offline verification](core.md#verify-empirical-evidence-offline).
+See [offline verification](agents.md#check-a-finding).
 
 ## D47. Name exported bytes by digest and entries by scientific ID
 
@@ -904,7 +904,7 @@ verification reads so sibling outputs, cache sources and roster evidence
 travel with the selection. Compare the exact directory contents. Show
 transfer sizes and unrelated metadata exposure before export. This format
 serves offline checks only. It grants no new support to a different project.
-See [self-contained transfers](core.md#transfer-without-a-source-project).
+See [self-contained transfers](agents.md#share-and-reproduce).
 
 ## D50. Publish decisions against the checked inventory
 
@@ -960,7 +960,7 @@ producer. Report both separately, with timings only for fresh stages.
 A lost worker or lost response can conceal completed work. Preserve
 submission identity where known. Distinguish a known publication with an
 unreadable receipt from an unconfirmed launch. Never retry
-a call to recover a response. See the [contract](core.md#use-the-same-operations-through-json).
+a call to recover a response. See the [contract](agents.md#json-interface).
 
 ## D55. Explain stage dependencies while keeping plan-wide blocking
 
@@ -973,7 +973,7 @@ Incomplete receipts and unresolved expansions cannot establish independence.
 Keep the conservative plan-wide rule. A path explains exposure, without
 predicting a replacement's bytes, cache eligibility or scientific validity.
 Revisit narrower support after comparing proposed substitutions with actual
-runs. See [stage effects](core.md#understand-stage-effects).
+runs. See [stage effects](agents.md#correct-the-record).
 
 ## Deferred ideas
 

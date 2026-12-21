@@ -44,7 +44,7 @@ After the first half-life the controller advances two half-lives when the
 measured difference exceeds 8 mK and one otherwise. Follow the measurements
 through 64, 16, 4 and 2 mK. Each new decision cites the preceding measurement.
 The final statement says the last file reports exactly 2 mK. It stays a
-Hypothesis until Lean checks it. With a [Lean release](../../docs/lean-projects.md#lean-release-and-sandbox):
+Hypothesis until Lean checks it. With a [Lean release](../../docs/lean.md#lean-release-and-sandbox):
 
 ```sh
 echo h0 > "$project/term.lean"

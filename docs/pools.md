@@ -449,6 +449,42 @@ check, `pool reconcile "$queue" NAME --job-id NUMBER --reason TEXT` records
 a confirmed ID. Use `--not-submitted` in place of `--job-id NUMBER` only
 when the scheduler confirms no job was accepted.
 
+## Operate a queue
+
+Keep the project local. Run launch, accounting and cancellation commands on the host named
+in the queue's [controller file](pool-slurm.md#coordinate-launchers).
+Use the evidence host for `pool prepare`, `pool publish` and
+`pool inspect`. To [save a pool as an experiment](experiments.md#save-a-native-pool),
+run `pool save PLAN.json --text TEXT --scope SCOPE` on that host. Use
+`pool prepare-saved PLAN_ID DIRECTORY --run-id NAME` to stage the saved
+materials for cluster workers. The shared directory contains a frozen plan and a worker
+journal. Use `pool plan`, `pool status` and `pool collect --expected FILE`
+for read-only checks. Compare the expected task IDs and outputs, inspect
+failed and zero-work jobs and retain all attempts. Use `pool sync` explicitly
+to refresh Slurm accounting. Use the original revision for experimental
+version 1 pool queues. Version 2 records the worker's chosen reservations
+and pins the execution defaults in the plan. Investigate `unknown_outcome`
+before [retrying](#reuse-and-failures), even if the storage budget
+prevented capture of the interrupted command's diagnostics. A retry cannot
+restore the private state of a retired `local_to` allocation. In a
+`fail_fast` pool, check that every failure can be retried before
+authorizing any retries.
+Use `science configure PLAN_ID --settings pool.json` to retarget a saved
+pool. Both `pool submit` and an explicit `slurm` option in
+[reproduction](experiments.md#save-a-native-pool) can request Slurm jobs.
+Use `pool publish DIRECTORY --partial`
+for a snapshot of successful branches. Keep failed attempts' captures in
+the handoff too. Offline inspection replays the whole journal. If an
+older partial snapshot lacks those references, republish from its queue.
+A `grant_timeout` means a shortened reservation expired before a usable
+extension arrived. Check the attempt and its repeatability before retrying.
+A decision cut short by worker walltime can retry without repeating its
+successful command. A decision that uses its full `expand_timeout` fails.
+Use `pool extend DIRECTORY
+--max-allocations N --reason TEXT` before resuming an exhausted allocation
+budget. Use `pool cancel DIRECTORY --reason TEXT` to stop new claims and
+drain workers, adding `--force` to interrupt running commands.
+
 ## Publish and verify
 
 While the study runs, use `praxic --root "$project" pool publish "$queue"
@@ -467,7 +503,7 @@ error can be retried without executing the workflow. Preserve the queue until
 publication succeeds. The returned `id` identifies a `manager_run`. Its
 `nodes` contain artifact and attempt IDs. Use `praxic --root "$project" read
 ARTIFACT_ID` for bytes or select a successful output with
-[`Science.file_result`](science.md). A [comparison](comparison-table.md)
+[`run.file`](agents.md#get-data). A [comparison](comparison-table.md)
 rechecks the actual producer and never counts a hit as a new repetition.
 
 `pool inspect` reconstructs the recorded graph using only the local store.
@@ -475,4 +511,4 @@ It checks resource accounting, claim ownership, timings, file hashes, cache
 links and Slurm totals. It never imports or evaluates the decision code.
 A receipt describes what was accepted. An independent expected inventory
 is still needed to detect omitted scientific work. For a transferred project,
-also use an [independently supplied snapshot pin](agents.md#review-a-handoff).
+also use an [independently supplied snapshot pin](agents.md#check-a-finding).

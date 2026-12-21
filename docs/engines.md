@@ -1,6 +1,6 @@
 # Run a file graph locally
 
-Try the [self-contained two-stage example](bindings.md#run-two-stages-and-check-a-reading-offline)
+Try the [self-contained two-stage example](agents.md#run-an-experiment)
 to run a plan and check a CSV reading with Python alone.
 
 For dynamic branches, reusable allocations and Slurm, see
@@ -8,8 +8,7 @@ For dynamic branches, reusable allocations and Slurm, see
 
 The [midpoint example](../examples/science/workflow.py) has two workers
 compute partial sums. A third combines them. A named result from that file
-becomes a premise of a Lean proof. Start with [the walkthrough](science.md#start-with-a-computed-result),
-then [save a plan](experiments.md), [choose a policy](policies.md) or
+becomes a premise of a Lean proof. Then [save a plan](experiments.md), [choose a policy](policies.md) or
 [compare recorded runs](comparison-table.md).
 
 Praxic schedules the graph on one Linux host using Python's standard library.
@@ -193,4 +192,4 @@ original adapters and Slurm fixtures are at commit `1693c41`. See
 
 A digest can detect a change relative to a trusted record. It cannot prove
 who ran a process. Keep a separate inventory digest when transferring a
-conclusion and [replay the proofs](science.md#verify-a-handoff).
+conclusion and [replay the proofs](lean.md#check-proofs-again).

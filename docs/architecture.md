@@ -52,9 +52,9 @@ pin while checking its own evidence. The source connection detects commits
 and a file identity check detects replacement before returning a report.
 Verification checks bytes for the selected evidence. A handoff check
 also checks the whole archive and its summaries. Neither repairs the source.
-Use [rebuild](agents.md#review-a-handoff) to create a checked working copy.
+Use [rebuild](agents.md#check-a-finding) to create a checked working copy.
 
-An [exact correction preview](core.md#preview-an-exact-correction) also
+An [exact correction preview](agents.md#correct-the-record) also
 reconstructs the pinned records. Only the private database accepts the
 hypothetical decision. The preview compares support before and after that
 append and discards the database. Publication on the source requires an
@@ -66,16 +66,14 @@ recover the last commit. Readers open the source read-only. This format
 does not open or convert the old `.praxic/records/` directory. Inspect
 those studies with revision `8b3fae0`. Never mix layouts.
 
-The [graph storage guide](storage.md) separates
-[rejected designs](storage.md#rejected-designs) from
-[deferred optimizations](storage.md#deferred-optimizations) and
-explains which checks to use on a received project.
+See [rejected and deferred storage designs](decisions/D28-storage-design.md)
+before changing this layout.
 
 ## Core boundary
 
-The [project client](core.md) translates handles to record IDs.
+The [project client](agents.md) translates handles to record IDs.
 `protocol` uses the same operation definitions for [JSON discovery and
-validation](core.md#use-the-same-operations-through-json). `assessment`
+validation](agents.md#json-interface). `assessment`
 selects roots and reads the scientific fixed point. Each assessment has a
 bounded `EvidenceView` for verified blobs and parsed sources. Independent
 replay passes have independent views. `selection` recomputes readings,
@@ -212,13 +210,13 @@ specific observation. Selecting a decimal from a file preserves the JSON
 pointer, scale and rounding rule. These are reapplied to the source bytes
 when the observation is checked.
 
-An [assumption](science.md) can cite a named paper version and locator. It
-stays unchecked. A hypothesis gains the role of conclusion when Lean accepts
+An [assumption](agents.md#draw-a-conclusion) needs a recorded decision that accepts
+it on trust or on evidence, such as a cited source. It stays unproven. A hypothesis gains the role of conclusion when Lean accepts
 a proof of its formal proposition. The statement ID remains unchanged.
 A single proof term for one statement becomes a generated one-theorem Lean
 project, so every proof takes the project route below.
 
-For [ordinary Lean projects](lean-projects.md), a project record pins the
+For [ordinary Lean projects](lean.md), a project record pins the
 source files, toolchain, generated bindings and inspection report. Each
 declaration has its own record. Its references resolve within that project
 version. An authored theorem also has a statement, a proof and a justification
@@ -233,9 +231,9 @@ until nothing changes. This allows multiple proofs and prevents a cycle
 from supporting itself. A withdrawal blocks use of its target. It leaves
 historical deductions intact. Notes carry no proof authority.
 
-The [handoff tools](handoff.md) distinguish a forward dependency query from
+The [review tools](agents.md#trace-and-find) distinguish a forward dependency query from
 a preview of which conclusions would lose all support. For an independent
-review use the [inventory pin and explicit Lean replay](science.md#verify-a-handoff).
+review use the [inventory pin and explicit Lean replay](lean.md#check-proofs-again).
 The replay checks the mathematical deductions again. A verified proof
 can still describe a poor model, an inaccurate solver or an incomplete study.
 
@@ -262,7 +260,7 @@ Every other record depends on its parents. `trace` follows prerequisites.
 proof keeps their status unchanged. An incomplete export can omit entire
 paths. Coverage of unobserved work is unknown.
 
-The [file queries](agents.md#find-the-studies-behind-a-file-version) keep
+The [file queries](agents.md#trace-and-find) keep
 file digests distinct from record IDs. Looking up a digest starts at every
 visible record that declares those bytes. It can therefore span distinct
 executions and studies. A quick presence check reports missing files

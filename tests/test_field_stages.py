@@ -49,7 +49,7 @@ class Stages(unittest.TestCase):
     def test_package_snapshot_excludes_studies_and_pilot(self):
         target = self.run_dir / "distribution"
         lab.snapshot(target)
-        self.assertTrue((target / "docs/science.md").is_file())
+        self.assertTrue((target / "docs/agents.md").is_file())
         self.assertTrue((target / "praxic_evidence/cli.py").is_file())
         self.assertFalse((target / "docs/decisions.md").exists())
         self.assertFalse((target / "examples").exists())

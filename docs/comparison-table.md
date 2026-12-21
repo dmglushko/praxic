@@ -65,7 +65,7 @@ Default worker observations omit the hostname. Requiring it later yields
 `eligible = 0` with reasons. The earlier results stay linked to their original
 table. Pass a complete policy snapshot. Only its `comparison` section affects
 this decision. Placement, recording and reuse were settled at execution time.
-Use [the proof API](science.md#use-the-general-api) to check a deduction.
+Use [a Lean proof](lean.md) to check a deduction.
 
 ## Choose the controls explicitly
 

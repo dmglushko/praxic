@@ -1,6 +1,6 @@
 # Reproduce the Poisson experiments
 
-[Local execution](../../docs/engines.md) · [Science API](../../docs/science.md)
+[Local execution](../../docs/engines.md) · [Guide](../../docs/agents.md)
 
 The shortest path is to inspect the saved handoff. A fresh five-mesh study
 runs with the local Praxic runner and needs the Poisson programs, three
@@ -81,7 +81,7 @@ the [independent intervals](../science/external_bounds.py) and both
 withdrawal orders. This requires the exact original mesh and field hashes.
 The unchecked model correspondence and the exact rounding calculation are
 described in [the derivation](../science/slab_integral.py). Use
-[the midpoint example](../../docs/science.md#start-with-a-computed-result)
+[the midpoint example](../science/workflow.py)
 for a three-step, single-host trial without Poisson.
 
 ## Check local parallel execution
@@ -174,7 +174,7 @@ meshes. Use the independent integral analysis for claims about the field.
   [hwloc](../../docs/instruments/hwloc.md) on the host, a
   [Spack](../../docs/instruments/spack.md) manifest at `spack/manifest.json`
   bound to the exact solver and [ReFrame](../../docs/instruments/reframe.md)
-  in `reframe/venv`. [Lean 4.37.0](../../docs/lean-projects.md#lean-release-and-sandbox)
+  in `reframe/venv`. [Lean 4.37.0](../../docs/lean.md#lean-release-and-sandbox)
   is in `lean/lean-4.37.0-linux`. `PRAXIC_LEAN_TOOLCHAIN` overrides this
   location for `study.sh`.
 - The grouped sweep checks the pinned runner sources in

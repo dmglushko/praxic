@@ -19,8 +19,8 @@ from tests.cli import cli_process
 class GuideTest(unittest.TestCase):
     def test_self_contained_two_stage_example(self):
         root = Path(__file__).resolve().parents[1]
-        guide = (root / "docs/bindings.md").read_text()
-        section = guide.split("## Run two stages", 1)[1]
+        guide = (root / "docs/agents.md").read_text()
+        section = guide.split("## Run an experiment", 1)[1]
         script = section.split("```python\n", 1)[1].split("```", 1)[0]
         output = subprocess.check_output([sys.executable, "-c", script], cwd=root, text=True)
         self.assertEqual(output.strip(), "42")

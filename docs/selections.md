@@ -6,7 +6,7 @@ A proof, a Lean export or a reviewer can cite any one reading. The group
 record lists the members under display names, in a fixed order, with the
 coverage that was checked.
 
-Use the [project client](core.md) or `praxic --root project select ID --spec spec.json`.
+Use the [project client](agents.md) or `praxic --root project select ID --spec spec.json`.
 The specification holds `fields` and optional `case`, `csv` and `expected_sha256`.
 A trusted digest rejects an unexpected version before publishing any readings.
 
@@ -116,7 +116,7 @@ description as `csv`. The two filters must both match.
 }
 ```
 
-See the [runnable CSV example](bindings.md#run-two-stages-and-check-a-reading-offline)
+See the [runnable CSV example](agents.md#run-an-experiment)
 for the corresponding field and member lookup.
 
 ### Parsing
@@ -276,7 +276,7 @@ identity. The parents are the file and, when declared, the roster file.
 `metric` defaults to the column name. Like a unit, it is part of the
 reading, unlike the field name.
 
-For a received project, use [pinned verification](core.md#verify-empirical-evidence-offline)
+For a received project, use [pinned verification](agents.md#check-a-finding)
 to check the inventory, archived evidence and decisions for the entire group.
 
 ## What is checked on every read

@@ -1,11 +1,11 @@
 # Save an experiment and revisit it
 
-Try the [self-contained two-stage example](bindings.md#run-two-stages-and-check-a-reading-offline)
+Try the [self-contained two-stage example](agents.md#run-an-experiment)
 to run a plan and check a CSV reading with Python alone.
 
 An experiment can start with a runnable plan or with a report from work
 already done. A plan captures the computation before the first submission.
-A [measurement table](science.md#connect-a-workflow) records which actual
+A [measurement table](comparison-table.md) records which actual
 runs supply a set of results. Both appear as **Experiment** in the project
 catalog. Only a plan has `saved_plan=true`.
 
@@ -47,7 +47,7 @@ analysis. An artifact ID identifies bytes and provenance alone.
 
 In a fresh Python process this is enough to find the plan, run it and extract
 a Result. Catalog entries show roles and current support according to stored
-records. Use [independent replay](science.md#verify-a-handoff) to check the
+records. Use [independent replay](lean.md#check-proofs-again) to check the
 proof history.
 
 ```python
@@ -111,7 +111,7 @@ still requires that allocation.
 For a JSON output without `case_id`, `plan.result` uses the successful
 manager-run ID. For an exact decimal, a nested array or a file containing
 floating-point tokens, use `plan.file` followed by
-[`g.measure`](science.md#read-a-decimal-from-an-existing-result).
+`g.measure`, or [`p.select`](agents.md#get-data) in the project client.
 
 Use `g.retract(plan.id, reason=...)` to withdraw this plan. The old runs
 and files remain inspectable. Results selected through the plan lose

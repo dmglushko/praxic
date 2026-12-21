@@ -40,7 +40,7 @@ inspector in its own sandbox, keep one executable in Python process memory and
 set `LEAN_SYSROOT=/lean` inside the sandbox. Rebuild each distinct project from
 source. Use its build order to replay every local module, even those unrelated
 to the requested theorem. Keep kernel replay and dependency inspection in
-separate processes. The [project guide](../lean-projects.md#what-replay-checks)
+separate processes. The [project guide](../lean.md#check-proofs-again)
 describes the boundary around trusted libraries.
 
 On one Linux host under WSL with Lean 4.37.0 and Python 3.14, the median
@@ -82,7 +82,7 @@ only within each experiment.
   kernel checks on every submission. A fresh audit started empty. Reuse must
   account for source edits, changes to transitive imports and toolchain
   changes. Each project's goal matches must be recomputed.
-  [Group known targets](../exchange.md#try-several-proofs-or-group-known-targets)
+  [Group known targets](../lean.md#write-your-own-files)
   in one project. Revisit reuse if rebuilding earlier modules dominates
   sequential work and independent replay reproduces each report after edits and
   failures. See [D23](../decisions.md#d23-bind-lean-targets-and-groups-in-a-versioned-export)
