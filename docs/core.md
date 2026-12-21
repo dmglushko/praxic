@@ -306,6 +306,9 @@ except px.Error as error:
 | 4 | Incomplete check, such as an unavailable toolchain |
 | 5 | Integrity failure, wrong target or pin mismatch |
 
+Both `trace` and `science trace` return 5 for a stale snapshot. A failed
+manager returns 1. JSON flags require booleans. A null verification
+toolchain requests an offline check. Malformed stages return 2.
 Malformed CSV data, failed coverage and unusable selections return 3.
 A failed Lean build with no verdict returns 4. A missing blob linked from
 an existing file or a handoff for a different root returns 5.

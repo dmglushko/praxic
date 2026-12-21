@@ -396,6 +396,11 @@ class WorkflowBindingTest(Base):
             bindings.launch(plan, "broken")
         error = caught.exception
         self.assertEqual(error.code, "manager_failed")
+        p = client.open(self.g.store.root, study=self.g.study)
+        failed = p.request(dict(
+            schema=client.SCHEMA, operation="launch", args={"root": plan.id, "name": "another"}
+        ))
+        self.assertEqual((failed.exit_code, failed.causes[0].code), (1, "manager_failed"))
         json.dumps(error.diagnostics)
         [submission] = error.diagnostics["submissions"]
         self.assertTrue(submission["plan"])
@@ -412,7 +417,7 @@ class WorkflowBindingTest(Base):
             self.assertEqual(bindings._stream(view, step["execution"], "stderr"), stderr)
         [failure] = submission["failures"]
         self.assertIn("log", failure)
-        self.assertEqual(plan.history()[0]["failures"], [failure["id"]])
+        self.assertIn([failure["id"]], [row["failures"] for row in plan.history()])
 
 
 class ReproduceTest(Base):

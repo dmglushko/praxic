@@ -54,6 +54,7 @@ explicitly chose not to decide or build yet under
 - [D49](#d49-carry-the-complete-pin-with-only-the-blobs-used-by-empirical-checks):
   Send the full pinned inventory with only the blobs needed for offline checks.
 - [D50](#d50-publish-decisions-against-the-checked-inventory): Check decisions inside the transaction and require explicit trust.
+- [D51](#d51-validate-request-shapes-before-dispatch): Classify malformed arguments separately from execution and integrity failures.
 
 ### Storage and identity
 
@@ -895,6 +896,15 @@ Apply D21 to both authoring APIs. New assumptions need explicit trust or
 nonempty evidence. Keep historical implicit trust readable. Identical
 authoring refers to the same record, including its existing decisions.
 Revisit if repeated evaluations need independent identities.
+
+## D51. Validate request shapes before dispatch
+
+Malformed stage objects caused internal errors. String flags silently
+enabled options and discovery advertised a null toolchain that validation
+rejected. Validate the argument set and JSON types before dispatch and
+accept the advertised defaults. Keep domain checks next to their data.
+Use the same exit classification for both CLI entry points. A failed
+manager is an operational failure. A stale pin is an integrity failure.
 
 ## Deferred ideas
 

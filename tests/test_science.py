@@ -317,7 +317,7 @@ class ScienceTest(unittest.TestCase):
                 query(key, snapshot=snapshot)
             self.assertEqual(failure.exception.code, "snapshot_mismatch")
         run = run_cli(earlier, "science", "trace", key, "--snapshot", snapshot)
-        self.assertEqual(run.returncode, 2)
+        self.assertEqual(run.returncode, 5)
         self.assertEqual(json.loads(run.stderr)["error"], "snapshot_mismatch")
 
     def test_read_only_cli(self):

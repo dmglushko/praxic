@@ -204,6 +204,35 @@ class CoreTest(unittest.TestCase):
                     ):
                         operation(self.claim, snapshot=pin, **{"require_support": True, **bad})
 
+    def test_discovered_defaults_and_invalid_arguments(self):
+        p = self.p
+        pin = p.snapshot()
+        args = {**p.describe("verify").verify.defaults, "root": self.claim.id, "snapshot": pin}
+        self.assertEqual(p.request(dict(schema=px.SCHEMA, operation="verify", args=args)).exit_code, 0)
+        plan = dict(text="bad", cwd=str(self.home), scope="x")
+        for operation, args in [
+            *(("plan", {**plan, "stages": [stage]}) for stage in (
+                {}, None, {"id": "test", "step": {}, "other": 1}, {"id": [], "step": {}},
+            )),
+            ("plan", {**plan, "stages": [], "policy": {"other": 1}}),
+            ("state", dict(text="bad", scope="x", proposition="True", lean="false")),
+            ("assume", dict(text="bad", scope="x", proposition="True", lean="false")),
+            ("verify", dict(root=self.claim.id, snapshot=pin, handoff="false")),
+            ("find", {"query": []}),
+            ("trace", {"root": self.file.id, "files": 1}),
+            ("publish_pool", {"directory": "missing", "partial": "false"}),
+        ]:
+            with self.subTest(operation=operation, args=args):
+                reply = p.request(dict(schema=px.SCHEMA, operation=operation, args=args))
+                self.assertEqual(reply.exit_code, 2, reply)
+        self.assertEqual(p.snapshot(), pin)
+
+    def test_trace_exit_code_agrees_on_stale_pin(self):
+        for command in (["trace"], ["science", "trace"]):
+            result = run_cli(self.p.root, "--json", *command, self.claim.id, "--snapshot", "0" * 64)
+            self.assertEqual(result.returncode, 5)
+            self.assertIn("snapshot_mismatch", result.stdout + result.stderr)
+
     def test_api_cli_gates_and_preflight(self):
         p = self.p
         methods = self.cli("api", "--describe")["result"]

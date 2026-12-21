@@ -487,6 +487,7 @@ class Science:
     ):
         require(nonempty(text), "Describe the statement separately from its formal proposition")
         _scope(scope)
+        require(type(raw) is bool, "lean must be a boolean")
         refs = _proposition_refs(proposition, raw)
         for key in refs:
             _same_scope(typed(self.store, key, "result"), scope)

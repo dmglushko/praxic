@@ -52,7 +52,7 @@ class ReplayPreflight(unittest.TestCase):
             self.assertFalse(audit["live"]["supported"])
             with self.assertRaises(Error):
                 g.replay(self.a, toolchain=self.root)
-        self.assertEqual(cli(self.root, self.root, self.h, "--require-supported").returncode, 1)
+        self.assertEqual(cli(self.root, self.root, self.h, "--require-supported").returncode, 3)
         self.assertEqual(inventory(self.root), before)
 
     def test_repeated_status_queries_are_pure(self):
@@ -90,7 +90,7 @@ class ReplayPreflight(unittest.TestCase):
                 g.replay(self.h, toolchain=self.root)
             self.assertEqual(caught.exception.code, "corrupt")
         run = cli(self.root, self.root, self.h, "--snapshot", snap)
-        self.assertEqual(run.returncode, 2)
+        self.assertEqual(run.returncode, 5)
         self.assertEqual(json.loads(run.stderr)["error"], "snapshot_mismatch")
 
 
@@ -273,10 +273,10 @@ class RealReplay(unittest.TestCase):
         self.assertEqual(mixed["lean_runs"], 3)
         before = inventory(self.root)
         pin = cli(self.root, self.tc, self.h, "--snapshot", self.snapshot)
-        self.assertEqual(pin.returncode, 2)
+        self.assertEqual(pin.returncode, 5)
         self.assertEqual(json.loads(pin.stderr)["error"], "snapshot_mismatch")
         run = cli(self.root, self.tc, self.downstream)
-        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertEqual(run.returncode, 4, run.stderr)
         audit = json.loads(run.stdout)
         self.assertFalse(audit["ok"])
         self.assertTrue(audit["recorded"]["supported"])

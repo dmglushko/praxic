@@ -526,11 +526,11 @@ def main(argv=None):
         else:
             print(json_codec.dumps(result, indent=2, ensure_ascii=False))
         if command == "science" and args["action"] == "prove":
-            return int(result["status"] != "accepted")
+            return {"accepted": 0, "rejected": 3}.get(result["status"], 4)
         if command == "science" and args["action"] == "replay":
-            return int(
-                not result["ok"] or (args["require_supported"] and not result["live"]["supported"])
-            )
+            if not result["ok"]:
+                return 4
+            return 3 if args["require_supported"] and not result["live"]["supported"] else 0
         if command == "pool":
             return pool_cli.exit_code(args["action"], result)
         if command == "flow" and args["action"] == "run":
@@ -545,11 +545,12 @@ def main(argv=None):
         RecursionError,
         subprocess.TimeoutExpired,
     ) as exc:
-        if hasattr(exc, "operation"):
-            from .protocol import failure
+        from .protocol import failure
 
-            print(canonical(failure(exc, exc.operation)).decode())
-            return 2
+        response = failure(exc, getattr(exc, "operation", None))
+        if hasattr(exc, "operation"):
+            print(canonical(response).decode())
+            return response.exit_code
         code = (
             exc.code
             if isinstance(exc, Error)
@@ -558,4 +559,4 @@ def main(argv=None):
             else "invalid_data"
         )
         print(json_codec.dumps({"error": code, "message": str(exc)}), file=sys.stderr)
-        return 2
+        return response.exit_code

@@ -279,6 +279,16 @@ class Lean:
         )
 
 
+def _policy(value):
+    if isinstance(value, dict):
+        try:
+            return Policy(**value)
+        except TypeError as exc:
+            raise Error("invalid_request", f"Invalid policy: {exc}") from exc
+    require(value is None or isinstance(value, Policy), "Expected a policy")
+    return value
+
+
 class Project:
     def __init__(self, root, *, study="default"):
         self.root = Path(root).resolve()
@@ -481,6 +491,10 @@ class Project:
         max_proofs=None,
     ):
         """Verify a pinned finding, file Result, selection or manager run."""
+        require(
+            all(type(flag) is bool for flag in (handoff, audit_external, require_fresh)),
+            "Use boolean flags",
+        )
         key = self._id(root)
         options = self._review_args(include, target, refutes, require_support, also)
         with self._verified(snapshot) as checked:
@@ -587,7 +601,10 @@ class Project:
         )
 
     def plan(self, text, *, stages, scope, cwd, policy=None, jobs=None, stage_seconds=120) -> Plan:
-        stages = [dispatch.Stage(**s) if isinstance(s, dict) else s for s in stages]
+        try:
+            stages = [dispatch.Stage(**s) if isinstance(s, dict) else s for s in stages]
+        except TypeError as exc:
+            raise Error("invalid_request", f"Invalid stage: {exc}") from exc
         require(all(isinstance(s, dispatch.Stage) for s in stages), "Expected workflow stages")
         raw = [dispatch.Stage(s.id, self._ids(s.step), s.probes) for s in stages]
         plan = self._science.plan(
@@ -596,7 +613,7 @@ class Project:
             scope=scope,
             cwd=cwd,
             jobs=jobs,
-            policy=Policy(**policy) if isinstance(policy, dict) else policy,
+            policy=_policy(policy),
             stage_seconds=stage_seconds,
         )
         return Plan(self, plan.id)
@@ -617,7 +634,7 @@ class Project:
                 cwd=cwd,
                 classes=classes,
                 allocation_limit=allocation_limit,
-                policy=Policy(**policy) if isinstance(policy, dict) else policy,
+                policy=_policy(policy),
                 **options,
             )
         except TypeError as exc:
@@ -667,7 +684,7 @@ class Project:
             jobs=jobs,
             allocation_limit=allocation_limit,
             stage_seconds=stage_seconds,
-            policy=Policy(**policy) if isinstance(policy, dict) else policy,
+            policy=_policy(policy),
             pool=pool,
         )
         return Plan(self, plan.id)

@@ -190,7 +190,17 @@ def failure(exc, operation=None):
         "occurrence_discredited",
     }:
         status = 3
-    elif code in {"internal_error", "io_error", "launch_failed", "run_failed", "workflow_failed"}:
+    elif code in {
+        "internal_error",
+        "io_error",
+        "launch_failed",
+        "run_failed",
+        "workflow_failed",
+        "manager_failed",
+        "stage_failed",
+        "execution_failed",
+        "unknown_outcome",
+    }:
         status = 1
     else:
         status = 2
@@ -209,6 +219,110 @@ def _method(project, operation):
     return getattr(owner, operation.split(".")[-1])
 
 
+def _parameters(project, name):
+    params = inspect.signature(_method(project, name)).parameters
+    if name == "pool_plan":
+        # The public API forwards these optional settings to the pool recipe.
+        params = {k: v for k, v in params.items() if v.kind != inspect.Parameter.VAR_KEYWORD}
+        params.update(
+            (k, v)
+            for k, v in inspect.signature(_freeze).parameters.items()
+            if v.default is not inspect.Parameter.empty
+        )
+    return params
+
+
+def _types(operation, key, param):
+    if type(param.default) is bool:
+        return (bool,)
+    if type(param.default) is int or key in {
+        "jobs",
+        "stage_seconds",
+        "size",
+        "allocation_limit",
+        "max_proofs",
+        "max_allocations",
+        "max_compute_seconds",
+        "max_storage_bytes",
+    }:
+        return (int,)
+    if key in {"scope", "origin"}:
+        return (str, dict)
+    if key == "include":
+        return (list, str)
+    if key == "fields":
+        return (dict, list)
+    if key in {
+        "roots",
+        "also",
+        "withdraw",
+        "digests",
+        "selections",
+        "using",
+        "evidence",
+        "about",
+        "required_for",
+        "runs",
+        "stages",
+        "tasks",
+        "classes",
+        "candidates",
+        "sources",
+        "runtimes",
+        "cache_slots",
+    }:
+        return (list,)
+    if key in {
+        "resolve",
+        "env",
+        "names",
+        "targets",
+        "groups",
+        "pool",
+        "slurm",
+        "csv",
+        "policy",
+        "partitions",
+    } or (operation == "lean.import_project" and key == "reasoning"):
+        return (dict,)
+    return (str,)
+
+
+def _validate(project, operation, args):
+    params = _parameters(project, operation)
+    missing = {k for k, p in params.items() if p.default is inspect.Parameter.empty} - args.keys()
+    extra = args.keys() - params.keys()
+    require(not missing, f"Missing arguments: {sorted(missing)}", "invalid_request")
+    require(not extra, f"Unknown arguments: {sorted(extra)}", "invalid_request")
+    for key, value in args.items():
+        param = params[key]
+        if value is None and param.default is None:
+            continue
+        types = _types(operation, key, param)
+        require(type(value) in types, f"Invalid type for {key}", "invalid_request")
+        if isinstance(value, list) and key != "fields":
+            kind = dict if key in {"stages", "tasks", "classes"} else str
+            require(
+                all(isinstance(v, kind) for v in value), f"Invalid {key} entry", "invalid_request"
+            )
+        if key in {"names", "targets", "resolve", "env", "partitions"}:
+            require(
+                all(isinstance(v, str) for v in value.values()),
+                f"Invalid {key} mapping",
+                "invalid_request",
+            )
+        if key in {
+            "toolchain",
+            "lean",
+            "path",
+            "directory",
+            "destination",
+            "cwd",
+            "manifest",
+        } and isinstance(value, str):
+            require(value.strip() and "\0" not in value, f"Invalid {key}", "invalid_request")
+
+
 def describe(project, operation=None):
     require(
         operation is None or (isinstance(operation, str) and operation in OPERATIONS),
@@ -217,15 +331,7 @@ def describe(project, operation=None):
     )
     result = {}
     for name in sorted(OPERATIONS) if operation is None else [operation]:
-        params = inspect.signature(_method(project, name)).parameters
-        if name == "pool_plan":
-            # The public API forwards these optional settings to the pool recipe.
-            params = {k: v for k, v in params.items() if v.kind != inspect.Parameter.VAR_KEYWORD}
-            params.update(
-                (k, v)
-                for k, v in inspect.signature(_freeze).parameters.items()
-                if v.default is not inspect.Parameter.empty
-            )
+        params = _parameters(project, name)
         result[name] = {
             "required": [k for k, p in params.items() if p.default is inspect.Parameter.empty],
             "defaults": {
@@ -252,48 +358,8 @@ def execute(project, request):
             isinstance(operation, str) and operation in OPERATIONS and isinstance(args, dict),
             "Unknown operation or invalid args",
         )
-        for flag in (
-            "require_support",
-            "require_fresh",
-            "self_contained",
-            "audit_external",
-            "handoff",
-            "record_failure",
-            "raw",
-            "files",
-            "by_digest",
-        ):
-            if flag in args:
-                require(type(args[flag]) is bool, f"{flag} must be a boolean")
-        for key in (
-            "roots",
-            "also",
-            "withdraw",
-            "selections",
-            "using",
-            "evidence",
-            "about",
-            "required_for",
-            "runs",
-            "stages",
-            "tasks",
-            "classes",
-        ):
-            if key in args:
-                require(isinstance(args[key], list), f"{key} must be an array")
-        for key in ("resolve", "names", "targets", "groups", "pool", "slurm"):
-            if key in args and args[key] is not None:
-                require(isinstance(args[key], dict), f"{key} must be an object")
-        if operation == "verify" and "lean" in args:
-            require(
-                isinstance(args["lean"], str) and args["lean"].strip(),
-                "Supply a Lean toolchain path",
-            )
+        _validate(project, operation, args)
         method = _method(project, operation)
-        try:
-            inspect.signature(method).bind(**args)
-        except TypeError as exc:
-            raise Error("invalid_request", str(exc)) from exc
         result = method(**args)
         if operation in {"review", "verify", "verify_export", "verify_bundle"}:
             body = result

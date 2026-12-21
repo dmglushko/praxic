@@ -123,7 +123,7 @@ class RealScienceTest(unittest.TestCase):
 
         # The order of --using decides which premise is h0.
         code, refused = prove("⟨h1, h0⟩")
-        self.assertEqual((code, refused["status"]), (1, "rejected"))
+        self.assertEqual((code, refused["status"]), (3, "rejected"))
         self.assertEqual(g[refused["id"]]["kind"], "lean_attempt")
         self.assertEqual(g.status(key)["role"], "Hypothesis")
         code, checked = prove("⟨h0, h1⟩")
