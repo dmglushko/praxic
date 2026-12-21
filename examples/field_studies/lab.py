@@ -26,7 +26,10 @@ def snapshot(source):
     for name in ("docs", "praxic_evidence"):
         for path in (ROOT / name).rglob("*"):
             # The decision log discusses the pilot and later assignments.
-            if path == ROOT / "docs/decisions.md":
+            if (
+                path == ROOT / "docs/decisions.md"
+                or ROOT / "docs/decisions" in path.parents
+            ):
                 continue
             if path.suffix in {".md", ".py", ".lean"} and path.is_file():
                 dest = source / path.relative_to(ROOT)
