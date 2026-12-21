@@ -103,6 +103,42 @@ When a selection cannot be rechecked, inspect `p.get(id, raw=True).record` or
 `p.legend(id, raw=True)` for the recorded values. Neither checks the source
 bytes. A normal selection lookup still rechecks the readings.
 
+## Preview an exact correction
+
+Use the same study, inventory pin and reason for the preview and publication.
+The reason is part of the decision ID. A reinterpretation acknowledges
+specific withdrawals. Repeating one of them leaves it usable. A different
+reason creates another withdrawal and can block that interpretation too.
+
+```python
+pin = p.snapshot()
+change = px.Retraction(root=file, reason="Wrong units", replacement=corrected_file)
+impact = p.preview_change(change, snapshot=pin)
+print(impact.decision, impact.already_recorded, impact.newly_blocked_readings)
+print(impact.newly_blocked_interpretations, impact.lost_arguments)
+# After reviewing the impact, publish explicitly.
+record = p.retract(file, reason=change.reason, replacement=corrected_file, snapshot=pin)
+assert record.id == impact.decision
+```
+
+Omit `replacement` for a simple withdrawal. Use `px.Discredit(root=file,
+reason="Failed calibration")` and `p.discredit` for an acquisition. The
+preview rebuilds a private inventory, checks saved receipts and reports
+each lost or surviving argument by justification ID, including separate
+uses of one proof. Survivors cover the whole inventory. Inspect `issues`
+for already unavailable evidence. The preview never runs a prover or worker.
+`what_if` simulates omissions and cannot predict a specific decision.
+
+```sh
+praxic --root copy preview-change retract "$file" --reason "Wrong units" --replacement "$fixed" --snapshot "$pin"
+praxic --root copy preview-change discredit "$file" --reason "Failed calibration" --snapshot "$pin"
+```
+
+The JSON operation is `preview_change`. Pass `snapshot` and a `change` object
+with `kind` (`retract` or `discredit`), `root`, `reason` and optionally
+`replacement` for a retraction. The separate `retract` and `discredit`
+commands take the same arguments after the action.
+
 ## Verify empirical evidence offline
 
 Use a full file Result, selection or manager run ID and an inventory pin

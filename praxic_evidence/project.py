@@ -22,7 +22,7 @@ from .inspection import EvidenceView
 from .policy import Policy
 from .pool import Pool, Task, WorkerClass
 from .records import nonempty, require
-from .science import _ROLES, Science, _Review
+from .science import _CHANGE, _DISCREDIT, _ROLES, Science, _Review
 from .store import Error, canonical
 
 _ID = re.compile("[0-9a-f]{64}")
@@ -128,6 +128,19 @@ class Proof(Ref):
 
 class Decision(Ref):
     pass
+
+
+@dataclass(frozen=True)
+class Retraction:
+    root: Ref | str
+    reason: str
+    replacement: Ref | str | None = None
+
+
+@dataclass(frozen=True)
+class Discredit:
+    root: File | str
+    reason: str
 
 
 class Reading(Ref):
@@ -573,6 +586,29 @@ class Project:
                 *(self._id(k) for k in withdraw), digests=digests, snapshot=snapshot
             )
         )
+
+    def preview_change(self, change: Retraction | Discredit, *, snapshot):
+        """Evaluate one exact decision in a private reconstruction of the pinned project."""
+        from .research import decision_effects
+
+        require(isinstance(change, (Retraction, Discredit)), "Supply a Retraction or Discredit")
+        key = self._id(change.root)
+        self._id(snapshot)
+        g = self._science
+        with g.store._simulation(snapshot) as scratch:
+            before = _Review(scratch, snapshot)
+            if isinstance(change, Retraction):
+                replacement = self._id(change.replacement) if change.replacement is not None else None
+                kind = _CHANGE
+                fields, parents = Science(scratch, study=g.study)._retraction(
+                    key, change.reason, replacement
+                )
+            else:
+                kind = _DISCREDIT
+                fields, parents = bindings._discredit(before, key, change.reason)
+            before._assess(before.view.records)
+            candidate = scratch.add(kind, g.study, fields, parents=parents)
+            return report(decision_effects(before, _Review(scratch), candidate))
 
     def capture(self, path, *, scope, origin=None, key=None, text=None) -> File:
         item = bindings.capture_file(

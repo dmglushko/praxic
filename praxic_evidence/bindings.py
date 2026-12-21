@@ -401,21 +401,26 @@ def discredit(science, file_id, *, reason, snapshot=None):
     and every plan, run output or experiment that staged it. A different
     acquisition with identical bytes is unaffected. History stays readable.
     """
-    require(nonempty(reason), "Explain why the source is discredited", "invalid_argument")
     with science.store.batch():
         review = _review(science, snapshot)
-        row = typed(review.view, file_id, _FILE)
-        occurrence, producer = _occurrence(review.view, row["artifact"])
-        fields = {
-            "target": occurrence,
-            "file": file_id,
-            "reason": reason,
-            "propagation": PROPAGATION,
-            "snapshot": review.view.snapshot,
-        }
-        if producer is not None:
-            fields["producer"] = producer
-        return science.store.add(_DISCREDIT, science.study, fields, parents=[file_id, occurrence])["id"]
+        fields, parents = _discredit(review, file_id, reason)
+        return science.store.add(_DISCREDIT, science.study, fields, parents=parents)["id"]
+
+
+def _discredit(review, file_id, reason):
+    require(nonempty(reason), "Explain why the source is discredited", "invalid_argument")
+    row = typed(review.view, file_id, _FILE)
+    occurrence, producer = _occurrence(review.view, row["artifact"])
+    fields = {
+        "target": occurrence,
+        "file": file_id,
+        "reason": reason,
+        "propagation": PROPAGATION,
+        "snapshot": review.view.snapshot,
+    }
+    if producer is not None:
+        fields["producer"] = producer
+    return fields, [file_id, occurrence]
 
 
 def historic_bytes(science, file_id, *, snapshot=None):

@@ -388,3 +388,47 @@ def what_if(review, keys, digests):
         "conclusions": affected,
         "issues": review.issues,
     }
+
+
+def _arguments(review):
+    """One current argument per justification, including distinct uses of a single proof."""
+    arguments = {}
+    for key in sorted(review.live):
+        for proof in review.proofs.get(key, ()):
+            if review.path_live(proof, review.live):
+                link = proof["justification"]
+                arguments[link] = {"target": key, "proof": proof["id"], "justification": link}
+        if review.objects[key]["kind"] == _ASSUMPTION:
+            for link in review.justifications[key]:
+                if link["id"] in review.live:
+                    arguments[link["id"]] = {
+                        "target": key, "justification": link["id"], "evidence": link["evidence"]
+                    }
+    return arguments
+
+
+def decision_effects(before, after, candidate):
+    """Compare two complete support evaluations, keeping already blocked objects separate."""
+    decision = candidate["id"]
+    already_recorded = decision in before.view.records
+    if already_recorded:
+        after = before
+    else:
+        after._assess(after.view.records)
+    lost = sorted(before.live - after.live)
+    arguments = _arguments(before)
+    remaining = _arguments(after)
+    return {
+        "snapshot": before.view.snapshot,
+        "decision": decision,
+        "candidate": candidate,
+        "already_recorded": already_recorded,
+        "hypothetical": True,
+        "provenance": "recorded_receipts",
+        "lost_objects": lost,
+        "newly_blocked_interpretations": [k for k in lost if before.objects[k]["kind"] == _FILE],
+        "newly_blocked_readings": [k for k in lost if before.objects[k]["kind"] == "result"],
+        "lost_arguments": [arguments[k] for k in sorted(arguments.keys() - remaining.keys())],
+        "surviving_arguments": [remaining[k] for k in sorted(remaining)],
+        "issues": {"before": before.issues, "after": after.issues},
+    }

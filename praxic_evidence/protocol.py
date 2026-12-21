@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .assessment import SCHEMA, GateError, report
 from .pool import Pool, _freeze
-from .project import File, Ref, Selection
+from .project import Discredit, File, Ref, Retraction, Selection
 from .records import require
 from .store import Error, canonical
 
@@ -25,6 +25,7 @@ OPERATIONS = frozenset(
         "trace",
         "impact",
         "what_if",
+        "preview_change",
         "capture",
         "provenance",
         "reinterpret",
@@ -274,6 +275,7 @@ def _types(operation, key, param):
         return (list,)
     if key in {
         "resolve",
+        "change",
         "env",
         "names",
         "targets",
@@ -359,6 +361,15 @@ def execute(project, request):
             "Unknown operation or invalid args",
         )
         _validate(project, operation, args)
+        if operation == "preview_change":
+            change = dict(args["change"])
+            action = change.pop("kind", None)
+            require(action in ("retract", "discredit"), "Expected retract or discredit")
+            cls = Retraction if action == "retract" else Discredit
+            try:
+                args = {"change": cls(**change), "snapshot": args["snapshot"]}
+            except TypeError as exc:
+                raise Error("invalid_request", str(exc)) from exc
         method = _method(project, operation)
         result = method(**args)
         if operation in {"review", "verify", "verify_export", "verify_bundle"}:

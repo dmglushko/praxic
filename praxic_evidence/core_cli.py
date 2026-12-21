@@ -104,7 +104,20 @@ def register(commands):
     p.add_argument("--snapshot", required=True)
     p.add_argument("--selection", action="append", dest="selections", default=[])
     p.add_argument("--resolve", action="append", default=[], metavar="ID=PATH")
-    p = command("what-if", "Preview withdrawing several IDs together")
+    for action, purpose in (("retract", "Withdraw a version"), ("discredit", "Discredit an acquisition")):
+        p = command(action, purpose)
+        p.add_argument("root_id", metavar="ID")
+        p.add_argument("--reason", required=True)
+        p.add_argument("--snapshot")
+        if action == "retract":
+            p.add_argument("--replacement")
+    p = command("preview-change", "Evaluate one exact correction without publishing it")
+    p.add_argument("kind", choices=("retract", "discredit"))
+    p.add_argument("root_id", metavar="ID")
+    p.add_argument("--reason", required=True)
+    p.add_argument("--replacement")
+    p.add_argument("--snapshot", required=True)
+    p = command("what-if", "Simulate omission of several IDs together")
     p.add_argument("withdraw", nargs="*")
     p.add_argument("--digest", action="append", dest="digests", default=[])
     p.add_argument("--snapshot")
@@ -168,6 +181,9 @@ def _request(command, args):
         command = "lean.export" if args.pop("action") == "export" else "lean.import_project"
     if "root_id" in args:
         args["root"] = args.pop("root_id")
+    if command == "preview-change":
+        snapshot = args.pop("snapshot")
+        args = {"snapshot": snapshot, "change": {k: v for k, v in args.items() if v is not None}}
     if "require" in args:
         if args["require"] == "fresh":
             args["require_fresh"] = True

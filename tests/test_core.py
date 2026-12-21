@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -437,6 +438,67 @@ class CoreTest(unittest.TestCase):
         self.assertTrue(diff.value_equal)
         self.assertFalse(diff.readout_equal)
 
+    def test_exact_corrections_on_disposable_copies(self):
+        p = self.p
+        sibling = p._science.file_result(
+            artifact=self.file.artifact.id, text="Second label", scope="test"
+        )
+        other = p.reinterpret(self.file, scope="other", reason="other purpose")
+        independent = p.capture(self.path, scope="test")
+        premise = p.assume("Depends on reading", "True", scope="test")
+        decision = p.support(premise, evidence=[self.v], reasoning="Only if current")
+        surviving = p.accept(premise, reasoning="Independent inspection")
+        pin = p.snapshot()
+        for i, change in enumerate((
+            px.Retraction(self.file, "wrong"),
+            px.Retraction(self.file, "wrong", sibling),
+            px.Discredit(self.file, "bad acquisition"),
+        )):
+            with self.subTest(change=change):
+                with patch.object(store.Store, "batch", side_effect=AssertionError("write")):
+                    preview = p.preview_change(change, snapshot=pin)
+                self.assertEqual(preview.snapshot, pin)
+                self.assertFalse(preview.already_recorded)
+                self.assertEqual(preview.newly_blocked_readings, [self.v.id])
+                self.assertEqual([a.justification for a in preview.lost_arguments], [decision.id])
+                self.assertEqual([a.justification for a in preview.surviving_arguments], [surviving.id])
+                self.assertEqual(p.snapshot(), pin)
+                copy = px.open(shutil.copytree(p.root, self.home / str(i)), study="lab")
+                if isinstance(change, px.Retraction):
+                    result = copy.retract(self.file.id, reason=change.reason,
+                                          replacement=change.replacement, snapshot=pin)
+                else:
+                    result = copy.discredit(self.file.id, reason=change.reason, snapshot=pin)
+                self.assertEqual(result.id, preview.decision)
+                self.assertEqual(result.record, preview.candidate)
+                files = [self.file.id, sibling, other.id, independent.id]
+                self.assertEqual(preview.newly_blocked_interpretations,
+                                 sorted(k for k in files if copy.status(k).status != "available"))
+                self.assertFalse(copy.status(self.v.id).usable)
+
+    def test_repeated_correction_identity_and_cli(self):
+        p = self.p
+        old = p.retract(self.file, reason="withdrawn")
+        successor = p.reinterpret(self.file, reason="fixed", scope="test")
+        pin = p.snapshot()
+        same = p.preview_change(px.Retraction(self.file, "withdrawn"), snapshot=pin)
+        self.assertEqual((same.already_recorded, same.decision, same.lost_objects), (True, old.id, []))
+        new = p.preview_change(px.Retraction(self.file, "different"), snapshot=pin)
+        self.assertEqual(new.newly_blocked_interpretations, [successor.id])
+        self.assertEqual(new, self.cli("--study", "lab", "preview-change", "retract",
+                                      self.file.id, "--reason", "different", "--snapshot", pin)["result"])
+        for change in ({"kind": "retract"}, {"kind": "discredit", "reason": " "}):
+            args = dict(change=dict(change, root=self.file.id), snapshot=pin)
+            reply = p.request(dict(schema=px.SCHEMA, operation="preview_change", args=args))
+            self.assertEqual(reply.exit_code, 2)
+        self.assertEqual(p.snapshot(), pin)
+        self.assertEqual(p.retract(self.file, reason="withdrawn", snapshot=pin).id, old.id)
+        self.assertEqual(p.status(successor).status, "available")
+        self.assertEqual(p.retract(self.file, reason="different", snapshot=pin).id, new.decision)
+        self.assertEqual(p.status(successor).status, "unavailable")
+        with self.assertRaisesRegex(px.Error, "snapshot"):
+            p.preview_change(px.Discredit(self.file, "bad"), snapshot=pin)
+
     def test_decisions_are_local(self):
         p = self.p
         a = p.assume("First", "True", scope="test")
@@ -636,6 +698,16 @@ class ProofTest(unittest.TestCase):
         self.assertFalse(review.drafts[0].grants_support)
         p.retract(decision, reason="unverified")
         self.assertTrue(p.review(goal).drafts[0].source_withdrawn)
+
+    def test_preview_keeps_two_justifications_for_one_proof_distinct(self):
+        p = self.p
+        link = p.justify(self.target, proof=self.proof, reasoning="Second review")
+        preview = p.preview_change(px.Retraction(link, "review withdrawn"), snapshot=p.snapshot())
+        self.assertEqual([a.justification for a in preview.lost_arguments], [link.id])
+        self.assertEqual([a.proof for a in preview.surviving_arguments], [self.proof.id])
+        self.assertNotEqual(preview.surviving_arguments[0].justification, link.id)
+        self.assertEqual(p.retract(link, reason="review withdrawn").id, preview.decision)
+        self.assertTrue(p.review(self.target).supported)
 
     def test_an_independent_route_survives_a_discredit(self):
         p = self.p

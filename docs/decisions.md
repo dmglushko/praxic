@@ -55,6 +55,7 @@ explicitly chose not to decide or build yet under
   Send the full pinned inventory with only the blobs needed for offline checks.
 - [D50](#d50-publish-decisions-against-the-checked-inventory): Check decisions inside the transaction and require explicit trust.
 - [D51](#d51-validate-request-shapes-before-dispatch): Classify malformed arguments separately from execution and integrity failures.
+- [D52](#d52-preview-exact-decisions-in-a-private-inventory): Preview corrections by their full content and compare individual arguments.
 
 ### Storage and identity
 
@@ -905,6 +906,16 @@ rejected. Validate the argument set and JSON types before dispatch and
 accept the advertised defaults. Keep domain checks next to their data.
 Use the same exit classification for both CLI entry points. A failed
 manager is an operational failure. A stale pin is an integrity failure.
+
+## D52. Preview exact decisions in a private inventory
+
+The same omission can describe several decisions with different effects.
+A new reason changes a retraction ID, so a later interpretation may have
+acknowledged only one of them. Use the same candidate fields and storage
+identity as publication in a disposable reconstruction. Compare current
+justifications before and after, even for multiple uses of one proof.
+This costs a full inventory evaluation. Keep omission simulation separate
+and require a distinct, explicit write to publish a decision.
 
 ## Deferred ideas
 
