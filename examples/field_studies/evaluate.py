@@ -42,17 +42,23 @@ def rows(path):
 def handoff(run):
     """Compare both copies to the frozen manifest, including unexpected files."""
     result = transfer(run, "first", "second")
+    config = run / "coordinator/case.json"
+    peer = json.loads(config.read_text()).get("peer") if config.exists() else None
+    if peer:
+        result["peer"] = transfer(run, peer, "second", peer=True)
     if (run / "third").exists():
         result["third"] = transfer(run, "second", "third")
     return result
 
 
-def transfer(run, previous, phase):
-    inventory = json.loads((run / phase / "FROZEN.json").read_bytes())
+def transfer(run, previous, phase, peer=False):
+    manifest = "PEER.json" if peer else "FROZEN.json"
+    inventory = json.loads((run / phase / manifest).read_bytes())
     if not inventory or "REPORT.md" not in inventory:
         raise ValueError("missing frozen report")
-    folders = [f"{previous}/handoff", f"{phase}/inherited"]
-    if phase == "second" and (run / "third").exists():
+    target = "peer" if peer else "inherited"
+    folders = [f"{previous}/handoff", f"{phase}/{target}"]
+    if phase == "second" and (run / "third").exists() and not (run / "second/PEER.json").exists():
         folders.append("third/original")
     for folder in folders:
         root = run / folder

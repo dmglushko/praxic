@@ -5,6 +5,11 @@ approach. Use other tools wherever useful and say which work happened outside Pr
 Read and write study materials only in the assigned workspace. Do not look up earlier solutions,
 other workspaces, private data or the study coordinator's files. Keep the research local.
 
+Check the available CPU affinity and budget. Choose workflow jobs and inner
+thread counts together to avoid oversubscription. Record your settings,
+any competing work you noticed and the peak number of concurrent jobs if
+available. Follow any stricter timing protocol in the assignment.
+
 Put the deliverable in `handoff/`. Include a short `REPORT.md` with the answer, scope and
 limitations, the Praxic project or export, and enough code, evidence and instructions for
 someone else to check the result without this conversation. Identify the source of one

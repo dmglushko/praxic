@@ -133,3 +133,28 @@ fixtures. The original local Orbit, Activity, Pendulum and two Q4 machine
 tables were also recounted during development. These are historical checks.
 Fresh investigators and independent feedback are still needed to evaluate
 usability after a change.
+
+## Electricity
+
+Use the [team protocol](team.md). Check chronological selection, absence of
+future loads, weather independence of the calendar model and genuine use of
+forecast temperatures by the challenger. Check both commits are ancestors of
+the integrated tip and the merged bundle works in an empty repository.
+Inspect the actual workflow graph and placement records. Report requested,
+effective and peak jobs, overlap of research sessions, cache hits, manual
+repairs and redundant work separately. A configured limit alone proves no overlap.
+
+Run these coordinator checks on regular files after inspecting both handoffs.
+Use the private electricity library and case run paths from the team protocol.
+
+```sh
+python3 -B "$tools/electricity.py" score "$library" "$run/second/handoff/"{calendar,weather}.csv
+python3 -B "$tools/electricity.py" check "$library" "$run"
+```
+
+Compare both reports with the independent hourly and daily peak scores and
+decision rule. Inspect whether only July weather inference and dependent
+summaries needed revision. Unchanged temperatures must retain predictions.
+A changed input need not change a tree model's output. Check one revised and
+one unaffected prediction against the frozen model in the sandbox. Grade
+scientific correctness, transfer, workflow reuse and collaboration separately.

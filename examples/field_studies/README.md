@@ -7,8 +7,16 @@ the same [launch prompt](researcher.md) to a fresh researcher for each stage.
 The first researcher [installs Praxic](install.md) and starts with no project.
 The others get the same source version already installed in fresh environments.
 
+The coordinator runs one complete case at a time unless you explicitly request
+parallel cases. It keeps timing measurements separate from other study work.
+This is a coordinator instruction. Separate invocations share no lock.
+
+[Electricity](team.md) starts with two independent researchers working in
+parallel. Reserve two researcher slots for this case. Each installs Praxic.
+
 | Case | A | B | C |
 | --- | --- | --- | --- |
+| Electricity | [Calendar and weather forecasts](cases/electricity/first.md) | [Merge and compare](cases/electricity/second.md) | [Correct the weather](cases/electricity/third.md) |
 | Orbit | [Accuracy versus work and time](cases/orbit/first.md) | [Test a final-reading shortcut](cases/orbit/second.md) | |
 | Activity | [Three models, two populations](cases/activity/first.md) | [Investigate other models](cases/activity/second.md) | [Weight each participant equally](cases/activity/third.md) |
 | Pendulum | [Forecast a hidden disturbance's effects](cases/pendulum/first.md) | [Balance a double pendulum](cases/pendulum/second.md) | [Compare decision latency and balance](cases/pendulum/third.md) |
@@ -42,7 +50,8 @@ python3 -B "$tools/lab.py" setup "$run/second"
 
 The agent host launches researchers. The scripts stage workspaces, freeze
 handoffs and run individual commands. B receives A's handoff in `inherited/`.
-C receives B's in `inherited/` and A's in `original/`. The prior tasks are
+C receives B's in `inherited/` and A's in `original/` except in Electricity,
+where C gets only B's integrated submission. The prior tasks are
 background only. Each transfer has a SHA-256 inventory. Keep private copies
 and all feedback outside the handoffs. Earlier two-stage runs retain their
 original assignments. Never resume one as a new three-stage experiment.
@@ -56,6 +65,13 @@ pip's configured index on cache misses, and records file hashes under
 `distribution/README.md` and `distribution/docs/` for documentation. The optional
 local Lean toolchain is mounted at /lean when present. The host's Praxic
 installation and prior projects are outside the sandbox.
+
+The launcher inherits Linux CPU affinity and leaves BLAS, OpenMP and Lean
+thread counts to the researcher and runtime. Check the available CPUs and
+[workflow job limits](../../docs/engines.md) together. A study can run several
+jobs at once and each job may start threads. For a smaller allocation launch
+the coordinator under the desired CPU affinity. Keep single-thread measurements
+where the scientific protocol requires them.
 
 Bubblewrap confines commands launched through lab.py. It hides the checkout,
 other workspaces and the private library, clears the environment, isolates the

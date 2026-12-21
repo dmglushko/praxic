@@ -1175,3 +1175,26 @@ for journal removal if these errors recur under normal workloads. First
 check lock ordering across initialization, commit, rollback on close
 and crash recovery. Measure how long readers wait during large batches.
 An advisory lock only coordinates clients that participate.
+
+## D44. Run field studies serially and allow parallel jobs within each study
+
+Orbit and Pendulum depend on host timings. The coordinator waits for each
+case to finish by default. Separate coordinator invocations can still overlap.
+The launcher no longer sets BLAS, OpenMP or Lean thread counts. Those settings
+limited inner parallelism while leaving workflow job counts independent.
+
+In [Electricity](../examples/field_studies/team.md), two first-stage researchers
+share a starting commit but have separate Git databases. This keeps unpublished
+refs private at the cost of transferring bundles.
+
+An earlier smoke test split 16 logical CPUs evenly. Both sandboxes reached
+four overlapping jobs with sleeping workers, but the fixed split prevented
+researchers from choosing how to share capacity. Both now inherit the
+launcher's CPU affinity and negotiate resource use through the arbiter.
+Log initial affinity separately from observed job counts. A researcher
+can narrow placement or defer heavy work while the other trains a model.
+
+Real training load and research usability remain unmeasured. Revisit placement
+if nested threads cause contention, memory pressure prevents concurrent fits
+or workflow records show that the forecasts rarely overlap. Reconsider a
+shared lock if independent suite launches disturb timing measurements.

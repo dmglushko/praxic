@@ -83,10 +83,6 @@ def command(work, wheels, args):
         "PIP_NO_INDEX": "1",
         "PIP_FIND_LINKS": "/wheels",
         "VIRTUAL_ENV": "/work/.venv",
-        "OPENBLAS_NUM_THREADS": "1",
-        "MKL_NUM_THREADS": "1",
-        "OMP_NUM_THREADS": "1",
-        "LEAN_NUM_THREADS": "2",
     }
     if LEAN.is_dir():
         cmd.extend(["--ro-bind", str(LEAN), "/lean"])
@@ -101,6 +97,9 @@ def command(work, wheels, args):
                 "release",
                 "inherited",
                 "original",
+                "peer",
+                "PEER.json",
+                "PEER.md",
                 "TASK.md",
                 "FROZEN.json",
                 "ORIGINAL.md",
@@ -122,7 +121,8 @@ def command(work, wheels, args):
 
 def setup(work):
     spec = work.parent / "coordinator"
-    reqs = prepare.case_config(spec).get("requirements", [])
+    config = prepare.case_config(spec)
+    reqs = config.get("requirements", [])
     source, wheels = spec / "source", spec / "wheels"
     if work.name == "first":
         snapshot(source)
@@ -176,7 +176,26 @@ def setup(work):
     run("python3", "-m", "venv", ".venv")
     if reqs:
         run("python", "-m", "pip", "install", *reqs)
-    if work.name == "first":
+    if work.name in ("first", config.get("peer")):
+        if config.get("peer"):
+            role = "calendar" if work.name == "first" else config["peer"]
+            run("git", "init", "-b", f"dm/{role}", "code")
+            run("git", "-C", "code", "config", "user.name", "Researcher")
+            run("git", "-C", "code", "config", "user.email", "research@example.invalid")
+            # Identical root commit, without shared writable Git metadata.
+            stamp = "2000-01-01T00:00:00Z"
+            run(
+                "env",
+                f"GIT_AUTHOR_DATE={stamp}",
+                f"GIT_COMMITTER_DATE={stamp}",
+                "git",
+                "-C",
+                "code",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "Forecast baseline",
+            )
         run(
             "python",
             "-c",
@@ -194,7 +213,7 @@ def main():
     parser.add_argument("args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     work = args.workspace.resolve()
-    if work.name not in ("first", "second", "third") or not (work / "TASK.md").is_file():
+    if work.name not in ("first", "weather", "second", "third") or not (work / "TASK.md").is_file():
         parser.error("Expected a staged researcher directory")
     if args.action == "setup":
         setup(work)
@@ -205,6 +224,7 @@ def main():
                 "timestamp": datetime.now(UTC).isoformat(),
                 "phase": work.name,
                 "args": args.args,
+                "cpus": sorted(os.sched_getaffinity(0)),
             }
             with audit_log.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(entry) + "\n")
