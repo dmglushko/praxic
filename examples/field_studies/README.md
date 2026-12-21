@@ -70,7 +70,7 @@ The launcher inherits Linux CPU affinity and leaves BLAS, OpenMP and Lean
 thread counts to the researcher and runtime except for Activity A, which
 sets numerical thread limits to two to match the reference predictions.
 Check the available CPUs and
-[workflow job limits](../../docs/engines.md) together. A study can run several
+[workflow job limits](../../docs/running.md#job-limit-and-failures) together. A study can run several
 jobs at once and each job may start threads. For a smaller allocation launch
 the coordinator under the desired CPU affinity. Keep single-thread measurements
 where the scientific protocol requires them.

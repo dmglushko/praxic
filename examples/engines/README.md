@@ -1,6 +1,6 @@
 # Reproduce the Poisson experiments
 
-[Local execution](../../docs/engines.md) · [Guide](../../docs/agents.md)
+[Local execution](../../docs/running.md) · [Guide](../../docs/agents.md)
 
 The shortest path is to inspect the saved handoff. A fresh five-mesh study
 runs with the local Praxic runner and needs the Poisson programs, three

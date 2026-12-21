@@ -124,4 +124,4 @@ They ranked an offline check of that index above faster launches.
   shell-only rule. No exchange of scientific results was observed.
 - Separate withdrawal checks in Activity and Electricity showed that
   plan-wide blocking could affect independent outputs. The historical
-  bytes remained readable. See the [plan input rules](../bindings.md#typed-and-byte-only-plan-inputs).
+  bytes remained readable. See the [plan input rules](../running.md#file-and-artifact-inputs).

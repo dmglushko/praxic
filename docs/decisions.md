@@ -199,7 +199,7 @@ one-rule integration when a second inference warrants formalization.
 **Status:** Active
 
 The cooling example chooses the next interval from a reading. Use
-[ordered local steps and ordinary Python](workflows.md) for such choices. A run
+[ordered local steps and ordinary Python](running.md#choose-each-step-from-the-last-result) for such choices. A run
 ID and step name identify a submission. Reuse requires an explicit policy on a
 different submission. A content key covers declared inputs, runtime and output
 contract. A study-scoped name can deliberately return older results.
@@ -277,7 +277,7 @@ launchers available.
 [D26](#d26-keep-one-evidence-graph-one-lean-route-and-one-runner) later retired
 the evidence readers too.
 
-A [saved plan](experiments.md) names the scheduler that produced its runs.
+A [saved plan](running.md#save-and-launch-a-plan) names the scheduler that produced its runs.
 Inspect those runs with their original checks. To run the computation locally,
 derive a new plan from the recorded materials. Keep the archived receipts and
 their original plan IDs intact. The launchers and comparison scripts are in the
@@ -311,7 +311,7 @@ solvers, MPI jobs and accelerators.
 
 Version the scheduler report separately from the input plan. Keep the requested
 limit, the scheduler's capacity and measured overlap distinct. The
-[timing checks](engines.md#inspect-the-evidence) use one host clock. Revisit
+[timing checks](running.md#inspect-a-run) use one host clock. Revisit
 that assumption before scheduling work across machines.
 
 ## D19. Keep Lean declarations and scientific judgements in one record graph
@@ -347,7 +347,7 @@ the same artifact with new text. The relabel was fully usable, so the
 withdrawal had no lasting effect. Equal bytes from two instruments were also
 indistinguishable except by record ID.
 
-[File bindings](bindings.md) now name the occurrence behind every file Result,
+[File bindings](architecture.md#files-and-discredits) now name the occurrence behind every file Result,
 the imported artifact or the original captured output, so a cache hit shares
 its producer. A retraction blocks unacknowledged interpretations of that
 occurrence in the same scope. A discredit blocks every interpretation in any
@@ -621,7 +621,7 @@ publish the checked history locally in one transaction. Share one resource
 policy between the live pool and the simulator, and automatically retry only
 explicitly repeatable work.
 
-Follow-ups added single-node NUMA [placement](pool-placement.md), `local_to`
+Follow-ups added single-node NUMA [placement](pools.md#resources-and-classes), `local_to`
 pinning (failing pinned work when its allocation ends rather than rerunning
 upstream effects), and multi-node workers that launch each multi-node command
 as an exclusive `srun` step from the batch host.

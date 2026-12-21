@@ -114,13 +114,8 @@ lists attempts.
 
 | You need | Read |
 | --- | --- |
-| Parallel stages on one host | [File graphs](engines.md) |
-| To save, reopen and rerun a plan | [Saved experiments](experiments.md) |
-| A Python loop that picks the next step from a result | [Workflows](workflows.md) |
-| Dynamic tasks, several machines or Slurm | [Worker pools](pools.md) |
-| Rules for placement, reuse and repetitions | [Policies](policies.md) |
-| To compare repeated runs or timings | [Comparison tables](comparison-table.md) |
-| Details of file bindings and reproduction | [Bindings](bindings.md) |
+| Saved plans, a loop that picks each step, policies, comparisons | [Running on one machine](running.md) |
+| Tasks that appear during a run, several machines or Slurm | [Worker pools](pools.md) |
 
 A cached result points to its original execution. It answers a question about
 the output, but it is not a new measurement and has no new timing.
@@ -326,8 +321,8 @@ praxic --root copy reproduce RUN scratch --snapshot PIN --name repeat --selectio
 It requires fresh executions, reports whether each output is byte-identical and
 compares the values of any selections you name. Differing values do not fail the
 command, so read the comparison. Repeating a calculation does not repeat the
-measurement behind its inputs. See [reproduction](bindings.md#reproduce-a-run-on-a-scratch-copy)
-for pools and Slurm.
+measurement behind its inputs. On Slurm, see
+[worker pools](pools.md#reproduce-on-slurm).
 
 If a finding depends on a file that is too large or private to store, declare it
 with `p.external(x, name=..., path=..., required_for=["support"])`. Praxic keeps

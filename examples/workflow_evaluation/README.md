@@ -54,7 +54,7 @@ task counts. A local pass alone leaves the cluster check unmeasured.
 
 First look for a committed result or a worker still running. Reattach or
 finish recording the result when possible. If the outcome is unknown,
-the [current local workflow](../../docs/workflows.md) reports
+the [current local workflow](../../docs/running.md#choose-each-step-from-the-last-result) reports
 `unknown_outcome` and stops.
 
 For the pool trial, test automatic takeover on calculations declared safe

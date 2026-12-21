@@ -113,7 +113,7 @@ unsuccessful output as measurement evidence. A timeout limits wall-clock time on
 
 ## Local workflow
 
-The [workflow controller](workflows.md) serializes steps within a study.
+The [workflow controller](running.md#choose-each-step-from-the-last-result) serializes steps within a study.
 A run ID identifies a particular plan or adaptive session. A step name
 selects one request inside it. Each attempt is recorded before its worker
 starts and the worker records the execution independently of the controller.
@@ -133,7 +133,7 @@ downstream statements. Reuse creates no fresh execution or timing.
 
 The [pool](pools.md) separates distributed execution from local publication.
 `pool.prepare` records a submission, pins programs and inputs and exports
-eligible cache entries. A [saved native experiment](experiments.md#save-a-native-pool)
+eligible cache entries. A [saved native experiment](pools.md#try-it-locally)
 stores the recipe separately from each run's queue and cache snapshot.
 Workers normally need only the exported directory. They
 compete to link a complete event at the next sequence number. Each event
@@ -177,9 +177,64 @@ trusted user code again. A partial publication projects only successful
 tasks while retaining the whole observed journal prefix. A follower can
 import its producer's pinned prefix before publishing its own result.
 
+### Sharing between queues
+
+The producer's journal is the only authority over a shared claim. A waiting
+follower may commit a complete result left by a dead producer, or record that
+its worker was lost. It does so only when the process is gone on the same host,
+or when heartbeats stop for the producer's lease measured on the follower's
+clock. It never cancels the producer's Slurm steps. Work whose outcome is
+uncertain runs again only if both tasks are `repeatable`. Before releasing
+downstream work the follower keeps the producer's journal, streams and outputs,
+so it can publish after the producer queue is gone.
+
+If two pools replace the same cache binding, publication compares the binding
+each one saw at preparation. The first moves the study binding. The later one
+keeps its result under a pool scope.
+
+### Slurm jobs
+
+`pool.slurm` frees a job's place only after a terminal state with a valid exit
+code for the exact job it submitted.
+
+1. `sacct` is asked first, grouped by cluster. A malformed or repeated row keeps
+   every place in that group.
+2. For a known ID that `sacct` does not report, `squeue` can confirm that the
+   job is alive but never that it ended. `scontrol` can confirm the end.
+3. Anything else leaves the job unconfirmed. A lost job ID needs
+   `pool reconcile`.
+
+Replies must match the job ID, unique name and user. Environment variables that
+could redirect or filter Slurm commands are removed.
+
+Cancellation first stops new claims in the journal. It then withdraws pending
+jobs with `scancel --state=PENDING` and sends `USR1` to running workers, which
+drain. `--force` cancels without a state filter. Each request is saved before it
+runs and passes the job name and user, so a reused ID cannot reach another job.
+
+The `.controller-host` file is claimed with an atomic hard link and has no
+timeout. `.supplier.lock` and `slurm/submit.lock` serialize launchers and ledger
+changes on that host.
+
+### Multi-node steps
+
+The worker runs on the first node and starts each command as one exclusive
+`srun` step with a rank per node, in `steps/TOKEN/` inside the queue. A small
+program on each rank checks the executable digest, repeats the observations,
+writes a report and then replaces itself with the command. Success needs exit
+code 0 and consistent reports on nodes, ranks and CPUs. The pinned `srun` is
+recorded but is not part of the reuse key, so a Slurm upgrade keeps old results.
+
+To interrupt a step, the worker deletes `command.json`, so a rank that has not
+started cannot start. It then cancels the step ID taken from a valid report and
+only afterwards kills `srun`. If Slurm does not confirm, the worker drains and
+keeps the reports for `pool recover`. A peer cleans up only after the journal
+records the loss. This relies on close-to-open consistency of the shared
+filesystem.
+
 ## File graphs and scientific objects
 
-A [submission](engines.md) freezes a graph of stages, a job limit and a policy.
+A [submission](running.md#save-and-launch-a-plan) freezes a graph of stages, a job limit and a policy.
 The local scheduler keeps a ready queue and starts a process per node, up
 to the job limit. Each active node has its own workflow lock. A successful
 exit releases just the children whose other parents have also succeeded.
@@ -202,9 +257,9 @@ be inspected by this version. Check them with Praxic revision d50d0d5.
 Their saved plans stay readable, and `configure` derives a separate local
 plan from one.
 
-An [experiment](experiments.md) can preserve a runnable plan or describe
+An [experiment](running.md) can preserve a runnable plan or describe
 observations from a completed study. Reopening a plan checks the code and
-input blobs. A [comparison table](comparison-table.md) reopens the original
+input blobs. A [comparison table](running.md#compare-repeated-runs) reopens the original
 producers and the eligibility decision. A Result can name a whole file or a
 specific observation. Selecting a decimal from a file preserves the JSON
 pointer, scale and rounding rule. These are reapplied to the source bytes
@@ -236,6 +291,22 @@ a preview of which conclusions would lose all support. For an independent
 review use the [inventory pin and explicit Lean replay](lean.md#check-proofs-again).
 The replay checks the mathematical deductions again. A verified proof
 can still describe a poor model, an inaccurate solver or an incomplete study.
+
+## Files and discredits
+
+Three things stay separate for every File:
+
+- The **occurrence** is one acquisition of bytes. A cache hit is the same
+  occurrence as its original output. Two imports of equal bytes are two.
+- The **selection** is the artifact the File names.
+- The **interpretation** is its scope and text.
+
+A withdrawal blocks interpretations of that occurrence in the same scope, unless
+they were recorded with an acknowledgement of it. A discredit blocks the
+occurrence in every scope. Its rule, `occurrence/v1`, follows the requests that
+produced a file through cached results and byte-only inputs, and blocks plans
+that stage a discredited occurrence. It cannot be lifted. Data that a program
+read without declaring it is invisible to this rule.
 
 ## Reassessment
 

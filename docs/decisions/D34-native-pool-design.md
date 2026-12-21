@@ -49,7 +49,7 @@ network service for claim ordering remains an untested alternative.
 
 ## Follow-up: Fail pinned work when its allocation ends
 
-[Placement](../pool-placement.md) adds single-node NUMA claims, worker class
+[Placement](../pools.md#resources-and-classes) adds single-node NUMA claims, worker class
 targets and `local_to` locality. A NUMA claim needs a class promise,
 `numa_cores`, because the planner must decide which class to request before any
 allocation reports its layout. Without a promise, an unsatisfiable request

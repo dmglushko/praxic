@@ -54,7 +54,7 @@ commands supporting
   reports `invalid_roster`. Coverage still requires exact agreement. For
   mismatches the message gives counts and the details sample up to 1,000
   missing and 1,000 extra keys.
-- **[Launch](../workflows.md) and [preview](../bindings.md).** Remove
+- **[Launch](../running.md) and [preview](../agents.md#run-an-experiment).** Remove
   `max_files` from the preview response. Linux counts the environment and
   imposes both per-string and aggregate constraints that depend on the
   execution host. Local launches report `launch_failed` for `E2BIG`. Check step
