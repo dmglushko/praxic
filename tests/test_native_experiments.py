@@ -87,6 +87,24 @@ class NativeExperiments(unittest.TestCase):
             plan.run("large").file("child", "reading.json").read_bytes(), self.data.read_bytes()
         )
 
+    def test_expansion_without_staging_the_parent_still_depends_on_it(self):
+        self.branch.write_text(
+            "from praxic_evidence.pool import Task\n"
+            "def expand(task, outputs):\n"
+            "    if outputs['data']:\n"
+            f"        yield Task('extra', {{'name':'extra','argv':[{sys.executable!r},'-V']}})\n"
+        )
+        run = self.save().run("decide")
+        with patch("subprocess.Popen", side_effect=AssertionError):
+            preview = self.project.preview_change(
+                px.Retraction(self.file, reason="bad units"), snapshot=self.project.snapshot()
+            )
+        (effect,) = preview.stage_effects
+        self.assertEqual(effect.run, run.id)
+        self.assertEqual(effect.stages.extra.effect, "downstream")
+        self.assertEqual(effect.stages.extra.path, [self.file.id, "input", "extra"])
+        self.assertEqual(effect.stages.extra.inputs, [])
+
     def test_scoped_plan_freezes_dynamic_sources_and_reopens_without_queue(self):
         with patch("subprocess.Popen", side_effect=AssertionError("unexpected launch")):
             plan = self.save()
@@ -141,6 +159,16 @@ class NativeExperiments(unittest.TestCase):
             self.assertEqual(graph[reading]["value"], 7)
             self.assertIn(plan.id, graph.trace(reading)["records"])
             self.assertEqual(len(experiment.history()), 2)
+            change = px.Retraction(self.file, reason="Invalid calibration")
+            preview = project.preview_change(change, snapshot=project.snapshot())
+            effects = {e.run: e for e in preview.stage_effects}
+            self.assertTrue(effects[None].uncertainty)
+            for run in (cold, warm):
+                child = effects[run.id].stages.child
+                self.assertEqual(child.origin, "input")
+                self.assertEqual(child.effect, "downstream")
+                self.assertEqual(child.path, [self.file.id, "input", "child"])
+                self.assertEqual(child.cached, run == warm)
             project.retract(self.file, reason="Invalid calibration")
             self.assertFalse(saved.preview().launchable)
             self.assertFalse(project.status(output).usable)
@@ -472,6 +500,12 @@ class NativeExperiments(unittest.TestCase):
         history = plan.history()[0]
         self.assertCountEqual(history.runs, [snapshot.id, final.id])
         self.assertEqual(history.publications, {snapshot.id: "partial", final.id: "succeeded"})
+        preview = self.project.preview_change(
+            px.Retraction(self.file, reason="bad units"), snapshot=self.project.snapshot()
+        )
+        effects = {effect.run: effect for effect in preview.stage_effects}
+        self.assertTrue(effects[snapshot.id].uncertainty)
+        self.assertFalse(effects[final.id].uncertainty)
         self.assertEqual(history.directory, str(queue.directory))
 
     def test_extra_runtime_drift_blocks_local_launch_but_leaves_the_recipe_readable(self):

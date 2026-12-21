@@ -139,6 +139,38 @@ with `kind` (`retract` or `discredit`), `root`, `reason` and optionally
 `replacement` for a retraction. The separate `retract` and `discredit`
 commands take the same arguments after the action.
 
+## Understand stage effects
+
+`preview_change` and `what_if` report `stage_effects` for newly blocked plans
+and affected executions. `impact` can show the paths for a saved input without
+making a decision (`plan_blocked` is null). A blocked plan's `preview()`
+shows its initial recipe and unavailable inputs.
+
+```python
+for effect in impact.stage_effects:
+    print(effect.plan, effect.run, effect.plan_blocked, effect.uncertainty)
+    for name, stage in effect.stages.items():
+        print(name, stage.effect, stage.path, stage.dependencies)
+```
+
+A `direct` stage receives the affected input. A `downstream` stage depends
+on one through output references or an expansion decision. Each path
+starts at a source ID and lists one shortest chain of stage names. Inspect
+`inputs` and `dependencies` for additional paths through a join. A
+`plan_only` stage shares the plan without such a path. Withdrawing July
+weather can block January work in that plan even if January uses separate
+inputs. The entire plan stays blocked, including every stage's outputs.
+
+`basis` distinguishes a saved recipe from a checked execution. The latter
+includes the original producer and any recorded expansion parent. A cached
+stage can lose its producer even when its submitted input is an independent
+acquisition of the same bytes. In that case `plan_blocked` can be false,
+`via` can be `producer`, and unrelated stages show `no_path`.
+Check `uncertainty` and `unknown` when a receipt is missing, a run is
+incomplete or future branches are undecided. Any staged input could affect
+every output of that stage. These reports cannot establish what a program
+actually read or predict reuse after substitution.
+
 ## Verify empirical evidence offline
 
 Use a full file Result, reading, selection or manager run ID and an inventory pin

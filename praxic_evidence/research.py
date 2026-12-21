@@ -2,10 +2,10 @@
 
 from collections import defaultdict
 
-from . import json_codec, lean_graph, lineage
+from . import json_codec, lean_graph, lineage, stage_effects
 from .display import plain
 from .records import nonempty, require
-from .science import _ASSUMPTION, _CHANGE, _FILE, _ROLES, _STATEMENT
+from .science import _ASSUMPTION, _CHANGE, _DISCREDIT, _FILE, _ROLES, _STATEMENT
 from .science_lean import _SYMBOL
 
 
@@ -386,6 +386,7 @@ def what_if(review, keys, digests):
         "records": sorted(set(keys)),
         "digests": {k: sorted(v) for k, v in matches.items()},
         "lost_objects": sorted(before - after),
+        "stage_effects": stage_effects.explain(review, before - after, roots=roots),
         "conclusions": affected,
         "issues": review.issues,
     }
@@ -429,6 +430,14 @@ def decision_effects(before, after, candidate):
         "hypothetical": True,
         "provenance": "recorded_receipts",
         "lost_objects": lost,
+        "stage_effects": []
+        if already_recorded
+        else stage_effects.explain(
+            after,
+            lost,
+            roots=[candidate["target"]],
+            discredit=candidate if candidate["kind"] == _DISCREDIT else None,
+        ),
         "newly_blocked_interpretations": [k for k in lost if before.objects[k]["kind"] == _FILE],
         "newly_blocked_readings": [k for k in lost if before.objects[k]["kind"] == "result"],
         "lost_arguments": [arguments[k] for k in sorted(arguments.keys() - remaining.keys())],

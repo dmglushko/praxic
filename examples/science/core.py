@@ -47,6 +47,9 @@ def example(work, toolchain):
     print("Submission", run.launch.submission, run.launch.fresh_timings_ns)
     print("Run", run.id, output.provenance().workflow.reuse)
     print("Selection", chosen.id)
+    change = px.Retraction(root=sample, reason="Sensor calibration questioned")
+    (effect,) = p.preview_change(change, snapshot=p.snapshot()).stage_effects
+    print("Affected stages", effect.stages.count.path)
     if toolchain is None:
         return
     target = p.state("Count below eight", f"{px.readout(reading)} < 8", scope=output.scope)
@@ -64,12 +67,16 @@ def example(work, toolchain):
     p.pack(target, work / "copy", snapshot=pin)
     recipient = px.open(work / "copy")
     result = recipient.verify(
-        target.id, snapshot=pin, require_support=True, handoff=True, toolchain=toolchain, include="paths"
+        target.id,
+        snapshot=pin,
+        require_support=True,
+        handoff=True,
+        toolchain=toolchain,
+        include="paths",
     )
     print("Statement", target.id, result.support)
     print("Proof", proof.id)
     print("Snapshot", pin)
-    change = px.Retraction(root=sample, reason="Sensor calibration questioned")
     print("Arguments at risk", p.preview_change(change, snapshot=pin).lost_arguments)
 
 

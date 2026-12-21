@@ -53,11 +53,18 @@ explicitly chose not to decide or build yet under
   exact transfer against the recipient's IDs and pin.
 - [D49](#d49-carry-the-complete-pin-with-only-the-blobs-used-by-empirical-checks):
   Send the full pinned inventory with only the blobs needed for offline checks.
-- [D50](#d50-publish-decisions-against-the-checked-inventory): Check decisions inside the transaction and require explicit trust.
-- [D51](#d51-validate-request-shapes-before-dispatch): Classify malformed arguments separately from execution and integrity failures.
-- [D52](#d52-preview-exact-decisions-in-a-private-inventory): Preview corrections by their full content and compare individual arguments.
-- [D53](#d53-verify-a-reading-independently-of-its-selection): Check an individual value and its own dependencies at a pin.
-- [D54](#d54-share-one-versioned-machine-contract): Discover and validate operations with the same definitions in `praxic/2`.
+- [D50](#d50-publish-decisions-against-the-checked-inventory):
+  Check decisions inside the transaction and require explicit trust.
+- [D51](#d51-validate-request-shapes-before-dispatch):
+  Classify malformed arguments separately from execution and integrity failures.
+- [D52](#d52-preview-exact-decisions-in-a-private-inventory):
+  Preview corrections by their full content and compare individual arguments.
+- [D53](#d53-verify-a-reading-independently-of-its-selection):
+  Check an individual value and its own dependencies at a pin.
+- [D54](#d54-share-one-versioned-machine-contract):
+  Discover and validate operations with the same definitions in `praxic/2`.
+- [D55](#d55-explain-stage-dependencies-while-keeping-plan-wide-blocking):
+  Explain direct, downstream and plan-only effects without granting support.
 
 ### Storage and identity
 
@@ -941,6 +948,19 @@ A lost worker or lost response can conceal completed work. Preserve
 submission identity where known, report uncertainty and never retry
 a call to recover a response. See the [contract](core.md#use-the-same-operations-through-json).
 
+## D55. Explain stage dependencies while keeping plan-wide blocking
+
+The Electricity study lost January and calendar results after July weather
+was withdrawn. Show paths through saved inputs and verified run receipts,
+including expansion decisions and the inputs of original cache producers.
+Any staged file could have been read. Keep every output of a stage together.
+Incomplete receipts and unresolved expansions cannot establish independence.
+
+Keep the conservative plan-wide rule. A path explains exposure, without
+predicting a replacement's bytes, cache eligibility or scientific validity.
+Revisit narrower support after comparing proposed substitutions with actual
+runs. See [stage effects](core.md#understand-stage-effects).
+
 ## Deferred ideas
 
 Ideas we considered and explicitly chose not to decide or build yet. Add new
@@ -983,7 +1003,8 @@ deferred ideas here instead of opening a numbered decision.
   Describe the saved bytes first. Defer numerical extraction until an
   independent reader can check the conversion.
 - **[Withdrawal and replacement previews](decisions/field-study-requests.md#3-explain-withdrawal-impact-and-preview-input-replacement) (hard).**
-  Explain stage dependencies and compare predicted reuse with real reruns
+  After [D55](#d55-explain-stage-dependencies-while-keeping-plan-wide-blocking),
+  preview input substitutions and compare reuse predictions with actual reruns
   before relaxing plan-wide blocking.
 - **[Cross-project provenance](decisions/field-study-requests.md#4-import-evidence-across-projects) (hard).**
   Start with a frozen, verified import. Live support needs a policy for

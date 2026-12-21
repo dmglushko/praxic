@@ -57,6 +57,10 @@ Path("summary.csv").write_text(f"trial,count\\n1,{total}\\n")
     checked = reader.verify(group["total[1]"].id, snapshot=pin, require_support=True)
     assert checked.value == 42
     assert reader.verify(group.id, snapshot=pin).supported
+    change = px.Retraction(root=raw, reason="Calibration questioned")
+    effect, = p.preview_change(change, snapshot=pin).stage_effects
+    assert effect.stages.split.effect == "direct"
+    assert effect.stages.combine.path == [raw.id, "split", "combine"]
     assert reader.snapshot() == pin
     print(checked.value)
 ```

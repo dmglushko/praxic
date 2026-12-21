@@ -18,6 +18,7 @@ from . import (
     lineage,
     measurements,
     records,
+    stage_effects,
 )
 from . import science_lean as lean
 from .graph import Lookup, View
@@ -1403,6 +1404,9 @@ class _Review:
         graph["objects"] = {
             item: self.status(item) for item in graph["records"] if item in self.objects
         }
+        if forward:
+            roots = {f["record"] for f in graph["matches"]} if by_digest else {key}
+            graph["stage_effects"] = stage_effects.explain(self, set(), roots=roots, reach=True)
         declarations = {
             item: view.records[item]
             for item in graph["records"]

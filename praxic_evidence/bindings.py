@@ -20,7 +20,7 @@ import subprocess
 from dataclasses import asdict
 from pathlib import Path
 
-from . import capture, dispatch, experiments, workflow
+from . import capture, dispatch, experiments, stage_effects, workflow
 from .graph import View
 from .inspection import EvidenceView
 from .mountinfo import mounts
@@ -675,11 +675,13 @@ def preview(plan):
             entries.append((stage, pin, _executable(pin), {}))
     policy = Policy(**row["policy"])
     stages = []
+    unavailable = set()
     for stage, pin, check, stage_details in entries:
         step = stage.step
         inputs = [_input(science, review, p, r) for p, r in step.get("inputs", {}).items()]
         for item in inputs:
             if item.get("status", "available") != "available" or item.get("discredits"):
+                unavailable.add(item["id"])
                 blockers.append(
                     {
                         "code": "input_unavailable",
@@ -738,6 +740,11 @@ def preview(plan):
         "status": state["status"],
         "snapshot": review.view.snapshot,
         "launchable": not blockers,
+        "stage_effects": (
+            [stage_effects.blocked_recipe(review, row, unavailable)]
+            if state["status"] != "available"
+            else []
+        ),
         "blockers": blockers,
         "policy": row["policy"],
         "limits": {

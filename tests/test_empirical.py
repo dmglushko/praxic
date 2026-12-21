@@ -226,6 +226,16 @@ class VerifyTest(Example):
         ext = p.external(
             second, name="outside", required_for=["reproduce"], path=self.home / "input"
         )
+        change = px.Discredit(self.table, reason="original instrument")
+        preview = p.preview_change(change, snapshot=p.snapshot())
+        effects = {e.run: e for e in preview.stage_effects}
+        self.assertEqual(set(effects), {run.id, second.id})
+        self.assertFalse(effects[second.id].plan_blocked)
+        cached = effects[second.id].stages["copy"]
+        self.assertTrue(cached.cached)
+        self.assertEqual(cached.effect, "direct")
+        self.assertEqual(cached.inputs[0].via, "producer")
+        self.assertEqual(cached.inputs[0].source, self.table.artifact.id)
         p.discredit(self.table, reason="original instrument")
         pin = p.snapshot()
         copy = self.home / "received"

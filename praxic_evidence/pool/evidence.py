@@ -648,6 +648,10 @@ def _inspect_run(source, run, archive):
             "manager_run", sub["study"], fields, parents=[sub["id"], *fields["nodes"].values()]
         )
         check(run["id"] == expected["id"], "Inconsistent pool inventory or scheduler evidence")
+        # Include the exact input references for dynamically generated tasks.
+        # These come from replay of the retained events, never the live pool.
+        for name, row in nodes.items():
+            row["input_sources"] = state.tasks[name].step.get("inputs", {})
         return {
             **report,
             "partial": partial,
