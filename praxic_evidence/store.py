@@ -19,6 +19,7 @@ import secrets
 import sqlite3
 import stat
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -377,18 +378,23 @@ class Store(BlobStreams):
             "records.db-shm",
         ):
             try:
-                info = os.stat(name, dir_fd=base, follow_symlinks=False)
-                # SQLite can unlink the rollback journal during stat(). Recheck
-                # the name so any replacement still gets validated below.
-                retries = 3
-                while (
-                    retries
-                    and name == "records.db-journal"
-                    and info.st_nlink == 0
-                    and stat.S_ISREG(info.st_mode)
-                ):
-                    retries -= 1
+                # SQLite can unlink the journal during stat(). Check the name
+                # again immediately, then back off if the result is still stale.
+                for delay in (0, 0, 0.001, 0.002, 0.004, 0.008, 0.016):
+                    if delay:
+                        time.sleep(delay)
                     info = os.stat(name, dir_fd=base, follow_symlinks=False)
+                    if (
+                        name != "records.db-journal"
+                        or info.st_nlink != 0
+                        or not stat.S_ISREG(info.st_mode)
+                    ):
+                        break
+                else:
+                    raise Error(
+                        "io_error",
+                        "Cannot verify records.db-journal. Concurrent writes may be in progress.",
+                    )
             except FileNotFoundError:
                 if name == "records.db" and not create:
                     raise Error("not_initialized", "Missing records.db") from None

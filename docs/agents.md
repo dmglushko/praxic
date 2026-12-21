@@ -8,6 +8,11 @@ a trusted source checkout. Point it at an experiment with `--root`. Run
 the installed CLI from outside an untrusted project. Global flags precede
 the command. Use the full returned ID whenever referring to a record.
 
+If `io_error` says Praxic could not verify `records.db-journal`, concurrent
+writes may have outlasted the [journal checks](decisions.md#d43-defer-locking-around-sqlite-journal-inspection).
+Let writes settle and inspect the saved state before repeating an operation.
+Leave the journal in place for SQLite recovery.
+
 ## Operate a worker pool
 
 Use the [pool guide](pools.md) for a runnable example. Keep the project

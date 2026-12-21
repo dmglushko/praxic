@@ -275,27 +275,59 @@ class StoreTest(unittest.TestCase):
         os.mkfifo(db)
         self.assertEqual(self.code(self.store.ids), "unsafe_path")
 
-    def test_journal_unlinked_during_stat(self):
-        journal = self.store.path / "records.db-journal"
+    def _stale_stat(self, target, count):
         real_stat = os.stat
-        with journal.open("wb") as file:
-            journal.unlink()
+        with tempfile.TemporaryFile(dir=self.root) as file:
             unlinked = os.fstat(file.fileno())
+        self.assertEqual(unlinked.st_nlink, 0)
 
         def race(name, **kwargs):
-            nonlocal pending
-            if name == journal.name and pending:
-                pending -= 1
+            nonlocal count
+            if name == target and count:
+                count -= 1
                 return unlinked
             return real_stat(name, **kwargs)
 
-        with patch("os.stat", race):
-            pending = 2
+        return patch("os.stat", race)
+
+    @patch("time.sleep")
+    def test_journal_unlinked_during_stat(self, sleep):
+        journal = self.store.path / "records.db-journal"
+        with self._stale_stat(journal.name, 1):
             self.assertEqual(self.store.ids(), [])
-            self.assertFalse(pending)
-            journal.symlink_to(self.root / "outside")
-            pending = 2
-            self.assertEqual(self.code(self.store.add, "note", "s", {}), "unsafe_path")
+        sleep.assert_not_called()
+        with self._stale_stat(journal.name, 4):
+            self.assertEqual(self.store.ids(), [])
+        sleep.assert_called()
+        journal.touch()
+        with self._stale_stat(journal.name, 2):
+            self.assertEqual(self.store.ids(), [])
+
+    @patch("time.sleep")
+    def test_journal_replacement_is_checked(self, _sleep):
+        journal = self.store.path / "records.db-journal"
+        outside = self.root / "outside"
+        outside.write_bytes(b"untouched")
+        for link in (os.symlink, os.link):
+            with self.subTest(link=link.__name__), self._stale_stat(journal.name, 2):
+                link(outside, journal)
+                self.assertEqual(self.code(self.store.add, "note", "s", {}), "unsafe_path")
+                self.assertEqual(outside.read_bytes(), b"untouched")
+                journal.unlink()
+
+    @patch("time.sleep")
+    def test_persistent_zero_links_stop_before_writing(self, sleep):
+        with self._stale_stat("records.db", 1):
+            self.assertEqual(self.code(self.store.ids), "unsafe_path")
+        sleep.assert_not_called()
+        with self._stale_stat("records.db-journal", 100), self.assertRaises(Error) as ctx:
+            self.store.add("note", "s", {})
+        self.assertEqual(ctx.exception.code, "io_error")
+        self.assertIn("records.db-journal", str(ctx.exception))
+        self.assertEqual(
+            [c.args[0] for c in sleep.call_args_list], [0.001, 0.002, 0.004, 0.008, 0.016]
+        )
+        self.assertEqual(self.store.ids(), [])
 
     def test_database_and_sidecars_cannot_alias_other_files(self):
         secret = self.root / "outside"

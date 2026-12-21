@@ -1154,3 +1154,24 @@ Keep one reducer for the journal. Allocation constraints and process
 receipt checks depend on recorded facts. Live readers learn estimates
 only after a transition commits. The archive reader can verify the same
 event stream without constructing those estimates or collecting probes.
+
+## D43. Defer locking around SQLite journal inspection
+
+**Interim fix.** SQLite can unlink `records.db-journal` while Praxic
+checks its path before opening the database. On Linux tmpfs, three
+immediate retries still produced three false `unsafe_path` errors in
+183,600 inspections during concurrent writes. A regular file with zero
+links tells us the old journal disappeared. A replacement may already
+occupy the name.
+
+Recheck that name immediately, then after 1, 2, 4, 8 and 16 ms if it
+still reports zero links. Apply the usual [file checks](../tests/test_store.py)
+to any replacement. If the check never resolves, stop with `io_error`.
+A repeat stress run passed all 307,400 inspections. The delay gives the
+writer time to finish, but cannot guarantee progress.
+
+**Deferred.** Revisit a shared lock for inspection and an exclusive lock
+for journal removal if these errors recur under normal workloads. First
+check lock ordering across initialization, commit, rollback on close
+and crash recovery. Measure how long readers wait during large batches.
+An advisory lock only coordinates clients that participate.
