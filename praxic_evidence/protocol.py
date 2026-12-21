@@ -60,6 +60,10 @@ OPERATIONS = frozenset(
         "external",
         "prove",
         "proof_source",
+        "preview_export",
+        "export_evidence",
+        "verify_bundle",
+        "verify_export",
         "pack",
         "check_handoff",
         "diff",
@@ -111,6 +115,9 @@ def _wire(value):
 
 def failure(exc, operation=None):
     if isinstance(exc, GateError):
+        # A transfer may fail inside verification of one of its selected roots.
+        if operation and operation != exc.result.operation:
+            return report({**exc.result, "operation": operation})
         return exc.result
     code = (
         exc.code
@@ -129,9 +136,12 @@ def failure(exc, operation=None):
         "target_mismatch",
         "unsafe_path",
         "handoff_mismatch",
+        "export_mismatch",
         "root_mismatch",
         "missing_evidence",
         "result_mismatch",
+        "producer_mismatch",
+        "occurrence_mismatch",
         "selection_mismatch",
         "lean_binding_mismatch",
         "lean_report",
@@ -244,6 +254,7 @@ def execute(project, request):
         for flag in (
             "require_support",
             "require_fresh",
+            "self_contained",
             "audit_external",
             "handoff",
             "record_failure",
@@ -254,6 +265,7 @@ def execute(project, request):
             if flag in args:
                 require(type(args[flag]) is bool, f"{flag} must be a boolean")
         for key in (
+            "roots",
             "also",
             "withdraw",
             "selections",
@@ -282,7 +294,7 @@ def execute(project, request):
         except TypeError as exc:
             raise Error("invalid_request", str(exc)) from exc
         result = method(**args)
-        if operation in {"review", "verify"}:
+        if operation in {"review", "verify", "verify_export", "verify_bundle"}:
             body = result
         else:
             data = _wire(result)

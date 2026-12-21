@@ -1163,7 +1163,9 @@ class _Review:
         occurrence, producer = _occurrence(self.view, row["artifact"])
         for field, value in (("occurrence", occurrence), ("producer", producer)):
             require(
-                field not in row or row[field] == value, f"File {field} differs from its source"
+                field not in row or row[field] == value,
+                f"File {field} differs from its source",
+                f"{field}_mismatch",
             )
         require("key" not in row or nonempty(row["key"]), "Invalid file key")
         if "reinterprets" in row:

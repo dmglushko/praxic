@@ -477,22 +477,47 @@ class Project:
         timeout=lean_sandbox.TIMEOUT,
         max_proofs=None,
     ):
-        """Check evidence, optionally compiling trusted saved Lean or hashing supplied files."""
+        """Verify a pinned finding, file Result, selection or manager run."""
         key = self._id(root)
         options = self._review_args(include, target, refutes, require_support, also)
         with self._verified(snapshot) as checked:
+            from . import empirical
+
+            view = checked._view(snapshot)
+            paths = {self._id(k): v for k, v in (resolve or {}).items()}
+            row = view.get(key)
+            if row["kind"] in empirical.KINDS:
+                require(
+                    lean is None
+                    and not handoff
+                    and require_fresh is False
+                    and timeout == lean_sandbox.TIMEOUT
+                    and max_proofs is None
+                    and target is None
+                    and refutes is None
+                    and not also,
+                    "Proof, replay and package options require a statement or proof",
+                )
+                return empirical.verify(
+                    view,
+                    row,
+                    details=options["details"],
+                    require_support=require_support,
+                    resolve=paths,
+                    audit_external=audit_external,
+                )
             if handoff:
                 from .package import check
 
                 check(checked, key, snapshot=snapshot)
             answer = assess(
-                checked._view(snapshot),
+                view,
                 key,
                 pinned=True,
                 verify=True,
                 require_fresh=require_fresh,
                 lean=lean,
-                resolve={self._id(k): v for k, v in (resolve or {}).items()},
+                resolve=paths,
                 audit_external=audit_external,
                 timeout=timeout,
                 max_proofs=max_proofs,
@@ -867,6 +892,41 @@ class Project:
         return report(
             self._science.proof_source(self._id(target), proof, using=[self._id(k) for k in using])
         )
+
+    def _export_ids(self, roots):
+        require(isinstance(roots, (list, tuple)) and roots, "Supply file or selection IDs")
+        keys = sorted(self._id(root) for root in roots)
+        require(len(keys) == len(set(keys)), "Supply distinct IDs")
+        return keys
+
+    def preview_export(self, roots, *, snapshot, self_contained=False):
+        """Check evidence and report exact transfer sizes and metadata exposure."""
+        from .transfer import preview
+
+        keys = self._export_ids(roots)
+        with self._verified(snapshot) as checked:
+            return preview(checked._view(snapshot), keys, self_contained)
+
+    def export_evidence(self, roots, destination, *, snapshot, self_contained=False):
+        """Write checked files and selection sources to a fresh directory."""
+        from .transfer import export
+
+        return export(self, self._export_ids(roots), destination, snapshot, self_contained)
+
+    def verify_export(self, roots, directory, *, snapshot, require_support=False):
+        """Compare a lightweight export with the pinned project and independently supplied IDs."""
+        from .transfer import verify_export
+
+        keys = self._export_ids(roots)
+        with self._verified(snapshot) as checked:
+            return verify_export(checked._view(snapshot), keys, directory, require_support)
+
+    @staticmethod
+    def verify_bundle(roots, directory, *, snapshot, require_support=False):
+        """Verify without reading a source project."""
+        from .transfer import verify_bundle
+
+        return verify_bundle(roots, directory, snapshot=snapshot, require_support=require_support)
 
     def pack(self, root, destination, *, snapshot):
         from .package import pack

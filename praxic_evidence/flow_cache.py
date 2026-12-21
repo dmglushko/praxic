@@ -105,7 +105,9 @@ def key(request: dict) -> str:
 
 def _drift(a: dict, b: dict) -> list[str]:
     return sorted(
-        k for k in a.keys() | b.keys() if k not in a or k not in b or canonical(a[k]) != canonical(b[k])
+        k
+        for k in a.keys() | b.keys()
+        if k not in a or k not in b or canonical(a[k]) != canonical(b[k])
     )
 
 
@@ -525,3 +527,29 @@ def bind_pool(store, request, execution, artifacts, *, private, supersedes=None)
     if private:
         fields["pool"] = request["pool"]
     return store.add("cache_binding", study, fields, parents=parents)
+
+
+def verify_hit(view, hit):
+    """Check a historical reuse receipt against its binding, independent of today's head."""
+    request = _get(view, hit["request"], "request")
+    binding = _get(view, hit["binding"], "cache_binding")
+    _check_binding(binding)
+    producer, execution = _verify(
+        view, request["study"], binding["request"], binding["execution"], binding["artifacts"]
+    )
+    name, content = _slot_of(request)
+    _check(
+        hit["study"] == binding["study"] == request["study"]
+        and request["cache"] in REUSE
+        and producer["cache"] in PUBLISH
+        and hit["execution"] == execution["id"]
+        and hit["parents"] == sorted([request["id"], binding["id"], execution["id"]])
+        and hit["artifacts"] == binding["artifacts"]
+        and binding["key"] == key(producer)
+        and binding["cache_name"] == producer.get("cache_name") == hit["cache_name"] == name
+        and _in_slot(binding, name, content)
+        and hit["drift"] == _drift(identity(producer), identity(request))
+        and (name is not None or not hit["drift"])
+        and sorted(request["outputs"]) == sorted(producer["outputs"]),
+        "Cache hit differs from its original producer",
+    )

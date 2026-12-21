@@ -99,6 +99,139 @@ When a selection cannot be rechecked, inspect `p.get(id, raw=True).record` or
 `p.legend(id, raw=True)` for the recorded values. Neither checks the source
 bytes. A normal selection lookup still rechecks the readings.
 
+## Verify empirical evidence offline
+
+Use a full file Result, selection or manager run ID and an inventory pin
+obtained independently of the copy. Open the received project directly.
+
+```sh
+praxic --root copy --json verify "$selection" --snapshot "$pin"
+praxic --root copy verify "$file" --snapshot "$pin" --require supported
+praxic --root copy verify "$run" --snapshot "$pin" --include evidence
+```
+
+```python
+checked = px.open("copy").verify(selection_id, snapshot=pin)
+print(checked.integrity, checked.support, checked.coverage)
+for reading in checked.readings:
+    print(reading.alias, reading.value, reading.id)
+```
+
+The check rebuilds the inventory privately, hashes linked blobs and checks
+complete producing runs including sibling outputs. It follows staged inputs
+of both the selected request and the actual producer through cache hits.
+`artifacts`, `requests` and `runs` identify those links. For a selection it
+also regenerates the ordered readings, group and any declared roster.
+Coverage remains unknown for CSV without a roster. A run check covers the
+recorded execution, its plan and staged acquisitions. Withdrawing an
+output interpretation leaves the underlying run intact.
+
+`integrity` and `provenance` describe the saved evidence. `support` and
+`blockers` describe decisions at this pin. A retracted file can pass the
+integrity check. Request support to reject it with exit 3. Missing archived
+bytes and damaged bytes both fail with exit 5, with separate diagnostics in
+`causes` and `evidence.failed_blobs`. External files are listed separately,
+and only caller-supplied paths are opened. See the external file options below.
+A failed gate raises `px.GateError` with the report in `error.result`.
+`checked` and `not_run` describe the extent. Empirical verification never
+runs workers, reproduces the calculation or invokes Lean. Proof and package
+options apply only to findings.
+
+## Transfer selected files
+
+Choose one or more distinct file Result or selection IDs. Use a fresh
+destination outside the source project, with an existing parent directory.
+Both interfaces use the same canonical JSON manifest.
+
+```sh
+praxic --root project export-evidence transfer "$file" "$selection" --snapshot "$pin"
+```
+
+```python
+sent = p.export_evidence([file, selection], "transfer", snapshot=pin)
+print(sent.manifest.entries[selection.id].readings)
+```
+
+The lightweight export needs the pinned project for verification. It
+writes `manifest.json` and `blobs/<sha256>` for each selected file or
+selection source. Include a separate roster explicitly to send its bytes.
+The `praxic-empirical/1` manifest keeps distinct entries for equal bytes,
+including scope, acquisition, output, producer, inputs, support and
+ordered measurements. Follow node request IDs in `runs` to `requests` for
+the staged inputs of a cache hit and its producer. External declarations
+appear in `external_not_included`. No external file is copied. Review names,
+paths, scopes and decision text for sensitive information before sharing.
+
+### Check a lightweight transfer
+
+Obtain the exact ID set and snapshot independently. Keep the received
+directory idle during verification. The checker derives the expected
+canonical manifest from the project, compares it byte for byte, hashes
+every payload and rejects missing files, extras, links and special files.
+It never uses a manifest path or ID to choose what to open.
+
+```sh
+praxic --root copy verify-export transfer "$file" "$selection" --snapshot "$pin"
+```
+
+```python
+verified = px.open("copy").verify_export([file_id, selection_id], "transfer", snapshot=pin)
+print(verified.support, verified.verified_blobs)
+```
+
+Add `--require supported` or `require_support=True` to require support
+for every entry. The checker reads no external files. Missing external
+support requirements remain unresolved.
+
+### Transfer without a source project
+
+**Check exposure before sharing.** A self-contained bundle includes every
+record covered by the pin. This can disclose unrelated paths, notes, command
+arguments, scopes and decisions even though unrelated blobs stay behind.
+Choose the lightweight mode if this disclosure is unacceptable.
+
+```sh
+praxic --root project preview-export "$selection" --snapshot "$pin" --self-contained
+praxic --root project export-evidence bundle "$selection" --snapshot "$pin" --self-contained
+praxic verify-bundle bundle "$selection" --snapshot "$pin" --require supported
+```
+
+```python
+ids = [selection.id]
+preview = p.preview_export(ids, snapshot=pin, self_contained=True)
+print(preview.total_bytes, preview.inventory.by_kind, preview.records_outside_check)
+p.export_evidence(ids, "bundle", snapshot=pin, self_contained=True)
+checked = px.verify_bundle(ids, "bundle", snapshot=pin)
+print(checked.completeness, checked.integrity, checked.provenance,
+      checked.measurements, checked.support, checked.reproduction)
+```
+
+The preview runs the same checks without writing an export. Omit
+`--self-contained` to preview a lightweight transfer. Sizes are exact file
+lengths before compression, excluding filesystem overhead. Each digest
+counts once and can have several reasons in `blobs`. The inventory summary
+includes record counts by kind. `records_outside_check` counts exported
+records the selected checks did not open individually. Other records read
+during verification may also disclose unrelated information.
+
+The bundle adds `records.jsonl`, one canonical record body per line in
+ascending content ID order. It includes the entire pinned inventory.
+Retired verdicts have never been part of that pin. The blob directory
+contains the selected sources and evidence read during verification,
+including rosters, upstream inputs, code, cache captures, receipts and
+required siblings. External files, working trees, queues, executables
+recorded only by digest and unrelated blobs stay outside the bundle.
+
+On the receiving machine supply the IDs and pin independently. No project
+is needed. The checker hashes and decodes each record, checks the pin,
+reconstructs links privately and repeats the empirical checks before
+comparing the manifest and exact file set. Omitting a withdrawal breaks
+the pin. `completeness` describes the transfer's contents. A selection's
+`coverage` separately describes the rows it checked. Neither ensures
+scientific validity, proves the supplied pin is recent or reproduces a run.
+Use an idle directory, with no symlinks in the path. Allow private scratch
+space for the inventory and CSV checks. The checker does not import data.
+
 ## Ask a precise question
 
 An ungated read can succeed while the finding is unsupported. When a later
@@ -304,7 +437,7 @@ full IDs in place of handles. Stage and policy objects use their JSON fields.
 
 `p.request(request)` returns the same JSON-compatible answer. Every response
 contains `schema`, `operation`, `exit_code` and `causes`. Review and verification
-fields are at the top level. Other operations return `result`, with handles
+fields are at the top level, including `verify_export` and `verify_bundle`. Other operations return `result`, with handles
 encoded as `id` and `kind`. Use `get` for a full record. Use `read_file` for
 Base64-encoded bytes. Capture reports `reused` and `occurrence`. If a key
 refers to a withdrawn file, the diagnostic lists available reinterpretations.

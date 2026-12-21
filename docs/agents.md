@@ -52,14 +52,23 @@ drain workers, adding `--force` to interrupt running commands.
 
 ## Review a handoff
 
-Obtain the expected statement or proof ID and inventory pin independently.
+Obtain the expected ID and inventory pin independently. For a file Result,
+selection or run, [verify empirical evidence](core.md#verify-empirical-evidence-offline)
+and check both integrity and support. For a statement or proof, check the
+deduction and its assumptions.
 Use `praxic --root copy verify ID --snapshot PIN` for received evidence.
 Add `--handoff` for a package from `pack`. These checks rebuild lookups
 privately from the records. They leave the source untouched.
 
+For selected files or readings, [preview the transfer](core.md#transfer-selected-files)
+before sharing. Verify a lightweight transfer with `verify-export` and
+the project. Use `verify-bundle` without a project only for a self-contained
+bundle. This mode exposes every pinned record, including unrelated metadata.
+Supply the trusted IDs and pin separately in both modes.
+
 For a decision that requires support, use
 `review ID --snapshot PIN --require supported` or add `--require supported`
-to `verify`. Both check the complete record inventory and reconstruct the
+to `verify`. Use `review` only for findings. Both check the complete record inventory and reconstruct the
 links before deciding. Plain `review` trusts local indexes even when given
 a pin. A successful plain review can describe an unsupported claim.
 

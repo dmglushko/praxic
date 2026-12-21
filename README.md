@@ -14,6 +14,10 @@ Add `--require supported` to gate a decision. Add `--include paths,legend` to
 trace accepted and blocked arguments to individual readings. The same operations
 are available in Python through `from praxic_evidence import client as px` and `px.open("copy")`.
 
+To [transfer files and selected measurements](docs/core.md#transfer-selected-files),
+preview the size and disclosure, then choose a lightweight export for use
+with the project or a self-contained bundle for offline checks.
+
 For a Lean proof and a withdrawal end to end, see the [local walkthrough](docs/handoff.md).
 An [**Experiment**](docs/experiments.md) saves a runnable plan or records
 how data were produced. A **Result** names a file or selects a

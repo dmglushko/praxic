@@ -721,18 +721,21 @@ class Store(BlobStreams):
                 yield row
 
     @staticmethod
-    def _rebuild(source, target, snapshot):
-        """Reconstruct from the primary table alone. Ignore every sender-supplied lookup."""
+    def _primary_rows(source):
+        """Ignore every sender-supplied lookup."""
+        return source.execute("SELECT id,body FROM records NOT INDEXED ORDER BY seq")
+
+    def _reconstruct(self, rows, snapshot):
         from .graph import View
 
-        for key, data in source.execute("SELECT id,body FROM records NOT INDEXED ORDER BY seq"):
+        for key, data in rows:
             row = _decode(key, data)
-            _insert(target._local_db, row, data)
-        view = View(target)
+            _insert(self._local_db, row, data)
+        view = View(self)
         pin = view.snapshot
         if snapshot is not None and pin != snapshot:
             raise Error("snapshot_mismatch", "Record inventory differs from the requested snapshot")
-        missing = target._local_db.execute(
+        missing = self._local_db.execute(
             "SELECT target FROM links WHERE role != 'reference' "
             "AND NOT EXISTS (SELECT 1 FROM records WHERE id=target) LIMIT 1"
         ).fetchone()
@@ -783,13 +786,21 @@ class Store(BlobStreams):
         No sender-supplied lookup is used to establish support.
         """
         checked = Store(self.root)
-        with self._checked_source() as source, contextlib.closing(sqlite3.connect("")) as db:
-            checked._local.db = db
+        with self._checked_source() as source:
+            rows = self._primary_rows(source)
+            with checked._verified_rows(rows, snapshot):
+                yield checked
+
+    @contextlib.contextmanager
+    def _verified_rows(self, rows, snapshot):
+        """Use a fresh store and the same reconstruction for either source of canonical rows."""
+        with _database_errors(), contextlib.closing(sqlite3.connect("")) as db:
+            self._local.db = db
             db.executescript(_DATABASE)
-            inventory = self._rebuild(source, checked, snapshot)
+            inventory = self._reconstruct(rows, snapshot)
             db.execute("PRAGMA query_only=ON")
-            checked._local.verified_inventory = inventory
-            yield checked
+            self._local.verified_inventory = inventory
+            yield self
 
     @contextlib.contextmanager
     def copying(self, target, snapshot):
@@ -798,7 +809,7 @@ class Store(BlobStreams):
             with target.batch():
                 if target._local_db.execute("SELECT 1 FROM records LIMIT 1").fetchone():
                     raise Error("destination_exists", "Choose an empty store")
-                self._rebuild(source, target, snapshot)
+                target._reconstruct(self._primary_rows(source), snapshot)
             yield
 
     # Locking ------------------------------------------------------------

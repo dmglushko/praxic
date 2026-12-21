@@ -45,6 +45,14 @@ explicitly chose not to decide or build yet under
 - [D45](#d45-separate-evidence-validity-from-execution-resources): Separate
   evidence validity limits from execution resources and remove arbitrary scale
   ceilings.
+- [D46](#d46-verify-empirical-evidence-at-an-independent-inventory-pin): Verify
+  files, selections and runs against an independently supplied snapshot.
+- [D47](#d47-name-exported-bytes-by-digest-and-entries-by-scientific-id): Keep
+  distinct acquisitions when exporting identical bytes.
+- [D48](#d48-derive-transfer-contents-from-the-recipients-inputs): Check the
+  exact transfer against the recipient's IDs and pin.
+- [D49](#d49-carry-the-complete-pin-with-only-the-blobs-used-by-empirical-checks):
+  Send the full pinned inventory with only the blobs needed for offline checks.
 
 ### Storage and identity
 
@@ -840,6 +848,40 @@ measurements, observable changes, the full retained-limits table and
 verification commands.
 
 ---
+
+## D46. Verify empirical evidence at an independent inventory pin
+
+A saved digest cannot distinguish two acquisitions. Reconstruct the inventory
+as for statement verification, then check each selected artifact, the whole
+producing run and the staged inputs of both sides of reuse. Use the existing
+selection checker and scientific support rules. Preserve intact history when
+a decision removes support. Keep runtime execution and Lean outside this read.
+See [offline verification](core.md#verify-empirical-evidence-offline).
+
+## D47. Name exported bytes by digest and entries by scientific ID
+
+A lightweight transfer contains only the requested files and selection
+sources. Derive a versioned manifest after pinned verification. Keep the two
+acquisitions of equal bytes distinct and disclose unresolved external files.
+Never use a recorded filename as a destination path.
+
+## D48. Derive transfer contents from the recipient's inputs
+
+A lightweight export cannot prove the absence of withdrawals. Recheck
+the pinned project using independently supplied IDs, compare the complete
+canonical manifest and require exactly the expected regular files. Open
+only fixed names and locally derived digests.
+
+## D49. Carry the complete pin with only the blobs used by empirical checks
+
+A subset of record bodies cannot establish current support. Send every
+canonical body covered by the pin in content ID order and rebuild the same
+private lookups used for projects. Derive the blob set from successful
+verification reads so sibling outputs, cache sources and roster evidence
+travel with the selection. Compare the exact directory contents. Show
+transfer sizes and unrelated metadata exposure before export. This format
+serves offline checks only. It grants no new support to a different project.
+See [self-contained transfers](core.md#transfer-without-a-source-project).
 
 ## Deferred ideas
 

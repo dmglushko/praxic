@@ -261,6 +261,9 @@ identity. The parents are the file and, when declared, the roster file.
 `metric` defaults to the column name. Like a unit, it is part of the
 reading, unlike the field name.
 
+For a received project, use [pinned verification](core.md#verify-empirical-evidence-offline)
+to check the inventory, archived evidence and decisions for the entire group.
+
 ## What is checked on every read
 
 `select` and `preview` parse each source once and refuse the whole request

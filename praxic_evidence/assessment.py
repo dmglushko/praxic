@@ -406,6 +406,17 @@ def _judge(item, require_support, audit, verifying):
         _fail(item, 3, "unsupported", target=item["target"])
 
 
+def _judge_external(item, outcomes, audit_external):
+    if any(ext["id"] in outcomes for ext in item["evidence"]["external"]):
+        item["checked"].append("external_digests")
+    for ext in item["evidence"]["external"]:
+        state = ext["status"]
+        if state in {"mismatch", "unavailable"}:
+            _fail(item, 5 if state == "mismatch" else 4, "external_" + state, id=ext["id"])
+        if audit_external and "audit" in ext["required_for"] and ext["status"] != "verified":
+            _fail(item, 4, "external_required", id=ext["id"])
+
+
 def assess(
     view,
     key,
@@ -525,14 +536,7 @@ def assess(
         _judge(item, require_support, audit, verify)
         if require_support or verify:
             item["checked"].append("record_inventory")
-        if any(ext["id"] in outcomes for ext in item["evidence"]["external"]):
-            item["checked"].append("external_digests")
-        for ext in item["evidence"]["external"]:
-            state = ext["status"]
-            if state in {"mismatch", "unavailable"}:
-                _fail(item, 5 if state == "mismatch" else 4, "external_" + state, id=ext["id"])
-            if audit_external and "audit" in ext["required_for"] and ext["status"] != "verified":
-                _fail(item, 4, "external_required", id=ext["id"])
+        _judge_external(item, outcomes, audit_external)
     main, *others = results
     main["also"] = others
     for other in others:

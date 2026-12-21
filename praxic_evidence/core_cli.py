@@ -42,7 +42,10 @@ def register(commands):
     p.add_argument("--snapshot")
     for op, help_text in (
         ("review", "Inspect saved evidence without executing code"),
-        ("verify", "Check a pinned finding. --lean executes trusted Lean sources"),
+        (
+            "verify",
+            "Check a pinned finding, file Result, selection or run. --lean executes trusted Lean sources",
+        ),
     ):
         p = command(op, help_text)
         p.add_argument("root_id", metavar="ID")
@@ -71,6 +74,26 @@ def register(commands):
     p.add_argument("root_id", metavar="ID")
     p.add_argument("destination")
     p.add_argument("--snapshot", required=True)
+    for name, help_text in (
+        ("preview-export", "Check transfer size, contents and metadata exposure"),
+        ("export-evidence", "Write pinned files and selection sources to a fresh directory"),
+        ("verify-export", "Compare a lightweight export with a pinned project"),
+        ("verify-bundle", "Verify a self-contained bundle without a project"),
+    ):
+        p = command(name, help_text)
+        if name == "export-evidence":
+            p.add_argument("destination")
+        if name.startswith("verify-"):
+            p.add_argument("directory")
+            p.add_argument("--require", choices=["supported"])
+        else:
+            p.add_argument(
+                "--self-contained",
+                action="store_true",
+                help="Include all pinned records, even unrelated metadata, and linked blobs",
+            )
+        p.add_argument("roots", nargs="+", metavar="ID")
+        p.add_argument("--snapshot", required=True)
     p = command("check-handoff", "Verify a complete package against independent IDs")
     p.add_argument("root_id", metavar="ID")
     p.add_argument("--snapshot", required=True)
@@ -216,6 +239,21 @@ def _proposition(text):
 
 
 def _short(item):
+    if "integrity" in item and "kind" in item:
+        print(
+            f"{plain(item.kind)}  |  integrity {plain(item.integrity)}  |  "
+            f"{plain(item.support)}  |  measurements {plain(item.measurements)}"
+        )
+        print(f"Root       {plain(item.root)}\nInventory  {plain(item.snapshot)}")
+        print(f"Checked {', '.join(item.checked)} ({item.evidence.verified_blobs} blobs).")
+        print("Skipped Lean and numerical reproduction.")
+        for entry in item.blockers:
+            print(plain(entry.status), plain(entry.id), _field(entry.get("issue", "")))
+        for ext in item.evidence.external:
+            print(f"External {plain(ext.id)}  {plain(ext.status)}")
+        for cause in item.causes:
+            print(plain(cause.code), _field(cause.get("message", "")))
+        return
     basis = {
         "recorded_receipts": "saved receipts",
         "fresh_lean_replay": "fresh Lean replay",

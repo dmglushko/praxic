@@ -24,6 +24,7 @@ from .project import (
 from .science_lean import fact
 from .selection import column, decimal, metric
 from .store import Error
+from .transfer import verify_bundle
 
 
 def open(root=".", *, study="default") -> Project:
@@ -62,4 +63,5 @@ __all__ = [
     "open",
     "quantity",
     "readout",
+    "verify_bundle",
 ]
