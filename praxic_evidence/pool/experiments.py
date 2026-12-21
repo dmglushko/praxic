@@ -11,7 +11,6 @@ from ..records import nonempty, require, typed
 from ..store import Error, canonical, digest
 from . import Pool, Task, _freeze, _submit, spec
 from .receipts import check
-from .spec import MIB
 from .state import State
 
 # Execution settings a derived plan may change. The task graph, decision
@@ -201,7 +200,7 @@ def definition(source, row, run_id="unscheduled"):
         worker.check_paths([path], [], [])
         source.blob_size(sha)
     if plan["expand"] is not None:
-        check(source.blob_size(plan["expand"]) <= MIB, "Oversized decision program")
+        source.blob_size(plan["expand"])
     for path, pin in plan["programs"].items():
         check(
             set(pin) == set(experiments._RUNTIME)

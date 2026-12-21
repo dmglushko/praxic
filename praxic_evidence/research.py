@@ -1,9 +1,8 @@
 """Short scientific summaries and hypothetical withdrawals over one read-only inventory."""
 
-import json
 from collections import defaultdict
 
-from . import lean_graph, lineage
+from . import json_codec, lean_graph, lineage
 from .display import plain
 from .records import nonempty, require
 from .science import _ASSUMPTION, _CHANGE, _FILE, _ROLES, _STATEMENT
@@ -226,7 +225,7 @@ def render(info):
         description = " ".join(name.split())
         if "case_id" in item and "value" in item:
             unit = " " + item["unit"] if item.get("unit") else ""
-            description += f" ({item['case_id']}, {item['value']}{unit})"
+            description += f" ({item['case_id']}, {plain(item['value'])}{unit})"
         return f"{item.get('role', item['kind'])}  {display_id(item['id'])}  {description}"
 
     scope = info["scope"]
@@ -234,7 +233,7 @@ def render(info):
         f"{info['role']} · {info['status']} · saved receipts",
         info["text"],
         info["id"],
-        "Scope  " + (scope if isinstance(scope, str) else json.dumps(scope, ensure_ascii=False)),
+        "Scope  " + (scope if isinstance(scope, str) else json_codec.dumps(scope, ensure_ascii=False)),
     ]
     if info.get("archived"):
         lines.append(archived_line(info["archived"]))
@@ -252,7 +251,7 @@ def render(info):
         for item in lean["definitions"]:
             definition = f"{item['name']} : {item['type']}"
             if item["value"]:
-                definition += f" := {item['value']}"
+                definition += f" := {plain(item['value'])}"
             lines.append(f"Definition  {definition}  ({item['file']}:{item['line']})")
         lines.append(f"Lean declarations  {lean['declarations']} including libraries")
     for path in info["proofs"]:

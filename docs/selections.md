@@ -110,10 +110,22 @@ The file must be strict UTF-8. A leading byte order mark is ignored. The
 first row is the header. Column names must be nonempty and distinct. Every
 row must have as many cells as the header. Cells may be quoted with `"`,
 with `""` inside a quoted cell. A malformed quote is an error. Nothing is
-trimmed.
+trimmed. Parsing is independent of Python's process-wide CSV field limit.
+Praxic verifies the digest while copying each CSV into a private temporary
+file. Allow scratch space for the larger of the table and CSV roster.
+Parsing skips unrelated field contents while checking syntax and row
+width. It retains the keys and requested cells of selected rows. Individual
+keys and requested cells can still be large.
+
+The old one-million-row input ceiling is gone. A selection
+can produce at most 10,000 readings across all fields. A filter or product
+list can contain up to 4,096 values. Praxic checks the number of readings
+while scanning and refuses rosters that would expand past 10,000 keys
+before generating any combinations. A complete roster needs at least one
+reading per key.
 
 An `integer` key is `0` or an optional `-` followed by digits without a
-leading zero. A `string` key is nonempty text without surrounding spaces.
+leading zero, up to 4,300 digits as in a record. A `string` key is nonempty text without surrounding spaces.
 Filter values are typed the same way, so `16` and `"16"` differ. Filter
 columns are typed on every row, so a malformed key cannot hide a row. The
 remaining key columns are typed on kept rows only.
@@ -138,9 +150,9 @@ shows which rows exist. It cannot show which rows should exist.
 A roster declares the expected keys. Store it as its own file Result, for
 example a case inventory written before the measurements. It must differ
 from the table and share its scope. The selection is refused unless the kept
-keys equal the roster keys exactly. `incomplete_coverage` names every
-missing key and every extra key with its row. A repeated roster key is
-`duplicate_roster_key`.
+keys equal the roster keys exactly. `incomplete_coverage` reports the
+counts and samples up to 1,000 missing keys and 1,000 extra keys with
+their rows. A repeated roster key is `duplicate_roster_key`.
 
 A roster cannot be the table itself. `roster_not_independent` refuses a
 roster that is the same file Result, interprets the same occurrence (a
@@ -265,10 +277,10 @@ omits or exchanges a member is refused with `selection_mismatch` or
 
 Review (`Science.status`, `trace`, `catalog` and proof checks) rechecks a
 keyed CSV Result on its own. It reparses the table, including the roster
-comparison, and compares the complete record. The parsed table is cached
-for the lifetime of one review view, so a review of 252 readings parses the
-table once. Pointer and manifest members are rechecked by the existing
-Result checks.
+comparison, and compares the complete record. One review view caches up
+to four table and column combinations. Rechecking many readings from one
+column can use a single scan. A different column can require a new scan.
+Pointer and manifest members are rechecked by the existing Result checks.
 
 `legend` reads only records. It returns the ID, value, scope, case, metric,
 unit, scale, rounding and extractor, and the source file or experiment,

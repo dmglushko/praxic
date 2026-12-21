@@ -35,6 +35,9 @@ including PETSc, MPI and HDF5. Set `PRAXIC_ADIAK_MPIEXEC` to an absolute
 `mpiexec` path to also check an explicitly launched local rank. The fixture
 and solver stay outside this repository.
 
+The collector refuses snapshots over 4 MiB before decoding JSON. This
+bounds the memory needed for metadata produced by the instrument.
+
 ## Use on the worker
 
 Pass the overrides only to the final executable. Use a fresh path in a private

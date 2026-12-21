@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
-
-from . import dispatch
+from . import dispatch, json_codec
 from .instruments import reframe
 from .policy import Policy
 from .records import require, typed
@@ -172,7 +170,7 @@ def inspect_check(store, record):
         require(links([s]) == [ref], "Wrong solver measurement links", "corrupt")
         # ReFrame uses floating-point seconds. Preserve JSON types in the comparison.
         require(
-            json.dumps(_row(s), sort_keys=True) == json.dumps(row, sort_keys=True),
+            json_codec.dumps(_row(s), sort_keys=True) == json_codec.dumps(row, sort_keys=True),
             "ReFrame used a different solver observation",
             "corrupt",
         )

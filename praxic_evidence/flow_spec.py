@@ -1,5 +1,6 @@
 """Validate a local workflow without executing any of its programs."""
 
+import os
 from pathlib import Path
 
 from . import capture, worker
@@ -100,7 +101,8 @@ def validate(step, previous=None):
 
 
 def load(path):
-    plan = parse(capture._read_file(str(path), 1 << 20))
+    with os.fdopen(capture._open(path), "rb") as source:
+        plan = parse(source.read())
     require(
         isinstance(plan, dict)
         and plan.keys() <= {"max_steps", "wall_seconds", "steps"}

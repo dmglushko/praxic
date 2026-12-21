@@ -76,6 +76,17 @@ class NativeExperiments(unittest.TestCase):
         }
         return self.project.pool_plan("Read the instrument", **{**settings, **changes})
 
+    def test_large_decision_is_saved_and_rechecked(self):
+        with self.branch.open("a") as source:
+            source.write("#" + "x" * (1 << 20))
+        plan = self.save()
+        self.assertEqual(
+            self.project.get(plan.id).preview().pool.expand, digest(self.branch.read_bytes())
+        )
+        self.assertEqual(
+            plan.run("large").file("child", "reading.json").read_bytes(), self.data.read_bytes()
+        )
+
     def test_scoped_plan_freezes_dynamic_sources_and_reopens_without_queue(self):
         with patch("subprocess.Popen", side_effect=AssertionError("unexpected launch")):
             plan = self.save()

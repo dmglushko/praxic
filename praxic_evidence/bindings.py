@@ -15,6 +15,7 @@ Reading never launches a worker. ``launch``, ``launch_slurm`` and
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 from dataclasses import asdict
 from pathlib import Path
@@ -730,7 +731,6 @@ def preview(plan):
         "limits": {
             **limits,
             "launch_timeout": LAUNCH_TIMEOUT,
-            "max_files": capture.MAX_FILES,
             "max_stream_bytes": capture.MAX_STREAM_BYTES,
         },
         "stages": stages,
@@ -742,26 +742,55 @@ def preview(plan):
     }
 
 
-def _tail(data):
+def _tail(data, size):
     text = data[-LOG_LIMIT:].decode("utf-8", "replace")
     lines = text.splitlines()[-LOG_LINES:]
     return {
         "excerpt": "\n".join(lines),
-        "bytes": len(data),
-        "truncated": len(data) > LOG_LIMIT or len(text.splitlines()) > LOG_LINES,
+        "bytes": size,
+        "truncated": size > LOG_LIMIT or len(text.splitlines()) > LOG_LINES,
     }
 
 
+def _log_tail(path):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    directory = os.open(path.parent, flags | os.O_DIRECTORY)
+    try:
+        fd = os.open(path.name, flags, dir_fd=directory)
+    finally:
+        os.close(directory)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("Expected a regular manager log")
+        offset = max(0, info.st_size - LOG_LIMIT)
+        return _tail(os.pread(fd, info.st_size - offset, offset), info.st_size)
+    finally:
+        os.close(fd)
+
+
+class _Excerpt:
+    """Keep the tail while verifying the complete captured stream."""
+
+    def __init__(self):
+        self.data = b""
+
+    def write(self, chunk):
+        self.data = (self.data + chunk[-LOG_LIMIT:])[-LOG_LIMIT:]
+        return len(chunk)
+
+
 def _stream(view, execution, stream):
-    for row in view.by_kind["artifact"]:
+    for row in view.related("artifact", execution):
         if (
             row.get("execution") == execution
             and row.get("stream") == stream
             and row["origin"] == "captured"
         ):
             try:
-                data = capture.read_artifact(view, row, diagnostic=True)
-                return {"artifact": row["id"], **_tail(data)}
+                tail = _Excerpt()
+                size = capture.copy_artifact(view, row, tail, diagnostic=True)
+                return {"artifact": row["id"], **_tail(tail.data, size)}
             except Error as exc:
                 return {"artifact": row["id"], "error": {"code": exc.code, "message": str(exc)}}
     return None
@@ -783,7 +812,7 @@ def _diagnostics(plan, name):
             entry = {"id": failure["id"], "reason": failure["reason"]}
             log = Path(failure["attempt_dir"]) / "manager.log"
             try:
-                entry["log"] = {"path": str(log), **_tail(log.read_bytes())}
+                entry["log"] = {"path": str(log), **_log_tail(log)}
             except OSError as exc:
                 entry["log"] = {"path": str(log), "error": str(exc)}
             info["failures"].append(entry)

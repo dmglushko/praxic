@@ -13,7 +13,7 @@ from collections import Counter
 from copy import deepcopy
 from itertools import combinations, product
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from praxic_evidence import dispatch, tables
 from praxic_evidence import poisson_check as pc
@@ -274,6 +274,45 @@ class PoissonCheckTest(unittest.TestCase):
                 self.assertEqual(caught.exception.code, "missing_dependency")
                 self.assertEqual(self.store.ids(), inventory)
 
+    def test_shallow_check_streams_hdf5_and_checks_bytes_past_the_signature(self):
+        files = _files(2)
+        files["mesh.h5"] += bytes((2 << 20) + 1)
+        report = _report(self.store, 2, files)
+        key = self.store.get(report["nodes"]["import_mesh"]["outputs"]["out.h5"])["blob"]
+        original = self.store.blob
+
+        def small_only(blob):
+            self.assertNotEqual(blob, key, "whole HDF5 file loaded into memory")
+            return original(blob)
+
+        with patch.object(self.store, "blob", side_effect=small_only):
+            self.assertEqual(pc.check(View(self.store), report, 2)["passes"], 1)
+            (self.store.path / "blobs" / key).chmod(0o600)
+            with (self.store.path / "blobs" / key).open("r+b") as file:
+                file.seek(-1, 2)
+                file.write(b"x")
+            with self.assertRaises(Error) as caught:
+                pc.check(self.store, report, 2)
+            self.assertEqual(caught.exception.code, "corrupt")
+
+    def test_native_parser_only_sees_verified_private_copy(self):
+        reader = MagicMock()
+        data = _files(2)["mesh.h5"]
+        key = self.store.put_blob(data)
+        with pc._verified_hdf5(reader, View(self.store), "mesh", key) as (_, size):
+            staged, mode = reader.File.call_args.args
+            self.assertEqual((mode, size), ("r", len(data)))
+            (self.store.path / "blobs" / key).chmod(0o600)
+            with (self.store.path / "blobs" / key).open("r+b") as file:
+                file.seek(-1, 2)
+                file.write(b"x")
+            self.assertEqual(staged.read(), data)
+        self.assertTrue(staged.closed)
+        with self.assertRaises(Error) as caught, pc._verified_hdf5(reader, self.store, "mesh", key):
+            self.fail("corrupt bytes exposed")
+        self.assertEqual(caught.exception.code, "corrupt")
+        reader.File.assert_called_once()
+
     def test_forged_assessment_does_not_change_any_hdf5_blob(self):
         files = _files(2)
         original = _report(self.store, 2, files)
@@ -442,12 +481,29 @@ class SavedEvidenceTest(unittest.TestCase):
             self.assertEqual(row["element_l2_rel_ceil_ppb"], expected["l2_rel_ceil_ppb"])
             self.assertLess(float(row["relative_residual"]), 1e-12)
 
+    @contextlib.contextmanager
+    def _altered(self, evidence, stage, data):
+        # Substitute a changed payload after the digest check to test the model itself.
+        key = evidence[4][stage]
+        original = self.view.copy_blob
+
+        def copy(blob, destination):
+            if blob == key:
+                return destination.write(data)
+            return original(blob, destination)
+
+        with (
+            patch.object(self.view, "copy_blob", copy),
+            patch.object(pc, "_read", return_value=evidence),
+        ):
+            yield
+
     def test_internally_consistent_zero_totals_and_arrays_still_disagree_with_solution(self):
         import h5py
 
         evidence = pc._read(self.view, self.report, 2)
         info, metrics, _, _, blobs, _ = evidence
-        data = io.BytesIO(blobs["diff"])
+        data = io.BytesIO(self.view.blob(blobs["diff"]))
         with h5py.File(data, "r+") as h:
             for norm in ("l2", "h1", "energy"):
                 h[f"element_{norm}_squared"][:] = 0
@@ -455,9 +511,8 @@ class SavedEvidenceTest(unittest.TestCase):
                 for label in ("p50", "p95", "max"):
                     info["diff"][f"{norm}_local_{label}_error"] = 0
                 metrics[norm + "_rel"] = "0.0"
-        blobs["diff"] = data.getvalue()
         metrics["passes"] = 1
-        with patch.object(pc, "_read", return_value=evidence):
+        with self._altered(evidence, "diff", data.getvalue()):
             self.assertEqual(pc.check(self.view, self.report, 2)["l2_rel_ceil_ppb"], 0)
             with self.assertRaisesRegex(Error, "element_l2_squared"):
                 pc.check(self.view, self.report, 2, hdf5=True)
@@ -466,12 +521,11 @@ class SavedEvidenceTest(unittest.TestCase):
         import h5py
 
         def altered(stage, edit):
-            info, metrics, limit, gmsh, blobs, key = pc._read(self.view, self.report, 2)
-            data = io.BytesIO(blobs[stage])
+            evidence = pc._read(self.view, self.report, 2)
+            data = io.BytesIO(self.view.blob(evidence[4][stage]))
             with h5py.File(data, "r+") as h:
                 edit(h)
-            blobs[stage] = data.getvalue()
-            return info, metrics, limit, gmsh, blobs, key
+            return self._altered(evidence, stage, data.getvalue())
 
         def swap(h):
             ds = h["element_l2_squared"]
@@ -490,7 +544,7 @@ class SavedEvidenceTest(unittest.TestCase):
         ]:
             with (
                 self.subTest(name=name, message=message),
-                patch.object(pc, "_read", return_value=altered(name, edit)),
+                altered(name, edit),
                 self.assertRaisesRegex(Error, message),
             ):
                 pc.check(self.view, self.report, 2, hdf5=True)

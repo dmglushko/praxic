@@ -240,7 +240,7 @@ def entry():
     try:
         os.execve(data["executable"], data["argv"], env)
     except OSError as exc:
-        print(f"praxic rank exec failed: {exc}", file=sys.stderr, flush=True)
+        print(f"praxic rank exec failed: {capture._os_error(exc)}", file=sys.stderr, flush=True)
         os._exit(127)
 
 

@@ -119,8 +119,9 @@ byte-only. It opts out of scoped withdrawals and `preview` marks it
 `preview(plan)` reads records and hashes the saved executables. It returns
 
 - `plan`, `text`, `scope`, `study`, `engine`, `status`, `snapshot`, `policy`
-- `limits`: job limit, per-stage seconds, default launch timeout and the
-  file count limit (`max_files`) and diagnostic bytes per stream (`max_stream_bytes`)
+- `limits`: job limit, per-stage seconds, default launch timeout and
+  diagnostic bytes per stream (`max_stream_bytes`). The fixed file count
+  limit and `max_files` preview field have been removed.
 - `stages`: per node the argument vector, dependencies, typed inputs
   (`file`, `bytes` or `upstream` with status, scope and occurrence), stored
   code and data blobs with presence, declared outputs, conditions, probes, the
@@ -159,7 +160,9 @@ returns its ID. Reproduction on Slurm uses it. Neither `launch` nor
               "stderr": {"artifact": "...", "excerpt": "...", "bytes": 26000, "truncated": true}}]}}}]}
 ```
 
-Excerpts keep at most the last 4096 bytes and 40 lines. A node without a
+Excerpts keep at most the last 4096 bytes and 40 lines. Diagnostics read only the
+tail of a regular manager log and report an error for a symlink or pipe.
+A node without a
 workflow record has `"status": "not_started"`. Diagnostics describe what the
 records show. They never decide whether a process is still running.
 

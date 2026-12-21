@@ -697,6 +697,17 @@ class NativePool(unittest.TestCase):
         # A previous scheduler could safely have admitted it without a buffer.
         replay.apply({**event, "mono": late, "timeout_ms": 1500})
 
+    def test_argument_too_long_is_a_permanent_launch_failure(self):
+        t = task("one", repeatable=True)
+        t.step["argv"].append("x" * (32 * os.sysconf("SC_PAGE_SIZE")))
+        pool = self.pool([t])
+        self.assertEqual(pool.run_local()["status"], "failed")
+        (attempt,) = pool.collect()["tasks"]["one"]["attempts"]
+        self.assertEqual(attempt["status"], "launch_failed")
+        self.assertIn("E2BIG", attempt["result"]["execution"]["error"])
+        report = pool.publish(self.store)
+        self.assertEqual(dispatch.inspect_run(self.store, report["id"]), report)
+
     def test_live_payload_enforces_the_prepared_stream_limit(self):
         from praxic_evidence import capture
 

@@ -62,11 +62,18 @@ Absolute paths and parent traversal in those arguments are rejected, including
 `--option=/path`. Script internals, system libraries and network reads remain
 outside the key unless you declare their identity. When in doubt, keep caching off.
 
+Praxic imposes no fixed count of files or arguments and no byte cap on
+plans or command lines. Keep enough memory for plan parsing, file names and
+request records. Linux checks argument and environment sizes at launch.
+An oversized command gives `launch_failed` with `E2BIG` and the launch
+host's limits. Pass large data or lists of paths through a staged file.
+
 Declare large results as regular files in `outputs`. There is no fixed
 per-file or combined byte limit on code, data, upstream inputs or declared
 results. Allow disk space for staging and a temporary copy during capture.
 Praxic also captures `stdout` and `stderr`, which can feed later steps.
-Each stream has a 16 MiB limit. A missing or invalid output or a stream
+Each stream has a 16 MiB limit. Allow temporary disk space for the retained
+prefixes once they exceed 64 KiB per stream. A missing or invalid output or a stream
 overflow turns an otherwise successful command into `output_error`.
 Outputs stay in the store.
 Pass a full artifact ID from the step result to `evidence read ARTIFACT_ID`

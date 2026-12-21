@@ -18,14 +18,16 @@ Three readers are supported:
 See ``docs/selections.md`` for the JSON shapes.
 """
 
-import csv
 import io
 import itertools
-import json
 import re
-from decimal import Decimal
+import tempfile
+from collections import Counter
+from contextlib import contextmanager
+from decimal import Decimal, InvalidOperation
+from math import prod
 
-from . import measurements
+from . import csv_rows, json_codec, measurements
 from .graph import View
 from .records import nonempty, require, typed
 from .store import METADATA, Error, _no_duplicates, _reject_constant, canonical
@@ -52,14 +54,13 @@ _FILE = "file_result"
 _EXPERIMENT = "experiment"
 
 MAX_MEMBERS = 10_000
-MAX_ROWS = 1_000_000
 MAX_KEYS = 16
 MAX_VALUES = 4096
 _SHOWN = 5
 _DETAILS = 1000
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_INTEGER = re.compile(r"0|-?[1-9][0-9]{0,99}")
+_INTEGER = re.compile(r"0|-?[1-9][0-9]*")
 _ID = re.compile(r"[0-9a-f]{64}")
 _DELIMITERS = (",", ";", "\t", "|")
 _TYPES = ("string", "integer")
@@ -67,7 +68,7 @@ _TABLE = ("delimiter", "keys", "filters", "require", "roster")
 
 
 class SelectionError(Error):
-    """A selection failure with every known cause in ``details``."""
+    """A selection failure with diagnostic samples in ``details``."""
 
     def __init__(self, code: str, message: str, details=None):
         super().__init__(code, message)
@@ -169,7 +170,7 @@ def _cell_key(text, kind):
     """Type CSV text. Integers have no plus sign, spaces or leading zeros beyond '0'."""
     if kind == "integer":
         if _INTEGER.fullmatch(text):
-            return int(text)
+            return json_codec.parse_integer(text)
     elif text and text == text.strip():
         return text
     raise ValueError(text)
@@ -190,7 +191,7 @@ def _values(value, kind, what):
             except ValueError:
                 _fail("invalid_selection", f"{item!r} is not a valid {kind} for {what}")
         mark = canonical(item)
-        _check(mark not in seen, f"Repeated value {item!r} for {what}")
+        _check(mark not in seen, f"Repeated value {mark.decode()} for {what}")
         seen.add(mark)
     return list(value)
 
@@ -413,51 +414,66 @@ def _respec(spec):
 
 def label(values):
     """Render an ordered key without ambiguity, for example ["mapped",16,0]."""
-    return json.dumps(list(values), ensure_ascii=False, separators=(",", ":"))
+    return canonical(list(values)).decode()
 
 
 def _sample(items):
     return items[:_DETAILS]
 
 
-def _read_csv(data, delimiter, what):
+def _checked_rows(stream, delimiter, what, columns=None):
     try:
-        text = data.decode("utf-8")
+        reader = csv_rows.rows(stream, delimiter, columns)
+        header = next(reader, None)
+        if header is None:
+            _fail("invalid_csv", f"{what} has no header")
+        if not header or not all(header):
+            _fail("invalid_csv", f"{what} has an empty column name")
+        repeated = [name for name, count in Counter(header).items() if count > 1]
+        if repeated:
+            _fail(
+                "invalid_csv",
+                f"{what} repeats columns {repeated[:_SHOWN]!r}",
+                {"columns": _sample(repeated)},
+            )
+        yield header
+        malformed = []
+        count = 0
+        for n, record in enumerate(reader, 1):
+            if len(record) != len(header):
+                count += 1
+                if len(malformed) < _DETAILS:
+                    malformed.append(n)
+            elif not count:
+                yield record
+        if count:
+            _fail(
+                "invalid_csv",
+                f"{what} rows {malformed[:_SHOWN]} do not have {len(header)} cells",
+                {"malformed_rows": malformed, "count": count},
+            )
+    except Error:
+        raise
     except UnicodeDecodeError as exc:
         _fail("invalid_csv", f"{what} is not UTF-8: {exc}")
-    text = text.removeprefix("\ufeff")
-    reader = csv.reader(
-        io.StringIO(text, newline=""),
-        delimiter=delimiter,
-        quotechar='"',
-        doublequote=True,
-        skipinitialspace=False,
-        strict=True,
-    )
-    rows = []
+    except ValueError as exc:
+        _fail("invalid_csv", f"{what}: {exc}")
+
+
+@contextmanager
+def _read_csv(view, row, delimiter, what, columns):
+    """Check links and digest before parsing, without holding the file in RAM."""
+    from .science import _file_bytes
+
     try:
-        for record in reader:
-            rows.append(record)
-            if len(rows) > MAX_ROWS + 1:
-                _fail("invalid_csv", f"{what} has more than {MAX_ROWS} rows")
-    except csv.Error as exc:
-        _fail("invalid_csv", f"{what} line {reader.line_num}: {exc}")
-    if not rows:
-        _fail("invalid_csv", f"{what} has no header")
-    header = rows[0]
-    if not header or any(not name for name in header):
-        _fail("invalid_csv", f"{what} has an empty column name")
-    repeated = sorted({n for n in header if header.count(n) > 1})
-    if repeated:
-        _fail("invalid_csv", f"{what} repeats columns {repeated!r}", {"columns": repeated})
-    malformed = [n for n, r in enumerate(rows[1:], 1) if len(r) != len(header)]
-    if malformed:
-        _fail(
-            "invalid_csv",
-            f"{what} rows {malformed[:_SHOWN]} do not have {len(header)} cells",
-            {"malformed_rows": _sample(malformed), "count": len(malformed)},
-        )
-    return header, rows[1:]
+        with tempfile.TemporaryFile() as staging:
+            _file_bytes(view, row, destination=staging)
+            staging.seek(0)
+            with io.TextIOWrapper(staging, encoding="utf-8-sig", newline="") as stream:
+                records = _checked_rows(stream, delimiter, what, columns)
+                yield next(records), records
+    except OSError as exc:
+        raise Error("io_error", f"Cannot stage or read {what}: {exc}") from exc
 
 
 def _file(view, key):
@@ -469,7 +485,7 @@ def _file(view, key):
 
 def _parse_json(data, what):
     try:
-        return json.loads(
+        return json_codec.loads(
             data.decode("utf-8"),
             parse_float=Decimal,
             object_pairs_hook=_no_duplicates,
@@ -477,7 +493,7 @@ def _parse_json(data, what):
         )
     except Error:
         raise
-    except (ValueError, RecursionError) as exc:
+    except (ValueError, RecursionError, InvalidOperation) as exc:
         _fail("invalid_roster", f"{what} is not strict JSON: {exc}")
 
 
@@ -507,33 +523,41 @@ def _require_independent(view, source, roster):
 
 def _roster(view, source, spec, types, keys):
     """Read the expected keys in roster order from a separate file Result."""
-    roster, data = _file(view, spec["file"])
+    roster = typed(view, spec["file"], _FILE)
     _require_independent(view, source, roster)
     require(
         canonical(roster["scope"]) == canonical(source["scope"]),
         "The roster has a different scope",
         "scope_mismatch",
     )
-    text = spec["pointer"] is None
-    if text:
-        header, rows = _read_csv(data, spec["delimiter"], "Roster")
-        records = [dict(zip(header, r)) for r in rows]
-        doc = None
-    else:
-        doc = _parse_json(data, "Roster")
-        items = measurements._at(doc, spec["pointer"])
-        _check(isinstance(items, list) and items, "The roster pointer must select a list")
-        records = []
+    if spec["pointer"] is None:
+        needed = set(keys) | {c["column"] for c in spec["filters"]}
+        with _read_csv(view, roster, spec["delimiter"], "Roster", needed) as (header, rows):
+            records = (dict(zip(header, row)) for row in rows)
+            return roster, _expand_roster(spec, types, keys, records, None)
+
+    _, data = _file(view, spec["file"])
+    doc = _parse_json(data, "Roster")
+    items = measurements._at(doc, spec["pointer"])
+    _check(isinstance(items, list) and items, "The roster pointer must select a list")
+
+    def records():
         for n, item in enumerate(items, 1):
             if isinstance(item, dict):
                 _check(spec["columns"] is None, "Roster rows are objects; omit columns")
-                records.append(item)
+                yield item
             elif isinstance(item, list):
                 _check(spec["columns"] is not None, "Name the roster array positions")
                 _check(len(item) == len(spec["columns"]), f"Roster row {n} has a different width")
-                records.append({c: v for c, v in zip(spec["columns"], item) if c is not None})
+                yield {c: v for c, v in zip(spec["columns"], item) if c is not None}
             else:
                 _fail("invalid_roster", f"Roster row {n} is neither an object nor an array")
+
+    return roster, _expand_roster(spec, types, keys, records(), doc)
+
+
+def _expand_roster(spec, types, keys, records, doc):
+    text = spec["pointer"] is None
     parse = _cell_key if text else _json_key
     dims = []
     for item in spec["product"]:
@@ -549,7 +573,9 @@ def _roster(view, source, spec, types, keys):
         dims.append((name, values))
     product = {name for name, _ in dims}
     own = [k for k in keys if k not in product]
+    width = prod(len(values) for _, values in dims)
     invalid, kept = [], []
+    bad_count = 0
     for n, record in enumerate(records, 1):
         clash = sorted(product & set(record))
         if clash:
@@ -564,7 +590,9 @@ def _roster(view, source, spec, types, keys):
                 try:
                     values[name] = parse(raw, types[name])
                 except (ValueError, TypeError):
-                    invalid.append({"row": n, "column": name, "value": raw})
+                    bad_count += 1
+                    if len(invalid) < _DETAILS:
+                        invalid.append({"row": n, "column": name, "value": raw})
                     bad = True
             else:
                 values[name] = raw
@@ -574,12 +602,18 @@ def _roster(view, source, spec, types, keys):
             if not any(_same(values[cond["column"]], v) for v in cond["in"]):
                 keep = False
         if keep:
-            kept.append(values)
+            # A complete roster needs at least one reading per distinct key.
+            _check(
+                (len(kept) + 1) * width <= MAX_MEMBERS,
+                f"Roster exceeds {MAX_MEMBERS} keys after expansion",
+                "invalid_roster",
+            )
+            kept.append({k: values[k] for k in own})
     if invalid:
         _fail(
             "invalid_roster",
             f"Invalid roster keys: {invalid[:_SHOWN]}",
-            {"invalid_keys": _sample(invalid), "count": len(invalid)},
+            {"invalid_keys": invalid, "count": bad_count},
         )
     expected, seen, repeated = [], set(), []
     for values in kept:
@@ -587,31 +621,41 @@ def _roster(view, source, spec, types, keys):
             full = values | dict(zip((n for n, _ in dims), combo))
             key = tuple(full[k] for k in keys)
             if key in seen:
-                repeated.append(label(key))
+                repeated.append(key)
             seen.add(key)
             expected.append(key)
     if repeated:
+        sample = [label(key) for key in _sample(repeated)]
         _fail(
             "duplicate_roster_key",
-            f"The roster repeats {repeated[:_SHOWN]}",
-            {"duplicates": _sample(repeated), "count": len(repeated)},
+            f"The roster repeats {sample[:_SHOWN]}",
+            {"duplicates": sample, "count": len(repeated)},
         )
     _check(expected, "The roster selects no keys")
-    return roster, expected
+    return expected
 
 
-def _table(view, source, spec):
-    """Parse, type, filter and check one table. Raise with every known cause."""
-    _, data = _file(view, source["id"])
-    header, rows = _read_csv(data, spec["delimiter"], "CSV")
+def _table(view, source, spec, columns):
+    """Retain only the cells needed to compute selected readings."""
+    needed = set(columns) | {item["column"] for item in spec["keys"] + spec["require"]}
+    with _read_csv(view, source, spec["delimiter"], "CSV", needed) as (header, rows):
+        slots, sequence, selected = _scan(spec, columns, header, rows)
+    return _coverage(view, source, spec, slots, sequence, selected)
+
+
+def _scan(spec, columns, header, rows):
     index = {name: i for i, name in enumerate(header)}
+    selected = {c: index[c] for c in columns if c in index}
     types = {k["column"]: k["type"] for k in spec["keys"]}
     keys = [k["column"] for k in spec["keys"]]
     needed = keys + [c["column"] for c in spec["require"]]
     absent = [c for c in dict.fromkeys(needed) if c not in index]
     if absent:
         _fail("missing_column", f"The CSV lacks columns {absent}", {"columns": absent})
-    filters = {c["column"]: c["in"] for c in spec["filters"]}
+    # Key and requirement types are fixed by _csv_spec. Membership is constant
+    # time even when almost every row is excluded by a long list.
+    filters = {c["column"]: set(c["in"]) for c in spec["filters"]}
+    requirements = {c["column"]: set(c["in"]) for c in spec["require"]}
     unmatched = {(c, canonical(v)) for c, vs in filters.items() for v in vs}
     invalid, failed, slots, sequence, repeated = [], [], {}, [], {}
 
@@ -622,32 +666,39 @@ def _table(view, source, spec):
             try:
                 values[name] = _cell_key(text, types[name])
             except ValueError:
-                invalid.append({"row": n, "column": name, "text": text})
+                if len(invalid) < _DETAILS:
+                    invalid.append({"row": n, "column": name, "text": text})
                 ok = False
         return ok
 
+    duplicate_count = 0
     for n, record in enumerate(rows, 1):
         # Type the filter columns of every row, so a malformed key cannot hide
         # a row from the selection. Other keys matter only for selected rows.
         values = {}
         if not typed_cells(n, record, filters, values):
             continue
-        if not all(any(_same(values[c], v) for v in allowed) for c, allowed in filters.items()):
+        if not all(values[c] in allowed for c, allowed in filters.items()):
             continue
         for name in filters:
             unmatched.discard((name, canonical(values[name])))
         if not typed_cells(n, record, [k for k in keys if k not in filters], values):
             continue
-        for cond in spec["require"]:
-            name = cond["column"]
+        for name, allowed in requirements.items():
             found = values[name] if name in types else record[index[name]]
-            if not any(_same(found, v) for v in cond["in"]):
+            if found not in allowed and len(failed) < _DETAILS:
                 failed.append({"row": n, "column": name, "text": record[index[name]]})
         key = tuple(values[k] for k in keys)
         if key in slots:
-            repeated.setdefault(key, [slots[key]["row"]]).append(n)
+            if duplicate_count < _DETAILS:
+                repeated.setdefault(key, [slots[key]["row"]]).append(n)
+                duplicate_count += 1
             continue
-        slots[key] = {"row": n, "cells": record}
+        _check(
+            (len(slots) + 1) * len(columns) <= MAX_MEMBERS,
+            f"Select at most {MAX_MEMBERS} readings",
+        )
+        slots[key] = {"row": n, "cells": [record[i] for i in selected.values()]}
         sequence.append(key)
     details = {}
     if invalid:
@@ -658,7 +709,7 @@ def _table(view, source, spec):
         details["requirements"] = _sample(failed)
     if unmatched:
         details["unmatched_filters"] = sorted(
-            [{"column": c, "value": json.loads(v)} for c, v in unmatched],
+            [{"column": c, "value": json_codec.loads(v.decode())} for c, v in unmatched],
             key=lambda item: (item["column"], canonical(item["value"])),
         )
     if details:
@@ -675,20 +726,27 @@ def _table(view, source, spec):
         summary = "; ".join(f"{k}: {v[:_SHOWN]}" for k, v in details.items())
         _fail(code, f"The CSV selection is invalid. {summary}", details)
     _check(sequence, "No CSV rows match the filters", "empty_selection")
+    return slots, sequence, {name: i for i, name in enumerate(selected)}
+
+
+def _coverage(view, source, spec, slots, sequence, selected):
     if spec["roster"] is None:
         coverage = {"basis": "none", "status": "unknown", "slots": len(sequence)}
         expected = None
     else:
-        roster, expected = _roster(view, source, spec["roster"], types, keys)
+        types = {k["column"]: k["type"] for k in spec["keys"]}
+        roster, expected = _roster(view, source, spec["roster"], types, list(types))
         wanted = set(expected)
-        missing = [label(k) for k in expected if k not in slots]
-        extra = [{"key": label(k), "row": slots[k]["row"]} for k in sequence if k not in wanted]
+        missing = [k for k in expected if k not in slots]
+        extra = [k for k in sequence if k not in wanted]
         if missing or extra:
+            missing_sample = [label(k) for k in _sample(missing)]
+            extra_sample = [{"key": label(k), "row": slots[k]["row"]} for k in _sample(extra)]
             _fail(
                 "incomplete_coverage",
                 f"The CSV does not match its roster. Missing {len(missing)}: "
-                f"{missing[:_SHOWN]}. Extra {len(extra)}: {extra[:_SHOWN]}",
-                {"missing": _sample(missing), "extra": _sample(extra)},
+                f"{missing_sample[:_SHOWN]}. Extra {len(extra)}: {extra_sample[:_SHOWN]}",
+                {"missing": missing_sample, "extra": extra_sample},
             )
         coverage = {
             "basis": "roster",
@@ -698,24 +756,24 @@ def _table(view, source, spec):
             "expected": len(expected),
         }
     return {
-        "columns": index,
+        "columns": selected,
         "slots": slots,
         "sequence": expected or sequence,
         "coverage": coverage,
     }
 
 
-def _cached_table(view, source, spec):
-    """Parse a table once per review view, including its failure."""
+def _cached_table(view, source, spec, column):
+    """Cache one projected column per table and review view, including its failure."""
     cache = getattr(view, "csv_tables", None)
     if cache is None:
-        return _table(view, source, spec)
-    mark = (source["id"], canonical(spec))
+        return _table(view, source, spec, [column])
+    mark = (source["id"], canonical(spec), column)
     if mark not in cache:
         if len(cache) >= 4:
             cache.popitem(last=False)
         try:
-            cache[mark] = _table(view, source, spec)
+            cache[mark] = _table(view, source, spec, [column])
         except Error as exc:
             cache[mark] = (exc.code, str(exc), getattr(exc, "details", None))
     cache.move_to_end(mark)
@@ -853,13 +911,9 @@ def _rank(order, names):
 def _plan_csv(view, source, spec):
     csv_spec = spec["csv"]
     table_spec = {k: csv_spec[k] for k in _TABLE}
-    table = _table(view, source, table_spec)
+    table = _table(view, source, table_spec, [f["column"] for f in spec["fields"]])
     names = [k["column"] for k in table_spec["keys"]]
     ordered = sorted(table["sequence"], key=_rank(csv_spec["order"], names))
-    _check(
-        len(ordered) * len(spec["fields"]) <= MAX_MEMBERS,
-        f"Select at most {MAX_MEMBERS} readings",
-    )
     members, slots, errors = [], [], []
     for key in ordered:
         slot = {"key": dict(zip(names, key)), "row": table["slots"][key]["row"], "members": {}}
@@ -1113,7 +1167,8 @@ def recheck(view, row):
         "Stored table is not normalized",
     )
     source = typed(view, row["file"], _FILE)
-    table = _cached_table(view, source, table_spec)
+    _column_name(row["column"])
+    table = _cached_table(view, source, table_spec, row["column"])
     names = [k["column"] for k in table_spec["keys"]]
     require(
         isinstance(row["key"], dict) and set(row["key"]) == set(names),

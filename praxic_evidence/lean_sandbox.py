@@ -1,6 +1,7 @@
 """The pinned Lean release and the sandbox every Lean run in Praxic uses."""
 
 import os
+import resource
 import subprocess
 import time
 from pathlib import Path
@@ -9,6 +10,8 @@ from .store import Error
 
 TIMEOUT = 90
 FILE_LIMIT = 64 << 20
+# Lean 4.37 maps about 10 GiB even for a small import of Lean.
+ADDRESS_SPACE = 16 << 30
 TOOLCHAIN = "leanprover/lean4:v4.37.0"
 VERSION = (
     b"Lean (version 4.37.0, x86_64-unknown-linux-gnu, "
@@ -27,10 +30,13 @@ def _base(toolchain):
     # during dependency resolution. Give it a minimal root and no network at all.
     if os.getuid() == 0 or os.geteuid() == 0:
         raise Error("lean_unavailable", "Lean runs require an unprivileged user")
+    soft, _ = resource.getrlimit(resource.RLIMIT_AS)
+    limit = ADDRESS_SPACE if soft == resource.RLIM_INFINITY else min(soft, ADDRESS_SPACE)
     command = [
         "/usr/bin/prlimit",
         "--core=0",
         f"--fsize={FILE_LIMIT}",
+        f"--as={limit}",
         "--",
         "/usr/bin/bwrap",
         "--unshare-all",

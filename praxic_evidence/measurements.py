@@ -1,9 +1,9 @@
 """Read exact decimals from JSON documents and convert them to scaled integers."""
 
-import json
 import re
 from decimal import Decimal, InvalidOperation
 
+from . import json_codec
 from .store import Error, _no_duplicates, _reject_constant
 
 
@@ -59,13 +59,19 @@ def decimal_text(text: str) -> Decimal:
     """Parse plain decimal or exponent notation exactly. No spaces, signs or constants."""
     if not isinstance(text, str) or not DECIMAL.fullmatch(text):
         raise Error("invalid_measurement", f"Expected a decimal number, found {text!r}")
-    return Decimal(text)
+    try:
+        value = Decimal(text)
+    except InvalidOperation as exc:
+        raise Error("invalid_measurement", "Decimal exponent out of range") from exc
+    if not value.is_finite():
+        raise Error("invalid_measurement", "Decimal exponent out of range")
+    return value
 
 
 def numeric_document(data: bytes):
     """Preserve decimal tokens when parsing a measurement source."""
     try:
-        return json.loads(
+        return json_codec.loads(
             data.decode("utf-8"),
             parse_int=Decimal,
             parse_float=Decimal,

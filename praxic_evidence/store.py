@@ -12,7 +12,6 @@ import errno
 import fcntl
 import hashlib
 import itertools
-import json
 import os
 import re
 import secrets
@@ -21,6 +20,8 @@ import stat
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+
+from . import json_codec
 
 __all__ = ["METADATA", "SCHEMA", "Error", "Store", "canonical", "digest", "parse"]
 
@@ -47,8 +48,10 @@ class Error(ValueError):
 
 
 def _check_value(value: object, depth: int = 0) -> None:
-    if depth > 256:
+    if depth >= json_codec.MAX_DEPTH and isinstance(value, (dict, list)):
         raise Error("invalid_value", "JSON value is nested too deeply")
+    if isinstance(value, int) and not -json_codec.INTEGER_BOUND < value < json_codec.INTEGER_BOUND:
+        raise Error("invalid_value", f"Integer exceeds {json_codec.MAX_DIGITS} digits")
     if value is None or isinstance(value, (bool, int, str)):
         return
     if isinstance(value, float):
@@ -73,7 +76,7 @@ def canonical(value: object) -> bytes:
     """
     _check_value(value)
     try:
-        text = json.dumps(
+        text = json_codec.dumps(
             value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
         )
         return text.encode("utf-8")
@@ -108,7 +111,7 @@ def parse(data: bytes | str) -> object:
     elif not isinstance(data, str):
         raise Error("invalid_json", "JSON input must be bytes or str")
     try:
-        return json.loads(
+        return json_codec.loads(
             data,
             object_pairs_hook=_no_duplicates,
             parse_float=_reject_float,

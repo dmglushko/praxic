@@ -2,12 +2,11 @@
 
 import argparse
 import base64
-import json
 import subprocess
 import sys
 from pathlib import Path
 
-from . import __version__, capture, records, science_lean, workflow
+from . import __version__, capture, json_codec, records, science_lean, workflow
 from .policy import Policy
 from .pool import cli as pool_cli
 from .records import require
@@ -525,7 +524,7 @@ def main(argv=None):
         elif compact:
             print(canonical(result).decode("utf-8"))
         else:
-            print(json.dumps(result, indent=2, ensure_ascii=False))
+            print(json_codec.dumps(result, indent=2, ensure_ascii=False))
         if command == "science" and args["action"] == "prove":
             return int(result["status"] != "accepted")
         if command == "science" and args["action"] == "replay":
@@ -558,5 +557,5 @@ def main(argv=None):
             if isinstance(exc, OSError)
             else "invalid_data"
         )
-        print(json.dumps({"error": code, "message": str(exc)}), file=sys.stderr)
+        print(json_codec.dumps({"error": code, "message": str(exc)}), file=sys.stderr)
         return 2

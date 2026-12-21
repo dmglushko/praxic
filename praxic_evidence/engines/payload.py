@@ -193,7 +193,8 @@ def run(
     """Execute ``request`` once in this dedicated process and return its outcome.
 
     Blob transports must support copy_blob(key, destination) for staging,
-    put_stream(source, size=...) for files and put_blob(data) for diagnostics.
+    put_stream(source, size=...) for files and large diagnostics, and
+    put_blob(data) for small diagnostics.
 
     ``staging_root`` and ``command`` pass through to the staging worker, for
     a trusted launcher that runs the request on other nodes. Such a launcher

@@ -31,6 +31,14 @@ network access. Import and replay reuse no project build products.
 [Draft sessions](exchange.md#adapt-a-proof-after-each-diagnostic) can keep
 compiled base modules in memory for feedback only.
 
+Each sandboxed process, including the inspector build, has a 16 GiB Linux
+virtual address space limit (`RLIMIT_AS`). A lower inherited soft limit
+wins. Lean maps substantial library and thread space even for small proofs.
+Reaching this limit can prevent the compiler from starting threads or
+completing a check. It applies to each process independently. Use a host
+cgroup to cap resident memory across an entire job. The separate 64 MiB
+per-file limit and 512 MiB temporary filesystem bound scratch writes.
+
 ## Prove one statement with a term
 
 For a single statement over recorded results and premises, you need not

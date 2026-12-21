@@ -166,10 +166,10 @@ def _reinterpretation(row):
     return [row["reinterprets"], *acknowledged]
 
 
-def _file_bytes(store, row, *, size_only=False):
+def _file_bytes(store, row, *, size_only=False, destination=None):
     """A missing dependency of an existing file is an integrity failure."""
     try:
-        return _linked_bytes(store, row, size_only=size_only)
+        return _linked_bytes(store, row, size_only=size_only, destination=destination)
     except Error as exc:
         if exc.code == "not_found":
             raise Error(
@@ -178,7 +178,7 @@ def _file_bytes(store, row, *, size_only=False):
         raise
 
 
-def _linked_bytes(store, row, *, size_only):
+def _linked_bytes(store, row, *, size_only, destination):
     artifact = typed(store, row["artifact"], "artifact")
     parents = [artifact["id"], *_reinterpretation(row)]
     if "run" in row:
@@ -195,6 +195,8 @@ def _linked_bytes(store, row, *, size_only):
         and row["sha256"] == artifact["blob"],
         "Invalid file result",
     )
+    if destination is not None:
+        return capture.copy_artifact(store, artifact, destination)
     if size_only:
         return capture.verify_artifact(store, artifact)
     return capture.read_artifact(store, artifact)

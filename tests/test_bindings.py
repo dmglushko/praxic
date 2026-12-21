@@ -324,6 +324,25 @@ class WorkflowBindingTest(Base):
         self.assertEqual(caught.exception.diagnostics["submissions"], [])
         self.assertEqual(self.g.store.ids(), before)
 
+    def test_manager_log_reads_only_the_regular_file_tail(self):
+        log = self.home / "manager.log"
+        with log.open("wb") as out:
+            out.seek(100 << 20)
+            out.write(b"\nlast line")
+        with patch.object(os, "pread", wraps=os.pread) as read:
+            excerpt = bindings._log_tail(log)
+        self.assertEqual(read.call_args.args[1], bindings.LOG_LIMIT)
+        self.assertEqual(excerpt["bytes"], log.stat().st_size)
+        self.assertTrue(excerpt["truncated"])
+        self.assertTrue(excerpt["excerpt"].endswith("last line"))
+        link = self.home / "link"
+        link.symlink_to(log)
+        fifo = self.home / "pipe"
+        os.mkfifo(fifo)
+        for path in (link, fifo, self.home):
+            with self.assertRaises(OSError):
+                bindings._log_tail(path)
+
     def test_failed_launch_returns_structured_bounded_diagnostics(self):
         stage = dispatch.Stage(
             "bad",
@@ -345,6 +364,9 @@ class WorkflowBindingTest(Base):
         self.assertTrue(stderr["truncated"])
         self.assertLessEqual(len(stderr["excerpt"].encode()), bindings.LOG_LIMIT)
         self.assertIn("line of diagnostic output", stderr["excerpt"])
+        view = View(self.g.store)
+        with patch.object(view, "blob", side_effect=AssertionError("whole stream read")):
+            self.assertEqual(bindings._stream(view, step["execution"], "stderr"), stderr)
         [failure] = submission["failures"]
         self.assertIn("log", failure)
         self.assertEqual(plan.history()[0]["failures"], [failure["id"]])

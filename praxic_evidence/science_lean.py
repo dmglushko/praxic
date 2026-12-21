@@ -8,6 +8,7 @@ module that Praxic imports like any other Lean project.
 import re
 from textwrap import indent
 
+from .json_codec import integer_text
 from .records import nonempty, require
 from .store import digest
 
@@ -81,7 +82,7 @@ def clause(row: dict) -> str:
     """The Lean proposition a premise or target contributes, over PraxicData symbols."""
     if row["kind"] == "result":
         require(type(row["value"]) is int, "A result must contain an exact integer")
-        text = f"{readout(row['id'])} = {row['value']}"
+        text = f"{readout(row['id'])} = {integer_text(row['value'])}"
     else:
         text = row["proposition"]
     term, _ = proposition(text)
