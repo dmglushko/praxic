@@ -1,7 +1,7 @@
 # Field study requests
 
-These requests came from the December 2026 studies. The command
-and record designs below are suggestions. For current behavior see
+These requests came from the [December 2026 researcher feedback](field-study-feedback-2026-12-21.md).
+The command and record designs below are suggestions. For current behavior see
 [bindings](../bindings.md) and [selections](../selections.md).
 
 ## Medium effort
