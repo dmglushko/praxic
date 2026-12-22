@@ -33,9 +33,9 @@ assert "proof" not in g.upstream("solution")
 ```
 
 Inputs must already exist. They can repeat and carry an optional role.
-Put the program first: `g.operation("solve").program` returns input 0. This is
-a convention about position, whatever the role says. The program is otherwise
-an ordinary input, and the graph does not check that it can be executed.
+Put the program first. `g.operation("solve").program` returns input 0
+regardless of its role. The program is an ordinary input, and the graph
+does not check that it can be executed.
 Outputs are new data. `LogicalGraph()` without a path stays in memory.
 Run [a complete example](../examples/logical_graph/heat.py) with
 `python3 -m examples.logical_graph.heat`.
@@ -57,11 +57,11 @@ A datum is affected if any route of propagating inputs reaches it. Ignored
 inputs still count for tracing, cycles and removal. The graph records the
 assumption and cannot tell whether it is true.
 
-`ignore_changes(operation, position, reason)` adds or rewords an assumption.
+`ignore_changes(operation, position, assumption)` adds or rewords an assumption.
 It does not settle anything already in doubt. `follow_changes(operation,
 position)` drops one and marks the outputs, since changes may have been missed.
 
-## Change things
+## Edit dependencies and review changes
 
 A name is an identity. `version` and `content` (a SHA-256 digest) describe
 its current value. Two data can have equal content and stay unrelated. Keep
@@ -69,14 +69,14 @@ one datum and update its version when consumers should see "the library, at
 whatever version". Add a second datum when both versions matter, then
 `rewire` the operations that should use it.
 
-`rewire(operation, inputs)` takes the complete new list, not a patch. Repeat
+`rewire(operation, inputs)` replaces the entire input list. Repeat
 the inputs you want to keep, with their roles and assumptions, and keep the
 program first. Changing which data are used, their roles or their order
 always marks the outputs, even for an ignored input, because an assumption
 about one datum does not cover its replacement.
 
-Edits mark affected data as **pending** and return them. The mark says that
-the declaration needs another look. It says nothing about caches or runs.
+Edits mark affected data as **pending**. This means the declaration needs
+another look. It says nothing about caches or runs.
 
 | Call | Marks |
 | --- | --- |
@@ -102,11 +102,19 @@ for name in g.pending():
 assert g.pending() == ()
 ```
 
-`remove(*names)` refuses to break anything. An operation goes with all its
-outputs, and a datum with every operation that uses it. The `StillUsed` error
-lists what is missing in `names`. Preview with `removal(name)`, and pass
-`cascade=True` to accept it. There is no history or undo. Copy the closed
-file first if you may want it back.
+## Delete nodes
+
+Preview a deletion with `removal(name)`. Removing a datum also requires
+removing every operation that uses it. A producer and all its outputs
+go together, so deleting just one output can affect its siblings and
+their consumers. Use `detach(operation)` to keep the outputs as roots.
+
+`remove(*names)` raises `StillUsed` if you leave out any required nodes.
+The exception's `names` lists them. Passing `cascade=True` deletes the
+whole set as it stands at the time of the call. For a reviewed deletion,
+pass the previewed names explicitly so any new dependents block removal.
+There is no history or undo. Copy the closed file first if you may want
+it back.
 
 ## Look around
 
@@ -124,8 +132,9 @@ file first if you may want it back.
 
 Each edit is one transaction. Group several with `with g.transaction():`.
 If the block raises, none of it is kept. Bulk loading in one transaction is
-also much faster. Rejected requests raise `GraphError` and change nothing.
-Locking and disk failures raise `sqlite3.Error`.
+also much faster. Invalid graph edits raise `GraphError`. Invalid arguments
+can raise `TypeError` or `ValueError`. Locking and disk failures raise
+`sqlite3.Error`.
 
 SQLite 3.38 or newer is needed, for `STRICT` tables and built-in `json_each`.
 Use a local filesystem. One process writes at a time and others wait up to
