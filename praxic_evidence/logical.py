@@ -141,6 +141,19 @@ def _content(value: object) -> str | None:
     return value
 
 
+def _flags(**values: object) -> None:
+    """Refuse truthy stand-ins such as the string "false"."""
+    for what, value in values.items():
+        if not isinstance(value, bool):
+            raise TypeError(f"{what} must be True or False")
+
+
+def _integer(value: object, what: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise TypeError(f"{what} must be an integer")
+    return value
+
+
 def _version(value: object) -> str | None:
     return None if value is None else _text(value, "version", blank=False)
 
@@ -191,10 +204,17 @@ class Datum:
 
 @dataclass(frozen=True)
 class Operation:
+    """One concrete Execute. By convention input 0 is the program it executes."""
+
     name: str
     description: str
     inputs: tuple[Input, ...]
     outputs: tuple[Output, ...]
+
+    @property
+    def program(self) -> Input:
+        """Input 0, as declared. Nothing checks that it can be executed."""
+        return self.inputs[0]
 
 
 @dataclass(frozen=True)
@@ -242,7 +262,7 @@ def _dependency_order(rows: Iterable[tuple], extra: Iterable[int] = ()) -> list[
             if not waiting[target]:
                 ready.append(target)
     if len(order) != len(waiting):
-        raise GraphError("the stored graph contains a cycle")
+        raise GraphError("the stored graph is damaged: it contains a cycle")
     return order
 
 
@@ -261,6 +281,7 @@ class LogicalGraph:
         readonly: bool = False,
         timeout: float = 5.0,
     ):
+        _flags(create=create, readonly=readonly)
         if readonly and (create or path is None):
             raise ValueError("a read-only graph needs an existing file")
         self._depth = 0
@@ -377,12 +398,15 @@ class LogicalGraph:
     ) -> Operation:
         """Declare one Execute. Its inputs must exist and its outputs are new.
 
+        Input 0 is the program by convention, whatever its role says. It is an
+        ordinary input otherwise, and nothing checks that it can be executed.
         With ``adopt=True`` an output may name existing data that has no
         producer yet. Adopted data and everything they affect become pending.
         """
+        _flags(adopt=adopt)
         inputs, outputs = _uses(inputs, Input), _uses(outputs, Output)
         if not inputs:
-            raise GraphError("an operation needs at least the code it executes as input")
+            raise GraphError("an operation needs at least its program as input 0")
         if not outputs or len({use.data for use in outputs}) != len(outputs):
             raise GraphError("an operation needs one or more distinct outputs")
         with self.transaction():
@@ -476,13 +500,16 @@ class LogicalGraph:
     def rewire(self, operation: str, inputs: Iterable[str | Input]) -> tuple[str, ...]:
         """Replace all inputs of an operation and return the data made pending.
 
+        This is the complete new list in order, not a patch: inputs left out
+        are dropped, and whatever comes first becomes the program.
+
         A different datum, role or order is a different computation, so its
         outputs become pending. So does making an ignored input propagate.
         Adding or rewording an assumption marks nothing and clears nothing.
         """
         inputs = _uses(inputs, Input)
         if not inputs:
-            raise GraphError("an operation needs at least the code it executes as input")
+            raise GraphError("an operation needs at least its program as input 0")
         with self.transaction():
             node = self._id(operation, "operation")
             old = self.operation(operation).inputs
@@ -531,6 +558,7 @@ class LogicalGraph:
         An operation goes together with all its outputs, and a datum with
         every operation that uses it. List them all or pass ``cascade=True``.
         """
+        _flags(cascade=cascade)
         with self.transaction():
             doomed = self.removal(*names)
             missing = [name for name in doomed if name not in names]
@@ -621,6 +649,7 @@ class LogicalGraph:
 
         With ``propagating=True``, only the data whose changes would reach it.
         """
+        _flags(propagating=propagating)
         with self._reading():
             rows = self._walk([self._id(name)], down=False, propagating=propagating)
             return self._in_order(rows, {row[0] for row in rows if not row[5]})
@@ -658,6 +687,7 @@ class LogicalGraph:
         self, source: str, target: str, *, propagating: bool = False
     ) -> tuple[Edge, ...] | None:
         """A shortest route of edges, empty from a node to itself, else None."""
+        _flags(propagating=propagating)
         with self._reading():
             start, end, following = self._routes(source, target, propagating)
             arrived = {start: None}
@@ -683,7 +713,8 @@ class LogicalGraph:
         Their number can grow exponentially, so exactly ``limit`` results
         means there may be more.
         """
-        if limit < 1:
+        _flags(propagating=propagating)
+        if _integer(limit, "limit") < 1:
             raise ValueError("limit must be positive")
         with self._reading():
             start, end, following = self._routes(source, target, propagating)
@@ -800,6 +831,7 @@ class LogicalGraph:
     def _set_assumption(
         self, operation: str, position: int, assumption: str | None
     ) -> tuple[str, ...]:
+        _integer(position, "position")
         with self.transaction():
             inputs = list(self.operation(operation).inputs)
             if position not in range(len(inputs)):
@@ -873,6 +905,8 @@ class LogicalGraph:
         for row in self._walk([start], down=True, propagating=propagating):
             if row[1] in useful:
                 following[row[0]].append(row)
+        # Only a damaged file has a cycle, but following one would never end.
+        _dependency_order(row for rows in following.values() for row in rows)
         for rows in following.values():
             rows.sort(key=lambda row: (row[1], row[2]))
         return start, end, following

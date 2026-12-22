@@ -94,6 +94,63 @@ class StudyTests(GraphCase):
         self.assertEqual(g.downstream("compile")[:2], ("solver", "log"))
         self.assertEqual(set(g.reconsider("measure")), {"error"})
 
+    def test_program_is_input_zero(self):
+        g = self.graph
+        self.assertEqual(g.operation("compile").program, Input("compiler"))
+        self.assertEqual(g.operation("solve").program, g.operation("solve").inputs[0])
+        # Position decides, not the role, and the program may even be ignored.
+        first = Input("mesh", "data", "assumed fixed")
+        run = g.execute("odd", [first, Input("solver", "program")], ["odd output"])
+        self.assertEqual(run.program, first)
+        self.assertEqual(g.affected("mesh"), ("solution", "error"))
+        # Rewiring replaces the whole list, so the first entry is the program.
+        self.assertEqual(g.rewire("odd", ["solver"]), ("odd output",))
+        self.assertEqual(g.operation("odd").inputs, (Input("solver"),))
+        self.assertEqual(g.operation("odd").program, Input("solver"))
+
+    def test_flags_must_be_real_booleans(self):
+        g = self.graph
+        for flag in ("false", "", 0, 1, None):
+            with self.subTest(flag=flag):
+                with self.rejected(TypeError, "cascade"):
+                    g.remove("source", cascade=flag)
+                with self.rejected(TypeError, "adopt"):
+                    g.execute("build", ["source"], ["mesh"], adopt=flag)
+                for query in (
+                    lambda: g.upstream("error", propagating=flag),  # noqa: B023
+                    lambda: g.path("mesh", "error", propagating=flag),  # noqa: B023
+                    lambda: g.paths("mesh", "error", limit=1, propagating=flag),  # noqa: B023
+                ):
+                    with self.assertRaisesRegex(TypeError, "propagating"):
+                        query()
+                missing = self.path.parent / "new.db"
+                for option in ("create", "readonly"):
+                    with self.assertRaisesRegex(TypeError, option):
+                        LogicalGraph(missing, **{"create": True, option: flag})
+                    with self.assertRaisesRegex(TypeError, option):
+                        LogicalGraph(self.path, **{option: flag})
+                self.assertFalse(missing.exists())
+
+    def test_positions_and_limits_must_be_integers(self):
+        g = self.graph
+        for number in (False, True, "0", 0.0, None):
+            with self.subTest(number=number):
+                with self.rejected(TypeError, "position"):
+                    g.ignore_changes("solve", number, "reason")
+                with self.rejected(TypeError, "position"):
+                    g.follow_changes("solve", number)
+                with self.assertRaisesRegex(TypeError, "limit"):
+                    g.paths("mesh", "error", limit=number)
+        for limit in (0, -1):
+            with self.assertRaisesRegex(ValueError, "positive"):
+                g.paths("mesh", "error", limit=limit)
+
+    def test_rejected_flag_rolls_back_an_enclosing_transaction(self):
+        g = self.graph
+        with self.rejected(TypeError, "cascade"), g.transaction():
+            g.add("extra")
+            g.remove("source", cascade="false")
+
     def test_ignored_input_is_visible_but_does_not_propagate(self):
         g = self.graph
         self.assertIn("libm", g.upstream("error"))
@@ -357,6 +414,49 @@ class StructureTests(GraphCase):
         self.assertEqual(g.pending(), ("0", *names))
         self.assertEqual(g.check(), ())
         self.assertEqual(len(g.remove("0", cascade=True)), 2 * depth + 1)
+
+    def test_routes_refuse_a_damaged_cyclic_file(self):
+        g = self.graph
+        self.roots("p", "q")
+        for name, source, target in (("one", "p", "a"), ("two", "a", "b"), ("three", "b", "c")):
+            g.execute(name, [source], [target])
+        g.execute("four", ["q"], ["d"])
+        damaged = self.path.parent / "cyclic.db"
+        damaged.write_bytes(self.path.read_bytes())
+        with contextlib.closing(sqlite3.connect(damaged, isolation_level=None)) as db:
+            changed = db.execute(
+                """UPDATE input SET datum = (SELECT id FROM node WHERE name = 'b')
+                WHERE operation = (SELECT id FROM node WHERE name = 'one')"""
+            )
+            self.assertEqual(changed.rowcount, 1)
+        # A separate process, so that a regression fails instead of hanging.
+        code = """
+import sys
+from praxic_evidence.logical import GraphError, LogicalGraph
+with LogicalGraph(sys.argv[1], readonly=True) as g:
+    for query in (
+        lambda: g.paths("a", "c", limit=1),
+        lambda: g.paths("a", "c", limit=1, propagating=True),
+        lambda: g.path("a", "c"),
+        lambda: g.downstream("a"),
+        lambda: g.upstream("c"),
+    ):
+        try:
+            print("no error", query())
+        except GraphError as error:
+            assert "cycle" in str(error)
+    assert len(g.paths("q", "d", limit=1)) == 1  # Unrelated routes still work.
+    assert "cycle" in g.check()[0]
+"""
+        done = subprocess.run(
+            [sys.executable, "-c", code, damaged],
+            check=True,
+            cwd=ROOT,
+            stdout=subprocess.PIPE,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(done.stdout, "")
 
     def test_invalid_declarations_change_nothing(self):
         g = self.graph
