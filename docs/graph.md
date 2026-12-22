@@ -8,8 +8,8 @@ changes. It is experimental and separate from the evidence store in
 - A **datum** is a logical value with a unique name. It exists whether or not
   anyone has its bytes. Code, binaries, flags, runtimes, specifications and
   proofs are data like any other.
-- An **operation** is one concrete Execute. It has ordered inputs, which
-  include the code it runs, and one or more ordered outputs.
+- An **operation** is one concrete Execute. It has ordered inputs and one or
+  more ordered outputs. Input 0 is the program it executes.
 - Every datum has at most one producer, and nothing can depend on itself.
 
 ```python
@@ -33,6 +33,9 @@ assert "proof" not in g.upstream("solution")
 ```
 
 Inputs must already exist. They can repeat and carry an optional role.
+Put the program first: `g.operation("solve").program` returns input 0. This is
+a convention about position, whatever the role says. The program is otherwise
+an ordinary input, and the graph does not check that it can be executed.
 Outputs are new data. `LogicalGraph()` without a path stays in memory.
 Run [a complete example](../examples/logical_graph/heat.py) with
 `python3 -m examples.logical_graph.heat`.
@@ -64,8 +67,13 @@ A name is an identity. `version` and `content` (a SHA-256 digest) describe
 its current value. Two data can have equal content and stay unrelated. Keep
 one datum and update its version when consumers should see "the library, at
 whatever version". Add a second datum when both versions matter, then
-`rewire` the operations that should use it. That always marks the outputs,
-because an assumption about one datum does not cover its replacement.
+`rewire` the operations that should use it.
+
+`rewire(operation, inputs)` takes the complete new list, not a patch. Repeat
+the inputs you want to keep, with their roles and assumptions, and keep the
+program first. Changing which data are used, their roles or their order
+always marks the outputs, even for an ignored input, because an assumption
+about one datum does not cover its replacement.
 
 Edits mark affected data as **pending** and return them. The mark says that
 the declaration needs another look. It says nothing about caches or runs.
@@ -119,6 +127,7 @@ If the block raises, none of it is kept. Bulk loading in one transaction is
 also much faster. Rejected requests raise `GraphError` and change nothing.
 Locking and disk failures raise `sqlite3.Error`.
 
+SQLite 3.38 or newer is needed, for `STRICT` tables and built-in `json_each`.
 Use a local filesystem. One process writes at a time and others wait up to
 `timeout` seconds. Open with `readonly=True` to inspect. Opening refuses files
 that are not logical graphs. `check()` scans the file and lists damage.
