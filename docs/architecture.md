@@ -2,33 +2,26 @@
 
 ## Experimental logical graph
 
-The standalone Python prototype in `praxic_evidence.logical` has no store or
-runner. The rest of this guide describes the existing system.
+`praxic_evidence.logical` is the start of a redesign: one timeless graph of
+logical data and concrete Execute operations, kept in its own SQLite file.
+See the [guide](graph.md) and [D57](decisions.md#d57-persist-one-logical-graph-with-propagation-chosen-per-use).
+It shares nothing with the evidence store. The rest of this page describes
+the existing system.
 
-```python
-from praxic_evidence.logical import LogicalGraph
+- `node` holds the shared name space. `datum` and `operation` split it, so
+  foreign keys on `input` and `output` fix the direction of every edge.
+  A unique index on the output datum gives each datum one producer.
+- `input.assumption` is null when changes propagate and holds the reason
+  when they do not. There is no separate flag that could disagree with it.
+- Fresh outputs cannot form a cycle. Rewiring and adopting existing data
+  check for one, across both kinds of input, before the transaction commits.
+- `datum.pending` is one bit. If a datum is pending, so is everything it
+  reaches through propagating inputs. Every edit preserves this and `check()` verifies it.
+- Traversal uses recursive SQL queries, so depth is not limited by the Python
+  stack. With 100,000 chained operations a full trace took about a second.
 
-g = LogicalGraph()
-g.root("x")
-g.apply("split-v1", ["x"], ["a", "b"])
-g.apply("combine-v1", ["b", "a"], ["result"])
-assert g.dependencies("result") == {"x", "a", "b"}
-assert g.affected("b") == {"result"}
-assert g.affected_by_definition("split-v1") == {"a", "b", "result"}
-```
-
-Names identify data within this graph, even if two values happen to be equal.
-The caller assigns a distinct definition name to each distinct rule. Names
-alone cannot establish identity across graphs or authorize cache reuse.
-Inputs are positional and can repeat. Each application introduces fresh
-outputs, all depending on every input. Split applications when dependencies
-differ. A root has no producer. Unknown data raise `KeyError`.
-
-An evaluator can start at a requested datum, supply an available value or
-follow `producer(name)` to request inputs and look up a rule. It can stop
-with a missing root or an unavailable rule. Neither outcome changes logical
-reachability. See `tests/test_logical.py` for a test-only evaluator that
-assumes supplied values are correct.
+Attempts, schedules, locations, retries and cache state do not belong here.
+A future runner should refer to names in the graph and keep its own records.
 
 ## Storage and identity
 

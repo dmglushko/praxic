@@ -65,8 +65,9 @@ explicitly chose not to decide or build yet under
   Discover and validate operations with the same definitions in `praxic/2`.
 - [D55](#d55-explain-stage-dependencies-while-keeping-plan-wide-blocking):
   Explain direct, downstream and plan-only effects without granting support.
-- [D56](#d56-keep-execution-out-of-the-experimental-logical-graph):
-  Trace logical dependencies independently of value availability.
+- [D57](#d57-persist-one-logical-graph-with-propagation-chosen-per-use):
+  Persist one graph of data and Execute operations, with propagation chosen
+  per use (replaces D56).
 
 ### Storage and identity
 
@@ -979,6 +980,10 @@ runs. See [stage effects](agents.md#correct-the-record).
 
 ## D56. Keep execution out of the experimental logical graph
 
+**Status:** Superseded by [D57](#d57-persist-one-logical-graph-with-propagation-chosen-per-use).
+Execution stays outside the graph. Named definitions and the in-memory
+prototype are gone.
+
 Start the [prototype](architecture.md#experimental-logical-graph) with data
 and applications of named definitions. A datum can exist before any attempt
 to obtain its value. Record every logical input even when a caller already
@@ -992,6 +997,30 @@ accepts declarations and cannot establish that a program respects them.
 Revisit the single producer per datum if independent justifications need
 to support the same datum. Existing evidence and workflow contracts remain
 in force.
+
+## D57. Persist one logical graph with propagation chosen per use
+
+D56 named an abstract definition for each application, so questioning a
+program needed a query separate from questioning data. Make every operation
+a concrete Execute and its code an ordinary input. Questioning a binary then
+reaches both the results it computed and the checks made about it.
+
+Let each input either propagate changes or carry an assumption saying why
+they do not matter. Keep ignored inputs in tracing, cycle checks and removal.
+Mark affected data pending in the graph, because a caller that loses the
+result of an edit could not recover it. Clear marks one datum at a time.
+
+Use the standard library's SQLite in a separate file with our own semantics.
+A graph service or a Rust or C++ engine adds a dependency or a build without
+a measured need: tracing 100,000 chained operations took about a second.
+`tests/test_logical.py` compares random edits with a separate set-based model
+and covers deep and diamond graphs, rollback, a killed writer and file damage.
+
+The graph trusts declarations. It cannot detect a missing input or a false
+assumption. It has no history, runner, early cutoff for unchanged content or
+link to evidence records. Existing evidence and workflow contracts remain in
+force. Revisit the engine if real graphs make traversal the bottleneck, and
+the single producer if one datum needs independent justifications.
 
 ## Deferred ideas
 
