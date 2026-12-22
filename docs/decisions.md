@@ -65,6 +65,8 @@ explicitly chose not to decide or build yet under
   Discover and validate operations with the same definitions in `praxic/2`.
 - [D55](#d55-explain-stage-dependencies-while-keeping-plan-wide-blocking):
   Explain direct, downstream and plan-only effects without granting support.
+- [D56](#d56-keep-execution-out-of-the-experimental-logical-graph):
+  Trace logical dependencies independently of value availability.
 
 ### Storage and identity
 
@@ -974,6 +976,22 @@ Keep the conservative plan-wide rule. A path explains exposure, without
 predicting a replacement's bytes, cache eligibility or scientific validity.
 Revisit narrower support after comparing proposed substitutions with actual
 runs. See [stage effects](agents.md#correct-the-record).
+
+## D56. Keep execution out of the experimental logical graph
+
+Start the [prototype](architecture.md#experimental-logical-graph) with data
+and applications of named definitions. A datum can exist before any attempt
+to obtain its value. Record every logical input even when a caller already
+has the output. Affected data require reconsideration and may still evaluate
+to the same values.
+
+In `tests/test_logical.py` the same target requires three, one or zero
+applications depending on the supplied values. Questioning a root still
+reaches the target in all cases. This tests traversal only. The prototype
+accepts declarations and cannot establish that a program respects them.
+Revisit the single producer per datum if independent justifications need
+to support the same datum. Existing evidence and workflow contracts remain
+in force.
 
 ## Deferred ideas
 
