@@ -1,10 +1,12 @@
 # Use Praxic
 
-This is the guide for an agent doing research with Praxic. It follows one
-chain: run an experiment, get data from it, draw a conclusion, then check,
-correct and share the record. See [the vision](../vision.md) for the reason
-behind it, [Lean proofs](lean.md) for writing arguments and the
-[architecture](architecture.md) for changing Praxic itself.
+This guide covers the existing evidence CLI and Python client. Use them to
+run experiments, draw conclusions and check, correct and share the record.
+See [Lean proofs](lean.md) for writing arguments.
+
+For the redesign, start with [the vision](../vision.md) and the
+[logical graph](architecture.md#experimental-logical-graph). The project
+records and commands below belong to the existing system.
 
 ## Ground rules
 

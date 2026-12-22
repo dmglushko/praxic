@@ -1,19 +1,21 @@
 # Praxic
 
-Praxic lets AI agents do computational research whose results can be checked. An
-agent runs experiments, traces every number to the run that produced it and
-builds arguments on those numbers that [Lean](https://lean-lang.org) verifies.
+Praxic helps AI agents run experiments, trace results to their inputs and
+build arguments that [Lean](https://lean-lang.org) can check.
 
-**experiment → data → conclusion**
+The [redesign](vision.md) puts computations and arguments in one logical
+graph. Each `Execute` takes the actual program as data. Follow the links
+backwards to inspect a result or forwards to see what a change affects.
+Run history and cached values live outside the graph.
 
-When an input or assumption turns out to be wrong, Praxic shows which
-conclusions depended on it and which still stand. Read [the vision](vision.md)
-for what we are building and why.
+Start with the [logical graph](docs/architecture.md#experimental-logical-graph)
+for work on the redesign. The existing evidence CLI and workflow manager
+below still use their own records.
 
 Praxic is experimental. Interfaces and record formats may change without
 backwards compatibility.
 
-## Try it
+## Try the evidence CLI
 
 Use Linux with Python 3.11 or newer. From a trusted checkout, this runs without
 installation or network access.
