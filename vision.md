@@ -2,11 +2,11 @@
 
 Lean and AI together have done wonders in mathematics. AI can search for
 proofs freely, make mistakes and try again, because Lean checks every step.
-When a proof passes, it can be trusted without trusting the AI that wrote it.
 
 Praxic aims to bring the same power to computational research.
 An AI agent should be able to run experiments, track where every result
 comes from, and build arguments on those results that a machine can check.
+The focus is to enhance "honest" agents, not to prevent "dishonest"  from cheating
 
 ## One logical graph
 
