@@ -8,6 +8,8 @@ An AI agent should be able to run experiments, track where every result
 comes from, and build arguments on those results that a machine can check.
 The focus is to enhance "honest" agents, not to prevent "dishonest"  from cheating
 
+The [requirements](requirements.md) list what a researcher should be able to do.
+
 ## One logical graph
 
 What does this conclusion depend on? If we change an input, which results
