@@ -1,3 +1,0 @@
-REPORT.md
-forecast.csv
-source.bundle

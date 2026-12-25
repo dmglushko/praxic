@@ -1,0 +1,70 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+import praxic
+
+COUNT = """\
+import sys
+total = sum(int(x) for x in open(sys.argv[1]).read().split())
+open(sys.argv[2], "w").write(str(total))
+"""
+
+
+class StudyCase(unittest.TestCase):
+    """A study in a temporary directory, with small programs to run."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.study = praxic.open_study(self.root, create=True)
+        self.addCleanup(self.study.close)
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return name
+
+    def state(self, name):
+        return self.study.show(name)["state"]
+
+    def roots(self, name):
+        return {a["name"] for a in self.study.trace(name)["assumptions"]}
+
+    def solver(self, threads=(4, 8)):
+        """A solver whose output says how many threads it used, and a plot of it."""
+        s = self.study
+        self.write("solver.py", (
+            "import sys\n"
+            "_, matrix, threads, solution, timing = sys.argv\n"
+            "open(solution, 'w').write(open(matrix).read().strip() + ' by ' + threads)\n"
+            "open(timing, 'w').write(threads)\n"
+        ))
+        self.write("matrix.txt", "A")
+        s.file("solver.py")
+        s.file("matrix", "matrix.txt")
+        s.template(
+            "solve", "python3 {code} {matrix} {threads} {solution} {timing}",
+            outputs=["solution", "timing"],
+        )
+        for n in threads:
+            self.solve(n)
+
+    def solve(self, n):
+        self.study.use(
+            "solve", name=f"solve{n}",
+            inputs={"code": "solver.py", "matrix": "matrix", "threads": n},
+            outputs={"solution": f"solution{n}", "timing": f"timing{n}"},
+        )
+
+    def upper(self, source="solution8", target="plot"):
+        self.study.template("upper", ["sh", "-c", "tr a-z A-Z < {x} > {y}"], outputs=["y"])
+        self.study.use("upper", inputs={"x": source}, outputs={"y": target}, name=f"make-{target}")
+
+    def threads_claim(self, **options):
+        self.study.claim("no-threads", "Threads do not matter")
+        return self.study.cover(
+            "no-threads", "threads", template="solve", outputs=["solution"], ignore=True, **options
+        )

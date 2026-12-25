@@ -1,0 +1,307 @@
+import json
+import unittest
+
+from praxic import Error
+from tests.helpers import StudyCase
+
+
+class Running(StudyCase):
+    def test_runs_only_what_is_needed(self):
+        self.solver()
+        self.upper()
+        first = self.study.run("solution4")
+        self.assertEqual(first["ran"], ["solve4"])
+        second = self.study.run()
+        self.assertCountEqual(second["ran"], ["solve8", "make-plot"])
+        self.assertTrue(second["current"])
+        self.assertEqual(self.study.run()["ran"], [])
+        self.assertEqual(self.study.read("plot"), b"A BY 8")
+
+    def test_only_affected_work_runs_again(self):
+        self.solver()
+        self.write("other.txt", "x")
+        self.study.file("other", "other.txt")
+        self.upper("other", "side")
+        self.study.run()
+        self.write("other.txt", "y")
+        self.assertEqual(self.study.run()["ran"], ["make-side"])
+
+    def test_the_same_inputs_are_reused_for_another_operation(self):
+        self.solver(threads=(4,))
+        self.study.run()
+        self.study.use(
+            "solve", name="again", inputs={"code": "solver.py", "matrix": "matrix", "threads": 4},
+            outputs={"solution": "solution-again"},
+        )
+        report = self.study.run()
+        self.assertEqual(report["ran"], [])
+        self.assertIn("solution-again", report["reused"])
+
+    def test_repetitions_stay_separate(self):
+        s = self.study
+        s.template("roll", ["sh", "-c", "date +%N > {o}"], outputs=["o"], inputs={"repeat": None})
+        for i in range(3):
+            s.use("roll", inputs={"repeat": i}, outputs={"o": f"r{i}"})
+        self.assertEqual(len(s.run()["ran"]), 3)
+        self.assertEqual(len({s.read(f"r{i}") for i in range(3)}), 3)
+
+    def test_unchanged_bytes_stop_the_rerun(self):
+        s = self.study
+        self.write("numbers.txt", "1 2 3")
+        s.file("numbers.txt")
+        s.template("sum", ["sh", "-c", "tr ' ' + < {x} | bc > {y}"], outputs=["y"])
+        s.template("sum", ["python3", "-c",
+                   "print(sum(map(int, open('{x}').read().split())), file=open('{y}', 'w'))"],
+                   outputs=["y"])
+        s.use("sum", inputs={"x": "numbers.txt"}, outputs={"y": "total"})
+        self.upper("total", "plot")
+        s.run()
+        self.write("numbers.txt", "3 2 1")
+        self.assertEqual(self.state("plot"), "waiting")
+        self.assertEqual(s.run()["ran"], ["sum:total"])
+        self.assertEqual(self.state("plot"), "current")
+        # Also when an even older result fits the new bytes.
+        self.write("numbers.txt", "1 1 1")
+        s.run()
+        self.write("numbers.txt", "6 0")
+        self.assertEqual(s.run()["ran"], ["sum:total"])
+
+    def test_changing_the_command(self):
+        self.solver(threads=(4,))
+        self.upper("solution4")
+        self.study.run()
+        self.study.template("upper", ["sh", "-c", "rev < {x} > {y}"], outputs=["y"])
+        self.assertEqual(self.study.show("plot")["reasons"], [{"changed": "command"}])
+        self.assertEqual(self.study.run()["ran"], ["make-plot"])
+
+    def test_failure_blocks_only_what_needs_it(self):
+        self.solver(threads=(4,))
+        s = self.study
+        s.template("bad", ["sh", "-c", "echo oh no; cat {x} > {y}; exit 3"], outputs=["y"])
+        s.use("bad", inputs={"x": "solution4"}, outputs={"y": "broken"}, name="bad")
+        self.upper("broken", "after")
+        self.upper("solution4", "fine")
+        report = s.run()
+        self.assertEqual(report["failed"], {"bad": {"error": "Exit status 3", "log": "oh no\n"}})
+        self.assertEqual(report["blocked"], ["make-after"])
+        self.assertEqual(self.state("fine"), "current")
+        self.assertEqual(self.state("broken"), "not run")
+
+    def test_a_forgotten_input_or_output_fails(self):
+        s = self.study
+        self.write("helper.py", "x = 1")
+        self.write("main.py", "import helper, sys; open(sys.argv[1], 'w').write(str(helper.x))")
+        s.file("helper.py")
+        s.file("main.py")
+        s.template("t", "python3 {main} {o}", outputs=["o"])
+        s.use("t", inputs={"main": "main.py"}, outputs={"o": "out"}, name="t1")
+        self.assertIn("No module named 'helper'", s.run()["failed"]["t1"]["log"])
+        s.template("t2", "python3 {main} {o}", outputs=["o"], inputs={"helper": "helper.py"})
+        s.use("t2", inputs={"main": "main.py", "helper": "helper.py"}, outputs={"o": "out2"})
+        self.assertEqual(s.run("out2")["failed"], {})
+        s.template("t3", "true {o}", outputs=["o"])
+        s.use("t3", outputs={"o": "out3"}, name="t3")
+        self.assertEqual(s.run("out3")["failed"]["t3"]["error"], "It did not create o")
+
+    def test_a_program_can_be_the_output_of_another_step(self):
+        s = self.study
+        s.value("source", "#!/bin/sh\necho built > $1\n")
+        s.template("build", "cp {source} {program}", outputs=["program"],
+                   inputs={"source": "source.sh"})
+        s.template("call", "{program} {o}", outputs=["o"])
+        s.use("build", inputs={"source": "source"}, outputs={"program": "tool"})
+        s.use("call", inputs={"program": "tool"}, outputs={"o": "answer"})
+        self.assertEqual(s.run()["failed"], {})
+        self.assertEqual(s.read("answer"), b"built\n")
+
+    def test_deleted_bytes_come_back_when_needed(self):
+        self.solver(threads=(4,))
+        self.upper("solution4")
+        self.study.run()
+        self.study.drop("solution4")
+        self.assertEqual(self.state("solution4"), "current")
+        self.assertEqual(self.study.run()["ran"], [])
+        with self.assertRaisesRegex(Error, "deleted"):
+            self.study.read("solution4")
+        self.upper("solution4", "second")
+        self.study.template("upper", ["sh", "-c", "rev < {x} > {y}"], outputs=["y"])
+        self.assertIn("solve4", self.study.run("second")["ran"])
+        self.assertEqual(self.study.read("solution4"), b"A by 4")
+
+    def test_fresh_runs_again(self):
+        self.solver(threads=(4,))
+        self.study.run()
+        old = self.study.run_of(self.study.data("solution4")["id"])["id"]
+        self.assertEqual(self.study.run("solution4", fresh=True)["ran"], ["solve4"])
+        self.assertNotEqual(old, self.study.run_of(self.study.data("solution4")["id"])["id"])
+
+    def test_clean_keeps_what_results_need(self):
+        self.solver()
+        self.study.run()
+        self.write("matrix.txt", "B")
+        self.study.run()
+        self.assertEqual(self.study.clean()["runs"], 2)
+        self.assertTrue(self.study.check()["current"])
+        self.assertEqual(self.study.read("solution8"), b"B by 8")
+
+    def test_the_run_used_the_saved_copy(self):
+        self.solver(threads=(4,))
+        self.study.run()
+        old = self.study.run_of(self.study.data("solution4")["id"])["inputs"]["code"]
+        source = (self.root / "solver.py").read_bytes()
+        self.write("solver.py", "broken")
+        self.assertEqual(self.study.blobs.read(old), source)
+
+
+class Covering(StudyCase):
+    """The case with four and eight threads."""
+
+    def setUp(self):
+        super().setUp()
+        self.solver()
+        self.upper()
+
+    def test_a_claim_allows_reuse_and_withdrawing_it_is_noticed(self):
+        self.threads_claim()
+        self.study.run("solution4")
+        report = self.study.run("solution8")
+        self.assertEqual((report["ran"], report["reused"]), ([], ["solution8"]))
+        self.assertEqual(self.study.read("solution8"), b"A by 4")
+        self.assertEqual(self.study.show("solution8")["run"]["reused_despite"], [
+            {"input": "solve8.threads", "used": "4", "asked": "8", "because": "no-threads"}])
+        self.study.run("plot")
+        self.study.withdraw("no-threads", "It does matter")
+        self.assertEqual(self.state("solution4"), "current")
+        self.assertEqual(self.state("solution8"), "out of date")
+        self.assertEqual(self.state("plot"), "waiting")
+        self.assertCountEqual(self.study.run("plot")["ran"], ["solve8", "make-plot"])
+        self.assertEqual(self.study.read("plot"), b"A BY 8")
+
+    def test_an_exact_result_survives_the_withdrawal(self):
+        self.study.run()
+        self.threads_claim()
+        self.assertEqual(self.study.run()["reused"], [])
+        self.study.withdraw("no-threads", "Never mind")
+        self.assertTrue(self.study.check("solution8", "plot")["current"])
+
+    def test_an_uncovered_output_forces_a_run_that_replaces_both(self):
+        self.threads_claim()
+        self.study.run("solution4", "plot")
+        self.assertEqual(self.study.read("plot"), b"A BY 4")
+        report = self.study.run()
+        self.assertCountEqual(report["ran"], ["solve8", "make-plot"])
+        self.assertEqual(self.study.read("solution8"), b"A by 8")
+        self.assertTrue(report["current"])
+
+    def test_one_batch_does_not_compute_the_same_twice(self):
+        self.threads_claim()
+        report = self.study.run("solution4", "plot")
+        self.assertEqual(len([r for r in report["ran"] if r.startswith("solve")]), 1)
+        self.assertTrue(report["current"])
+        self.assertEqual(self.study.read("solution4"), self.study.read("solution8"))
+
+    def test_a_correctness_claim_does_not_allow_reuse(self):
+        self.study.claim("correct", "The solver is correct")
+        self.study.cover("correct", "code", template="solve")
+        self.study.run()
+        self.write("solver.py", (self.root / "solver.py").read_text() + "# edited\n")
+        self.assertEqual(self.state("solution8"), "out of date")
+        self.assertIn("solve8", self.study.run()["ran"])
+
+
+class Judging(StudyCase):
+    def judge(self, **changes):
+        return self.study.judge(**{
+            "claim": "no-threads", "text": "Threads do not matter", "who": "Ada",
+            "reasoning": "The difference is tiny", "evidence": ["difference"], **changes})
+
+    def setUp(self):
+        super().setUp()
+        self.solver()
+        s = self.study
+        s.template("diff", ["sh", "-c", "cat {a} {b} > {o}"], outputs=["o"])
+        s.use("diff", inputs={"a": "solution4", "b": "solution8"}, outputs={"o": "difference"})
+
+    def test_the_reasoning_is_the_assumption(self):
+        self.study.run()
+        self.judge()
+        self.assertEqual(self.state("no-threads"), "current")
+        self.assertIn("no-threads.reasoning", self.roots("no-threads"))
+        self.assertNotIn("no-threads", self.roots("no-threads"))
+
+    def test_changed_evidence_needs_a_person(self):
+        self.study.run()
+        self.judge()
+        self.write("matrix.txt", "B")
+        self.assertEqual(self.state("no-threads"), "waiting")
+        self.study.run()
+        self.assertEqual(self.state("no-threads"), "needs review")
+        self.judge()  # running the same script again is no review
+        self.assertEqual(self.state("no-threads"), "needs review")
+        self.study.confirm("no-threads", who="Bob")
+        self.assertEqual(self.state("no-threads"), "current")
+        self.assertEqual(self.study.show("no-threads")["run"]["who"], "Bob")
+
+    def test_a_claim_does_not_support_itself(self):
+        self.study.run()
+        self.judge()
+        kept = self.study.cover("no-threads", "threads", template="solve",
+                                outputs=["solution"], ignore=True)
+        self.assertEqual(kept["covered"], [])
+        self.assertEqual(kept["evidence_kept_exact"], ["solution4", "solution8"])
+        self.solve(16)
+        self.assertEqual(self.study.run("solution16")["ran"], [])
+        # Real threads stay visible, because the evidence rests on them.
+        self.assertLessEqual({"solve4.threads", "solve8.threads"}, self.roots("solution16"))
+        self.assertNotIn("solve16.threads", self.roots("solution16"))
+
+    def test_evidence_that_was_reused_must_run_first(self):
+        self.threads_claim()
+        self.study.run("solution4")
+        self.study.run("difference")
+        self.assertEqual(self.study.read("difference"), b"A by 4A by 4")
+        with self.assertRaisesRegex(Error, "judge again"):
+            self.judge()
+        self.study.run("difference")
+        self.assertEqual(self.study.read("difference"), b"A by 4A by 8")
+        self.judge()
+        self.assertEqual(self.state("no-threads"), "current")
+
+    def test_a_judgment_needs_reasons_and_results(self):
+        with self.assertRaisesRegex(Error, "not run"):
+            self.judge()
+        with self.assertRaisesRegex(Error, "reasoning"):
+            self.judge(reasoning=" ")
+
+    def test_removing_a_judgment_leaves_an_assumption(self):
+        self.study.run()
+        self.judge()
+        self.study.remove("judge:no-threads")
+        self.assertEqual(self.roots("no-threads"), {"no-threads"})
+
+
+class Values(StudyCase):
+    def test_values_reach_the_command_or_a_file(self):
+        s = self.study
+        s.value("text", "two words")
+        s.template("t", ["sh", "-c", "echo {a} {b} > {o}; cat config.json >> {o}"],
+                   outputs=["o"], inputs={"config": "config.json"})
+        s.use("t", inputs={"a": "text", "b": 1.5, "config": {"k": [1]}}, outputs={"o": "out"})
+        s.run()
+        first, second = s.read("out").decode().splitlines()
+        self.assertEqual(first, "two words 1.5")
+        self.assertEqual(json.loads(second), {"k": [1]})
+
+    def test_cores_from_an_input(self):
+        s = self.study
+        s.template("t", ["sh", "-c", "echo $OMP_NUM_THREADS {n} > {o}; nproc >> {o}"],
+                   outputs=["o"], resources={"cores": "n"})
+        s.use("t", inputs={"n": 2}, outputs={"o": "out"})
+        s.run()
+        self.assertEqual(s.read("out").split(), [b"2", b"2", b"2"])
+        with self.assertRaisesRegex(Error, "whole number"):
+            s.use("t", inputs={"n": 1.5}, outputs={"o": "out2"})
+
+
+if __name__ == "__main__":
+    unittest.main()

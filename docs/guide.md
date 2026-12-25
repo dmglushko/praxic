@@ -1,0 +1,192 @@
+# Guide
+
+Every command prints JSON, and `praxic COMMAND --help` lists its options. The
+Python interface has the same operations as methods of
+`praxic.open_study(directory)`.
+
+## The idea
+
+- **Data** is a file, a JSON value or a claim. A claim is a statement.
+- An **operation** turns data into other data. There are three kinds: a command,
+  a judgment by a person or an agent, and a Lean proof.
+- An **assumption** is data that no operation produces. Code, parameters and
+  unsupported claims are all assumptions.
+
+## Describe a step and run it
+
+```bash
+praxic init
+praxic file solver.py
+praxic file matrix data/matrix.txt
+praxic template solve "python3 {code} {matrix} {threads} {solution}" -o solution
+praxic use solve -i code=solver.py -i matrix=matrix -i threads:=4 -o solution=solution-4
+praxic run
+praxic read solution-4
+```
+
+A **template** says how to run something, as you would type it in a terminal.
+Each `{name}` that is not an output is an input. `praxic use` creates a real
+operation from it. `name=data` uses existing data and `name:=json` makes a new
+value.
+
+Several operations can share a template, and an operation can use results that do
+not exist yet. Declaring something again under the same name replaces it, so you
+can keep a study in a script and run the script repeatedly.
+
+Things to know about commands:
+
+- A command runs in an empty directory that contains only its inputs. **Declare
+  every file it reads**, also the ones it does not name:
+  `-i helper=helper.py` in the template puts that input there as `helper.py`.
+- No shell interprets the command. Write `sh -c "..."` if you need one.
+- Any `{word}` in braces is an input. Put code with braces in a file.
+- It sees `PATH`, `HOME`, thread counts such as `OMP_NUM_THREADS`, and
+  `CUDA_VISIBLE_DEVICES`. Set other variables with `env NAME=value ...`.
+- Absolute paths and installed libraries are not checked. Traces list the
+  programs and machines under `environment_not_declared`.
+- Outputs are single files. Pack a directory into an archive.
+- `-o plot=plot.png` sets the file name of an output.
+- `-r cores=4` reserves resources: `cores`, `memory` in MiB, `gpus`, `nodes`,
+  `ranks` per node, and `seconds` as the time limit (one hour by default).
+  `-r cores=threads` takes the amount from the input `threads`.
+
+**Repeated measurements** need an input that tells them apart. Otherwise the
+second one is the same computation and Praxic reuses the first. Add
+`-i repeat=` to the template and give each operation another `repeat:=1`.
+
+## What is up to date?
+
+`praxic check` compares every result with the current inputs. It runs nothing.
+
+| State | Meaning |
+| --- | --- |
+| `current` | Its run used exactly what the graph says now, and so did everything above it |
+| `not run` | No result yet |
+| `out of date` | An input or the command changed. `reasons` says which |
+| `waiting` | Its own run fits, but something above it is not current |
+| `needs review` | The evidence of a judgment changed |
+| `withdrawn`, `unsupported` | You withdrew it, or something it rests on |
+| `missing` | The file is gone |
+
+`praxic run` brings results up to date, all of them or those you name. It reuses
+any earlier run with the same inputs, so undoing an edit costs nothing. If a
+rerun gives the same bytes as before, nothing after it runs again.
+`--levels 1` checks a result against its own inputs only.
+
+To compare two versions of a program, declare them as two files and use the
+template twice. `praxic run NAME --fresh` repeats a run on purpose.
+
+## What does it rest on?
+
+```bash
+praxic trace solution-4       # back to its assumptions
+praxic affects matrix         # everything a change would touch
+praxic assumptions            # of the whole study
+praxic withdraw matrix "Wrong sample"
+praxic view graph.html        # the graph as a page
+```
+
+## Claims
+
+```bash
+praxic claim threads-irrelevant "The number of threads does not matter"
+praxic cover threads-irrelevant threads --template solve -o solution --ignore
+```
+
+A claim can **cover** an input. Tracing then shows the claim instead of the input.
+
+- With `--ignore` it says that the input cannot affect the output. Results from
+  other values of that input are then reused. Each result still remembers what
+  was really used. If you withdraw the claim, results that relied on it go out
+  of date and the others stay.
+- Without `--ignore` it vouches for an input that does matter, for example
+  "the solver is correct" for its code. Changing the code still causes a rerun.
+
+`-o` limits a cover to some outputs. The number of threads matters for a timing.
+A cover on a template also applies to operations you create later. Covers of a
+single operation use `--operation`.
+
+If one output can be reused and another is missing, the command runs and all
+outputs come from the new run. Name only the result you need to avoid that.
+
+## Judgments
+
+```bash
+praxic judge threads-irrelevant -e difference --who "Ada" \
+  --reasoning "The difference is far below the accuracy we need"
+```
+
+A judgment turns a bare claim into one with a reason and evidence. The written
+reasoning is an input that nothing produces, so traces show it as the
+assumption. When the evidence changes, the claim needs review. Look at it again,
+then use `praxic confirm CLAIM --who NAME` or judge with new reasoning.
+
+A claim cannot support itself. Praxic does not apply a cover to the results that
+serve as its evidence, and lists them under `evidence_kept_exact`. If such a
+result had been reused before, it has to run first.
+
+## Lean
+
+Set `PRAXIC_LEAN` to a Lean release, the directory that contains `bin/lean`, or
+put `lean` on the `PATH`. Praxic is tested with Lean 4.37.0.
+
+```bash
+praxic claim safe "The error is below one percent" --lean "error < 1 / 100"
+praxic export proof error=convergence:/error safe=safe
+```
+
+This writes `proof/Praxic.lean`. Each number becomes an exact rational `error`
+with the axiom `error_eq`. `data:/a/b` picks a number out of a JSON result. A
+claim becomes a proposition, here `safe`, with the axiom `safe_holds`. Write your
+own files next to it:
+
+```lean
+import Praxic
+open Praxic
+
+theorem error_is_small : safe := by
+  unfold safe
+  have := error_eq
+  grind
+```
+
+```bash
+praxic prove proof
+```
+
+You declare nothing for a proof. Every theorem becomes an operation, linked to
+exactly the results, claims, lemmas and axioms it used.
+
+- A theorem whose type is an exported claim proves that claim. For other claims
+  use `--proves THEOREM=CLAIM`. Whether the Lean statement says what the text
+  means is an assumption of its own, called `meaning:CLAIM`.
+- An `axiom` in your files becomes a claim that nobody supports yet.
+- Theorems with `sorry` are listed as `unfinished` and not recorded.
+- A number you type by hand has no origin. Export it instead.
+- Praxic writes `Praxic.lean` again before each check, so new results reach the
+  proof. `--import MODULE` lets it use your definitions.
+- A directory with a Lake file is built with Lake.
+
+## Slurm
+
+```bash
+praxic submit --jobs 4 --minutes 120 --partition compute
+praxic collect
+```
+
+Each job is a worker that takes operations until none are left, so many short
+ones share a job. `collect` imports what is finished and shows what still runs.
+If jobs end early, collect and submit again. Finished work is not repeated.
+
+- The study directory must be on a filesystem that the nodes see at the same
+  path. Only the machine where you call `praxic` opens the database.
+- Jobs are as large as the largest operation unless you say otherwise.
+  `--extra=--exclusive` passes any other option to `sbatch`.
+- A command on several nodes starts through `srun`.
+
+## Storage
+
+`.praxic` holds the graph in `study.db` and copies of all inputs and outputs in
+`blobs`. `praxic drop NAME` deletes the bytes of a result and keeps its place,
+and they are computed again when something needs them. `praxic clean` forgets
+earlier runs that no result comes from. Praxic keeps no log of edits.

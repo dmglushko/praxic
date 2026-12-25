@@ -1,4 +1,4 @@
-name: Evidence
+name: Tests
 on: [push, pull_request]
 permissions:
   contents: read
@@ -14,14 +14,14 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install . 'pytest>=9' pytest-xdist
+      - run: python -m pip install . 'pytest>=9'
       - if: matrix.python == '3.14'
         run: |
           python -m pip install ruff
-          ruff check praxic_evidence tests examples
-      - run: python -m pytest -q -n logical --maxprocesses=8 --dist=loadfile tests
+          ruff check praxic tests examples
+      - run: python -m pytest -q tests
       - run: |
           cd "$RUNNER_TEMP"
           praxic --version
-          praxic --json api --describe verify
-          python -c "from praxic_evidence import client as px; assert px.SCHEMA == 'praxic/2'"
+          praxic --root study init
+          praxic --root study view graph.html

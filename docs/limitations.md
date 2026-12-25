@@ -1,0 +1,97 @@
+# What does not work yet
+
+This page lists what Praxic cannot do, so that nobody has to find out the hard
+way. When you add something, remove it here. When you hit a new limit, add it.
+
+The old system had several of these. Its code and documents are in the Git
+history at `d46973f`, for example `git show d46973f:docs/pools.md`. Use them for
+the lessons, and design the feature again for the graph.
+
+## Most wanted
+
+### Operations created during a run
+
+All operations must exist before `praxic run`. A program cannot look at a result
+and decide what to compute next, such as refining a mesh until the error is small
+enough or continuing only the best branch of a search.
+
+**For now**, loop in a script: declare, run, read the result, declare the next
+step. This works, and the graph stays complete. The cost is that the script must
+keep running, and on Slurm each round is a new submission.
+
+**Before**, a task could name a program with `expand(task, outputs)` that returned
+more tasks (`praxic_evidence/pool/planning.py` and `runtime.py`).
+
+**To decide first**: the choice depends on a result and on the code that chose,
+so new operations rest on both. A trace has to show that. We also need a rule for
+operations that a new choice no longer creates, and workers must be able to add
+work without opening the database.
+
+### Equivalent versions
+
+You cannot say "the new solver gives the same solution as the old one" for just
+those two versions. A claim can only say that an input never matters, for every
+value it may get, or vouch for an input without allowing reuse.
+
+### Slurm on a real cluster
+
+Submission, collection and cancellation were tested only with stand-ins for the
+Slurm commands. Commands on several nodes and on GPUs have never run on real
+hardware. Try a small study first.
+
+## Describing work
+
+- **Forgotten inputs** are not detected if a command reaches them another way:
+  through an absolute path, an installed library or the network.
+- **The environment** is recorded and shown, but a new Python or library version
+  does not put results out of date.
+- **Directories** cannot be inputs or outputs. Use an archive.
+- **Large inputs** are always copied. There is no way to store only a hash.
+- **Randomness** is not detected. Make the seed an input.
+- **Cloning** an operation with one input changed takes a new `praxic use` with
+  all inputs.
+- **Sharing** results between studies is not possible. Each has its own cache.
+- **One database, one machine.** Nodes only see batch files. Do not edit a study
+  from several machines at the same time.
+
+## Running work
+
+- **NUMA placement**: workers pin commands to cores, but do not look at which
+  cores share memory. Measurements that depend on it need `numactl` in the
+  command. Before: `praxic_evidence/pool/locality.py`.
+- **Memory** is reserved, not enforced. A command that uses more can take down
+  others. It is not retried with more memory. Before:
+  `praxic_evidence/pool/retry.py`.
+- **Budgets** for core-hours or storage do not exist. Before:
+  `praxic_evidence/pool/budget.py`.
+- **Placement rules** are limited to amounts. You cannot ask for an exclusive
+  node per command, a certain host, or the node that holds an earlier output.
+- **Different job sizes** need separate submissions. Every job of one `submit`
+  has the same size.
+- **Measurements** of hardware and builds through hwloc, Spack, CUDA, ReFrame and
+  Adiak are gone. Run such a tool as a command and keep its output as data.
+  Before: `praxic_evidence/instruments/`.
+
+## Lean
+
+- **No sandbox.** Lean files can run code while they compile, with your
+  permissions. Check only proofs you trust. Before:
+  `praxic_evidence/lean_sandbox.py`.
+- **No independent check.** Praxic trusts the axioms that Lean reports. It does
+  not replay a proof with a second checker.
+- **No drafts.** An unfinished theorem is listed but not kept in the graph.
+- **Only numbers** go from results into Lean, one at a time. Decimals
+  become the exact fraction that is written in the result.
+- **Meaning** is not checked. Whether a Lean statement says what the text says
+  stays an assumption, called `meaning:CLAIM`.
+
+## The record
+
+- **No history of edits.** Praxic knows where each result came from, but not what
+  the graph looked like last week. Keep the study script in Git.
+- **No export** of a result with its evidence for someone else. Copy the study.
+- **No migration** from studies of the old system.
+- **No protection against cheating.** Anyone who can write to the study can change
+  its record.
+- **Several reasons for one claim** are not possible, because data has at most one
+  producer. Use one judgment with all the evidence.

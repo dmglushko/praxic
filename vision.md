@@ -29,9 +29,13 @@ solution without changing its numerical value.
 
 By default, we reconsider every result downstream of a changed input.
 An agent might assume that the version of a logging library cannot affect
-the numerical solution. The graph should record that exception on the
-specific input and preserve the reason. A check of the log format may
-still depend on the exact same version.
+the numerical solution. The graph records that exception as a claim that
+stands in for this input. A check of the log format may still depend on
+the exact same version.
+
+Some conclusions cannot be computed. A judgment is an operation too. It takes
+the evidence and the written reasoning, and produces a claim. If the evidence
+changes, someone has to look again.
 
 ## Execution and storage
 

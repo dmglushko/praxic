@@ -1,0 +1,388 @@
+"""Use results in Lean, and put what Lean proved into the graph.
+
+Nobody declares the inputs of a proof. Lean knows which axioms and lemmas
+every theorem used, so each theorem becomes one operation with exactly those.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
+from graphlib import CycleError, TopologicalSorter
+from pathlib import Path
+
+from .graph import CURRENT
+from .store import Error, dumps
+
+MODULE = "Praxic"
+CHECKER = "lean-is-sound"
+STANDARD = {"propext", "Classical.choice", "Quot.sound"}
+_HEADER = "-- praxic export "
+_ALIAS = re.compile(r"[A-Za-z][A-Za-z0-9_']*")
+_INSPECT = Path(__file__).with_name("Inspect.lean")
+
+
+def toolchain():
+    """The directory with bin/lean, from PRAXIC_LEAN or the PATH."""
+    if given := os.environ.get("PRAXIC_LEAN"):
+        lean = Path(given) / "bin" / "lean"
+    else:
+        lean = Path(shutil.which("lean") or "lean")
+    if not lean.is_file():
+        raise Error("Lean was not found. Set PRAXIC_LEAN to the directory that contains bin/lean")
+    return lean
+
+
+# Results into Lean --------------------------------------------------------------
+
+
+def export(study, folder, names, *, imports=()):
+    """Write ``Praxic.lean``, which states chosen data as axioms.
+
+    ``names`` maps a Lean name to data. A number ``err`` gives a rational and its value ``err_eq``. A
+    claim ``fine`` gives the proposition ``fine`` and the axiom ``fine_holds``.
+    Pick one number from a JSON result with ``data:/path/inside``. The Lean
+    form of a claim can use names above it and names from modules in ``imports``.
+    """
+    for alias in names:
+        if not _ALIAS.fullmatch(alias):
+            raise Error(f"{alias!r} is not a simple Lean name")
+    folder = _folder(study, folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{MODULE}.lean"
+    if path.exists() and _header(path) is None:
+        raise Error(f"{path} was not written by Praxic")
+    path.write_text(_render(study, {"names": names, "imports": list(imports)}))
+    return {"file": str(path), "names": names}
+
+
+def _header(path):
+    first = path.read_text().partition("\n")[0]
+    if not first.startswith(_HEADER):
+        return None
+    spec = json.loads(first[len(_HEADER):])
+    return {**spec, "names": dict(spec["names"])}
+
+
+def _split(source):
+    name, mark, pointer = source.partition(":/")
+    return name, "/" + pointer if mark else ""
+
+
+def _render(study, spec):
+    lines = [
+        # The order matters to Lean, so this is a list of pairs.
+        _HEADER + dumps({**spec, "names": list(spec["names"].items())}),
+        "-- Generated. Every check writes it again.",
+        *(f"import {m}" for m in spec["imports"]),
+        f"namespace {MODULE}",
+    ]
+    for alias, source in spec["names"].items():
+        name, pointer = _split(source)
+        if study._find(source) is not None:
+            name, pointer = source, ""
+        row = study.data(name)
+        note = f"/-- `{source}`"
+        if row["kind"] == "claim":
+            text = json.loads(row["value"]).replace("-/", "- /")
+            lines.append(f"{note}: {text} -/")
+            if row["lean"]:
+                lines.append(f"def {alias} : Prop := {row['lean']}")
+            else:
+                lines.append(f"opaque {alias} : Prop")
+            lines.append(f"axiom {alias}_holds : {alias}")
+            continue
+        state = study.states([row["id"]])[row["id"]]["state"]
+        if state != CURRENT:
+            raise Error(f"{name!r} is {state}. Bring it up to date before you use it in Lean")
+        number = _number(study.read(name), pointer, source)
+        top, bottom = number.numerator, number.denominator
+        if abs(top) == 1 and bottom > 1:
+            # Lean 4.37's grind cannot use a hypothesis like x = 1 / 1000.
+            top, bottom = 10 * top, 10 * bottom
+        literal = f"{top}" if bottom == 1 else f"{top} / {bottom}"
+        lines += [f"{note} -/", f"opaque {alias} : Rat", f"axiom {alias}_eq : {alias} = {literal}"]
+    return "\n".join([*lines, f"end {MODULE}", ""])
+
+
+def _number(data, pointer, source):
+    """Exact, also for decimals: 0.1 becomes 1/10."""
+    try:
+        value = json.loads(data, parse_float=Decimal)
+        for part in pointer.split("/")[1:]:
+            part = part.replace("~1", "/").replace("~0", "~")
+            value = value[int(part)] if isinstance(value, list) else value[part]
+        if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
+            raise TypeError
+        return Fraction(value)
+    except (ValueError, KeyError, IndexError, TypeError, InvalidOperation):
+        raise Error(f"{source!r} is not a number") from None
+
+
+# Proofs into the graph -------------------------------------------------------------
+
+
+def _folder(study, folder):
+    path = Path(folder)
+    return path if path.is_absolute() else study.root / path
+
+
+def _sources(folder):
+    """{module: path} of the project's own files."""
+    found = {}
+    for path in sorted(folder.rglob("*.lean")):
+        inside = path.relative_to(folder)
+        if any(p.startswith(".") for p in inside.parts) or inside.name == "lakefile.lean":
+            continue
+        found[".".join(inside.with_suffix("").parts)] = path
+    if not found:
+        raise Error(f"No Lean files in {folder}")
+    return found
+
+
+def _imports(text):
+    return re.findall(r"^\s*(?:public\s+)?(?:meta\s+)?import\s+(?:all\s+)?(\S+)", text, re.MULTILINE)
+
+
+def _call(argv, cwd, environment):
+    done = subprocess.run(argv, cwd=cwd, env=environment, capture_output=True, text=True)
+    if done.returncode:
+        raise Error("Lean did not accept this:\n" + (done.stdout + done.stderr).strip()[-6000:])
+    return done.stdout
+
+
+def _compile(folder, sources, imports, lean):
+    """Build and inspect. Returns the declarations of all modules."""
+    environment = {**os.environ, "PATH": f"{lean.parent}:{os.environ.get('PATH', '')}"}
+    if any((folder / f).exists() for f in ("lakefile.lean", "lakefile.toml")):
+        _call(["lake", "build", *sources], folder, environment)
+        return json.loads(
+            _call(["lake", "env", "lean", "--run", str(_INSPECT), *sources], folder, environment)
+        )
+    try:
+        order = list(TopologicalSorter(imports).static_order())
+    except CycleError as exc:
+        raise Error(f"Modules import each other: {' -> '.join(exc.args[1])}") from None
+    with tempfile.TemporaryDirectory(prefix="praxic-lean-") as scratch:
+        environment["LEAN_PATH"] = scratch
+        for module in order:
+            target = Path(scratch, *module.split(".")).with_suffix(".olean")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source = str(sources[module].relative_to(folder))
+            _call([str(lean), "-o", str(target), source], folder, environment)
+        return json.loads(
+            _call([str(lean), "--run", str(_INSPECT), *sources], scratch, environment)
+        )
+
+
+def _direct(name, known):
+    """The project's theorems and axioms that a declaration rests on, through definitions."""
+    found, seen, todo = {}, {name}, [*known[name]["uses"]]
+    while todo:
+        used = todo.pop()
+        if used in seen or used not in known:
+            continue
+        seen.add(used)
+        row = known[used]
+        if row["category"] == "axiom" or (row["category"] == "theorem" and not row["hidden"]):
+            found[used] = row
+        else:
+            todo += row["uses"]
+    return found
+
+
+def check(study, folder, *, proves=None):
+    """Compile a Lean project and record every theorem with what it used.
+
+    A theorem whose type is an exported claim proves that claim. ``proves``
+    says so for others, as ``{theorem: claim}``. New axioms in your files
+    become claims without a producer, so they are assumptions.
+    """
+    folder, proves = _folder(study, folder), dict(proves or {})
+    lean = toolchain()
+    generated = folder / f"{MODULE}.lean"
+    spec = _header(generated) if generated.exists() else None
+    names = spec["names"] if spec else {}
+    if spec:
+        generated.write_text(_render(study, spec))
+    sources = _sources(folder)
+    texts = {m: p.read_bytes() for m, p in sources.items()}
+    imports = {m: {i for i in _imports(t.decode()) if i in sources} for m, t in texts.items()}
+    start = time.monotonic()
+    known = {r["name"]: r for r in _compile(folder, sources, imports, lean)}
+    if any(sources[m].read_bytes() != t for m, t in texts.items()):
+        raise Error("A Lean file changed during the check. Try again")
+    version = _call([str(lean), "--version"], folder, None).partition(",")[0].strip("(\n ")
+    theorems = [
+        r for r in known.values()
+        if r["category"] == "theorem" and not r["hidden"] and r["module"] != MODULE
+    ]
+    before = _recorded(study, _relative(study, folder))
+    for theorem, run in before.items():  # keep what an earlier check was told
+        if run["facts"]["stated"] and any(t["name"] == theorem for t in theorems):
+            proves.setdefault(theorem, run["claim"])
+    if unknown := proves.keys() - {t["name"] for t in theorems}:
+        raise Error(f"There is no theorem {', '.join(sorted(unknown))}")
+    unfinished = [t["name"] for t in theorems if "sorryAx" in t["axioms"]]
+    if bad := proves.keys() & set(unfinished):
+        raise Error(f"{', '.join(sorted(bad))} still contains sorry")
+    theorems = [t for t in theorems if t["name"] not in unfinished]
+    facts = {"lean": version, "project": _relative(study, folder),
+             "seconds": round(time.monotonic() - start, 3)}
+    with study.edit():
+        record = _Recorder(study, folder, sources, texts, imports, names, known, proves, facts)
+        done = {t["name"]: record.theorem(t) for t in _lemmas_first(theorems, known)}
+        gone = record.forget(before, done)
+    return {"proved": done, **({"unfinished": unfinished} if unfinished else {}),
+            **({"gone": gone} if gone else {})}
+
+
+def _recorded(study, project):
+    """{theorem: its run} for what earlier checks of this project recorded."""
+    found = {}
+    for op in study._all("SELECT * FROM operation WHERE kind = 'lean'"):
+        for row in study.outputs(op["id"]).values():
+            run = study.run_of(row["id"])
+            if run["facts"]["project"] == project:
+                found[run["facts"]["theorem"]] = {**run, "operation": op["id"], "claim": row["name"]}
+    return found
+
+
+def _relative(study, path):
+    return str(path.relative_to(study.root)) if path.is_relative_to(study.root) else str(path)
+
+
+def _lemmas_first(theorems, known):
+    names = {t["name"] for t in theorems}
+    graph = {t: {u for u in _direct(t, known) if u in names} for t in names}
+    return [known[n] for n in TopologicalSorter(graph).static_order()]
+
+
+class _Recorder:
+    def __init__(self, study, folder, sources, texts, imports, names, known, proves, facts):
+        self.study, self.folder, self.facts = study, folder, facts
+        self.sources, self.texts, self.imports = sources, texts, imports
+        self.names, self.known, self.proves = names, known, proves
+        self.claims = {}  # theorem or axiom -> name of its claim
+        self.files = {}  # module -> name of its data
+        if study._find(CHECKER) is None:
+            study.claim(CHECKER, "Lean accepts only valid proofs, and reports every axiom they use")
+
+    def _file(self, module):
+        if module not in self.files:
+            path = _relative(self.study, self.sources[module])
+            old = self.study._one("SELECT name FROM data WHERE path = ?", path)
+            self.files[module] = old["name"] if old else self.study.file(path.replace(" ", "_"), path)
+        return self.files[module]
+
+    def _modules(self, module):
+        found, todo = set(), [module]
+        while todo:
+            if (m := todo.pop()) not in found:
+                found.add(m)
+                todo += self.imports[m]
+        return sorted(found - {MODULE})
+
+    def _source(self, name):
+        """The data behind an axiom or a lemma, or None if it is only a definition."""
+        row = self.known[name]
+        if row["module"] == MODULE:
+            alias = name.removeprefix(f"{MODULE}.")
+            for ending in ("_eq", "_holds"):
+                if alias.endswith(ending) and (source := self.names.get(alias.removesuffix(ending))):
+                    known = self.study._find(source)
+                    return source if known else _split(source)[0]
+            return None
+        if name not in self.claims:  # an axiom the author added
+            old = self.study._find(name)
+            if old and self.study.producer(old["id"]):
+                raise Error(f"{name} was a proved theorem and is now an axiom. Remove its claim first")
+            self.claims[name] = self.study.claim(name, row["type"])
+        return self.claims[name]
+
+    def _target(self, theorem):
+        """The claim a theorem proves, and whether a person wrote it."""
+        name = theorem["name"]
+        if name in self.proves:
+            return self.proves[name], True
+        goal = theorem["goal"]
+        if goal and goal.startswith(f"{MODULE}."):
+            source = self.names.get(goal.removeprefix(f"{MODULE}."))
+            if source and self.study.data(source)["kind"] == "claim":
+                return source, True
+        return self.study.claim(name, theorem["type"]), False
+
+    def theorem(self, theorem):
+        study, name = self.study, theorem["name"]
+        claim, stated = self._target(theorem)
+        row = study.data(claim)
+        if row["kind"] != "claim":
+            raise Error(f"{claim!r} is a {row['kind']}, not a claim")
+        self.claims[name] = claim
+        inputs = {self._file(m): self._file(m) for m in self._modules(theorem["module"])}
+        files = list(inputs)
+        for used in sorted(_direct(name, self.known)):
+            if source := self._source(used):
+                inputs[source] = source
+        for used in theorem["axioms"]:
+            # For example the trust in compiled code that native_decide adds.
+            if used not in self.known and used not in STANDARD:
+                inputs[used] = study.claim(used, f"The Lean axiom {used}")
+        if stated:
+            meaning = f"meaning:{claim}"
+            study.claim(meaning, f"The Lean theorem {name} says what is meant by {claim!r}",
+                        about=theorem["type"])
+            inputs[meaning] = meaning
+        maker = study.producer(row["id"])
+        same = study._one("SELECT * FROM operation WHERE name = ?", f"lean:{name}")
+        for old in filter(None, (maker, same)):
+            if old["kind"] == "lean":
+                target = next(iter(study.outputs(old["id"]).values()), None)
+                other = target and study.run_of(target["id"])["facts"]["project"]
+                if other and other != self.facts["project"]:
+                    raise Error(f"{name!r} or {claim!r} is already proved in {other}. Rename one")
+        if maker and maker["name"] != f"lean:{name}":
+            # A proof replaces a judgment, or the theorem was renamed.
+            study.db.execute("DELETE FROM operation WHERE id = ?", (maker["id"],))
+        op, ids = study._connect(f"lean:{name}", "lean", inputs, {"claim": claim})
+        study.db.execute("DELETE FROM cover WHERE output = ?", (ids[0],))
+        study._uncover_evidence(ids[0])
+        checker = study.data(CHECKER)
+        for port in files:
+            study._cover(ids[0], port, checker["id"], False)
+        study._require_acyclic(ids)
+        used = {}
+        for port, source in study.inputs(op).items():
+            used[port] = study._keep(source)
+        for module in self._modules(theorem["module"]):
+            used[self._file(module)] = study.blobs.put(self.texts[module])
+        introduced = [
+            i for i in inputs if i == f"meaning:{claim}" or i in self.known or i in theorem["axioms"]
+        ]
+        facts = {**self.facts, "stated": stated, "introduced": introduced, "theorem": name, "statement": theorem["type"],
+                 "standard_axioms": sorted(STANDARD & set(theorem["axioms"]))}
+        run = study.record("lean", used, {"claim": study._keep(study.data(claim))}, facts)
+        study.bind(ids[0], run, "claim")
+        return {"claim": claim, "uses": [i for i in inputs if i not in files]}
+
+    def forget(self, before, done):
+        """Theorems that left the project support nothing. Drop what only served them."""
+        study, gone = self.study, sorted(before.keys() - done.keys())
+        for name in gone:
+            study.db.execute("DELETE FROM operation WHERE id = ?", (before[name]["operation"],))
+        aside = {n for run in before.values() for n in run["facts"]["introduced"]}
+        aside |= {run["claim"] for run in before.values() if not run["facts"]["stated"]}
+        used = (
+            "SELECT 1 FROM input WHERE data = ?1 UNION SELECT 1 FROM cover WHERE claim = ?1 "
+            "UNION SELECT 1 FROM output WHERE data = ?1"
+        )
+        for name in aside:
+            row = study._find(name)
+            if row and row["kind"] == "claim" and not study._one(used, row["id"]):
+                study.db.execute("DELETE FROM data WHERE id = ?", (row["id"],))
+        return gone

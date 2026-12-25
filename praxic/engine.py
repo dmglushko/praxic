@@ -1,0 +1,498 @@
+"""The workflow manager: workers that share one batch directory.
+
+A batch is a graph of commands. Any number of workers, started here or by
+Slurm on other machines, take commands whose inputs are ready and that fit
+their free cores, memory and GPUs. They coordinate only through files, using
+the atomic creation of a hard link. No worker opens the study database.
+
+A command runs in a fresh directory that holds only its declared inputs, so it
+can run twice without harm. That is what makes recovery simple: if a worker
+disappears, another one takes its commands again.
+"""
+
+import argparse
+import json
+import os
+import platform
+import secrets
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from .store import Blobs, Error, digest, dumps, hash_file
+
+LEASE = 60  # seconds without a heartbeat before others take over
+IDLE = 120  # seconds a spare worker waits for commands that others may release
+ATTEMPTS = 3  # starts of one command before a vanishing worker counts as a failure
+LOG_TAIL = 4000
+THREAD_VARIABLES = (
+    "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLIS_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS", "NUMBA_NUM_THREADS", "RAYON_NUM_THREADS", "JULIA_NUM_THREADS",
+)
+
+
+def reuse_key(recipe, inputs, ignored):
+    """Two commands with the same key produce interchangeable outputs."""
+    return digest(dumps([recipe, {p: d for p, d in inputs.items() if p not in ignored}]))
+
+
+# Batches ----------------------------------------------------------------------
+
+
+def create(home, tasks, reuse, **extra):
+    """Write a new batch. ``tasks`` are in an order that respects dependencies."""
+    name = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+    folder = Path(home) / "batches" / name
+    for part in ("claims", "results", "workers", "logs", "work"):
+        (folder / part).mkdir(parents=True)
+    # A list, because the order matters and JSON objects are written sorted.
+    manifest = {"tasks": tasks, "reuse": reuse, **extra}
+    _publish(folder / "manifest.json", manifest)
+    return folder
+
+
+def batches(home):
+    return sorted(p.parent for p in (Path(home) / "batches").glob("*/manifest.json"))
+
+
+def load(batch):
+    manifest = json.loads((Path(batch) / "manifest.json").read_text())
+    return {**manifest, "tasks": {t["name"]: t for t in manifest["tasks"]}}
+
+
+def results(batch):
+    """{task: result}. A command behind a failed one is reported as blocked."""
+    found = {}
+    for index, (name, task) in enumerate(load(batch)["tasks"].items()):
+        path = Path(batch) / "results" / str(index)
+        if path.exists():
+            found[name] = json.loads(path.read_text())
+        elif any(found.get(p, {}).get("status") in ("failed", "blocked") for p in _parents(task)):
+            found[name] = {"status": "blocked"}
+    return found
+
+
+def cancel(batch):
+    (Path(batch) / "cancel").touch()
+
+
+def busy(batch):
+    """Is a worker of this machine still active? Slurm knows about the others."""
+    return any(_alive_here(json.loads(p.read_text())) for p in (Path(batch) / "workers").iterdir())
+
+
+def _alive_here(worker):
+    if worker["host"] != platform.node() or worker.get("left"):
+        return False
+    try:
+        os.kill(worker["pid"], 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def _parents(task):
+    return {ref["task"] for ref in task["inputs"].values() if "task" in ref}
+
+
+def _publish(path, value):
+    """Create a complete file, or return False if somebody else already did."""
+    temp = path.parent / f".{secrets.token_hex(8)}"
+    try:
+        with temp.open("w") as target:
+            target.write(dumps(value))
+            target.flush()
+            os.fsync(target.fileno())
+        try:
+            os.link(temp, path)
+        except FileExistsError:
+            # A network filesystem can lose the reply to a link that succeeded.
+            return os.path.samefile(temp, path)
+        return True
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+# Workers ----------------------------------------------------------------------
+
+
+class _Stopped(Exception):
+    """The worker has to end, which says nothing about the command."""
+
+
+class Worker:
+    def __init__(self, batch, *, cores=None, memory=None, gpus=None, nodes=1, walltime=None):
+        self.batch = Path(batch)
+        self.blobs = Blobs(self.batch.parent.parent / "blobs")
+        manifest = load(batch)
+        self.reuse = manifest["reuse"]
+        self.names = list(manifest["tasks"])
+        self.tasks = manifest["tasks"]
+        self.index = {n: i for i, n in enumerate(self.names)}
+        allowed = sorted(os.sched_getaffinity(0))
+        if cores is not None and not 1 <= cores <= len(allowed):
+            raise Error(f"Asked for {cores} cores, but only {len(allowed)} are available")
+        self.cpus = allowed[:cores]
+        self.memory = memory or _physical_memory()
+        visible = [d for d in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if d]
+        self.gpus = visible if gpus is None else visible[:gpus] or [str(i) for i in range(gpus)]
+        self.nodes = nodes
+        self.total = {"cores": len(self.cpus), "memory": self.memory, "gpus": len(self.gpus)}
+        self.deadline = None if walltime is None else time.monotonic() + walltime
+        self.id = secrets.token_hex(8)
+        self.me = {"id": self.id, "host": platform.node(), "pid": os.getpid()}
+        self.stop = threading.Event()
+        self.results = {}
+        self.blocked = set()
+        self.ready = deque()
+        self.elsewhere = {}  # task -> claim file held by another worker
+        self.beats = {}  # other worker -> (heartbeat, when we first saw it)
+        self.children = defaultdict(list)
+        self.open_parents = {}
+        for name, task in self.tasks.items():
+            parents = _parents(task)
+            self.open_parents[name] = len(parents)
+            for parent in parents:
+                self.children[parent].append(name)
+            if not parents:
+                self.ready.append(name)
+        self.digests = {}
+        self.lock = threading.Lock()
+
+    # Shared state
+
+    def _beat(self, count, **extra):
+        path = self.batch / "workers" / self.id
+        temp = path.with_name(f".{self.id}")
+        temp.write_text(dumps({**self.me, "beat": count, **extra}))
+        os.replace(temp, path)
+
+    def _refresh(self):
+        """Take in results that other workers published."""
+        for entry in os.scandir(self.batch / "results"):
+            if entry.name.isdigit() and self.names[int(entry.name)] not in self.results:
+                result = json.loads(Path(entry.path).read_text())
+                self._accept(self.names[int(entry.name)], result)
+
+    def _accept(self, name, result):
+        if name in self.results:
+            return
+        self.results[name] = result
+        self.elsewhere.pop(name, None)
+        if result["status"] == "failed":
+            todo = [name]
+            while todo:
+                for child in self.children[todo.pop()]:
+                    if child not in self.blocked:
+                        self.blocked.add(child)
+                        todo.append(child)
+            return
+        for child in self.children[name]:
+            self.open_parents[child] -= 1
+            if not self.open_parents[child] and child not in self.blocked:
+                self.ready.append(child)
+
+    def _finish(self, name, result):
+        """The first result of a command counts, whoever ran it."""
+        path = self.batch / "results" / str(self.index[name])
+        result = {**result, "finished": time.time()}
+        if not _publish(path, result):
+            result = json.loads(path.read_text())
+        return result
+
+    def _claim(self, name):
+        """Take a command. False if another live worker has it."""
+        number = self.index[name]
+        attempt = 0
+        while (path := self.batch / "claims" / f"{number}.{attempt}").exists():
+            attempt += 1
+        if attempt:
+            last = self.batch / "claims" / f"{number}.{attempt - 1}"
+            try:
+                owner = json.loads(last.read_text())["id"]
+            except FileNotFoundError:
+                return False  # just released, look again
+            if self._is_alive(owner):
+                self.elsewhere[name] = last
+                return False
+            if attempt >= ATTEMPTS:
+                error = f"Its worker disappeared {attempt} times, perhaps for lack of memory"
+                self._accept(name, self._finish(name, {"status": "failed", "error": error}))
+                return False
+        if _publish(path, self.me):
+            return path
+        self.elsewhere[name] = path
+        return False
+
+    def _is_alive(self, worker):
+        """Time the lack of heartbeats on our own clock. Clocks differ between machines."""
+        try:
+            info = json.loads((self.batch / "workers" / worker).read_text())
+        except FileNotFoundError:
+            info = {"host": None, "beat": None}
+        if info.get("left"):
+            return False
+        if info["host"] == platform.node():
+            return _alive_here(info)
+        beat, since = self.beats.get(worker, (None, None))
+        if since is None or beat != info["beat"]:
+            self.beats[worker] = info["beat"], time.monotonic()
+            return True
+        return time.monotonic() - since < LEASE
+
+    # The main loop
+
+    def work(self):
+        beat, last_beat, last_poll, last_work = 0, 0.0, 0.0, time.monotonic()
+        running = {}  # future -> (name, claim, cpus, gpus, memory)
+        cpus, gpus, memory = list(self.cpus), list(self.gpus), self.memory
+        with ThreadPoolExecutor(max_workers=len(self.cpus)) as pool:
+            try:
+                while True:
+                    now = time.monotonic()
+                    if now - last_beat > LEASE / 4 or not beat:
+                        beat, last_beat = beat + 1, now
+                        self._beat(beat)
+                    if self.deadline and now > self.deadline or (self.batch / "cancel").exists():
+                        self.stop.set()
+                    if now - last_poll > 0.5:
+                        last_poll = now
+                        self._refresh()
+                        for name in [n for n in self.elsewhere if self._abandoned(n)]:
+                            del self.elsewhere[name]
+                            self.ready.append(name)
+                    for future in [f for f in running if f.done()]:
+                        name, claim, used, devices, amount = running.pop(future)
+                        cpus, gpus = sorted(cpus + used), gpus + devices
+                        memory += amount
+                        last_work = now
+                        try:
+                            self._accept(name, future.result())
+                        except _Stopped:
+                            claim.unlink(missing_ok=True)
+                    if self.stop.is_set():
+                        if not running:
+                            return
+                    else:
+                        for _ in range(len(self.ready)):
+                            name = self.ready.popleft()
+                            if name in self.results:
+                                continue
+                            need = self.tasks[name]["resources"]
+                            if problem := self._unfit(need):
+                                failed = {"status": "failed", "error": problem}
+                                self._accept(name, self._finish(name, failed))
+                                continue
+                            whole = need["nodes"] > 1
+                            if (
+                                need["cores"] > len(cpus)
+                                or need["gpus"] > len(gpus)
+                                or need["memory"] > memory
+                                or (whole and running)
+                            ):
+                                self.ready.append(name)
+                                continue
+                            claim = self._claim(name)
+                            if not claim:
+                                continue
+                            count = len(cpus) if whole else need["cores"]
+                            used, cpus = cpus[:count], cpus[count:]
+                            devices, gpus = gpus[: need["gpus"]], gpus[need["gpus"] :]
+                            memory -= need["memory"]
+                            future = pool.submit(self._run, name, used, devices)
+                            running[future] = name, claim, used, devices, need["memory"]
+                    if not running:
+                        if not self.ready and not self.elsewhere:
+                            if len(self.results) + len(self.blocked) >= len(self.tasks):
+                                return
+                        if self.elsewhere and now - last_work > IDLE:
+                            return
+                    time.sleep(0.005 if running else 0.05)
+            except BaseException:
+                self.stop.set()
+                raise
+            finally:
+                for future, entry in running.items():
+                    if isinstance(future.exception(), _Stopped):
+                        entry[1].unlink(missing_ok=True)
+                self._beat(beat + 1, left=True)
+
+    def _abandoned(self, name):
+        try:
+            return not self._is_alive(json.loads(self.elsewhere[name].read_text())["id"])
+        except FileNotFoundError:
+            return True
+
+    def _unfit(self, need):
+        if need["nodes"] != self.nodes and (need["nodes"] > 1 or self.nodes > 1):
+            return f"Needs {need['nodes']} nodes, but the worker has {self.nodes}. Submit it to Slurm"
+        for key, have in self.total.items():
+            if need[key] > have:
+                return f"Needs {need[key]} {key}, but the worker has {have}"
+        return None
+
+    # One command
+
+    def _run(self, name, cpus, devices):
+        task = self.tasks[name]
+        inputs = {
+            port: ref.get("blob") or self.results[ref["task"]]["outputs"][ref["output"]]
+            for port, ref in task["inputs"].items()
+        }
+        known = self.reuse.get(reuse_key(task["recipe"], inputs, task["ignored"]))
+        if known and not task["fresh"]:
+            return self._finish(name, {"status": "reused", **known})
+        # Ranks on other nodes need the directory too.
+        shared = self.batch / "work" if task["resources"]["nodes"] > 1 else None
+        folder = Path(tempfile.mkdtemp(prefix="praxic-", dir=shared))
+        try:
+            return self._finish(name, self._execute(name, task, inputs, folder, cpus, devices))
+        except (OSError, Error) as exc:
+            return self._finish(name, {"status": "failed", "error": f"{type(exc).__name__}: {exc}"})
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def _execute(self, name, task, inputs, folder, cpus, devices):
+        for target, ref in task["stage"].items():
+            key = ref.get("blob") or self.results[ref["task"]]["outputs"][ref["output"]]
+            path = folder / target
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.blobs.path(key), path)
+            if hash_file(path) != key:
+                raise Error(f"The stored copy of {target} is damaged")
+        for target in task["outputs"].values():
+            (folder / target).parent.mkdir(parents=True, exist_ok=True)
+        program, argv = task["program"], list(task["argv"])
+        if program in task["stage"]:
+            program = str(folder / program)
+            os.chmod(program, 0o755)
+        argv[0] = program
+        checksum = self._program_digest(program)
+        need = task["resources"]
+        cores = need["cores"]
+        environment = {
+            "PATH": f"{os.path.dirname(program)}:/usr/local/bin:/usr/bin:/bin",
+            "HOME": os.environ.get("HOME", "/"),
+            "TMPDIR": str(folder),
+            "LC_ALL": "C.UTF-8",
+            "CUDA_VISIBLE_DEVICES": ",".join(devices) or "-1",
+            **dict.fromkeys(THREAD_VARIABLES, str(cores)),
+        }
+        if need["nodes"] > 1 or need["ranks"] > 1:
+            environment |= {k: v for k, v in os.environ.items() if k.startswith("SLURM_")}
+            argv = [
+                shutil.which("srun") or "srun", f"--nodes={need['nodes']}", f"--ntasks={need['nodes'] * need['ranks']}",
+                f"--ntasks-per-node={need['ranks']}", f"--cpus-per-task={cores}", *argv,
+            ]
+        log = self.batch / "logs" / f"{self.index[name]}-{self.id}"
+        # Affinity belongs to this thread, and the command inherits it.
+        os.sched_setaffinity(0, cpus)
+        start = time.monotonic()
+        with log.open("wb") as sink:
+            process = subprocess.Popen(
+                argv, cwd=folder, env=environment, stdin=subprocess.DEVNULL,
+                stdout=sink, stderr=subprocess.STDOUT, start_new_session=True,
+            )
+            late = self._wait(process, start + need["seconds"])
+        seconds = round(time.monotonic() - start, 3)
+        problem = None
+        if late:
+            problem = f"Still running after its limit of {need['seconds']} seconds"
+        elif process.returncode < 0:
+            problem = f"Killed by signal {-process.returncode}"
+            if process.returncode == -signal.SIGKILL:
+                problem += ", often for lack of memory"
+        elif process.returncode:
+            problem = f"Exit status {process.returncode}"
+        else:
+            for target in task["outputs"].values():
+                if not (folder / target).is_file():
+                    problem = f"It did not create {target}"
+                    break
+        if problem:
+            with log.open("rb") as source:
+                source.seek(max(0, log.stat().st_size - LOG_TAIL))
+                tail = source.read().decode(errors="replace")
+            return {"status": "failed", "error": problem, "log": tail}
+        made = {port: self.blobs.put_file(folder / f) for port, f in task["outputs"].items()}
+        facts = {
+            "host": platform.node(),
+            "cpu": _cpu_model(),
+            "cores": cores,
+            "program": {"path": task["program"], "digest": checksum},
+            "system": f"{platform.system()} {platform.release()}",
+            "seconds": seconds,
+            **({"gpus": devices} if devices else {}),
+            **({"nodes": need["nodes"]} if need["nodes"] > 1 else {}),
+        }
+        return {"status": "ran", "inputs": inputs, "outputs": made, "facts": facts}
+
+    def _wait(self, process, limit):
+        try:
+            while True:
+                try:
+                    process.wait(0.05)
+                    return False
+                except subprocess.TimeoutExpired:
+                    if self.stop.is_set():
+                        raise _Stopped from None
+                    if time.monotonic() > limit:
+                        return True
+        finally:
+            # Also ends whatever the command left behind.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+
+    def _program_digest(self, path):
+        real = os.path.realpath(path)
+        with self.lock:
+            if real not in self.digests:
+                self.digests[real] = hash_file(real)
+            return self.digests[real]
+
+
+def _cpu_model():
+    try:
+        with open("/proc/cpuinfo") as source:
+            for line in source:
+                if line.startswith("model name"):
+                    return line.partition(":")[2].strip()
+    except OSError:
+        pass
+    return platform.machine()
+
+
+def _physical_memory():
+    """In MiB."""
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") >> 20
+
+
+def work(batch, **options):
+    Worker(batch, **options).work()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Work on a batch until nothing is left.")
+    parser.add_argument("batch", type=Path)
+    for name in ("cores", "memory", "gpus", "nodes", "walltime"):
+        parser.add_argument(f"--{name}", type=int, default=1 if name == "nodes" else None)
+    options = vars(parser.parse_args())
+    worker = Worker(options.pop("batch"), **options)
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1):
+        signal.signal(number, lambda *_: worker.stop.set())
+    worker.work()
+
+
+if __name__ == "__main__":
+    main()

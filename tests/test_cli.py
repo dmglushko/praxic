@@ -1,0 +1,99 @@
+import io
+import json
+import os
+import sys
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+from praxic.cli import main
+from tests.helpers import StudyCase
+
+EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "rod"
+
+
+class CommandLine(StudyCase):
+    def call(self, *argv, code=0):
+        out, err = io.TextIOWrapper(io.BytesIO()), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(main(["--root", str(self.root), *argv]), code, err.getvalue())
+        out.flush()
+        text = out.buffer.getvalue().decode()
+        if argv[0] == "read" and not code:
+            return text
+        return json.loads(err.getvalue() if code == 2 else text)
+
+    def test_a_small_study(self):
+        self.write("scale.py", "import sys; a, x, o = sys.argv[1:]\n"
+                               "open(o, 'w').write(str(int(open(x).read()) * int(a)))")
+        self.write("x.txt", "7")
+        self.call("init")
+        self.call("file", "scale.py")
+        self.call("file", "x", "x.txt")
+        self.call("template", "scale", "python3 {code} {by} {x} {y}", "-o", "y=y.txt",
+                  "-i", "x=x.txt", "-i", "repeat=", "-r", "seconds=30")
+        self.call("use", "scale", "-i", "code=scale.py", "-i", "by:=6", "-i", "x=x",
+                  "-i", "repeat:=1", "-o", "y=answer")
+        self.assertEqual(self.call("plan")["run"], ["scale:answer"])
+        self.assertEqual(self.call("run")["ran"], ["scale:answer"])
+        self.assertEqual(self.call("read", "answer"), "42")
+        self.call("judge", "good", "It is right", "-e", "answer", "--who", "me",
+                  "--reasoning", "I multiplied by hand")
+        names = {a["name"] for a in self.call("trace", "good")["assumptions"]}
+        self.assertIn("good.reasoning", names)
+        self.assertTrue(self.call("check")["current"])
+        self.call("withdraw", "x", "Wrong sample")
+        self.assertEqual(self.call("check", "good")["problems"]["good"]["state"], "unsupported")
+        page = self.root / "g.html"
+        self.call("view", str(page))
+        self.assertIn('"answer"', page.read_text())
+
+    def test_errors_are_json(self):
+        self.assertIn("no data named", self.call("trace", "nothing", code=2)["error"])
+        self.assertIn("not JSON", self.call("value", "a", "{", code=2)["error"])
+
+    def test_a_failed_run_has_its_own_exit_code(self):
+        self.call("template", "t", "false {o}", "-o", "o")
+        self.call("use", "t", "--name", "t1")
+        self.assertIn("t1", self.call("run", code=1)["failed"])
+
+
+class View(StudyCase):
+    def test_text_cannot_break_out_of_the_page(self):
+        from praxic.view import page
+
+        self.study.claim("c", "</script><script>alert(1)</script>")
+        self.assertNotIn("</script><script>alert", page(self.study))
+
+    def test_edges_follow_the_covers(self):
+        from praxic.view import model
+
+        self.solver()
+        self.threads_claim()
+        graph = model(self.study)
+        kinds = {(e["from"], e["to"]): e["kind"] for e in graph["edges"]}
+        self.assertEqual(kinds["solve8.threads", "solve8"], "skipped")
+        self.assertEqual(kinds["no-threads", "solve8"], "used")
+        self.assertIn("no-threads", graph["outputs"]["solution8"]["follows"])
+        self.assertNotIn("no-threads", graph["outputs"]["timing8"]["follows"])
+
+
+class Example(StudyCase):
+    def test_the_rod(self):
+        with mock.patch.object(sys, "path", [str(EXAMPLE), *sys.path]):
+            import study as rod
+        with rod.prepare(self.root) as s:
+            report = rod.compute(s)
+            self.assertIn("solve-160-t8", report["reused"])
+            self.assertTrue(report["current"])
+            self.assertEqual(rod.compute(s)["ran"], [])
+            if "PRAXIC_LEAN" in os.environ:
+                rod.conclude(s)
+                roots = {a["name"] for a in s.trace("safe")["assumptions"]}
+                self.assertLessEqual({"model-holds", "limit", "mesh-error.reasoning"}, roots)
+                self.assertEqual(s.show("safe")["state"], "current")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,132 @@
+import os
+import shutil
+import unittest
+
+from praxic import Error, lean
+from tests.helpers import StudyCase
+
+HAVE_LEAN = "PRAXIC_LEAN" in os.environ or shutil.which("lean")
+
+
+class Exporting(StudyCase):
+    def text(self, **names):
+        self.study.lean_export("proof", names)
+        return (self.root / "proof" / "Praxic.lean").read_text()
+
+    def test_numbers_are_exact(self):
+        self.study.value("a", 0.1)
+        self.study.value("b", {"x/y": [3, -2]})
+        text = self.text(a="a", b="b:/x~1y/1")
+        self.assertIn("axiom a_eq : a = 10 / 100", text)
+        self.assertIn("axiom b_eq : b = -2", text)
+
+    def test_refuses_what_is_not_a_number_or_not_current(self):
+        self.study.value("a", {"x": True})
+        for source in ("a", "a:/x", "a:/missing"):
+            with self.assertRaisesRegex(Error, "not a number"):
+                self.text(a=source)
+        self.solver()
+        with self.assertRaisesRegex(Error, "not run"):
+            self.text(a="solution4")
+
+    def test_does_not_overwrite_your_file(self):
+        self.study.value("a", 1)
+        self.write("proof/Praxic.lean", "-- mine")
+        with self.assertRaisesRegex(Error, "not written by Praxic"):
+            self.text(a="a")
+
+
+@unittest.skipUnless(HAVE_LEAN, "needs Lean, see docs/guide.md")
+class Proving(StudyCase):
+    MAIN = """import Praxic
+open Praxic
+def bound : Rat := 1 / 50
+axiom sensor : 0 < timing
+theorem small : error < bound := by unfold bound; have := error_eq; grind
+theorem quick : timing < 20 := by have := timing_eq; grind
+theorem both : error < bound ∧ timing < 20 := ⟨small, quick⟩
+theorem positive : 0 < timing ∧ fine := ⟨sensor, fine_holds⟩
+theorem goal : accurate := by unfold accurate; have := error_eq; grind
+"""
+
+    def setUp(self):
+        super().setUp()
+        s = self.study
+        s.value("error", 0.001)
+        s.value("timing", 12)
+        s.claim("fine", "The mesh is fine enough")
+        s.claim("accurate", "The error is below one percent", lean="error < 1 / 100")
+        s.lean_export("proof", {n: n for n in ("error", "timing", "fine", "accurate")})
+        self.write("proof/Main.lean", self.MAIN)
+
+    def test_every_theorem_gets_exactly_what_it_used(self):
+        report = self.study.lean_check("proof")
+        uses = {k: set(v["uses"]) for k, v in report["proved"].items()}
+        self.assertEqual(uses, {
+            "small": {"error"}, "quick": {"timing"}, "both": {"small", "quick"},
+            "positive": {"sensor", "fine"}, "goal": {"error", "meaning:accurate"},
+        })
+        self.assertEqual(self.roots("both"), {"error", "timing", lean.CHECKER})
+        self.assertEqual(
+            self.roots("accurate"), {"error", "meaning:accurate", lean.CHECKER}
+        )
+        self.assertTrue(self.study.check()["current"])
+
+        # A new value touches only the theorems that used it.
+        self.study.value("timing", 13)
+        self.assertEqual(self.state("small"), "current")
+        self.assertEqual(self.state("quick"), "out of date")
+        self.assertEqual(self.state("both"), "waiting")
+        self.study.lean_check("proof")
+        self.assertTrue(self.study.check()["current"])
+
+        # A false one is refused, and the old proof stays out of date.
+        self.study.value("timing", 40)
+        with self.assertRaisesRegex(Error, "Main.lean"):
+            self.study.lean_check("proof")
+        self.assertEqual(self.state("quick"), "out of date")
+
+        self.study.withdraw("fine", "It is coarse")
+        self.assertEqual(self.state("positive"), "unsupported")
+
+        # Theorems that disappear leave nothing behind, but your claim stays.
+        self.study.value("timing", 12)
+        self.write("proof/Main.lean", "import Praxic\ntheorem later : 1 = 2 := sorry\n")
+        report = self.study.lean_check("proof")
+        self.assertEqual(report["unfinished"], ["later"])
+        names = {d["name"] for d in self.study.listing()["data"]}
+        self.assertNotIn("small", names)
+        self.assertNotIn("sensor", names)
+        self.assertEqual(self.roots("accurate"), {"accurate"})
+
+    def test_a_proof_replaces_a_judgment(self):
+        s = self.study
+        s.judge("fine", reasoning="Looks fine", evidence=["error"], who="Ada")
+        self.write("proof/Main.lean", "theorem t : 1 + 1 = 2 := rfl\n")
+        s.lean_check("proof", proves={"t": "fine"})
+        self.assertEqual(self.roots("fine"), {"meaning:fine", lean.CHECKER})
+        s.lean_check("proof")  # still knows what t proves
+        self.assertEqual(self.roots("fine"), {"meaning:fine", lean.CHECKER})
+
+    def test_a_claim_cannot_prove_itself(self):
+        self.write("proof/Main.lean",
+                   "import Praxic\ntheorem t : Praxic.accurate := Praxic.accurate_holds\n")
+        with self.assertRaisesRegex(Error, "depend on itself"):
+            self.study.lean_check("proof")
+        self.assertEqual(self.roots("accurate"), {"accurate"})
+
+    def test_native_code_is_an_assumption(self):
+        self.write("proof/Main.lean", "theorem t : 10 < 20 := by native_decide\n")
+        self.study.lean_check("proof")
+        self.assertGreater(len(self.roots("t")), 1)
+
+    def test_lake_projects(self):
+        self.write("proof/lakefile.toml",
+                   'name = "p"\ndefaultTargets = ["Main"]\n[[lean_lib]]\nname = "Main"\n'
+                   '[[lean_lib]]\nname = "Praxic"\n')
+        report = self.study.lean_check("proof")
+        self.assertEqual(report["proved"]["small"]["uses"], ["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

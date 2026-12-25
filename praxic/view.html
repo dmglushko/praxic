@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+:root { color-scheme: light dark; }
+body {
+  --bg: var(--background, light-dark(#fff, #111));
+  --fg: var(--foreground, light-dark(#1b1b1b, #eee));
+  --dim: var(--muted-foreground, light-dark(#6a6a6a, #9a9a9a));
+  --line: var(--border, light-dark(#d5d5d5, #3a3a3a));
+  --box: var(--card, light-dark(#fff, #1a1a1a));
+  --amber: var(--warning, light-dark(#b45f06, #f0a030));
+  --amber-bg: var(--warning-surface, light-dark(#fdf1e0, #33240d));
+  --red: var(--destructive, light-dark(#c22, #f66));
+  margin: 0; color: var(--fg); font: 14px/1.45 var(--font-sans, system-ui, sans-serif);
+}
+#bar { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin-bottom: 10px; font-size: 13px; }
+#bar .key { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); }
+#bar svg { width: 26px; height: 14px; }
+button {
+  font: inherit; color: var(--fg); background: var(--box); border: 1px solid var(--line);
+  border-radius: 6px; padding: 3px 10px; cursor: pointer;
+}
+button[aria-pressed=true] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+button:focus-visible, .node:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+#stage { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; cursor: grab; touch-action: none; }
+#stage.drag { cursor: grabbing; }
+#stage svg { width: 100%; height: 100%; display: block; user-select: none; }
+.node { cursor: pointer; }
+.node rect { fill: var(--box); stroke: var(--line); }
+.node.root rect { fill: var(--amber-bg); stroke: var(--amber); }
+.node.skipped rect { stroke-dasharray: 4 3; }
+.node.operation rect { fill: var(--fg); stroke: var(--fg); }
+.node.empty.faded { opacity: .13; }
+.node.bad rect { stroke: var(--red); stroke-width: 2; }
+.node.empty { opacity: .55; }
+.node.chosen rect { stroke-width: 3; stroke: var(--fg); }
+.node.operation.chosen rect { stroke: var(--amber); }
+.node text { fill: var(--fg); font-size: 12px; }
+.node text.sub { fill: var(--dim); font-size: 10.5px; }
+.node.operation text { fill: var(--bg); font-weight: 600; }
+.edge { fill: none; stroke: var(--fg); stroke-opacity: .5; stroke-width: 1.2; }
+.edge.skipped { stroke: var(--dim); stroke-dasharray: 4 4; }
+.faded { opacity: .13; }
+.edge.lit { stroke-opacity: 1; stroke-width: 1.8; }
+#arrow path { fill: var(--fg); }
+#info { min-height: 150px; padding: 12px 2px 0; }
+#info h2 { font-size: 15px; margin: 0 0 2px; overflow-wrap: anywhere; }
+#info .kind { color: var(--dim); }
+#info pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--font-mono, monospace); margin: 8px 0; }
+#info dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; margin: 8px 0; }
+#info dt { color: var(--dim); } #info dd { margin: 0; overflow-wrap: anywhere; }
+#info .state { color: var(--red); }
+</style>
+</head>
+<body>
+<div id="bar">
+  <span role="group" aria-label="What a click shows">
+    <button id="back" aria-pressed="true">Rests on</button>
+    <button id="forth" aria-pressed="false">Affects</button>
+  </span>
+  <button id="fit">Fit</button><button id="in" aria-label="Zoom in">+</button><button id="out" aria-label="Zoom out">−</button>
+  <span class="key"><svg><rect x="1" y="1" width="24" height="12" rx="3" fill="var(--amber-bg)" stroke="var(--amber)"/></svg>assumption</span>
+  <span class="key"><svg><rect x="1" y="1" width="24" height="12" rx="3" fill="var(--box)" stroke="var(--dim)"/></svg>result</span>
+  <span class="key"><svg><rect x="1" y="1" width="24" height="12" rx="6" fill="var(--fg)"/></svg>operation</span>
+  <span class="key"><svg><path d="M0 7H26" stroke="var(--dim)" stroke-dasharray="4 4"/></svg>covered by a claim</span>
+</div>
+<div id="stage"><svg role="group" aria-label="Graph of data and operations"><defs>
+  <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8z"/></marker>
+</defs><g id="world"></g></svg></div>
+<div id="info"></div>
+<script>
+const graph = __GRAPH__;
+const W = 146, H = 38, CHIP = 19, GAP_X = 14, GAP_Y = 34;
+const byId = new Map(graph.nodes.map(n => [n.id, n]));
+const into = new Map(), from = new Map();
+for (const n of graph.nodes) { into.set(n.id, []); from.set(n.id, []); }
+for (const e of graph.edges) { into.get(e.to).push(e); from.get(e.from).push(e); }
+
+// An assumption that only one operation uses sits right on top of it.
+const host = new Map(), chips = new Map(graph.nodes.map(n => [n.id, []]));
+for (const n of graph.nodes) if (n.root && from.get(n.id).length === 1) {
+  const e = from.get(n.id)[0];
+  host.set(n.id, e.to); chips.get(e.to).push(n); e.attached = true; n.skipped = e.kind === "skipped";
+}
+const free = graph.nodes.filter(n => !host.has(n.id)), links = graph.edges.filter(e => !e.attached);
+const tall = id => H + CHIP * chips.get(id).length;
+
+// Layout: longest-path rows, then sweeps that bring neighbours above each other.
+function layout() {
+  const ins = new Map(free.map(n => [n.id, []])), outs = new Map(free.map(n => [n.id, []]));
+  for (const e of links) { ins.get(e.to).push(e); outs.get(e.from).push(e); }
+  const rank = new Map(), left = new Map(free.map(n => [n.id, ins.get(n.id).length]));
+  const order = free.filter(n => !left.get(n.id)).map(n => n.id);
+  for (const id of order) rank.set(id, 0);
+  for (let i = 0; i < order.length; i++) for (const e of outs.get(order[i])) {
+    rank.set(e.to, Math.max(rank.get(e.to) ?? 0, rank.get(order[i]) + 1));
+    left.set(e.to, left.get(e.to) - 1);
+    if (!left.get(e.to)) order.push(e.to);
+  }
+  // Data without a producer sits right before its first use.
+  for (const id of order) if (!ins.get(id).length && outs.get(id).length)
+    rank.set(id, Math.min(...outs.get(id).map(e => rank.get(e.to))) - 1);
+  const cells = new Map(), rows = [];
+  const put = (id, r, dummy) => {
+    const c = { id, r, dummy, w: dummy ? 4 : W, h: dummy ? 0 : tall(id), x: 0, l: [], g: [] };
+    cells.set(id, c); (rows[r] ??= []).push(c); return c;
+  };
+  for (const id of order) put(id, rank.get(id));
+  for (const e of links) {
+    let last = cells.get(e.from); e.via = [];
+    for (let r = rank.get(e.from) + 1; r <= rank.get(e.to); r++) {
+      const next = r === rank.get(e.to) ? cells.get(e.to) : put(e.from + "\n" + e.to + "\n" + r, r, true);
+      if (next.dummy) e.via.push(next);
+      last.g.push(next); next.l.push(last); last = next;
+    }
+  }
+  const mid = c => c.x + c.w / 2;
+  for (const row of rows) { let x = 0; for (const c of row) { c.x = x; x += c.w + GAP_X; } }
+  const median = list => { const s = list.map(mid).sort((a, b) => a - b), k = s.length >> 1;
+    return s.length % 2 ? s[k] : (s[k - 1] + s[k]) / 2; };
+  for (let sweep = 0; sweep < 40; sweep++) {
+    const side = sweep % 2 ? "g" : "l";
+    for (const row of sweep % 2 ? [...rows].reverse() : rows) {
+      for (const c of row) c.want = c[side].length ? median(c[side]) : mid(c);
+      if (sweep < 28) row.sort((a, b) => a.want - b.want);
+      // Place where wanted, then push overlaps apart evenly.
+      const groups = [];
+      for (const c of row) {
+        groups.push({ cells: [c], size: c.w, at: c.want - c.w / 2 });
+        while (groups.length > 1) {
+          const b = groups.at(-1), a = groups.at(-2);
+          if (a.at + a.size + GAP_X <= b.at) break;
+          const na = a.cells.length, nb = b.cells.length;
+          a.at = (a.at * na + (b.at - a.size - GAP_X) * nb) / (na + nb);
+          a.size += GAP_X + b.size; a.cells.push(...b.cells); groups.pop();
+        }
+      }
+      for (const g of groups) { let x = g.at; for (const c of g.cells) { c.x = x; x += c.w + GAP_X; } }
+    }
+  }
+  const all = [...cells.values()], start = Math.min(...all.map(c => c.x));
+  let y = 0;
+  for (const row of rows) {
+    const h = Math.max(H, ...row.map(c => c.h));
+    for (const c of row) { c.x -= start; c.y = y + (h - c.h) / 2; if (c.dummy) { c.y = y; c.h = h; } }
+    y += h + GAP_Y;
+  }
+  return cells;
+}
+
+const cells = layout(), world = document.getElementById("world");
+const make = (tag, attributes, parent) => {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const k in attributes) e.setAttribute(k, attributes[k]);
+  parent?.append(e); return e;
+};
+const cut = (t, n) => { t = t.replace(/\s+/g, " "); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
+
+for (const e of links) {
+  const a = cells.get(e.from), b = cells.get(e.to), m = c => c.x + c.w / 2;
+  const points = [[m(a), a.y + a.h], ...e.via.flatMap(c => [[m(c), c.y], [m(c), c.y + c.h]]), [m(b), b.y]];
+  let d = `M${points[0]}`;
+  for (let i = 1; i < points.length; i++) {
+    const [x0, y0] = points[i - 1], [x1, y1] = points[i], my = (y0 + y1) / 2;
+    d += Math.abs(x0 - x1) < 1 ? `L${x1} ${y1}` : `C${x0} ${my} ${x1} ${my} ${x1} ${y1}`;
+  }
+  e.view = make("path", { class: "edge " + e.kind, d, "marker-end": "url(#arrow)" }, world);
+}
+function drawNode(n, x, y, h) {
+  const op = n.type === "operation", chip = h === CHIP, bad = n.state && n.state !== "current";
+  const empty = n.state === "not run";
+  const g = n.view = make("g", {
+    class: `node ${n.type} ${n.root ? "root" : ""} ${empty ? "empty" : bad ? "bad" : ""} ${n.skipped ? "skipped" : ""}`,
+    tabindex: 0, role: "button", transform: `translate(${x} ${y})`, "aria-label": `${n.kind} ${n.id}`,
+  }, world);
+  make("rect", { width: W, height: h, rx: op ? H / 2 : chip ? 3 : 5 }, g);
+  const line = (text, y, cls) => { const t = make("text", { x: op ? W / 2 : 8, y, class: cls }, g);
+    if (op) t.setAttribute("text-anchor", "middle"); t.textContent = text; };
+  if (op) return line(cut(n.kind === "execute" ? n.id : n.kind === "lean" ? "Lean" : "judgment", 21), 23, "");
+  if (chip) {
+    // "solve-80.panels" on top of solve-80 is just "panels".
+    const name = n.kind === "value" && n.id.startsWith(host.get(n.id) + ".") ? n.id.slice(host.get(n.id).length + 1)
+      : n.id.endsWith(".reasoning") ? "“" + n.text : n.id;
+    return line(cut(n.kind === "value" && !name.startsWith("“") ? `${name} = ${n.text}` : name, 23), 13, "sub");
+  }
+  line(cut(n.id, 20), 16, "");
+  line(cut(bad ? n.state : n.path ? (n.path !== n.id ? n.path : "file") : n.text || n.kind, 23), 30, "sub");
+}
+for (const n of free) {
+  const c = cells.get(n.id), above = chips.get(n.id);
+  above.forEach((m, i) => drawNode(m, c.x, c.y + i * CHIP, CHIP));
+  drawNode(n, c.x, c.y + above.length * CHIP, H);
+}
+for (const n of graph.nodes) {
+  n.view.addEventListener("click", () => { if (!moved) choose(n.id); });
+  n.view.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(n.id); } });
+}
+
+// Tracing works per output, exactly like the command line.
+const madeBy = new Map(), users = new Map();
+for (const e of graph.edges) if (e.kind === "makes") madeBy.set(e.to, e.from);
+for (const [out, o] of Object.entries(graph.outputs)) for (const i of new Set([...o.follows, ...o.uses]))
+  users.set(i, [...(users.get(i) ?? []), out]);
+
+let chosen = null, backwards = true;
+function reach(id) {
+  const nodes = new Set([id]), edges = new Set(), todo = [];
+  const start = byId.get(id).type === "operation" ? from.get(id).map(e => e.to) : [id];
+  const link = (a, op, b) => { nodes.add(a).add(op).add(b); edges.add(a + "\n" + op).add(op + "\n" + b); };
+  todo.push(...start);
+  const seen = new Set(start);
+  while (todo.length) {
+    const d = todo.pop();
+    nodes.add(d);
+    const steps = backwards ? (graph.outputs[d]?.follows ?? []).map(i => [i, d]) : (users.get(d) ?? []).map(o => [d, o]);
+    for (const [i, o] of steps) {
+      link(i, madeBy.get(o), o);
+      const next = backwards ? i : o;
+      if (!seen.has(next)) { seen.add(next); todo.push(next); }
+    }
+  }
+  return { nodes, edges };
+}
+
+const info = document.getElementById("info");
+function choose(id) {
+  chosen = id === chosen ? null : id;
+  const lit = chosen && reach(chosen);
+  for (const n of graph.nodes) {
+    n.view.classList.toggle("faded", !!lit && !lit.nodes.has(n.id));
+    n.view.classList.toggle("chosen", n.id === chosen);
+  }
+  for (const e of links) {
+    const on = lit && lit.edges.has(e.from + "\n" + e.to);
+    e.view.classList.toggle("faded", !!lit && !on);
+    e.view.classList.toggle("lit", !!on);
+  }
+  describe(lit);
+}
+function describe(lit) {
+  info.replaceChildren();
+  const add = (tag, text, cls, parent = info) => { const e = document.createElement(tag);
+    e.textContent = text; if (cls) e.className = cls; parent.append(e); return e; };
+  if (!chosen) {
+    const roots = graph.nodes.filter(n => n.root).length, ops = graph.nodes.filter(n => n.type === "operation").length;
+    add("div", `${graph.nodes.length - ops} data, ${ops} operations, ${roots} assumptions. Click anything to trace it. Drag to move, scroll to zoom.`, "kind");
+    return;
+  }
+  const n = byId.get(chosen);
+  add("h2", n.id);
+  add("div", n.type === "operation" ? n.kind + " operation" : n.root ? "assumption, " + n.kind : n.kind === "claim" ? "supported claim" : "result", "kind");
+  if (n.state && n.state !== "current") add("div", n.state + ": " + n.reasons.map(r =>
+    r.changed ? `${r.changed} changed` + (r.used && r.now ? ` from ${r.used} to ${r.now}` : "")
+    : r.rests_on ? `${r.rests_on} is ${r.which_is}` : Object.values(r).join(" ")).join("; "), "state");
+  if (n.text) add("pre", n.text);
+  const facts = { ...(n.about ? { note: n.about } : {}), ...(n.path ? { file: n.path } : {}), ...(n.who ? { who: n.who } : {}), ...(n.run ?? {}) };
+  const names = [...lit.nodes].filter(i => i !== chosen && byId.get(i).type === "data" && (!backwards || byId.get(i).root));
+  facts[backwards ? "assumptions" : "affects"] = names.join(", ") || "nothing";
+  const list = add("dl", "");
+  for (const k in facts) { add("dt", k, "", list); add("dd", String(facts[k]), "", list); }
+}
+
+// Moving around
+const stage = document.getElementById("stage");
+const width = Math.max(...[...cells.values()].map(c => c.x)) + W, height = Math.max(...[...cells.values()].map(c => c.y + c.h));
+stage.style.height = Math.round(Math.min(1100, Math.max(260, Math.min(1.1, (stage.clientWidth - 24) / width) * height + 24))) + "px";
+let x = 0, y = 0, k = 1, moved = false, grip = null;
+const draw = () => world.setAttribute("transform", `translate(${x} ${y}) scale(${k})`);
+function fit() {
+  const w = stage.clientWidth, h = stage.clientHeight;
+  k = Math.min((w - 24) / width, (h - 24) / height, 1.2);
+  x = (w - width * k) / 2; y = (h - height * k) / 2; draw();
+}
+function zoom(f, cx = stage.clientWidth / 2, cy = stage.clientHeight / 2) {
+  const n = Math.min(3, Math.max(.1, k * f)); x = cx - (cx - x) * n / k; y = cy - (cy - y) * n / k; k = n; draw();
+}
+stage.addEventListener("wheel", e => {
+  e.preventDefault(); const b = stage.getBoundingClientRect();
+  zoom(Math.exp(-e.deltaY * .0015), e.clientX - b.left, e.clientY - b.top);
+}, { passive: false });
+stage.addEventListener("pointerdown", e => { grip = [e.clientX - x, e.clientY - y, e.clientX, e.clientY]; moved = false; });
+addEventListener("pointermove", e => {
+  if (!grip) return;
+  if (Math.hypot(e.clientX - grip[2], e.clientY - grip[3]) > 4) { moved = true; stage.classList.add("drag"); }
+  if (moved) { x = e.clientX - grip[0]; y = e.clientY - grip[1]; draw(); }
+});
+addEventListener("pointerup", () => { grip = null; stage.classList.remove("drag"); });
+addEventListener("resize", fit);
+document.getElementById("fit").onclick = fit;
+document.getElementById("in").onclick = () => zoom(1.3);
+document.getElementById("out").onclick = () => zoom(1 / 1.3);
+for (const [id, value] of [["back", true], ["forth", false]]) document.getElementById(id).onclick = () => {
+  backwards = value;
+  document.getElementById("back").setAttribute("aria-pressed", value);
+  document.getElementById("forth").setAttribute("aria-pressed", !value);
+  if (chosen) { const c = chosen; chosen = null; choose(c); }
+};
+fit(); describe();
+</script>
+</body>
+</html>
