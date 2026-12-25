@@ -75,3 +75,18 @@ These choices survived the redesign, and their reasons still hold.
 Missing features used to hide in the decision log as deferred ideas. They now
 stand in one [list](limitations.md) for users, with the workaround and a pointer
 to the old implementation. The log only explains choices.
+
+## R10. Short text by default, everything as JSON (2026-12-25)
+
+Agents are the main users, and they pay for every line they read. A trace of the
+small example took over 300 lines of JSON and now takes about 40 lines of text.
+`--json` keeps the complete answer for programs. The guide ships inside the
+package, because an agent often has only the installed command. We rejected a
+server or a separate agent protocol, since every agent can run a command.
+
+## R11. Field studies return with the same assignments (2026-12-25)
+
+The four field studies test whether a fresh agent can use Praxic and hand its
+work to another one. The redesign removed them with the old interface. They are
+back with unchanged research questions, so results can be compared with those of
+21 December. Only the harness changed.

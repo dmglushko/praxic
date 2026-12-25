@@ -19,7 +19,7 @@ praxic = "praxic.cli:main"
 packages = ["praxic"]
 
 [tool.setuptools.package-data]
-praxic = ["*.lean", "*.html"]
+praxic = ["*.lean", "*.html", "*.md"]
 
 [tool.ruff]
 line-length = 100

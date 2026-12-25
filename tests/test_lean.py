@@ -36,7 +36,7 @@ class Exporting(StudyCase):
             self.text(a="a")
 
 
-@unittest.skipUnless(HAVE_LEAN, "needs Lean, see docs/guide.md")
+@unittest.skipUnless(HAVE_LEAN, "needs Lean, see praxic/guide.md")
 class Proving(StudyCase):
     MAIN = """import Praxic
 open Praxic

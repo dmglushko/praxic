@@ -48,8 +48,6 @@ hardware. Try a small study first.
 - **Directories** cannot be inputs or outputs. Use an archive.
 - **Large inputs** are always copied. There is no way to store only a hash.
 - **Randomness** is not detected. Make the seed an input.
-- **Cloning** an operation with one input changed takes a new `praxic use` with
-  all inputs.
 - **Sharing** results between studies is not possible. Each has its own cache.
 - **One database, one machine.** Nodes only see batch files. Do not edit a study
   from several machines at the same time.

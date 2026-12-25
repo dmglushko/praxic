@@ -29,13 +29,14 @@ proves the conclusion from the numbers and the stated assumptions. Open the page
 and click on a result to see what it rests on.
 
 ```bash
+venv/bin/praxic --root /tmp/rod status
 venv/bin/praxic --root /tmp/rod trace convergence
 venv/bin/praxic --root /tmp/rod affects solver.py
 ```
 
 ## Documentation
 
-- **[Guide](docs/guide.md)**: how to use Praxic, from the first run to a proof
+- **[Guide](praxic/guide.md)**: how to use Praxic, from the first run to a proof
 - **[Architecture](docs/architecture.md)**: how it works inside
 - **[Decisions](docs/decisions.md)**: why it is this way
 - **[What does not work yet](docs/limitations.md)**: limits and workarounds

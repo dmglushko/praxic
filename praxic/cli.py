@@ -1,11 +1,11 @@
-"""The command line. Every command prints JSON, except ``read``."""
+"""The command line. Prints short text, or JSON with ``--json``."""
 
 import argparse
 import json
 import sys
 from pathlib import Path
 
-from . import __version__
+from . import __version__, text
 from .store import Error
 from .study import open_study
 
@@ -50,6 +50,7 @@ def _parser():
     )
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--root", default=".", help="directory of the study")
+    parser.add_argument("--json", action="store_true", help="print everything, as JSON")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     def add(name, call, help, *arguments):
@@ -66,7 +67,9 @@ def _parser():
     about = arg("--about", help="a note for readers")
     levels = arg("--levels", type=int, help="stop after this many operations")
 
+    add("guide", None, "Print the guide. Start here")
     add("init", None, "Create a study in this directory")
+    add("status", lambda s, a: s.status(), "Say where the study stands and what to do next")
     add("file", lambda s, a: s.file(a.name, a.path, about=a.about),
         "Declare an existing file", name, arg("path", nargs="?"), about)
     add("value", lambda s, a: s.value(a.name, _json(a.value), about=a.about),
@@ -89,6 +92,12 @@ def _parser():
                                   outputs=_pairs(a.output, values=False)),
         "Create an operation from a template",
         arg("template"), arg("--name"),
+        arg("--input", "-i", action="append", metavar="NAME=DATA", help=PAIRS),
+        arg("--output", "-o", action="append", metavar="NAME=DATA"))
+    add("clone", lambda s, a: s.clone(a.operation, a.name, inputs=_pairs(a.input),
+                                      outputs=_pairs(a.output, values=False)),
+        "Repeat an operation with some inputs replaced",
+        arg("operation"), arg("name", nargs="?"),
         arg("--input", "-i", action="append", metavar="NAME=DATA", help=PAIRS),
         arg("--output", "-o", action="append", metavar="NAME=DATA"))
     add("cover", lambda s, a: s.cover(a.claim, a.input, template=a.template, operation=a.operation,
@@ -133,10 +142,13 @@ def _parser():
     add("trace", lambda s, a: s.trace(a.name, levels=a.levels),
         "Show what a result rests on", name, levels)
     add("affects", lambda s, a: s.affects(a.name), "Show what a change would affect", name)
+    add("compare", lambda s, a: s.compare(a.a, a.b),
+        "Show where two results come from different inputs", arg("a"), arg("b"))
     add("assumptions", lambda s, a: s.assumptions(), "List all assumptions of the study")
     add("show", lambda s, a: s.show(a.name), "Show data, an operation or a template", name)
     add("list", lambda s, a: s.listing(), "List everything declared")
     add("read", _read, "Print the bytes of data", name)
+    add("verify", lambda s, a: s.verify(), "Check that all stored copies are intact")
     add("drop", lambda s, a: s.drop(a.name), "Delete the bytes of a result but keep its place", name)
     add("clean", lambda s, a: s.clean(), "Forget cached runs that no result comes from")
     add("export", lambda s, a: s.lean_export(
@@ -171,6 +183,9 @@ def _view(study, a):
 
 def main(argv=None):
     args = _parser().parse_args(argv)
+    if args.command == "guide":
+        print(Path(__file__).with_name("guide.md").read_text(), end="")
+        return 0
     try:
         with open_study(args.root, create=args.command == "init") as study:
             if args.command == "init":
@@ -178,11 +193,14 @@ def main(argv=None):
             else:
                 result = args.call(study, args)
         if args.command != "read":
-            print(json.dumps(result, indent=2, ensure_ascii=False))
+            print(json.dumps(result, indent=2, ensure_ascii=False) if args.json
+                  else text.render(args.command, result))
         failed = isinstance(result, dict) and (result.get("failed") or result.get("blocked"))
-        return 1 if args.command == "run" and failed else 0
+        damaged = args.command == "verify" and not result["intact"]
+        return 1 if (args.command == "run" and failed) or damaged else 0
     except Error as exc:
-        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False) if args.json
+              else f"Error: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 130

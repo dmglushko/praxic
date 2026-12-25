@@ -1,8 +1,12 @@
 # Guide
 
-Every command prints JSON, and `praxic COMMAND --help` lists its options. The
-Python interface has the same operations as methods of
-`praxic.open_study(directory)`.
+`praxic guide` prints this page and `praxic COMMAND --help` lists the options of
+a command. Commands print short text, or everything as JSON with
+`praxic --json COMMAND`. Python has the same operations as methods of
+`praxic.open_study(directory)`, and returns what `--json` prints.
+
+Lost, or new to a study someone else made? `praxic status` says where it stands
+and what to do next.
 
 ## The idea
 
@@ -40,8 +44,9 @@ Things to know about commands:
   `-i helper=helper.py` in the template puts that input there as `helper.py`.
 - No shell interprets the command. Write `sh -c "..."` if you need one.
 - Any `{word}` in braces is an input. Put code with braces in a file.
-- It sees `PATH`, `HOME`, thread counts such as `OMP_NUM_THREADS`, and
-  `CUDA_VISIBLE_DEVICES`. Set other variables with `env NAME=value ...`.
+- It sees `PATH`, `HOME`, `CUDA_VISIBLE_DEVICES`, and thread limits such as
+  `OMP_NUM_THREADS`, which equal the `cores` it reserves (one by default). Set
+  other variables with `env NAME=value ...`.
 - Absolute paths and installed libraries are not checked. Traces list the
   programs and machines under `environment_not_declared`.
 - Outputs are single files. Pack a directory into an archive.
@@ -73,8 +78,17 @@ any earlier run with the same inputs, so undoing an edit costs nothing. If a
 rerun gives the same bytes as before, nothing after it runs again.
 `--levels 1` checks a result against its own inputs only.
 
-To compare two versions of a program, declare them as two files and use the
-template twice. `praxic run NAME --fresh` repeats a run on purpose.
+To compare two versions of a program, declare the new one as another file and
+clone the operation:
+
+```bash
+praxic file solver-v2.py
+praxic clone solve:solution-4 -i code=solver-v2.py -o solution=solution-v2
+praxic run
+praxic compare solution-4 solution-v2
+```
+
+`compare` lists where the two results come from different inputs. `praxic run NAME --fresh` repeats a run on purpose.
 
 ## What does it rest on?
 
@@ -190,3 +204,8 @@ If jobs end early, collect and submit again. Finished work is not repeated.
 `blobs`. `praxic drop NAME` deletes the bytes of a result and keeps its place,
 and they are computed again when something needs them. `praxic clean` forgets
 earlier runs that no result comes from. Praxic keeps no log of edits.
+
+To hand a study to someone else, copy its directory with `.praxic` inside. They
+can run `praxic verify` to check every stored copy, `praxic check` to see what is
+up to date, and continue from there. Files outside the directory do not travel
+with it.

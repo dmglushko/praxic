@@ -17,7 +17,7 @@ class CommandLine(StudyCase):
     def call(self, *argv, code=0):
         out, err = io.TextIOWrapper(io.BytesIO()), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            self.assertEqual(main(["--root", str(self.root), *argv]), code, err.getvalue())
+            self.assertEqual(main(["--json", "--root", str(self.root), *argv]), code, err.getvalue())
         out.flush()
         text = out.buffer.getvalue().decode()
         if argv[0] == "read" and not code:
@@ -52,6 +52,46 @@ class CommandLine(StudyCase):
     def test_errors_are_json(self):
         self.assertIn("no data named", self.call("trace", "nothing", code=2)["error"])
         self.assertIn("not JSON", self.call("value", "a", "{", code=2)["error"])
+
+    def text(self, *argv, code=0):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(main(["--root", str(self.root), *argv]), code)
+        return out.getvalue()
+
+    def test_short_text(self):
+        self.solver()
+        self.threads_claim()
+        self.assertIn("Next:\n  praxic plan", self.text("status"))
+        self.assertIn("Ran solve4", self.text("run"))
+        shown = self.text("trace", "solution8")
+        self.assertIn("no-threads stands in for solve8.threads", shown)
+        self.assertIn('no-threads: "Threads do not matter"', shown)
+        self.write("matrix.txt", "B")
+        self.assertIn("matrix was A, now ", self.text("check"))
+        self.assertIn("solution8 ignores it", self.text("affects", "solve8.threads"))
+        for command in (["list"], ["assumptions"], ["plan"], ["show", "solution8"],
+                        ["show", "solve"], ["withdraw", "matrix", "bad"], ["guide"]):
+            self.assertTrue(self.text(*command).strip(), command)
+
+    def test_clone_and_compare(self):
+        self.solver(threads=(4,))
+        self.text("clone", "solve4", "solve9", "-i", "threads:=9", "-o", "solution=solution9")
+        self.text("run")
+        found = self.call("compare", "solution4", "solution9")
+        self.assertEqual([d["at"] for d in found["differences"]], ["threads"])
+        self.assertFalse(found["same_content"])
+        self.assertIn("threads: solve4.threads (4) | solve9.threads (9)",
+                      self.text("compare", "solution4", "solution9"))
+
+    def test_verify_finds_a_damaged_copy(self):
+        self.solver()
+        self.text("run")
+        self.assertIn("intact", self.text("verify"))
+        path = self.study.blobs.path(self.study.show("solution4")["digest"])
+        path.chmod(0o644)
+        path.write_text("other")
+        self.assertIn("solution4", self.text("verify", code=1))
 
     def test_a_failed_run_has_its_own_exit_code(self):
         self.call("template", "t", "false {o}", "-o", "o")

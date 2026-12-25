@@ -1,0 +1,6 @@
+{
+  "requirements": ["numpy==2.5.5", "scikit-learn==1.10.0"],
+  "peer": "weather",
+  "release_phase": {"release/corrected.csv": "third"},
+  "pre_release_check": {"second": "electricity_forecasts", "third": "electricity_comparison"}
+}

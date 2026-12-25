@@ -8,8 +8,17 @@ import time
 from pathlib import PurePosixPath
 
 from . import engine, lean
-from .graph import CURRENT, Graph, check_name, content_of, text_of
-from .store import Error, digest, dumps
+from .graph import (
+    CURRENT,
+    NOT_RUN,
+    OUT_OF_DATE,
+    REVIEW,
+    Graph,
+    check_name,
+    content_of,
+    text_of,
+)
+from .store import Error, digest, dumps, hash_file
 
 _HOLE = re.compile(r"\{([^{}\s]+)\}")
 _RESOURCES = {"cores": 1, "memory": 0, "gpus": 0, "nodes": 1, "ranks": 1, "seconds": 3600}
@@ -117,6 +126,20 @@ class Study(Graph):
             self._apply_rules(op, template)
             self._require_acyclic(ids)
         return {"operation": name, "inputs": inputs, "outputs": made}
+
+    def clone(self, operation, name=None, *, inputs=None, outputs=None):
+        """Use the same template again, with some inputs replaced."""
+        op = self._operation(operation)
+        if op["kind"] != "execute":
+            raise Error(f"{operation!r} is a {op['kind']}. Only commands can be cloned")
+        given = dict(inputs or {})
+        for port, row in self.inputs(op["id"]).items():
+            if port not in given:
+                # A value made for this operation alone gets a copy of its own.
+                own = row["name"] == f"{operation}.{port}" and row["kind"] == "value"
+                value = json.loads(row["value"]) if own else None
+                given[port] = row["name"] if not own or isinstance(value, str) else value
+        return self.use(op["template"], name=name, inputs=given, outputs=outputs)
 
     def _check_source(self, template, spec, port, row):
         for key, amount in spec["resources"].items():
@@ -627,6 +650,83 @@ class Study(Graph):
                 }
                 result["bytes_available"] = self.blobs.has(run["digest"])
         return result
+
+    def status(self):
+        """Where the study stands, and what to do next."""
+        check = self.check()
+        bare = [a for a in self.assumptions() if a["kind"] == "claim" and "withdrawn" not in a]
+        states = {entry["state"] for entry in check["problems"].values()}
+        running = [b.name for b in engine.batches(self.home)]
+        steps = []
+        if running:
+            steps.append("praxic collect")
+        if states & {OUT_OF_DATE, NOT_RUN}:
+            steps.append("praxic plan, then praxic run")
+        for name, entry in check["problems"].items():
+            if entry["state"] == REVIEW:
+                steps.append(f"look at the evidence of {name}, then: praxic confirm {name} --who YOU")
+        def count(table):
+            return self._one(f"SELECT COUNT(*) FROM {table}")[0]
+
+        return {
+            "study": str(self.root),
+            "size": {"data": count("data"), "operations": count("operation"),
+                     "templates": count("template")},
+            "running": running, "check": check, "unsupported_claims": bare, "next": steps,
+        }
+
+    def compare(self, a, b):
+        """Where two results come from different steps or inputs. Follows real inputs."""
+        first, second = self.data(a), self.data(b)
+        found, seen, todo = [], set(), [(first, second, "")]
+        while todo:
+            x, y, at = todo.pop(0)
+            if x["id"] == y["id"] or (x["id"], y["id"]) in seen:
+                continue
+            seen.add((x["id"], y["id"]))
+            p, q = self.producer(x["id"]), self.producer(y["id"])
+            if not p or not q or p["kind"] != q["kind"] or p["port"] != q["port"]:
+                keys = self.digest_of(x), self.digest_of(y)
+                if None in keys or keys[0] != keys[1]:
+                    show = [f"{r['name']} ({self._show(r, k) or 'no result'})"
+                            for r, k in zip((x, y), keys)]
+                    found.append({"at": at or "result", "a": show[0], "b": show[1]})
+                continue
+            if self.recipe(p) != self.recipe(q):
+                commands = [o["template"] or o["name"] for o in (p, q)]
+                found.append({"at": f"{at}command", "a": commands[0], "b": commands[1]})
+            if p["id"] == q["id"]:
+                continue
+            left, right = self.inputs(p["id"]), self.inputs(q["id"])
+            for port in dict.fromkeys([*left, *right]):
+                if port in left and port in right:
+                    todo.append((left[port], right[port], f"{at}{port} "))
+                else:
+                    found.append({"at": f"{at}{port}", "a": left[port]["name"] if port in left else
+                                  "none", "b": right[port]["name"] if port in right else "none"})
+        for item in found:
+            item["at"] = " > ".join(item["at"].split())
+        keys = self.digest_of(first), self.digest_of(second)
+        return {"a": a, "b": b, "differences": found,
+                "same_content": None if None in keys else keys[0] == keys[1]}
+
+    def verify(self):
+        """Read every copy behind the present results and compare it with its digest."""
+        copies = {}
+        for row in self._all("SELECT d.id, d.name FROM result s JOIN data d ON d.id = s.data"):
+            run = self.run_of(row["id"])
+            copies.setdefault(run["digest"], row["name"])
+            for port, key in run["inputs"].items():
+                copies.setdefault(key, f"{port} of {row['name']}")
+        damaged, deleted = [], []
+        for key, name in copies.items():
+            path = self.blobs.path(key)
+            if not path.exists():
+                deleted.append(name)
+            elif hash_file(path) != key:
+                damaged.append({"data": name, "copy": str(path)})
+        return {"intact": not damaged, "checked": len(copies) - len(deleted),
+                "damaged": damaged, "deleted": deleted}
 
     def _ignored_differences(self, key, run):
         """Where a reused result came from other inputs than the graph asks for."""

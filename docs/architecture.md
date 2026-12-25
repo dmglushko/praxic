@@ -9,7 +9,8 @@
 | `lean.py`, `Inspect.lean` | Results into Lean, theorems into the graph |
 | `store.py` | Copies of bytes, named by SHA-256 |
 | `view.py`, `view.html` | The graph as a page |
-| `cli.py` | One command per method |
+| `cli.py`, `text.py` | One command per method, and its short text |
+| `guide.md` | The guide, which `praxic guide` prints |
 
 ## The graph
 

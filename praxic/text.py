@@ -1,0 +1,180 @@
+"""Short text for people and agents. ``--json`` prints everything instead."""
+
+from .graph import text_of
+
+_LONG = 100
+
+
+def _short(value, limit=_LONG):
+    text = " ".join(text_of(value).split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _many(items, count, noun):
+    return f"{count} {noun}{'' if count == 1 else 's'}" + (":" if items else "")
+
+
+def data_line(item):
+    """One assumption: what it is, and its note."""
+    if item["kind"] == "file":
+        line = item["name"] + ("" if item["path"] == item["name"] else f" ({item['path']})")
+    elif item["kind"] == "claim":
+        line = f"{item['name']}: \"{_short(item['value'])}\""
+    else:
+        line = f"{item['name']} = {_short(item['value'])}"
+    if item.get("about"):
+        line += f"  # {_short(item['about'])}"
+    return line + ("  WITHDRAWN" if item.get("withdrawn") else "")
+
+
+def reason_line(reason):
+    if "withdrawn" in reason:
+        return _short(reason["withdrawn"])
+    if "missing" in reason:
+        return f"no file at {reason['missing']}"
+    if "rests_on" in reason:
+        return f"rests on {reason['rests_on']}, which is {reason['which_is']}"
+    if "used" in reason:
+        return f"{reason['changed']} was {reason['used']}, now {reason['now']}"
+    return f"{reason['changed']} changed" + (f": {reason['now']}" if "now" in reason else "")
+
+
+def _problems(problems):
+    for name, entry in problems.items():
+        why = "; ".join(map(reason_line, entry["reasons"][:4]))
+        more = len(entry["reasons"]) - 4
+        yield f"  {name}: {entry['state']}" + (f". {why}" if why else "") + (
+            f"; and {more} more" if more > 0 else "")
+
+
+def check(r):
+    counts = ", ".join(f"{n} {state}" for state, n in sorted(r["counts"].items()))
+    yield "Everything is up to date." if r["current"] else "Not everything is up to date."
+    yield counts or "The study is empty."
+    yield from _problems(r["problems"])
+
+
+def status(r):
+    yield f"{r['study']}: " + ", ".join(f"{n} {k}" for k, n in r["size"].items())
+    if r["running"]:
+        yield f"Unfinished batches: {', '.join(r['running'])}"
+    yield from check(r["check"])
+    if r["unsupported_claims"]:
+        yield "Claims that nothing supports yet:"
+        yield from (f"  {data_line(c)}" for c in r["unsupported_claims"])
+    if r["next"]:
+        yield "Next:"
+        yield from (f"  {line}" for line in r["next"])
+
+
+def trace(r):
+    yield f"{r['data']} is {r['state']}."
+    yield "It rests on " + _many(r["assumptions"], len(r["assumptions"]), "assumption")
+    yield from (f"  {data_line(a)}" for a in r["assumptions"])
+    if r.get("stopped_at"):
+        yield f"Not followed further: {', '.join(r['stopped_at'])}"
+    if r["steps"]:
+        yield "Steps, newest first:"
+    for name, step in r["steps"].items():
+        yield f"  {name} <- {step['operation']}: {', '.join(step['rests_on'])}"
+        for skip in step.get("skipped", ()):
+            yield f"      {skip['because']} stands in for {skip['input']}"
+    if r["environment_not_declared"]:
+        yield "Recorded, but not declared as inputs:"
+        for where, names in r["environment_not_declared"].items():
+            yield f"  {where}: {', '.join(names)}"
+
+
+def affects(r):
+    if not (r["may_change"] or r["loses_support"]):
+        yield f"Nothing rests on {r['data']}."
+    if r["may_change"]:
+        yield f"If {r['data']} changes, these may change: {', '.join(r['may_change'])}"
+    if r["loses_support"]:
+        yield f"These lose support, but not their value: {', '.join(r['loses_support'])}"
+    for item in r["ignored_by"]:
+        yield f"{item['data']} ignores it, because of {item['because']}"
+
+
+def assumptions(r):
+    yield from map(data_line, r)
+
+
+def run(r):
+    if r["ran"]:
+        yield f"Ran {', '.join(r['ran'])}"
+    if r["reused"]:
+        yield f"Reused {', '.join(r['reused'])}"
+    for name, failure in r["failed"].items():
+        yield f"FAILED {name}: {failure['error']}"
+        for key, value in failure.items():
+            if key != "error" and value:
+                yield f"  {key}: {value if isinstance(value, str) else text_of(value)}"
+    if r["blocked"]:
+        yield f"Not run, because something above failed: {', '.join(r['blocked'])}"
+    if r["current"]:
+        yield "Up to date." if r["ran"] or r["reused"] else "Nothing to do. Up to date."
+    yield from _problems(r["problems"])
+
+
+def plan(r):
+    yield f"Would run {', '.join(r['run'])}" if r["run"] else "Nothing to run."
+    if r["reused"]:
+        yield f"Reuses {', '.join(r['reused'])}"
+
+
+def listing(r):
+    for item in r["data"]:
+        yield (f"{item['name']} <- {item['from']}" if "from" in item else data_line(item))
+    for spec in r["templates"]:
+        yield f"template {spec['name']}: {_short(' '.join(spec['argv']))}"
+
+
+def compare(r):
+    if not r["differences"]:
+        yield f"{r['a']} and {r['b']} come from the same steps and inputs."
+    for d in r["differences"]:
+        yield f"  {d['at']}: {d['a']} | {d['b']}"
+    yield "Their contents are " + {True: "identical.", False: "different.", None: "not both known."}[
+        r["same_content"]]
+
+
+def verify(r):
+    yield (f"All {r['checked']} stored copies are intact." if r["intact"] else
+           "Some stored copies are damaged. Delete them and run again:")
+    yield from (f"  {d['data']}: {d['copy']}" for d in r["damaged"])
+    if r["deleted"]:
+        yield f"No bytes kept for {', '.join(r['deleted'])}"
+
+
+def plain(value, indent=""):
+    """Anything without its own format, as indented lines."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if item in ({}, [], None, ""):
+                continue
+            if isinstance(item, dict) or (
+                isinstance(item, list) and any(isinstance(i, (dict, list)) for i in item)
+            ):
+                yield f"{indent}{key}:"
+                yield from plain(item, indent + "  ")
+            elif isinstance(item, list):
+                yield f"{indent}{key}: {', '.join(map(text_of, item))}"
+            else:
+                yield f"{indent}{key}: {text_of(item)}"
+    elif isinstance(value, list):
+        for item in value:
+            yield from plain(item, indent)
+    elif value is not None:
+        yield f"{indent}{text_of(value)}"
+
+
+FORMATS = {
+    "status": status, "check": check, "trace": trace, "affects": affects, "withdraw": affects,
+    "assumptions": assumptions, "run": run, "plan": plan, "list": listing, "compare": compare,
+    "verify": verify,
+}
+
+
+def render(command, result):
+    return "\n".join(FORMATS.get(command, plain)(result))
