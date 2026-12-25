@@ -44,7 +44,7 @@ Things to know about commands:
   `-i helper=helper.py` in the template puts that input there as `helper.py`.
 - No shell interprets the command. Write `sh -c "..."` if you need one.
 - Any `{word}` in braces is an input. Put code with braces in a file.
-- It sees `PATH`, `HOME`, `CUDA_VISIBLE_DEVICES`, and thread limits such as
+- It sees your `PATH`, `HOME`, `CUDA_VISIBLE_DEVICES`, and thread limits such as
   `OMP_NUM_THREADS`, which equal the `cores` it reserves (one by default). Set
   other variables with `env NAME=value ...`.
 - Absolute paths and installed libraries are not checked. Traces list the
@@ -53,19 +53,28 @@ Things to know about commands:
 - `-o plot=plot.png` sets the file name of an output.
 - `-r cores=4` reserves resources: `cores`, `memory` in MiB, `gpus`, `nodes`,
   `ranks` per node, and `seconds` as the time limit (one hour by default).
-  `-r cores=threads` takes the amount from the input `threads`.
+  `-r cores=threads` takes the amount from the input `threads`. Changing the
+  cores, GPUs, nodes or ranks of a template puts its results out of date, because
+  the command can notice them. More memory or time does not.
+- An input that ends in a slash is a **folder of files**. With `{parts/}` in the
+  command, give `-i parts/a.csv=DATA -i parts/b.csv=OTHER`, any number of them. In
+  Python, `{"parts/": ["data-1", "data-2"]}` keeps the names of the data.
 
 **Repeated measurements** need an input that tells them apart. Otherwise the
 second one is the same computation and Praxic reuses the first. Add
-`-i repeat=` to the template and give each operation another `repeat:=1`.
+`-i repeat=` to the template and give each operation another `repeat:=1`. In
+Python that is `inputs={"repeat": None}` in the template and `{"repeat": 1}` in
+the operation. `praxic show RESULT` has the time, the cores and the peak memory.
 
 ## What is up to date?
 
-`praxic check` compares every result with the current inputs. It runs nothing.
+`praxic check` compares every result with the current inputs. It runs nothing,
+and exits with 1 if something is not up to date.
 
 | State | Meaning |
 | --- | --- |
 | `current` | Its run used exactly what the graph says now, and so did everything above it |
+| `assumed` | A claim that nothing supports. Fine to use, but not established |
 | `not run` | No result yet |
 | `out of date` | An input or the command changed. `reasons` says which |
 | `waiting` | Its own run fits, but something above it is not current |
@@ -76,7 +85,8 @@ second one is the same computation and Praxic reuses the first. Add
 `praxic run` brings results up to date, all of them or those you name. It reuses
 any earlier run with the same inputs, so undoing an edit costs nothing. If a
 rerun gives the same bytes as before, nothing after it runs again.
-`--levels 1` checks a result against its own inputs only.
+`--levels 1` checks a result against its own inputs only. `praxic plan` shows what
+would happen and changes nothing.
 
 To compare two versions of a program, declare the new one as another file and
 clone the operation:
@@ -88,7 +98,8 @@ praxic run
 praxic compare solution-4 solution-v2
 ```
 
-`compare` lists where the two results come from different inputs. `praxic run NAME --fresh` repeats a run on purpose.
+`compare` lists where the two results come from different inputs.
+`praxic run NAME --fresh` repeats a run on purpose.
 
 ## What does it rest on?
 
@@ -201,11 +212,33 @@ If jobs end early, collect and submit again. Finished work is not repeated.
 ## Storage
 
 `.praxic` holds the graph in `study.db` and copies of all inputs and outputs in
-`blobs`. `praxic drop NAME` deletes the bytes of a result and keeps its place,
-and they are computed again when something needs them. `praxic clean` forgets
-earlier runs that no result comes from. Praxic keeps no log of edits.
+`blobs`. `praxic drop NAME...` deletes the bytes of results and keeps their
+place. They are computed again when something needs them or when you name them in
+`praxic run`. `praxic clean` forgets earlier runs that no result comes from.
+Praxic keeps no log of edits.
+
+`praxic read NAME` prints a result. `praxic path NAME` says where a checked copy
+is, which helps to read a part of a large file. To put results next to a report:
+
+```bash
+praxic save results summary.json plot=figure.png
+praxic save results summary.json plot=figure.png --check   # do they still match?
+```
+
+## Hand over and combine
 
 To hand a study to someone else, copy its directory with `.praxic` inside. They
 can run `praxic verify` to check every stored copy, `praxic check` to see what is
-up to date, and continue from there. Files outside the directory do not travel
-with it.
+up to date, and continue from there. Looking also works if they may not write.
+
+Files outside the directory do not travel with it. Declare them with a relative
+path, like `../shared/data.csv`, and move both together, or say where a file is
+now with `praxic file NAME PATH`.
+
+```bash
+praxic import ../weather-study weather
+```
+
+This copies another study into yours with `weather/` before every name. You can
+build on its results, and if you withdraw something in it, your conclusions lose
+their support too. Later changes there arrive when you import again.

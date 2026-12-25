@@ -44,11 +44,16 @@ hardware. Try a small study first.
 - **Forgotten inputs** are not detected if a command reaches them another way:
   through an absolute path, an installed library or the network.
 - **The environment** is recorded and shown, but a new Python or library version
-  does not put results out of date.
-- **Directories** cannot be inputs or outputs. Use an archive.
+  does not put results out of date. Declare a file with the versions, such as the
+  output of `pip freeze`, as an input if that matters.
+- **Directories** cannot be outputs, and as inputs only file by file. Use an
+  archive.
 - **Large inputs** are always copied. There is no way to store only a hash.
 - **Randomness** is not detected. Make the seed an input.
-- **Sharing** results between studies is not possible. Each has its own cache.
+- **Imported studies are copies.** Praxic does not notice changes in the original,
+  and it only takes present results, not the whole cache. What was removed
+  there stays here and is listed.
+- **Imported proofs** can only be checked again in their own study.
 - **One database, one machine.** Nodes only see batch files. Do not edit a study
   from several machines at the same time.
 

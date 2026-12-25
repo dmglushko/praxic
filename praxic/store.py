@@ -72,6 +72,15 @@ class Blobs:
             Path(temp).unlink(missing_ok=True)
             raise
 
+    def checked(self, key):
+        """The path of a stored copy, after reading it once in small parts."""
+        path = self.path(key)
+        if not path.exists():
+            raise Error(f"The bytes of {key[:12]} were deleted. Run the operation again")
+        if hash_file(path) != key:
+            raise Error(f"Stored copy {key[:12]} is damaged. Delete it and run again")
+        return path
+
     def read(self, key):
         try:
             data = self.path(key).read_bytes()

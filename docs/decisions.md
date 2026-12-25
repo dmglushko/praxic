@@ -90,3 +90,25 @@ The four field studies test whether a fresh agent can use Praxic and hand its
 work to another one. The redesign removed them with the old interface. They are
 back with unchanged research questions, so results can be compared with those of
 21 December. Only the harness changed.
+
+## R12. What the field studies changed (2026-12-25)
+
+Four studies ran on the first version of the redesign. Their problems led to
+these choices.
+
+- **Two files never share a name.** An automatic file name could equal one set in
+  the template, and one input silently replaced the other. `use` now refuses this.
+  We rejected picking another name, because the command might rely on it.
+- **Cores, GPUs, nodes and ranks are part of the recipe.** They set thread limits
+  and what the command can see. Say "threads do not matter" with an input and
+  a claim, as before. Memory and time limits do not count.
+- **Commands get the caller's `PATH`.** A short fixed path looked cleaner, but a
+  shell script then found another Python than a direct command.
+- **Looking never writes.** `plan` used to bind reused results, and a read-only
+  study could not be opened at all.
+- **A claim without support is `assumed`.** It was `current`, which reads like
+  established.
+- **Folders of inputs.** Each member is an input of its own, so tracing, covers
+  and reuse need no new rules.
+- **Import copies a study under a prefix.** Links to a live study would need its
+  files and its version at every check. A copy keeps one database per study.

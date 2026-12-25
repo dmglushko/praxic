@@ -31,7 +31,7 @@ def reason_line(reason):
     if "withdrawn" in reason:
         return _short(reason["withdrawn"])
     if "missing" in reason:
-        return f"no file at {reason['missing']}"
+        return f"no file at {reason['missing']}. If it moved: praxic file NAME PATH"
     if "rests_on" in reason:
         return f"rests on {reason['rests_on']}, which is {reason['which_is']}"
     if "used" in reason:
@@ -49,7 +49,7 @@ def _problems(problems):
 
 def check(r):
     counts = ", ".join(f"{n} {state}" for state, n in sorted(r["counts"].items()))
-    yield "Everything is up to date." if r["current"] else "Not everything is up to date."
+    yield "All results are up to date." if r["current"] else "Not everything is up to date."
     yield counts or "The study is empty."
     yield from _problems(r["problems"])
 
@@ -68,7 +68,8 @@ def status(r):
 
 
 def trace(r):
-    yield f"{r['data']} is {r['state']}."
+    yield f"{r['data']} is {r['state']}" + (
+        ": nothing supports it yet." if r["state"] == "assumed" else ".")
     yield "It rests on " + _many(r["assumptions"], len(r["assumptions"]), "assumption")
     yield from (f"  {data_line(a)}" for a in r["assumptions"])
     if r.get("stopped_at"):
@@ -102,9 +103,10 @@ def assumptions(r):
 
 def run(r):
     if r["ran"]:
-        yield f"Ran {', '.join(r['ran'])}"
+        yield f"Ran {', '.join(r['ran'])}" + (
+            f" ({r['seconds']} s, at most {r['at_once']} at once)" if len(r["ran"]) > 1 else "")
     if r["reused"]:
-        yield f"Reused {', '.join(r['reused'])}"
+        yield f"Reused results for {', '.join(r['reused'])}"
     for name, failure in r["failed"].items():
         yield f"FAILED {name}: {failure['error']}"
         for key, value in failure.items():
@@ -112,7 +114,10 @@ def run(r):
                 yield f"  {key}: {value if isinstance(value, str) else text_of(value)}"
     if r["blocked"]:
         yield f"Not run, because something above failed: {', '.join(r['blocked'])}"
-    if r["current"]:
+    if r["failed"] or r["blocked"]:
+        if r["current"]:
+            yield "The earlier results are still there and up to date."
+    elif r["current"]:
         yield "Up to date." if r["ran"] or r["reused"] else "Nothing to do. Up to date."
     yield from _problems(r["problems"])
 
@@ -145,6 +150,20 @@ def verify(r):
     yield from (f"  {d['data']}: {d['copy']}" for d in r["damaged"])
     if r["deleted"]:
         yield f"No bytes kept for {', '.join(r['deleted'])}"
+        yield "Bring back a result with: praxic run NAME"
+
+
+def path(r):
+    yield r["path"]
+
+
+def save(r):
+    for key, label in (("differ", "Different from the study"), ("missing", "Not there"),
+                       ("not_current", "Not up to date in the study")):
+        if r[key]:
+            yield f"{label}: {', '.join(r['files'][n] for n in r[key])}"
+    good = len(r["files"]) - len(r["differ"]) - len(r["missing"])
+    yield f"{good} of {len(r['files'])} files in {r['folder']} match the study."
 
 
 def plain(value, indent=""):
@@ -172,7 +191,7 @@ def plain(value, indent=""):
 FORMATS = {
     "status": status, "check": check, "trace": trace, "affects": affects, "withdraw": affects,
     "assumptions": assumptions, "run": run, "plan": plan, "list": listing, "compare": compare,
-    "verify": verify,
+    "verify": verify, "path": path, "save": save,
 }
 
 

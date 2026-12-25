@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -71,7 +72,7 @@ def _parser():
     add("init", None, "Create a study in this directory")
     add("status", lambda s, a: s.status(), "Say where the study stands and what to do next")
     add("file", lambda s, a: s.file(a.name, a.path, about=a.about),
-        "Declare an existing file", name, arg("path", nargs="?"), about)
+        "Declare an existing file, or say where it is now", name, arg("path", nargs="?"), about)
     add("value", lambda s, a: s.value(a.name, _json(a.value), about=a.about),
         "Declare a JSON value", name, arg("value"), about)
     add("claim", lambda s, a: s.claim(a.name, a.text, lean=a.lean, about=a.about),
@@ -120,9 +121,11 @@ def _parser():
     add("remove", lambda s, a: s.remove(a.name, cascade=a.cascade),
         "Remove data or an operation", name,
         arg("--cascade", action="store_true", help="also everything that needs it"))
-    add("plan", _plan, "Show what would run, without running it", names)
+    add("plan", lambda s, a: s.plan(*a.names, fresh=a.fresh),
+        "Show what would run, without running it", names,
+        arg("--fresh", action="store_true", help="as for run"))
     add("run", lambda s, a: s.run(*a.names, fresh=a.fresh, cores=a.cores, memory=a.memory),
-        "Bring results up to date", names,
+        "Bring results up to date. Named ones also get deleted bytes back", names,
         arg("--fresh", action="store_true", help="do not reuse a result for these"),
         arg("--cores", type=int), arg("--memory", type=int, help="MiB"))
     add("submit", lambda s, a: s.submit(
@@ -138,7 +141,7 @@ def _parser():
     add("collect", lambda s, a: s.collect(), "Import finished results of submitted work")
     add("cancel", lambda s, a: s.cancel(a.batch), "Stop submitted work", arg("batch"))
     add("check", lambda s, a: s.check(*a.names, levels=a.levels),
-        "Say which results are up to date, and why not", names, levels)
+        "Say which results are up to date, and why not. Exits with 1 if any is not", names, levels)
     add("trace", lambda s, a: s.trace(a.name, levels=a.levels),
         "Show what a result rests on", name, levels)
     add("affects", lambda s, a: s.affects(a.name), "Show what a change would affect", name)
@@ -148,8 +151,18 @@ def _parser():
     add("show", lambda s, a: s.show(a.name), "Show data, an operation or a template", name)
     add("list", lambda s, a: s.listing(), "List everything declared")
     add("read", _read, "Print the bytes of data", name)
-    add("verify", lambda s, a: s.verify(), "Check that all stored copies are intact")
-    add("drop", lambda s, a: s.drop(a.name), "Delete the bytes of a result but keep its place", name)
+    add("path", lambda s, a: {"path": s.path(a.name)},
+        "Print where the bytes of a result are, to read a part of a large file", name)
+    add("save", lambda s, a: s.save(a.folder, _files(a.names) or None, check=a.check),
+        "Write results as ordinary files", arg("folder"),
+        arg("names", nargs="*", metavar="DATA[=FILE]", help="by default all results"),
+        arg("--check", action="store_true", help="write nothing, compare the files that are there"))
+    add("import", lambda s, a: s.import_study(a.folder, a.prefix),
+        "Copy another study into this one, with PREFIX/ before every name",
+        arg("folder"), arg("prefix"))
+    add("verify", lambda s, a: s.verify(), "Check that all stored copies are there and intact")
+    add("drop", lambda s, a: s.drop(*a.names), "Delete the bytes of results but keep their place",
+        arg("names", nargs="+"))
     add("clean", lambda s, a: s.clean(), "Forget cached runs that no result comes from")
     add("export", lambda s, a: s.lean_export(
             a.folder, _pairs(a.names, values=False), imports=a.imports or ()),
@@ -164,12 +177,6 @@ def _parser():
     return parser
 
 
-def _plan(study, a):
-    # Reuse is recorded even here. It is true whether or not anything runs.
-    plan = study.plan(*a.names)
-    return {"run": [op["name"] for op in plan["run"]], "reused": sorted(plan["reused"])}
-
-
 def _read(study, a):
     sys.stdout.buffer.write(study.read(a.name))
 
@@ -179,6 +186,20 @@ def _view(study, a):
 
     Path(a.path).write_text(page(study))
     return {"page": str(Path(a.path).resolve())}
+
+
+def _unhappy(args, result):
+    """Whether a script should stop here."""
+    match args.command:
+        case "run":
+            return bool(result["failed"] or result["blocked"])
+        case "check":
+            return not result["current"]
+        case "verify":
+            return not (result["intact"] and result["complete"])
+        case "save":
+            return bool(result["differ"] or result["missing"])
+    return False
 
 
 def main(argv=None):
@@ -195,12 +216,14 @@ def main(argv=None):
         if args.command != "read":
             print(json.dumps(result, indent=2, ensure_ascii=False) if args.json
                   else text.render(args.command, result))
-        failed = isinstance(result, dict) and (result.get("failed") or result.get("blocked"))
-        damaged = args.command == "verify" and not result["intact"]
-        return 1 if (args.command == "run" and failed) or damaged else 0
+        return int(_unhappy(args, result))
     except Error as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False) if args.json
               else f"Error: {exc}", file=sys.stderr)
+        return 2
+    except sqlite3.OperationalError as exc:
+        text_of = f"Cannot use the database of this study: {exc}"
+        print(json.dumps({"error": text_of}) if args.json else f"Error: {text_of}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 130

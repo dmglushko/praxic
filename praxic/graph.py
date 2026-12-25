@@ -6,6 +6,7 @@ up to date is worked out on request by comparing its run with the graph.
 """
 
 import json
+import os
 import re
 import sqlite3
 import time
@@ -110,7 +111,13 @@ NOT_RUN = "not run"
 REVIEW = "needs review"
 OUT_OF_DATE = "out of date"
 WAITING = "waiting"
+ASSUMED = "assumed"  # a claim that nothing supports. Fine, but not established
 CURRENT = "current"
+FINE = {CURRENT, ASSUMED}
+
+# How a resource changes what a command does. More memory or time does not.
+_COUNTED = {"cores": 1, "gpus": 0, "nodes": 1, "ranks": 1}  # with their defaults
+_CANNOT_WRITE = {sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN}
 
 _NAME = re.compile(r"[^\s{}=:,][^\s{}=,]*")
 
@@ -146,14 +153,18 @@ class Graph:
         self.db = sqlite3.connect(path, timeout=30, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
-        with self.edit():
-            version = self.db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 0:
-                for statement in _statements(SCHEMA):
-                    self.db.execute(statement)
-                self.db.execute(f"PRAGMA user_version = {VERSION}")
-            elif version != VERSION:
-                raise Error(f"This study uses format {version}, but Praxic expects {VERSION}")
+        self.seen = {}  # file digests that a read-only study cannot store
+        if self._version() == 0:
+            with self.edit():
+                if self._version() == 0:  # nobody else was faster
+                    for statement in _statements(SCHEMA):
+                        self.db.execute(statement)
+                    self.db.execute(f"PRAGMA user_version = {VERSION}")
+        if (version := self._version()) != VERSION:
+            raise Error(f"This study uses format {version}, but Praxic expects {VERSION}")
+
+    def _version(self):
+        return self.db.execute("PRAGMA user_version").fetchone()[0]
 
     def close(self):
         self.db.close()
@@ -214,14 +225,23 @@ class Graph:
         return name
 
     def file(self, name, path=None, *, about=None):
-        """A file that already exists. Its current bytes count, not a saved version."""
+        """A file that already exists. Its current bytes count, not a saved version.
+
+        A relative path stays relative, also outside the study. So a study can
+        move together with the files next to it.
+        """
         path = Path(path or name)
         full = path if path.is_absolute() else self.root / path
         if not full.is_file():
             raise Error(f"No file at {full}")
+        return self._put(name, "file", path=self._stored(full, path.is_absolute()), about=about)
+
+    def _stored(self, full, absolute=False):
+        """The path to remember for a file."""
         full = full.resolve()
-        stored = full.relative_to(self.root) if full.is_relative_to(self.root) else full
-        return self._put(name, "file", path=str(stored), about=about)
+        if absolute and not full.is_relative_to(self.root):
+            return str(full)
+        return os.path.relpath(full, self.root)
 
     def value(self, name, value, *, about=None):
         return self._put(name, "value", value=dumps(value), about=about)
@@ -359,15 +379,24 @@ class Graph:
                 operations = self._all("SELECT * FROM operation WHERE template = ?", template)
             else:
                 op = self._operation(operation)
-                self._ports(operation, input, outputs, self.inputs(op["id"]), self.outputs(op["id"]))
+                known = self.inputs(op["id"])
+                folders = dict.fromkeys(p.partition("/")[0] + "/" for p in known if "/" in p)
+                self._ports(operation, input, outputs, {**known, **folders}, self.outputs(op["id"]))
                 operations = [op]
             covered, exact = [], []
             for op in operations:
                 for port, out in self.outputs(op["id"]).items():
                     if outputs is None or port in outputs:
-                        done = self._cover(out["id"], input, row["id"], ignore)
-                        (covered if done else exact).append(out["name"])
+                        done = [self._cover(out["id"], p, row["id"], ignore)
+                                for p in self._members(op["id"], input)]
+                        (covered if all(done) else exact).append(out["name"])
         return {"claim": claim, "input": input, "covered": covered, "evidence_kept_exact": exact}
+
+    def _members(self, op, input):
+        """The inputs of an operation that a template's input stands for."""
+        if not input.endswith("/"):
+            return [input]
+        return [p for p in self.inputs(op) if p.startswith(input)]
 
     @staticmethod
     def _ports(owner, input, outputs, known, made):
@@ -406,7 +435,8 @@ class Graph:
         made = self.outputs(op)
         for rule in self._all("SELECT * FROM rule WHERE template = ?", template):
             if rule["output"] in made:
-                self._cover(made[rule["output"]]["id"], rule["port"], rule["claim"], rule["ignore"])
+                for port in self._members(op, rule["port"]):
+                    self._cover(made[rule["output"]]["id"], port, rule["claim"], rule["ignore"])
 
     def _uncover_evidence(self, claim):
         """A claim that gains evidence must stop covering that evidence."""
@@ -629,21 +659,36 @@ class Graph:
             return None
         stamp = f"{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
         old = self._one("SELECT stamp, digest FROM seen WHERE path = ?", path)
-        if old and old["stamp"] == stamp:
-            return old["digest"]
+        for known in (old, self.seen.get(path)):
+            if known and known["stamp"] == stamp:
+                return known["digest"]
         value = hash_file(full)
         # A second edit within the clock's resolution would keep the same stamp.
         if time.time() - stat.st_mtime > 2 and time.time() - stat.st_ctime > 2:
-            with self.edit():
-                self.db.execute("INSERT OR REPLACE INTO seen VALUES (?, ?, ?)", (path, stamp, value))
+            try:
+                with self.edit():
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO seen VALUES (?, ?, ?)", (path, stamp, value)
+                    )
+            except sqlite3.OperationalError as exc:
+                if exc.sqlite_errorcode & 0xFF not in _CANNOT_WRITE:
+                    raise
+                self.seen[path] = {"stamp": stamp, "digest": value}
         return value
 
     def recipe(self, op):
-        """What an operation does, apart from its inputs."""
+        """What an operation does, apart from its inputs.
+
+        Cores set the thread limits, and GPUs, nodes and ranks are visible to
+        the command too. Defaults are left out.
+        """
         if op["kind"] != "execute":
             return op["kind"]
         spec = self.template_spec(op["template"])
-        return digest(dumps([spec["argv"], spec["inputs"], spec["outputs"]]))
+        size = {k: spec["resources"].get(k, usual) for k, usual in _COUNTED.items()}
+        size = {k: v for k, v in size.items() if v != _COUNTED[k]}
+        parts = [spec["argv"], spec["inputs"], spec["outputs"]]
+        return digest(dumps([*parts, size] if size else parts))
 
     def template_spec(self, name):
         row = self._one("SELECT * FROM template WHERE name = ?", name)
@@ -720,7 +765,7 @@ class Graph:
         if op is None:
             if row["path"] and self.digest_of(row) is None:
                 return {"state": MISSING, "reasons": [{"missing": row["path"]}]}
-            return {"state": CURRENT, "reasons": []}
+            return {"state": ASSUMED if row["kind"] == "claim" else CURRENT, "reasons": []}
         run = self.run_of(key)
         reasons = self.differences(key, op, run) if run else []
         state = CURRENT
@@ -732,7 +777,7 @@ class Graph:
             needs = {edge["follows"]} if edge["ignored"] else {edge["input"], edge["follows"]}
             for other in sorted(needs):
                 above = known.get(other, {"state": CURRENT})["state"]
-                if above == CURRENT:
+                if above in FINE:
                     continue
                 name = self._one("SELECT name FROM data WHERE id = ?", other)["name"]
                 reason = {"rests_on": name, "which_is": above}
@@ -766,9 +811,9 @@ class Graph:
         for entry in shown.values():
             counts[entry["state"]] += 1
         return {
-            "current": counts.keys() <= {CURRENT},
+            "current": counts.keys() <= FINE,
             "counts": dict(counts),
-            "problems": {k: v for k, v in shown.items() if v["state"] != CURRENT},
+            "problems": {k: v for k, v in shown.items() if v["state"] not in FINE},
         }
 
     def listing(self):

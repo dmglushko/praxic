@@ -134,6 +134,7 @@ class Worker:
         self.blobs = Blobs(self.batch.parent.parent / "blobs")
         manifest = load(batch)
         self.reuse = manifest["reuse"]
+        self.path = manifest.get("path") or os.defpath
         self.names = list(manifest["tasks"])
         self.tasks = manifest["tasks"]
         self.index = {n: i for i, n in enumerate(self.names)}
@@ -379,7 +380,7 @@ class Worker:
         need = task["resources"]
         cores = need["cores"]
         environment = {
-            "PATH": f"{os.path.dirname(program)}:/usr/local/bin:/usr/bin:/bin",
+            "PATH": self._path(program),
             "HOME": os.environ.get("HOME", "/"),
             "TMPDIR": str(folder),
             "LC_ALL": "C.UTF-8",
@@ -395,13 +396,13 @@ class Worker:
         log = self.batch / "logs" / f"{self.index[name]}-{self.id}"
         # Affinity belongs to this thread, and the command inherits it.
         os.sched_setaffinity(0, cpus)
-        start = time.monotonic()
+        started, start = time.time(), time.monotonic()
         with log.open("wb") as sink:
             process = subprocess.Popen(
                 argv, cwd=folder, env=environment, stdin=subprocess.DEVNULL,
                 stdout=sink, stderr=subprocess.STDOUT, start_new_session=True,
             )
-            late = self._wait(process, start + need["seconds"])
+            late, peak = self._wait(process, start + need["seconds"])
         seconds = round(time.monotonic() - start, 3)
         problem = None
         if late:
@@ -429,23 +430,36 @@ class Worker:
             "cores": cores,
             "program": {"path": task["program"], "digest": checksum},
             "system": f"{platform.system()} {platform.release()}",
+            "started": started,
             "seconds": seconds,
+            "cpus": cpus,
+            # srun starts ranks elsewhere, so their memory is unknown here.
+            **({"peak_memory": peak} if argv[0] == program else {}),
             **({"gpus": devices} if devices else {}),
             **({"nodes": need["nodes"]} if need["nodes"] > 1 else {}),
         }
         return {"status": "ran", "inputs": inputs, "outputs": made, "facts": facts}
 
+    def _path(self, program):
+        """The search path of whoever started the batch, so ``sh`` finds the same programs."""
+        folder = os.path.dirname(program)
+        return self.path if folder in self.path.split(":") else f"{folder}:{self.path}"
+
     def _wait(self, process, limit):
+        """Whether it took too long, and the most memory one of its processes used, in MiB."""
+        pause = 0.0005
         try:
             while True:
-                try:
-                    process.wait(0.05)
-                    return False
-                except subprocess.TimeoutExpired:
-                    if self.stop.is_set():
-                        raise _Stopped from None
-                    if time.monotonic() > limit:
-                        return True
+                done, status, usage = os.wait4(process.pid, os.WNOHANG)
+                if done:
+                    process.returncode = os.waitstatus_to_exitcode(status)
+                    return False, round(usage.ru_maxrss / 1024, 1)
+                if self.stop.is_set():
+                    raise _Stopped
+                if time.monotonic() > limit:
+                    return True, None
+                time.sleep(pause)
+                pause = min(2 * pause, 0.05)
         finally:
             # Also ends whatever the command left behind.
             try:

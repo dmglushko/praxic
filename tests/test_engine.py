@@ -24,7 +24,7 @@ class EngineCase(StudyCase):
             self.study.use("work", inputs={"n": n}, outputs={"o": f"o{n}"}, name=f"w{n}")
 
     def batch(self):
-        return self.study._batch(self.study.plan())
+        return self.study._batch(self.study._plan())
 
     def worker(self, batch, *options):
         return subprocess.Popen(
@@ -142,7 +142,7 @@ class Workers(EngineCase):
                             outputs=["o"], inputs={"n": None})
         report = self.study.collect()
         self.assertEqual(next(iter(report.values()))["ran"], ["w0"])
-        self.assertEqual([op["name"] for op in self.study.plan()["run"]], ["w1"])
+        self.assertEqual(self.study.plan()["run"], ["w1"])
         self.assertEqual(engine.batches(self.study.home), [])
         subprocess.run(["pkill", "-f", "test 1 = 0 .. sleep 30; true > o"])
 
@@ -259,7 +259,7 @@ class Slurm(EngineCase):
         self.study.cancel(sent["batch"])
         report = self.finish(sent["batch"])
         self.assertEqual(report["unfinished"], ["w0"])
-        self.assertEqual([op["name"] for op in self.study.plan()["run"]], ["w0"])
+        self.assertEqual(self.study.plan()["run"], ["w0"])
 
     def test_several_nodes(self):
         self.commands("echo $SLURM_JOB_ID > {o}", 1, nodes=2)

@@ -28,6 +28,9 @@ no producer gives the assumptions. Going forward along inputs that are not
 ignored gives what may change. A withdrawn claim drops out of the view, so its
 covers stop counting at once.
 
+A folder input such as `parts/` exists only in the template. Each file in it is an
+input of the operation with the port `parts/NAME`.
+
 Covers on a template are stored in `rule` and copied to each operation, so walks
 never look at templates. Neither inputs nor `follows` may form a cycle, taken
 together. Otherwise a claim could support itself and its assumption would vanish
@@ -45,7 +48,7 @@ asked. No edit has to mark anything, and undoing an edit restores the state.
 
 ## Planning and reuse
 
-`Study.plan` goes through the graph from the inputs down. It gives each output
+`Study._plan` goes through the graph from the inputs down. It gives each output
 the digest from its present run, from another run that fits, or none. Then it
 walks back from the goals to find what must run. An operation that must run for
 one output will replace all of them, so the pass repeats until that is stable.

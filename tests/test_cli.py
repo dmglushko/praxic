@@ -44,7 +44,7 @@ class CommandLine(StudyCase):
         self.assertIn("good.reasoning", names)
         self.assertTrue(self.call("check")["current"])
         self.call("withdraw", "x", "Wrong sample")
-        self.assertEqual(self.call("check", "good")["problems"]["good"]["state"], "unsupported")
+        self.assertEqual(self.call("check", "good", code=1)["problems"]["good"]["state"], "unsupported")
         page = self.root / "g.html"
         self.call("view", str(page))
         self.assertIn('"answer"', page.read_text())
@@ -68,7 +68,7 @@ class CommandLine(StudyCase):
         self.assertIn("no-threads stands in for solve8.threads", shown)
         self.assertIn('no-threads: "Threads do not matter"', shown)
         self.write("matrix.txt", "B")
-        self.assertIn("matrix was A, now ", self.text("check"))
+        self.assertIn("matrix was A, now ", self.text("check", code=1))
         self.assertIn("solution8 ignores it", self.text("affects", "solve8.threads"))
         for command in (["list"], ["assumptions"], ["plan"], ["show", "solution8"],
                         ["show", "solve"], ["withdraw", "matrix", "bad"], ["guide"]):
@@ -125,7 +125,7 @@ class Example(StudyCase):
             import study as rod
         with rod.prepare(self.root) as s:
             report = rod.compute(s)
-            self.assertIn("solve-160-t8", report["reused"])
+            self.assertIn("solution-160-t8", report["reused"])
             self.assertTrue(report["current"])
             self.assertEqual(rod.compute(s)["ran"], [])
             if "PRAXIC_LEAN" in os.environ:

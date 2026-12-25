@@ -171,7 +171,7 @@ for (const e of links) {
   e.view = make("path", { class: "edge " + e.kind, d, "marker-end": "url(#arrow)" }, world);
 }
 function drawNode(n, x, y, h) {
-  const op = n.type === "operation", chip = h === CHIP, bad = n.state && n.state !== "current";
+  const op = n.type === "operation", chip = h === CHIP, bad = n.state && !["current", "assumed"].includes(n.state);
   const empty = n.state === "not run";
   const g = n.view = make("g", {
     class: `node ${n.type} ${n.root ? "root" : ""} ${empty ? "empty" : bad ? "bad" : ""} ${n.skipped ? "skipped" : ""}`,
@@ -253,7 +253,7 @@ function describe(lit) {
   const n = byId.get(chosen);
   add("h2", n.id);
   add("div", n.type === "operation" ? n.kind + " operation" : n.root ? "assumption, " + n.kind : n.kind === "claim" ? "supported claim" : "result", "kind");
-  if (n.state && n.state !== "current") add("div", n.state + ": " + n.reasons.map(r =>
+  if (n.state && !["current", "assumed"].includes(n.state)) add("div", n.state + ": " + n.reasons.map(r =>
     r.changed ? `${r.changed} changed` + (r.used && r.now ? ` from ${r.used} to ${r.now}` : "")
     : r.rests_on ? `${r.rests_on} is ${r.which_is}` : Object.values(r).join(" ")).join("; "), "state");
   if (n.text) add("pre", n.text);
