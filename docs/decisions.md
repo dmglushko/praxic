@@ -239,6 +239,12 @@ or three types should be enough, but not how. This is an attempt, on the branch
   nobody may see, and in a sentence that had to be parsed.
 - **SQLite stays**, for transactions and locks. The declared graph is held in
   memory, because following names there is simpler and faster than SQL.
+  Neon advised against this copy, because it caused most bugs of the
+  experiment. We kept it with strict rules (see the
+  [architecture](architecture.md#the-graph)), because
+  checking 20,000 operations takes about 1 second instead of 5.
+- **Digests of files are in a database of their own**, `digests.db`. It is only a
+  cache and can be deleted. In the study, looking at it would count as a change.
 
 What it costs: SQLite no longer refuses a reference to data that is not there, so
 `Graph` has to. Opening a study reads the whole declared graph, about 0.2 seconds for
@@ -289,3 +295,8 @@ Remove an entry when it is decided, and add a decision if it needs one.
   made for one program and a clone uses another, `confirm` does not renew it,
   because it looks at the data named in the rule. Say the rule again with
   the new program.
+- **Several processes that run or clean at once** (2026-12-27). One can remove a batch
+  directory that another still uses, which then stops with "No such file". This
+  is older than R16. The record stays right. Run again.
+- **A preview needs write access** (2026-12-27). `--preview` locks the study for a moment, so
+  it fails if you may only read. Copy the study.

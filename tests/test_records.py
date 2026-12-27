@@ -19,16 +19,16 @@ class TwoAtOnce(StudyCase):
     def test_looking_never_undoes_what_another_process_wrote(self):
         for name in ("solver.py", "matrix.txt"):
             os.utime(self.root / name, (1, 1))
-        real, wrote = praxic.graph.hash_file, []
+        real, wrote = praxic.store.hash_file, []
 
         def slowly(path):
             if not wrote:
                 wrote.append(self.other.withdraw("matrix", "Wrong sample"))
             return real(path)
 
-        later = praxic.graph.time.time() + 60
-        with mock.patch.object(praxic.graph, "hash_file", slowly), \
-                mock.patch.object(praxic.graph.time, "time", lambda: later):
+        later = praxic.store.time.time() + 60
+        with mock.patch.object(praxic.store, "hash_file", slowly), \
+                mock.patch.object(praxic.store.time, "time", lambda: later):
             self.assertEqual(self.study.check("matrix")["problems"], {})  # as it was when the look began
         self.assertTrue(wrote)
         for study in (self.study, self.other):
@@ -51,6 +51,65 @@ class TwoAtOnce(StudyCase):
         self.assertIn("solve16.solution", seen["counts_for"])
         self.assertTrue(self.study.map("solve16")["map"]["solution"]["threads"]["depends"])
         self.assertTrue(self.other.map("solve16")["map"]["solution"]["threads"]["depends"])
+
+    def test_cleaning_does_not_disturb_a_look(self):
+        self.study.run()
+        with self.study.looking():
+            before = self.study.show("solution8")["digest"]
+            self.other.run("solution4", "solution8", fresh=True)
+            self.other.clean()
+            self.assertEqual(self.study.show("solution8")["digest"], before)
+            self.assertEqual(self.study.check()["problems"], {})
+
+    def test_a_new_run_is_never_taken_for_a_cleaned_one(self):
+        self.study.run()
+        self.study.value("solve8.threads", 9)
+        self.study.run()
+        self.study.value("solve8.threads", 8)
+        self.study.run()
+        self.study.clean()
+        self.study.value("solve8.threads", 10)
+        self.study.run()
+        self.assertEqual(self.study.read("solution8"), b"A by 10")
+        self.assertEqual(self.study.show("solution8")["run"]["inputs"]["threads"], "10")
+        self.assertEqual(self.study.show("solution8"), self.other.show("solution8"))
+
+    def test_an_interrupted_load_is_repeated(self):
+        self.other.value("more", 1)
+        with mock.patch.object(self.study.records, "_add", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.study.check()
+        self.assertEqual(self.study.listing(), self.other.listing())
+
+    def test_a_run_reports_what_changed_meanwhile(self):
+        self.write("solver.py", "raise SystemExit(1)")
+        work = praxic.engine.work
+
+        def slow(*args, **options):
+            work(*args, **options)
+            self.other.withdraw("matrix", "Wrong")
+
+        with mock.patch.object(praxic.engine, "work", slow):
+            self.assertEqual(self.study.run()["problems"]["solution8"]["state"], "unsupported")
+
+    def test_a_change_decides_on_the_latest_graph(self):
+        self.threads_claim()
+        with self.study.looking(), self.other.looking():
+            self.other.template("solve", "python3 -B {code:path} {matrix:path} {threads:value} {solution} {timing}",
+                                outputs=["solution", "timing"])
+            self.study.remove_template("solve")
+            self.assertIn("-B", self.study.template_spec("solve")["argv"])
+            self.other.remove("no-threads", cascade=True)
+            for late in (lambda: self.study.confirm("no-threads"), lambda: self.study.restore("no-threads")):
+                with self.assertRaisesRegex(Error, "no data named"):
+                    late()
+
+    def test_a_preview_inside_an_edit(self):
+        with self.study.edit():
+            self.study.claim("c", "Text")
+            self.study.ignore("threads", because="c", given={}, template="solve", preview=True)
+            self.assertEqual(self.study.records.rules, {})
+        self.assertIn("c", self.other.names())
 
     def test_every_view_is_fresh(self):
         self.study.verify()

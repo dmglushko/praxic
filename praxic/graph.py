@@ -8,15 +8,14 @@ operation that made it with the declared one.
 import json
 import os
 import re
-import sqlite3
 import time
 from collections import defaultdict
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 
 from .links import Links
-from .records import TEMPLATE, Records, consistent, exact, split
-from .store import Blobs, Error, digest, dumps, hash_file
+from .records import TEMPLATE, Records, change, consistent, exact, split
+from .store import Blobs, Digests, Error, digest, dumps
 
 # States, from the most to the least serious.
 WITHDRAWN = "withdrawn"
@@ -32,7 +31,6 @@ FINE = {CURRENT, ASSUMED}
 
 # How a resource changes what a command does. More memory or time does not.
 _COUNTED = {"cores": 1, "gpus": 0, "nodes": 1, "ranks": 1}  # with their defaults
-_CANNOT_WRITE = {sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN}
 
 _NAME = re.compile(r"[^\s{}=:,][^\s{}=,]*")
 
@@ -63,11 +61,12 @@ class Graph:
         self.blobs = Blobs(self.home / "blobs")
         self.records = Records(path)
         self.edit, self.looking = self.records.edit, self.records.looking
-        self.seen = {}  # file digests that a read-only study cannot store
+        self.digests = Digests(self.home / "digests.db")
         self._specs = {}  # {digest: template}, which cannot change
 
     def close(self):
         self.records.db.close()
+        self.digests.close()
 
     def __enter__(self):
         return self
@@ -166,10 +165,10 @@ class Graph:
             self.records.put_data(name, withdrawn=reason)
         return affected
 
+    @change
     def restore(self, name):
         self.data(name)
-        with self.edit():
-            self.records.put_data(name, withdrawn=None)
+        self.records.put_data(name, withdrawn=None)
 
     # Templates and operations ------------------------------------------------
 
@@ -464,6 +463,7 @@ class Graph:
                     self.records.drop_rule(one["id"])
                 self.records.drop_data(name)
 
+    @change
     def remove_template(self, name):
         """Allow no new operations. It disappears when no operation uses it any more."""
         spec = {k: v for k, v in self.template_spec(name).items() if k not in ("name", "about")}
@@ -669,27 +669,7 @@ class Graph:
         return run and run["digest"]
 
     def _file_digest(self, row):
-        full = self.root / row["path"]
-        try:
-            stat = full.stat()
-        except FileNotFoundError:
-            return None
-        stamp = f"{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
-        path, db = row["path"], self.records.db
-        old = db.execute("SELECT stamp, digest FROM seen WHERE path = ?", (path,)).fetchone()
-        for known in (old, self.seen.get(path)):
-            if known and known["stamp"] == stamp:
-                return known["digest"]
-        value = hash_file(full)
-        # A second edit within the clock's resolution would keep the same stamp.
-        if time.time() - stat.st_mtime > 2 and time.time() - stat.st_ctime > 2:
-            try:
-                db.execute("INSERT OR REPLACE INTO seen VALUES (?, ?, ?)", (path, stamp, value))
-            except sqlite3.OperationalError as exc:
-                if exc.sqlite_errorcode & 0xFF not in _CANNOT_WRITE:
-                    raise
-                self.seen[path] = {"stamp": stamp, "digest": value}
-        return value
+        return self.digests.of(self.root / row["path"])
 
     def recipe(self, op):
         """What an operation does, apart from its inputs: a command by digest, or its kind."""

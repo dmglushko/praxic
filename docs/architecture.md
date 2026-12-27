@@ -17,7 +17,7 @@
 ## Three kinds of records
 
 A study consists of **data**, **operations** and **rules**. `study.db` has one table for
-each, and one that only caches digests of files.
+each. `digests.db` next to it is only a cache for the digests of files.
 
 - **Data** is a name with contents.
 - **An operation** has something it does, inputs and outputs. It is *declared* or it has
@@ -69,9 +69,15 @@ template or one operation:
 | `given`, `pinned` | What the claim was made for, by name, and its contents and command then |
 | `marked` | 1 if `use` wrote it for an input marked with `irrelevant` |
 
-Declared records and rules are held in memory and written through to SQLite in the
-same transaction. Every change happens inside `edit`, which first takes in what other
-processes wrote. A public method sees one state of the graph from beginning to end.
+Declared records, rules and the operations that results came from are held in memory
+and written through to SQLite in the same transaction. Three rules keep memory right:
+
+- All of it is loaded in one transaction, or loaded again.
+- What decides about a change is read inside `edit`, which locks the database and
+  first takes in what other processes wrote.
+- A public method sees one state of the graph from beginning to end. After a long wait,
+  such as running commands, it has to ask for a newer one with `refresh(now=True)`.
+
 Inputs and outputs are names in JSON, so `Graph` checks that they exist, not SQLite.
 
 A `Links` object is one look at the graph. Its `edges(output)` has one entry per

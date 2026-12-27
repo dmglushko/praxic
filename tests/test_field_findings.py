@@ -275,14 +275,14 @@ class Findings(StudyCase):
         self.solver()
         self.study.run()
         os.utime(self.root / "matrix.txt", (1, 1))
-        real = praxic.graph.time.time
-        self.study.records.db.execute("DELETE FROM seen")
+        real = praxic.store.time.time
+        self.study.digests.db.execute("DELETE FROM seen")
         self.study.close()
         home = self.root / ".praxic"
         try:
             home.chmod(0o555)
             (home / "study.db").chmod(0o444)
-            with mock.patch.object(praxic.graph.time, "time", lambda: real() + 60):
+            with mock.patch.object(praxic.store.time, "time", lambda: real() + 60):
                 for command in (["status"], ["check"], ["trace", "solution4"], ["verify"],
                                 ["plan"], ["show", "solution4"], ["read", "solve4.threads"]):
                     if command[0] != "read":

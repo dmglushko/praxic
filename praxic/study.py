@@ -19,7 +19,7 @@ from .graph import (
     check_name,
 )
 from .links import Links
-from .records import TEMPLATE, consistent, exact, split
+from .records import TEMPLATE, change, consistent, exact, split
 from .store import Error, argument, digest, dumps, hash_file
 
 _HOLE = engine.HOLE
@@ -90,6 +90,7 @@ def irrelevant(source, *, because, given, outputs=None):
 class Study(Graph):
     # Execute ----------------------------------------------------------------
 
+    @change
     def template(self, name, command, *, outputs, inputs=None, resources=None, about=""):
         """Describe how to run something, without saying on what.
 
@@ -190,6 +191,7 @@ class Study(Graph):
                     raise Error(f"{port!r} is passed in two ways. Write it the same everywhere")
         return ports, {port: file for port, file in files.items() if file}
 
+    @change
     def use(self, template, *, inputs=None, outputs=None, name=None):
         """Create a real operation: this template, on this data, producing that data.
 
@@ -279,6 +281,7 @@ class Study(Graph):
         _keep_apart(names)
         return names, files
 
+    @change
     def clone(self, operation, name=None, *, inputs=None, outputs=None):
         """Use the same template again, with some inputs replaced.
 
@@ -361,7 +364,7 @@ class Study(Graph):
                 and before["inputs"]["reasoning"] == digest(reasoning)
             )
             if not same:
-                self._record_judgment(op, claim, who)
+                self._record_judgment(self._operation(name), claim, who)
         return {"claim": claim, "evidence_kept_exact": sorted(self._own_evidence(claim)), **self._outcome(claim)}
 
     def _own_evidence(self, claim):
@@ -369,6 +372,7 @@ class Study(Graph):
         links = Links(self)
         return {k for k in links.evidence(claim) if claim in links.claims(k)}
 
+    @change
     def confirm(self, claim, *, who=None):
         """Say that a claim still holds, with everything as it is now.
 
@@ -538,7 +542,8 @@ class Study(Graph):
     def _reuse(self, plan):
         with self.edit():
             for name, (run, because) in plan["reused"].items():
-                self.bind(name, run, because)
+                if self.producer(name) and self.records.run(run):  # else someone removed it since
+                    self.bind(name, run, because)
 
     def _needed(self, order, goals, settled, restore):
         """The operations to run, inputs first, and the data they are run for.
@@ -675,6 +680,7 @@ class Study(Graph):
             batch = self._batch(plan)
             start = time.monotonic()
             engine.work(batch, cores=cores, memory=memory)
+            self.records.refresh(now=True)
             report["seconds"] = round(time.monotonic() - start, 3)
             report["at_once"] = _most_at_once(engine.results(batch).values())
             part = self._import(batch)
@@ -817,6 +823,8 @@ class Study(Graph):
         if op is None or op["kind"] != "execute":
             return []
         changed, links, own, new = [], Links(self), self.own_names(op), self.records.run(run)
+        if new is None:
+            return []  # it would have been reused, but someone cleaned it away meanwhile
         for port, out in op["outputs"].items():
             old = self.run_of(out)
             if port not in made or (old and old["id"] == run):
@@ -1129,7 +1137,7 @@ class Study(Graph):
                 "same_content": None if None in keys else keys[0] == keys[1]}
 
     def verify(self):
-        """Read every copy that data or present results need and compare it with its digest."""
+        """Read every copy that data, templates or present results need and compare it with its digest."""
         copies = {r["content"]: name for name, r in self.records.data.items() if r["content"]}
         for name in self.names():
             if run := self.run_of(name):

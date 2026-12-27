@@ -4,7 +4,9 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import tempfile
+import time
 from pathlib import Path
 
 _CHUNK = 1 << 20
@@ -103,3 +105,43 @@ class Blobs:
         if digest(data) != key:
             raise Error(f"Stored copy {key[:12]} is damaged. Delete it and run again")
         return data
+
+
+class Digests:
+    """Remembers the digests of files that did not change since. Only a cache, safe to delete."""
+
+    def __init__(self, path):
+        self.memory = {}
+        try:
+            self.db = sqlite3.connect(path, timeout=1, isolation_level=None)
+            self.db.execute("CREATE TABLE IF NOT EXISTS seen (path TEXT PRIMARY KEY, stamp TEXT, digest TEXT)")
+        except sqlite3.Error:  # nobody may write here
+            self.db = None
+
+    def of(self, path):
+        """The digest of the present bytes, or None if there is no file."""
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            return None
+        key, stamp = str(path), f"{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
+        for known in (self.memory.get(key), self._ask("SELECT stamp, digest FROM seen WHERE path = ?", key)):
+            if known and known[0] == stamp:
+                self.memory[key] = known
+                return known[1]
+        value = hash_file(path)
+        # A second edit within the clock's resolution would keep the same stamp.
+        if time.time() - stat.st_mtime > 2 and time.time() - stat.st_ctime > 2:
+            self.memory[key] = stamp, value
+            self._ask("INSERT OR REPLACE INTO seen VALUES (?, ?, ?)", key, stamp, value)
+        return value
+
+    def _ask(self, sql, *args):
+        try:
+            return self.db and self.db.execute(sql, args).fetchone()
+        except sqlite3.Error:
+            return None
+
+    def close(self):
+        if self.db:
+            self.db.close()

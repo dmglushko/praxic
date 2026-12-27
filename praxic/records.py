@@ -9,11 +9,14 @@ now. One that happened refers to exact contents, so it never changes. Putting
 the present contents in place of the names turns the first into the second, and
 comparing the two says whether a result is up to date.
 
-Declared records are held in memory and written through to SQLite. Operations
-that happened stay in the database and are read when needed. Two rules keep the
-memory right: every change is made inside ``edit``, which first takes in what
-others wrote, and a method that looks at the graph sees one state of it from
-beginning to end, see ``looking``.
+Declared records are held in memory and written through to SQLite, together with
+the operations that results came from. Three rules keep the memory right:
+
+- Everything is loaded in one transaction, or loaded again.
+- What decides about a change is read inside ``edit``. It locks the database, and
+  first takes in what others wrote.
+- A method that only looks sees one state of the graph from beginning to end,
+  see ``looking``. After a long wait it has to ask for a newer one.
 """
 
 import functools
@@ -25,7 +28,7 @@ from contextlib import contextmanager
 
 from .store import Error
 
-VERSION = 7
+VERSION = 8
 SCHEMA = """
 CREATE TABLE data (
     name TEXT PRIMARY KEY,
@@ -43,7 +46,7 @@ CREATE TABLE data (
 ) STRICT;
 CREATE INDEX data_run ON data (run);
 CREATE TABLE operation (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,  -- never the id of one that was cleaned away
     name TEXT UNIQUE,       -- one that happened needs none, but importing twice must be harmless
     does TEXT NOT NULL,     -- declared: a template by name. Happened: its digest. Or judgment, lean, ...
     inputs TEXT NOT NULL,   -- {port: name of data}, or {port: digest[/file name]} once it happened
@@ -65,8 +68,6 @@ CREATE TABLE rule (
     CHECK (depends OR claim IS NOT NULL)
 ) STRICT;
 CREATE INDEX rule_claim ON rule (claim);
--- Not a record, only a cache: digests of files that did not change since.
-CREATE TABLE seen (path TEXT PRIMARY KEY, stamp TEXT NOT NULL, digest TEXT NOT NULL) STRICT;
 """
 _DATA = ("name", "kind", "path", "content", "run", "because", "lean", "about", "withdrawn")
 _RULE = ("id", "owner", "output", "input", "depends", "claim", "given", "pinned", "marked")
@@ -107,11 +108,14 @@ class Records:
         return self.db.execute("PRAGMA user_version").fetchone()[0]
 
     def _load(self):
-        self._seen = self._now()
+        """Read everything. Call it inside a transaction."""
+        self._seen = None  # if this is interrupted, the next look starts again
+        now = self._now()
         self.data, self.ops, self.rules = {}, {}, {}  # declared records, in the order of declaration
         self.makers, self.users = {}, {}  # {data: (operation, port)}, {data: {operation: None}}
         self.about = {}  # {operation or template: {id of a rule about it: None}}
-        self._runs = {}
+        self._runs = {row["id"]: row for row in self.db.execute(  # nobody can clean these away during a look
+            "SELECT * FROM operation WHERE id IN (SELECT run FROM data)")}
         self._rank = itertools.count()
         for row in self.db.execute("SELECT * FROM data ORDER BY rowid"):
             self.data[row["name"]] = {**dict(row), "because": json.loads(row["because"]), "rank": next(self._rank)}
@@ -119,14 +123,15 @@ class Records:
             self._add(_declared(row["name"], row["does"], json.loads(row["inputs"]), json.loads(row["outputs"])))
         for row in self.db.execute("SELECT * FROM rule ORDER BY id"):
             self._add_rule({**dict(row), **{k: json.loads(row[k]) for k in ("given", "pinned")}})
+        self._seen = now
 
     def _now(self):
         return self.db.execute("PRAGMA data_version").fetchone()[0]
 
-    def refresh(self):
-        """Take in what another process wrote, unless someone is still looking."""
-        if not self._depth and not self.db.in_transaction and self._seen != self._now():
-            self.db.execute("BEGIN")  # so that all tables are read in the same state
+    def refresh(self, *, now=False):
+        """Take in what another process wrote. Not during a look, unless it asks for it with ``now``."""
+        if (now or not self._depth) and not self.db.in_transaction and self._seen != self._now():
+            self.db.execute("BEGIN")
             try:
                 self._load()
             finally:
@@ -146,24 +151,33 @@ class Records:
     def edit(self, *, pretend=False):
         """Keep all changes in the block, or none. Blocks can nest. ``pretend`` always undoes them."""
         if self.db.in_transaction:
-            if pretend:
-                raise Error("Cannot preview in the middle of a change")
-            yield
+            if not pretend:
+                yield
+                return
+            self.db.execute("SAVEPOINT pretend")
+            try:
+                yield
+            finally:
+                self.db.execute("ROLLBACK TO pretend")
+                self.db.execute("RELEASE pretend")
+                self._load()
             return
         self.db.execute("BEGIN IMMEDIATE")
+        done = False
         try:
             if self._version() and self._seen != self._now():
                 self._load()
             yield
-            self.db.execute("ROLLBACK" if pretend else "COMMIT")
-        except BaseException:
-            if self.db.in_transaction:
-                self.db.execute("ROLLBACK")
-            pretend = True
-            raise
+            if not pretend:
+                self.db.execute("COMMIT")
+                done = True
         finally:
-            if pretend and self._version():
-                self._load()
+            if not done:
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
+                self._seen = None
+                if self._version():
+                    self.refresh(now=True)
 
     def _change(self, sql, *args):
         assert self.db.in_transaction, "Change records only inside edit()"
@@ -240,10 +254,10 @@ class Records:
     # Operations that happened
 
     def run(self, key):
-        if key not in self._runs:
-            self._runs[key] = _happened(
-                self.db.execute("SELECT * FROM operation WHERE id = ?", (key,)).fetchone())
-        return self._runs[key]
+        run = self._runs.get(key) or self.db.execute("SELECT * FROM operation WHERE id = ?", (key,)).fetchone()
+        if isinstance(run, sqlite3.Row):
+            run = self._runs[key] = _happened(run)
+        return run
 
     def runs(self, does):
         """Everything that happened with this exact command, oldest first."""
@@ -261,7 +275,8 @@ class Records:
             name, does, *map(json.dumps, (inputs, outputs, facts))).lastrowid
 
     def drop_unused_runs(self):
-        self._runs = {}
+        used = {row["run"] for row in self.data.values()}
+        self._runs = {key: run for key, run in self._runs.items() if key in used}
         return self._change(
             "DELETE FROM operation WHERE happened IS NOT NULL "
             "AND id NOT IN (SELECT run FROM data WHERE run IS NOT NULL)").rowcount
@@ -276,6 +291,15 @@ def _happened(row):
     facts = json.loads(row["happened"])
     return {"id": row["id"], "recipe": row["does"], "inputs": json.loads(row["inputs"]),
             "outputs": json.loads(row["outputs"]), "facts": facts, "finished": facts.pop("finished")}
+
+
+def change(method):
+    """Run a method inside ``edit``, so what it reads cannot change before it writes."""
+    @functools.wraps(method)
+    def locked(self, *args, **options):
+        with self.edit():
+            return method(self, *args, **options)
+    return locked
 
 
 def consistent(cls):

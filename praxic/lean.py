@@ -222,6 +222,7 @@ def check(study, folder, *, proves=None):
         r for r in known.values()
         if r["category"] == "theorem" and not r["hidden"] and r["module"] != MODULE
     ]
+    study.records.refresh(now=True)  # compiling can take long
     before = _recorded(study, _relative(study, folder))
     for theorem, run in before.items():  # keep what an earlier check was told
         if run["facts"]["stated"] and any(t["name"] == theorem for t in theorems):
@@ -371,12 +372,15 @@ class _Recorder:
         """Theorems that left the project support nothing. Drop what only served them."""
         study, gone = self.study, sorted(before.keys() - done.keys())
         for name in gone:
-            study._drop_op(before[name]["operation"])
+            if before[name]["operation"] in study.records.ops:
+                study._drop_op(before[name]["operation"])
         aside = {n for run in before.values() for n in run["facts"]["introduced"]}
         aside |= {run["claim"] for run in before.values() if not run["facts"]["stated"]}
         records = study.records
+        reasons = {rule["claim"] for rule in records.rules.values()}
         for name in aside:
             row = study._find(name)
-            if row and row["kind"] == "claim" and not records.users.get(name) and name not in records.makers:
+            if row and row["kind"] == "claim" and not (
+                    records.users.get(name) or name in records.makers or name in reasons):
                 records.drop_data(name)
         return gone

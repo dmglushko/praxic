@@ -99,6 +99,15 @@ theorem goal : accurate := by unfold accurate; have := error_eq; grind
         self.assertNotIn("sensor", names)
         self.assertEqual(self.roots("accurate"), {"accurate"})
 
+    def test_a_theorem_that_is_gone_can_still_be_a_reason(self):
+        s = self.study
+        s.lean_check("proof")
+        s.template("t", "cp {x:path} {o}", outputs=["o"])
+        s.ignore("x", because="quick", given={}, template="t")
+        self.write("proof/Main.lean", self.MAIN.replace("theorem quick", "theorem fast").replace("⟨small, quick⟩", "⟨small, fast⟩"))
+        self.assertIn("quick", s.lean_check("proof")["gone"])
+        self.assertEqual(s.show("quick")["state"], "assumed")
+
     def test_a_proof_replaces_a_judgment(self):
         s = self.study
         s.judge("fine", reasoning="Looks fine", evidence=["error"], who="Ada")
