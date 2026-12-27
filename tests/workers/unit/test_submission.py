@@ -102,6 +102,22 @@ echo "$name" >> "$PWD/names"
         self.assertEqual(report["jobs"], {"33": "PENDING"})
         self.assertTrue(batch.exists())
 
+    def test_job_arrays_are_refused_and_old_array_tasks_keep_a_batch_live(self):
+        for option in ("--array=0-1", "-a", "-a0-1", "--arr=0-1"):
+            with self.assertRaisesRegex(Error, "--jobs"):
+                self.study.submit(extra=[option])
+        self.assertEqual(engine.batches(self.study.home), [])
+        batch = self.batch()
+        (batch / "jobs.json").write_text('["41"]')
+        self.script("squeue", "echo '41_0 RUNNING'\necho '41_[1-2] PENDING'\necho '410 RUNNING'")
+        self.script("scancel", f'echo "$@" > {self.home}/cancelled')
+        report = self.study.collect()[batch.name]
+        self.assertEqual(report["jobs"], {"41_0": "RUNNING", "41_[1-2]": "PENDING"})
+        self.assertTrue(report["running"])
+        self.assertTrue(batch.exists())
+        self.study.cancel(batch.name)
+        self.assertEqual((self.home / "cancelled").read_text(), "41\n")
+
     def test_partial_refusal_points_to_the_accepted_job(self):
         self.script("sbatch", f"""
 if [ -e {self.home}/started ]; then echo 'no such partition' >&2; exit 1; fi

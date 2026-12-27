@@ -86,6 +86,8 @@ limits on CPUs, memory and concurrent jobs per user.
   `praxic_evidence/pool/budget.py`.
 - **Placement rules** are limited to amounts. You cannot ask for an exclusive
   node per command, a certain host, or the node that holds an earlier output.
+- **Slurm job arrays** cannot be submitted. Use `submit --jobs N` to run a
+  batch with several workers.
 - **Different job sizes** need separate submissions. Every job of one `submit`
   has the same size.
 - **Old workers** did not record which requested environment variables they

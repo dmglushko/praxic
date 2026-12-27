@@ -39,6 +39,18 @@ def _call(*argv):
     return done.stdout
 
 
+def check_extra(extra):
+    """These options affect how Praxic identifies jobs or checks reuse."""
+    for flag in extra:
+        key = flag.partition("=")[0]
+        if flag.startswith("-a") or key in ("--ar", "--arr", "--arra", "--array"):
+            raise Error("Slurm job arrays are unsupported. Use --jobs for multiple workers")
+        if flag.startswith("-J") or key == "--job-name":
+            raise Error("Praxic needs the Slurm job name to recover interrupted submissions")
+        if flag.startswith("-p") or key == "--partition":
+            raise Error("Use --partition directly so Praxic can check GPU reuse")
+
+
 def submit(
     batch, *, jobs=1, minutes=60, cores=None, memory=None, gpus=None, nodes=None,
     partition=None, account=None, qos=None, constraint=None, python=None, extra=(),
@@ -77,8 +89,6 @@ def submit(
         "--signal=B:USR1@30",
     ]
     supplied = {flag.partition("=")[0] for flag in extra}
-    if "--job-name" in supplied or any(flag.startswith("-J") for flag in extra):
-        raise Error("Praxic needs the Slurm job name to recover interrupted submissions")
     if not supplied.intersection({"--ntasks", "-n"}):
         options.append(f"--ntasks={size['nodes']}")
     if supplied.intersection({"--mem", "--mem-per-cpu", "--mem-per-gpu"}):
@@ -186,7 +196,7 @@ def status(batches, *, confirm_ended=False):
     for batch, ids in jobs.items():
         name = pending[batch]
         if name:
-            active = {j: queue[j] for j in names if names[j] == name}
+            active = {j.partition("_")[0]: queue[j] for j in names if names[j] == name}
             found = active or _accounting(batch, name)
             if len(found) == 1 and (active or next(iter(found.values())) in _ENDED):
                 ids.extend(found)
@@ -194,13 +204,16 @@ def status(batches, *, confirm_ended=False):
                 name = None
             elif confirm_ended and not active and all(state in _ENDED for state in found.values()):
                 name = None
-        result[batch] = {j: queue[j] for j in ids if j in queue}, name
+        # Earlier clients could submit arrays. An active element still owns
+        # the batch, even when squeue lists only IDs like 41_0 or 41_[1-3].
+        live = {j: state for j, state in queue.items() if j.partition("_")[0] in ids}
+        result[batch] = live, name
     return result
 
 
 def cancel(batch):
     known, pending = status([batch])[batch]
     if known:
-        _call("scancel", *known)
+        _call("scancel", *dict.fromkeys(j.partition("_")[0] for j in known))
     if pending:
         raise Error(f"Cancellation marked, but Slurm has not confirmed {pending}. Collect again later")

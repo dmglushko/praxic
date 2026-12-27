@@ -73,3 +73,10 @@ A PID can outlive its process while a parent waits to reap it, or be
 reassigned. Check the process state and start time in Linux procfs before
 reserving work for it. Signal zero accepted both cases. Revisit for hosts
 without procfs or with different PID namespaces for clients of one study.
+
+## R36. Request workers as individual jobs (2026-12-27)
+
+Raw array flags could make a live task disappear from collection because
+the queue listed only its element ID. Reject those flags and keep old
+batches live for their elements. Use `--jobs` until a study needs enough
+workers to justify tracking individual array tasks through recovery.

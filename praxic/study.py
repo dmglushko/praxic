@@ -798,9 +798,7 @@ class Study(Graph):
         """
         from .workers import slurm
 
-        if any(flag.partition("=")[0] == "--partition" or flag.startswith("-p")
-               for flag in allocation.get("extra", ())):
-            raise Error("Use --partition directly so Praxic can check GPU reuse")
+        slurm.check_extra(allocation.get("extra", ()))
         warnings = _check_collected(self._collect())
         plan = self._plan_and_reuse(*targets, fresh=fresh)
         report = {"batch": None, "reused": sorted(plan["reused"]), "jobs": [],

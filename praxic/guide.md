@@ -375,7 +375,8 @@ This releases the reservation and preserves any results and logs.
   amount counts as zero. GPU memory is separate.
 - `--extra=--exclusive` passes another option to `sbatch`. To supply Slurm's
   memory option yourself, omit both `--memory` and `-r memory`. In that case
-  the worker cannot account for memory.
+  the worker cannot account for memory. Use `--jobs N` for several workers.
+  Leave job names to Praxic and do not pass an array with `--extra`.
 - Check the partition's limit on running jobs per user. If it is one, share
   one worker among many short operations.
 - A command with several ranks or nodes starts through `srun`. Template
