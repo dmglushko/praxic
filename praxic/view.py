@@ -12,6 +12,11 @@ _LIMIT = 400
 
 def model(study):
     """Nodes and edges for drawing, with what tracing follows for each output."""
+    with study.looking():
+        return _model(study)
+
+
+def _model(study):
     rows = [study.data(n) for n in study.names()]
     states = study.states([r["name"] for r in rows])
     nodes, edges, outputs = [], {}, {}

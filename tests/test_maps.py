@@ -30,7 +30,7 @@ class MapCase(StudyCase):
             outputs=["solution", "timing"])
 
     def count(self, study=None, of=""):
-        return sum(op["rule"]["of"].startswith(of) for op in (study or self.study).operations("rule"))
+        return sum(r["owner"].startswith(of) for r in (study or self.study).records.rules.values())
 
     def cli(self, *argv, code=0):
         out, err = io.StringIO(), io.StringIO()

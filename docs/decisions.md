@@ -221,35 +221,36 @@ gets slow.
 
 Studies of an earlier format cannot be opened. Run their script again.
 
-## R16. Two kinds of records: data and operations (2026-12-27, experiment)
+## R16. Three kinds of records: data, operations and rules (2026-12-27, experiment)
 
 The graph had nine tables. The researcher found it too much: a graph that is a
 preview of the execution, runs and results stored next to it, and a separate
-structure that says which input matters. A software engineer they trust
-said that two or three types should be enough, but not how. This is an attempt, on the branch
+structure that says which input matters. A software engineer they trust said that two
+or three types should be enough, but not how. This is an attempt, on the branch
 `dm/two-types`.
 
 - **A run is an operation with contents in place of names.** The graph and its
   execution need the same fields, so they share one table.
 - **A template is data**, because the vision says that the program itself is data.
-- **"This input does not matter" is an operation**, and the program it was said
-  about is its input. "Made for another program" is then the ordinary question
-  whether what happened still fits, and confirming it means that it happens again.
+- **A result points to the operation that happened**, as other data points to a file.
+- **A rule stays a type of its own.** We first tried two types, with "this input does
+  not matter" as an operation on the claim and the program. It worked, but Neon,
+  asked as a judge, showed that this only hid the third type: in names that
+  nobody may see, and in a sentence that had to be parsed.
 - **SQLite stays**, for transactions and locks. The declared graph is held in
   memory, because following names there is simpler and faster than SQL.
 
-What it costs: SQLite no longer refuses a reference to something that is not
-there, so `Graph` has to. Opening a study reads the whole declared graph. And a rule
-is still treated specially when the map is worked out. It is stored
-like the rest, but the idea did not go away.
+What it costs: SQLite no longer refuses a reference to data that is not there, so
+`Graph` has to. Opening a study reads the whole declared graph, about 0.2 seconds for
+20,000 operations. The code is hardly shorter.
 
 We rejected a graph database. It stores nodes and edges, but the difficult
 part is comparing what was declared with what happened, and it does not help there.
-We rejected naming each operation by the hash of its inputs, as Nix does. It
-needs a third type for results that are equal although their inputs changed, and
-two measurements with equal inputs would become one.
+We rejected naming each operation by the hash of its inputs, as Nix does. Two
+measurements with equal inputs would become one.
 
-Studies of an earlier format cannot be opened. Run their script again.
+Look at this again if opening a large study gets slow. Studies of an earlier
+format cannot be opened. Run their script again.
 
 ## Deferred
 
@@ -278,3 +279,13 @@ Remove an entry when it is decided, and add a decision if it needs one.
   made for. A template could name its program and make that the default.
 - **Who confirmed** (2026-12-27). Confirming a claim without a judgment, after its
   program changed, leaves no name.
+- **Imported withdrawals stay** (2026-12-27). If a claim is restored in the original
+  study, importing again does not restore it here. Nothing records whether the
+  withdrawal came from there or was made here. Until then, call `praxic restore`.
+- **An error caught inside a larger edit** (2026-12-27). In Python, a failed step inside
+  `with study.edit():` that you catch can leave half of its changes. Let the error
+  end the block.
+- **Confirming a claim after an operation changed its program** (2026-12-27). If a rule was
+  made for one program and a clone uses another, `confirm` does not renew it,
+  because it looks at the data named in the rule. Say the rule again with
+  the new program.

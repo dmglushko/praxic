@@ -2,7 +2,7 @@
 
 | Module | Role |
 | --- | --- |
-| `records.py` | The two kinds of records, in memory and in SQLite |
+| `records.py` | The three kinds of records, in memory and in SQLite |
 | `graph.py` | Declaring, tracing, and whether results are up to date |
 | `links.py` | Which output depends on which input, worked out from statements |
 | `study.py` | Templates, judgments, planning, reuse and import of results |
@@ -14,9 +14,10 @@
 | `cli.py`, `text.py` | One command per method, and its short text |
 | `guide.md` | The guide, which `praxic guide` prints |
 
-## Two kinds of records
+## Three kinds of records
 
-A study consists of **data** and **operations**. `study.db` has one table for each.
+A study consists of **data**, **operations** and **rules**. `study.db` has one table for
+each, and one that only caches digests of files.
 
 - **Data** is a name with contents.
 - **An operation** has something it does, inputs and outputs. It is *declared* or it has
@@ -29,21 +30,12 @@ A study consists of **data** and **operations**. `study.db` has one table for ea
 | `outputs` | `{port: name of data}` | `{port: digest}` |
 | Changes | when you declare it again | never |
 
-A run is an operation with exact contents in place of the names. `Graph.pin` puts in
-the present ones. If that gives what happened, the result is up to date.
+- **A rule** says whether one output depends on one input, because of which claim.
 
-What used to be separate records are uses of these two:
-
-| | Is |
-| --- | --- |
-| Template | Data named `template NAME`, with the command as its contents |
-| Run | An operation that happened |
-| Which run a result came from | The contents of that data: a reference to the operation that happened |
-| "This input does not matter" | An operation, called a rule. Its inputs are the claim, the command and the program that the claim was made for |
-| Confirming a claim | The same rule happens again |
-
-Names that contain a space belong to Praxic. A researcher cannot choose them, and
-lists and traces leave them out.
+A run is an operation with exact contents in place of the names. If the present
+contents of the names give what happened, the result is up to date. A result points to
+the operation that happened and made it. A template is data, with the command as its
+contents. It is stored as `template NAME`, so it can have the same name as other data.
 
 There are three places for contents:
 
@@ -67,14 +59,20 @@ before it starts it, and checks then that each value is text.
 ## The graph
 
 Data has at most one producer. Whether an output depends on an input is worked out
-from the rules. What a rule does is a sentence, such as
-`ignore threads for solution of template solve`. It speaks for one output and one
-input of a template, or of one operation. `ignore` needs a claim. `depend` can have
-one that vouches for the input. When you declare a rule it happens at once, so the
-command and the contents of the program are pinned like the inputs of any run.
+from the rules. A row of `rule` speaks for one output and one input of its `owner`, a
+template or one operation:
 
-Declared records are kept in memory and written through to SQLite in the same
-transaction. Operations that happened are read when needed.
+| Column | Meaning |
+| --- | --- |
+| `depends` | 0 if the output does not depend on the input, otherwise 1 |
+| `claim` | Why. Needed for 0. For 1 it is a claim that vouches for the input |
+| `given`, `pinned` | What the claim was made for, by name, and its contents and command then |
+| `marked` | 1 if `use` wrote it for an input marked with `irrelevant` |
+
+Declared records and rules are held in memory and written through to SQLite in the
+same transaction. Every change happens inside `edit`, which first takes in what other
+processes wrote. A public method sees one state of the graph from beginning to end.
+Inputs and outputs are names in JSON, so `Graph` checks that they exist, not SQLite.
 
 A `Links` object is one look at the graph. Its `edges(output)` has one entry per
 input: the real input, what tracing follows (the claim or the input), whether
@@ -86,7 +84,7 @@ For each output and input:
 
 1. Rules of the operation replace those of its template. Without any, the
    output depends on the input.
-2. A claim counts if its rule happened with the same command and program, and
+2. A claim counts if its rule was made for the same command and program, and
    the output is not evidence for it. To ignore an input, the claim must also be
    `current` or `assumed`. A claim that vouches may be in any state, because
    that state then shows in the result.

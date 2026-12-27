@@ -1,6 +1,6 @@
 """The logical graph: data, operations, and which output depends on which input.
 
-Everything lives in two tables, see records.py. There is no log of edits.
+Everything lives in three tables, see records.py. There is no log of edits.
 Whether a result is up to date is worked out on request, by comparing the
 operation that made it with the declared one.
 """
@@ -15,7 +15,7 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 
 from .links import Links
-from .records import TEMPLATE, Records, exact, hidden, rule, split
+from .records import TEMPLATE, Records, consistent, exact, split
 from .store import Blobs, Error, digest, dumps, hash_file
 
 # States, from the most to the least serious.
@@ -48,6 +48,7 @@ def check_name(name):
     return name
 
 
+@consistent
 class Graph:
     FINE = FINE
 
@@ -61,7 +62,8 @@ class Graph:
             raise Error(f"No study in {self.root}. Create one with: praxic init")
         self.blobs = Blobs(self.home / "blobs")
         self.records = Records(path)
-        self.edit = self.records.edit
+        self.edit, self.looking = self.records.edit, self.records.looking
+        self.seen = {}  # file digests that a read-only study cannot store
         self._specs = {}  # {digest: template}, which cannot change
 
     def close(self):
@@ -76,8 +78,8 @@ class Graph:
     # Data -----------------------------------------------------------------
 
     def _find(self, name):
-        self.records.refresh()
-        return self.records.data.get(name)
+        row = self.records.data.get(name)
+        return None if row and row["kind"] == "template" else row
 
     def data(self, name):
         row = self._find(name)
@@ -87,13 +89,11 @@ class Graph:
 
     def names(self):
         """All data that a researcher named, in the order of declaration."""
-        self.records.refresh()
-        return [name for name in self.records.data if not hidden(name)]
+        return [name for name, row in self.records.data.items() if row["kind"] != "template"]
 
     def operations(self, *kinds):
-        """Declared operations, without the rules that Praxic keeps among them."""
-        self.records.refresh()
-        return [op for op in self.records.ops.values() if op["kind"] in (kinds or ("execute", "judgment", "lean"))]
+        """Declared operations, all or those of some kinds."""
+        return [op for op in self.records.ops.values() if not kinds or op["kind"] in kinds]
 
     def templates(self):
         return [n.removeprefix(TEMPLATE) for n, r in self.records.data.items() if r["kind"] == "template"]
@@ -103,9 +103,9 @@ class Graph:
         check_name(name)
         fields = {k: v for k, v in fields.items() if v is not None}
         if "path" in fields:
-            fields |= {"content": None, "stamp": None}
+            fields["content"] = None
         elif "content" in fields:
-            fields |= {"path": None, "stamp": None}
+            fields["path"] = None
         with self.edit():
             old = self._find(name)
             if old is None:
@@ -115,7 +115,7 @@ class Graph:
                 raise Error(f"{name!r} is already a {old['kind']}")
             elif kind != "claim" and self.producer(name):
                 raise Error(f"{name!r} is produced by an operation")
-            if old is None or any(old[k] != v for k, v in fields.items() if k != "stamp"):
+            if old is None or any(old[k] != v for k, v in fields.items()):
                 self.records.put_data(name, kind=kind, **fields)
         return name
 
@@ -168,14 +168,14 @@ class Graph:
 
     def restore(self, name):
         self.data(name)
-        self.records.put_data(name, withdrawn=None)
+        with self.edit():
+            self.records.put_data(name, withdrawn=None)
 
     # Templates and operations ------------------------------------------------
 
     def _operation(self, name):
-        self.records.refresh()
         op = self.records.ops.get(name)
-        if op is None or op["kind"] == "rule":
+        if op is None:
             raise Error(f"There is no operation named {name!r}")
         return op
 
@@ -201,8 +201,10 @@ class Graph:
         kind = "execute" if does.startswith(TEMPLATE) else does
         if old and old["kind"] != kind:
             raise Error(f"{name!r} is already a {old['kind']} operation")
-        for source in (*inputs.values(), *([does] if kind == "execute" else ())):
+        for source in inputs.values():
             self.data(source)  # nothing else keeps an operation from naming what is not there
+        if kind == "execute" and does not in self.records.data:
+            raise Error(f"There is no template named {does.removeprefix(TEMPLATE)!r}")
         known = {d: p for p, d in old["outputs"].items()} if old else {}
         for port, target in outputs.items():
             row = self.data(target)
@@ -213,12 +215,6 @@ class Graph:
             if row["path"] or row["kind"] == "file" and row["content"]:
                 raise Error(f"{target!r} is an existing file. Choose another name for the output")
         op = self.records.put_op(name, does, inputs, outputs)
-        if old and old["does"] != does:
-            for one in self.rules(name):  # compare them with the new command
-                rule_op = self.records.ops[one["name"]]
-                if one["claim"]:
-                    self.records.put_op(one["name"], rule_op["does"], {**rule_op["inputs"], "command": does},
-                                        rule_op["outputs"])
         for target in known:
             self._disown(target)
         self._drop_rules(name, inputs, outputs)
@@ -240,8 +236,8 @@ class Graph:
         for made in self.records.ops[name]["outputs"].values():
             self.records.put_data(made, run=None, because={})
         self.records.drop_op(name)
-        for one in list(self.records.about.get(name, ())):
-            self._drop_rule(one)
+        for one in self.records.rules_of(name):
+            self.records.drop_rule(one["id"])
 
     # What depends on what --------------------------------------------------------
 
@@ -278,33 +274,10 @@ class Graph:
         """Forget what an operation says about an input. Its template counts again."""
         with self.edit():
             _, _, made = self._place(input, None, operation, outputs)
-            for one in self.rules(operation):
+            for one in self.records.rules_of(operation):
                 if one["input"] == input and one["output"] in made:
-                    self._drop_rule(one["name"])
+                    self.records.drop_rule(one["id"])
         return self.map(operation=operation)
-
-    def rules(self, of):
-        """What was said about the inputs of an operation or a ``template NAME``.
-
-        ``run`` is when it was said, with the contents it was said about.
-        """
-        found = []
-        for name in self.records.about.get(of, ()):
-            op = self.records.ops[name]
-            row = self.records.data[name]
-            found.append({**op["rule"], "name": name, "marked": bool(row["about"]), "key": row["run"],
-                          "run": self.records.run(row["run"]) if row["run"] else None})
-        return found
-
-    def _drop_rule(self, name):
-        self.records.drop_op(name)
-        self.records.drop_data(name)
-
-    def _put_rule(self, *said, run=None, marked=False):
-        name, does, inputs = rule(*said)
-        self.records.put_data(name, kind="claim", run=run, about="marked by use" if marked else "")
-        self.records.put_op(name, does, inputs, {"claim": name})
-        return name
 
     def _place(self, input, template, operation, outputs):
         """(spec, operation, outputs) that a statement is about."""
@@ -328,14 +301,14 @@ class Graph:
 
     def _say(self, depends, input, because, given, template, operation, outputs, *, preview=False):
         if preview:
-            with self.records.pretend():
+            with self.edit(pretend=True):
                 return {"preview": True, **self._say(
                     depends, input, because, given, template, operation, outputs)}
-        outputs, _ = self._write(depends, input, because, given, template, operation, outputs)
+        outputs = self._write(depends, input, because, given, template, operation, outputs)
         return {"depends": bool(depends), **self._effect(input, because, template, operation, outputs)}
 
     def _write(self, depends, input, because, given, template, operation, outputs, *, marked=False):
-        """Declare the rules, and let them happen now. Returns (outputs, names of the rules)."""
+        """Write a rule for each output, with what the claim is made for as it is now."""
         with self.edit():
             spec, op, outputs = self._place(input, template, operation, outputs)
             claim = because and self.data(because)
@@ -343,39 +316,30 @@ class Graph:
                 raise Error(f"{because!r} is a {claim['kind']}. Only a claim can be the reason")
             if not depends and not claim:
                 raise Error("Say because of which claim")
-            sources = self._given(given, input, depends, spec, op) if claim else {}
-            of = operation or TEMPLATE + template
-            command = of if template else op["does"] if op["kind"] == "execute" else None
-            names = []
+            given = self._given(given, input, depends, spec, op) if claim else {}
+            owner = operation or TEMPLATE + template
             for output in outputs:
-                said = depends, input, output, of, because, command, sources
-                name = rule(*said)[0]
-                for one in self.rules(of):
-                    if ((one["output"], one["input"]) == (output, input) and one["name"] != name
-                            and (claim is None or one["claim"] is None or one["depends"] != bool(depends))):
-                        self._drop_rule(one["name"])
-                names.append(name)
-                if name in self.records.ops:
+                rule, same = {"depends": depends, "claim": because, "given": given}, None
+                for one in self.records.rules_of(owner):
+                    if (one["output"], one["input"]) != (output, input):
+                        continue
+                    if all(one[k] == v for k, v in rule.items()):
+                        same = one
+                    elif claim is None or one["claim"] is None or one["depends"] != depends:
+                        self.records.drop_rule(one["id"])
+                if same:
                     # Saying it again, as a script does, is not a new look at the claim.
-                    if not marked:
-                        self.records.put_data(name, about="")
+                    self.records.put_rule(id=same["id"], marked=min(same["marked"], marked))
                 elif claim or op:
-                    self._put_rule(*said, marked=marked)
-                    if claim:
-                        self._happen(name)
-        return outputs, names
+                    self.records.put_rule(owner=owner, output=output, input=input, **rule, marked=int(marked),
+                                          pinned=self._pins(owner, given) if claim else {})
+        return outputs
 
-    def _happen(self, name, facts=None):
-        """Record that a declared operation happened, with its inputs as they are now."""
-        op = self.records.ops[name]
-        run = self.record(op["does"], self.pin(op), {"claim": digest(op["does"])}, facts or {})
-        self.records.put_data(name, run=run)
-
-    def pin(self, op):
-        """The inputs of a declared operation as exact contents: what it would use now."""
-        own = self.own_names(op)
-        return {p: exact((row := self._find(d)) and self.digest_of(row), own.get(p))
-                for p, d in op["inputs"].items()}
+    def _pins(self, owner, given):
+        """What a claim is made for, as it is now: the command as '', and the given inputs."""
+        command = self.recipe(self.records.ops[owner]) if owner in self.records.ops else (
+            self._recipe(self.records.data[owner]))
+        return {"": command, **{p: (row := self._find(d)) and self.digest_of(row) for p, d in given.items()}}
 
     def _given(self, given, input, depends, spec, op):
         """{input: data} that a claim is made for."""
@@ -425,10 +389,10 @@ class Graph:
     def _drop_rules(self, of, inputs, outputs):
         """Forget what was said about inputs or outputs that are gone."""
         folders = {p.partition("/")[0] + "/" for p in inputs if "/" in p}
-        for one in self.rules(of):
+        for one in self.records.rules_of(of):
             if (one["input"] not in {*inputs, *folders} or one["output"] not in outputs
                     or not one["given"].keys() <= set(inputs)):
-                self._drop_rule(one["name"])
+                self.records.drop_rule(one["id"])
 
     def map(self, name=None, *, template=None, operation=None):
         """Which output depends on which input, as a table.
@@ -442,7 +406,7 @@ class Graph:
                 if maker is None:
                     raise Error(f"Nothing produces {name!r}, so it has no map")
                 operation = maker["name"]
-            elif self._find(TEMPLATE + name):
+            elif TEMPLATE + name in self.records.data:
                 template = name
             else:
                 operation = name
@@ -481,14 +445,12 @@ class Graph:
     def _outdated(self, claim=None):
         """Rules that were made for contents or a command that have changed since."""
         found = []
-        for op in self.operations("rule"):
-            if (because := op["rule"]["claim"]) is None or claim not in (None, because):
+        for one in self.records.rules.values():
+            if one["claim"] is None or claim not in (None, one["claim"]):
                 continue
-            now, then = self.pin(op), self.run_of(op["name"])["inputs"]
-            if None in now.values():
-                continue  # nothing to look at. Say it again for something that exists
-            if any(now[p] != then.get(p) for p in now if p != "because"):
-                found.append(op)
+            now = self._pins(one["owner"], one["given"])
+            if None not in now.values() and now != one["pinned"]:  # without contents there is nothing to look at
+                found.append({**one, "pinned": now})
         return found
 
     # Removing ------------------------------------------------------------------------
@@ -497,17 +459,17 @@ class Graph:
         """Of these templates, a removed one goes for good with its last operation."""
         for name in names:
             row = self.records.data.get(name)
-            if row and row["withdrawn"] and all(op["does"] != name for op in self.records.ops.values()):
-                for one in list(self.records.about.get(name, ())):
-                    self._drop_rule(one)
+            if row and self._spec(row).get("deleted") and all(op["does"] != name for op in self.records.ops.values()):
+                for one in self.records.rules_of(name):
+                    self.records.drop_rule(one["id"])
                 self.records.drop_data(name)
 
     def remove_template(self, name):
         """Allow no new operations. It disappears when no operation uses it any more."""
-        self.template_spec(name)
+        spec = {k: v for k, v in self.template_spec(name).items() if k not in ("name", "about")}
         users = [op["name"] for op in self.operations("execute") if op["does"] == TEMPLATE + name]
         with self.edit():
-            self.records.put_data(TEMPLATE + name, withdrawn="removed")
+            self.records.put_data(TEMPLATE + name, content=self.blobs.put(json.dumps({**spec, "deleted": True})))
             self._sweep_templates([TEMPLATE + name])
         return {"template": name, "kept_for": users}
 
@@ -518,8 +480,8 @@ class Graph:
             if self._find(name) is None:
                 self._operation(name)
             while todo:
-                if (key := todo.pop()) in doomed or hidden(key):
-                    continue  # rules are treated below
+                if (key := todo.pop()) in doomed:
+                    continue
                 if row := records.data.get(key):
                     doomed[key] = row["kind"]
                     maker = records.makers.get(key)
@@ -528,18 +490,17 @@ class Graph:
                     doomed[key] = "operation"
                     # Claims outlive their judgment or proof and become assumptions.
                     todo += [d for d in records.ops[key]["outputs"].values() if records.data[d]["kind"] != "claim"]
-            reasons = [op["rule"] | {"name": op["name"]} for op in self.operations("rule")
-                       if op["rule"]["claim"] in doomed and op["rule"]["of"] not in doomed]
+            reasons = [r for r in records.rules.values() if r["claim"] in doomed and r["owner"] not in doomed]
             if reasons and not cascade:
-                raise Error(f"{name!r} is a reason in the map of {reasons[0]['of'].removeprefix(TEMPLATE)!r}")
+                raise Error(f"{name!r} is a reason in the map of {reasons[0]['owner'].removeprefix(TEMPLATE)!r}")
             if len(doomed) > 1 and not cascade:
                 raise Error(f"This also removes {', '.join(sorted(n for n in doomed if n != name))}")
             for one in reasons:
-                marked = bool(records.data[one["name"]]["about"])
-                self._drop_rule(one["name"])
-                if one["of"] in records.ops:
+                if one["owner"] in records.ops:
                     # Without its claim an operation's own statement still replaces the template's.
-                    self._put_rule(True, one["input"], one["output"], one["of"], None, None, {}, marked=marked)
+                    records.put_rule(id=one["id"], depends=1, claim=None, given={}, pinned={})
+                else:
+                    records.drop_rule(one["id"])
             gone = [k for k, kind in doomed.items() if kind == "operation"]
             used = {records.ops[key]["does"] for key in gone}
             for key in gone:
@@ -699,8 +660,6 @@ class Graph:
         """The digest of the current bytes, or None if there are none yet."""
         if row["path"]:
             return self._file_digest(row)
-        if row["kind"] == "template":
-            return self._recipe(row)
         if row["kind"] == "claim" and row["lean"]:  # its formal statement counts too
             text = self.contents(row)
             return text and digest(f"{text}\n{row['lean']}")
@@ -716,23 +675,25 @@ class Graph:
         except FileNotFoundError:
             return None
         stamp = f"{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
-        known = (self.records.data[row["name"]]["stamp"] or "").split(" ")
-        if known[0] == stamp:
-            return known[1]
+        path, db = row["path"], self.records.db
+        old = db.execute("SELECT stamp, digest FROM seen WHERE path = ?", (path,)).fetchone()
+        for known in (old, self.seen.get(path)):
+            if known and known["stamp"] == stamp:
+                return known["digest"]
         value = hash_file(full)
         # A second edit within the clock's resolution would keep the same stamp.
         if time.time() - stat.st_mtime > 2 and time.time() - stat.st_ctime > 2:
             try:
-                self.records.put_data(row["name"], stamp=f"{stamp} {value}")
+                db.execute("INSERT OR REPLACE INTO seen VALUES (?, ?, ?)", (path, stamp, value))
             except sqlite3.OperationalError as exc:
                 if exc.sqlite_errorcode & 0xFF not in _CANNOT_WRITE:
                     raise
-                self.records.data[row["name"]]["stamp"] = f"{stamp} {value}"
+                self.seen[path] = {"stamp": stamp, "digest": value}
         return value
 
     def recipe(self, op):
         """What an operation does, apart from its inputs: a command by digest, or its kind."""
-        return self.digest_of(self.data(op["does"])) if op["kind"] == "execute" else op["does"]
+        return self._recipe(self.records.data[op["does"]]) if op["kind"] == "execute" else op["does"]
 
     def _recipe(self, row):
         """The digest of what matters in a template.
@@ -755,20 +716,20 @@ class Graph:
         return self._specs[row["content"]]
 
     def template_spec(self, name):
-        row = self._find(TEMPLATE + name)
+        row = self.records.data.get(TEMPLATE + name)
         if row is None:
             raise Error(f"There is no template named {name!r}")
         spec = self._spec(row)
         return {
             "name": name,
             "about": row["about"],
-            **({"deleted": True} if row["withdrawn"] else {}),
+            **({"deleted": True} if spec.get("deleted") else {}),
             **{k: spec[k] for k in ("argv", "inputs", "files", "outputs", "resources")},
         }
 
     def spec_of(self, op):
         """The template that a command uses."""
-        return self._spec(self.data(op["does"]))
+        return self._spec(self.records.data[op["does"]])
 
     def differences(self, key, op, run, links=None):
         """Why an operation that happened no longer matches the declared one."""

@@ -276,7 +276,7 @@ class Findings(StudyCase):
         self.study.run()
         os.utime(self.root / "matrix.txt", (1, 1))
         real = praxic.graph.time.time
-        self.study.records.db.execute("UPDATE data SET stamp = NULL")
+        self.study.records.db.execute("DELETE FROM seen")
         self.study.close()
         home = self.root / ".praxic"
         try:

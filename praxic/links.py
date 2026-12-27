@@ -6,8 +6,6 @@ is worked out from them on request, so there is no copy that can be wrong.
 
 from typing import NamedTuple
 
-from .records import TEMPLATE
-
 
 class Edge(NamedTuple):
     port: str
@@ -27,7 +25,6 @@ class Links:
         self.shallow = shallow  # take what lies further up as it is
         self.known = {}  # {data: its state}, filled by Graph.states
         self._memo = {}
-        graph.records.refresh()
 
     def _once(self, kind, key, work):
         if (kind, key) not in self._memo:
@@ -62,7 +59,7 @@ class Links:
 
     def _rules(self, of):
         found = {}
-        for row in self.graph.rules(of):
+        for row in self.graph.records.rules_of(of):
             found.setdefault((row["output"], row["input"]), []).append(row)
         return found
 
@@ -139,19 +136,19 @@ class Links:
     def _objection(self, data, op, row):
         """Why a claim does not count for this output, or None.
 
-        The rule happened with exact contents, like any run. It speaks for
-        this operation if the operation has the same ones.
+        A rule is made for exact contents, and speaks for this operation if
+        the operation has the same ones.
         """
-        claim, then = row["claim"], row["run"]["inputs"]
+        claim, then = row["claim"], row["pinned"]
         if data in self.evidence(claim):
             return "this result is evidence for it"
-        if then.get("command") != (self.graph.recipe(op) if op["does"].startswith(TEMPLATE) else None):
+        if then[""] != self.graph.recipe(op):
             return "the command changed since"
         for port in row["given"]:
             now = self.digest(op["inputs"][port])
             if now is None:
                 return f"{port} has no contents yet"
-            if now != then[f"given {port}"]:
+            if now != then[port]:
                 return f"it was made for another {port}"
         if row["depends"]:
             return None  # the claim is a reason to trust the input. Its state shows in the result
@@ -171,13 +168,9 @@ class Links:
 
     def users(self, data):
         """[(output, edge)] for every output that gets this data or follows it."""
-        graph, ops = self.graph, {}
-        for name in graph.records.users.get(data, ()):
-            op = graph.records.ops[name]
-            if op["kind"] != "rule":
-                ops[name] = op
-            elif op["rule"]["claim"] == data:
-                of = op["rule"]["of"]
-                ops |= {o["name"]: o for o in graph.operations() if of in (o["name"], o["does"])}
+        records = self.graph.records
+        ops = {name: records.ops[name] for name in records.users.get(data, ())}
+        if owners := {one["owner"] for one in records.rules.values() if one["claim"] == data}:
+            ops |= {op["name"]: op for op in records.ops.values() if {op["name"], op["does"]} & owners}
         made = {d: None for op in ops.values() for d in op["outputs"].values()}
         return [(o, e) for o in made for e in self.edges(o) if data in (e.input, e.follows)]

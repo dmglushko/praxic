@@ -1,6 +1,7 @@
-"""The two kinds of records that a study consists of, and nothing else.
+"""The three kinds of records that a study consists of.
 
-**Data** is a name with contents. **An operation** turns inputs into outputs.
+**Data** is a name with contents. **An operation** turns inputs into outputs. **A
+rule** says whether one output depends on one input, and because of which claim.
 
 An operation is *declared* or it has *happened*. Both have the same fields. A
 declared one refers to data by name, so it means whatever those names stand for
@@ -8,20 +9,15 @@ now. One that happened refers to exact contents, so it never changes. Putting
 the present contents in place of the names turns the first into the second, and
 comparing the two says whether a result is up to date.
 
-Everything else is one of these two:
-
-- A template is data, as any other program.
-- A run is an operation that happened.
-- "Threads do not matter for the solution, because of this claim" is an operation.
-  It takes the claim, the command and the program it was said about. When
-  it happened, these were pinned like the inputs of any run.
-
-Praxic gives such records names with a space, which no researcher can choose.
-
 Declared records are held in memory and written through to SQLite. Operations
-that happened stay in the database and are read when needed.
+that happened stay in the database and are read when needed. Two rules keep the
+memory right: every change is made inside ``edit``, which first takes in what
+others wrote, and a method that looks at the graph sees one state of it from
+beginning to end, see ``looking``.
 """
 
+import functools
+import inspect
 import itertools
 import json
 import sqlite3
@@ -29,7 +25,7 @@ from contextlib import contextmanager
 
 from .store import Error
 
-VERSION = 6
+VERSION = 7
 SCHEMA = """
 CREATE TABLE data (
     name TEXT PRIMARY KEY,
@@ -43,7 +39,6 @@ CREATE TABLE data (
     lean TEXT,                            -- optional Lean proposition of a claim
     about TEXT NOT NULL DEFAULT '',
     withdrawn TEXT,                       -- the reason, or NULL
-    stamp TEXT,                           -- cache: the digest of the file at `path`, and when it holds
     CHECK (path IS NULL OR content IS NULL)
 ) STRICT;
 CREATE INDEX data_run ON data (run);
@@ -56,14 +51,26 @@ CREATE TABLE operation (
     happened TEXT           -- when, where and how, or who judged. NULL if only declared
 ) STRICT;
 CREATE INDEX operation_does ON operation (does) WHERE happened IS NOT NULL;
+-- Without a rule an output depends on an input. See links.py.
+CREATE TABLE rule (
+    id INTEGER PRIMARY KEY,
+    owner TEXT NOT NULL,        -- a declared operation, or a template for all that use it
+    output TEXT NOT NULL,
+    input TEXT NOT NULL,
+    depends INTEGER NOT NULL CHECK (depends IN (0, 1)),
+    claim TEXT REFERENCES data,  -- why not, or why the input can be trusted
+    given TEXT NOT NULL,        -- {port: name of data} that the claim was made for
+    pinned TEXT NOT NULL,       -- {port: digest} of these when it was said, and of the command as ''
+    marked INTEGER NOT NULL,    -- 1: written by use(), for an input marked irrelevant
+    CHECK (depends OR claim IS NOT NULL)
+) STRICT;
+CREATE INDEX rule_claim ON rule (claim);
+-- Not a record, only a cache: digests of files that did not change since.
+CREATE TABLE seen (path TEXT PRIMARY KEY, stamp TEXT NOT NULL, digest TEXT NOT NULL) STRICT;
 """
-_DATA = ("name", "kind", "path", "content", "run", "because", "lean", "about", "withdrawn", "stamp")
+_DATA = ("name", "kind", "path", "content", "run", "because", "lean", "about", "withdrawn")
+_RULE = ("id", "owner", "output", "input", "depends", "claim", "given", "pinned", "marked")
 TEMPLATE = "template "
-
-
-def hidden(name):
-    """Whether Praxic chose this name for a record of its own."""
-    return " " in name
 
 
 def exact(digest, file=None):
@@ -84,6 +91,8 @@ class Records:
         self.db = sqlite3.connect(path, timeout=30, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
+        self._depth = 0
+        self._seen = None  # the version of the database that is in memory
         if self._version() == 0:
             with self.edit():
                 if self._version() == 0:  # nobody else was faster
@@ -92,88 +101,106 @@ class Records:
                     self.db.execute(f"PRAGMA user_version = {VERSION}")
         if (version := self._version()) != VERSION:
             raise Error(f"This study uses format {version}, but Praxic expects {VERSION}")
-        self._load()
+        self.refresh()
 
     def _version(self):
         return self.db.execute("PRAGMA user_version").fetchone()[0]
 
     def _load(self):
-        self._seen = self.db.execute("PRAGMA data_version").fetchone()[0]
-        self.data, self.ops = {}, {}  # declared records by name, in the order of declaration
+        self._seen = self._now()
+        self.data, self.ops, self.rules = {}, {}, {}  # declared records, in the order of declaration
         self.makers, self.users = {}, {}  # {data: (operation, port)}, {data: {operation: None}}
-        self.about = {}  # {operation or template: {rule about it: None}}
+        self.about = {}  # {operation or template: {id of a rule about it: None}}
         self._runs = {}
         self._rank = itertools.count()
         for row in self.db.execute("SELECT * FROM data ORDER BY rowid"):
             self.data[row["name"]] = {**dict(row), "because": json.loads(row["because"]), "rank": next(self._rank)}
         for row in self.db.execute("SELECT * FROM operation WHERE happened IS NULL ORDER BY id"):
             self._add(_declared(row["name"], row["does"], json.loads(row["inputs"]), json.loads(row["outputs"])))
+        for row in self.db.execute("SELECT * FROM rule ORDER BY id"):
+            self._add_rule({**dict(row), **{k: json.loads(row[k]) for k in ("given", "pinned")}})
+
+    def _now(self):
+        return self.db.execute("PRAGMA data_version").fetchone()[0]
 
     def refresh(self):
-        """Take in what another process wrote."""
-        if not self.db.in_transaction and self._seen != self.db.execute("PRAGMA data_version").fetchone()[0]:
-            self._load()
+        """Take in what another process wrote, unless someone is still looking."""
+        if not self._depth and not self.db.in_transaction and self._seen != self._now():
+            self.db.execute("BEGIN")  # so that all tables are read in the same state
+            try:
+                self._load()
+            finally:
+                self.db.execute("COMMIT")
 
     @contextmanager
-    def edit(self):
-        """Keep all changes in the block, or none. Blocks can nest."""
+    def looking(self):
+        """See one state of the graph in the whole block. Only ``edit`` can move on to a newer one."""
+        self.refresh()
+        self._depth += 1
+        try:
+            yield
+        finally:
+            self._depth -= 1
+
+    @contextmanager
+    def edit(self, *, pretend=False):
+        """Keep all changes in the block, or none. Blocks can nest. ``pretend`` always undoes them."""
         if self.db.in_transaction:
+            if pretend:
+                raise Error("Cannot preview in the middle of a change")
             yield
             return
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            if hasattr(self, "_seen") and self._seen != self.db.execute("PRAGMA data_version").fetchone()[0]:
+            if self._version() and self._seen != self._now():
                 self._load()
             yield
+            self.db.execute("ROLLBACK" if pretend else "COMMIT")
         except BaseException:
-            self.db.execute("ROLLBACK")
-            if hasattr(self, "_seen"):
-                self._load()
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            pretend = True
             raise
-        self.db.execute("COMMIT")
-
-    @contextmanager
-    def pretend(self):
-        """Undo all changes in the block."""
-        self.db.execute("SAVEPOINT pretend")
-        try:
-            yield
         finally:
-            self.db.execute("ROLLBACK TO pretend")
-            self.db.execute("RELEASE pretend")
-            self._load()
+            if pretend and self._version():
+                self._load()
+
+    def _change(self, sql, *args):
+        assert self.db.in_transaction, "Change records only inside edit()"
+        return self.db.execute(sql, args)
 
     # Data
 
     def put_data(self, name, **fields):
         """Declare data, or change these fields of it."""
-        row = {**(self.data.get(name) or {**dict.fromkeys(_DATA), "name": name, "because": {}, "about": "",
-                                            "rank": next(self._rank)}),
-               **fields}
-        values = [json.dumps(row[k]) if k == "because" else row[k] for k in _DATA]
-        changes = ", ".join(f"{k} = excluded.{k}" for k in _DATA[1:])
-        self.db.execute(f"INSERT INTO data ({', '.join(_DATA)}) VALUES ({', '.join('?' * len(_DATA))}) "
-                        f"ON CONFLICT (name) DO UPDATE SET {changes}", values)
-        self.data[name] = row
-        return row
+        assert self.db.in_transaction, "Change records only inside edit()"
+        if name not in self.data:
+            self._change("INSERT INTO data (name, kind) VALUES (?, ?)", name, fields["kind"])
+            self.data[name] = {**dict.fromkeys(_DATA), "name": name, "because": {}, "about": "",
+                               "rank": next(self._rank)}
+        if fields:
+            values = [json.dumps(v) if k == "because" else v for k, v in fields.items()]
+            self._change(f"UPDATE data SET {', '.join(f'{k} = ?' for k in fields)} WHERE name = ?", *values, name)
+            self.data[name] = {**self.data[name], **fields}
+        return self.data[name]
 
     def drop_data(self, name):
-        self.db.execute("DELETE FROM data WHERE name = ?", (name,))
+        self._change("DELETE FROM data WHERE name = ?", name)
         del self.data[name]
 
     # Declared operations
 
     def put_op(self, name, does, inputs, outputs):
-        self.db.execute(
+        self._change(
             "INSERT INTO operation (name, does, inputs, outputs) VALUES (?, ?, ?, ?) ON CONFLICT (name) "
             "DO UPDATE SET does = excluded.does, inputs = excluded.inputs, outputs = excluded.outputs",
-            (name, does, json.dumps(inputs), json.dumps(outputs)))
+            name, does, json.dumps(inputs), json.dumps(outputs))
         if name in self.ops:
             self._forget(self.ops[name])
         return self._add(_declared(name, does, inputs, outputs))
 
     def drop_op(self, name):
-        self.db.execute("DELETE FROM operation WHERE name = ? AND happened IS NULL", (name,))
+        self._change("DELETE FROM operation WHERE name = ? AND happened IS NULL", name)
         self._forget(self.ops.pop(name))
 
     def _add(self, op):
@@ -182,8 +209,6 @@ class Records:
             self.makers[data] = op["name"], port
         for data in op["inputs"].values():
             self.users.setdefault(data, {})[op["name"]] = None
-        if op["kind"] == "rule":
-            self.about.setdefault(op["rule"]["of"], {})[op["name"]] = None
         return op
 
     def _forget(self, op):
@@ -191,8 +216,26 @@ class Records:
             self.makers.pop(data, None)
         for data in op["inputs"].values():
             self.users[data].pop(op["name"], None)
-        if op["kind"] == "rule":
-            self.about[op["rule"]["of"]].pop(op["name"], None)
+
+    # Rules
+
+    def put_rule(self, **fields):
+        """Add a rule, or change these fields of the one with this ``id``."""
+        row = {**self.rules.get(fields.get("id"), {}), **fields}
+        values = [json.dumps(row[k]) if k in ("given", "pinned") else row.get(k) for k in _RULE]
+        done = self._change(f"INSERT OR REPLACE INTO rule VALUES ({', '.join('?' * len(_RULE))})", *values)
+        self._add_rule({**row, "id": done.lastrowid})
+
+    def drop_rule(self, key):
+        self._change("DELETE FROM rule WHERE id = ?", key)
+        self.about[self.rules.pop(key)["owner"]].pop(key)
+
+    def rules_of(self, owner):
+        return [self.rules[key] for key in self.about.get(owner, ())]
+
+    def _add_rule(self, row):
+        self.rules[row["id"]] = row
+        self.about.setdefault(row["owner"], {})[row["id"]] = None
 
     # Operations that happened
 
@@ -213,23 +256,20 @@ class Records:
             old = self.db.execute("SELECT id FROM operation WHERE name = ?", (name,)).fetchone()
             if old:
                 return old[0]
-        return self.db.execute(
+        return self._change(
             "INSERT INTO operation (name, does, inputs, outputs, happened) VALUES (?, ?, ?, ?, ?)",
-            (name, does, *map(json.dumps, (inputs, outputs, facts)))).lastrowid
+            name, does, *map(json.dumps, (inputs, outputs, facts))).lastrowid
 
     def drop_unused_runs(self):
         self._runs = {}
-        return self.db.execute(
+        return self._change(
             "DELETE FROM operation WHERE happened IS NOT NULL "
             "AND id NOT IN (SELECT run FROM data WHERE run IS NOT NULL)").rowcount
 
 
 def _declared(name, does, inputs, outputs):
-    kind = ("execute" if does.startswith(TEMPLATE) else "rule" if hidden(does) else does)
-    op = {"name": name, "does": does, "kind": kind, "inputs": inputs, "outputs": outputs}
-    if kind == "rule":
-        op["rule"] = _parse(does, inputs)
-    return op
+    return {"name": name, "does": does, "kind": "execute" if does.startswith(TEMPLATE) else does,
+            "inputs": inputs, "outputs": outputs}
 
 
 def _happened(row):
@@ -238,25 +278,18 @@ def _happened(row):
             "outputs": json.loads(row["outputs"]), "facts": facts, "finished": facts.pop("finished")}
 
 
-# Rules ------------------------------------------------------------------------
-#
-# What a rule does is a sentence: "ignore threads for solution of template solve".
-# Its inputs are the claim and what the claim was made for.
+def consistent(cls):
+    """Make every public method see one state of the graph, whatever others write meanwhile."""
+    def wrap(method):
+        @functools.wraps(method)
+        def look(self, *args, **options):
+            if self.records._depth:
+                return method(self, *args, **options)
+            with self.records.looking():
+                return method(self, *args, **options)
+        return look
 
-
-def rule(depends, input, output, of, claim, command, given):
-    """(name, does, inputs) of the operation that says whether an input matters."""
-    does = f"{'depend' if depends else 'ignore'} {input} for {output} of {of}"
-    if claim is None:
-        return f"rule: {does}", does, {}
-    said = ",".join(f"{p}={d}" for p, d in sorted(given.items())) or "anything"
-    return (f"rule: {does} because {claim} given {said}", does,
-            {"because": claim, **({"command": command} if command else {}),
-             **{f"given {p}": d for p, d in given.items()}})
-
-
-def _parse(does, inputs):
-    verb, input, _, output, _, of = does.split(" ", 5)
-    return {"depends": verb == "depend", "input": input, "output": output, "of": of,
-            "claim": inputs.get("because"),
-            "given": {p[6:]: d for p, d in inputs.items() if p.startswith("given ")}}
+    for name, method in list(vars(cls).items()):
+        if not name.startswith("_") and name not in ("close", "edit") and inspect.isfunction(method):
+            setattr(cls, name, wrap(method))
+    return cls

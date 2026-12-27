@@ -19,7 +19,7 @@ from .graph import (
     check_name,
 )
 from .links import Links
-from .records import TEMPLATE, exact, hidden, split
+from .records import TEMPLATE, consistent, exact, split
 from .store import Error, argument, digest, dumps, hash_file
 
 _HOLE = engine.HOLE
@@ -86,6 +86,7 @@ def irrelevant(source, *, because, given, outputs=None):
     return Irrelevant(source, because, given, outputs)
 
 
+@consistent
 class Study(Graph):
     # Execute ----------------------------------------------------------------
 
@@ -151,7 +152,7 @@ class Study(Graph):
             spec = {"argv": argv, "inputs": ports, "files": files, "outputs": outputs, "resources": resources}
             # Unsorted, because the order of the inputs is the order of the map.
             self.records.put_data(TEMPLATE + name, kind="template", content=self.blobs.put(json.dumps(spec)),
-                                  about=about, withdrawn=None)
+                                  about=about)
             self._drop_rules(TEMPLATE + name, ports, outputs)
         return name
 
@@ -237,11 +238,14 @@ class Study(Graph):
 
     def _write_marks(self, name, marks):
         """Turn marked inputs into rules of this operation, and drop those of earlier marks."""
-        earlier = {one["name"] for one in self.rules(name) if one["marked"]}
+        for one in self.records.rules_of(name):
+            if one["marked"] == 1:
+                self.records.put_rule(id=one["id"], marked=2)
         for port, mark in marks.items():
-            earlier -= set(self._write(0, port, mark.because, mark.given, None, name, mark.outputs, marked=True)[1])
-        for one in earlier & self.records.ops.keys():
-            self._drop_rule(one)
+            self._write(0, port, mark.because, mark.given, None, name, mark.outputs, marked=1)
+        for one in self.records.rules_of(name):
+            if one["marked"] == 2:
+                self.records.drop_rule(one["id"])
 
     @staticmethod
     def _unfold(spec, inputs):
@@ -300,20 +304,14 @@ class Study(Graph):
         with self.edit():
             made = self.use(op["does"].removeprefix(TEMPLATE), name=name, inputs=given, outputs=outputs)
             new = self._operation(made["operation"])
-            own = {(one["output"], one["input"]) for one in self.rules(new["name"])}
-            for one in self.rules(operation):
+            own = {(one["output"], one["input"]) for one in self.records.rules_of(new["name"])}
+            for one in self.records.rules_of(operation):
                 # A mark belongs to the input, so it goes when that is replaced.
                 replaced = any(p == one["input"] or _slot((), p) == one["input"] for p in inputs or ())
                 if (one["output"], one["input"]) not in own and not (one["marked"] and replaced):
-                    self._copy_rule(one, new["name"], one["claim"], one["given"], one["key"])
+                    self.records.put_rule(**{**one, "id": None, "owner": new["name"]})
             self._drop_rules(new["name"], new["inputs"], new["outputs"])
         return made
-
-    def _copy_rule(self, one, of, claim, given, run):
-        """The same rule about another operation, as it was said then."""
-        command = of if hidden(of) else self.records.ops[of]["does"]
-        self._put_rule(one["depends"], one["input"], one["output"], of, claim,
-                       command if hidden(command) else None, given, run=run, marked=one["marked"])
 
     def _check_source(self, template, spec, port, row):
         """Refuse at once what cannot work. Later contents are checked before they are used."""
@@ -387,10 +385,10 @@ class Study(Graph):
             raise Error("A judgment needs the name of who judged")
         with self.edit():
             for one in outdated:
-                self._happen(one["name"], {"who": who} if who else None)
+                self.records.put_rule(id=one["id"], pinned=one["pinned"])
             if judged:
                 self._record_judgment(op, claim, who)
-        places = [one["rule"]["of"].removeprefix(TEMPLATE) for one in outdated]
+        places = [one["owner"].removeprefix(TEMPLATE) for one in outdated]
         return {"claim": claim, "renewed_for": list(dict.fromkeys(places)), **self._outcome(claim)}
 
     def _outcome(self, name):
@@ -864,9 +862,8 @@ class Study(Graph):
             runs = {r["name"]: run for r in rows if (run := other.run_of(r["name"]))}
             lacking = set()
             copies = {r["content"] for r in rows if r["content"]}
-            for name, run in runs.items():
-                if not hidden(name):
-                    copies |= {split(k)[0] for k in (*run["inputs"].values(), *run["outputs"].values())}
+            for run in runs.values():
+                copies |= {split(k)[0] for k in (*run["inputs"].values(), *run["outputs"].values())}
             for key in copies:
                 if not self.blobs.has(key):
                     if not other.blobs.has(key):
@@ -896,10 +893,11 @@ class Study(Graph):
 
         for row in rows:
             name = renamed(row["name"])
-            if hidden(row["name"]) and row["kind"] == "claim":
-                continue  # a rule, see below
             if row["kind"] == "template":
-                self.records.put_data(name, **{k: row[k] for k in ("kind", "content", "about")}, withdrawn=None)
+                # Removed ones too, but only for good once their operations are here.
+                spec = {k: v for k, v in other._spec(row).items() if k not in ("recipe", "deleted")}
+                self.records.put_data(name, kind="template", content=self.blobs.put(json.dumps(spec)),
+                                      about=row["about"])
                 continue
             if row["path"]:
                 path = Path(row["path"])
@@ -919,21 +917,19 @@ class Study(Graph):
             ops[op["name"]] = f"judge:{outputs['claim']}" if op["kind"] == "judgment" else renamed(op["name"])
             does = renamed(op["does"]) if op["kind"] == "execute" else op["does"]
             self._connect(ops[op["name"]], does, inputs, outputs)
-        for row in rows:  # only now, or a removed template would go before its operations come
-            if row["kind"] == "template" and row["withdrawn"]:
-                self.records.put_data(renamed(row["name"]), withdrawn=row["withdrawn"])
-        places = {**ops, **{r["name"]: renamed(r["name"]) for r in rows if r["kind"] == "template"}}
-        for there, here in places.items():
-            for one in self.rules(here):
-                self._drop_rule(one["name"])
-            for one in other.rules(there):
-                self._copy_rule(one, here, one["claim"] and renamed(one["claim"]),
-                                {p: renamed(d) for p, d in one["given"].items()},
-                                one["run"] and copied(one["run"]))
+        for row in rows:
+            if row["kind"] == "template":
+                self.records.put_data(renamed(row["name"]), content=row["content"])
+        owners = {**ops, **{r["name"]: renamed(r["name"]) for r in rows if r["kind"] == "template"}}
+        for there, here in owners.items():
+            for one in self.records.rules_of(here):
+                self.records.drop_rule(one["id"])
+            for one in other.records.rules_of(there):
+                self.records.put_rule(**{**one, "id": None, "owner": here, "claim": one["claim"] and renamed(one["claim"]),
+                                         "given": {p: renamed(d) for p, d in one["given"].items()}})
         for name, run in runs.items():
-            if not hidden(name):
-                self.bind(renamed(name), copied(run), {p: renamed(c) for p, c in run["because"].items()})
-        names = {renamed(r["name"]) for r in rows if not hidden(r["name"])}
+            self.bind(renamed(name), copied(run), {p: renamed(c) for p, c in run["because"].items()})
+        names = {renamed(r["name"]) for r in rows if r["kind"] != "template"}
         self._require_acyclic(names)
         return names
 
@@ -1017,7 +1013,7 @@ class Study(Graph):
         """Everything recorded about one piece of data, operation or template."""
         row = self._find(name)
         if row is None:
-            if self._find(TEMPLATE + name):
+            if TEMPLATE + name in self.records.data:
                 return {"template": self.template_spec(name)}
             op = self._operation(name)
             run = self.run_of(op["outputs"]["claim"]) if op["kind"] == "judgment" else None
@@ -1038,7 +1034,7 @@ class Study(Graph):
             if row[field]:
                 result[field] = row[field]
         result["digest"] = self.digest_of(row)
-        result["used_by"] = sorted(n for n in self.records.users.get(name, ()) if not hidden(n))
+        result["used_by"] = sorted(self.records.users.get(name, ()))
         if op:
             result["from"] = op["name"]
             if run := self.run_of(name):
@@ -1078,7 +1074,7 @@ class Study(Graph):
                 steps.append(f"look at the evidence of {name}, then: praxic confirm {name} --who YOU")
         outdated = {}
         for one in self._outdated():
-            claim = self.data(one["rule"]["claim"])
+            claim = self.data(one["claim"])
             if claim["withdrawn"] is None and check["problems"].get(claim["name"], {}).get("state") != REVIEW:
                 op = self.producer(claim["name"])
                 outdated[claim["name"]] = " --who YOU" if op and op["kind"] == "judgment" else ""
@@ -1179,7 +1175,7 @@ class Study(Graph):
             keys[run["digest"]] = name
             doomed.add(name)
         # Equal bytes are stored once, so other data may need the same copy.
-        for row in list(self.records.data.values()):
+        for row in map(self.data, self.names()):
             if row["name"] not in doomed and (key := self.digest_of(row)) in keys:
                 raise Error(
                     f"{keys[key]!r} and {row['name']!r} have equal bytes and share one stored copy. "
