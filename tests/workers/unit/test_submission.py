@@ -144,6 +144,28 @@ echo 41""")
         self.study.cancel(batch.name)
         self.assertEqual((self.home / "cancelled").read_text(), "41\n")
 
+    def test_an_old_submitter_lost_its_second_reply_after_saving_the_first(self):
+        batch = self.batch()
+        path = batch / "manifest.json"
+        old = json.loads(path.read_text())
+        old["tasks"] = old.pop("commands")
+        del old["format"]
+        path.write_text(json.dumps(old))
+        (batch / "job.sh").touch()
+        (batch / "jobs.json").write_text('["41"]')
+        self.script("squeue", f"""echo '42 PENDING praxic-{batch.name}'
+echo '43 RUNNING praxic-{batch.name}'
+echo '44 PENDING praxic-{batch.name}-other'""")
+        report = self.study.collect(batch.name)[batch.name]
+        self.assertTrue(report["running"])
+        self.assertEqual(report["jobs"], {"42": "PENDING", "43": "RUNNING"})
+        self.assertEqual(report["job_ids"], ["41", "42", "43"])
+        self.assertTrue((batch / "job.sh").is_file())
+        with self.assertRaisesRegex(Error, "still working"):
+            self.study.submit()
+        self.script("squeue", "")
+        self.assertEqual(self.study.collect()[batch.name]["job_ids"], ["41", "42", "43"])
+
     def test_partial_refusal_points_to_the_accepted_job(self):
         self.script("sbatch", f"""
 if [ -e {self.home}/started ]; then echo 'no such partition' >&2; exit 1; fi

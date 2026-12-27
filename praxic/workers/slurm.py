@@ -195,6 +195,14 @@ def status(batches, *, confirm_ended=False):
     result = {}
     for batch, ids in jobs.items():
         name = pending[batch]
+        if (ids or name) and "format" not in engine.load(batch):
+            # Old submitters used the same job name for every worker. Even
+            # after an ID was saved, another reply could have gone missing.
+            active = {j.partition("_")[0] for j in names if names[j] == f"praxic-{batch.name}"}
+            if active.difference(ids):
+                ids.extend(sorted(active.difference(ids)))
+                _save(batch / "jobs.json", ids)
+                name = None
         if name:
             active = {j.partition("_")[0]: queue[j] for j in names if names[j] == name}
             found = active or _accounting(batch, name)

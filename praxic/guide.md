@@ -346,7 +346,9 @@ client collected it. Without a name, `collect` looks only at batches still in
 If `submit` stops before printing a job ID, run `praxic status` and
 `praxic --json collect BATCH` on the same cluster. Praxic saves the job name
 before asking Slurm and tries to recover the ID from the queue or accounting
-records. A partial submission can still have running jobs.
+records. A partial submission can still have running jobs. For older
+batches, collection also checks for live jobs with the original batch name
+even when some job IDs were saved.
 
 An `unconfirmed` name means the request might have reached Slurm. Praxic
 imports completed work, keeps the batch open and reports `running` until

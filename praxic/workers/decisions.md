@@ -57,6 +57,10 @@ queue alone cannot prove rejection. Keep uncertain batches until resolved
 and check the queue for all selected batches before archiving any. Revisit
 if Slurm provides a request identifier with a definitive outcome.
 
+Old batches gave all workers the same job name. The first saved ID cannot
+rule out a lost reply for a later job. Add all exact matches from the live
+queue to the recorded IDs before deciding whether an old batch has ended.
+
 ## R34. Pin the worker and check its execution settings (2026-12-27)
 
 A checkout in the submitting directory could take precedence over the
