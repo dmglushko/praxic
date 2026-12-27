@@ -36,10 +36,10 @@ def submit(
     operation, with 2048 MiB per CPU if no memory was requested. ``extra``
     passes further sbatch options. ``python`` is the interpreter on the nodes.
     """
-    needs = [t["resources"] for t in engine.load(batch)["tasks"].values()]
+    needs = [engine.per_node(t["resources"]) for t in engine.load(batch)["tasks"].values()]
     size = {}
     for key, given in (("cores", cores), ("memory", memory), ("gpus", gpus), ("nodes", nodes)):
-        amounts = [n[key] * (n["ranks"] if key == "cores" else 1) for n in needs]
+        amounts = [n[key] for n in needs]
         size[key] = max(amounts) if given is None else given
         if size[key] < max(amounts):
             raise Error(f"An operation needs {max(amounts)} {key}, more than the {given} requested")

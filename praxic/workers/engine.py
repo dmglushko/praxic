@@ -75,6 +75,11 @@ def environment(names):
     return settings
 
 
+def per_node(resources):
+    """Each rank needs its own cores. GPU and memory requests already cover the node."""
+    return {**resources, "cores": resources["cores"] * resources["ranks"]}
+
+
 # Batches ----------------------------------------------------------------------
 
 
@@ -178,6 +183,7 @@ class Worker:
         self.path = manifest.get("path") or os.defpath
         self.names = list(manifest["tasks"])
         self.tasks = manifest["tasks"]
+        self.reservations = {name: per_node(task["resources"]) for name, task in self.tasks.items()}
         self.index = {n: i for i, n in enumerate(self.names)}
         allowed = sorted(os.sched_getaffinity(0))
         if cores is not None and not 1 <= cores <= len(allowed):
@@ -354,7 +360,7 @@ class Worker:
                                 name = self.ready.popleft()
                                 if name in self.results:
                                     continue
-                                need = self.tasks[name]["resources"]
+                                need = self.reservations[name]
                                 if problem := self._unfit(need):
                                     failed = {"status": "failed", "error": problem}
                                     self._accept(name, self._finish(name, failed))

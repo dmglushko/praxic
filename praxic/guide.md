@@ -321,7 +321,10 @@ client collected it. Without a name, `collect` looks only at batches still in
   the worker cannot account for memory.
 - Check the partition's limit on running jobs per user. If it is one, share
   one worker among many short operations.
-- A command on several nodes starts through `srun`.
+- A command with several ranks or nodes starts through `srun`. Template
+  `cores` are per rank, `ranks` per node. A template with `-r cores=2 -r ranks=3`
+  reserves six CPUs per node, with two threads per rank. Job `--cores`, host
+  memory and GPU counts are per node.
 
 ### Using modules
 

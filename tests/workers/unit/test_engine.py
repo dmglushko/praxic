@@ -311,6 +311,18 @@ class Slurm(SlurmCase):
         self.finish(sent["batch"])
         self.assertTrue(self.study.check()["current"])
 
+    def test_worker_and_slurm_both_count_cores_per_rank(self):
+        self.commands("echo $OMP_NUM_THREADS > {o}", 1, cores=1, ranks=2, memory=101)
+        refused = self.study.run(cores=1)
+        self.assertIn("Needs 2 cores", refused["failed"]["w0"]["error"])
+        sent = self.study.submit()
+        args = (self.home / "1.args").read_text().splitlines()
+        self.assertIn("--cpus-per-task=2", args)
+        self.assertIn("--mem-per-cpu=51M", args)
+        self.finish(sent["batch"])
+        self.assertEqual(len(self.study.show("o0")["run"]["cpus"]), 2)
+        self.assertEqual(self.study.read("o0"), b"1\n")
+
     def test_site_specific_memory_and_task_options(self):
         self.commands("true > {o}", 1)
         extra = ["--ntasks=1", "--mem-per-cpu=4096M"]

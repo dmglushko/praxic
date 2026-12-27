@@ -44,3 +44,6 @@ use 2048 MiB per CPU, the amount used for the first CUDA probe. Keeping the
 study in MiB per node lets the same commands run locally. Reconsider the default
 if it prevents work at another site. A site can supply a raw memory option
 when no command reserves memory.
+
+The worker and Slurm both count cores per rank and memory per node. Counting
+only one rank on the worker let two ranks start in a single CPU slot.
