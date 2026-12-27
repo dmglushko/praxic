@@ -266,6 +266,13 @@ to data, and `device:="gpu"` passes text even if that name exists. Python uses
 without guessing its type from its contents. Revisit if the graph ever needs
 to distinguish types with identical contents.
 
+## R30. Keep batch changes outside graph edits (2026-12-27)
+
+Rolling back a collection could leave a successful archive with no result
+in the graph. Refuse batch and file removal commands inside `edit()` before
+they touch anything. Committing the caller's edit early would break its
+transaction. Revisit if we can roll back filesystem changes and queued jobs.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.

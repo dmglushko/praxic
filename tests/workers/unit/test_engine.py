@@ -208,6 +208,36 @@ class Workers(EngineCase):
 
 
 class Slurm(SlurmCase):
+    def test_batch_changes_cannot_escape_an_edit_rollback(self):
+        self.commands("echo kept > {o}", 1)
+        s = self.study
+        batch = self.batch()
+        engine.work(batch)
+        for action in (s.collect, s.submit, s.run, s.clean, lambda: s.cancel(batch.name),
+                       lambda: s.drop("o0")):
+            with self.assertRaisesRegex(Error, "outside.*edit"):
+                with s.edit():
+                    action()
+            self.assertTrue(batch.exists())
+            self.assertFalse((batch / "cancel").exists())
+        self.assertEqual(s.collect()[batch.name]["ran"], ["w0"])
+        self.assertEqual(s.read("o0"), b"kept\n")
+
+    def test_fresh_gpu_target_is_not_merged_into_a_reusable_dependency(self):
+        self.commands("echo same > {o}", 1)
+        s = self.study
+        s.template("bench", "cp {x:path} {o}", outputs=["o"], resources={"gpus": 1})
+        for name in ("first", "second"):
+            s.use("bench", name=name, inputs={"x": "o0"})
+        self.upper("first.o", "plot")
+        self.finish(s.submit()["batch"])
+        s.value("w0.n", 1)
+        sent = s.submit("second.o", "plot", fresh=True)
+        report = self.finish(sent["batch"])
+        self.assertIn("second", report["ran"])
+        self.assertNotIn("second.o", report["reused"])
+        self.assertIn("first.o", report["reused"])
+
     def test_two_submitters_cannot_claim_the_same_operation(self):
         self.commands("date +%s%N > {o}", 1)
         tasks = self.study._tasks

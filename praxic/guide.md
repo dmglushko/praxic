@@ -382,8 +382,9 @@ inputs. Check the actual hardware against those inputs inside the benchmark.
 A partition can contain different devices, and a device ID can change between
 allocations. Name separate outputs for separate measurements. To test a
 repeat without keeping both names, use
-`praxic submit RESULT --fresh --partition QUEUE`. This replaces the binding
-of the named result on success, and can still reuse its inputs.
+`praxic submit RESULT --fresh --partition QUEUE`. Each named operation runs
+even if another command in the batch has identical inputs. Success replaces
+the binding of the named result. Its inputs can still be reused.
 
 ## Storage
 
@@ -392,6 +393,10 @@ of the named result on success, and can still reuse its inputs.
 place. They are computed again when something needs them or when you name them in
 `praxic run`. `praxic clean` forgets earlier runs that no result comes from.
 Praxic keeps no log of edits.
+
+In Python, finish `with study.edit():` before calling `run`, `submit`,
+`collect`, `cancel`, `clean` or `drop`. These methods change files or jobs
+that a database rollback cannot restore.
 
 `praxic read NAME` prints a result. `praxic path NAME` says where a checked copy
 is, which helps to read a part of a large file. To put results next to a report:

@@ -103,6 +103,8 @@ def irrelevant(source, *, because, given, outputs=None):
 @contextmanager
 def _batch_lock(study, *, wait=False):
     """Protect the batch directories across planning, registration and collection."""
+    if study.records.db.in_transaction:
+        raise Error("Change batches and stored files outside study.edit(). Only graph edits roll back")
     with (study.home / "batches.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
@@ -649,7 +651,7 @@ class Study(Graph):
                     values[port] = {**ref, "name": row["name"]}
                 counted[port] = {**ref, "name": own.get(port)}
             recipe = self.recipe(op)
-            if twin := twins.find(recipe, counted, frozenset(ignored)):
+            if op["name"] not in plan["fresh"] and (twin := twins.find(recipe, counted, frozenset(ignored))):
                 same[op["name"]] = twin
                 continue
             twins.add(op["name"], recipe, counted)
@@ -1301,6 +1303,7 @@ class Study(Graph):
                               "asked": name, "because": because})
         return found
 
+    @_batch_change
     def drop(self, *names):
         """Delete the bytes of results. Their place in the graph and their digests stay."""
         keys, doomed = {}, set()
