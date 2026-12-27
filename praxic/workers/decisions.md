@@ -66,3 +66,10 @@ format and the declared variables it supplied. Give new batches a separate
 format so an old worker cannot start them. Collect already queued old work
 with a warning when these settings are unknown. Revisit when no unversioned
 batches remain in use.
+
+## R35. Identify local workers by PID and start time (2026-12-27)
+
+A PID can outlive its process while a parent waits to reap it, or be
+reassigned. Check the process state and start time in Linux procfs before
+reserving work for it. Signal zero accepted both cases. Revisit for hosts
+without procfs or with different PID namespaces for clients of one study.

@@ -70,7 +70,9 @@ late result does not replace one that fits the graph better.
 
 On the submitting host, a file lock in the study covers changes to the set of
 batches, including the interval before Slurm returns job IDs. A local launcher
-registers its PID before releasing the lock and reacquires the lock to import.
+registers its PID and Linux process start time before releasing the lock
+and reacquires the lock to import. An exited worker or launcher no longer
+owns its batch, even if its parent has yet to reap it or its PID is reused.
 Workers never need this lock. Active batches own their operation names,
 including operations that share a command.
 

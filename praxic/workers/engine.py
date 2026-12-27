@@ -139,10 +139,22 @@ def cancel(batch):
     (Path(batch) / "cancel").touch()
 
 
+def _process(pid):
+    # Linux proc(5) fields 3 and 22. The command in parentheses can contain
+    # spaces and closing parentheses. Start time is in ticks since boot.
+    fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()
+    return fields[0], int(fields[19])
+
+
+def _identity():
+    pid = os.getpid()
+    return {"host": platform.node(), "pid": pid, "start_ticks": _process(pid)[1]}
+
+
 def register_launcher(batch):
     """Keep a local batch live from creation through the last import, even between beats."""
     path = Path(batch) / "workers" / "launcher"
-    _publish(path, {"host": platform.node(), "pid": os.getpid()})
+    _publish(path, _identity())
     return path
 
 
@@ -156,12 +168,12 @@ def _alive_here(worker):
     if worker["host"] != platform.node() or worker.get("left"):
         return False
     try:
-        os.kill(worker["pid"], 0)
-    except ProcessLookupError:
+        state, started = _process(worker["pid"])
+    except (FileNotFoundError, ProcessLookupError):
         return False
     except PermissionError:
-        pass
-    return True
+        return True
+    return state not in (b"Z", b"X") and started == worker.get("start_ticks", started)
 
 
 def _parents(task):
@@ -228,7 +240,7 @@ class Worker:
         self.total = {"cores": len(self.cpus), "memory": self.memory, "gpus": len(self.gpus)}
         self.deadline = None if walltime is None else time.monotonic() + walltime
         self.id = secrets.token_hex(8)
-        self.me = {"id": self.id, "host": platform.node(), "pid": os.getpid()}
+        self.me = {"id": self.id, **_identity()}
         self.stop = False
         self._wake = threading.Event()
         self._stop_pipe = None

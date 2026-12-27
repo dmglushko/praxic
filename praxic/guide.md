@@ -360,6 +360,8 @@ This releases the reservation and preserves any results and logs.
 - Use one login host per study. When another client is updating batches,
   retry a busy command after it finishes. If a batch already owns the
   operation, collect it later. Independent operations can run together.
+  After a local launcher dies, use `collect` on the same host to recover
+  completed work and release unfinished operations.
 - If older clients submitted the same operation twice, collection stops
   before choosing a result. Wait for both jobs to end. Save a copy of the
   study, inspect the two named directories under `.praxic/batches`, and

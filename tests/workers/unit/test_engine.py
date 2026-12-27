@@ -118,6 +118,26 @@ class Workers(EngineCase):
         with mock.patch.object(engine, "work", before_start):
             self.assertTrue(self.study.run()["current"])
 
+    def test_a_dead_unreaped_launcher_cannot_reserve_a_batch(self):
+        self.commands("echo ok > {o}", 1)
+        batch = self.batch()
+        code = "import sys; from praxic.workers import engine; engine.register_launcher(sys.argv[1])"
+        with subprocess.Popen([sys.executable, "-c", code, batch]) as child:
+            exited = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+            self.assertEqual(exited.si_status, 0)
+            self.assertTrue((batch / "workers" / "launcher").is_file())
+            self.assertFalse(self.study.collect()[batch.name]["running"])
+            self.assertEqual(self.study.run()["ran"], ["w0"])
+
+    def test_a_recycled_pid_does_not_keep_a_batch_open(self):
+        self.commands("echo ok > {o}", 1)
+        batch = self.batch()
+        path = engine.register_launcher(batch)
+        owner = json.loads(path.read_text())
+        owner["start_ticks"] -= 1
+        path.write_text(json.dumps(owner))
+        self.assertFalse(self.study.collect()[batch.name]["running"])
+
     def test_an_edit_during_the_run_leaves_the_result_out_of_date(self):
         self.write("x.txt", "old")
         s = self.study
