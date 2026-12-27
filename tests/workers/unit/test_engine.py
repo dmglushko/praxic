@@ -188,7 +188,23 @@ class Workers(EngineCase):
             report = self.study.run()
         self.assertEqual(report["failed"], {})
         self.assertEqual(self.study.read("o0"), b"ok\n")
-        self.assertGreater(self.study.show("o0")["run"]["peak_memory"], 0)
+        self.assertGreater(self.study.show("o0")["run"]["max_process_rss_mib"], 0)
+
+    def test_show_labels_old_rss_measurements_without_rewriting_the_run(self):
+        self.commands("echo ok > {o}", 1)
+        batch = self.batch()
+        engine.work(batch)
+        path = batch / "results" / "0"
+        result = json.loads(path.read_text())
+        facts = result["facts"]
+        facts.pop("max_process_rss_mib")
+        facts["peak_memory"] = 832.0
+        path.write_text(json.dumps(result))
+        self.study.collect()
+        shown = self.study.show("o0")["run"]
+        self.assertEqual(shown["max_process_rss_mib"], 832.0)
+        self.assertNotIn("peak_memory", shown)
+        self.assertEqual(self.study.run_of("o0")["facts"]["peak_memory"], 832.0)
 
 
 class Slurm(SlurmCase):
@@ -321,6 +337,7 @@ class Slurm(SlurmCase):
         self.assertIn("--mem-per-cpu=51M", args)
         self.finish(sent["batch"])
         self.assertEqual(len(self.study.show("o0")["run"]["cpus"]), 2)
+        self.assertNotIn("max_process_rss_mib", self.study.show("o0")["run"])
         self.assertEqual(self.study.read("o0"), b"1\n")
 
     def test_site_specific_memory_and_task_options(self):

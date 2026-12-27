@@ -95,7 +95,23 @@ Things to know about commands:
 second one is the same computation and Praxic reuses the first. Add
 `-i repeat=` to the template and give each operation another `repeat:=1`. In
 Python that is `inputs={"repeat": None}` in the template and `{"repeat": 1}` in
-the operation. `praxic show RESULT` has the time, the cores and the peak memory.
+the operation. `praxic show RESULT` has the time and the cores.
+
+**Sizing host memory.** `show` now calls the old `peak_memory` field
+`max_process_rss_mib`, including for previous runs. This is the largest
+resident set of a single process reported by Linux
+[`wait4`](https://man7.org/linux/man-pages/man2/wait4.2.html), in MiB.
+Commands launched through `srun` omit it. Several compilers can be resident
+at once. **Do not size a parallel build from this number.**
+
+First run one representative operation alone with generous memory at the
+intended parallelism. Check the site's memory accounting, for example
+`sacct -j JOB -o JobID,AllocCPUS,MaxRSS,MaxRSSTask`. Slurm's
+[`MaxRSS`](https://slurm.schedmd.com/sacct.html) is a maximum for one
+task in a job step. The batch step can include the worker and other commands.
+Allow headroom for missed peaks and larger cases. Use `-r memory` for the
+command's combined demand per node and `--memory` for the job, allowing for
+all concurrent commands and the worker.
 
 ## What is up to date?
 

@@ -1172,6 +1172,9 @@ class Study(Graph):
                     "finished": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(run["finished"])),
                     **({"reused_despite": differs} if differs else {}),
                 }
+                # Older workers measured the same single-process maximum.
+                if "peak_memory" in result["run"]:
+                    result["run"]["max_process_rss_mib"] = result["run"].pop("peak_memory")
                 result["bytes_available"] = self.blobs.has(run["digest"])
         return result
 

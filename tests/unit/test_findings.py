@@ -199,7 +199,8 @@ class Findings(StudyCase):
         report = s.run(cores=1)
         self.assertEqual((report["ran"][-1], report["at_once"]), ("nap3", 1))
         run = s.show("nap3.o")["run"]
-        self.assertGreater(run["peak_memory"], 0)
+        self.assertGreater(run["max_process_rss_mib"], 0)
+        self.assertNotIn("peak_memory", run)
         self.assertEqual(len(run["cpus"]), 1)
         self.assertEqual(s.run()["unchanged"], 3)
 

@@ -79,6 +79,9 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Memory** is reserved, not enforced. A command that uses more can take down
   others. It is not retried with more memory. Before:
   `praxic_evidence/pool/retry.py`.
+- **Total memory of parallel commands** is unknown. `max_process_rss_mib` covers
+  one process. For a build, measure an isolated job with the same parallelism,
+  check the cluster's memory accounting and leave headroom.
 - **Budgets** for core-hours or storage do not exist. Before:
   `praxic_evidence/pool/budget.py`.
 - **Placement rules** are limited to amounts. You cannot ask for an exclusive

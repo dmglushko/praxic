@@ -248,10 +248,24 @@ credentials and make unrelated changes repeat expensive work. Revisit if
 real builds need module initialization beyond named settings. For those,
 keep a declared setup script.
 
+## R28. Label the largest process RSS (2026-12-27)
+
+One parallel build reported 832 MiB while its batch step reached about 1851
+MiB. Linux [process accounting](https://man7.org/linux/man-pages/man2/getrusage.2.html)
+does not give the simultaneous total. Call the measurement
+`max_process_rss_mib` in new runs and when showing older ones. A sampled sum
+can miss peaks and count shared pages twice. A job-wide figure includes other
+work. Neither should be presented as one operation's peak.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
+
+- **Combined memory use** (2026-12-27). Several compiler processes can exceed a
+  reservation based on a single process. Revisit when workers can reliably
+  isolate each operation in its own memory accounting group on the cluster.
+  Until then size from a representative job run alone, with headroom.
 
 - **Exact inputs** (2026-12-27). A third answer besides yes and no: "this input must
   be exactly this one, and no claim may ever excuse it". Left out to keep the map
