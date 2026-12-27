@@ -50,6 +50,7 @@ cd {home}
 for j in "$@"; do kill $(cat $j.pid); done
 """
 SRUN = """#!/bin/sh
+printf '%s\\n' "$@" > "$(dirname "$0")/srun.args"
 while [ "${1#--}" != "$1" ]; do shift; done
 "$@"
 """

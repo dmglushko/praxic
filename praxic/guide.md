@@ -337,6 +337,9 @@ client collected it. Without a name, `collect` looks only at batches still in
   with problems, the command stops before starting new work. Inspect it with
   `praxic collect BATCH`, then retry. Check the current graph with
   `praxic check RESULT...` after collection, especially if inputs changed.
+  If polling or import fails, check each saved batch ID and retry collection.
+  Praxic checks the queue and imports all selected batches before archiving
+  any of them.
 
 ### Recovering an interrupted submission
 

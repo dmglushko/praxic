@@ -39,6 +39,32 @@ echo "$name" >> "$PWD/names"
         names = (self.root / "names").read_text().splitlines()
         return batch, names
 
+    def test_second_cli_cannot_submit_or_collect_before_the_first_reply(self):
+        # The scheduler runs two competing CLI calls while it owes the first
+        # submitter a job ID. A second sbatch call would be visible in calls.
+        self.script("sbatch", f"""
+echo call >> calls
+if [ "$(wc -l < calls)" = 1 ]; then
+    for cmd in submit collect; do
+        "{sys.executable}" -m praxic --json "$cmd" 2> "$cmd.err" > "$cmd.out" && exit 99
+        test "$?" = 2
+    done
+    for last do :; done
+    sh "$last"
+fi
+echo 41""")
+        sent = subprocess.run(
+            [sys.executable, "-m", "praxic", "--json", "submit"], cwd=self.root, timeout=15,
+            env={**os.environ, "PYTHONPATH": str(SOURCE)}, capture_output=True, text=True, check=True,
+        )
+        self.assertEqual((self.root / "calls").read_text(), "call\n")
+        for cmd in ("submit", "collect"):
+            error = json.loads((self.root / f"{cmd}.err").read_text())["error"]
+            self.assertIn("another process", error)
+        batch = json.loads(sent.stdout)["batch"]
+        self.assertEqual(self.study.collect(batch)[batch]["job_ids"], ["41"])
+        self.assertEqual(self.study.read("o0"), b"kept\n")
+
     def test_interrupted_after_the_worker_finished(self):
         batch, names = self.interrupt('sh "$arg"\nkill -INT "$PPID"')
         self.script("sacct", f"echo '91|{names[0]}|COMPLETED'")
@@ -147,6 +173,28 @@ echo 61""")
         self.assertEqual((self.home / "calls").read_text(), "one\n")
         self.assertEqual(self.study.read("o0"), b"kept\n")
         self.assertIn("bad1", self.study.collect(batches[1].name)[batches[1].name]["failed"])
+
+    def test_import_error_does_not_hide_an_earlier_failed_batch(self):
+        s = self.study
+        s.template("bad", "false {o}", outputs=["o"])
+        s.use("bad", name="bad1")
+        failed, other = sorted([s._batch(s._plan(t)) for t in ("bad1.o", "o0")])
+        for batch in (failed, other):
+            engine.work(batch)
+        # Directory order is random within a second. Whichever command came
+        # first, make its failure visible before the second import breaks.
+        (failed / "results" / "0").write_text('{"status":"failed","error":"test failure"}')
+        path = other / "results" / "0"
+        original = path.read_bytes()
+        path.write_text("invalid")
+        with self.assertRaisesRegex(Error, failed.name) as issue:
+            s.submit()
+        self.assertIn(other.name, str(issue.exception))
+        self.assertTrue(failed.exists())
+        path.write_bytes(original)
+        with self.assertRaisesRegex(Error, "Earlier work failed"):
+            s.submit()
+        self.assertTrue(s.collect(failed.name)[failed.name]["failed"])
 
     def test_drop_cannot_remove_a_blob_published_by_an_uncollected_worker(self):
         self.study.run("o0")

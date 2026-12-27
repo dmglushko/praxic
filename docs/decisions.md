@@ -206,7 +206,9 @@ login host through registration of the job IDs. Workers run outside this lock.
 Other clients get a retryable error. A local launcher registers before letting
 go so a collector cannot remove its batch before the first heartbeat.
 
-Refuse overlapping batches before importing either. Picking the latest result
+An uncertain submission holds its reservation until Slurm or the researcher
+confirms the outcome, as described in the workers' R31. Refuse overlapping
+batches before importing either. Picking the latest result
 would still hide a repeat. Reconsider if we need concurrent submissions to a
 single study from several login hosts.
 
@@ -217,15 +219,21 @@ early. The only report of the problem disappeared on the next collection.
 Keep the final report and logs together by batch ID, including on automatic
 collection. Return a nonzero exit code until a reported batch succeeds.
 Polling by ID lets a second agent check the outcome after the first left.
-Listing all previous failures on every poll would hide new work. Revisit
+Check all selected jobs before importing, then finish the imports before
+archiving. This keeps failures visible on retry if another import fails.
+Report known IDs after a partial submission. Batch changes stay outside
+graph edits (R30). Listing all previous failures on every poll would hide
+new work. Revisit
 retention if the logs become expensive to keep.
 
 ## R25. Report GPU reuse across partitions (2026-12-27)
 
 Asking for a different queue appeared to give a new timing, but submitted
-nothing. Show the previous and requested partitions when they differ or the
-previous one is unknown. Record what Slurm actually assigned and offer
-`submit --fresh` for a deliberate repeat. Including a queue in every recipe
+nothing. When a partition is explicit, show it and the previous partition
+if they differ or the previous one is unknown. Keep these warnings on
+automatic collection. Record what Slurm actually assigned and offer
+`submit --fresh` for a deliberate repeat. Each named repeat must run even
+if another operation in the batch would match. Including a queue in every recipe
 would repeat ordinary work on scarce GPUs and would still miss differences
 within a queue. The benchmark declares and checks its device. Revisit if
 Praxic gains a way to ask for a particular model and verify it directly.
@@ -263,7 +271,8 @@ The tracer study could supply numbers inline but had to name a device string
 separately. Keep the distinction the caller already made. `device=gpu` refers
 to data, and `device:="gpu"` passes text even if that name exists. Python uses
 `Text("gpu")` for the latter. A clone copies the bytes of an inline input
-without guessing its type from its contents. Revisit if the graph ever needs
+without guessing its type from its contents. Format 10 records which
+bindings are inline (R33). Revisit if the graph ever needs
 to distinguish types with identical contents.
 
 ## R30. Keep batch changes outside graph edits (2026-12-27)

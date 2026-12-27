@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import time
 from contextlib import contextmanager
 from functools import wraps
@@ -875,22 +876,32 @@ class Study(Graph):
         targets = [b for b in batches if selected is None or b.name == selected]
         report = {}
         for batch, (live, pending) in slurm.status(targets, confirm_ended=confirm_ended).items():
-            running = bool(live or pending) or engine.busy(batch)
-            if confirm_ended and running:
-                raise Error(f"Batch {batch.name} still has active or unconfirmed jobs")
-            report[batch.name] = part = {
-                **self._import(batch), "jobs": live, "job_ids": slurm.jobs_of(batch), "running": running,
-            }
+            try:
+                running = bool(live or pending) or engine.busy(batch)
+                if confirm_ended and running:
+                    raise Error(f"Batch {batch.name} still has active or unconfirmed jobs")
+                report[batch.name] = part = {
+                    **self._import(batch), "jobs": live, "job_ids": slurm.jobs_of(batch), "running": running,
+                }
+            except (Error, OSError, json.JSONDecodeError, sqlite3.OperationalError) as exc:
+                raise _collection_error(batch, report, exc) from None
             if pending:
                 part["unconfirmed"] = pending
                 part.setdefault("warnings", []).append(
                     f"Slurm has not confirmed submission of {pending}. Check squeue and sacct. "
                     f"Only after ruling out live jobs, use praxic collect {batch.name} --confirm-ended"
                 )
-            if not running:
+        # Do not let an error importing a later batch hide an earlier failure
+        # on retry. Completed imports can safely be replayed.
+        for batch in targets:
+            part = report[batch.name]
+            if not part["running"]:
                 if confirm_ended:
                     part["confirmed_ended"] = True
-                self._archive(batch, part)
+                try:
+                    self._archive(batch, part)
+                except OSError as exc:
+                    raise _collection_error(batch, report, exc) from None
         if selected is not None and not report:
             raise Error(f"There is no batch {selected!r}")
         return report
@@ -1378,6 +1389,15 @@ class Study(Graph):
                     freed += path.stat().st_size
                     path.unlink()
         return {"runs": runs, "bytes": freed}
+
+
+def _collection_error(batch, reports, exc):
+    message = f"Cannot collect batch {batch.name}: {exc}"
+    problems = [name for name, r in reports.items() if r["failed"] or r["blocked"]
+                or (not r["running"] and r["unfinished"])]
+    if problems:
+        message += ". Work failed or ended early. See " + ", ".join(f"praxic collect {name}" for name in problems)
+    return Error(message)
 
 
 def _check_collected(reports):

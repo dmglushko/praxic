@@ -17,6 +17,17 @@ from tests.workers.helpers import SOURCE, EngineCase, SlurmCase
 
 class Workers(EngineCase):
 
+    def test_completed_run_keeps_its_settings_after_the_template_changes(self):
+        s = self.study
+        command = ["sh", "-c", 'echo "$TOOLS" > {o}']
+        s.template("t", command, outputs=["o"], env={"TOOLS": "/first"})
+        s.use("t", name="build")
+        s.run()
+        s.template("t", command, outputs=["o"], env={"TOOLS": "/second"})
+        self.assertEqual(s.show("build.o")["run"]["env"], {"TOOLS": "/first"})
+        self.assertEqual(s.read("build.o"), b"/first\n")
+        self.assertEqual(s.plan()["run"], ["build"])
+
     def test_local_gpus_must_be_offered_explicitly(self):
         self.commands("echo $CUDA_VISIBLE_DEVICES > {o}", 1, gpus=1)
         with mock.patch.dict(os.environ):
@@ -480,6 +491,8 @@ class Slurm(SlurmCase):
         self.assertIn("--cpus-per-task=2", args)
         self.assertIn("--mem-per-cpu=51M", args)
         self.finish(sent["batch"])
+        step = (self.home / "srun.args").read_text().splitlines()
+        self.assertEqual(step[:4], ["--nodes=1", "--ntasks=2", "--ntasks-per-node=2", "--cpus-per-task=1"])
         self.assertEqual(len(self.study.show("o0")["run"]["cpus"]), 2)
         self.assertNotIn("max_process_rss_mib", self.study.show("o0")["run"])
         self.assertEqual(self.study.read("o0"), b"1\n")
