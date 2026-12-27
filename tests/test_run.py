@@ -49,9 +49,9 @@ class Running(StudyCase):
         s = self.study
         self.write("numbers.txt", "1 2 3")
         s.file("numbers.txt")
-        s.template("sum", ["sh", "-c", "tr ' ' + < {x} | bc > {y}"], outputs=["y"])
+        s.template("sum", ["sh", "-c", "tr ' ' + < {x:path} | bc > {y}"], outputs=["y"])
         s.template("sum", ["python3", "-c",
-                   "print(sum(map(int, open('{x}').read().split())), file=open('{y}', 'w'))"],
+                   "print(sum(map(int, open('{x:path}').read().split())), file=open('{y}', 'w'))"],
                    outputs=["y"])
         s.use("sum", inputs={"x": "numbers.txt"}, outputs={"y": "total"})
         self.upper("total", "plot")
@@ -70,14 +70,14 @@ class Running(StudyCase):
         self.solver(threads=(4,))
         self.upper("solution4")
         self.study.run()
-        self.study.template("upper", ["sh", "-c", "rev < {x} > {y}"], outputs=["y"])
+        self.study.template("upper", ["sh", "-c", "rev < {x:path} > {y}"], outputs=["y"])
         self.assertEqual(self.study.show("plot")["reasons"], [{"changed": "command"}])
         self.assertEqual(self.study.run()["ran"], ["make-plot"])
 
     def test_failure_blocks_only_what_needs_it(self):
         self.solver(threads=(4,))
         s = self.study
-        s.template("bad", ["sh", "-c", "echo oh no; cat {x} > {y}; exit 3"], outputs=["y"])
+        s.template("bad", ["sh", "-c", "echo oh no; cat {x:path} > {y}; exit 3"], outputs=["y"])
         s.use("bad", inputs={"x": "solution4"}, outputs={"y": "broken"}, name="bad")
         self.upper("broken", "after")
         self.upper("solution4", "fine")
@@ -93,10 +93,10 @@ class Running(StudyCase):
         self.write("main.py", "import helper, sys; open(sys.argv[1], 'w').write(str(helper.x))")
         s.file("helper.py")
         s.file("main.py")
-        s.template("t", "python3 {main} {o}", outputs=["o"])
+        s.template("t", "python3 {main:path} {o}", outputs=["o"])
         s.use("t", inputs={"main": "main.py"}, outputs={"o": "out"}, name="t1")
         self.assertIn("No module named 'helper'", s.run()["failed"]["t1"]["log"])
-        s.template("t2", "python3 {main} {o}", outputs=["o"], inputs={"helper": "helper.py"})
+        s.template("t2", "python3 {main:path} {o}", outputs=["o"], inputs={"helper": "helper.py"})
         s.use("t2", inputs={"main": "main.py", "helper": "helper.py"}, outputs={"o": "out2"})
         self.assertEqual(s.run("out2")["failed"], {})
         s.template("t3", "true {o}", outputs=["o"])
@@ -106,9 +106,9 @@ class Running(StudyCase):
     def test_a_program_can_be_the_output_of_another_step(self):
         s = self.study
         s.value("source", "#!/bin/sh\necho built > $1\n")
-        s.template("build", "cp {source} {program}", outputs=["program"],
+        s.template("build", "cp {source:path} {program}", outputs=["program"],
                    inputs={"source": "source.sh"})
-        s.template("call", "{program} {o}", outputs=["o"])
+        s.template("call", "{program:path} {o}", outputs=["o"])
         s.use("build", inputs={"source": "source"}, outputs={"program": "tool"})
         s.use("call", inputs={"program": "tool"}, outputs={"o": "answer"})
         self.assertEqual(s.run()["failed"], {})
@@ -124,7 +124,7 @@ class Running(StudyCase):
         with self.assertRaisesRegex(Error, "deleted"):
             self.study.read("solution4")
         self.upper("solution4", "second")
-        self.study.template("upper", ["sh", "-c", "rev < {x} > {y}"], outputs=["y"])
+        self.study.template("upper", ["sh", "-c", "rev < {x:path} > {y}"], outputs=["y"])
         self.assertIn("solve4", self.study.run("second")["ran"])
         self.assertEqual(self.study.read("solution4"), b"A by 4")
 
@@ -219,7 +219,7 @@ class Judging(StudyCase):
         super().setUp()
         self.solver()
         s = self.study
-        s.template("diff", ["sh", "-c", "cat {a} {b} > {o}"], outputs=["o"])
+        s.template("diff", ["sh", "-c", "cat {a:path} {b:path} > {o}"], outputs=["o"])
         s.use("diff", inputs={"a": "solution4", "b": "solution8"}, outputs={"o": "difference"})
 
     def test_the_reasoning_is_the_assumption(self):
@@ -319,15 +319,14 @@ class Values(StudyCase):
         self.four()
         s = self.study
         s.file("four.csv", self.write("four.csv", "4"))
-        # The command sees the extension, so another one is another computation.
-        self.assertEqual(self.echo("{x}", "threads", "panels", "four.txt", "four.csv", "threads"),
-                         [("<x>", True), ("<x>", False), ("<x.txt>", True), ("<x.csv>", True),
-                          ("<x>", False)])
+        # The file is called like the input, so names and extensions make no difference.
+        self.assertEqual(self.echo("{x:path}", "threads", "panels", "four.txt", "four.csv"),
+                         [("<x>", True), ("<x>", False), ("<x>", False), ("<x>", False)])
 
     def test_path_and_value_never_share_a_result(self):
         self.four()
         self.assertEqual(self.echo("{x:value}", "threads"), [("<4>", True)])
-        self.assertEqual(self.echo("{x}", "threads"), [("<x>", True)])
+        self.assertEqual(self.echo("{x:path}", "threads"), [("<x>", True)])
 
     def test_a_fixed_file_name_makes_the_origin_irrelevant(self):
         self.four()

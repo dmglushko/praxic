@@ -13,7 +13,7 @@ import time
 from collections import defaultdict
 from contextlib import contextmanager
 from graphlib import CycleError, TopologicalSorter
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from .store import Blobs, Error, digest, dumps, hash_file
 
@@ -36,7 +36,7 @@ CREATE TABLE template (
     name TEXT PRIMARY KEY,
     argv TEXT NOT NULL,
     inputs TEXT NOT NULL,     -- {input: path, value or hidden}, how the command gets it
-    files TEXT NOT NULL,      -- {input: file name in the run directory}, where fixed
+    files TEXT NOT NULL,      -- {input: file name in the run directory}, for each path
     outputs TEXT NOT NULL,    -- {output: file name}
     resources TEXT NOT NULL,
     about TEXT NOT NULL DEFAULT ''
@@ -129,12 +129,6 @@ _NAME = re.compile(r"[^\s{}=:,][^\s{}=,]*")
 def text_of(value):
     """How a command sees a value: strings as they are, anything else as JSON."""
     return value if isinstance(value, str) else dumps(value)
-
-
-def slot_of(ports, port):
-    """The template's input behind a port: ``parts/a`` belongs to the folder ``parts/``."""
-    folder = port.partition("/")[0] + "/"
-    return port if port in ports or folder not in ports else folder
 
 
 def check_name(name):
@@ -703,8 +697,7 @@ class Graph:
         """What an operation does, apart from its inputs.
 
         Cores set the thread limits, and GPUs, nodes and ranks are visible to
-        the command too. Defaults are left out. So are file names, except for
-        extensions that come from the data: the command sees those.
+        the command too. Defaults are left out.
         """
         if op["kind"] != "execute":
             return op["kind"]
@@ -712,26 +705,7 @@ class Graph:
         size = {k: spec["resources"].get(k, usual) for k, usual in _COUNTED.items()}
         size = {k: v for k, v in size.items() if v != _COUNTED[k]}
         parts = [spec["argv"], spec["inputs"], spec["files"], spec["outputs"]]
-        return digest(dumps([*parts, self._extensions(op, spec), size]))
-
-    def _extensions(self, op, spec):
-        """{port: extension} for inputs whose file name in the run directory gets one."""
-        found = {}
-        for port, row in self.inputs(op["id"]).items():
-            slot = slot_of(spec["inputs"], port)
-            if spec["inputs"].get(slot) == "path" and (slot not in spec["files"] or slot != port):
-                suffix = self._suffix(row, self.producer(row["id"]))
-                if not port.endswith(suffix):
-                    found[port] = suffix
-        return found
-
-    def _suffix(self, row, source):
-        if row["path"]:
-            return PurePosixPath(row["path"]).suffix
-        if source and source["kind"] == "execute":
-            spec = self.template_spec(source["template"])
-            return PurePosixPath(spec["outputs"][source["port"]]).suffix
-        return ""
+        return digest(dumps([*parts, size]))
 
     def template_spec(self, name):
         row = self._one("SELECT * FROM template WHERE name = ?", name)

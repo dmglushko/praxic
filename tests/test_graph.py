@@ -30,7 +30,7 @@ class Declaring(StudyCase):
 
     def test_nothing_depends_on_itself(self):
         s = self.study
-        s.template("copy", "cp {a} {b}", outputs=["b"])
+        s.template("copy", "cp {a:path} {b}", outputs=["b"])
         self.write("x.txt", "1")
         s.file("x.txt")
         s.use("copy", inputs={"a": "x.txt"}, outputs={"b": "y"}, name="one")
@@ -50,17 +50,19 @@ class Declaring(StudyCase):
             lambda: s.value("two words", 1),
             lambda: s.value("solve4", 1),
             lambda: s.file("nowhere.txt"),
-            lambda: s.template("t", "run {a}", outputs=[]),
+            lambda: s.template("t", "run {a:path}", outputs=[]),
             lambda: s.template("t", "run {a:text} {o}", outputs=["o"]),
-            lambda: s.template("t", "run {a} {a:value} {o}", outputs=["o"]),
+            lambda: s.template("t", "run {a} {o}", outputs=["o"]),
+            lambda: s.template("t", "run {a:path} {o:path}", outputs=["o"]),
+            lambda: s.template("t", "run {a:path} {a:value} {o}", outputs=["o"]),
             lambda: s.template("t", "run {o:value}", outputs=["o"]),
             lambda: s.template("t", "run {a/:value} {o}", outputs=["o"]),
             lambda: s.template("t", "{a:value} {o}", outputs=["o"]),
             lambda: s.template("t", "run {a:value} {o}", outputs=["o"], inputs={"a": "a.txt"}),
-            lambda: s.template("t", "run {a}", outputs={"o": "../o"}),
-            lambda: s.template("t", "run {a} {o}", outputs=["o"], resources={"cores": "b"}),
-            lambda: s.template("t", "run {a} {o}", outputs=["o"], resources={"cores": 0}),
-            lambda: s.template("solve", "other {a} {solution}", outputs=["solution"]),
+            lambda: s.template("t", "run {a:path}", outputs={"o": "../o"}),
+            lambda: s.template("t", "run {a:path} {o}", outputs=["o"], resources={"cores": "b"}),
+            lambda: s.template("t", "run {a:path} {o}", outputs=["o"], resources={"cores": 0}),
+            lambda: s.template("solve", "other {a:path} {solution}", outputs=["solution"]),
             lambda: s.cover("matrix", "threads", template="solve"),
         ):
             with self.assertRaises(Error):
@@ -145,7 +147,7 @@ class Tracing(StudyCase):
     def test_deep_chains(self):
         s = self.study
         s.value("d0", 0)
-        s.template("copy", "cp {a} {b}", outputs=["b"], inputs={"a": "a"})
+        s.template("copy", "cp {a:path} {b}", outputs=["b"], inputs={"a": "a"})
         with s.edit():
             for i in range(1500):
                 s.use("copy", inputs={"a": f"d{i}"}, outputs={"b": f"d{i + 1}"}, name=f"op{i}")

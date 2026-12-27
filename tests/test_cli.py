@@ -31,7 +31,7 @@ class CommandLine(StudyCase):
         self.call("init")
         self.call("file", "scale.py")
         self.call("file", "x", "x.txt")
-        self.call("template", "scale", "python3 {code} {by:value} {x} {y}", "-o", "y=y.txt",
+        self.call("template", "scale", "python3 {code:path} {by:value} {x:path} {y}", "-o", "y=y.txt",
                   "-i", "x=x.txt", "-i", "repeat=", "-r", "seconds=30")
         self.call("use", "scale", "-i", "code=scale.py", "-i", "by:=6", "-i", "x=x",
                   "-i", "repeat:=1", "-o", "y=answer")

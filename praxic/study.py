@@ -15,7 +15,6 @@ from .graph import (
     REVIEW,
     Graph,
     check_name,
-    slot_of,
 )
 from .store import Error, argument, digest, dumps, hash_file
 
@@ -40,6 +39,12 @@ def _file_name(name):
     return name
 
 
+def _slot(ports, port):
+    """The template's input behind a port: ``parts/a`` belongs to the folder ``parts/``."""
+    folder = port.partition("/")[0] + "/"
+    return port if port in ports or folder not in ports else folder
+
+
 def _with_suffix(name, suffix):
     return name if name.endswith(suffix) else name + suffix
 
@@ -51,13 +56,14 @@ class Study(Graph):
         """Describe how to run something, without saying on what.
 
         ``command`` is what you would type in a terminal, with ``{name}`` for
-        each input and output. No shell interprets it. ``{name}`` is a path:
-        the command gets the name of a file. ``{name:value}`` is a value: the
-        command gets the contents of the data as text.
+        each output. For each input, say how the command gets it. With
+        ``{name:path}`` it gets the name of a file, and with ``{name:value}``
+        the contents as text. No shell interprets the command.
 
         ``outputs`` names the files it creates: a list, or ``{output: file
         name}``. ``inputs`` lists what the command needs without naming it, as
-        ``{input: file name}``, and can fix the file name of one it does name.
+        ``{input: file name}``, and can set the file name of a path. By default
+        the file is called like the input, whatever the original is called.
         Give None instead of a file name for an input that only tells runs
         apart, like a repetition. The command never sees it.
 
@@ -78,15 +84,23 @@ class Study(Graph):
             if port in files and ports.setdefault(port, "path") != "path":
                 raise Error(f"{port!r} is passed as a value, so it has no file name")
             ports.setdefault(port, "hidden")
+        files = {p: files.get(p, p.rstrip("/")) for p, way in ports.items() if way == "path"}
         for port in (*ports, *outputs):
             check_name(port)
             if "/" in port[:-1] or port in outputs and "/" in port:
                 raise Error(f"Invalid name {port!r}. Only a folder of inputs has a slash, at its end")
         if both := ports.keys() & outputs.keys():
             raise Error(f"Both an input and an output: {', '.join(sorted(both))}")
-        taken = [_file_name(f) for f in (*outputs.values(), *files.values())]
-        if len(set(taken)) != len(taken):
-            raise Error("Two inputs or outputs share a file name")
+        owner = {}
+        for port, file in (*outputs.items(), *files.items()):
+            if (other := owner.setdefault(_file_name(file), port)) != port:
+                raise Error(f"{other!r} and {port!r} would both be the file {file!r}. "
+                            "Give one of them another file name")
+        for file, port in owner.items():
+            for parent in PurePosixPath(file).parents:
+                if other := owner.get(str(parent)):
+                    raise Error(f"{port!r} would be the file {file!r}, inside {other!r}. "
+                                "Give one of them another file name")
         resources = dict(resources or {})
         for key, amount in resources.items():
             if key not in _RESOURCES:
@@ -97,7 +111,7 @@ class Study(Graph):
                 raise Error(f"{key} takes its amount from an unknown input {amount!r}")
         with self.edit():
             for op in self._all("SELECT * FROM operation WHERE template = ?", name):
-                used = {slot_of(ports, p) for p in self.inputs(op["id"])}, self.outputs(op["id"]).keys()
+                used = {_slot(ports, p) for p in self.inputs(op["id"])}, self.outputs(op["id"]).keys()
                 if used[0] != ports.keys() or not used[1] <= outputs.keys():
                     raise Error(f"{op['name']!r} uses other inputs or outputs of {name!r}")
             self.db.execute(
@@ -115,13 +129,13 @@ class Study(Graph):
         for i, part in enumerate(argv):
             for hole in _HOLE.findall(part):
                 port, _, way = hole.partition(":")
-                way = way or "path"
-                if way not in ("path", "value"):
-                    raise Error(f"{{{hole}}} is unclear. Write {{{port}}} for a path or {{{port}:value}}")
                 if port in outputs:
-                    if way == "value":
-                        raise Error(f"The output {port!r} is a file, so it cannot be a value")
+                    if way:
+                        raise Error(f"An output is always a file. Write {{{port}}}")
                     continue
+                if way not in ("path", "value"):
+                    raise Error(f"{{{hole}}} does not say how to pass this input. Write {{{port}:path}} "
+                                f"or {{{port}:value}}. If the command creates it, list it as an output")
                 if way == "value" and port.endswith("/"):
                     raise Error(f"The folder {port!r} cannot be a value")
                 if way == "value" and i == 0:
@@ -147,7 +161,7 @@ class Study(Graph):
             if not outputs:
                 raise Error("Give the operation a name, or name its outputs")
             name = f"{template}:{next(iter(outputs.values()))}"
-        slots = {slot_of(spec["inputs"], p) for p in inputs}
+        slots = {_slot(spec["inputs"], p) for p in inputs}
         if missing := spec["inputs"].keys() - slots:
             raise Error(f"{template!r} also needs {', '.join(sorted(missing))}")
         if extra := (slots - spec["inputs"].keys()) | (outputs.keys() - spec["outputs"].keys()):
@@ -188,27 +202,12 @@ class Study(Graph):
         return found
 
     def _layout(self, op, spec):
-        """Where the paths go: the file name each ``{name}`` stands for, and {port: file name}."""
-        names, files, owner = dict(spec["outputs"]), {}, {f: p for p, f in spec["outputs"].items()}
-        for port, row in self.inputs(op["id"]).items():
-            slot = slot_of(spec["inputs"], port)
-            if spec["inputs"][slot] != "path":
-                continue
-            target, folder = spec["files"].get(slot), slot.endswith("/")
-            suffix = self._suffix(row, self.producer(row["id"]))
-            if folder:
-                names[slot] = target or slot[:-1]
-                if names[slot] in owner:
-                    raise Error(f"{op['name']!r} has a file and a folder called {names[slot]!r}")
-                file = f"{names[slot]}/{_with_suffix(port[len(slot):], suffix)}"
-            else:
-                file = names[port] = target or port + suffix
-            if file in owner:
-                raise Error(
-                    f"In {op['name']!r}, {owner[file]!r} and {port!r} would both be the file {file!r}. "
-                    "Give one of them another file name in the template"
-                )
-            files[port], owner[file] = file, port
+        """The file name each ``{name}`` of a path stands for, and {port: file name}."""
+        names, files = {**spec["outputs"], **spec["files"]}, {}
+        for port in self.inputs(op["id"]):
+            slot = _slot(spec["inputs"], port)
+            if spec["inputs"][slot] == "path":
+                files[port] = names[slot] if slot == port else f"{names[slot]}/{port[len(slot):]}"
         return names, files
 
     def clone(self, operation, name=None, *, inputs=None, outputs=None):
@@ -218,7 +217,7 @@ class Study(Graph):
             raise Error(f"{operation!r} is a {op['kind']}. Only commands can be cloned")
         given = dict(inputs or {})
         for port, row in self.inputs(op["id"]).items():
-            if port not in given and slot_of(given, port) == port:
+            if port not in given and _slot(given, port) == port:
                 given[port] = row["name"]
                 if row["name"] == f"{operation}.{port}" and row["content"]:
                     # Made for this operation alone, so the clone gets its own.
@@ -879,7 +878,7 @@ class Study(Graph):
         for name, file in names.items():
             row = self.data(name)
             if file is None:
-                file = _with_suffix(name, self._suffix(row, self.producer(row["id"])))
+                file = _with_suffix(name, self._suffix(row))
             target, key = folder / _file_name(file), self.digest_of(row)
             if key is None:
                 raise Error(f"{name!r} has no bytes to save. Run it first")
@@ -907,6 +906,14 @@ class Study(Graph):
                 else:
                     target.write_bytes(self.read(name))
         return report
+
+    def _suffix(self, row):
+        """The extension of the file that data comes from."""
+        source = self.producer(row["id"])
+        if source and source["kind"] == "execute":
+            spec = self.template_spec(source["template"])
+            return PurePosixPath(spec["outputs"][source["port"]]).suffix
+        return PurePosixPath(row["path"] or "").suffix
 
     def show(self, name):
         """Everything recorded about one piece of data, operation or template."""

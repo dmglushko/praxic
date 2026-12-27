@@ -77,7 +77,6 @@ class Workers(EngineCase):
         self.assertTrue(self.study.check()["current"])
 
     def test_another_worker_takes_over_from_a_killed_one(self):
-        self.commands("test -e {flag} || { touch {flag}; sleep 60; }; true > {o}", 0)
         flag = self.root / "flag"
         self.study.template("work", ["sh", "-c",
                             f"test -e {flag} || (touch {flag}; sleep 5); true > {{o}}"],
@@ -164,7 +163,7 @@ class Workers(EngineCase):
         self.write("x.txt", "old")
         s = self.study
         s.file("x.txt")
-        s.template("slow", ["sh", "-c", "cat {x} > {o}"], outputs=["o"])
+        s.template("slow", ["sh", "-c", "cat {x:path} > {o}"], outputs=["o"])
         s.use("slow", inputs={"x": "x.txt"}, outputs={"o": "out"})
         batch = self.batch()
         self.write("x.txt", "new")
@@ -177,7 +176,7 @@ class Workers(EngineCase):
         self.write("x.txt", "old")
         s = self.study
         s.file("x.txt")
-        s.template("slow", ["sh", "-c", "cat {x} > {o}"], outputs=["o"])
+        s.template("slow", ["sh", "-c", "cat {x:path} > {o}"], outputs=["o"])
         s.use("slow", inputs={"x": "x.txt"}, outputs={"o": "out"})
         late = self.batch()
         engine.work(late)

@@ -24,8 +24,9 @@ Data is a name with contents, and there are three places for the contents:
 
 The place never matters to a run, which only knows digests. The template decides
 how a command gets each input: as a `path`, as a `value`, or not at all
-(`hidden`). That is part of the recipe. So is an extension that a file name takes
-from the data, because the command sees it.
+(`hidden`). It also fixes the name of every file that the command sees. Both are
+part of the recipe. The name of the original file never reaches the command, so
+only its contents count.
 
 Values may be results of the same batch. So a worker completes the command just
 before it starts it, and checks then that each value is text.

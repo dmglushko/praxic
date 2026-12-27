@@ -121,15 +121,17 @@ got a file name or the contents. The digest did not show the difference. A value
 other arguments, so Praxic could reuse a wrong result.
 
 Now all contents are files, some of them kept by Praxic, and the template says
-`{name}` for a path or `{name:value}` for the contents. This follows `path` and
+`{name:path}` for a file name or `{name:value}` for the contents. This follows `path` and
 `val` in Nextflow. As a consequence, results can be passed as values.
 
 We rejected types such as numbers and text. Praxic would have to parse contents
 that only the program needs to understand. The number of cores is the one
-exception, because Praxic reserves them. A path is the default, because most
-inputs are files and a forgotten `:value` usually fails at once.
+exception, because Praxic reserves them. We also rejected a default, because a
+program that accepts any text would silently use the file name as the value.
 
-The extension of an automatic file name is part of the recipe. We rejected
-dropping it, because compilers and some libraries depend on it.
+A file in the run directory is called like the input, unless the template gives
+it a name. It used to take the extension of the original file, so two files with
+equal contents could lead to different commands. The cost is that a template must
+name the file when a program looks at the extension.
 
 Studies of format 1 cannot be opened. Run their script again.

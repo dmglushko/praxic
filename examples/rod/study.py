@@ -34,14 +34,14 @@ def compute(s):
                     "width": 0.1, "ends": 20.0}, about="SI units and °C")
     s.value("limit", 80, about="°C, from the data sheet")
 
-    s.template("solve", "python3 {code} {rod} {panels:value} {threads:value} {solution} {timing}",
+    s.template("solve", "python3 {code:path} {rod:path} {panels:value} {threads:value} {solution} {timing}",
                inputs={"rod": "rod.json"},
                outputs={"solution": "solution.json", "timing": "timing.json"},
                resources={"cores": "threads", "seconds": 600})
-    s.template("residual", "python3 {code} {rod} {solution} {report}",
+    s.template("residual", "python3 {code:path} {rod:path} {solution:path} {report}",
                inputs={"rod": "rod.json"}, outputs={"report": "report.json"})
-    s.template("compare", "python3 {code} {a} {b} {report}", outputs={"report": "report.json"})
-    s.template("converge", "python3 {code} {rod} {coarse} {medium} {fine} {report}",
+    s.template("compare", "python3 {code:path} {a:path} {b:path} {report}", outputs={"report": "report.json"})
+    s.template("converge", "python3 {code:path} {rod:path} {coarse:path} {medium:path} {fine:path} {report}",
                inputs={"rod": "rod.json"}, outputs={"report": "report.json"})
 
     def solve(panels, threads):

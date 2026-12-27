@@ -46,7 +46,7 @@ class StudyCase(unittest.TestCase):
         s.file("solver.py")
         s.file("matrix", "matrix.txt")
         s.template(
-            "solve", "python3 {code} {matrix} {threads:value} {solution} {timing}",
+            "solve", "python3 {code:path} {matrix:path} {threads:value} {solution} {timing}",
             outputs=["solution", "timing"],
         )
         for n in threads:
@@ -60,7 +60,7 @@ class StudyCase(unittest.TestCase):
         )
 
     def upper(self, source="solution8", target="plot"):
-        self.study.template("upper", ["sh", "-c", "tr a-z A-Z < {x} > {y}"], outputs=["y"])
+        self.study.template("upper", ["sh", "-c", "tr a-z A-Z < {x:path} > {y}"], outputs=["y"])
         self.study.use("upper", inputs={"x": source}, outputs={"y": target}, name=f"make-{target}")
 
     def threads_claim(self, **options):

@@ -43,36 +43,35 @@ class Findings(StudyCase):
         s = self.study
         for name in ("join.py", "january.csv", "july.csv"):
             s.file(self.write(name, JOIN if name == "join.py" else name))
-        s.template("join", "python3 {code} {week} {other} {out}", outputs=["out"],
+        s.template("join", "python3 {code:path} {week:path} {other:path} {out}", outputs=["out"],
                    inputs={"other": "week.csv"})
-        inputs = {"code": "join.py", "week": "january.csv", "other": "july.csv"}
-        with self.assertRaisesRegex(Error, "'week' and 'other' would both be the file 'week.csv'"):
-            s.use("join", name="j", inputs=inputs)
-        self.assertEqual(s.listing()["operations"], [])
-        s.template("join", "python3 {code} {week} {other} {out}", outputs=["out"])
-        s.use("join", name="j", inputs=inputs)
+        with self.assertRaisesRegex(Error, "'week' and 'other' would both be the file 'week'"):
+            s.template("join", "python3 {code:path} {week:path} {other:path} {out}", outputs=["out"],
+                       inputs={"other": "week"})
+        s.use("join", name="j",
+              inputs={"code": "join.py", "week": "january.csv", "other": "july.csv"})
         s.run()
         self.assertEqual(self.read("j.out"), "january.csvjuly.csv")
 
     def test_an_input_never_replaces_an_output(self):
         s = self.study
-        s.file(self.write("a.txt", "a"))
-        s.template("t", "cp {x} {y}", outputs={"y": "x.txt"})
-        with self.assertRaisesRegex(Error, "would both be the file 'x.txt'"):
-            s.use("t", name="t1", inputs={"x": "a.txt"})
+        with self.assertRaisesRegex(Error, "would both be the file 'x'"):
+            s.template("t", "cp {x:path} {y}", outputs={"y": "x"})
+        with self.assertRaisesRegex(Error, "'y' would be the file 'parts/a', inside 'parts/'"):
+            s.template("t", "cat {parts/:path} {y}", outputs={"y": "parts/a"})
 
     def folder(self, *names):
         s = self.study
         for name in ("list.py", *names):
             s.file(self.write(name, LIST if name == "list.py" else name[0]))
-        s.template("list", "python3 {code} {parts/} {out}", outputs=["out"])
+        s.template("list", "python3 {code:path} {parts/:path} {out}", outputs=["out"])
 
     def test_a_folder_of_inputs(self):
         s = self.study
         self.folder("a.txt", "b.txt", "c.txt")
         s.use("list", name="l", inputs={"code": "list.py", "parts/": {"x": "a.txt", "y": "b.txt"}})
         s.run()
-        self.assertEqual(self.read("l.out"), "x.txt=a y.txt=b")
+        self.assertEqual(self.read("l.out"), "x=a y=b")
         self.write("b.txt", "B")
         self.assertEqual(self.state("l.out"), "out of date")
         s.use("list", name="l", inputs={"code": "list.py", "parts/": ["a.txt", "c.txt"]})
@@ -93,7 +92,7 @@ class Findings(StudyCase):
         self.text("claim", "fine", "The parts are right")
         self.text("cover", "fine", "parts/", "--template", "list")
         self.text("run")
-        self.assertEqual(self.read("l.out"), "p.txt=a q.txt=b")
+        self.assertEqual(self.read("l.out"), "p=a q=b")
         self.assertEqual(self.roots("l.out"), {"list.py", "fine"})
 
     def test_an_empty_name_means_no_file_in_python_too(self):
@@ -209,7 +208,7 @@ class Findings(StudyCase):
     def test_dropping_one_result_keeps_the_bytes_of_another(self):
         s = self.study
         s.file(self.write("a.txt", "a"))
-        s.template("copy", "cp {x} {y}", outputs=["y"], inputs={"repeat": None})
+        s.template("copy", "cp {x:path} {y}", outputs=["y"], inputs={"repeat": None})
         for n in (1, 2):
             s.use("copy", name=f"c{n}", inputs={"x": "a.txt", "repeat": n})
         s.run()

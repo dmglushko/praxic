@@ -24,25 +24,25 @@ and what to do next.
 praxic init
 praxic file solver.py
 praxic file matrix data/matrix.txt
-praxic template solve "python3 {code} {matrix} {threads:value} {solution}" -o solution
+praxic template solve "python3 {code:path} {matrix:path} {threads:value} {solution}" -o solution
 praxic use solve -i code=solver.py -i matrix=matrix -i threads:=4 -o solution=solution-4
 praxic run
 praxic read solution-4
 ```
 
 A **template** says how to run something, as you would type it in a terminal.
-Each `{name}` that is not an output is an input. `praxic use` creates a real
-operation from it. `name=data` uses existing data and `name:=json` makes new data
-with these contents.
+`praxic use` creates a real operation from it. `name=data` uses existing data and
+`name:=json` makes new data with these contents.
 
-The template also says how the command gets each input:
+An output is written as `{name}` and is always a file. For each input the template
+must say how the command gets it. There is no default:
 
 | In the command | The command gets |
 | --- | --- |
-| `{matrix}` | A **path**: the name of a file with the contents |
+| `{matrix:path}` | A **path**: the name of a file with the contents |
 | `{threads:value}` | A **value**: the contents themselves, as text |
 
-Here it runs `python3 code.py matrix.txt 4 solution`. Any data can be passed
+Here it runs `python3 code matrix 4 solution`. Any data can be passed
 either way, also a result as a value. Praxic does not look at what a value means.
 It drops one line break at the end, and refuses contents that are not text or
 are too large for a command line.
@@ -62,7 +62,7 @@ Things to know about commands:
   every file it reads**, also the ones it does not name:
   `-i helper=helper.py` in the template puts that input there as `helper.py`.
 - No shell interprets the command. Write `sh -c "..."` if you need one.
-- Any `{word}` in braces is an input. Put code with braces in a file.
+- Any `{word}` in braces is an input or output. Put code with braces in a file.
 - It sees your `PATH`, `HOME`, `CUDA_VISIBLE_DEVICES`, and thread limits such as
   `OMP_NUM_THREADS`, which equal the `cores` it reserves (one by default). Set
   other variables with `env NAME=value ...`.
@@ -70,16 +70,16 @@ Things to know about commands:
   programs and machines under `environment_not_declared`.
 - Outputs are single files. Pack a directory into an archive.
 - `-o plot=plot.png` sets the file name of an output, and `-i mesh=mesh.json` that
-  of an input. Otherwise an input is called like its slot, with the extension of
-  the file it comes from. The command can notice the extension, so the same
-  contents with another one are computed again.
+  of an input. Otherwise the file is called like the input, here `mesh`, whatever
+  your own file is called. Some programs need an extension, such as compilers.
+  Then set the name.
 - `-r cores=4` reserves resources: `cores`, `memory` in MiB, `gpus`, `nodes`,
   `ranks` per node, and `seconds` as the time limit (one hour by default).
   `-r cores=threads` takes the amount from the input `threads`, which must then
   contain a whole number and cannot be a result. Changing the
   cores, GPUs, nodes or ranks of a template puts its results out of date, because
   the command can notice them. More memory or time does not.
-- An input that ends in a slash is a **folder of files**. With `{parts/}` in the
+- An input that ends in a slash is a **folder of files**. With `{parts/:path}` in the
   command, give `-i parts/a.csv=DATA -i parts/b.csv=OTHER`, any number of them. In
   Python, `{"parts/": ["data-1", "data-2"]}` keeps the names of the data.
 
