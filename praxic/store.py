@@ -130,9 +130,10 @@ class Digests:
         if (known := self._ask("SELECT stamp, digest FROM seen WHERE path = ?", key)) and known[0] == stamp:
             self.memory[key] = known
             return known[1]
+        now = time.time()
         value = hash_file(path)
         # A second edit within the clock's resolution would keep the same stamp.
-        if time.time() - stat.st_mtime > 2 and time.time() - stat.st_ctime > 2:
+        if now - stat.st_mtime > 2 and now - stat.st_ctime > 2:
             self.memory[key] = stamp, value
             self._ask("INSERT OR REPLACE INTO seen VALUES (?, ?, ?)", key, stamp, value)
         return value

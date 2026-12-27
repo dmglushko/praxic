@@ -3,8 +3,7 @@
 import json
 from pathlib import Path
 
-from .links import Links
-from .records import TEMPLATE
+from .graph import TEMPLATE, Links
 
 _PAGE = Path(__file__).with_name("view.html")
 _LIMIT = 400

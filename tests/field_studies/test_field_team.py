@@ -1,6 +1,7 @@
 """Exercise the public launcher across independent and merged submissions."""
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,11 +13,14 @@ from examples.field_studies import electricity, evaluate, lab, prepare
 
 
 class TeamStudy(unittest.TestCase):
-    def setUp(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.library = root / "electricity"
-        electricity.generate(self.library)
-        self.run_dir = root / "run"
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        cls._library = root / "electricity"
+        electricity.generate(cls._library)
+        cls._run_dir = root / "run"
         subprocess.run(
             [
                 sys.executable,
@@ -24,13 +28,19 @@ class TeamStudy(unittest.TestCase):
                 str(prepare.HERE / "prepare.py"),
                 "start",
                 "electricity",
-                str(self.run_dir),
+                str(cls._run_dir),
                 "--library",
                 str(root),
             ],
             check=True,
             capture_output=True,
         )
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.library = self._library
+        self.run_dir = root / "run"
+        shutil.copytree(self._run_dir, self.run_dir)
 
     def test_both_researchers_inherit_the_launchers_cpu_set(self):
         root = self.run_dir

@@ -25,8 +25,8 @@ def snapshot(source):
         shutil.copyfile(ROOT / name, source / name)
     for name in ("docs", "praxic", "examples/rod"):
         for path in (ROOT / name).rglob("*"):
-            # The decision log may discuss earlier studies.
-            if path == ROOT / "docs/decisions.md":
+            # These discuss earlier studies, or what the studies should show.
+            if path.name in {"decisions.md", "goal.md", "promises.md", "stories.md", "CONTRACT.md"}:
                 continue
             if path.suffix in {".md", ".py", ".lean", ".html"} and path.is_file():
                 dest = source / path.relative_to(ROOT)

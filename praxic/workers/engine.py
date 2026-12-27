@@ -12,10 +12,12 @@ disappears, another one takes its commands again.
 
 import argparse
 import json
+import math
 import os
 import platform
 import re
 import secrets
+import select
 import shutil
 import signal
 import subprocess
@@ -26,14 +28,17 @@ from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .records import exact
-from .store import Blobs, Error, argument, digest, dumps, hash_file
+from ..graph.records import exact
+from ..store import Blobs, Error, argument, digest, dumps, hash_file
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
 LEASE = 60  # seconds without a heartbeat before others take over
+POLL = 0.5  # seconds between checks for other workers' results and claims
 IDLE = 120  # seconds a spare worker waits for commands that others may release
 ATTEMPTS = 3  # starts of one command before a vanishing worker counts as a failure
 LOG_TAIL = 4000
+_DIGESTS = {}  # realpath -> ((ino, size, mtime_ns, ctime_ns), digest)
+_DIGESTS_LOCK = threading.Lock()
 THREAD_VARIABLES = (
     "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLIS_NUM_THREADS",
     "NUMEXPR_NUM_THREADS", "NUMBA_NUM_THREADS", "RAYON_NUM_THREADS", "JULIA_NUM_THREADS",
@@ -149,7 +154,11 @@ class Worker:
         allowed = sorted(os.sched_getaffinity(0))
         if cores is not None and not 1 <= cores <= len(allowed):
             raise Error(f"Asked for {cores} cores, but only {len(allowed)} are available")
-        self.cpus = allowed[:cores]
+        step = cores or 1
+        shift = (os.getpid() * step) % len(allowed)
+        ordered = allowed[shift:] + allowed[:shift]
+        self.cpus = ordered[:cores]
+        self._cpu_order = {c: i for i, c in enumerate(self.cpus)}
         self.memory = memory or _physical_memory()
         visible = [d for d in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if d]
         self.gpus = visible if gpus is None else visible[:gpus] or [str(i) for i in range(gpus)]
@@ -158,7 +167,9 @@ class Worker:
         self.deadline = None if walltime is None else time.monotonic() + walltime
         self.id = secrets.token_hex(8)
         self.me = {"id": self.id, "host": platform.node(), "pid": os.getpid()}
-        self.stop = threading.Event()
+        self.stop = False
+        self._wake = threading.Event()
+        self._stop_pipe = None
         self.results = {}
         self.blocked = set()
         self.ready = deque()
@@ -259,80 +270,106 @@ class Worker:
 
     # The main loop
 
+    def halt(self):
+        self.stop = True
+        if pipe := self._stop_pipe:
+            try:
+                os.write(pipe[1], b"x")
+            except OSError:
+                pass
+
     def work(self):
         beat, last_beat, last_poll, last_work = 0, 0.0, 0.0, time.monotonic()
+        poll = min(POLL, LEASE / 4)
         running = {}  # future -> (name, claim, cpus, gpus, memory)
         cpus, gpus, memory = list(self.cpus), list(self.gpus), self.memory
-        with ThreadPoolExecutor(max_workers=len(self.cpus)) as pool:
+        r_fd, w_fd = os.pipe()
+        os.set_blocking(r_fd, False)
+        os.set_blocking(w_fd, False)
+        self._stop_pipe = (r_fd, w_fd)
+        if self.stop:
             try:
-                while True:
-                    now = time.monotonic()
-                    if now - last_beat > LEASE / 4 or not beat:
-                        beat, last_beat = beat + 1, now
-                        self._beat(beat)
-                    if self.deadline and now > self.deadline or (self.batch / "cancel").exists():
-                        self.stop.set()
-                    if now - last_poll > 0.5:
-                        last_poll = now
-                        self._refresh()
-                        for name in [n for n in self.elsewhere if self._abandoned(n)]:
-                            del self.elsewhere[name]
-                            self.ready.append(name)
-                    for future in [f for f in running if f.done()]:
-                        name, claim, used, devices, amount = running.pop(future)
-                        cpus, gpus = sorted(cpus + used), gpus + devices
-                        memory += amount
-                        last_work = now
-                        try:
-                            self._accept(name, future.result())
-                        except _Stopped:
-                            claim.unlink(missing_ok=True)
-                    if self.stop.is_set():
-                        if not running:
-                            return
-                    else:
-                        for _ in range(len(self.ready)):
-                            name = self.ready.popleft()
-                            if name in self.results:
-                                continue
-                            need = self.tasks[name]["resources"]
-                            if problem := self._unfit(need):
-                                failed = {"status": "failed", "error": problem}
-                                self._accept(name, self._finish(name, failed))
-                                continue
-                            whole = need["nodes"] > 1
-                            if (
-                                need["cores"] > len(cpus)
-                                or need["gpus"] > len(gpus)
-                                or need["memory"] > memory
-                                or (whole and running)
-                            ):
+                os.write(w_fd, b"x")
+            except OSError:
+                pass
+        try:
+            with ThreadPoolExecutor(max_workers=len(self.cpus)) as pool:
+                try:
+                    while True:
+                        now = time.monotonic()
+                        if now - last_beat > LEASE / 4 or not beat:
+                            beat, last_beat = beat + 1, now
+                            self._beat(beat)
+                        if self.deadline and now > self.deadline or (self.batch / "cancel").exists():
+                            self.halt()
+                        if now - last_poll > poll:
+                            last_poll = now
+                            self._refresh()
+                            for name in [n for n in self.elsewhere if self._abandoned(n)]:
+                                del self.elsewhere[name]
                                 self.ready.append(name)
-                                continue
-                            claim = self._claim(name)
-                            if not claim:
-                                continue
-                            count = len(cpus) if whole else need["cores"]
-                            used, cpus = cpus[:count], cpus[count:]
-                            devices, gpus = gpus[: need["gpus"]], gpus[need["gpus"] :]
-                            memory -= need["memory"]
-                            future = pool.submit(self._run, name, used, devices)
-                            running[future] = name, claim, used, devices, need["memory"]
-                    if not running:
-                        if not self.ready and not self.elsewhere:
-                            if len(self.results) + len(self.blocked) >= len(self.tasks):
+                        for future in [f for f in running if f.done()]:
+                            name, claim, used, devices, amount = running.pop(future)
+                            cpus = sorted(cpus + used, key=self._cpu_order.__getitem__)
+                            gpus = gpus + devices
+                            memory += amount
+                            last_work = now
+                            try:
+                                self._accept(name, future.result())
+                            except _Stopped:
+                                claim.unlink(missing_ok=True)
+                        if self.stop:
+                            if not running:
                                 return
-                        if self.elsewhere and now - last_work > IDLE:
-                            return
-                    time.sleep(0.005 if running else 0.05)
-            except BaseException:
-                self.stop.set()
-                raise
-            finally:
-                for future, entry in running.items():
-                    if isinstance(future.exception(), _Stopped):
-                        entry[1].unlink(missing_ok=True)
-                self._beat(beat + 1, left=True)
+                        else:
+                            for _ in range(len(self.ready)):
+                                name = self.ready.popleft()
+                                if name in self.results:
+                                    continue
+                                need = self.tasks[name]["resources"]
+                                if problem := self._unfit(need):
+                                    failed = {"status": "failed", "error": problem}
+                                    self._accept(name, self._finish(name, failed))
+                                    continue
+                                whole = need["nodes"] > 1
+                                if (
+                                    need["cores"] > len(cpus)
+                                    or need["gpus"] > len(gpus)
+                                    or need["memory"] > memory
+                                    or (whole and running)
+                                ):
+                                    self.ready.append(name)
+                                    continue
+                                claim = self._claim(name)
+                                if not claim:
+                                    continue
+                                count = len(cpus) if whole else need["cores"]
+                                used, cpus = cpus[:count], cpus[count:]
+                                devices, gpus = gpus[: need["gpus"]], gpus[need["gpus"] :]
+                                memory -= need["memory"]
+                                future = pool.submit(self._run, name, used, devices)
+                                future.add_done_callback(lambda _: self._wake.set())
+                                running[future] = name, claim, used, devices, need["memory"]
+                        if not running:
+                            if not self.ready and not self.elsewhere:
+                                if len(self.results) + len(self.blocked) >= len(self.tasks):
+                                    return
+                            if self.elsewhere and now - last_work > IDLE:
+                                return
+                        self._wake.wait(min(0.05, poll))
+                        self._wake.clear()
+                except BaseException:
+                    self.halt()
+                    raise
+                finally:
+                    for future, entry in running.items():
+                        if isinstance(future.exception(), _Stopped):
+                            entry[1].unlink(missing_ok=True)
+                    self._beat(beat + 1, left=True)
+        finally:
+            self._stop_pipe = None
+            os.close(r_fd)
+            os.close(w_fd)
 
     def _abandoned(self, name):
         try:
@@ -462,20 +499,51 @@ class Worker:
 
     def _wait(self, process, limit):
         """Whether it took too long, and the most memory one of its processes used, in MiB."""
+        pidfd = None
+        if hasattr(os, "pidfd_open"):
+            try:
+                pidfd = os.pidfd_open(process.pid)
+            except OSError:
+                pidfd = None
         pause = 0.0005
         try:
+            if pidfd is not None:
+                stop_fd = self._stop_pipe[0] if self._stop_pipe is not None else None
+                poller = select.poll()
+                poller.register(pidfd, select.POLLIN)
+                if stop_fd is not None:
+                    poller.register(stop_fd, select.POLLIN)
+                while True:
+                    if self.stop:
+                        raise _Stopped
+                    left = limit - time.monotonic()
+                    if left <= 0:
+                        return True, None
+                    wait = min(left, 0.05 if stop_fd is None else 0.2)
+                    ready = {fd for fd, _ in poller.poll(max(1, math.ceil(wait * 1000)))}
+                    if pidfd in ready:
+                        done, status, usage = os.wait4(process.pid, os.WNOHANG)
+                        if done:
+                            process.returncode = os.waitstatus_to_exitcode(status)
+                            return False, round(usage.ru_maxrss / 1024, 1)
+                    if self.stop:
+                        raise _Stopped
+                    if time.monotonic() >= limit:
+                        return True, None
             while True:
                 done, status, usage = os.wait4(process.pid, os.WNOHANG)
                 if done:
                     process.returncode = os.waitstatus_to_exitcode(status)
                     return False, round(usage.ru_maxrss / 1024, 1)
-                if self.stop.is_set():
+                if self.stop:
                     raise _Stopped
                 if time.monotonic() > limit:
                     return True, None
                 time.sleep(pause)
                 pause = min(2 * pause, 0.05)
         finally:
+            if pidfd is not None:
+                os.close(pidfd)
             # Also ends whatever the command left behind.
             try:
                 os.killpg(process.pid, signal.SIGKILL)
@@ -486,9 +554,28 @@ class Worker:
     def _program_digest(self, path):
         real = os.path.realpath(path)
         with self.lock:
-            if real not in self.digests:
-                self.digests[real] = hash_file(real)
-            return self.digests[real]
+            if real in self.digests:
+                return self.digests[real]
+        try:
+            stat = os.stat(real)
+        except OSError:
+            stat = None
+        stamp = stat and (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        if stamp is not None:
+            with _DIGESTS_LOCK:
+                cached = _DIGESTS.get(real)
+                if cached and cached[0] == stamp:
+                    with self.lock:
+                        self.digests[real] = cached[1]
+                    return cached[1]
+        now = time.time()
+        value = hash_file(real)
+        if stat is not None and now - stat.st_mtime > 2 and now - stat.st_ctime > 2:
+            with _DIGESTS_LOCK:
+                _DIGESTS[real] = (stamp, value)
+        with self.lock:
+            self.digests[real] = value
+        return value
 
 
 def _cpu_model():
@@ -519,7 +606,7 @@ def main():
     options = vars(parser.parse_args())
     worker = Worker(options.pop("batch"), **options)
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1):
-        signal.signal(number, lambda *_: worker.stop.set())
+        signal.signal(number, lambda *_: worker.halt())
     worker.work()
 
 

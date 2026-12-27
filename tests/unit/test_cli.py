@@ -1,16 +1,10 @@
 import io
 import json
-import os
-import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from pathlib import Path
-from unittest import mock
 
 from praxic.cli import main
 from tests.helpers import StudyCase
-
-EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "rod"
 
 
 class CommandLine(StudyCase):
@@ -117,22 +111,6 @@ class View(StudyCase):
         self.assertEqual(kinds["no-threads", "solve8"], "used")
         self.assertIn("no-threads", graph["outputs"]["solution8"]["follows"])
         self.assertNotIn("no-threads", graph["outputs"]["timing8"]["follows"])
-
-
-class Example(StudyCase):
-    def test_the_rod(self):
-        with mock.patch.object(sys, "path", [str(EXAMPLE), *sys.path]):
-            import study as rod
-        with rod.prepare(self.root) as s:
-            report = rod.compute(s)
-            self.assertIn("solution-160-t8", report["reused"])
-            self.assertTrue(report["current"])
-            self.assertEqual(rod.compute(s)["ran"], [])
-            if "PRAXIC_LEAN" in os.environ:
-                rod.conclude(s)
-                roots = {a["name"] for a in s.trace("safe")["assumptions"]}
-                self.assertLessEqual({"model-holds", "limit", "mesh-error.reasoning"}, roots)
-                self.assertEqual(s.show("safe")["state"], "current")
 
 
 if __name__ == "__main__":

@@ -132,7 +132,7 @@ python3 -B "$tool" poisson "$trials" "$inventory"
   freshness, device provenance, field equivalence and scoring against the
   original archives separately. A CSV cannot establish those facts.
 
-The [offline controls](../../tests/test_field_evaluation.py) use synthetic
+The [offline controls](../../tests/field_studies/test_field_evaluation.py) use synthetic
 fixtures. The original local Orbit, Activity, Pendulum and two Q4 machine
 tables were also recounted during development. These are historical checks.
 Fresh investigators and independent feedback are still needed to evaluate

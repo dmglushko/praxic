@@ -1,6 +1,7 @@
 """Offline checks for the synthetic forecasting library and independent scoring."""
 
 import csv
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,9 +10,16 @@ from examples.field_studies import electricity
 
 
 class ElectricityData(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls._library = Path(tmp.name) / "electricity"
+        electricity.generate(cls._library)
+
     def setUp(self):
         self.library = Path(self.enterContext(tempfile.TemporaryDirectory())) / "electricity"
-        electricity.generate(self.library)
+        shutil.copytree(self._library, self.library)
         self.inputs = self.library / "input"
         self.truth = self.library / "release/truth.csv"
 

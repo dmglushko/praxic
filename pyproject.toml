@@ -16,7 +16,7 @@ classifiers = ["Operating System :: POSIX :: Linux"]
 praxic = "praxic.cli:main"
 
 [tool.setuptools]
-packages = ["praxic"]
+packages = ["praxic", "praxic.graph", "praxic.workers"]
 
 [tool.setuptools.package-data]
 praxic = ["*.lean", "*.html", "*.md"]

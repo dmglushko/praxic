@@ -6,8 +6,8 @@ build arguments that [Lean](https://lean-lang.org) can check.
 Everything lives in one graph of **data** and **operations**. You describe how
 to run something once, as a template, and then use it on real data. Praxic runs
 what is needed, reuses what was already computed, and can tell you what a
-conclusion rests on. See the [vision](vision.md) and the
-[requirements](requirements.md).
+conclusion rests on. See [the goal](docs/goal.md) and
+[what Praxic promises](docs/promises.md).
 
 Praxic is experimental. Interfaces and formats may change without backwards
 compatibility.

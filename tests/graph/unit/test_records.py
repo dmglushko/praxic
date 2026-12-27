@@ -6,6 +6,7 @@ from unittest import mock
 
 import praxic
 from praxic import Error
+from praxic.workers import engine
 from tests.helpers import StudyCase
 
 
@@ -33,14 +34,6 @@ class TwoAtOnce(StudyCase):
         self.assertTrue(wrote)
         for study in (self.study, self.other):
             self.assertEqual(study.show("matrix")["state"], "withdrawn")
-
-    def test_restoring_keeps_other_changes(self):
-        self.study.withdraw("matrix", "Wrong")
-        self.other.show("matrix")
-        self.study.file("matrix", "matrix.txt", about="The sample")
-        self.other.restore("matrix")
-        self.assertEqual(self.study.show("matrix")["about"], "The sample")
-        self.assertEqual(self.study.show("matrix")["state"], "current")
 
     def test_a_preview_knows_the_latest_graph_and_leaves_nothing(self):
         self.study.check()
@@ -168,13 +161,13 @@ class TwoAtOnce(StudyCase):
 
     def test_a_run_reports_what_changed_meanwhile(self):
         self.write("solver.py", "raise SystemExit(1)")
-        work = praxic.engine.work
+        work = engine.work
 
         def slow(*args, **options):
             work(*args, **options)
             self.other.withdraw("matrix", "Wrong")
 
-        with mock.patch.object(praxic.engine, "work", slow):
+        with mock.patch.object(engine, "work", slow):
             self.assertEqual(self.study.run()["problems"]["solution8"]["state"], "unsupported")
 
     def test_a_change_decides_on_the_latest_graph(self):
@@ -206,16 +199,6 @@ class TwoAtOnce(StudyCase):
 
 
 class References(StudyCase):
-    def test_a_name_that_is_not_there_is_refused_and_nothing_stays(self):
-        self.solver()
-        before = self.study.listing()
-        for inputs in ({"code": "none", "matrix": "matrix", "threads": 1},
-                       {"code": "solver.py", "matrix": "new.solution", "threads": 1}):
-            with self.assertRaises(Error):
-                self.study.use("solve", name="new", inputs=inputs)
-        self.assertEqual(self.study.listing(), before)
-        with praxic.open_study(self.root) as again:
-            self.assertEqual(again.listing(), before)
 
     def test_a_template_needs_no_stored_copy(self):
         self.solver()

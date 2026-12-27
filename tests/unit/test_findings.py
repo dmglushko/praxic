@@ -174,10 +174,26 @@ class Findings(StudyCase):
 
     def test_a_run_says_what_overlapped(self):
         s = self.study
-        s.template("nap", ["sh", "-c", "sleep 0.5; echo {n:value} > {o}"], outputs=["o"])
+        gate = self.root / "gate"
+        gate.mkdir()
+        can_overlap = len(os.sched_getaffinity(0)) > 1
+        wait = (
+            f"touch {gate}/{{n:value}}; "
+            f"if [ {{n:value}} -lt 3 ]; then "
+            f"while [ ! -e {gate}/1 ] || [ ! -e {gate}/2 ]; do sleep 0.005; done; "
+            f"sleep 0.02; fi; "
+            if can_overlap
+            else ""
+        )
+        s.template(
+            "nap",
+            ["sh", "-c", f"{wait}echo {{n:value}} > {{o}}"],
+            outputs=["o"],
+            resources={"seconds": 20},
+        )
         for n in (1, 2):
             s.use("nap", name=f"nap{n}", inputs={"n": n})
-        if len(os.sched_getaffinity(0)) > 1:
+        if can_overlap:
             self.assertEqual(s.run(cores=2)["at_once"], 2)
         s.use("nap", name="nap3", inputs={"n": 3})
         report = s.run(cores=1)

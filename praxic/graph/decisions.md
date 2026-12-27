@@ -1,0 +1,132 @@
+# Decisions about the graph
+
+Decisions that affect more than the graph are in the
+[project log](../../docs/decisions.md). The numbers are shared.
+
+## R2. Two kinds of nodes, and templates outside the graph (2026-12-25)
+
+The graph holds data and operations. A template is not a node. The same solver on
+two matrices is two operations, because they mean different things.
+
+## R3. A claim covers an input (2026-12-25)
+
+"Threads do not matter" and "the solver is correct" are claims, and claims are
+data. The edge stores which claim tracing follows instead of the input. The rule
+for finding assumptions stays: go back until nothing produces the data. We
+rejected a reason written on the edge, because it could not be proved, judged or
+limited to one output. We also rejected separate objects that cancel an
+assumption, because every search would have to look for them. R15 replaces how
+this is stored.
+
+## R4. The reasoning is an input of a judgment (2026-12-25)
+
+A judgment is an operation whose reasoning is data without a producer. So the
+operation itself is never an assumption, exactly as with a command and its code.
+A changed input needs a person or an agent to confirm the claim.
+
+## R5. Compare on request, store no log (2026-12-25)
+
+A result stores where it came from. Whether it is up to date is computed by
+comparison. The alternative, marking everything after an edit, has to notice
+every edit and clear the marks correctly. Earlier runs stay as a cache until
+`clean`. Checking hashes changed files again. Revisit if that becomes slow.
+
+## R8. Kept from the old log (2026-12-25)
+
+- **SQLite in the standard library** (D57). A graph service or a compiled engine
+  adds a dependency without a measured need. Tracing 100,000 chained operations
+  took about a second in the first prototype. Revisit if traversal gets slow.
+
+## R15. Whether an input matters belongs to the operation (2026-12-27)
+
+A claim used to cover an input. A cover on a template was copied to each
+operation, an operation could not differ from its template, and a claim about
+one version of a program silently counted for the next.
+
+"Threads do not matter" is not a fact about the number 8. It is a fact about what
+a program does with it. So each operation has a **map**: which output depends on
+which input. The template has the general map, and an operation can replace
+single squares of it. People only write statements with their claims, and Praxic
+works the map out from them.
+
+- **A square is yes or no.** Either the output depends on the input or it does not.
+- **An operation's own statement replaces the template's**, also after its claim
+  stopped counting. The result is then stricter and never looser.
+- **You say what a claim was made for.** Editing that program or the command stops
+  the claim until someone confirms it. Praxic asks, because it cannot know which
+  input is the program. Repeating the statement in a script does not renew it.
+- **A claim never counts for its own evidence.**
+- **A claim that is outdated stops allowing reuse.** One that only vouches never
+  allows it, and withdrawing it makes results `unsupported`.
+- **Removing a template means no new operations.** It stays for those that use it.
+  We rejected copying its statements into them, because the copies would lose
+  where they came from.
+- **A variable that never matters is a shortcut**, `praxic.irrelevant`. It writes
+  ordinary statements of the operation.
+
+We rejected knowledge stored on the variable, because the same number can matter
+to one program and not to another. We rejected storing the finished map, because
+copies go wrong, and working it out costs about as much as reading the old
+copies: about 2.5 seconds to check 20,000 chained operations. Revisit if that
+gets slow.
+
+Studies of an earlier format cannot be opened. Run their script again.
+
+## R16. Three kinds of records: data, operations and rules (2026-12-27)
+
+The graph had nine tables. The researcher found it too much: a graph that is a
+preview of the execution, runs and results stored next to it, and a separate
+structure that says which input matters. A software engineer they trust said that two
+or three types should be enough, but not how. We tried it as an experiment, and the
+researcher accepted it as the better solution.
+
+- **A run is an operation with contents in place of names.** The graph and its
+  execution need the same fields, so they share one table.
+- **A template is data**, because the vision says that the program itself is data.
+  Its command is stored in the study itself. For a while it was a file in `blobs`, and one lost
+  file broke the template.
+- **A result points to the operation that happened**, as other data points to a file.
+- **A rule stays a type of its own.** We first tried two types, with "this input does
+  not matter" as an operation on the claim and the program. It worked, but Neon,
+  asked as a judge, showed that this only hid the third type: in names that
+  nobody may see, and in a sentence that had to be parsed.
+- **SQLite stays**, for transactions and locks. The declared graph is held in
+  memory, because following names there is simpler and faster than SQL.
+  Neon advised against this copy, because it caused most bugs of the
+  experiment. We kept it with strict rules (see the
+  [architecture](architecture.md#the-graph)), because
+  checking 20,000 operations takes about 1 second instead of 5.
+- **Digests of files are in a database of their own**, `digests.db`. It is only a
+  cache and can be deleted. In the study, looking at it would count as a change.
+
+Neon judged four versions, and advised to merge the last one after a few small
+fixes. They are made, but it has not looked at them. The main one: if another process
+changes the study while a run is being planned, for example withdraws a claim, Praxic plans again
+before it reuses anything. A template still needs a prefix, `template NAME`, to share a
+table with other data.
+
+What it costs: SQLite no longer refuses a reference to data that is not there, so
+`Graph` has to. Opening a study reads the whole declared graph, about 0.2 seconds for
+20,000 operations. The code is hardly shorter.
+
+We rejected a graph database. It stores nodes and edges, but the difficult
+part is comparing what was declared with what happened, and it does not help there.
+We rejected naming each operation by the hash of its inputs, as Nix does. Two
+measurements with equal inputs would become one.
+
+Look at this again if opening a large study gets slow. Studies of an earlier
+format cannot be opened. Run their script again.
+
+## R19. Skip redundant cycle checks on unchanged or leaf operations (2026-12-27)
+
+Checking acyclicity used to walk every upstream node and sort them on every
+`use` and `judge` call, making deep chains quadratic both on first declaration
+and when re-running a study script. Now `_require_acyclic` skips outputs that
+have no downstream users, and `use` and `judge` skip the check when the
+operation's inputs and outputs did not change. A new cycle can only enter
+through a changed edge whose output already feeds another operation.
+
+We rejected keeping a persistent topological order, because rebuilding it on
+edits is complex and this simple guard already keeps chain declarations linear.
+Look at this again if large studies frequently rewire interior nodes of deep
+graphs.

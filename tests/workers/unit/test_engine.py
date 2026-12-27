@@ -1,0 +1,223 @@
+import json
+import os
+import signal
+import subprocess
+import threading
+import time
+import unittest
+from unittest import mock
+
+from praxic import Error, open_study
+from praxic.workers import engine
+from tests.workers.helpers import EngineCase, SlurmCase
+
+
+class Workers(EngineCase):
+
+    def test_commands_keep_to_their_cores(self):
+        gate = self.root / "gate"
+        gate.mkdir()
+        self.commands(
+            f"taskset -pc $$ | sed 's/.*: //' > {{o}}; touch {gate}/{{n:value}}; "
+            f"while [ ! -e {gate}/0 ] || [ ! -e {gate}/1 ]; do sleep 0.005; done",
+            2,
+            seconds=20,
+        )
+        self.study.run(cores=2)
+        self.assertNotEqual(self.study.read("o0"), self.study.read("o1"))
+
+    def test_too_large_for_this_machine(self):
+        self.commands("true > {o}", 1, memory=10**9)
+        self.assertIn("Needs 1000000000 memory", self.study.run()["failed"]["w0"]["error"])
+
+    def test_time_limit_ends_the_whole_process_group(self):
+        nap = f"77.{os.getpid() % 10000:04d}"
+        self.commands(f"sleep {nap} & sleep {nap}; true > {{o}}", 1, seconds=1)
+        start = time.monotonic()
+        self.assertIn("limit of 1 seconds", self.study.run()["failed"]["w0"]["error"])
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertNotEqual(subprocess.run(["pgrep", "-f", f"sleep {nap}"]).returncode, 0)
+
+    def test_a_silent_worker_elsewhere_loses_its_claim_after_the_lease(self):
+        self.commands("true > {o}", 1)
+        batch = self.batch()
+        other = {"id": "f" * 16, "host": "another-machine", "pid": 1}
+        (batch / "claims" / "0.0").write_text(json.dumps(other))
+        (batch / "workers" / other["id"]).write_text(json.dumps({**other, "beat": 3}))
+        with mock.patch.object(engine, "LEASE", 0.15):
+            start = time.monotonic()
+            engine.work(batch)
+            self.assertGreater(time.monotonic() - start, 0.14)
+        self.assertEqual(engine.results(batch)["w0"]["status"], "ran")
+
+    def test_a_command_that_kills_its_workers_ends_as_a_failure(self):
+        self.commands("true > {o}", 1)
+        batch = self.batch()
+        for i in range(engine.ATTEMPTS):
+            dead = {"id": str(i), "host": os.uname().nodename, "pid": 2**22 + 1}
+            (batch / "claims" / f"0.{i}").write_text(json.dumps(dead))
+            (batch / "workers" / str(i)).write_text(json.dumps(dead))
+        engine.work(batch)
+        self.assertIn("disappeared", engine.results(batch)["w0"]["error"])
+
+    def test_a_stopped_worker_hands_back_its_command(self):
+        started = self.root / "started"
+        self.commands(f"touch {started}; sleep 30; true > {{o}}", 1)
+        batch = self.batch()
+        worker = self.worker(batch)
+        while not started.exists():
+            time.sleep(0.005)
+        worker.send_signal(signal.SIGTERM)
+        self.assertEqual(worker.wait(10), 0)
+        self.assertEqual(list((batch / "claims").iterdir()), [])
+        self.assertEqual(engine.results(batch), {})
+
+    def test_no_second_run_while_a_batch_works_on_it(self):
+        gate = self.root / "gate"
+        self.commands(f"while [ ! -e {gate} ]; do sleep 0.005; done; true > {{o}}", 1, seconds=20)
+        other = open_study(self.root)
+        self.addCleanup(other.close)
+        batch = self.batch()
+        thread = threading.Thread(target=lambda: engine.work(batch))
+        thread.start()
+        try:
+            while not list((batch / "claims").iterdir()):
+                time.sleep(0.005)
+            with self.assertRaisesRegex(Error, "still working on w0"):
+                other.run()
+        finally:
+            gate.touch()
+            thread.join()
+        self.assertEqual(self.study.run()["ran"], [])
+
+    def test_an_edit_during_the_run_leaves_the_result_out_of_date(self):
+        self.write("x.txt", "old")
+        s = self.study
+        s.file("x.txt")
+        s.template("slow", ["sh", "-c", "cat {x:path} > {o}"], outputs=["o"])
+        s.use("slow", inputs={"x": "x.txt"}, outputs={"o": "out"})
+        batch = self.batch()
+        self.write("x.txt", "new")
+        engine.work(batch)
+        s.collect()
+        self.assertEqual(s.read("out"), b"old")
+        self.assertEqual(self.state("out"), "out of date")
+
+    def test_a_late_result_does_not_replace_a_better_one(self):
+        self.write("x.txt", "old")
+        s = self.study
+        s.file("x.txt")
+        s.template("slow", ["sh", "-c", "cat {x:path} > {o}"], outputs=["o"])
+        s.use("slow", inputs={"x": "x.txt"}, outputs={"o": "out"})
+        late = self.batch()
+        engine.work(late)
+        hidden = self.root / "hidden"
+        late.rename(hidden)
+        self.write("x.txt", "new")
+        s.run()
+        hidden.rename(late)
+        s.collect()
+        self.assertEqual(s.read("out"), b"new")
+        self.assertEqual(self.state("out"), "current")
+
+    def test_program_digest_cache_notices_a_replaced_program(self):
+        tool = self.root / "tool.sh"
+        tool.write_text("#!/bin/sh\necho v1 > \"$1\"\n")
+        tool.chmod(0o755)
+        real_tool = os.path.realpath(tool)
+        real_time = engine.time.time
+        s = self.study
+        s.template("run_tool", [str(tool), "{o}"], outputs=["o"])
+        s.use("run_tool", name="r1", outputs={"o": "o1"})
+        with mock.patch.object(engine.time, "time", lambda: real_time() + 60):
+            s.run()
+            self.assertIn(real_tool, engine._DIGESTS)
+            first = s.show("o1")["run"]["program"]["digest"]
+            tool.write_text("#!/bin/sh\necho version2 > \"$1\"\n")
+            s.run("o1", fresh=True)
+        second = s.show("o1")["run"]["program"]["digest"]
+        self.assertNotEqual(first, second)
+        self.assertEqual(s.read("o1"), b"version2\n")
+
+    def test_stop_during_a_slow_finish_does_not_spin(self):
+        self.commands("true > {o}", 1)
+        batch = self.batch()
+        worker = engine.Worker(batch, cores=1)
+        entered = threading.Event()
+        real_execute = worker._execute
+
+        def slow_execute(*args):
+            result = real_execute(*args)
+            entered.set()
+            time.sleep(0.25)
+            return result
+
+        worker._execute = slow_execute
+
+        def stop_when_finishing():
+            entered.wait(5)
+            worker.halt()
+
+        stopper = threading.Thread(target=stop_when_finishing)
+        stopper.start()
+        cpu_before = time.thread_time()
+        worker.work()
+        cpu_used = time.thread_time() - cpu_before
+        stopper.join()
+        self.assertLess(cpu_used, 0.1)
+        self.assertEqual(engine.results(batch)["w0"]["status"], "ran")
+
+    def test_wait_falls_back_without_pidfd_open(self):
+        self.commands("echo ok > {o}", 1)
+        with mock.patch.object(engine.os, "pidfd_open", side_effect=OSError("unsupported")):
+            report = self.study.run()
+        self.assertEqual(report["failed"], {})
+        self.assertEqual(self.study.read("o0"), b"ok\n")
+        self.assertGreater(self.study.show("o0")["run"]["peak_memory"], 0)
+
+
+class Slurm(SlurmCase):
+    def test_submit_and_collect(self):
+        self.commands("sleep 0.02; true > {o}", 6, cores=2, memory=100)
+        sent = self.study.submit(jobs=2, minutes=5, partition="compute", extra=["--exclusive"])
+        self.assertEqual(sent["jobs"], ["1", "2"])
+        arguments = (self.home / "1.args").read_text().splitlines()
+        for wanted in ("--cpus-per-task=2", "--mem=100M", "--partition=compute", "--time=5",
+                       "--exclusive"):
+            self.assertIn(wanted, arguments)
+        self.finish(sent["batch"])
+        self.assertTrue(self.study.check()["current"])
+        self.assertEqual(self.study.collect(), {})
+
+    def test_cancel_and_submit_again(self):
+        self.commands("sleep 30; true > {o}", 1)
+        sent = self.study.submit()
+        self.study.cancel(sent["batch"])
+        report = self.finish(sent["batch"])
+        self.assertEqual(report["unfinished"], ["w0"])
+        self.assertEqual(self.study.plan()["run"], ["w0"])
+
+    def test_several_nodes(self):
+        self.commands("echo $SLURM_JOB_ID > {o}", 1, nodes=2)
+        with mock.patch.dict(os.environ, SLURM_JOB_ID="99"):
+            sent = self.study.submit()
+        self.assertIn("--nodes=2", (self.home / "1.args").read_text())
+        self.assertEqual(self.finish(sent["batch"])["failed"], {})
+        self.assertEqual(self.study.read("o0"), b"99\n")
+
+    def test_a_job_smaller_than_an_operation(self):
+        self.commands("true > {o}", 1, cores=4)
+        with self.assertRaisesRegex(Error, "needs 4 cores"):
+            self.study.submit(cores=2)
+        self.assertEqual(engine.batches(self.study.home), [])
+
+    def test_a_refused_job_leaves_nothing_behind(self):
+        self.commands("true > {o}", 1)
+        (self.home / "sbatch").write_text("#!/bin/sh\necho no such partition >&2; exit 1\n")
+        with self.assertRaisesRegex(Error, "no such partition"):
+            self.study.submit()
+        self.assertEqual(engine.batches(self.study.home), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

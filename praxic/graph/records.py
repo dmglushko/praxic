@@ -27,7 +27,7 @@ import json
 import sqlite3
 from contextlib import contextmanager
 
-from .store import Error
+from ..store import Error
 
 VERSION = 9
 SCHEMA = """

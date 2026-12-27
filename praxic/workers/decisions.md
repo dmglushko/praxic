@@ -1,0 +1,36 @@
+# Decisions about the workers
+
+Decisions that affect more than the workers are in the
+[project log](../../docs/decisions.md). The numbers are shared.
+
+## R6. A new, smaller workflow manager (2026-12-25)
+
+The old pool had about 8,000 lines, most of them for receipts and an event
+journal that could be replayed as evidence. We kept shared workers, placement on
+cores, memory and GPUs, several nodes, Slurm, time limits and recovery from lost
+workers. Files with atomic creation replace the journal.
+
+We dropped tasks created during a run, NUMA placement, larger memory after a kill,
+budgets and shared work between studies. The first is the one we expect to need
+again. See [what does not work yet](../../docs/limitations.md).
+
+## R8. Kept from the old log (2026-12-25)
+
+- **Coordination through files** (D34). Nodes of a cluster often share only a
+  filesystem, and SQLite locks are unreliable on network filesystems.
+
+## R20. Event-driven worker wakeup, program digest cache and core rotation (2026-12-27)
+
+Workers used to poll child processes and the main loop with fixed sleeps, hash
+every program binary again on each batch, and always pin single-core commands to
+the lowest available CPU. Now `_wait` uses Linux `pidfd_open` with `select.poll`
+and a non-blocking stop pipe (falling back to `wait4` polling if unavailable),
+the main loop sleeps on a condition event woken by completed futures,
+`_program_digest` caches stat-stamped digests of files older than two seconds,
+and each worker rotates its core list by its PID and core count so concurrent
+workers do not fight over core 0.
+
+We rejected `select.select` because it breaks past file descriptor 1023, and we
+kept `halt()` free of `Event.set()` so signal handlers cannot deadlock on the
+event lock. Look at this again if workers move to a different platform or need
+explicit NUMA placement.

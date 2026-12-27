@@ -3,6 +3,10 @@
 One short entry per choice: what, why, and when to look at it again. The records
 before the redesign are in the Git history up to `d46973f`.
 
+A decision about one module is in the log of that module:
+[graph](../praxic/graph/decisions.md) (R2 to R5, R15, R16, R19) and
+[workers](../praxic/workers/decisions.md) (R6, R20). Part of R8 is there too.
+
 ## R1. Declare inputs and outputs, do not discover them (2026-12-24)
 
 Researchers declare what each command reads and writes. Weeks of work on tracing
@@ -10,44 +14,8 @@ file access did not give reliable dependencies. Running in a directory with only
 the declared inputs catches most forgotten files. Lean is the exception, because
 it reports exactly what a proof used.
 
-## R2. Two kinds of nodes, and templates outside the graph (2026-12-25)
-
-The graph holds data and operations. A template is not a node. The same solver on
-two matrices is two operations, because they mean different things.
-
-## R3. A claim covers an input (2026-12-25)
-
-"Threads do not matter" and "the solver is correct" are claims, and claims are
-data. The edge stores which claim tracing follows instead of the input. The rule
-for finding assumptions stays: go back until nothing produces the data. We
-rejected a reason written on the edge, because it could not be proved, judged or
-limited to one output. We also rejected separate objects that cancel an
-assumption, because every search would have to look for them. R15 replaces how
-this is stored.
-
-## R4. The reasoning is an input of a judgment (2026-12-25)
-
-A judgment is an operation whose reasoning is data without a producer. So the
-operation itself is never an assumption, exactly as with a command and its code.
-A changed input needs a person or an agent to confirm the claim.
-
-## R5. Compare on request, store no log (2026-12-25)
-
-A result stores where it came from. Whether it is up to date is computed by
-comparison. The alternative, marking everything after an edit, has to notice
-every edit and clear the marks correctly. Earlier runs stay as a cache until
-`clean`. Checking hashes changed files again. Revisit if that becomes slow.
-
-## R6. A new, smaller workflow manager (2026-12-25)
-
-The old pool had about 8,000 lines, most of them for receipts and an event
-journal that could be replayed as evidence. We kept shared workers, placement on
-cores, memory and GPUs, several nodes, Slurm, time limits and recovery from lost
-workers. Files with atomic creation replace the journal.
-
-We dropped tasks created during a run, NUMA placement, larger memory after a kill,
-budgets and shared work between studies. The first is the one we expect to need
-again. See [what does not work yet](limitations.md).
+This is how we do it today, and no promise. If automatic discovery worked fully, the
+researcher would not need declarations.
 
 ## R7. Trust honest agents (2026-12-24)
 
@@ -59,15 +27,10 @@ formats of the old evidence store are gone, and old studies need an old version.
 
 These choices survived the redesign, and their reasons still hold.
 
-- **SQLite in the standard library** (D57). A graph service or a compiled engine
-  adds a dependency without a measured need. Tracing 100,000 chained operations
-  took about a second in the first prototype. Revisit if traversal gets slow.
 - **SHA-256** (deferred BLAKE3). It needs no dependency. A change would rename
   every stored file, so do it only if hashing dominates a real study.
 - **Lean checks the argument, not the data** (D12, D15). A theorem holds under its
   assumptions, and measured values and unproved claims remain visible as such.
-- **Coordination through files** (D34). Nodes of a cluster often share only a
-  filesystem, and SQLite locks are unreliable on network filesystems.
 - **No scientific verdict from a change** (deferred ideas). A changed input tells
   us that a judgment needs review, not whether the conclusion survives.
 
@@ -186,85 +149,38 @@ to require a choice each time, or to let the name count by default.
 
 Studies of format 3 cannot be opened. Run their script again.
 
-## R15. Whether an input matters belongs to the operation (2026-12-27)
+## R17. Goal, promises, contracts and tests have fixed places (2026-12-27)
 
-A claim used to cover an input. A cover on a template was copied to each
-operation, an operation could not differ from its template, and a claim about
-one version of a program silently counted for the next.
+Agents forget chats and saw what the code does, but not what it is for. The
+project now follows the `project-structure` skill. The goal and the promises
+have a file each, the graph and the workers have a contract, and a scenario or
+contract test names the promise it checks.
 
-"Threads do not matter" is not a fact about the number 8. It is a fact about what
-a program does with it. So each operation has a **map**: which output depends on
-which input. The template has the general map, and an operation can replace
-single squares of it. People only write statements with their claims, and Praxic
-works the map out from them.
+`vision.md` became [the goal](goal.md), and `requirements.md` became
+[the promises](promises.md). How the graph works inside moved from the architecture
+page to its own. The graph and the workers
+became packages, so that their contract and decisions lie next to the code. Other
+modules get a contract when others rely on them. Tests that check no promise
+directly are unit tests, and agents may change them.
 
-- **A square is yes or no.** Either the output depends on the input or it does not.
-- **An operation's own statement replaces the template's**, also after its claim
-  stopped counting. The result is then stricter and never looser.
-- **You say what a claim was made for.** Editing that program or the command stops
-  the claim until someone confirms it. Praxic asks, because it cannot know which
-  input is the program. Repeating the statement in a script does not renew it.
-- **A claim never counts for its own evidence.**
-- **A claim that is outdated stops allowing reuse.** One that only vouches never
-  allows it, and withdrawing it makes results `unsupported`.
-- **Removing a template means no new operations.** It stays for those that use it.
-  We rejected copying its statements into them, because the copies would lose
-  where they came from.
-- **A variable that never matters is a shortcut**, `praxic.irrelevant`. It writes
-  ordinary statements of the operation.
+We rejected a goal for each module, because it would repeat this one.
 
-We rejected knowledge stored on the variable, because the same number can matter
-to one program and not to another. We rejected storing the finished map, because
-copies go wrong, and working it out costs about as much as reading the old
-copies: about 2.5 seconds to check 20,000 chained operations. Revisit if that
-gets slow.
+## R18. Parallel standard-library test runner and fast-test discipline (2026-12-27)
 
-Studies of an earlier format cannot be opened. Run their script again.
+Running the full suite sequentially with `unittest` or `pytest` took about
+23 to 25 seconds on a 16-core machine and slowed down iteration.
+`python3 -m tests` now discovers and runs tests in parallel using only the
+Python standard library, keeping class and module fixtures grouped while
+fanning out independent test methods. It defaults to at most 4 workers per run
+(overridable with `-j`), because several agents often run the suite on the same
+machine at the same time. Related graph and worker speedups are recorded in
+[graph](../praxic/graph/decisions.md) (R19) and
+[workers](../praxic/workers/decisions.md) (R20).
 
-## R16. Three kinds of records: data, operations and rules (2026-12-27)
-
-The graph had nine tables. The researcher found it too much: a graph that is a
-preview of the execution, runs and results stored next to it, and a separate
-structure that says which input matters. A software engineer they trust said that two
-or three types should be enough, but not how. We tried it as an experiment, and the
-researcher accepted it as the better solution.
-
-- **A run is an operation with contents in place of names.** The graph and its
-  execution need the same fields, so they share one table.
-- **A template is data**, because the vision says that the program itself is data.
-  Its command is stored in the study itself. For a while it was a file in `blobs`, and one lost
-  file broke the template.
-- **A result points to the operation that happened**, as other data points to a file.
-- **A rule stays a type of its own.** We first tried two types, with "this input does
-  not matter" as an operation on the claim and the program. It worked, but Neon,
-  asked as a judge, showed that this only hid the third type: in names that
-  nobody may see, and in a sentence that had to be parsed.
-- **SQLite stays**, for transactions and locks. The declared graph is held in
-  memory, because following names there is simpler and faster than SQL.
-  Neon advised against this copy, because it caused most bugs of the
-  experiment. We kept it with strict rules (see the
-  [architecture](architecture.md#the-graph)), because
-  checking 20,000 operations takes about 1 second instead of 5.
-- **Digests of files are in a database of their own**, `digests.db`. It is only a
-  cache and can be deleted. In the study, looking at it would count as a change.
-
-Neon judged four versions, and advised to merge the last one after a few small
-fixes. They are made, but it has not looked at them. The main one: if another process
-changes the study while a run is being planned, for example withdraws a claim, Praxic plans again
-before it reuses anything. A template still needs a prefix, `template NAME`, to share a
-table with other data.
-
-What it costs: SQLite no longer refuses a reference to data that is not there, so
-`Graph` has to. Opening a study reads the whole declared graph, about 0.2 seconds for
-20,000 operations. The code is hardly shorter.
-
-We rejected a graph database. It stores nodes and edges, but the difficult
-part is comparing what was declared with what happened, and it does not help there.
-We rejected naming each operation by the hash of its inputs, as Nix does. Two
-measurements with equal inputs would become one.
-
-Look at this again if opening a large study gets slow. Studies of an earlier
-format cannot be opened. Run their script again.
+We rejected requiring `pytest-xdist`, because Praxic keeps zero runtime or test
+dependencies beyond Python 3.11+. Plain `unittest discover` and `pytest` stay
+supported. Look at this again if the suite grows to need test sharding across
+machines or per-test resource budgets.
 
 ## Deferred
 
@@ -287,8 +203,12 @@ Remove an entry when it is decided, and add a decision if it needs one.
   centimetres are the same length, but each input alone matters.
 - **Settings inside a file** (2026-12-27). If the number of threads is a line in a
   configuration file, a claim can only be about the whole file. Make it an input.
-- **Runs that contradict a claim** (2026-12-27). If two runs differ only in an
-  ignored input and give other results, Praxic does not point it out.
+- **Warnings for runs that contradict a claim** (2026-12-27). If two runs differ only in
+  an ignored input and give other results, Praxic does not point it out. The researcher
+  wants a warning, and the claim keeps counting. Threads on a GPU do change the
+  result, you just do not care, and nobody has said how large a difference is fine. Open:
+  how to state that limit, so that the warning does not appear every time. Until then,
+  compare with `praxic run NAME --fresh`.
 - **Which input is the program** (2026-12-27). Praxic has to ask what a claim was
   made for. A template could name its program and make that the default.
 - **Who confirmed** (2026-12-27). Confirming a claim without a judgment, after its
@@ -297,7 +217,8 @@ Remove an entry when it is decided, and add a decision if it needs one.
   study, importing again does not restore it here. Nothing records whether the
   withdrawal came from there or was made here. Until then, call `praxic restore`.
 - **An error caught inside a larger edit** (2026-12-27). In Python, a failed step inside
-  `with study.edit():` that you catch can leave half of its changes. Let the error
+  `with study.edit():` that you catch can leave half of its changes, and an identical
+  retry of a refused cycle can then appear unchanged and slip through. Let the error
   end the block.
 - **Confirming a claim after an operation changed its program** (2026-12-27). If a rule was
   made for one program and a clone uses another, `confirm` does not renew it,
@@ -308,8 +229,3 @@ Remove an entry when it is decided, and add a decision if it needs one.
   is older than R16. The record stays right. Run again.
 - **A preview needs write access** (2026-12-27). `--preview` locks the study for a moment, so
   it fails if you may only read. Copy the study.
-- **Whether the tests cover what the graph is for** (2026-12-27). The researcher worries
-  that there are many tests, but that nobody wrote down the cases that should
-  guide the design of the database: how well dependencies can be traced, and how
-  far the answer can be trusted. Left open until we agree on a list of such cases.
-  Until then, passing tests do not show that these cases are covered.

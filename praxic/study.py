@@ -9,18 +9,23 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from . import engine, lean
+from . import lean
 from .graph import (
     FINE,
     NOT_RUN,
     OUT_OF_DATE,
     REVIEW,
+    TEMPLATE,
     Graph,
+    Links,
+    change,
     check_name,
+    consistent,
+    exact,
+    split,
 )
-from .links import Links
-from .records import TEMPLATE, change, consistent, exact, split
 from .store import Error, argument, digest, dumps, hash_file
+from .workers import engine
 
 _HOLE = engine.HOLE
 _PLAIN = re.compile(r"[\w.+@%=,:][\w.+@%=,:-]*")
@@ -221,6 +226,7 @@ class Study(Graph):
         if spec.get("deleted") and not (old and old["does"] == TEMPLATE + template):
             raise Error(f"{template!r} was removed, so it gets no new operations. Declare it again first")
         with self.edit():
+            prev = self.records.ops.get(name)
             for port, source in inputs.items():
                 if not isinstance(source, str):
                     inputs[port] = self.value(f"{name}.{port}", source)
@@ -234,7 +240,8 @@ class Study(Graph):
                     raise Error(f"{made[port]!r} is not a file, so {template!r} cannot produce it")
             op = self._connect(name, TEMPLATE + template, inputs, made)
             self._write_marks(name, marks)
-            self._require_acyclic(made.values())
+            if prev is None or prev["inputs"] != inputs or prev["outputs"] != made:
+                self._require_acyclic(made.values())
             self._layout(op, spec)
         return {"operation": name, "inputs": inputs, "outputs": made}
 
@@ -351,9 +358,13 @@ class Study(Graph):
                 raise Error(f"{claim!r} is a {row['kind']}, not a claim")
             why = self.value(f"{claim}.reasoning", reasoning)
             old = self.producer(claim)
+            prev = self.records.ops.get(name)
             before = old and self.run_of(claim)
-            op = self._connect(name, "judgment", {"reasoning": why, **{e: e for e in evidence}}, {"claim": claim})
-            self._require_acyclic([claim])
+            inputs = {"reasoning": why, **{e: e for e in evidence}}
+            outputs = {"claim": claim}
+            op = self._connect(name, "judgment", inputs, outputs)
+            if prev is None or prev["inputs"] != inputs or prev["outputs"] != outputs:
+                self._require_acyclic([claim])
         # Declared separately. If evidence must run first, that run now treats
         # it as evidence and does not rely on the claim.
         with self.edit():
@@ -727,7 +738,7 @@ class Study(Graph):
         Each job is a worker that takes operations until none are left. Call
         ``collect`` for the results. See ``slurm.submit`` for the options.
         """
-        from . import slurm
+        from .workers import slurm
 
         self.collect()
         plan = self._plan_and_reuse(*targets)
@@ -749,7 +760,7 @@ class Study(Graph):
 
     def collect(self):
         """Import finished results of every batch, and clean up batches that ended."""
-        from . import slurm
+        from .workers import slurm
 
         report = {}
         for batch in engine.batches(self.home):
@@ -762,7 +773,7 @@ class Study(Graph):
         return report
 
     def cancel(self, batch):
-        from . import slurm
+        from .workers import slurm
 
         folder = self.home / "batches" / batch
         if folder not in engine.batches(self.home):

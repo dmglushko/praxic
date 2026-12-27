@@ -7,8 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from ..store import Error, dumps
 from . import engine
-from .store import Error, dumps
 
 _MARGIN = 60  # seconds to hand back unfinished commands before Slurm ends the job
 
@@ -47,7 +47,7 @@ def submit(
     if minutes < 2 or jobs < 1:
         raise Error("Request at least one job of two minutes")
     worker = [
-        python or sys.executable, "-m", "praxic.engine", str(batch),
+        python or sys.executable, "-m", "praxic.workers", str(batch),
         "--cores", str(size["cores"]), "--nodes", str(size["nodes"]),
         "--walltime", str(minutes * 60 - _MARGIN),
     ]
@@ -70,7 +70,7 @@ def submit(
     ):
         if value:
             options.append(f"--{key}={value}")
-    source = Path(__file__).resolve().parent.parent
+    source = Path(__file__).resolve().parents[2]
     script = Path(batch) / "job.sh"
     script.write_text(
         f"#!/bin/sh\nexport PYTHONPATH={shlex.quote(str(source))}\nexec {shlex.join(worker)}\n"

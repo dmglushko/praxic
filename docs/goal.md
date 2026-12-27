@@ -1,4 +1,4 @@
-# Praxic vision
+# What Praxic is for
 
 Lean and AI together have done wonders in mathematics. AI can search for
 proofs freely, make mistakes and try again, because Lean checks every step.
@@ -8,7 +8,7 @@ An AI agent should be able to run experiments, track where every result
 comes from, and build arguments on those results that a machine can check.
 The focus is to enhance "honest" agents, not to prevent "dishonest"  from cheating
 
-The [requirements](requirements.md) list what a researcher should be able to do.
+The [promises](promises.md) say what a researcher can rely on.
 
 ## One logical graph
 
@@ -69,3 +69,11 @@ research that another agent can inspect, reproduce and build on.
 Agents are the users, so interfaces, records and documentation are designed
 for them. When convenience for a human conflicts with usefulness to an agent,
 the agent wins. People set the goals and use the conclusions.
+
+## When goals conflict
+
+- A mistake that shows is better than one that does not. If Praxic is not sure that a
+  result still holds, it says so and runs it again.
+- Helping honest agents comes before stopping dishonest ones.
+- What is useful to an agent comes before what is convenient for a person.
+- The best design comes before compatibility with earlier versions.

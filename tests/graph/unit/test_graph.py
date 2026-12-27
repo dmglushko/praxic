@@ -28,17 +28,6 @@ class Declaring(StudyCase):
         # The failed call left nothing behind.
         self.assertNotIn("other", [o["name"] for o in self.study.listing()["operations"]])
 
-    def test_nothing_depends_on_itself(self):
-        s = self.study
-        s.template("copy", "cp {a:path} {b}", outputs=["b"])
-        self.write("x.txt", "1")
-        s.file("x.txt")
-        s.use("copy", inputs={"a": "x.txt"}, outputs={"b": "y"}, name="one")
-        s.use("copy", inputs={"a": "y"}, outputs={"b": "z"}, name="two")
-        with self.assertRaisesRegex(Error, "depend on itself"):
-            s.use("copy", inputs={"a": "z"}, outputs={"b": "y"}, name="one")
-        self.assertEqual(s.show("one")["inputs"], {"a": "x.txt"})
-
     def test_wrong_ports_and_names(self):
         self.solver()
         s = self.study
@@ -103,10 +92,6 @@ class Declaring(StudyCase):
 
 
 class Tracing(StudyCase):
-    def test_goes_back_to_data_without_a_producer(self):
-        self.solver()
-        self.upper()
-        self.assertEqual(self.roots("plot"), {"solver.py", "matrix", "solve8.threads"})
 
     def test_levels(self):
         self.solver()
@@ -114,12 +99,6 @@ class Tracing(StudyCase):
         trace = self.study.trace("plot", levels=1)
         self.assertEqual(trace["assumptions"], [])
         self.assertEqual(trace["stopped_at"], ["solution8"])
-
-    def test_a_claim_stands_in_for_one_output_only(self):
-        self.solver()
-        self.threads_claim()
-        self.assertEqual(self.roots("solution8"), {"solver.py", "matrix", "no-threads"})
-        self.assertEqual(self.roots("timing8"), {"solver.py", "matrix", "solve8.threads"})
 
     def test_a_template_claim_reaches_later_operations(self):
         self.solver(threads=(4,))
@@ -137,20 +116,6 @@ class Tracing(StudyCase):
         self.assertIn("correct", names)
         self.assertNotIn("solver.py", names)
 
-    def test_affects(self):
-        self.solver()
-        self.upper()
-        self.threads_claim()
-        changes = self.study.affects("matrix")["may_change"]
-        self.assertCountEqual(changes, ["solution4", "timing4", "solution8", "timing8", "plot"])
-        self.assertLess(changes.index("solution8"), changes.index("plot"))
-        threads = self.study.affects("solve8.threads")
-        self.assertEqual(threads["may_change"], ["timing8"])
-        self.assertEqual(threads["ignored_by"], [{"data": "solution8", "because": "no-threads"}])
-        self.assertEqual(
-            self.study.affects("no-threads")["loses_support"], ["solution4", "solution8", "plot"]
-        )
-
     def test_deep_chains(self):
         s = self.study
         s.value("d0", 0)
@@ -158,35 +123,29 @@ class Tracing(StudyCase):
         with s.edit():
             for i in range(1500):
                 s.use("copy", inputs={"a": f"d{i}"}, outputs={"b": f"d{i + 1}"}, name=f"op{i}")
+        # Re-running the same script (or after a template change) must stay linear too.
+        s.template("copy", "cp -p {a:path} {b}", outputs=["b"])
+        with s.edit():
+            for i in range(1500):
+                s.use("copy", inputs={"a": f"d{i}"}, outputs={"b": f"d{i + 1}"}, name=f"op{i}")
         self.assertEqual(self.roots("d1500"), {"d0"})
         self.assertEqual(len(s.affects("d0")["may_change"]), 1500)
 
+    def test_cycles_are_refused_in_every_shape(self):
+        s = self.study
+        s.value("x", 1)
+        s.template("copy", "cp {a:path} {b}", outputs=["b"])
+        s.use("copy", inputs={"a": "x"}, outputs={"b": "a"}, name="op1")
+        with self.assertRaisesRegex(Error, "depend on itself"):
+            s.use("copy", inputs={"a": "a"}, outputs={"b": "a"}, name="op1")
+        s.use("copy", inputs={"a": "a"}, outputs={"b": "b"}, name="op2")
+        s.use("copy", inputs={"a": "b"}, outputs={"b": "c"}, name="op3")
+        with self.assertRaisesRegex(Error, "depend on itself"):
+            s.use("copy", inputs={"a": "c"}, outputs={"b": "a"}, name="op1")
+        self.assertEqual(self.roots("c"), {"x"})
+
 
 class States(StudyCase):
-    def test_withdrawn_support(self):
-        s = self.study
-        s.value("a", 1)
-        s.claim("fine", "It is fine")
-        s.template("t", "sh -c {script:value}", outputs=["o"], inputs={"a": "a", "why": None})
-        s.value("script", "cp a o")
-        s.use("t", inputs={"a": "a", "why": "fine", "script": "script"}, outputs={"o": "out"})
-        s.run()
-        self.assertEqual(self.state("out"), "current")
-        s.withdraw("fine", "I was wrong")
-        self.assertEqual(self.state("out"), "unsupported")
-        s.restore("fine")
-        self.assertEqual(self.state("out"), "current")
-
-    def test_undoing_an_edit_makes_a_result_current_again(self):
-        self.solver()
-        self.study.run()
-        self.write("matrix.txt", "B")
-        self.assertEqual(self.state("solution8"), "out of date")
-        reasons = self.study.show("solution8")["reasons"]
-        now = self.study.show("matrix")["digest"][:12]
-        self.assertEqual(reasons, [{"changed": "matrix", "used": "A", "now": now}])
-        self.write("matrix.txt", "A")
-        self.assertEqual(self.state("solution8"), "current")
 
     def test_levels_of_a_check(self):
         self.solver()
@@ -196,13 +155,6 @@ class States(StudyCase):
         self.assertTrue(self.study.check("plot", levels=1)["current"])
         self.assertFalse(self.study.check("plot", levels=2)["current"])
         self.assertEqual(self.state("plot"), "waiting")
-
-    def test_a_missing_file(self):
-        self.solver()
-        self.study.run()
-        (self.root / "matrix.txt").unlink()
-        self.assertEqual(self.state("matrix"), "missing")
-        self.assertEqual(self.state("solution8"), "out of date")
 
     def test_a_quick_edit_of_equal_size_is_noticed(self):
         self.write("x.txt", "1")

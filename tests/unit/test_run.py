@@ -74,35 +74,6 @@ class Running(StudyCase):
         self.assertEqual(self.study.show("plot")["reasons"], [{"changed": "command"}])
         self.assertEqual(self.study.run()["ran"], ["make-plot"])
 
-    def test_failure_blocks_only_what_needs_it(self):
-        self.solver(threads=(4,))
-        s = self.study
-        s.template("bad", ["sh", "-c", "echo oh no; cat {x:path} > {y}; exit 3"], outputs=["y"])
-        s.use("bad", inputs={"x": "solution4"}, outputs={"y": "broken"}, name="bad")
-        self.upper("broken", "after")
-        self.upper("solution4", "fine")
-        report = s.run()
-        self.assertEqual(report["failed"], {"bad": {"error": "Exit status 3", "log": "oh no\n"}})
-        self.assertEqual(report["blocked"], ["make-after"])
-        self.assertEqual(self.state("fine"), "current")
-        self.assertEqual(self.state("broken"), "not run")
-
-    def test_a_forgotten_input_or_output_fails(self):
-        s = self.study
-        self.write("helper.py", "x = 1")
-        self.write("main.py", "import helper, sys; open(sys.argv[1], 'w').write(str(helper.x))")
-        s.file("helper.py")
-        s.file("main.py")
-        s.template("t", "python3 {main:path} {o}", outputs=["o"])
-        s.use("t", inputs={"main": "main.py"}, outputs={"o": "out"}, name="t1")
-        self.assertIn("No module named 'helper'", s.run()["failed"]["t1"]["log"])
-        s.template("t2", "python3 {main:path} {o}", outputs=["o"], inputs={"helper": "helper.py"})
-        s.use("t2", inputs={"main": "main.py", "helper": "helper.py"}, outputs={"o": "out2"})
-        self.assertEqual(s.run("out2")["failed"], {})
-        s.template("t3", "true {o}", outputs=["o"])
-        s.use("t3", outputs={"o": "out3"}, name="t3")
-        self.assertEqual(s.run("out3")["failed"]["t3"]["error"], "It did not create o")
-
     def test_a_program_can_be_the_output_of_another_step(self):
         s = self.study
         s.value("source", "#!/bin/sh\necho built > $1\n")

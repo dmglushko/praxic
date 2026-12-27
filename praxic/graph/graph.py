@@ -13,9 +13,9 @@ from collections import defaultdict
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 
+from ..store import Blobs, Digests, Error, digest, dumps
 from .links import Links
-from .records import TEMPLATE, Records, change, consistent, exact, split
-from .store import Blobs, Digests, Error, digest, dumps
+from .records import TEMPLATE, Records, change, consistent, split
 
 # States, from the most to the least serious.
 WITHDRAWN = "withdrawn"
@@ -530,11 +530,15 @@ class Graph:
 
     def _require_acyclic(self, names):
         """Only real inputs can form a circle. See Links.evidence for claims."""
+        start = [n for n in names if self.records.users.get(n)]
+        if not start:
+            return
+
         def used(key):
             op = self.producer(key)
             return op["inputs"].values() if op else ()
 
-        self._sorted({key: set(used(key)) for key in self._reach(names, used)})
+        self._sorted({key: set(used(key)) for key in self._reach(start, used)})
 
     def _order(self, names, links):
         """Data with everything they need first."""

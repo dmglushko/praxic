@@ -51,7 +51,8 @@ class Stages(unittest.TestCase):
         lab.snapshot(target)
         self.assertTrue((target / "praxic/guide.md").is_file())
         self.assertTrue((target / "praxic/cli.py").is_file())
-        self.assertFalse((target / "docs/decisions.md").exists())
+        for name in ("decisions.md", "goal.md", "promises.md", "stories.md", "CONTRACT.md"):
+            self.assertEqual(list(target.rglob(name)), [])
         self.assertFalse((target / "examples/field_studies").exists())
 
     def test_activity_keeps_both_submissions_and_checks_each_copy(self):
@@ -156,7 +157,7 @@ class Balance(unittest.TestCase):
 
     def test_safe_and_failed_steps_and_force_limits(self):
         zero = (0.0,) * 6
-        trial = cart.run(lambda s: 0, zero, [0] * 250)
+        trial = cart.run(lambda s: 0, zero, [0] * 250, deadline_ns=None)
         self.assertEqual((trial["safe_steps"], trial["loss"], trial["deadline_misses"]), (250, 0, 0))
         self.assertEqual(len(trial["cpu_ns"]), 250)
         failed = cart.run(lambda s: 0, zero, [0, 10000, 0, 0])

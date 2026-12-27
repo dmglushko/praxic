@@ -1,42 +1,10 @@
 """What people say about one output and one input, and what follows from it."""
 
-import io
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
 
 import praxic
 from praxic import Error
-from praxic.cli import main
-from tests.helpers import StudyCase
-
-CODE = {"code": "solver.py"}
-
-
-class MapCase(StudyCase):
-    def setUp(self):
-        super().setUp()
-        self.solver()
-        self.study.claim("other", "Another reason")
-
-    def depends(self, name, port="threads", output="solution"):
-        return self.study.map(name)["map"][output][port]["depends"]
-
-    def edit_solver(self):
-        self.write("solver.py", (self.root / "solver.py").read_text() + "# edited\n")
-
-    def edit_template(self):
-        self.study.template(
-            "solve", "python3 -B {code:path} {matrix:path} {threads:value} {solution} {timing}",
-            outputs=["solution", "timing"])
-
-    def count(self, study=None, of=""):
-        return sum(r["owner"].startswith(of) for r in (study or self.study).records.rules.values())
-
-    def cli(self, *argv, code=0):
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            self.assertEqual(main(["--root", str(self.root), *argv]), code, err.getvalue())
-        return out.getvalue() + err.getvalue()
+from tests.graph.helpers import CODE, MapCase
 
 
 class Overriding(MapCase):
@@ -104,37 +72,12 @@ class Overriding(MapCase):
 class MadeFor(MapCase):
     """A claim counts for the program and command it was made for."""
 
-    def test_an_edited_program_or_command_needs_a_confirmation(self):
-        self.threads_claim()
-        for edit, why in ((self.edit_solver, "it was made for another code"),
-                          (self.edit_template, "the command changed since")):
-            edit()
-            self.assertTrue(self.depends("solve8"))
-            self.assertEqual(self.study.trace("solution8")["steps"]["solution8"]["does_not_count"],
-                             [{"input": "solve8.threads", "claim": "no-threads", "why": why}])
-            self.threads_claim()  # running the script again is not a new look
-            self.assertTrue(self.depends("solve8"))
-            self.assertTrue(any("praxic confirm no-threads" in n for n in self.study.status()["next"]))
-            self.assertEqual(self.study.confirm("no-threads")["renewed_for"], ["solve"])
-            self.assertFalse(self.depends("solve8"))
-        with self.assertRaisesRegex(Error, "nothing it was made for has changed"):
-            self.study.confirm("no-threads")
-
     def test_undoing_the_edit_needs_none(self):
         self.threads_claim()
         before = (self.root / "solver.py").read_text()
         self.edit_solver()
         self.assertTrue(self.depends("solve8"))
         self.write("solver.py", before)
-        self.assertFalse(self.depends("solve8"))
-
-    def test_an_operation_with_another_program(self):
-        self.threads_claim()
-        self.study.file("new.py", self.write("new.py", "other"))
-        self.study.clone("solve8", "new", inputs={"code": "new.py"})
-        self.assertTrue(self.depends("new"))
-        self.threads_claim(given={"code": "new.py"})
-        self.assertFalse(self.depends("new"))
         self.assertFalse(self.depends("solve8"))
 
     def test_a_claim_that_always_holds(self):
@@ -182,11 +125,6 @@ class Claims(MapCase):
         self.study.withdraw("other", "Wrong too")
         self.assertTrue(self.depends("solve8"))
 
-    def judged(self, claim="no-threads", evidence="solution4"):
-        self.study.run(evidence)
-        return self.study.judge(claim, "Threads do not matter", evidence=[evidence], who="Ada",
-                                reasoning="I looked")
-
     def test_outdated_evidence_stops_reuse(self):
         s = self.study
         s.file("small", self.write("small.txt", "1"))
@@ -210,17 +148,6 @@ class Claims(MapCase):
         self.judged(evidence="solution8")
         self.assertFalse(self.depends("solve4"))
         self.assertTrue(self.depends("solve8"))
-
-    def test_two_claims_do_not_support_each_other(self):
-        s = self.study
-        for claim, evidence, port in (("a", "solution4", "threads"), ("b", "solution8", "matrix")):
-            self.judged(claim, evidence)
-        s.ignore("threads", because="a", given={}, operation="solve8")
-        s.ignore("threads", because="b", given={}, operation="solve4")
-        self.assertTrue(self.depends("solve4"))
-        self.assertTrue(self.depends("solve8"))
-        self.assertIn("solve4.threads", self.roots("a"))
-        self.assertIn("solve8.threads", self.roots("b"))
 
     def test_a_reused_result_remembers_its_claim(self):
         self.threads_claim()

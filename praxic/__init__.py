@@ -1,6 +1,7 @@
 """One logical graph of data and operations for computational research."""
 
-from .graph import Error, Graph
+from .graph import Graph
+from .store import Error
 from .study import Study, irrelevant, open_study
 
 __all__ = ["Error", "Graph", "Study", "irrelevant", "open_study"]

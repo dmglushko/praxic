@@ -3,14 +3,30 @@
 Praxic needs Linux, Python 3.11 or newer and nothing else. From a checkout:
 
 ```sh
-python3 -m unittest discover -t . -s tests
+python3 -m tests
 python3 -m praxic --help
 ```
 
-With `pytest` installed, `python3 -m pytest -q tests` does the same. Tests work in
-temporary directories, without a network. Those that need Lean are skipped unless
-you set `PRAXIC_LEAN` to an unpacked Lean 4.37.0 release. Slurm tests use small
-stand-ins for `sbatch`, `squeue` and `scancel`.
+`python3 -m tests` runs the test suite in parallel (up to 4 workers by default,
+so several agents can test at the same time) using only the standard library.
+Pass a directory, file or dotted test name to run a smaller slice while
+iterating, `-k PATTERN` to filter by name, `-j N` to set worker count, or
+`--durations N` to list the slowest tests. Plain
+`python3 -m unittest discover -t . -s tests` and `python3 -m pytest -q tests`
+also work.
+
+Tests work in temporary directories, without a network. Those that need Lean are
+skipped unless you set `PRAXIC_LEAN` to an unpacked Lean 4.37.0 release. Slurm
+tests use small stand-ins for `sbatch`, `squeue` and `scancel`.
+
+Keep tests fast and safe to run in parallel: use per-test temporary directories,
+never assume fixed ports or global process names, and synchronize with files or
+events instead of long sleeps. Run the smallest test target that covers your
+change while iterating, and run the full suite once before finishing.
+
+`tests/scenarios` checks the [promises](docs/promises.md) of the project, and
+`tests/*/contract` those of a module. Each test class names the promise it checks.
+These change only with approval. Everything else is a unit test.
 
 To lint, run `ruff check praxic tests examples`.
 
