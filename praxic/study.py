@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shlex
 import shutil
 import time
@@ -19,6 +20,7 @@ from .graph import (
 from .store import Error, argument, digest, dumps, hash_file
 
 _HOLE = engine.HOLE
+_PLAIN = re.compile(r"[\w.+@%=,:][\w.+@%=,:-]*")
 _RESOURCES = {"cores": 1, "memory": 0, "gpus": 0, "nodes": 1, "ranks": 1, "seconds": 3600}
 
 
@@ -45,6 +47,20 @@ def _slot(ports, port):
     return port if port in ports or folder not in ports else folder
 
 
+def _keep_apart(names):
+    """Refuse {port: file name} if one file would replace another, or lie inside it."""
+    owner = {}
+    for port, file in names.items():
+        if (other := owner.setdefault(_file_name(file), port)) != port:
+            raise Error(f"{other!r} and {port!r} would both be the file {file!r}. "
+                        "Give one of them another file name in the template")
+    for file, port in owner.items():
+        for parent in PurePosixPath(file).parents:
+            if other := owner.get(str(parent)):
+                raise Error(f"{port!r} would be the file {file!r}, inside {other!r}. "
+                            "Give one of them another file name in the template")
+
+
 def _with_suffix(name, suffix):
     return name if name.endswith(suffix) else name + suffix
 
@@ -63,7 +79,7 @@ class Study(Graph):
         ``outputs`` names the files it creates: a list, or ``{output: file
         name}``. ``inputs`` lists what the command needs without naming it, as
         ``{input: file name}``, and can set the file name of a path. By default
-        the file is called like the input, whatever the original is called.
+        a file keeps its own name, and that name counts as part of the input.
         Give None instead of a file name for an input that only tells runs
         apart, like a repetition. The command never sees it.
 
@@ -84,23 +100,16 @@ class Study(Graph):
             if port in files and ports.setdefault(port, "path") != "path":
                 raise Error(f"{port!r} is passed as a value, so it has no file name")
             ports.setdefault(port, "hidden")
-        files = {p: files.get(p, p.rstrip("/")) for p, way in ports.items() if way == "path"}
+        for port, way in ports.items():
+            if port.endswith("/") and way == "path":
+                files.setdefault(port, port[:-1])
         for port in (*ports, *outputs):
             check_name(port)
             if "/" in port[:-1] or port in outputs and "/" in port:
                 raise Error(f"Invalid name {port!r}. Only a folder of inputs has a slash, at its end")
         if both := ports.keys() & outputs.keys():
             raise Error(f"Both an input and an output: {', '.join(sorted(both))}")
-        owner = {}
-        for port, file in (*outputs.items(), *files.items()):
-            if (other := owner.setdefault(_file_name(file), port)) != port:
-                raise Error(f"{other!r} and {port!r} would both be the file {file!r}. "
-                            "Give one of them another file name")
-        for file, port in owner.items():
-            for parent in PurePosixPath(file).parents:
-                if other := owner.get(str(parent)):
-                    raise Error(f"{port!r} would be the file {file!r}, inside {other!r}. "
-                                "Give one of them another file name")
+        _keep_apart({**outputs, **files})
         resources = dict(resources or {})
         for key, amount in resources.items():
             if key not in _RESOURCES:
@@ -181,7 +190,7 @@ class Study(Graph):
             op, ids = self._connect(name, "execute", inputs, made, template=template)
             self._apply_rules(op, template)
             self._require_acyclic(ids)
-            self._layout({"id": op, "name": name}, spec)
+            self._layout(self._operation(name), spec)
         return {"operation": name, "inputs": inputs, "outputs": made}
 
     @staticmethod
@@ -203,11 +212,14 @@ class Study(Graph):
 
     def _layout(self, op, spec):
         """The file name each ``{name}`` of a path stands for, and {port: file name}."""
-        names, files = {**spec["outputs"], **spec["files"]}, {}
-        for port in self.inputs(op["id"]):
-            slot = _slot(spec["inputs"], port)
-            if spec["inputs"][slot] == "path":
-                files[port] = names[slot] if slot == port else f"{names[slot]}/{port[len(slot):]}"
+        files = self.file_names(op)
+        own = {p: f for p, f in files.items() if p in spec["inputs"] and p not in spec["files"]}
+        for port, file in own.items():
+            if not _PLAIN.fullmatch(file):
+                raise Error(f"In {op['name']!r}, {port!r} is called {file!r}, which a shell or program "
+                            f"could misread. Give {port!r} a file name in the template")
+        names = {**spec["outputs"], **spec["files"], **own}
+        _keep_apart(names)
         return names, files
 
     def clone(self, operation, name=None, *, inputs=None, outputs=None):
@@ -338,10 +350,10 @@ class Study(Graph):
             if table is None:
                 table = index[recipe, output, skip] = {}
                 for row in self._all(
-                    "SELECT id, inputs, outputs FROM run WHERE recipe = ? ORDER BY id", recipe
+                    "SELECT id, inputs, files, outputs FROM run WHERE recipe = ? ORDER BY id", recipe
                 ):
                     if output in (made := json.loads(row["outputs"])):
-                        table[_key(json.loads(row["inputs"]), skip)] = row["id"], made[output]
+                        table[_key(_seen(row), skip)] = row["id"], made[output]
             if found := table.get(_key(wanted, skip)):
                 return found
         return None
@@ -421,15 +433,16 @@ class Study(Graph):
             if op["id"] in rerun or key in fresh:
                 continue
             edges = self._all("SELECT port, input, ignored FROM edge WHERE output = ?", key)
-            now = {e["port"]: settled[e["input"]] for e in edges}
+            files = self.file_names(op)
+            now = {e["port"]: (settled[e["input"]], files.get(e["port"])) for e in edges}
             ignored = frozenset(e["port"] for e in edges if e["ignored"])
-            if any(now[p] is None for p in now.keys() - ignored):
+            if any(now[p][0] is None for p in now.keys() - ignored):
                 continue
             recipe, run = self.recipe(op), self.run_of(key)
             if (
                 run
                 and run["recipe"] == recipe
-                and _key(run["inputs"], ignored) == _key(now, ignored)
+                and _key(engine.seen(run["inputs"], run["files"]), ignored) == _key(now, ignored)
             ):
                 settled[key] = run["digest"]
             elif hit := self._reusable(recipe, op["port"], now, ignored, index):
@@ -500,7 +513,7 @@ class Study(Graph):
                     stage[files[port]] = ref
                 elif spec["inputs"].get(port) == "value":
                     values[port] = {**ref, "name": row["name"]}
-                counted[port] = ref
+                counted[port] = {**ref, "file": files.get(port)}
             recipe = self.recipe(op)
             if twin := twins.find(recipe, counted, frozenset(ignored)):
                 same[op["name"]] = twin
@@ -524,11 +537,11 @@ class Study(Graph):
                 # The bytes of some inputs appear only during the run. Take along
                 # earlier results that would fit, so unchanged bytes stop the rerun.
                 for row in self._all("SELECT * FROM run WHERE recipe = ? ORDER BY id", recipe):
-                    used, made = json.loads(row["inputs"]), json.loads(row["outputs"])
+                    used, made = _seen(row), json.loads(row["outputs"])
                     if (
                         used.keys() == counted.keys()
                         and made.keys() == spec["outputs"].keys()
-                        and all(used[p] == k for p, k in fixed.items() if p not in ignored)
+                        and all(used[p] == (k, files.get(p)) for p, k in fixed.items() if p not in ignored)
                         and all(map(self.blobs.has, made.values()))
                     ):
                         key = engine.reuse_key(recipe, used, ignored)
@@ -690,6 +703,7 @@ class Study(Graph):
                     else:
                         run = self.record(
                             task["recipe"], result["inputs"], result["outputs"], result["facts"],
+                            files={p: ref["file"] for p, ref in task["inputs"].items() if ref["file"]},
                             origin=f"{batch.name}/{name}", finished=result["finished"],
                         )
                     bound = self._bind_all(name, run, made)
@@ -717,8 +731,9 @@ class Study(Graph):
         The operation may have been changed or removed since the batch started.
         """
         op = self._one("SELECT * FROM operation WHERE name = ? AND kind = 'execute'", name)
-        row = self._one("SELECT recipe, inputs FROM run WHERE id = ?", run)
-        new = {"recipe": row["recipe"], "inputs": json.loads(row["inputs"])}
+        row = self._one("SELECT recipe, inputs, files FROM run WHERE id = ?", run)
+        new = {"recipe": row["recipe"], "inputs": json.loads(row["inputs"]),
+               "files": json.loads(row["files"])}
         changed = []
         for port, out in self.outputs(op["id"]).items() if op else ():
             old = self.run_of(out["id"])
@@ -822,8 +837,8 @@ class Study(Graph):
             facts = run["facts"]
             if "project" in facts:  # its proofs are checked there, not here
                 facts = {**facts, "project": f"{prefix}: {facts['project']}", "imported": str(other.root)}
-            content = [run["recipe"], run["inputs"], run["outputs"], facts, run["finished"]]
-            new = self.record(*content[:4], origin=f"import/{digest(dumps(content))}",
+            content = [run["recipe"], run["inputs"], run["outputs"], facts, run["files"], run["finished"]]
+            new = self.record(*content[:4], files=run["files"], origin=f"import/{digest(dumps(content))}",
                               finished=run["finished"])
             self.bind(ids[key], new, run["port"])
         self._require_acyclic(ids.values())
@@ -878,7 +893,7 @@ class Study(Graph):
         for name, file in names.items():
             row = self.data(name)
             if file is None:
-                file = _with_suffix(name, self._suffix(row))
+                file = _with_suffix(name, PurePosixPath(self.own_file_name(row) or "").suffix)
             target, key = folder / _file_name(file), self.digest_of(row)
             if key is None:
                 raise Error(f"{name!r} has no bytes to save. Run it first")
@@ -906,14 +921,6 @@ class Study(Graph):
                 else:
                     target.write_bytes(self.read(name))
         return report
-
-    def _suffix(self, row):
-        """The extension of the file that data comes from."""
-        source = self.producer(row["id"])
-        if source and source["kind"] == "execute":
-            spec = self.template_spec(source["template"])
-            return PurePosixPath(spec["outputs"][source["port"]]).suffix
-        return PurePosixPath(row["path"] or "").suffix
 
     def show(self, name):
         """Everything recorded about one piece of data, operation or template."""
@@ -1011,8 +1018,12 @@ class Study(Graph):
             if p["id"] == q["id"]:
                 continue
             left, right = self.inputs(p["id"]), self.inputs(q["id"])
+            files = self.file_names(p), self.file_names(q)
             for port in dict.fromkeys([*left, *right]):
                 if port in left and port in right:
+                    called = [f.get(port) for f in files]
+                    if None not in called and called[0] != called[1]:
+                        found.append({"at": f"{at}{port} name", "a": called[0], "b": called[1]})
                     todo.append((left[port], right[port], f"{at}{port} "))
                 else:
                     found.append({"at": f"{at}{port}", "a": left[port]["name"] if port in left else
@@ -1043,7 +1054,7 @@ class Study(Graph):
 
     def _ignored_differences(self, key, run):
         """Where a reused result came from other inputs than the graph asks for."""
-        found = []
+        found, files = [], self.file_names(self.producer(key))
         for edge in self._all("SELECT * FROM edge WHERE output = ? AND ignored", key):
             row = self._one("SELECT * FROM data WHERE id = ?", edge["input"])
             now, used = self.digest_of(row), run["inputs"].get(edge["port"])
@@ -1051,6 +1062,10 @@ class Study(Graph):
                 because = self._one("SELECT name FROM data WHERE id = ?", edge["follows"])["name"]
                 found.append({"input": row["name"], "used": self._show_digest(used),
                               "asked": self._show_digest(now), "because": because})
+            elif (name := files.get(edge["port"])) != (old := run["files"].get(edge["port"])):
+                because = self._one("SELECT name FROM data WHERE id = ?", edge["follows"])["name"]
+                found.append({"input": f"the file name of {row['name']}", "used": old,
+                              "asked": name, "because": because})
         return found
 
     def drop(self, *names):
@@ -1106,6 +1121,10 @@ def _most_at_once(results):
         now += step
         most = max(most, now)
     return most
+
+
+def _seen(run):
+    return engine.seen(json.loads(run["inputs"]), json.loads(run["files"]))
 
 
 def _key(inputs, ignored):

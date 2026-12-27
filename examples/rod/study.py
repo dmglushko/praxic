@@ -40,9 +40,11 @@ def compute(s):
                resources={"cores": "threads", "seconds": 600})
     s.template("residual", "python3 {code:path} {rod:path} {solution:path} {report}",
                inputs={"rod": "rod.json"}, outputs={"report": "report.json"})
-    s.template("compare", "python3 {code:path} {a:path} {b:path} {report}", outputs={"report": "report.json"})
+    s.template("compare", "python3 {code:path} {a:path} {b:path} {report}",
+               inputs={"a": "a.json", "b": "b.json"}, outputs={"report": "report.json"})
     s.template("converge", "python3 {code:path} {rod:path} {coarse:path} {medium:path} {fine:path} {report}",
-               inputs={"rod": "rod.json"}, outputs={"report": "report.json"})
+               inputs={"rod": "rod.json", "coarse": "coarse.json", "medium": "medium.json",
+                       "fine": "fine.json"}, outputs={"report": "report.json"})
 
     def solve(panels, threads):
         name = f"solve-{panels}-t{threads}"

@@ -22,11 +22,11 @@ Data is a name with contents, and there are three places for the contents:
 | A small file that Praxic keeps, or the statement of a claim | The digest of a copy in `blobs` |
 | What an operation makes | Nothing. `result` and `run` lead to the digest |
 
-The place never matters to a run, which only knows digests. The template decides
+The place never matters to a run, which only knows digests and file names. The template decides
 how a command gets each input: as a `path`, as a `value`, or not at all
-(`hidden`). It also fixes the name of every file that the command sees. Both are
-part of the recipe. The name of the original file never reaches the command, so
-only its contents count.
+(`hidden`). That is part of the recipe, and so is a file name that the template
+sets. Otherwise a file keeps its own name, which the command sees. A run records it
+in `files`, and two inputs are the same only if digest and name agree.
 
 Values may be results of the same batch. So a worker completes the command just
 before it starts it, and checks then that each value is text.

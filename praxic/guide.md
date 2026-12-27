@@ -42,7 +42,7 @@ must say how the command gets it. There is no default:
 | `{matrix:path}` | A **path**: the name of a file with the contents |
 | `{threads:value}` | A **value**: the contents themselves, as text |
 
-Here it runs `python3 code matrix 4 solution`. Any data can be passed
+Here it runs `python3 solver.py matrix.txt 4 solution`. Any data can be passed
 either way, also a result as a value. Praxic does not look at what a value means.
 It drops one line break at the end, and refuses contents that are not text or
 are too large for a command line.
@@ -70,9 +70,13 @@ Things to know about commands:
   programs and machines under `environment_not_declared`.
 - Outputs are single files. Pack a directory into an archive.
 - `-o plot=plot.png` sets the file name of an output, and `-i mesh=mesh.json` that
-  of an input. Otherwise the file is called like the input, here `mesh`, whatever
-  your own file is called. Some programs need an extension, such as compilers.
-  Then set the name.
+  of an input.
+- Without that, a file keeps its own name, but not its folder. **The name counts
+  like the contents**, so a renamed file is computed again. With a name set in the
+  template, only the contents count. What Praxic keeps, like `threads:=4`, has no
+  name of its own and is called like the input.
+- Two inputs of one command cannot have the same file name, for example two results
+  of the same template. Set their names: `-i a=a.json -i b=b.json`.
 - `-r cores=4` reserves resources: `cores`, `memory` in MiB, `gpus`, `nodes`,
   `ranks` per node, and `seconds` as the time limit (one hour by default).
   `-r cores=threads` takes the amount from the input `threads`, which must then

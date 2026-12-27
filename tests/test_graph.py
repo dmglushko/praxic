@@ -30,7 +30,7 @@ class Declaring(StudyCase):
 
     def test_nothing_depends_on_itself(self):
         s = self.study
-        s.template("copy", "cp {a:path} {b}", outputs=["b"])
+        s.template("copy", "cp {a:path} {b}", outputs=["b"], inputs={"a": "a"})
         self.write("x.txt", "1")
         s.file("x.txt")
         s.use("copy", inputs={"a": "x.txt"}, outputs={"b": "y"}, name="one")

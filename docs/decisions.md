@@ -129,9 +129,13 @@ that only the program needs to understand. The number of cores is the one
 exception, because Praxic reserves them. We also rejected a default, because a
 program that accepts any text would silently use the file name as the value.
 
-A file in the run directory is called like the input, unless the template gives
-it a name. It used to take the extension of the original file, so two files with
-equal contents could lead to different commands. The cost is that a template must
-name the file when a program looks at the extension.
+A file keeps its own name in the run directory, unless the template sets one. The
+name is part of the input, like the contents, because a program may use it. The
+folder is not, because the command never sees it. We tried to call every file like
+its input, so that only contents count. That is less strict: it hides the name
+from a program that needs it. The cost is that a renamed file runs again, and that
+templates must name inputs that would clash. This may change if it is a nuisance.
+The name is stored per input and not in the recipe, so a claim that an input
+does not matter also covers its name.
 
 Studies of format 1 cannot be opened. Run their script again.

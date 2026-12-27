@@ -13,11 +13,11 @@ import time
 from collections import defaultdict
 from contextlib import contextmanager
 from graphlib import CycleError, TopologicalSorter
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .store import Blobs, Error, digest, dumps, hash_file
 
-VERSION = 2
+VERSION = 3
 SCHEMA = """
 -- Data is a name and contents. The contents are a file of the researcher at
 -- `path`, or a stored copy named `content`, or they come from an operation.
@@ -36,7 +36,7 @@ CREATE TABLE template (
     name TEXT PRIMARY KEY,
     argv TEXT NOT NULL,
     inputs TEXT NOT NULL,     -- {input: path, value or hidden}, how the command gets it
-    files TEXT NOT NULL,      -- {input: file name in the run directory}, for each path
+    files TEXT NOT NULL,      -- {input: file name in the run directory}, where the template sets it
     outputs TEXT NOT NULL,    -- {output: file name}
     resources TEXT NOT NULL,
     about TEXT NOT NULL DEFAULT ''
@@ -85,6 +85,7 @@ CREATE TABLE run (
     id INTEGER PRIMARY KEY,
     recipe TEXT NOT NULL,
     inputs TEXT NOT NULL,     -- {port: digest} of every input, also ignored ones
+    files TEXT NOT NULL,      -- {port: file name} the command saw, for each path
     outputs TEXT NOT NULL,    -- {port: digest}
     facts TEXT NOT NULL,      -- where and how it ran, or who judged
     finished REAL NOT NULL,
@@ -637,20 +638,20 @@ class Graph:
         if row is None:
             return None
         run = dict(row)
-        for key in ("inputs", "outputs", "facts"):
+        for key in ("inputs", "files", "outputs", "facts"):
             run[key] = json.loads(run[key])
         run["digest"] = run["outputs"][run["port"]]
         return run
 
-    def record(self, recipe, inputs, outputs, facts, *, origin=None, finished=None):
+    def record(self, recipe, inputs, outputs, facts, *, files=None, origin=None, finished=None):
         if origin:
             old = self._one("SELECT id FROM run WHERE origin = ?", origin)
             if old:
                 return old["id"]
         return self.db.execute(
-            "INSERT INTO run (recipe, inputs, outputs, facts, finished, origin) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (recipe, dumps(inputs), dumps(outputs), dumps(facts), finished or time.time(), origin),
+            "INSERT INTO run (recipe, inputs, files, outputs, facts, finished, origin) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (recipe, dumps(inputs), dumps(files or {}), dumps(outputs), dumps(facts), finished or time.time(), origin),
         ).lastrowid
 
     def bind(self, data, run, port):
@@ -722,12 +723,18 @@ class Graph:
         found = []
         if run["recipe"] != self.recipe(op):
             found.append({"changed": "command"})
-        ports = set()
+        ports, files = set(), self.file_names(op)
         for edge in self._all("SELECT port, input, ignored FROM edge WHERE output = ?", key):
             ports.add(edge["port"])
             row = self._one("SELECT * FROM data WHERE id = ?", edge["input"])
             now = self.digest_of(row)
-            if not edge["ignored"] and now != run["inputs"].get(edge["port"]):
+            if edge["ignored"]:
+                continue
+            if now == run["inputs"].get(edge["port"]):
+                name, old = files.get(edge["port"]), run["files"].get(edge["port"])
+                if name != old and run["recipe"] == self.recipe(op):  # else a template set the name
+                    found.append({"changed": f"the file name of {row['name']}", "used": old, "now": name})
+            else:
                 found.append(
                     {
                         "changed": row["name"],
@@ -737,6 +744,31 @@ class Graph:
                 )
         found += [{"changed": p, "now": "no longer an input"} for p in run["inputs"].keys() - ports]
         return found
+
+    def file_names(self, op):
+        """{port: file name} that a command sees for each input it gets as a path.
+
+        A template can set the name. Otherwise a file keeps its own. What Praxic
+        keeps has no name, so it is called like the input.
+        """
+        if op["kind"] != "execute":
+            return {}
+        spec, found = self.template_spec(op["template"]), {}
+        for port, row in self.inputs(op["id"]).items():
+            folder, _, member = port.partition("/")
+            if member:
+                found[port] = f"{spec['files'][folder + '/']}/{member}"
+            elif spec["inputs"].get(port) == "path":
+                found[port] = spec["files"].get(port) or self.own_file_name(row) or port
+        return found
+
+    def own_file_name(self, row):
+        """What the file behind data is called: yours, or the one a command created."""
+        source = self.producer(row["id"])
+        if source and source["kind"] == "execute":
+            spec = self.template_spec(source["template"])
+            return PurePosixPath(spec["outputs"][source["port"]]).name
+        return PurePosixPath(row["path"]).name if row["path"] else None
 
     def _show_digest(self, key):
         """Short values are easier to read than their digests."""

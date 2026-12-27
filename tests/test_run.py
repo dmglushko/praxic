@@ -219,7 +219,8 @@ class Judging(StudyCase):
         super().setUp()
         self.solver()
         s = self.study
-        s.template("diff", ["sh", "-c", "cat {a:path} {b:path} > {o}"], outputs=["o"])
+        s.template("diff", ["sh", "-c", "cat {a:path} {b:path} > {o}"], outputs=["o"],
+                   inputs={"a": "a", "b": "b"})
         s.use("diff", inputs={"a": "solution4", "b": "solution8"}, outputs={"o": "difference"})
 
     def test_the_reasoning_is_the_assumption(self):
@@ -319,9 +320,69 @@ class Values(StudyCase):
         self.four()
         s = self.study
         s.file("four.csv", self.write("four.csv", "4"))
-        # The file is called like the input, so names and extensions make no difference.
-        self.assertEqual(self.echo("{x:path}", "threads", "panels", "four.txt", "four.csv"),
-                         [("<x>", True), ("<x>", False), ("<x>", False), ("<x>", False)])
+        # The command sees the name of a file, so it counts. What Praxic keeps has none.
+        self.assertEqual(self.echo("{x:path}", "threads", "panels", "four.txt", "four.csv", "threads"),
+                         [("<x>", True), ("<x>", False), ("<four.txt>", True), ("<four.csv>", True),
+                          ("<x>", False)])
+
+    def test_a_renamed_file_is_another_input(self):
+        self.four()
+        s = self.study
+        s.file("n", "four.txt")
+        self.echo("{x:path}", "n")
+        s.file("n", self.write("other/four.txt", "4"))  # only its folder changed
+        self.assertEqual(self.state("shown"), "current")
+        s.file("n", self.write("four.csv", "4"))
+        self.assertEqual(s.show("shown")["reasons"], [
+            {"changed": "the file name of n", "used": "four.txt", "now": "four.csv"}])
+        self.assertEqual(self.echo("{x:path}", "n"), [("<four.csv>", True)])
+        s.file("n", "four.txt")
+        self.assertEqual(self.echo("{x:path}", "n"), [("<four.txt>", False)])
+
+    def test_an_ignored_input_may_have_another_name(self):
+        self.four()
+        s = self.study
+        s.file("a", "four.txt")
+        s.file("b", self.write("four.csv", "4"))
+        s.template("t", "cp {x:path} {o}", outputs=["o"])
+        s.use("t", name="t1", inputs={"x": "a"}, outputs={"o": "one"})
+        s.use("t", name="t2", inputs={"x": "b"}, outputs={"o": "two"})
+        s.claim("same", "It does not matter")
+        s.cover("same", "x", template="t", ignore=True)
+        self.assertEqual(len(s.run()["ran"]), 1)
+        self.assertEqual(self.state("two"), "current")
+        self.assertEqual(s.show("two")["run"]["reused_despite"], [
+            {"input": "the file name of b", "used": "four.txt", "asked": "four.csv", "because": "same"}])
+
+    def test_compare_shows_different_names(self):
+        self.four()
+        s = self.study
+        s.file("four.csv", self.write("four.csv", "4"))
+        s.template("t", "cp {x:path} {o}", outputs=["o"])
+        s.use("t", name="t1", inputs={"x": "four.txt"}, outputs={"o": "one"})
+        s.use("t", name="t2", inputs={"x": "four.csv"}, outputs={"o": "two"})
+        s.run()
+        self.assertEqual(s.compare("one", "two")["differences"],
+                         [{"at": "x > name", "a": "four.txt", "b": "four.csv"}])
+
+    def test_a_new_name_only_matters_after_the_step_above_ran(self):
+        s = self.study
+        s.template("make", "touch {o}", outputs={"o": "a.txt"})
+        s.use("make", name="m", outputs={"o": "made"})
+        self.assertEqual(self.echo("{x:path}", "made"), [("<a.txt>", True)])
+        s.template("make", "touch {o}", outputs={"o": "a.csv"})
+        self.assertEqual(self.echo("{x:path}", "made"), [("<a.csv>", True)])
+
+    def test_a_strange_file_name_needs_one_in_the_template(self):
+        s = self.study
+        s.template("t", "cp {x:path} {o}", outputs=["o"])
+        for i, name in enumerate(("two words", "-f", "a;b")):
+            s.file(f"f{i}", self.write(name, "4"))
+            with self.assertRaisesRegex(Error, "file name in the template"):
+                s.use("t", name="t1", inputs={"x": f"f{i}"})
+        s.template("t", "cp {x:path} {o}", outputs=["o"], inputs={"x": "x"})
+        s.use("t", name="t1", inputs={"x": "f0"}, outputs={"o": "out"})
+        self.assertEqual(s.run()["failed"], {})
 
     def test_path_and_value_never_share_a_result(self):
         self.four()

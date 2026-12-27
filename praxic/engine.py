@@ -44,6 +44,11 @@ def fill(part, words):
     return HOLE.sub(lambda m: words.get(m[1].partition(":")[0], m[0]), part)
 
 
+def seen(inputs, files):
+    """{port: (digest, file name)}. Two inputs are the same if both agree."""
+    return {port: (key, files.get(port)) for port, key in inputs.items()}
+
+
 def reuse_key(recipe, inputs, ignored):
     """Two commands with the same key produce interchangeable outputs."""
     return digest(dumps([recipe, {p: d for p, d in inputs.items() if p not in ignored}]))
@@ -354,7 +359,8 @@ class Worker:
         inputs = {
             port: self._key(ref) for port, ref in task["inputs"].items()
         }
-        known = self.reuse.get(reuse_key(task["recipe"], inputs, task["ignored"]))
+        files = {port: ref["file"] for port, ref in task["inputs"].items()}
+        known = self.reuse.get(reuse_key(task["recipe"], seen(inputs, files), task["ignored"]))
         if known and not task["fresh"]:
             return self._finish(name, {"status": "reused", **known})
         # Ranks on other nodes need the directory too.

@@ -44,19 +44,22 @@ class Findings(StudyCase):
         for name in ("join.py", "january.csv", "july.csv"):
             s.file(self.write(name, JOIN if name == "join.py" else name))
         s.template("join", "python3 {code:path} {week:path} {other:path} {out}", outputs=["out"],
-                   inputs={"other": "week.csv"})
-        with self.assertRaisesRegex(Error, "'week' and 'other' would both be the file 'week'"):
-            s.template("join", "python3 {code:path} {week:path} {other:path} {out}", outputs=["out"],
-                       inputs={"other": "week"})
-        s.use("join", name="j",
-              inputs={"code": "join.py", "week": "january.csv", "other": "july.csv"})
+                   inputs={"other": "january.csv"})
+        inputs = {"code": "join.py", "week": "january.csv", "other": "july.csv"}
+        with self.assertRaisesRegex(Error, "'other' and 'week' would both be the file 'january.csv'"):
+            s.use("join", name="j", inputs=inputs)
+        self.assertEqual(s.listing()["operations"], [])
+        s.template("join", "python3 {code:path} {week:path} {other:path} {out}", outputs=["out"])
+        s.use("join", name="j", inputs=inputs)
         s.run()
         self.assertEqual(self.read("j.out"), "january.csvjuly.csv")
 
     def test_an_input_never_replaces_an_output(self):
         s = self.study
-        with self.assertRaisesRegex(Error, "would both be the file 'x'"):
-            s.template("t", "cp {x:path} {y}", outputs={"y": "x"})
+        s.file(self.write("a.txt", "a"))
+        s.template("t", "cp {x:path} {y}", outputs={"y": "a.txt"})
+        with self.assertRaisesRegex(Error, "would both be the file 'a.txt'"):
+            s.use("t", name="t1", inputs={"x": "a.txt"})
         with self.assertRaisesRegex(Error, "'y' would be the file 'parts/a', inside 'parts/'"):
             s.template("t", "cat {parts/:path} {y}", outputs={"y": "parts/a"})
 

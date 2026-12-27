@@ -60,7 +60,8 @@ class StudyCase(unittest.TestCase):
         )
 
     def upper(self, source="solution8", target="plot"):
-        self.study.template("upper", ["sh", "-c", "tr a-z A-Z < {x:path} > {y}"], outputs=["y"])
+        self.study.template("upper", ["sh", "-c", "tr a-z A-Z < {x:path} > {y}"], outputs=["y"],
+                            inputs={"x": "x"})
         self.study.use("upper", inputs={"x": source}, outputs={"y": target}, name=f"make-{target}")
 
     def threads_claim(self, **options):
