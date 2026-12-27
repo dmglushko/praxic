@@ -242,6 +242,15 @@ class Findings(StudyCase):
             self.text(*opts)
         self.assertEqual(s.run()["reused"], ["first.o"])
 
+    def test_literal_text_reaches_the_program_as_one_argument(self):
+        s = self.study
+        s.template("evaluate", ["python3", "-c",
+                                "import sys; out, device = sys.argv[1:]; open(out, 'w').write(device)",
+                                "{out}", "{device:value}"], outputs=["out"])
+        s.use("evaluate", inputs={"device": praxic.Text("RTX 3050")}, name="first")
+        self.assertTrue(s.run()["current"])
+        self.assertEqual(self.read("first.out"), "RTX 3050")
+
     def test_missing_and_worker_controlled_environment_settings_are_rejected(self):
         with mock.patch.dict(os.environ, clear=True):
             for name in ("OMP_NUM_THREADS", "CUDA_VISIBLE_DEVICES", "SLURM_JOB_ID", "TMPDIR"):

@@ -2,7 +2,7 @@
 
 from .graph import Graph
 from .store import Error
-from .study import Study, irrelevant, open_study
+from .study import Study, Text, irrelevant, open_study
 
-__all__ = ["Error", "Graph", "Study", "irrelevant", "open_study"]
+__all__ = ["Error", "Graph", "Study", "Text", "irrelevant", "open_study"]
 __version__ = "0.2.0"

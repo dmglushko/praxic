@@ -80,6 +80,23 @@ class CommandLine(StudyCase):
         self.assertIn("threads: solve4.threads (4) | solve9.threads (9)",
                       self.text("compare", "solution4", "solution9"))
 
+    def test_inline_text_is_independent_of_named_data_and_of_a_clone(self):
+        self.call("value", "gpu", '"named device"')
+        # A file input makes even empty strings observable without shell quoting.
+        self.call("template", "evaluate", "cp {device:path} {out}", "-o", "out")
+        self.call("use", "evaluate", "--name", "a", "-i", 'device:="RTX 3050"')
+        self.call("clone", "a", "b")
+        self.call("clone", "a", "literal", "-i", 'device:="gpu"')
+        self.call("clone", "a", "ref", "-i", "device=gpu")
+        self.call("clone", "a", "empty", "-i", 'device:=""')
+        self.call("value", "a.device", '"changed"')
+        self.call("run")
+        self.assertEqual(self.call("read", "a.out"), "changed")
+        self.assertEqual(self.call("read", "b.out"), "RTX 3050")
+        self.assertEqual(self.call("read", "literal.out"), "gpu")
+        self.assertEqual(self.call("read", "ref.out"), "named device")
+        self.assertEqual(self.call("read", "empty.out"), "")
+
     def test_verify_finds_a_damaged_copy(self):
         self.solver()
         self.text("run")

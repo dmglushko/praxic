@@ -76,6 +76,12 @@ def _with_suffix(name, suffix):
     return name if name.endswith(suffix) else name + suffix
 
 
+class Text(NamedTuple):
+    """Literal contents for one input. An ordinary string names existing data."""
+
+    contents: str
+
+
 class Irrelevant(NamedTuple):
     """An input that ``use`` gets together with the reason why it does not matter."""
 
@@ -228,8 +234,9 @@ class Study(Graph):
     def use(self, template, *, inputs=None, outputs=None, name=None):
         """Create a real operation: this template, on this data, producing that data.
 
-        ``inputs`` names existing data. Anything that is not a string becomes
-        data of its own, so ``{"threads": 8}`` works. An output left out
+        Strings in ``inputs`` name existing data. Use ``Text("RTX 3050")`` for
+        literal text. Other JSON values such as ``{"threads": 8}`` work
+        directly. An output left out
         is called ``operation.output``. Using the same name again replaces
         the inputs, which puts the old results out of date.
 
@@ -257,7 +264,8 @@ class Study(Graph):
             prev = self.records.ops.get(name)
             for port, source in inputs.items():
                 if not isinstance(source, str):
-                    inputs[port] = self.value(f"{name}.{port}", source)
+                    contents = source.contents if isinstance(source, Text) else source
+                    inputs[port] = self.value(f"{name}.{port}", contents)
                 self._check_source(template, spec, port, self.data(inputs[port]))
             made = {}
             for port in spec["outputs"]:
@@ -330,15 +338,9 @@ class Study(Graph):
         for port, row in self.inputs(op).items():
             if port not in given and _slot(given, port) == port:
                 given[port] = row["name"]
-                if row["name"] == f"{operation}.{port}" and row["content"]:
-                    # Made for this operation alone, so the clone gets its own.
-                    text = self.read(row["name"]).decode()
-                    try:
-                        value = json.loads(text)
-                    except ValueError:
-                        continue
-                    if not isinstance(value, str) and dumps(value) == text:
-                        given[port] = value
+                if row["name"] == f"{operation}.{port}" and row["kind"] == "file" and row["content"]:
+                    # The clone owns a copy of the exact contents, including literal text.
+                    given[port] = Text(self.read(row["name"]).decode())
         with self.edit():
             made = self.use(op["does"].removeprefix(TEMPLATE), name=name, inputs=given, outputs=outputs)
             new = self._operation(made["operation"])

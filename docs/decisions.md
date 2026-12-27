@@ -257,6 +257,15 @@ does not give the simultaneous total. Call the measurement
 can miss peaks and count shared pages twice. A job-wide figure includes other
 work. Neither should be presented as one operation's peak.
 
+## R29. Inline JSON strings are text (2026-12-27)
+
+The tracer study could supply numbers inline but had to name a device string
+separately. Keep the distinction the caller already made. `device=gpu` refers
+to data, and `device:="gpu"` passes text even if that name exists. Python uses
+`Text("gpu")` for the latter. A clone copies the bytes of an inline input
+without guessing its type from its contents. Revisit if the graph ever needs
+to distinguish types with identical contents.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.

@@ -8,9 +8,9 @@ from pathlib import Path
 
 from . import __version__, text
 from .store import Error
-from .study import open_study
+from .study import Text, open_study
 
-PAIRS = "NAME=DATA uses existing data, NAME:=JSON makes new data with these contents"
+PAIRS = """NAME=DATA uses existing data. NAME:=JSON makes new data, e.g. 'device:="RTX 3050"'"""
 
 
 def _pairs(items, *, values=True):
@@ -24,7 +24,7 @@ def _pairs(items, *, values=True):
             name = name[:-1]
             given = _json(given)
             if isinstance(given, str):
-                raise Error(f"{name}: declare a text with 'praxic value' and use its name")
+                given = Text(given)
         found[name] = given
     return found
 

@@ -32,7 +32,12 @@ praxic read solution-4
 
 A **template** says how to run something, as you would type it in a terminal.
 `praxic use` creates a real operation from it. `name=data` uses existing data and
-`name:=json` makes new data with these contents.
+`name:=json` makes new data with these contents. For text, quote the JSON
+string inside the shell argument. For example, `-i 'device:="RTX 3050"'`
+gives the operation its own text. In Python write
+`inputs={"device": praxic.Text("RTX 3050")}`. Both `use` and `clone` accept
+this form. A clone gets its own copy of an inline value. A named input
+such as `-i device=model` stays shared.
 
 An output is written as `{name}` and is always a file. For each input the template
 must say how the command gets it, as a **path** or as a **value**:
