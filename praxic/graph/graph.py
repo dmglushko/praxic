@@ -687,14 +687,17 @@ class Graph:
         """The digest of what matters in a template.
 
         Cores set the thread limits, and GPUs, nodes and ranks are visible to
-        the command too. Defaults are left out. Memory, time and the
-        description do not count.
+        the command too. Captured environment settings count. Defaults,
+        memory, time and the description do not count.
         """
         spec = self._spec(row)
         if "recipe" not in spec:
             size = {k: spec["resources"].get(k, usual) for k, usual in _COUNTED.items()}
             size = {k: v for k, v in size.items() if v != _COUNTED[k]}
-            spec["recipe"] = digest(dumps([spec["argv"], spec["inputs"], spec["files"], spec["outputs"], size]))
+            recipe = [spec["argv"], spec["inputs"], spec["files"], spec["outputs"], size]
+            if spec.get("env"):
+                recipe.append(spec["env"])
+            spec["recipe"] = digest(dumps(recipe))
         return spec["recipe"]
 
     def _spec(self, row):
@@ -712,6 +715,7 @@ class Graph:
             "name": name,
             "about": row["about"],
             **({"deleted": True} if spec.get("deleted") else {}),
+            **({"env": spec["env"]} if spec.get("env") else {}),
             **{k: spec[k] for k in ("argv", "inputs", "files", "outputs", "resources")},
         }
 

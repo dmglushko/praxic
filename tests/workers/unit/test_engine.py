@@ -259,6 +259,15 @@ class Slurm(SlurmCase):
         self.assertIn("unknown", warning)
         self.assertIn("gpu-b", warning)
 
+    def test_module_paths_reach_a_slurm_command_without_inheriting_other_variables(self):
+        s = self.study
+        s.template("t", ["sh", "-c", 'echo "$LD_LIBRARY_PATH|$CMAKE_PREFIX_PATH|$OTHER" > {o}'],
+                   outputs=["o"], env={"LD_LIBRARY_PATH": "/lib1:/lib2", "CMAKE_PREFIX_PATH": "/opt"})
+        s.use("t", name="build")
+        with mock.patch.dict(os.environ, OTHER="hidden", CMAKE_PREFIX_PATH="/wrong"):
+            self.finish(s.submit()["batch"])
+        self.assertEqual(s.read("build.o"), b"/lib1:/lib2|/opt|\n")
+
     def test_partition_changes_warn_about_current_gpu_results_and_allow_a_fresh_run(self):
         self.commands("echo ok > {o}", 1, gpus=1)
         s = self.study

@@ -119,7 +119,7 @@ class Study(Graph):
     # Execute ----------------------------------------------------------------
 
     @change
-    def template(self, name, command, *, outputs, inputs=None, resources=None, about=""):
+    def template(self, name, command, *, outputs, inputs=None, resources=None, env=(), about=""):
         """Describe how to run something, without saying on what.
 
         ``command`` is what you would type in a terminal, with ``{name}`` for
@@ -130,7 +130,9 @@ class Study(Graph):
         ``{name:path:own}``   a file with its own name, which counts too
         ``{name:value}``      the contents as text
 
-        No shell interprets the command.
+        No shell interprets the command. ``env`` names environment variables
+        to capture now, or maps names to values. Their values are public
+        parts of the template and count for reuse.
 
         ``outputs`` names the files it creates: a list, or ``{output: file
         name}``. ``inputs`` lists what the command needs without naming it, as
@@ -171,6 +173,7 @@ class Study(Graph):
                 _check_amount(key, amount)
             elif amount not in ports or amount.endswith("/"):
                 raise Error(f"{key} takes its amount from an unknown input {amount!r}")
+        environment = engine.environment(env)
         with self.edit():
             for op in self.operations("execute"):
                 if op["does"] != TEMPLATE + name:
@@ -179,6 +182,8 @@ class Study(Graph):
                 if used[0] != ports.keys() or not used[1] <= outputs.keys():
                     raise Error(f"{op['name']!r} uses other inputs or outputs of {name!r}")
             spec = {"argv": argv, "inputs": ports, "files": files, "outputs": outputs, "resources": resources}
+            if environment:
+                spec["env"] = environment
             # Unsorted, because the order of the inputs is the order of the map.
             self.records.put_data(TEMPLATE + name, kind="template", command=json.dumps(spec),
                                   about=about)
@@ -658,7 +663,7 @@ class Study(Graph):
                 "names": names, "values": values, "stage": stage,
                 "outputs": spec["outputs"], "inputs": counted, "ignored": sorted(ignored),
                 "wanted": wanted, "fresh": op["name"] in plan["fresh"],
-                "recipe": recipe, "resources": resources,
+                "recipe": recipe, "resources": resources, "env": spec.get("env", {}),
             })
             if fixed.keys() != counted.keys():
                 # The bytes of some inputs appear only during the run. Take along

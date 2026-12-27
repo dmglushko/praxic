@@ -53,9 +53,9 @@ limits on CPUs, memory and concurrent jobs per user.
 - **A name that is visible but irrelevant** cannot be claimed separately. With
   `{x:path:own}`, a cover with `--ignore` ignores the contents too, so do not use it
   for this. Use `{x:path=NAME}` if the program can do without the real name.
-- **The environment** is recorded and shown, but a new Python or library version
-  does not put results out of date. Declare a file with the versions, such as the
-  output of `pip freeze`, as an input if that matters.
+- **Installed programs and libraries** can change without putting results out
+  of date. Capture relevant settings with `template --env NAME` and declare a
+  file with versions, such as the output of `pip freeze`, when they matter.
 - **Hardware-sensitive measurements** need an explicit input for the machine
   or device model and slice. Slurm warns about GPU reuse across a requested
   partition change or an unknown previous partition. Two jobs in one partition

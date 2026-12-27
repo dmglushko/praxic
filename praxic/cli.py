@@ -105,7 +105,7 @@ def _parser():
         name, arg("text"), arg("--lean", help="the same statement in Lean"), about)
     add("template", lambda s, a: s.template(
             a.name, a.run, outputs=_files(a.output), inputs=_files(a.input),
-            resources=_amounts(a.resource), about=a.about or ""),
+            resources=_amounts(a.resource), env=a.env or (), about=a.about or ""),
         "Describe how to run something",
         name, arg("run", help="the command, with {input:path} for a file, {input:value} for contents, and {output}. "
                                 "{input:path=NAME} sets the name of the file, {input:path:own} keeps and counts its own"),
@@ -114,6 +114,8 @@ def _parser():
             help="an input the command does not name, and what its file is called"),
         arg("--resource", "-r", action="append", metavar="KEY=AMOUNT",
             help="cores, memory (MiB), gpus, nodes, ranks or seconds. An input can give the amount"),
+        arg("--env", action="append", metavar="NAME",
+            help="save this variable's current value in the template. Never use for secrets"),
         about)
     add("use", lambda s, a: s.use(a.template, name=a.name, inputs=_pairs(a.input),
                                   outputs=_pairs(a.output, values=False)),

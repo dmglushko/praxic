@@ -238,6 +238,16 @@ copy. It still leaves freshness to `check`, since editing an input is a
 normal part of research. Restoring an old stored input automatically could
 hide a newer one. Revisit when studies have a portable export format.
 
+## R27. Capture module settings in the template (2026-12-27)
+
+The compiler was on the search path but CMake could not see the module's
+libraries. Let a template name variables to save at declaration and include
+their values in the recipe. A worker gets the same settings even if the
+submitting shell changes. Passing through the whole environment could expose
+credentials and make unrelated changes repeat expensive work. Revisit if
+real builds need module initialization beyond named settings. For those,
+keep a declared setup script.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.

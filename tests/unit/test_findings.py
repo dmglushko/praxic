@@ -222,6 +222,33 @@ class Findings(StudyCase):
             self.assertEqual(s.run()["failed"], {})
         self.assertEqual(self.read("t1.o"), "hello\n")
 
+    def test_selected_environment_is_part_of_the_declared_command(self):
+        opts = ("template", "build", 'sh -c \'echo "$CMAKE_PREFIX_PATH" > {o}\'', "-o", "o",
+                "--env", "CMAKE_PREFIX_PATH")
+        with mock.patch.dict(os.environ, CMAKE_PREFIX_PATH="/old modules"):
+            self.text(*opts)
+        s = self.study
+        s.use("build", name="first")
+        with mock.patch.dict(os.environ, CMAKE_PREFIX_PATH="/new"):
+            self.assertTrue(s.run()["current"])
+            self.assertEqual(self.read("first.o"), "/old modules\n")
+            self.text(*opts)
+        self.assertEqual(self.state("first.o"), "out of date")
+        self.assertEqual(s.template_spec("build")["env"], {"CMAKE_PREFIX_PATH": "/new"})
+        self.assertEqual(s.run()["ran"], ["first"])
+        self.assertEqual(self.read("first.o"), "/new\n")
+        with mock.patch.dict(os.environ, CMAKE_PREFIX_PATH="/old modules"):
+            self.text(*opts)
+        self.assertEqual(s.run()["reused"], ["first.o"])
+
+    def test_missing_and_worker_controlled_environment_settings_are_rejected(self):
+        with mock.patch.dict(os.environ, clear=True):
+            for name in ("OMP_NUM_THREADS", "CUDA_VISIBLE_DEVICES", "SLURM_JOB_ID", "TMPDIR"):
+                with self.assertRaisesRegex(Error, "controls"):
+                    self.study.template("t", "true {o}", outputs=["o"], env={name: "9"})
+            with self.assertRaisesRegex(Error, "is not set"):
+                self.study.template("t", "true {o}", outputs=["o"], env=["CMAKE_PREFIX_PATH"])
+
     # Stored copies
 
     def test_dropping_one_result_keeps_the_bytes_of_another(self):

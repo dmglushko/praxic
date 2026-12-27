@@ -66,8 +66,8 @@ Things to know about commands:
 - No shell interprets the command. Write `sh -c "..."` if you need one.
 - Any `{word}` in braces is an input or output. Put code with braces in a file.
 - It sees your `PATH`, `HOME`, `CUDA_VISIBLE_DEVICES`, and thread limits such as
-  `OMP_NUM_THREADS`, which equal the `cores` it reserves (one by default). Set
-  other variables with `env NAME=value ...`.
+  `OMP_NUM_THREADS`, which equal the `cores` it reserves (one by default).
+  To capture another variable, add `--env NAME` to the template.
 - Absolute paths and installed libraries are not checked. Traces list the
   programs and machines under `environment_not_declared`.
 - Outputs are single files. Pack a directory into an archive.
@@ -322,6 +322,27 @@ client collected it. Without a name, `collect` looks only at batches still in
 - Check the partition's limit on running jobs per user. If it is one, share
   one worker among many short operations.
 - A command on several nodes starts through `srun`.
+
+### Using modules
+
+Load the toolchain before declaring templates and submitting jobs.
+To give a command the module's search paths without loading the modules
+in every script, capture the variables it needs. For example, after loading
+a module that sets both paths:
+
+```bash
+praxic template build 'bash {script:path} {binary}' -o binary \
+  --env LD_LIBRARY_PATH --env CMAKE_PREFIX_PATH
+```
+
+In Python use `env=["LD_LIBRARY_PATH", "CMAKE_PREFIX_PATH"]` or a dictionary
+of names and values. Missing variables are errors. Praxic records the actual
+values at declaration in the template. They travel with the study and are
+visible in `praxic show build` and batch files. **Never capture secrets.**
+Redeclare after changing modules. Changed values count for reuse. Files at
+those paths can change independently, so declare version information too.
+The submitting shell still supplies `PATH`, and the worker controls GPU
+visibility, thread limits, temporary storage and Slurm settings.
 
 ### Measuring GPU performance
 

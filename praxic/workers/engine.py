@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 from collections import defaultdict, deque
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -53,6 +54,25 @@ def fill(part, words):
 def reuse_key(recipe, inputs, ignored):
     """Two commands with the same key produce interchangeable outputs."""
     return digest(dumps([recipe, {p: d for p, d in inputs.items() if p not in ignored}]))
+
+
+def environment(names):
+    """Capture only the toolchain settings the caller explicitly chose."""
+    settings = {}
+    source = names if isinstance(names, Mapping) else os.environ
+    for key in [names] if isinstance(names, str) else names:
+        if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", key):
+            raise Error(f"Invalid environment variable name {key!r}")
+        if (key in THREAD_VARIABLES or key.startswith("SLURM_")
+                or key in {"CUDA_VISIBLE_DEVICES", "PATH", "HOME", "TMPDIR", "LC_ALL"}):
+            raise Error(f"The worker or Slurm controls {key}")
+        if key not in source:
+            raise Error(f"Environment variable {key} is not set")
+        value = source[key]
+        if not isinstance(value, str) or "\0" in value:
+            raise Error(f"Expected a string without null bytes for {key}")
+        settings[key] = value
+    return settings
 
 
 # Batches ----------------------------------------------------------------------
@@ -440,6 +460,7 @@ class Worker:
         need = task["resources"]
         cores = need["cores"]
         environment = {
+            **task.get("env", {}),
             "PATH": self._path(program),
             "HOME": os.environ.get("HOME", "/"),
             "TMPDIR": str(folder),
