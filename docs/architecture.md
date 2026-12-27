@@ -37,12 +37,13 @@ contents of the names give what happened, the result is up to date. A result poi
 the operation that happened and made it. A template is data, with the command as its
 contents. It is stored as `template NAME`, so it can have the same name as other data.
 
-There are three places for contents:
+There are four places for contents:
 
 | Contents | Stored in the graph |
 | --- | --- |
 | A file of the researcher | Its path. The present bytes count |
-| A small file that Praxic keeps, the statement of a claim, or a template | The digest of a copy in `blobs` |
+| A small file that Praxic keeps, or the statement of a claim | The digest of a copy in `blobs` |
+| A template | The command and its settings themselves, so a lost copy cannot break it |
 | What an operation makes | The operation that happened and made it |
 
 The place never matters to a run, which only knows digests and file names. The template decides

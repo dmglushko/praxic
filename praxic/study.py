@@ -152,7 +152,7 @@ class Study(Graph):
                     raise Error(f"{op['name']!r} uses other inputs or outputs of {name!r}")
             spec = {"argv": argv, "inputs": ports, "files": files, "outputs": outputs, "resources": resources}
             # Unsorted, because the order of the inputs is the order of the map.
-            self.records.put_data(TEMPLATE + name, kind="template", content=self.blobs.put(json.dumps(spec)),
+            self.records.put_data(TEMPLATE + name, kind="template", command=json.dumps(spec),
                                   about=about)
             self._drop_rules(TEMPLATE + name, ports, outputs)
         return name
@@ -499,7 +499,6 @@ class Study(Graph):
             "run": list(needed.values()),
             "wanted": wanted,
             "reused": found,
-            "before": {name: (self.producer(name), self.data(name)["run"]) for name in found},
             "unchanged": len(commands - changed - needed.keys()),
             "fresh": {self.producer(k)["name"] for k in goals if fresh and self.producer(k)},
         }
@@ -540,12 +539,15 @@ class Study(Graph):
         return {e.port: e.follows for e in edges
                 if e.port in ignored and now[e.port] != used.get(e.port)}
 
-    def _reuse(self, plan):
+    def _plan_and_reuse(self, *targets, fresh=False):
+        """Make a plan and point results at the runs it found, all for one state of the graph."""
+        plan, loads = self._plan(*targets, fresh=fresh), self.records.loads
         with self.edit():
+            if self.records.loads != loads:  # someone changed it since, perhaps a claim that allowed a run
+                plan = self._plan(*targets, fresh=fresh)
             for name, (run, because) in plan["reused"].items():
-                known = name in self.records.data and (self.producer(name), self.data(name)["run"])
-                if known == plan["before"][name] and self.records.run(run):  # else someone changed it since
-                    self.bind(name, run, because)
+                self.bind(name, run, because)
+        return plan
 
     def _needed(self, order, goals, settled, restore):
         """The operations to run, inputs first, and the data they are run for.
@@ -673,8 +675,7 @@ class Study(Graph):
         counts the operations that already had what the graph asks for.
         """
         self.collect()
-        plan = self._plan(*targets, fresh=fresh)
-        self._reuse(plan)
+        plan = self._plan_and_reuse(*targets, fresh=fresh)
         self._restore_inputs(targets)
         report = {"ran": [], "reused": sorted(plan["reused"]), "failed": {}, "blocked": [],
                   "unchanged": plan["unchanged"]}
@@ -729,8 +730,7 @@ class Study(Graph):
         from . import slurm
 
         self.collect()
-        plan = self._plan(*targets)
-        self._reuse(plan)
+        plan = self._plan_and_reuse(*targets)
         if not plan["run"]:
             return {"batch": None, "reused": sorted(plan["reused"]), "jobs": []}
         batch = self._batch(plan)
@@ -906,7 +906,7 @@ class Study(Graph):
             if row["kind"] == "template":
                 # Removed ones too, but only for good once their operations are here.
                 spec = {k: v for k, v in other._spec(row).items() if k not in ("recipe", "deleted")}
-                self.records.put_data(name, kind="template", content=self.blobs.put(json.dumps(spec)),
+                self.records.put_data(name, kind="template", command=json.dumps(spec),
                                       about=row["about"])
                 continue
             if row["path"]:
@@ -929,7 +929,7 @@ class Study(Graph):
             self._connect(ops[op["name"]], does, inputs, outputs)
         for row in rows:
             if row["kind"] == "template":
-                self.records.put_data(renamed(row["name"]), content=row["content"])
+                self.records.put_data(renamed(row["name"]), command=row["command"])
         owners = {**ops, **{r["name"]: renamed(r["name"]) for r in rows if r["kind"] == "template"}}
         for there, here in owners.items():
             for one in self.records.rules_of(here):
@@ -1139,7 +1139,7 @@ class Study(Graph):
                 "same_content": None if None in keys else keys[0] == keys[1]}
 
     def verify(self):
-        """Read every copy that data, templates or present results need and compare it with its digest."""
+        """Read every copy that data or present results need and compare it with its digest."""
         copies = {r["content"]: name for name, r in self.records.data.items() if r["content"]}
         for name in self.names():
             if run := self.run_of(name):

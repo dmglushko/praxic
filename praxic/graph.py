@@ -62,7 +62,7 @@ class Graph:
         self.records = Records(path)
         self.edit, self.looking = self.records.edit, self.records.looking
         self.digests = Digests(self.home / "digests.db")
-        self._specs = {}  # {digest: template}, which cannot change
+        self._specs = {}  # {command: the same, parsed}
 
     def close(self):
         self.records.db.close()
@@ -137,6 +137,7 @@ class Graph:
             return str(full)
         return os.path.relpath(full, self.root)
 
+    @change
     def value(self, name, value, *, about=None):
         """A small file that Praxic keeps: a string as it is, anything else as JSON."""
         check_name(name)
@@ -150,6 +151,7 @@ class Graph:
         except FileNotFoundError:
             return None
 
+    @change
     def claim(self, name, text, *, lean=None, about=None):
         """A statement. It is an assumption until a judgment or a proof produces it."""
         if not isinstance(text, str) or not text.strip():
@@ -469,7 +471,7 @@ class Graph:
         spec = {k: v for k, v in self.template_spec(name).items() if k not in ("name", "about")}
         users = [op["name"] for op in self.operations("execute") if op["does"] == TEMPLATE + name]
         with self.edit():
-            self.records.put_data(TEMPLATE + name, content=self.blobs.put(json.dumps({**spec, "deleted": True})))
+            self.records.put_data(TEMPLATE + name, command=json.dumps({**spec, "deleted": True}))
             self._sweep_templates([TEMPLATE + name])
         return {"template": name, "kept_for": users}
 
@@ -650,9 +652,11 @@ class Graph:
         run, port = self.records.run(row["run"]), self.records.makers[data][1]
         return {**run, "port": port, "because": row["because"], "digest": run["outputs"][port]}
 
+    @change
     def record(self, does, inputs, outputs, facts, *, origin=None, finished=None):
         return self.records.add_run(does, inputs, outputs, {**facts, "finished": finished or time.time()}, origin)
 
+    @change
     def bind(self, data, run, because=None):
         self.records.put_data(data, run=run, because=because or {})
 
@@ -691,9 +695,9 @@ class Graph:
 
     def _spec(self, row):
         """The parsed contents of a template."""
-        if row["content"] not in self._specs:
-            self._specs[row["content"]] = json.loads(self.blobs.read(row["content"]))
-        return self._specs[row["content"]]
+        if row["command"] not in self._specs:
+            self._specs[row["command"]] = json.loads(row["command"])
+        return self._specs[row["command"]]
 
     def template_spec(self, name):
         row = self.records.data.get(TEMPLATE + name)

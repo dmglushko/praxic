@@ -29,7 +29,7 @@ from contextlib import contextmanager
 
 from .store import Error
 
-VERSION = 8
+VERSION = 9
 SCHEMA = """
 CREATE TABLE data (
     name TEXT PRIMARY KEY,
@@ -40,10 +40,12 @@ CREATE TABLE data (
     content TEXT,
     run INTEGER REFERENCES operation,     -- the operation that happened and made it
     because TEXT NOT NULL DEFAULT '{}',   -- {input: claim that allowed that run another one}
+    command TEXT,                         -- the contents of a template: what to run and how, as JSON
     lean TEXT,                            -- optional Lean proposition of a claim
     about TEXT NOT NULL DEFAULT '',
     withdrawn TEXT,                       -- the reason, or NULL
-    CHECK (path IS NULL OR content IS NULL)
+    CHECK (path IS NULL OR content IS NULL),
+    CHECK ((kind = 'template') = (command IS NOT NULL))
 ) STRICT;
 CREATE INDEX data_run ON data (run);
 CREATE TABLE operation (
@@ -70,7 +72,7 @@ CREATE TABLE rule (
 ) STRICT;
 CREATE INDEX rule_claim ON rule (claim);
 """
-_DATA = ("name", "kind", "path", "content", "run", "because", "lean", "about", "withdrawn")
+_DATA = ("name", "kind", "path", "content", "run", "because", "command", "lean", "about", "withdrawn")
 _RULE = ("id", "owner", "output", "input", "depends", "claim", "given", "pinned", "marked")
 TEMPLATE = "template "
 
@@ -93,6 +95,7 @@ class Records:
         self.db = sqlite3.connect(path, timeout=30, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
+        self.loads = 0  # changes when something else than our own edits came in
         self._depth = 0  # of blocks that look at one state
         self._calls = 0  # of public methods, one inside another
         self._seen = None  # the version of the database that is in memory
@@ -112,6 +115,7 @@ class Records:
     def _load(self):
         """Read everything. Call it inside a transaction."""
         self._seen = None  # if this is interrupted, the next look starts again
+        self.loads += 1
         now = self._now()
         self.data, self.ops, self.rules = {}, {}, {}  # declared records, in the order of declaration
         self.makers, self.users = {}, {}  # {data: (operation, port)}, {data: {operation: None}}
@@ -191,9 +195,12 @@ class Records:
         """Declare data, or change these fields of it."""
         assert self.db.in_transaction, "Change records only inside edit()"
         if name not in self.data:
-            self._change("INSERT INTO data (name, kind) VALUES (?, ?)", name, fields["kind"])
+            self._change("INSERT INTO data (name, kind, command) VALUES (?, ?, ?)",
+                         name, fields["kind"], fields.get("command"))
             self.data[name] = {**dict.fromkeys(_DATA), "name": name, "because": {}, "about": "",
                                "rank": next(self._rank)}
+        if "because" in fields:
+            fields["because"] = dict(fields["because"])
         if fields.get("run"):
             self.run(fields["run"])  # keep it, someone else may clean it away
         if fields:

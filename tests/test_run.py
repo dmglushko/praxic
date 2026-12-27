@@ -39,7 +39,7 @@ class Running(StudyCase):
 
     def test_repetitions_stay_separate(self):
         s = self.study
-        s.template("roll", ["sh", "-c", "date +%N > {o}"], outputs=["o"], inputs={"repeat": None})
+        s.template("roll", ["sh", "-c", "head -c 16 /dev/urandom > {o}"], outputs=["o"], inputs={"repeat": None})
         for i in range(3):
             s.use("roll", inputs={"repeat": i}, outputs={"o": f"r{i}"})
         self.assertEqual(len(s.run()["ran"]), 3)

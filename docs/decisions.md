@@ -221,17 +221,19 @@ gets slow.
 
 Studies of an earlier format cannot be opened. Run their script again.
 
-## R16. Three kinds of records: data, operations and rules (2026-12-27, experiment)
+## R16. Three kinds of records: data, operations and rules (2026-12-27)
 
 The graph had nine tables. The researcher found it too much: a graph that is a
 preview of the execution, runs and results stored next to it, and a separate
 structure that says which input matters. A software engineer they trust said that two
-or three types should be enough, but not how. This is an attempt, on the branch
-`dm/two-types`.
+or three types should be enough, but not how. We tried it as an experiment, and the
+researcher accepted it as the better solution.
 
 - **A run is an operation with contents in place of names.** The graph and its
   execution need the same fields, so they share one table.
 - **A template is data**, because the vision says that the program itself is data.
+  Its command is stored in the study itself. For a while it was a file in `blobs`, and one lost
+  file broke the template.
 - **A result points to the operation that happened**, as other data points to a file.
 - **A rule stays a type of its own.** We first tried two types, with "this input does
   not matter" as an operation on the claim and the program. It worked, but Neon,
@@ -246,10 +248,11 @@ or three types should be enough, but not how. This is an attempt, on the branch
 - **Digests of files are in a database of their own**, `digests.db`. It is only a
   cache and can be deleted. In the study, looking at it would count as a change.
 
-Neon judged three versions. After the last one it called three types the right
-number, and would merge once four regressions were fixed. They are fixed, but it
-has not looked at those fixes. A template still needs a prefix, `template NAME`, to
-share a table with other data.
+Neon judged four versions, and advised to merge the last one after a few small
+fixes. They are made, but it has not looked at them. The main one: if another process
+changes the study while a run is being planned, for example withdraws a claim, Praxic plans again
+before it reuses anything. A template still needs a prefix, `template NAME`, to share a
+table with other data.
 
 What it costs: SQLite no longer refuses a reference to data that is not there, so
 `Graph` has to. Opening a study reads the whole declared graph, about 0.2 seconds for
@@ -305,3 +308,8 @@ Remove an entry when it is decided, and add a decision if it needs one.
   is older than R16. The record stays right. Run again.
 - **A preview needs write access** (2026-12-27). `--preview` locks the study for a moment, so
   it fails if you may only read. Copy the study.
+- **Whether the tests cover what the graph is for** (2026-12-27). The researcher worries
+  that there are many tests, but that nobody wrote down the cases that should
+  guide the design of the database: how well dependencies can be traced, and how
+  far the answer can be trusted. Left open until we agree on a list of such cases.
+  Until then, passing tests do not show that these cases are covered.

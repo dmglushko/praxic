@@ -86,36 +86,59 @@ class TwoAtOnce(StudyCase):
         s.run("new.solution")
         self.assertEqual(s.read("new.solution"), b"A by 1")
 
-    def test_a_plan_is_not_applied_to_what_changed_since(self):
-        s = self.study
-        s.run()
-        s.value("solve8.threads", 4)
-        plan = s._plan()
-        self.assertIn("solution8", plan["reused"])
-        self.other.run("solution8", fresh=True)
-        newest = self.other.run_of("solution8")["id"]
-        s._reuse(plan)
-        self.assertEqual(self.other.run_of("solution8")["id"], newest)
+    def after_planning(self, change, *targets):
+        """Run, while another process changes something right after the first plan."""
+        plan, made = self.study._plan, []
 
-        s.value("solve8.threads", 8)
-        s.run()
-        s.value("solve8.threads", 4)
-        plan = s._plan()
-        self.other.remove("solve8", cascade=True)
-        self.other.use("solve", name="swapped", outputs={"timing": "solution8"},
-                       inputs={"code": "solver.py", "matrix": "matrix", "threads": 8})
-        s._reuse(plan)
-        self.assertEqual(self.state("solution8"), "not run")
+        def late(*args, **options):
+            made.append(plan(*args, **options))
+            if len(made) == 1:
+                change()
+            return made[-1]
+
+        with mock.patch.object(self.study, "_plan", late):
+            return self.study.run(*targets), made[0]
+
+    def test_a_newer_run_is_not_replaced_by_the_planned_one(self):
+        self.study.run()
+        self.study.value("solve8.threads", 4)
+        self.after_planning(lambda: self.other.run("solution8", fresh=True))
+        newest = self.other.run_of("solution8")
+        self.assertEqual(self.study.run_of("solution8")["id"], newest["id"])
+        self.assertNotEqual(newest["id"], self.study.run_of("solution4")["id"])
+
+    def test_no_reuse_under_a_claim_that_was_withdrawn_meanwhile(self):
+        self.study.run("solution4")
+        self.threads_claim()
+        report, first = self.after_planning(lambda: self.other.withdraw("no-threads", "Wrong"), "solution8")
+        self.assertIn("solution8", first["reused"])
+        self.assertEqual((report["ran"], report["reused"]), (["solve8"], []))
+        self.assertEqual(self.study.read("solution8"), b"A by 8")
+
+    def test_an_output_that_moved_to_another_operation_meanwhile(self):
+        self.study.run()
+        self.study.value("solve8.threads", 4)
+
+        def move():
+            self.other.remove("solve8", cascade=True)
+            self.other.use("solve", name="swapped", outputs={"timing": "solution8"},
+                           inputs={"code": "solver.py", "matrix": "matrix", "threads": 8})
+
+        _, first = self.after_planning(move)
+        self.assertIn("solution8", first["reused"])
+        self.assertEqual(self.study.read("solution8"), b"8")
+        self.assertTrue(self.other.check()["current"])
 
     def test_a_run_without_work_reports_the_latest_state(self):
         self.study.run()
-        reuse = self.study._reuse
+        reuse = self.study._plan_and_reuse
 
-        def late(plan):
-            reuse(plan)
+        def late(*args, **options):
+            plan = reuse(*args, **options)
             self.other.withdraw("matrix", "Wrong")
+            return plan
 
-        with mock.patch.object(self.study, "_reuse", late):
+        with mock.patch.object(self.study, "_plan_and_reuse", late):
             self.assertFalse(self.study.run()["current"])
 
     def test_imported_runs_survive_a_clean_during_a_look(self):
@@ -193,6 +216,26 @@ class References(StudyCase):
         self.assertEqual(self.study.listing(), before)
         with praxic.open_study(self.root) as again:
             self.assertEqual(again.listing(), before)
+
+    def test_a_template_needs_no_stored_copy(self):
+        self.solver()
+        self.study.run()
+        for path in self.study.blobs.directory.iterdir():
+            path.unlink()
+        with praxic.open_study(self.root) as again:
+            self.assertIn("{code:path}", again.template_spec("solve")["argv"])
+            self.assertFalse([name for name in again.verify()["deleted"] if "template" in name])
+            again.value("solve4.threads", 4)
+            again.value("solve8.threads", 8)
+            self.assertEqual(again.run("solution4", "solution8")["failed"], {})
+
+    def test_what_you_pass_is_not_the_graph_itself(self):
+        self.solver()
+        self.study.run()
+        because = {"threads": "c"}
+        self.study.bind("solution8", self.study.run_of("solution8")["id"], because)
+        because["threads"] = "d"
+        self.assertEqual(self.study.data("solution8")["because"], {"threads": "c"})
 
     def test_templates_are_no_data_of_the_researcher(self):
         self.solver()
