@@ -95,9 +95,17 @@ def cancel(batch):
     (Path(batch) / "cancel").touch()
 
 
+def register_launcher(batch):
+    """Keep a local batch live from creation through the last import, even between beats."""
+    path = Path(batch) / "workers" / "launcher"
+    _publish(path, {"host": platform.node(), "pid": os.getpid()})
+    return path
+
+
 def busy(batch):
     """Is a worker of this machine still active? Slurm knows about the others."""
-    return any(_alive_here(json.loads(p.read_text())) for p in (Path(batch) / "workers").iterdir())
+    return any(_alive_here(json.loads(p.read_text()))
+               for p in (Path(batch) / "workers").iterdir() if not p.name.startswith("."))
 
 
 def _alive_here(worker):

@@ -62,6 +62,12 @@ themselves, and only what depends on them is blocked.
 `collect` imports results into the database. Importing twice is harmless, and a
 late result does not replace one that fits the graph better.
 
+On the submitting host, a file lock in the study covers changes to the set of
+batches, including the interval before Slurm returns job IDs. A local launcher
+registers its PID before releasing the lock and reacquires the lock to import.
+Workers never need this lock. Active batches own their operation names,
+including operations that share a command.
+
 ## Lean
 
 `Inspect.lean` lists each declaration with the constants it uses and its axioms.

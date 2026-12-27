@@ -198,6 +198,18 @@ They would force a structure that does not fit every field. Instead, a second ag
 judges the study and reports to the researcher. Praxic makes that easy, but does not
 enforce it.
 
+## R23. Reserve an operation before submitting it (2026-12-27)
+
+Two agents submitted the same measurement within milliseconds. Both jobs ran
+and directory order chose the value. A study now locks batch changes on the
+login host through registration of the job IDs. Workers run outside this lock.
+Other clients get a retryable error. A local launcher registers before letting
+go so a collector cannot remove its batch before the first heartbeat.
+
+Refuse overlapping batches before importing either. Picking the latest result
+would still hide a repeat. Reconsider if we need concurrent submissions to a
+single study from several login hosts.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
@@ -239,8 +251,5 @@ Remove an entry when it is decided, and add a decision if it needs one.
   made for one program and a clone uses another, `confirm` does not renew it,
   because it looks at the data named in the rule. Say the rule again with
   the new program.
-- **Several processes that run or clean at once** (2026-12-27). One can remove a batch
-  directory that another still uses, which then stops with "No such file". This
-  is older than R16. The record stays right. Run again.
 - **A preview needs write access** (2026-12-27). `--preview` locks the study for a moment, so
   it fails if you may only read. Copy the study.

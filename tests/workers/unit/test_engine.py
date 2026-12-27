@@ -2,6 +2,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -9,7 +10,7 @@ from unittest import mock
 
 from praxic import Error, open_study
 from praxic.workers import engine
-from tests.workers.helpers import EngineCase, SlurmCase
+from tests.workers.helpers import SOURCE, EngineCase, SlurmCase
 
 
 class Workers(EngineCase):
@@ -89,6 +90,20 @@ class Workers(EngineCase):
             gate.touch()
             thread.join()
         self.assertEqual(self.study.run()["ran"], [])
+
+    def test_collection_cannot_remove_a_local_batch_between_registration_and_start(self):
+        self.commands("echo ok > {o}", 1)
+        work = engine.work
+
+        def before_start(batch, **options):
+            with open_study(self.root) as other:
+                self.assertTrue(other.collect()[batch.name]["running"])
+                with self.assertRaisesRegex(Error, "still working on w0"):
+                    other.submit()
+            work(batch, **options)
+
+        with mock.patch.object(engine, "work", before_start):
+            self.assertTrue(self.study.run()["current"])
 
     def test_an_edit_during_the_run_leaves_the_result_out_of_date(self):
         self.write("x.txt", "old")
@@ -177,6 +192,44 @@ class Workers(EngineCase):
 
 
 class Slurm(SlurmCase):
+    def test_two_submitters_cannot_claim_the_same_operation(self):
+        self.commands("date +%s%N > {o}", 1)
+        tasks = self.study._tasks
+        other = []
+
+        def while_planning(plan):
+            # The first client checked for live batches but has not published its own.
+            other.append(subprocess.run(
+                [sys.executable, "-m", "praxic", "--root", str(self.root), "submit"],
+                env={**os.environ, "PYTHONPATH": str(SOURCE)}, capture_output=True,
+                text=True, timeout=10,
+            ))
+            return tasks(plan)
+
+        with mock.patch.object(self.study, "_tasks", while_planning):
+            sent = self.study.submit()
+        self.finish(sent["batch"])
+        self.assertEqual(len(list(self.home.glob("*.args"))), 1)
+        self.assertEqual(other[0].returncode, 2)
+        self.assertIn("another process", other[0].stderr)
+        self.assertTrue(self.study.check()["current"])
+
+    def test_collect_refuses_duplicate_batches_before_binding_either_result(self):
+        self.commands("date +%s%N > {o}", 1)
+        first = self.batch()
+        engine.work(first)
+        hidden = self.root / "hidden"
+        first.rename(hidden)
+        second = self.batch()
+        engine.work(second)
+        hidden.rename(first)
+        with self.assertRaisesRegex(Error, "w0") as problem:
+            self.study.collect()
+        self.assertIn(first.name, str(problem.exception))
+        self.assertIn(second.name, str(problem.exception))
+        self.assertFalse(self.study.check()["current"])
+        self.assertCountEqual(engine.batches(self.study.home), [first, second])
+
     def test_submit_and_collect(self):
         self.commands("sleep 0.02; true > {o}", 6, cores=2, memory=100)
         sent = self.study.submit(jobs=2, minutes=5, partition="compute", extra=["--exclusive"])

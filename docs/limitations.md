@@ -36,8 +36,8 @@ input, for every value it may get, or vouch for an input without allowing reuse.
 ### Slurm on a real cluster
 
 Single-node submission and collection have run on DelftBlue with CPU commands
-and a CUDA build and kernel on an A100 slice. Several nodes and cancellation
-still need real cluster tests. Try a small study first and check the partition's
+and a CUDA build and kernel on an A100 slice. Cancellation also ran there.
+Several nodes still need real cluster tests. Try a small study first and check the partition's
 limits on CPUs, memory and concurrent jobs per user.
 
 ## Describing work

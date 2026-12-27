@@ -1,11 +1,14 @@
 """Declare work, run what is needed, and reuse what was already computed."""
 
+import fcntl
 import json
 import os
 import re
 import shlex
 import shutil
 import time
+from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -89,6 +92,26 @@ def irrelevant(source, *, because, given, outputs=None):
     operation, like ``ignore`` does, and drops it when you plug in something else.
     """
     return Irrelevant(source, because, given, outputs)
+
+
+@contextmanager
+def _batch_lock(study, *, wait=False):
+    """Protect the batch directories across planning, registration and collection."""
+    with (study.home / "batches.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            raise Error("Busy: another process is updating batches in this study. Try again") from None
+        study.records.refresh(now=True)
+        yield
+
+
+def _batch_change(method):
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with _batch_lock(self):
+            return method(self, *args, **kwargs)
+    return locked
 
 
 @consistent
@@ -687,21 +710,31 @@ class Study(Graph):
         """
         self.collect()
         plan = self._plan_and_reuse(*targets, fresh=fresh)
-        self._restore_inputs(targets)
+        loads = self.records.loads
+        with _batch_lock(self):
+            if self.records.loads != loads:
+                plan = self._plan_and_reuse(*targets, fresh=fresh)
+            self._restore_inputs(targets)
+            if plan["run"]:
+                batch = self._batch(plan)
+                owner = engine.register_launcher(batch)
         report = {"ran": [], "reused": sorted(plan["reused"]), "failed": {}, "blocked": [],
                   "unchanged": plan["unchanged"]}
         if plan["run"]:
-            batch = self._batch(plan)
-            start = time.monotonic()
-            engine.work(batch, cores=cores, memory=memory)
-            report["seconds"] = round(time.monotonic() - start, 3)
-            report["at_once"] = _most_at_once(engine.results(batch).values())
-            part = self._import(batch)
+            try:
+                start = time.monotonic()
+                engine.work(batch, cores=cores, memory=memory)
+                report["seconds"] = round(time.monotonic() - start, 3)
+                report["at_once"] = _most_at_once(engine.results(batch).values())
+            finally:
+                with _batch_lock(self, wait=True):
+                    owner.unlink()
+                    part = self._import(batch)
+                    if not part["failed"] and not part["unfinished"]:
+                        shutil.rmtree(batch)
             for key in ("ran", "reused"):
                 report[key] = [*report[key], *part[key]]
             report.update({k: part[k] for k in ("failed", "blocked")})
-            if not part["failed"] and not part["unfinished"]:
-                shutil.rmtree(batch)
         self.records.refresh(now=True)
         names = targets or [d for op in self.operations() for d in op["outputs"].values()]
         state = self.check(*names) if names else {"current": True, "problems": {}}
@@ -720,7 +753,7 @@ class Study(Graph):
     def _batch(self, plan):
         names = {op["name"] for op in plan["run"]}
         for other in engine.batches(self.home):  # collect() left only the live ones
-            if both := names & (engine.load(other)["tasks"].keys() - engine.results(other).keys()):
+            if both := names.intersection(engine.load(other)["order"]):
                 raise Error(
                     f"Batch {other.name} is still working on {', '.join(sorted(both))}. "
                     "Collect it later, or cancel it"
@@ -732,6 +765,7 @@ class Study(Graph):
             path=os.environ.get("PATH", os.defpath)
         )
 
+    @_batch_change
     def submit(self, *targets, jobs=1, **allocation):
         """Run on Slurm. The project must be on a filesystem the nodes share.
 
@@ -740,7 +774,7 @@ class Study(Graph):
         """
         from .workers import slurm
 
-        self.collect()
+        self._collect()
         plan = self._plan_and_reuse(*targets)
         if not plan["run"]:
             return {"batch": None, "reused": sorted(plan["reused"]), "jobs": []}
@@ -758,12 +792,28 @@ class Study(Graph):
             "jobs": ids,
         }
 
+    @_batch_change
     def collect(self):
         """Import finished results of every batch, and clean up batches that ended."""
+        return self._collect()
+
+    def _collect(self):
         from .workers import slurm
 
+        batches = engine.batches(self.home)
+        # Older submitters could race. Never let directory order choose a measurement.
+        owners = {}
+        for batch in batches:
+            for name in engine.load(batch)["order"]:
+                if name in owners:
+                    raise Error(
+                        f"Both batches {owners[name]} and {batch.name} contain {name!r}. "
+                        "Nothing collected. After the jobs end, inspect both batches and "
+                        "move one out of .praxic/batches before collecting"
+                    )
+                owners[name] = batch.name
         report = {}
-        for batch in engine.batches(self.home):
+        for batch in batches:
             # Ask first. A result that arrives in between must not be deleted.
             live = slurm.live(batch)
             running = bool(live) or engine.busy(batch)
@@ -772,6 +822,7 @@ class Study(Graph):
                 shutil.rmtree(batch)
         return report
 
+    @_batch_change
     def cancel(self, batch):
         from .workers import slurm
 
@@ -1208,6 +1259,7 @@ class Study(Graph):
             path.unlink(missing_ok=True)
         return {"dropped": list(names), "bytes": size}
 
+    @_batch_change
     def clean(self):
         """Forget runs that no result comes from, and copies that no run or data mentions."""
         if engine.batches(self.home):

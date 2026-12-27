@@ -29,7 +29,9 @@ has lost its support.
 ## Several agents share scarce GPUs (2026-12-27)
 
 I ask a manager agent to run a large GPU study in another project. It divides
-the work among research agents. They run small experiments on the cluster to
+the work among research agents. Only one of our jobs can run on the A100
+slices at a time, and larger GPUs can take hours to get. Losing a run or
+repeating it unnecessarily costs everyone time. The agents run small experiments to
 find scaling laws and predict what will happen at production sizes. Only at a
 milestone do they spend GPU time on a large run to test a prediction they
 wrote down beforehand.

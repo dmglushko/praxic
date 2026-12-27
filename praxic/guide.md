@@ -282,6 +282,14 @@ If jobs end early, collect and submit again. Finished work is not repeated.
 
 - The study directory must be on a filesystem that the nodes see at the same
   path. Only the machine where you call `praxic` opens the database.
+- Use one login host per study. When another client is updating batches,
+  retry a busy command after it finishes. If a batch already owns the
+  operation, collect it later. Independent operations can run together.
+- If older clients submitted the same operation twice, collection stops
+  before choosing a result. Wait for both jobs to end. Save a copy of the
+  study, inspect the two named directories under `.praxic/batches`, and
+  move the batch you want to set aside outside that directory. Collect the
+  remaining batch. Keep the copy for any other results from the first one.
 - Each job requests one task per node and enough cores, GPUs and host memory
   for the largest request of each kind. With no memory request the default
   is 2048 MiB per CPU. Use `submit --cores 2 --memory 8192` for 8192 MiB per
