@@ -43,8 +43,8 @@ class Findings(StudyCase):
         s = self.study
         for name in ("join.py", "january.csv", "july.csv"):
             s.file(self.write(name, JOIN if name == "join.py" else name))
-        s.template("join", "python3 {code:path} {week:path} {other:path} {out}", outputs=["out"],
-                   inputs={"other": "january.csv"})
+        s.template("join", "python3 {code:path} {week:path:own} {other:path=january.csv} {out}",
+                   outputs=["out"])
         inputs = {"code": "join.py", "week": "january.csv", "other": "july.csv"}
         with self.assertRaisesRegex(Error, "'other' and 'week' would both be the file 'january.csv'"):
             s.use("join", name="j", inputs=inputs)
@@ -57,7 +57,7 @@ class Findings(StudyCase):
     def test_an_input_never_replaces_an_output(self):
         s = self.study
         s.file(self.write("a.txt", "a"))
-        s.template("t", "cp {x:path} {y}", outputs={"y": "a.txt"})
+        s.template("t", "cp {x:path:own} {y}", outputs={"y": "a.txt"})
         with self.assertRaisesRegex(Error, "would both be the file 'a.txt'"):
             s.use("t", name="t1", inputs={"x": "a.txt"})
         with self.assertRaisesRegex(Error, "'y' would be the file 'parts/a', inside 'parts/'"):
@@ -77,14 +77,14 @@ class Findings(StudyCase):
         self.assertEqual(self.read("l.out"), "x=a y=b")
         self.write("b.txt", "B")
         self.assertEqual(self.state("l.out"), "out of date")
-        s.use("list", name="l", inputs={"code": "list.py", "parts/": ["a.txt", "c.txt"]})
+        s.use("list", name="l", inputs={"code": "list.py", "parts/": {"a.txt": "a.txt", "c.txt": "c.txt"}})
         s.run()
         self.assertEqual(self.read("l.out"), "a.txt=a c.txt=c")
-        s.clone("l", "m", inputs={"parts/": ["c.txt"]})
+        s.clone("l", "m", inputs={"parts/": {"c.txt": "c.txt"}})
         s.clone("l", "n", inputs={"parts/c.txt": "b.txt"})
         s.run()
         self.assertEqual((self.read("m.out"), self.read("n.out")), ("c.txt=c", "a.txt=a c.txt=B"))
-        for wrong in ({}, "a.txt", {"../x": "a.txt"}):
+        for wrong in ({}, "a.txt", ["a.txt"], {"../x": "a.txt"}):
             with self.assertRaises(Error):
                 s.use("list", name="o", inputs={"code": "list.py", "parts/": wrong})
 

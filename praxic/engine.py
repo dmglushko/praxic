@@ -28,7 +28,7 @@ from pathlib import Path
 
 from .store import Blobs, Error, argument, digest, dumps, hash_file
 
-HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value} or {output} in a command
+HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
 LEASE = 60  # seconds without a heartbeat before others take over
 IDLE = 120  # seconds a spare worker waits for commands that others may release
 ATTEMPTS = 3  # starts of one command before a vanishing worker counts as a failure
@@ -40,7 +40,7 @@ THREAD_VARIABLES = (
 
 
 def fill(part, words):
-    """Replace every ``{name}``, ``{name:path}`` or ``{name:value}`` that has a word."""
+    """Replace every ``{name}`` or ``{name:way}`` that has a word."""
     return HOLE.sub(lambda m: words.get(m[1].partition(":")[0], m[0]), part)
 
 

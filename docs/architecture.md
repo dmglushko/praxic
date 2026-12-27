@@ -23,10 +23,12 @@ Data is a name with contents, and there are three places for the contents:
 | What an operation makes | Nothing. `result` and `run` lead to the digest |
 
 The place never matters to a run, which only knows digests and file names. The template decides
-how a command gets each input: as a `path`, as a `value`, or not at all
-(`hidden`). That is part of the recipe, and so is a file name that the template
-sets. Otherwise a file keeps its own name, which the command sees. A run records it
-in `files`, and two inputs are the same only if digest and name agree.
+how a command gets each input: as a `path`, as a path with its `own` name, as a
+`value`, or not at all (`hidden`). That is part of the recipe, and so is the file
+name of each `path`, which is the name of the input unless the template sets
+another. The command cannot see what such a file is really called, so only its
+digest counts. With `own` the command does see it. A run records the names in
+`files`, and two inputs are the same only if digest and name agree.
 
 Values may be results of the same batch. So a worker completes the command just
 before it starts it, and checks then that each value is text.

@@ -35,15 +35,17 @@ A **template** says how to run something, as you would type it in a terminal.
 `name:=json` makes new data with these contents.
 
 An output is written as `{name}` and is always a file. For each input the template
-must say how the command gets it. There is no default:
+must say how the command gets it, as a **path** or as a **value**:
 
-| In the command | The command gets |
-| --- | --- |
-| `{matrix:path}` | A **path**: the name of a file with the contents |
-| `{threads:value}` | A **value**: the contents themselves, as text |
+| In the command | The command gets | What counts |
+| --- | --- | --- |
+| `{matrix:path}` | A file called `matrix` | Its contents |
+| `{matrix:path=m.txt}` | A file called `m.txt` | Its contents |
+| `{matrix:path:own}` | A file with its own name, here `matrix.txt` | Its contents and that name |
+| `{threads:value}` | The contents themselves, as text | The contents |
 
-Here it runs `python3 solver.py matrix.txt 4 solution`. Any data can be passed
-either way, also a result as a value. Praxic does not look at what a value means.
+Here it runs `python3 code matrix 4 solution`. Any data can be passed as a path
+or as a value, also a result. Praxic does not look at what a value means.
 It drops one line break at the end, and refuses contents that are not text or
 are too large for a command line.
 
@@ -69,14 +71,15 @@ Things to know about commands:
 - Absolute paths and installed libraries are not checked. Traces list the
   programs and machines under `environment_not_declared`.
 - Outputs are single files. Pack a directory into an archive.
-- `-o plot=plot.png` sets the file name of an output, and `-i mesh=mesh.json` that
-  of an input.
-- Without that, a file keeps its own name, but not its folder. **The name counts
-  like the contents**, so a renamed file is computed again. With a name set in the
-  template, only the contents count. What Praxic keeps, like `threads:=4`, has no
-  name of its own and is called like the input.
-- Two inputs of one command cannot have the same file name, for example two results
-  of the same template. Set their names: `-i a=a.json -i b=b.json`.
+- **A command does not see what your file is called**, so you can rename it and
+  nothing runs again. If the program looks at the ending, choose a name that has
+  it: `{mesh:path=mesh.json}`. For an output that is `-o plot=plot.png`.
+- If the program reads something from the name, like the station in
+  `station-042.csv`, write `{data:path:own}`. The name then counts like the
+  contents, but the folder never does. A result has the name that its template
+  gave it. What Praxic keeps, like `threads:=4`, has no name of its own.
+- Two files of one command cannot have the same name. With `:own` that can happen,
+  for example with two results of the same template.
 - `-r cores=4` reserves resources: `cores`, `memory` in MiB, `gpus`, `nodes`,
   `ranks` per node, and `seconds` as the time limit (one hour by default).
   `-r cores=threads` takes the amount from the input `threads`, which must then
@@ -85,7 +88,8 @@ Things to know about commands:
   the command can notice them. More memory or time does not.
 - An input that ends in a slash is a **folder of files**. With `{parts/:path}` in the
   command, give `-i parts/a.csv=DATA -i parts/b.csv=OTHER`, any number of them. In
-  Python, `{"parts/": ["data-1", "data-2"]}` keeps the names of the data.
+  Python that is `{"parts/": {"a.csv": "DATA", "b.csv": "OTHER"}}`. The command sees
+  the names you give here, so they count. `{parts/:path=raw}` renames the folder.
 
 **Repeated measurements** need an input that tells them apart. Otherwise the
 second one is the same computation and Praxic reuses the first. Add

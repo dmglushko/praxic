@@ -53,12 +53,12 @@ def _keep_apart(names):
     for port, file in names.items():
         if (other := owner.setdefault(_file_name(file), port)) != port:
             raise Error(f"{other!r} and {port!r} would both be the file {file!r}. "
-                        "Give one of them another file name in the template")
+                        "Give one of them another name in the template, like {input:path=NAME}")
     for file, port in owner.items():
         for parent in PurePosixPath(file).parents:
             if other := owner.get(str(parent)):
                 raise Error(f"{port!r} would be the file {file!r}, inside {other!r}. "
-                            "Give one of them another file name in the template")
+                            "Give one of them another name in the template")
 
 
 def _with_suffix(name, suffix):
@@ -72,16 +72,19 @@ class Study(Graph):
         """Describe how to run something, without saying on what.
 
         ``command`` is what you would type in a terminal, with ``{name}`` for
-        each output. For each input, say how the command gets it. With
-        ``{name:path}`` it gets the name of a file, and with ``{name:value}``
-        the contents as text. No shell interprets the command.
+        each output. For each input, say how the command gets it:
+
+        ``{name:path}``       a file called ``name``. Only its contents count
+        ``{name:path=FILE}``  a file called FILE. Only its contents count
+        ``{name:path:own}``   a file with its own name, which counts too
+        ``{name:value}``      the contents as text
+
+        No shell interprets the command.
 
         ``outputs`` names the files it creates: a list, or ``{output: file
         name}``. ``inputs`` lists what the command needs without naming it, as
-        ``{input: file name}``, and can set the file name of a path. By default
-        a file keeps its own name, and that name counts as part of the input.
-        Give None instead of a file name for an input that only tells runs
-        apart, like a repetition. The command never sees it.
+        ``{input: file name}``. Give None instead of a file name for an input
+        that only tells runs apart, like a repetition. The command never sees it.
 
         An input whose name ends in a slash, like ``parts/``, is a folder of
         any number of files. The command sees the folder's name.
@@ -94,15 +97,14 @@ class Study(Graph):
             outputs = {o: o for o in outputs}
         if not outputs:
             raise Error("An operation needs at least one output")
-        ports = self._parameters(argv, outputs)
-        files = {p: f.rstrip("/") if p.endswith("/") else f for p, f in (inputs or {}).items() if f}
-        for port in inputs or ():
-            if port in files and ports.setdefault(port, "path") != "path":
-                raise Error(f"{port!r} is passed as a value, so it has no file name")
-            ports.setdefault(port, "hidden")
-        for port, way in ports.items():
-            if port.endswith("/") and way == "path":
-                files.setdefault(port, port[:-1])
+        ports, files = self._parameters(argv, outputs)
+        for port, file in (inputs or {}).items():
+            if port in ports:
+                raise Error(f"The command already names {port!r}, so leave it out here. To choose what its "
+                            f"file is called, write {{{port}:path=NAME}} in the command")
+            ports[port] = "path" if file else "hidden"
+            if file:
+                files[port] = file.rstrip("/") if port.endswith("/") else file
         for port in (*ports, *outputs):
             check_name(port)
             if "/" in port[:-1] or port in outputs and "/" in port:
@@ -133,25 +135,37 @@ class Study(Graph):
 
     @staticmethod
     def _parameters(argv, outputs):
-        """How the command gets each input it names: as a path or as a value."""
-        ports = {}
+        """How the command gets each input it names, and the file names it sets.
+
+        A path is "own" if the file keeps its name. Otherwise it is called like
+        the input, unless the command says ``{input:path=FILE}``.
+        """
+        ports, files = {}, {}
         for i, part in enumerate(argv):
             for hole in _HOLE.findall(part):
                 port, _, way = hole.partition(":")
+                way, named, file = way.partition("=")
                 if port in outputs:
-                    if way:
+                    if way or named:
                         raise Error(f"An output is always a file. Write {{{port}}}")
                     continue
-                if way not in ("path", "value"):
-                    raise Error(f"{{{hole}}} does not say how to pass this input. Write {{{port}:path}} "
-                                f"or {{{port}:value}}. If the command creates it, list it as an output")
+                if way not in ("path", "path:own", "value") or named and (way != "path" or not file):
+                    raise Error(f"{{{hole}}} does not say how to pass this input. Write {{{port}:path}} for a "
+                                f"file, {{{port}:path=NAME}} to choose what it is called, {{{port}:path:own}} to "
+                                f"keep and count its own name, or {{{port}:value}} for the contents. "
+                                "If the command creates it, list it as an output")
+                way = "own" if way == "path:own" else way
+                if way == "own" and port.endswith("/"):
+                    raise Error(f"{port!r} is a folder and has no name of its own. Its files have, "
+                                "and you give them when you use the template")
                 if way == "value" and port.endswith("/"):
                     raise Error(f"The folder {port!r} cannot be a value")
                 if way == "value" and i == 0:
                     raise Error(f"The program cannot be a value. Start it with: env {{{hole}}} ...")
-                if ports.setdefault(port, way) != way:
-                    raise Error(f"{port!r} is both a path and a value. Choose one")
-        return ports
+                file = (file or port).rstrip("/") if way == "path" else None
+                if ports.setdefault(port, way) != way or files.setdefault(port, file) != file:
+                    raise Error(f"{port!r} is passed in two ways. Write it the same everywhere")
+        return ports, {port: file for port, file in files.items() if file}
 
     def use(self, template, *, inputs=None, outputs=None, name=None):
         """Create a real operation: this template, on this data, producing that data.
@@ -161,8 +175,8 @@ class Study(Graph):
         is called ``operation.output``. Using the same name again replaces
         the inputs, which puts the old results out of date.
 
-        Fill a folder with ``{"parts/": {"a.csv": data, ...}}``, with a list
-        of data that keep their names, or one by one as ``parts/a.csv``.
+        Fill a folder with ``{"parts/": {"a.csv": data, ...}}``, or one by one
+        as ``parts/a.csv``. These file names count as part of the input.
         """
         spec = self.template_spec(template)
         inputs, outputs = self._unfold(spec, inputs or {}), dict(outputs or {})
@@ -201,10 +215,9 @@ class Study(Graph):
             if not (port.endswith("/") and port in spec["inputs"]):
                 found[port] = source
                 continue
-            if isinstance(source, str) or not source:
-                raise Error(f"{port!r} is a folder. Name its files one by one, like {port}a=DATA")
-            members = source if isinstance(source, dict) else {s: s for s in source}
-            found |= {port + key: data for key, data in members.items()}
+            if not isinstance(source, dict) or not source:
+                raise Error(f"{port!r} is a folder. Name each of its files, like {port}a.csv=DATA")
+            found |= {port + key: data for key, data in source.items()}
         for port in found:
             if "/" in port:
                 _file_name(port)
@@ -213,11 +226,15 @@ class Study(Graph):
     def _layout(self, op, spec):
         """The file name each ``{name}`` of a path stands for, and {port: file name}."""
         files = self.file_names(op)
-        own = {p: f for p, f in files.items() if p in spec["inputs"] and p not in spec["files"]}
+        own = {p: files[p] for p, way in spec["inputs"].items() if way == "own"}
         for port, file in own.items():
+            if file is None:
+                data = self.inputs(op["id"])[port]["name"]
+                raise Error(f"{port!r} should keep its own file name, but {data!r} has none, because Praxic "
+                            f"keeps it. Write {{{port}:path}} or {{{port}:path=NAME}} in {spec['name']!r}")
             if not _PLAIN.fullmatch(file):
                 raise Error(f"In {op['name']!r}, {port!r} is called {file!r}, which a shell or program "
-                            f"could misread. Give {port!r} a file name in the template")
+                            f"could misread. Write {{{port}:path}} or {{{port}:path=NAME}} in the template")
         names = {**spec["outputs"], **spec["files"], **own}
         _keep_apart(names)
         return names, files

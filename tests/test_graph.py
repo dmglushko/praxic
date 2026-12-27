@@ -30,7 +30,7 @@ class Declaring(StudyCase):
 
     def test_nothing_depends_on_itself(self):
         s = self.study
-        s.template("copy", "cp {a:path} {b}", outputs=["b"], inputs={"a": "a"})
+        s.template("copy", "cp {a:path} {b}", outputs=["b"])
         self.write("x.txt", "1")
         s.file("x.txt")
         s.use("copy", inputs={"a": "x.txt"}, outputs={"b": "y"}, name="one")
@@ -59,6 +59,17 @@ class Declaring(StudyCase):
             lambda: s.template("t", "run {a/:value} {o}", outputs=["o"]),
             lambda: s.template("t", "{a:value} {o}", outputs=["o"]),
             lambda: s.template("t", "run {a:value} {o}", outputs=["o"], inputs={"a": "a.txt"}),
+            lambda: s.template("t", "run {a:path} {o}", outputs=["o"], inputs={"a": "a.txt"}),
+            lambda: s.template("t", "run {a:path} {o}", outputs=["o"], inputs={"a": None}),
+            lambda: s.template("t", "run {a:path=} {o}", outputs=["o"]),
+            lambda: s.template("t", "run {a:path=../a} {o}", outputs=["o"]),
+            lambda: s.template("t", "run {a:value=a} {o}", outputs=["o"]),
+            lambda: s.template("t", "run {a:own} {o}", outputs=["o"]),
+            lambda: s.template("t", "run {a:path:own=a} {o}", outputs=["o"]),
+            lambda: s.template("t", "run {a:path} {a:path=b} {o}", outputs=["o"]),
+            lambda: s.template("t", "run {a:path} {a:path:own} {o}", outputs=["o"]),
+            lambda: s.template("t", "run {a/:path:own} {o}", outputs=["o"]),
+            lambda: s.template("t", "run {a:path=c} {b:path=c} {o}", outputs=["o"]),
             lambda: s.template("t", "run {a:path}", outputs={"o": "../o"}),
             lambda: s.template("t", "run {a:path} {o}", outputs=["o"], resources={"cores": "b"}),
             lambda: s.template("t", "run {a:path} {o}", outputs=["o"], resources={"cores": 0}),
@@ -147,7 +158,7 @@ class Tracing(StudyCase):
     def test_deep_chains(self):
         s = self.study
         s.value("d0", 0)
-        s.template("copy", "cp {a:path} {b}", outputs=["b"], inputs={"a": "a"})
+        s.template("copy", "cp {a:path} {b}", outputs=["b"])
         with s.edit():
             for i in range(1500):
                 s.use("copy", inputs={"a": f"d{i}"}, outputs={"b": f"d{i + 1}"}, name=f"op{i}")

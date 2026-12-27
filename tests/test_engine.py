@@ -18,8 +18,8 @@ SOURCE = Path(engine.__file__).resolve().parent.parent
 class EngineCase(StudyCase):
     def commands(self, script, count, **resources):
         """Independent operations that differ in ``n``."""
-        self.study.template("work", ["sh", "-c", script], outputs=["o"], inputs={"n": None},
-                            resources=resources)
+        self.study.template("work", ["sh", "-c", script], outputs=["o"],
+                            inputs=None if "{n:value}" in script else {"n": None}, resources=resources)
         for n in range(count):
             self.study.use("work", inputs={"n": n}, outputs={"o": f"o{n}"}, name=f"w{n}")
 
@@ -138,7 +138,7 @@ class Workers(EngineCase):
         launcher.kill()
         launcher.wait()
         self.study.template("work", ["sh", "-c", "test {n:value} = 0 || sleep 30; true > {o}"],
-                            outputs=["o"], inputs={"n": None})
+                            outputs=["o"])
         report = self.study.collect()
         self.assertEqual(next(iter(report.values()))["ran"], ["w0"])
         self.assertEqual(self.study.plan()["run"], ["w1"])

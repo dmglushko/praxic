@@ -43,6 +43,12 @@ hardware. Try a small study first.
 
 - **Forgotten inputs** are not detected if a command reaches them another way:
   through an absolute path, an installed library or the network.
+- **Programs that need a file name** are not detected. `{x:path}` calls the file `x`,
+  so a program that looks at the ending, or reads something from the name, may
+  fail or take a default. Use `{x:path=x.csv}` or `{x:path:own}`.
+- **A name that is visible but irrelevant** cannot be claimed separately. With
+  `{x:path:own}`, a cover with `--ignore` ignores the contents too, so do not use it
+  for this. Use `{x:path=NAME}` if the program can do without the real name.
 - **The environment** is recorded and shown, but a new Python or library version
   does not put results out of date. Declare a file with the versions, such as the
   output of `pip freeze`, as an input if that matters.

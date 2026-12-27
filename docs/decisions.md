@@ -129,13 +129,54 @@ that only the program needs to understand. The number of cores is the one
 exception, because Praxic reserves them. We also rejected a default, because a
 program that accepts any text would silently use the file name as the value.
 
-A file keeps its own name in the run directory, unless the template sets one. The
-name is part of the input, like the contents, because a program may use it. The
-folder is not, because the command never sees it. We tried to call every file like
-its input, so that only contents count. That is less strict: it hides the name
-from a program that needs it. The cost is that a renamed file runs again, and that
-templates must name inputs that would clash. This may change if it is a nuisance.
-The name is stored per input and not in the recipe, so a claim that an input
-does not matter also covers its name.
+What a file is called in the run directory is the subject of R14.
 
 Studies of format 1 cannot be opened. Run their script again.
+
+## R14. A file name counts only if the template asks for it (2026-12-27)
+
+A program can use the name of a file as well as its contents. Praxic must not
+reuse a result if a name that the program saw has changed. But most programs do
+not care, and then a renamed file should not run again. So the template chooses for each
+input:
+
+| In the command | The program sees | The name of your file |
+| --- | --- | --- |
+| `{x:path}` | `x` | Does not count |
+| `{x:path=NAME}` | `NAME` | Does not count |
+| `{x:path:own}` | The name of your file | Counts like the contents |
+
+- **A name that does not count is hidden.** This needs no claim and no trust,
+  because the program cannot use what it never sees. Praxic never shows a name
+  and ignores it, except under a claim that the whole input does not matter.
+- **The template chooses, not the data.** Whether a name matters depends on the
+  program that reads it.
+- **Without more, only contents count.** At first the name always counted, which
+  made every template with two similar inputs set names. We then debated the default.
+  Claude, Astra and Neon ended at "no default, always write one of the last two forms".
+  The researcher chose the first form as the default, because it is shorter and
+  equally safe for reuse. Path or value still has no default (R13).
+- **The file is called like the input**, without an ending. We rejected keeping
+  the ending of the original, because the program would see it while Praxic
+  ignores it.
+- **What Praxic keeps has no name of its own**, so `:own` refuses it. We rejected
+  using the name of the data, which nobody chose as a file name.
+- **One way to set a name.** `inputs` and `-i` in a template are now only for
+  inputs that the command does not mention.
+- **Files in a folder are named one by one**, and these names count. A list of data
+  used to take the names of the data, which was one more hidden rule.
+
+Open concerns:
+
+- A program may need an ending, or fall back to a default when it cannot read a
+  name. The first usually fails loudly. The second can give a wrong result without
+  an error, for example a program that takes the station from `station-042.csv` and
+  otherwise assumes station 1. The guide warns about it, Praxic cannot detect it.
+- Agents may write `:own` everywhere to be safe, and then rerun too much.
+- "The program sees the name, but it does not matter" cannot be said yet. See the
+  [limitations](limitations.md).
+
+Look at this again if field studies run into one of these. The alternatives are
+to require a choice each time, or to let the name count by default.
+
+Studies of format 3 cannot be opened. Run their script again.

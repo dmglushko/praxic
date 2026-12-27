@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 
 from .store import Blobs, Error, digest, dumps, hash_file
 
-VERSION = 3
+VERSION = 4
 SCHEMA = """
 -- Data is a name and contents. The contents are a file of the researcher at
 -- `path`, or a stored copy named `content`, or they come from an operation.
@@ -35,8 +35,8 @@ CREATE TABLE data (
 CREATE TABLE template (
     name TEXT PRIMARY KEY,
     argv TEXT NOT NULL,
-    inputs TEXT NOT NULL,     -- {input: path, value or hidden}, how the command gets it
-    files TEXT NOT NULL,      -- {input: file name in the run directory}, where the template sets it
+    inputs TEXT NOT NULL,     -- {input: path, own, value or hidden}, how the command gets it
+    files TEXT NOT NULL,      -- {input: file name in the run directory}, for each path that is not own
     outputs TEXT NOT NULL,    -- {output: file name}
     resources TEXT NOT NULL,
     about TEXT NOT NULL DEFAULT ''
@@ -748,8 +748,8 @@ class Graph:
     def file_names(self, op):
         """{port: file name} that a command sees for each input it gets as a path.
 
-        A template can set the name. Otherwise a file keeps its own. What Praxic
-        keeps has no name, so it is called like the input.
+        The template sets it, unless the file keeps its own. That is None if
+        there is none, for what Praxic keeps.
         """
         if op["kind"] != "execute":
             return {}
@@ -758,8 +758,10 @@ class Graph:
             folder, _, member = port.partition("/")
             if member:
                 found[port] = f"{spec['files'][folder + '/']}/{member}"
-            elif spec["inputs"].get(port) == "path":
-                found[port] = spec["files"].get(port) or self.own_file_name(row) or port
+            elif spec["inputs"].get(port) == "own":
+                found[port] = self.own_file_name(row)
+            elif port in spec["files"]:
+                found[port] = spec["files"][port]
         return found
 
     def own_file_name(self, row):

@@ -82,10 +82,11 @@ def _parser():
             a.name, a.run, outputs=_files(a.output), inputs=_files(a.input),
             resources=_amounts(a.resource), about=a.about or ""),
         "Describe how to run something",
-        name, arg("run", help="the command, with {input:path} for a file name, {input:value} for contents, and {output}"),
+        name, arg("run", help="the command, with {input:path} for a file, {input:value} for contents, and {output}. "
+                                "{input:path=NAME} sets the name of the file, {input:path:own} keeps and counts its own"),
         arg("--output", "-o", action="append", required=True, metavar="NAME[=FILE]"),
         arg("--input", "-i", action="append", metavar="NAME=[FILE]",
-            help="an input the command does not name, or its file name"),
+            help="an input the command does not name, and what its file is called"),
         arg("--resource", "-r", action="append", metavar="KEY=AMOUNT",
             help="cores, memory (MiB), gpus, nodes, ranks or seconds. An input can give the amount"),
         about)
