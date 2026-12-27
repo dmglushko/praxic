@@ -145,6 +145,8 @@ def assumptions(r):
 
 
 def run(r):
+    for warning in r.get("warnings", []):
+        yield f"Warning: {warning}"
     if r["ran"]:
         yield f"Ran {', '.join(r['ran'])}" + (
             f" ({r['seconds']} s, at most {r['at_once']} at once)" if len(r["ran"]) > 1 else "")

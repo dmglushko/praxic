@@ -273,6 +273,13 @@ in the graph. Refuse batch and file removal commands inside `edit()` before
 they touch anything. Committing the caller's edit early would break its
 transaction. Revisit if we can roll back filesystem changes and queued jobs.
 
+## R32. Offer local GPUs explicitly (2026-12-27)
+
+Several agents can share a laptop. Discovering a GPU says nothing about who
+is using it, so a local worker only takes devices the caller offered through
+`CUDA_VISIBLE_DEVICES`. When none are available, give an example in the error.
+Revisit if local workers can coordinate device reservations across studies.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.

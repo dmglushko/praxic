@@ -194,8 +194,16 @@ class Worker:
         self.cpus = ordered[:cores]
         self._cpu_order = {c: i for i, c in enumerate(self.cpus)}
         self.memory = memory or _physical_memory()
-        visible = [d for d in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if d]
-        self.gpus = visible if gpus is None else visible[:gpus] or [str(i) for i in range(gpus)]
+        visible = []
+        for device in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(","):
+            device = device.strip()
+            if not device or device == "-1" or device in visible:
+                break
+            visible.append(device)
+        self.local_gpus = gpus is None
+        if gpus is not None and "CUDA_VISIBLE_DEVICES" not in os.environ:
+            visible = [str(i) for i in range(gpus)]
+        self.gpus = visible[:gpus]
         self.nodes = nodes
         self.total = {"cores": len(self.cpus), "memory": self.memory, "gpus": len(self.gpus)}
         self.deadline = None if walltime is None else time.monotonic() + walltime
@@ -416,6 +424,10 @@ class Worker:
             return f"Needs {need['nodes']} nodes, but the worker has {self.nodes}. Submit it to Slurm"
         for key, have in self.total.items():
             if need[key] > have:
+                if key == "gpus" and self.local_gpus:
+                    return (f"Needs {need[key]} GPU(s), but the worker has {have}. "
+                            "Offer available devices with CUDA_VISIBLE_DEVICES, for example "
+                            "CUDA_VISIBLE_DEVICES=0 praxic run RESULT")
                 return f"Needs {need[key]} {key}, but the worker has {have}"
         return None
 

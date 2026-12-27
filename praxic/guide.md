@@ -91,6 +91,10 @@ Things to know about commands:
   contain a whole number and cannot be a result. Changing the
   cores, GPUs, nodes or ranks of a template puts its results out of date, because
   the command can notice them. More memory or time does not.
+- On a shared machine, agree which devices are free before offering one to
+  a local worker with `CUDA_VISIBLE_DEVICES=0 praxic run RESULT`. A local
+  run with this variable unset has no GPUs. The variable limits visibility
+  within a worker. It does not reserve a device against other agents.
 - An input that ends in a slash is a **folder of files**. With `{parts/:path}` in the
   command, give `-i parts/a.csv=DATA -i parts/b.csv=OTHER`, any number of them. In
   Python that is `{"parts/": {"a.csv": "DATA", "b.csv": "OTHER"}}`. The command sees
@@ -391,7 +395,10 @@ visibility, thread limits, temporary storage and Slurm settings.
 GPU result came from a different or unknown partition, an explicit partition
 request gives a warning in `submit`, even when no job is needed. A worker
 may discover reuse only after an input is computed. In that case look for
-`warnings` in `collect`. See `praxic show RESULT` for the host, assigned GPU
+`warnings` in `collect` or the command that collected automatically. Pass
+`--partition` directly to `submit`. Praxic refuses it in `--extra` because
+the choice matters even if nothing is submitted.
+See `praxic show RESULT` for the host, assigned GPU
 IDs and, when Slurm provides them, the actual partition and job ID.
 
 For a comparison, make the model, slice profile, toolchain and repetition

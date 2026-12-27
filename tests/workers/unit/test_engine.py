@@ -15,6 +15,17 @@ from tests.workers.helpers import SOURCE, EngineCase, SlurmCase
 
 class Workers(EngineCase):
 
+    def test_local_gpus_must_be_offered_explicitly(self):
+        self.commands("echo $CUDA_VISIBLE_DEVICES > {o}", 1, gpus=1)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            self.assertIn("CUDA_VISIBLE_DEVICES=0 praxic run", self.study.run()["failed"]["w0"]["error"])
+            os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+            self.assertIn("w0", self.study.run()["failed"])
+            os.environ["CUDA_VISIBLE_DEVICES"] = "2"
+            self.assertTrue(self.study.run()["current"])
+            self.assertEqual(self.study.read("o0"), b"2\n")
+
     def test_commands_keep_to_their_cores(self):
         gate = self.root / "gate"
         gate.mkdir()
@@ -346,6 +357,24 @@ class Slurm(SlurmCase):
         finished = self.finish(sent["batch"])
         self.assertEqual(finished["reused"], ["time"])
         self.assertIn("gpu-a", finished["warnings"][0])
+
+    def test_automatic_collection_keeps_warnings_and_extra_cannot_hide_a_partition(self):
+        self.commands("echo same > {o}", 1)
+        s = self.study
+        s.template("bench", "cp {x:path} {y}", outputs=["y"], resources={"gpus": 1})
+        s.use("bench", inputs={"x": "o0"}, outputs={"y": "timing"})
+        with mock.patch.dict(os.environ, SLURM_JOB_PARTITION="gpu-a"):
+            self.finish(s.submit("timing", partition="gpu-a")["batch"])
+        for flag in ("--partition=gpu-b", "-pgpu-b"):
+            with self.assertRaisesRegex(Error, "Use --partition"):
+                s.submit("timing", extra=[flag])
+        for i, action in enumerate((s.run, s.submit), 1):
+            s.value("w0.n", i)
+            batch = s._batch(s._plan(), partition="gpu-b")
+            engine.work(batch, gpus=1)
+            warning, = action()["warnings"]
+            self.assertIn(batch.name, warning)
+            self.assertIn("gpu-a", warning)
 
     def test_round_up_slurm_memory_but_keep_the_worker_budget(self):
         self.commands("true > {o}", 1, memory=100)

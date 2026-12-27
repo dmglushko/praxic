@@ -718,7 +718,7 @@ class Study(Graph):
         ``ran`` lists operations and ``reused`` lists results. ``unchanged``
         counts the operations that already had what the graph asks for.
         """
-        _check_collected(self.collect())
+        warnings = _check_collected(self.collect())
         plan = self._plan_and_reuse(*targets, fresh=fresh)
         loads = self.records.loads
         with _batch_lock(self):
@@ -730,6 +730,8 @@ class Study(Graph):
                 owner = engine.register_launcher(batch)
         report = {"ran": [], "reused": sorted(plan["reused"]), "failed": {}, "blocked": [], "unfinished": [],
                   "unchanged": plan["unchanged"]}
+        if warnings:
+            report["warnings"] = warnings
         if plan["run"]:
             try:
                 start = time.monotonic()
@@ -787,10 +789,15 @@ class Study(Graph):
         """
         from .workers import slurm
 
-        _check_collected(self._collect())
+        if any(flag.partition("=")[0] == "--partition" or flag.startswith("-p")
+               for flag in allocation.get("extra", ())):
+            raise Error("Use --partition directly so Praxic can check GPU reuse")
+        warnings = _check_collected(self._collect())
         plan = self._plan_and_reuse(*targets, fresh=fresh)
         report = {"batch": None, "reused": sorted(plan["reused"]), "jobs": [],
                   "unchanged": plan["unchanged"]}
+        if warnings:
+            report["warnings"] = warnings
         self._warn_gpu_reuse(report, partition, plan["available"])
         if not plan["run"]:
             return report
@@ -823,12 +830,12 @@ class Study(Graph):
                 if where != partition:
                     other.setdefault(where or "unknown", []).append(name)
         if other:
-            report["warnings"] = [
+            report.setdefault("warnings", []).extend(
                 f"Using GPU results from partition {where} for {', '.join(outputs)}. "
                 f"Requesting {partition} only places new work. For timings, declare the GPU "
                 "model, slice and repeat as inputs or submit a named result with --fresh."
                 for where, outputs in other.items()
-            ]
+            )
 
     @_batch_change
     def collect(self, batch=None, *, confirm_ended=False):
@@ -1371,6 +1378,7 @@ def _check_collected(reports):
     if problems:
         commands = ", ".join(f"praxic collect {name}" for name in problems)
         raise Error(f"Earlier work failed or ended early. No new work started. See {commands}")
+    return [f"Batch {name}: {warning}" for name, r in reports.items() for warning in r.get("warnings", [])]
 
 
 def _being_written(path):
