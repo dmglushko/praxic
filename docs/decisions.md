@@ -22,7 +22,8 @@ data. The edge stores which claim tracing follows instead of the input. The rule
 for finding assumptions stays: go back until nothing produces the data. We
 rejected a reason written on the edge, because it could not be proved, judged or
 limited to one output. We also rejected separate objects that cancel an
-assumption, because every search would have to look for them.
+assumption, because every search would have to look for them. R15 replaces how
+this is stored.
 
 ## R4. The reasoning is an input of a judgment (2026-12-25)
 
@@ -74,7 +75,11 @@ These choices survived the redesign, and their reasons still hold.
 
 Missing features used to hide in the decision log as deferred ideas. They now
 stand in one [list](limitations.md) for users, with the workaround and a pointer
-to the old implementation. The log only explains choices.
+to the old implementation. The log explains choices.
+
+Changed on 2026-12-27: ideas and worries from discussions that we postponed on
+purpose are listed under [Deferred](#deferred) again. The list of limits is for
+what a user runs into, and many of these are not that.
 
 ## R10. Short text by default, everything as JSON (2026-12-25)
 
@@ -180,3 +185,66 @@ Look at this again if field studies run into one of these. The alternatives are
 to require a choice each time, or to let the name count by default.
 
 Studies of format 3 cannot be opened. Run their script again.
+
+## R15. Whether an input matters belongs to the operation (2026-12-27)
+
+A claim used to cover an input. A cover on a template was copied to each
+operation, an operation could not differ from its template, and a claim about
+one version of a program silently counted for the next.
+
+"Threads do not matter" is not a fact about the number 8. It is a fact about what
+a program does with it. So each operation has a **map**: which output depends on
+which input. The template has the general map, and an operation can replace
+single squares of it. People only write statements with their claims, and Praxic
+works the map out from them.
+
+- **A square is yes or no.** Either the output depends on the input or it does not.
+- **An operation's own statement replaces the template's**, also after its claim
+  stopped counting. The result is then stricter and never looser.
+- **You say what a claim was made for.** Editing that program or the command stops
+  the claim until someone confirms it. Praxic asks, because it cannot know which
+  input is the program. Repeating the statement in a script does not renew it.
+- **A claim never counts for its own evidence.**
+- **A claim that is outdated stops allowing reuse.** One that only vouches never
+  allows it, and withdrawing it makes results `unsupported`.
+- **Removing a template means no new operations.** It stays for those that use it.
+  We rejected copying its statements into them, because the copies would lose
+  where they came from.
+- **A variable that never matters is a shortcut**, `praxic.irrelevant`. It writes
+  ordinary statements of the operation.
+
+We rejected knowledge stored on the variable, because the same number can matter
+to one program and not to another. We rejected storing the finished map, because
+copies go wrong, and working it out costs about as much as reading the old
+copies: about 2.5 seconds to check 20,000 chained operations. Revisit if that
+gets slow.
+
+Studies of an earlier format cannot be opened. Run their script again.
+
+## Deferred
+
+Things we talked about and left for later on purpose, with the worry behind them.
+Remove an entry when it is decided, and add a decision if it needs one.
+
+- **Exact inputs** (2026-12-27). A third answer besides yes and no: "this input must
+  be exactly this one, and no claim may ever excuse it". Left out to keep the map
+  a plain yes or no. `depend` on an operation covers most of it.
+- **Storing the finished map** (2026-12-27). Seeing the map is useful, and a stored
+  one could make large studies faster and searchable with SQL. Today it is
+  computed each time. If we store it, it must be possible to rebuild it.
+- **Equivalent versions** (2026-12-27). "Version 2 gives the same as version 1" is
+  about two contents, and a yes or no per input cannot say it.
+  See [limitations](limitations.md#equivalent-versions).
+- **Close enough for one reader only** (2026-12-27). A rounding error can be fine for
+  a plot and wrong for the next solver. A claim now holds for an output, whoever
+  uses it. Until then, make two outputs or override the operation.
+- **Changes that only matter together** (2026-12-27). 1 with metres and 100 with
+  centimetres are the same length, but each input alone matters.
+- **Settings inside a file** (2026-12-27). If the number of threads is a line in a
+  configuration file, a claim can only be about the whole file. Make it an input.
+- **Runs that contradict a claim** (2026-12-27). If two runs differ only in an
+  ignored input and give other results, Praxic does not point it out.
+- **Which input is the program** (2026-12-27). Praxic has to ask what a claim was
+  made for. A template could name its program and make that the default.
+- **Who confirmed** (2026-12-27). Confirming a claim without a judgment, after its
+  program changed, leaves no name.

@@ -66,8 +66,11 @@ def compute(s):
     s.judge("solver-correct", "solver.py solves the discrete equations",
             evidence=["residual-40"], who=ME,
             reasoning="The equations hold almost to machine precision when we put the solution back")
-    s.cover("threads-irrelevant", "threads", template="solve", outputs=["solution"], ignore=True)
-    s.cover("solver-correct", "code", template="solve", outputs=["solution"])
+    # Both were judged for this solver. Edit it, and they stop counting until someone confirms them.
+    s.ignore("threads", template="solve", outputs=["solution"], because="threads-irrelevant",
+             given={"code": "solver.py"})
+    s.depend("code", template="solve", outputs=["solution"], because="solver-correct",
+             given={"code": "solver.py"})
 
     # The real calculation.
     for panels in (80, 160):

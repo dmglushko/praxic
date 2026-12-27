@@ -42,6 +42,7 @@ class Declaring(StudyCase):
     def test_wrong_ports_and_names(self):
         self.solver()
         s = self.study
+        s.claim("c", "Some claim")
         for call in (
             lambda: s.use("solve", name="n", inputs={"code": "solver.py"}),
             lambda: s.use("solve", name="n", inputs={
@@ -74,7 +75,14 @@ class Declaring(StudyCase):
             lambda: s.template("t", "run {a:path} {o}", outputs=["o"], resources={"cores": "b"}),
             lambda: s.template("t", "run {a:path} {o}", outputs=["o"], resources={"cores": 0}),
             lambda: s.template("solve", "other {a:path} {solution}", outputs=["solution"]),
-            lambda: s.cover("matrix", "threads", template="solve"),
+            lambda: s.ignore("threads", because="matrix", given={}, template="solve"),
+            lambda: s.ignore("nothing", because="c", given={}, template="solve"),
+            lambda: s.ignore("threads", because="c", given={}, template="solve", outputs=["x"]),
+            lambda: s.ignore("threads", because="c", given={}),
+            lambda: s.ignore("threads", because="c", given=None, template="solve"),
+            lambda: s.ignore("threads", because="c", given={"code": None}, template="solve"),
+            lambda: s.ignore("threads", because="c", given={"threads": "matrix"}, template="solve"),
+            lambda: s.depend("threads", given={}, template="solve"),
         ):
             with self.assertRaises(Error):
                 call()
@@ -124,7 +132,7 @@ class Tracing(StudyCase):
         names = {a["name"] for a in self.study.assumptions()}
         self.assertEqual(names, {"solver.py", "matrix", "solve4.threads", "solve8.threads"})
         self.study.claim("correct", "The solver is correct")
-        self.study.cover("correct", "code", template="solve")
+        self.study.depend("code", because="correct", given={"code": "solver.py"}, template="solve")
         names = {a["name"] for a in self.study.assumptions()}
         self.assertIn("correct", names)
         self.assertNotIn("solver.py", names)
@@ -142,18 +150,6 @@ class Tracing(StudyCase):
         self.assertEqual(
             self.study.affects("no-threads")["loses_support"], ["solution4", "solution8", "plot"]
         )
-
-    def test_two_claims_cannot_cover_the_same_input(self):
-        self.solver()
-        self.threads_claim()
-        self.study.claim("other", "Same thing")
-        with self.assertRaisesRegex(Error, "'no-threads' already covers"):
-            self.study.cover("other", "threads", operation="solve4", outputs=["solution"])
-        self.study.withdraw("no-threads", "replaced")
-        self.study.cover("other", "threads", operation="solve4", outputs=["solution"])
-        self.assertIn("other", self.roots("solution4"))
-        # The old claim cannot come back on top of the new one unnoticed.
-        self.assertNotIn("no-threads", self.roots("solution4"))
 
     def test_deep_chains(self):
         s = self.study

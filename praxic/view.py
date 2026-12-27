@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+from .links import Links
+
 _PAGE = Path(__file__).with_name("view.html")
 _LIMIT = 400
 
@@ -25,6 +27,7 @@ def model(study):
             **({"kept": True} if row["kind"] == "file" and row["content"] else {}),
             **({"run": _run(study, row["id"], run)} if run else {}),
         })
+    links = Links(study)
     for op in study._all("SELECT * FROM operation ORDER BY id"):
         command = study.template_spec(op["template"])["argv"] if op["template"] else None
         nodes.append({
@@ -34,18 +37,16 @@ def model(study):
         })
         for row in study.outputs(op["id"]).values():
             edges[op["name"], row["name"]] = "makes"
-    for edge in study._all(
-        "SELECT e.*, p.name AS maker FROM edge e JOIN operation p ON p.id = e.operation"
-    ):
-        used, followed, op = names[edge["input"]], names[edge["follows"]], edge["maker"]
-        entry = outputs.setdefault(names[edge["output"]], {"follows": [], "uses": []})
-        entry["follows"].append(followed)
-        entry["uses"].append(followed if edge["ignored"] else used)
-        if used == followed:
-            edges.setdefault((used, op), "used")
-        else:  # covered for at least one output
-            edges[used, op] = "skipped"
-            edges[followed, op] = "used"
+            entry = outputs[row["name"]] = {"follows": [], "uses": []}
+            for edge in links.edges(row["id"]):
+                used, followed = names[edge.input], names[edge.follows]
+                entry["follows"].append(followed)
+                entry["uses"].append(followed if edge.ignored else used)
+                if used == followed:
+                    edges.setdefault((used, op["name"]), "used")
+                else:  # replaced for at least one output
+                    edges[used, op["name"]] = "skipped"
+                    edges[followed, op["name"]] = "used"
     return {
         "nodes": nodes,
         "edges": [{"from": a, "to": b, "kind": k} for (a, b), k in edges.items()],

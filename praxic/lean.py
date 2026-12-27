@@ -350,11 +350,8 @@ class _Recorder:
             # A proof replaces a judgment, or the theorem was renamed.
             study.db.execute("DELETE FROM operation WHERE id = ?", (maker["id"],))
         op, ids = study._connect(f"lean:{name}", "lean", inputs, {"claim": claim})
-        study.db.execute("DELETE FROM cover WHERE output = ?", (ids[0],))
-        study._uncover_evidence(ids[0])
-        checker = study.data(CHECKER)
         for port in files:
-            study._cover(ids[0], port, checker["id"], False)
+            study._write(1, port, CHECKER, {}, None, f"lean:{name}", None)
         study._require_acyclic(ids)
         used = {}
         for port, source in study.inputs(op).items():
@@ -378,7 +375,7 @@ class _Recorder:
         aside = {n for run in before.values() for n in run["facts"]["introduced"]}
         aside |= {run["claim"] for run in before.values() if not run["facts"]["stated"]}
         used = (
-            "SELECT 1 FROM input WHERE data = ?1 UNION SELECT 1 FROM cover WHERE claim = ?1 "
+            "SELECT 1 FROM input WHERE data = ?1 UNION SELECT 1 FROM statement WHERE claim = ?1 "
             "UNION SELECT 1 FROM output WHERE data = ?1"
         )
         for name in aside:

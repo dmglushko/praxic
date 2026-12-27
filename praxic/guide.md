@@ -142,25 +142,67 @@ praxic withdraw matrix "Wrong sample"
 praxic view graph.html        # the graph as a page
 ```
 
-## Claims
+## Which input matters?
+
+By default every output of an operation depends on every input. If you know
+better, say so with a claim:
 
 ```bash
 praxic claim threads-irrelevant "The number of threads does not matter"
-praxic cover threads-irrelevant threads --template solve -o solution --ignore
+praxic ignore threads --template solve -o solution \
+  --because threads-irrelevant --given code=solver.py
+praxic map solution-8
 ```
 
-A claim can **cover** an input. Tracing then shows the claim instead of the input.
+```text
+Map of solve-8, from the template solve
+            code     matrix   threads
+  solution  depends  depends  no
+  timing    depends  depends  depends
+solution, threads: no, because of threads-irrelevant
+```
 
-- With `--ignore` it says that the input cannot affect the output. Results from
-  other values of that input are then reused. Each result still remembers what
-  was really used. If you withdraw the claim, results that relied on it go out
-  of date and the others stay.
-- Without `--ignore` it vouches for an input that does matter, for example
-  "the solver is correct" for its code. Changing the code still causes a rerun.
+This **map** belongs to the operation. The template has a general one, and an
+operation follows it unless it says something else. The map is worked out from
+what you said, so it is always up to date.
 
-`-o` limits a cover to some outputs. The number of threads matters for a timing.
-A cover on a template also applies to operations you create later. Covers of a
-single operation use `--operation`.
+- **`ignore`** says that an output does not depend on an input. Results from other
+  values of that input are then reused, and tracing shows the claim instead of the
+  input. Each result still remembers what was really used and which claim
+  allowed it. If you withdraw the claim, results that relied on it go out of
+  date and the others stay.
+- **`depend`** says that it does. With `--operation solve-8` this replaces what the
+  template says, for that input and the outputs you name. `praxic inherit`
+  takes it back, and the template counts again.
+- **`depend --because solver-correct`** vouches for an input that does matter, for
+  example "the solver is correct" for its code. Tracing goes to the claim, but
+  changing the code still causes a rerun. If you withdraw the claim, the results
+  become `unsupported`.
+
+`-o` limits a statement to some outputs. The number of threads matters for a
+timing. What you say about a template also counts for operations that exist
+already. `--preview` shows which results it reaches, without changing anything.
+
+**What was the claim made for?** `--given code=solver.py` says that it was made for
+this program. If the program or the command changes, the claim stops counting
+until you look at it again and call `praxic confirm threads-irrelevant`. Running
+your study script again is not enough. Use `--always` for a claim that
+holds whatever the other inputs are. Praxic cannot know which one is right, so
+you have to choose.
+
+Good to know:
+
+- One output and input can have several claims. One that counts is enough.
+- A claim that needs review, is withdrawn or rests on something out of date does
+  not allow reuse. `praxic trace` and `praxic map` say why a claim does not count.
+- If an operation has a statement of its own and its claim stops counting, the
+  output depends on the input. It does not fall back to the template.
+- An input that never matters can be marked once in Python and used in many
+  operations: `eight = praxic.irrelevant(8, because="threads-irrelevant",
+  given={"code": "solver.py"})`, then `inputs={"threads": eight, ...}`. This writes the
+  same statements for each operation, and drops them when you use another input.
+- `praxic remove --template solve` allows no new operations. Those that use the
+  template keep it, and it disappears with the last one.
 
 If one output can be reused and another is missing, the command runs and all
 outputs come from the new run. Name only the result you need to avoid that.
@@ -177,9 +219,10 @@ reasoning is an input that nothing produces, so traces show it as the
 assumption. When the evidence changes, the claim needs review. Look at it again,
 then use `praxic confirm CLAIM --who NAME` or judge with new reasoning.
 
-A claim cannot support itself. Praxic does not apply a cover to the results that
-serve as its evidence, and lists them under `evidence_kept_exact`. If such a
-result had been reused before, it has to run first.
+A claim cannot support itself. For the results that serve as its evidence it does
+not count, and they are listed under `evidence_kept_exact`. If such a result
+was reused thanks to the claim, using it as evidence puts it out of date. It has
+to run with its own inputs first, then you can judge again.
 
 ## Lean
 

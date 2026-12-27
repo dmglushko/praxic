@@ -3,6 +3,7 @@
 | Module | Role |
 | --- | --- |
 | `graph.py` | The database, tracing, and whether results are up to date |
+| `links.py` | Which output depends on which input, worked out from statements |
 | `study.py` | Templates, judgments, planning, reuse and import of results |
 | `engine.py` | The workflow manager: batches and workers |
 | `slurm.py` | Starts workers with `sbatch` |
@@ -36,32 +37,55 @@ before it starts it, and checks then that each value is text.
 ## The graph
 
 `data`, `operation`, `input` and `output` describe the graph. Data has at most
-one producer. The view `edge` has one row per output and input:
+one producer. Whether an output depends on an input is worked out from the table
+`statement`. A row says for one output and one input of a template, or of one
+operation:
 
 | Column | Meaning |
 | --- | --- |
-| `input` | What the operation uses |
-| `follows` | What tracing goes to: the claim that covers the input, or the input |
-| `ignored` | 1 if the claim says the input cannot affect this output |
+| `depends` | 0 if the output does not depend on the input, otherwise 1 |
+| `claim` | Why. Needed for 0. For 1 it is a claim that vouches for the input |
+| `given`, `recipe` | The contents and the command that the claim was made for |
+| `stamped` | 1 if `use` wrote it for an input marked with `irrelevant` |
 
-All questions are walks over this view. Going back along `follows` until data has
-no producer gives the assumptions. Going forward along inputs that are not
-ignored gives what may change. A withdrawn claim drops out of the view, so its
-covers stop counting at once.
+A `Links` object is one look at the graph. Its `edges(output)` has one entry per
+input: the real input, what tracing follows (the claim or the input), whether
+the input is ignored, and claims that do not count with the reason. Tracing,
+states, planning and reuse all use it, so they cannot disagree. Nothing of this
+is stored.
+
+For each output and input:
+
+1. Statements of the operation replace those of its template. Without any, the
+   output depends on the input.
+2. A claim counts if the command and the `given` contents are still the same and
+   the output is not evidence for it. To ignore an input, the claim must also be
+   `current` or `assumed`. A claim that vouches may be in any state, because
+   that state then shows in the result.
+3. One claim that counts is enough. If none does, the output depends on the input.
+
+**Evidence** of a claim is everything it could rest on: all real inputs above it
+and all claims written there, whether they count or not. This is a little too
+strict, but it does not depend on the order in which claims are looked at, and
+two claims cannot support each other. Every circle through a claim is cut this
+way, so only real inputs have to be checked for cycles.
+
+Going back along what tracing follows until data has no producer gives the
+assumptions. Going forward along inputs that are not ignored gives what may
+change.
 
 A folder input such as `parts/` exists only in the template. Each file in it is an
-input of the operation with the port `parts/NAME`.
+input of the operation with the port `parts/NAME`. A statement about `parts/`
+counts for all of them, and one about a single file goes first.
 
-Covers on a template are stored in `rule` and copied to each operation, so walks
-never look at templates. Neither inputs nor `follows` may form a cycle, taken
-together. Otherwise a claim could support itself and its assumption would vanish
-from the trace.
+A removed template is only marked. It goes when no operation uses it any more.
 
 ## Runs and states
 
 A `run` stores the digest of every input, also of ignored ones, the digests of
 its outputs, and where it ran or who judged. `result` points each output to one
-run. That is all the history there is.
+run, and names the claims that allowed other inputs. That is all the history
+there is.
 
 A result is up to date if its run matches the present recipe and inputs, apart
 from ignored ones, and everything above it is up to date. This is computed when
@@ -73,6 +97,9 @@ asked. No edit has to mark anything, and undoing an edit restores the state.
 the digest from its present run, from another run that fits, or none. Then it
 walks back from the goals to find what must run. An operation that must run for
 one output will replace all of them, so the pass repeats until that is stable.
+
+A claim made for a program that this same plan would change does not count during
+planning, nor in the batch.
 
 An earlier run fits if recipe and inputs agree, apart from ignored inputs. An
 exact match wins over one that needs a claim. Digests are of contents, so two
@@ -103,5 +130,5 @@ late result does not replace one that fits the graph better.
 `Inspect.lean` lists each declaration with the constants it uses and its axioms.
 `lean.py` follows definitions until it reaches a theorem or an axiom of the
 project. Each theorem becomes one operation with those as inputs. Its source
-files are inputs too, covered by the claim `lean-is-sound`: an edit puts the
+files are inputs too, and the claim `lean-is-sound` vouches for them: an edit puts the
 theorem out of date, but a trace does not list the files as assumptions.

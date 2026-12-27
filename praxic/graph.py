@@ -1,4 +1,4 @@
-"""The logical graph: data, operations, and what tracing follows on each edge.
+"""The logical graph: data, operations, and which output depends on which input.
 
 Everything a researcher declares lives in one SQLite file, next to one record
 per run that a result came from. There is no log of edits. Whether a result is
@@ -15,9 +15,10 @@ from contextlib import contextmanager
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 
+from .links import Links
 from .store import Blobs, Error, digest, dumps, hash_file
 
-VERSION = 4
+VERSION = 5
 SCHEMA = """
 -- Data is a name and contents. The contents are a file of the researcher at
 -- `path`, or a stored copy named `content`, or they come from an operation.
@@ -39,7 +40,8 @@ CREATE TABLE template (
     files TEXT NOT NULL,      -- {input: file name in the run directory}, for each path that is not own
     outputs TEXT NOT NULL,    -- {output: file name}
     resources TEXT NOT NULL,
-    about TEXT NOT NULL DEFAULT ''
+    about TEXT NOT NULL DEFAULT '',
+    deleted INTEGER NOT NULL DEFAULT 0  -- 1: kept only for the operations that use it
 ) STRICT;
 CREATE TABLE operation (
     id INTEGER PRIMARY KEY,
@@ -49,6 +51,7 @@ CREATE TABLE operation (
     who TEXT,
     CHECK ((kind = 'execute') = (template IS NOT NULL))
 ) STRICT;
+CREATE INDEX operation_template ON operation (template);
 CREATE TABLE input (
     operation INTEGER NOT NULL REFERENCES operation ON DELETE CASCADE,
     port TEXT NOT NULL,
@@ -62,25 +65,26 @@ CREATE TABLE output (
     port TEXT NOT NULL,
     UNIQUE (operation, port)
 ) STRICT;
--- A claim that stands in for one input of one output. With ignore = 1 the
--- input cannot affect the output, so a cached result may differ in it.
-CREATE TABLE cover (
-    output INTEGER NOT NULL REFERENCES output ON DELETE CASCADE,
-    port TEXT NOT NULL,
-    claim INTEGER NOT NULL REFERENCES data ON DELETE CASCADE,
-    ignore INTEGER NOT NULL CHECK (ignore IN (0, 1)),
-    PRIMARY KEY (output, port)
-) STRICT;
-CREATE INDEX cover_claim ON cover (claim);
--- Covers that a template copies to each of its operations.
-CREATE TABLE rule (
-    template TEXT NOT NULL REFERENCES template ON DELETE CASCADE,
-    port TEXT NOT NULL,
+-- What someone said about one output and one input, for a template or for one
+-- operation. Without a statement an output depends on an input. The whole map
+-- of an operation is never stored. See links.py.
+CREATE TABLE statement (
+    id INTEGER PRIMARY KEY,
+    template TEXT REFERENCES template ON DELETE CASCADE,
+    operation INTEGER REFERENCES operation ON DELETE CASCADE,
     output TEXT NOT NULL,
-    claim INTEGER NOT NULL REFERENCES data ON DELETE CASCADE,
-    ignore INTEGER NOT NULL,
-    PRIMARY KEY (template, port, output)
+    input TEXT NOT NULL,
+    depends INTEGER NOT NULL CHECK (depends IN (0, 1)),
+    claim INTEGER REFERENCES data ON DELETE CASCADE,  -- why not, or why the input can be trusted
+    given TEXT NOT NULL,    -- {input: [data, digest]}: the claim was made for these contents
+    recipe TEXT NOT NULL,   -- and for this command
+    stamped INTEGER NOT NULL DEFAULT 0,  -- 1: written by use(), for an input marked irrelevant
+    CHECK ((template IS NULL) != (operation IS NULL)),
+    CHECK (depends OR claim IS NOT NULL)
 ) STRICT;
+CREATE INDEX statement_template ON statement (template);
+CREATE INDEX statement_operation ON statement (operation);
+CREATE INDEX statement_claim ON statement (claim);
 CREATE TABLE run (
     id INTEGER PRIMARY KEY,
     recipe TEXT NOT NULL,
@@ -95,17 +99,10 @@ CREATE INDEX run_recipe ON run (recipe);
 CREATE TABLE result (
     data INTEGER PRIMARY KEY REFERENCES output ON DELETE CASCADE,
     run INTEGER NOT NULL REFERENCES run,
-    port TEXT NOT NULL
+    port TEXT NOT NULL,
+    because TEXT NOT NULL DEFAULT '{}'  -- {input: name of the claim that allowed another one}
 ) STRICT;
 CREATE TABLE seen (path TEXT PRIMARY KEY, stamp TEXT NOT NULL, digest TEXT NOT NULL) STRICT;
-
-CREATE VIEW edge AS
-SELECT o.data AS output, o.operation, i.port, i.data AS input,
-       COALESCE(k.id, i.data) AS follows,
-       CASE WHEN k.id IS NULL THEN 0 ELSE c.ignore END AS ignored
-FROM output o JOIN input i ON i.operation = o.operation
-LEFT JOIN cover c ON c.output = o.data AND c.port = i.port
-LEFT JOIN data k ON k.id = c.claim AND k.withdrawn IS NULL;
 """
 
 # States, from the most to the least serious.
@@ -139,6 +136,8 @@ def check_name(name):
 
 
 class Graph:
+    FINE = FINE
+
     def __init__(self, root, *, create=False):
         self.root = Path(root).resolve()
         self.home = self.root / ".praxic"
@@ -276,11 +275,9 @@ class Graph:
         return affected
 
     def restore(self, name):
-        row = self.data(name)
+        self.data(name)
         with self.edit():
             self.db.execute("UPDATE data SET withdrawn = NULL WHERE name = ?", (name,))
-            # While it was withdrawn, new edges could be drawn past it.
-            self._require_acyclic([row["id"]])
 
     # Templates and operations ------------------------------------------------
 
@@ -352,11 +349,8 @@ class Graph:
         for row in known.values():
             self._disown(row)
         ids = [self.data(t)["id"] for t in outputs.values()]
-        for key in ids:
-            for row in self._all("SELECT port FROM cover WHERE output = ?", key):
-                if row["port"] not in inputs:
-                    self.db.execute("DELETE FROM cover WHERE output = ? AND port = ?",
-                                    (key, row["port"]))
+        self._drop_statements("operation", op, inputs, outputs)
+        self._sweep_templates()
         return op, ids
 
     def _disown(self, row):
@@ -368,105 +362,249 @@ class Graph:
         else:
             self.db.execute("DELETE FROM data WHERE id = ?", (row["id"],))
 
-    def cover(self, claim, input, *, template=None, operation=None, outputs=None, ignore=False):
-        """Let a claim stand in for an input when tracing.
+    # What depends on what --------------------------------------------------------
 
-        With ``ignore`` the claim says the input cannot affect these outputs.
-        Then results from other values of the input can be reused too. For a
-        template this holds for all its operations, also later ones. Results
-        that support the claim keep the real input, so no claim supports itself.
+    def ignore(self, input, *, because, given, template=None, operation=None, outputs=None, preview=False):
+        """Say that outputs do not depend on an input, because of a claim.
+
+        For a template this holds for all its operations, also later ones. For
+        one operation it replaces what the template says about this input.
+        ``outputs`` lists the outputs, by default all.
+
+        ``given`` names the inputs that the claim was made for, usually the
+        program, as ``{input: data}``. If their contents or the command change,
+        the claim stops counting until you ``confirm`` it. Use ``{}`` for a
+        claim that holds whatever the other inputs are.
+
+        ``preview`` changes nothing and returns which results it would reach.
         """
+        return self._say(0, input, because, given, template, operation, outputs, preview=preview)
+
+    def depend(self, input, *, because=None, given=None, template=None, operation=None, outputs=None,
+               preview=False):
+        """Say that outputs do depend on an input. That is the default.
+
+        For an operation this replaces what its template says. For a template
+        it takes back earlier statements. With ``because``, a claim vouches for
+        the input, like "the solver is correct" for the code. Tracing then goes
+        to the claim, but it never allows reuse.
+        """
+        if because is None and given is not None:
+            raise Error("Only a claim is made for something. Name it, or leave out what is given")
+        return self._say(1, input, because, given, template, operation, outputs, preview=preview)
+
+    def inherit(self, input, *, operation, outputs=None):
+        """Forget what an operation says about an input. Its template counts again."""
+        with self.edit():
+            _, op, made = self._place(input, None, operation, outputs)
+            for output in made:
+                self.db.execute("DELETE FROM statement WHERE operation = ? AND output = ? AND input = ?",
+                                (op["id"], output, input))
+        return self.map(operation=operation)
+
+    def _place(self, input, template, operation, outputs):
+        """(spec, operation, outputs) that a statement is about."""
         if (template is None) == (operation is None):
             raise Error("Name either a template or an operation")
-        with self.edit():
-            row = self.data(claim)
-            if row["kind"] != "claim":
-                raise Error(f"{claim!r} is a {row['kind']}. Only a claim can cover an input")
-            if template is not None:
-                spec = self.template_spec(template)
-                self._ports(template, input, outputs, spec["inputs"], spec["outputs"])
-                for port in outputs or spec["outputs"]:
-                    self._free_rule(template, input, port, row)
-                    self.db.execute(
-                        "INSERT OR REPLACE INTO rule VALUES (?, ?, ?, ?, ?)",
-                        (template, input, port, row["id"], int(ignore)),
-                    )
-                operations = self._all("SELECT * FROM operation WHERE template = ?", template)
-            else:
-                op = self._operation(operation)
-                known = self.inputs(op["id"])
-                folders = dict.fromkeys(p.partition("/")[0] + "/" for p in known if "/" in p)
-                self._ports(operation, input, outputs, {**known, **folders}, self.outputs(op["id"]))
-                operations = [op]
-            covered, exact = [], []
-            for op in operations:
-                for port, out in self.outputs(op["id"]).items():
-                    if outputs is None or port in outputs:
-                        done = [self._cover(out["id"], p, row["id"], ignore)
-                                for p in self._members(op["id"], input)]
-                        (covered if all(done) else exact).append(out["name"])
-        return {"claim": claim, "input": input, "covered": covered, "evidence_kept_exact": exact}
-
-    def _members(self, op, input):
-        """The inputs of an operation that a template's input stands for."""
-        if not input.endswith("/"):
-            return [input]
-        return [p for p in self.inputs(op) if p.startswith(input)]
-
-    @staticmethod
-    def _ports(owner, input, outputs, known, made):
+        outputs = [outputs] if isinstance(outputs, str) else outputs
+        if template is not None:
+            spec, op = self.template_spec(template), None
+            known, made = spec["inputs"], spec["outputs"]
+        else:
+            spec, op = None, self._operation(operation)
+            known, made = self.inputs(op["id"]), self.outputs(op["id"])
+            known = {**known, **{p.partition("/")[0] + "/": None for p in known if "/" in p}}
+        owner = template or operation
         if input not in known:
             raise Error(f"{owner!r} has no input {input!r}. It has {', '.join(known)}")
         for port in outputs or ():
             if port not in made:
                 raise Error(f"{owner!r} has no output {port!r}. It has {', '.join(made)}")
+        return spec, op, list(outputs or made)
 
-    def _free_rule(self, template, input, output, claim):
-        other = self._one(
-            "SELECT d.name FROM rule r JOIN data d ON d.id = r.claim WHERE r.template = ? "
-            "AND r.port = ? AND r.output = ? AND d.id != ? AND d.withdrawn IS NULL",
-            template, input, output, claim["id"],
-        )
-        if other:
-            raise Error(f"{other['name']!r} already covers {input!r}. Withdraw it first")
+    def _say(self, depends, input, because, given, template, operation, outputs, *, preview=False):
+        if preview:
+            self.db.execute("SAVEPOINT preview")
+            try:
+                return {"preview": True, **self._say(
+                    depends, input, because, given, template, operation, outputs)}
+            finally:
+                self.db.execute("ROLLBACK TO preview")
+                self.db.execute("RELEASE preview")
+        return {"depends": bool(depends), **self._effect(input, *self._write(depends, input, because, given, template, operation, outputs))}
 
-    def _cover(self, output, port, claim, ignore):
-        """False if the claim itself rests on this output."""
-        if output in self._upstream([claim]):
-            return False
-        other = self._one(
-            "SELECT d.name FROM cover c JOIN data d ON d.id = c.claim WHERE c.output = ? "
-            "AND c.port = ? AND d.id != ? AND d.withdrawn IS NULL",
-            output, port, claim,
-        )
-        if other:
-            raise Error(f"{other['name']!r} already covers {port!r}. Withdraw it first")
-        self.db.execute(
-            "INSERT OR REPLACE INTO cover VALUES (?, ?, ?, ?)", (output, port, claim, int(ignore))
-        )
-        return True
+    def _write(self, depends, input, because, given, template, operation, outputs, *, stamped=0):
+        with self.edit():
+            spec, op, outputs = self._place(input, template, operation, outputs)
+            claim = because and self.data(because)
+            if claim and claim["kind"] != "claim":
+                raise Error(f"{because!r} is a {claim['kind']}. Only a claim can be the reason")
+            if not depends and not claim:
+                raise Error("Say because of which claim")
+            pins = self._given(given, input, depends, spec, op) if claim else {}
+            recipe = self.recipe(op) if op else self._recipe(spec)
+            column, owner = ("operation", op["id"]) if op else ("template", template)
+            for output in outputs:
+                place = (owner, output, input)
+                where = f"WHERE {column} = ? AND output = ? AND input = ?"
+                old = self._all(f"SELECT * FROM statement {where}", *place)
+                if claim is None:
+                    self.db.execute(f"DELETE FROM statement {where}", place)
+                else:
+                    self.db.execute(f"DELETE FROM statement {where} AND (depends != ? OR claim IS NULL)",
+                                    (*place, depends))
+                    names = {p: name for p, (name, _) in pins.items()}
+                    if same := [r for r in old if (r["depends"], r["claim"]) == (depends, claim["id"])
+                                and {p: n for p, (n, _) in json.loads(r["given"]).items()} == names]:
+                        # Saying it again, as a script does, is not a new look at the claim.
+                        self.db.execute("UPDATE statement SET stamped = MIN(stamped, ?) WHERE id = ?",
+                                        (stamped, same[0]["id"]))
+                        continue
+                if claim or op:
+                    self.db.execute(
+                        f"INSERT INTO statement ({column}, output, input, depends, claim, given, recipe, "
+                        "stamped) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (*place, depends, claim and claim["id"], dumps(pins), recipe, stamped))
+        return claim, template, op, outputs
 
-    def _apply_rules(self, op, template):
-        made = self.outputs(op)
-        for rule in self._all("SELECT * FROM rule WHERE template = ?", template):
-            if rule["output"] in made:
-                for port in self._members(op, rule["port"]):
-                    self._cover(made[rule["output"]]["id"], port, rule["claim"], rule["ignore"])
+    def _given(self, given, input, depends, spec, op):
+        """{input: [data, digest]} that a claim is made for."""
+        if given is None:
+            raise Error("Say which inputs the claim was made for, usually the program, like "
+                        "code=solver.py. Or say that it holds whatever they are")
+        if not isinstance(given, dict):
+            given = dict.fromkeys([given] if isinstance(given, str) else given)
+        known, pins = self.inputs(op["id"]) if op else spec["inputs"], {}
+        for port, source in given.items():
+            if port not in known or port.endswith("/"):
+                raise Error(f"There is no single input {port!r} that a claim can be made for")
+            if port == input and not depends:
+                raise Error(f"{port!r} cannot be ignored and also be what the claim was made for")
+            if source is None and not op:
+                raise Error(f"Say for which {port} the claim was made, like {port}=DATA")
+            row = self.data(source) if source is not None else known[port]
+            key = self.digest_of(row)
+            if key is None:
+                raise Error(f"{row['name']!r} has no contents yet, so no claim can be made for it")
+            pins[port] = [row["name"], key]
+        return pins
 
-    def _uncover_evidence(self, claim):
-        """A claim that gains evidence must stop covering that evidence."""
-        above = self._upstream([claim])
-        kept = []
-        for row in self._all(
-            "SELECT c.output, d.name FROM cover c JOIN data d ON d.id = c.output WHERE c.claim = ?",
-            claim,
-        ):
-            if row["output"] in above:
-                self.db.execute(
-                    "DELETE FROM cover WHERE output = ? AND claim = ?", (row["output"], claim)
-                )
-                kept.append(row["name"])
-        return sorted(set(kept))
+    def _effect(self, input, claim, template, op, outputs):
+        """Which results a statement reaches, and why it does not count for others."""
+        links, reaches, others = Links(self), [], {}
+        ops = [op] if op else self._all("SELECT * FROM operation WHERE template = ? ORDER BY id", template)
+        for one in ops:
+            for port, row in self.outputs(one["id"]).items():
+                if port not in outputs:
+                    continue
+                for edge in links.edges(row["id"]):
+                    if edge.port != input and not (input.endswith("/") and edge.port.startswith(input)):
+                        continue
+                    if op is None and edge.source == "operation":
+                        others[row["name"]] = f"{one['name']} says something else"
+                    elif claim and claim["id"] in dict(edge.unused):
+                        others[row["name"]] = dict(edge.unused)[claim["id"]]
+                    elif claim and all(r["claim"] != claim["id"]
+                                       for r in links.said(one, port, edge.port)[1]):
+                        others[row["name"]] = f"{edge.port} has a statement of its own"
+                    elif row["name"] not in reaches:
+                        reaches.append(row["name"])
+        return {"input": input, "outputs": list(outputs), **({"claim": claim["name"]} if claim else {}),
+                "of": template or op["name"],
+                "counts_for": [n for n in reaches if n not in others], "not_for": others}
+
+    def _drop_statements(self, column, owner, inputs, outputs):
+        """Forget statements about inputs or outputs that are gone."""
+        folders = {p.partition("/")[0] + "/" for p in inputs if "/" in p}
+        for row in self._all(f"SELECT * FROM statement WHERE {column} = ?", owner):
+            if (row["input"] not in {*inputs, *folders} or row["output"] not in outputs
+                    or not json.loads(row["given"]).keys() <= set(inputs)):
+                self.db.execute("DELETE FROM statement WHERE id = ?", (row["id"],))
+
+    def map(self, name=None, *, template=None, operation=None):
+        """Which output depends on which input, as a table.
+
+        For an operation, or for the operation behind a result, this is what
+        counts now. For a template it is what it hands down.
+        """
+        if name is not None:
+            if row := self._find(name):
+                maker = self.producer(row["id"])
+                if maker is None:
+                    raise Error(f"Nothing produces {name!r}, so it has no map")
+                operation = maker["name"]
+            elif self._one("SELECT 1 FROM template WHERE name = ?", name):
+                template = name
+            else:
+                operation = name
+        if (template is None) == (operation is None):
+            raise Error("Name either a template or an operation")
+        table = {}
+        if template is not None:
+            spec = self.template_spec(template)
+            rows = Links(self)._statements("template", template)
+            for output in spec["outputs"]:
+                for port in spec["inputs"]:
+                    said = rows.get((output, port), [])
+                    table.setdefault(output, {})[port] = {
+                        "depends": all(r["depends"] for r in said),
+                        **({"because": [self._reason(r) for r in said]} if said else {})}
+            return {"template": template, "map": table}
+        op, links = self._operation(operation), Links(self)
+        for output, row in self.outputs(op["id"]).items():
+            for edge in links.edges(row["id"]):
+                claim = edge.follows != edge.input
+                table.setdefault(output, {})[edge.port] = {
+                    "depends": not edge.ignored,
+                    **({"because": [{"claim": links.row(edge.follows)["name"]}]} if claim else {}),
+                    **({"said_by": edge.source} if edge.source else {}),
+                    **({"does_not_count": self._unused(edge, links)} if edge.unused else {})}
+        return {"operation": operation, **({"template": op["template"]} if op["template"] else {}),
+                "map": table}
+
+    def _reason(self, row):
+        given = {p: name for p, (name, _) in row["given"].items()}
+        return {"claim": self._names([row["claim"]])[row["claim"]], **({"given": given} if given else {})}
+
+    @staticmethod
+    def _unused(edge, links):
+        return [{"claim": links.row(key)["name"], "why": why} for key, why in edge.unused]
+
+    def _outdated(self, claim=None):
+        """Statements made for contents or a command that have changed since."""
+        found = []
+        for row in self._all("SELECT * FROM statement WHERE claim IS NOT NULL ORDER BY id"):
+            if claim not in (None, row["claim"]):
+                continue
+            given, now = json.loads(row["given"]), {}
+            for port, (name, _) in given.items():
+                source = self._find(name)
+                now[port] = [name, source and self.digest_of(source)]
+            if any(key is None for _, key in now.values()):
+                continue  # nothing to look at. Say it again for something that exists
+            if row["template"] is not None:
+                recipe = self._recipe(self.template_spec(row["template"]))
+            else:
+                recipe = self.recipe(self._one("SELECT * FROM operation WHERE id = ?", row["operation"]))
+            if now != given or recipe != row["recipe"]:
+                found.append((row, now, recipe))
+        return found
+
+    # Removing ------------------------------------------------------------------------
+
+    def _sweep_templates(self):
+        """A deleted template goes for good with its last operation."""
+        self.db.execute("DELETE FROM template WHERE deleted AND name NOT IN "
+                        "(SELECT template FROM operation WHERE template IS NOT NULL)")
+
+    def remove_template(self, name):
+        """Allow no new operations. It disappears when no operation uses it any more."""
+        self.template_spec(name)
+        with self.edit():
+            self.db.execute("UPDATE template SET deleted = 1 WHERE name = ?", (name,))
+            self._sweep_templates()
+        users = [r[0] for r in self._all("SELECT name FROM operation WHERE template = ? ORDER BY id", name)]
+        return {"template": name, "kept_for": users}
 
     def remove(self, name, *, cascade=False):
         """Remove data or an operation. Everything that needs it must go too."""
@@ -491,38 +629,54 @@ class Graph:
                         if r["kind"] != "claim"
                     ]
             names = sorted([*doomed_data.values(), *doomed_ops.values()])
+            if not cascade:
+                for row in self._all(
+                    "SELECT s.*, p.name FROM statement s LEFT JOIN operation p ON p.id = s.operation "
+                    f"WHERE s.claim IN ({','.join('?' * len(doomed_data))})", *doomed_data):
+                    if row["operation"] not in doomed_ops:
+                        raise Error(f"{name!r} is a reason in the map of {row['template'] or row['name']!r}")
             if len(names) > 1 and not cascade:
                 raise Error(f"This also removes {', '.join(n for n in names if n != name)}")
+            # Without its claim an operation's own statement still replaces the template's.
+            self.db.executemany(
+                "UPDATE statement SET depends = 1, claim = NULL, given = '{}' "
+                "WHERE claim = ? AND operation IS NOT NULL", [(k,) for k in doomed_data])
             self.db.executemany("DELETE FROM operation WHERE id = ?", [(k,) for k in doomed_ops])
             self.db.executemany("DELETE FROM data WHERE id = ?", [(k,) for k in doomed_data])
+            self._sweep_templates()
         return names
 
     # Walking the graph -------------------------------------------------------
 
-    def _upstream(self, ids):
+    def _upstream(self, ids, links=None):
         """These data and all data above them, through real inputs and claims alike."""
-        return self._reach(ids, "SELECT input, follows FROM edge WHERE output = ?")
+        return self._reach(ids, (links or Links(self)).above)
 
-    def _reach(self, ids, sql):
+    @staticmethod
+    def _reach(ids, step):
         found, todo = set(ids), list(ids)
         while todo:
-            for row in self._all(sql, todo.pop()):
-                for key in row:
-                    if key not in found:
-                        found.add(key)
-                        todo.append(key)
+            for key in step(todo.pop()):
+                if key not in found:
+                    found.add(key)
+                    todo.append(key)
         return found
 
     def _require_acyclic(self, ids):
-        self._order(self._upstream(ids))
+        """Only real inputs can form a circle. See Links.evidence for claims."""
+        links = Links(self)
 
-    def _order(self, ids):
+        def used(key):
+            op = links.maker(key)
+            return links.inputs(op["id"]).values() if op else ()
+
+        self._sorted({key: set(used(key)) for key in self._reach(ids, used)})
+
+    def _order(self, ids, links):
         """Data ids with everything they need first."""
-        graph = {
-            key: {k for r in self._all("SELECT input, follows FROM edge WHERE output = ?", key)
-                  for k in r}
-            for key in ids
-        }
+        return self._sorted({key: links.above(key) for key in ids})
+
+    def _sorted(self, graph):
         try:
             return list(TopologicalSorter(graph).static_order())
         except CycleError as exc:
@@ -531,9 +685,10 @@ class Graph:
             raise Error("Nothing can depend on itself: " + " -> ".join(names)) from None
 
     def trace(self, name, *, levels=None):
-        """What a result rests on. Follows claims where they cover an input."""
+        """What a result rests on. Goes to a claim where it speaks for an input."""
         start = self.data(name)
-        states = self.states([start["id"]], levels=levels)
+        links = Links(self, shallow=levels is not None)
+        states = self.states([start["id"]], levels=levels, links=links)
         level, seen, steps = [start["id"]], {start["id"]: start}, {}
         assumptions, stopped, unchecked, depth = [], [], {}, 0
         while level:
@@ -546,13 +701,14 @@ class Graph:
                 if levels is not None and depth >= levels:
                     stopped.append(key)
                     continue
-                followed, skipped = [], []
-                for edge in self._all("SELECT * FROM edge WHERE output = ?", key):
-                    row = self._one("SELECT * FROM data WHERE id = ?", edge["follows"])
+                followed, skipped, unused = [], [], []
+                for edge in links.edges(key):
+                    row = links.row(edge.follows)
                     followed.append(row["name"])
-                    if edge["follows"] != edge["input"]:
-                        used = self._one("SELECT name FROM data WHERE id = ?", edge["input"])
-                        skipped.append({"input": used["name"], "because": row["name"]})
+                    used = links.row(edge.input)["name"]
+                    if edge.follows != edge.input:
+                        skipped.append({"input": used, "because": row["name"]})
+                    unused += [{"input": used, **item} for item in self._unused(edge, links)]
                     if row["id"] not in seen:
                         seen[row["id"]] = row
                         below.append(row["id"])
@@ -561,6 +717,7 @@ class Graph:
                     "kind": maker["kind"],
                     "rests_on": list(dict.fromkeys(followed)),
                     **({"skipped": skipped} if skipped else {}),
+                    **({"does_not_count": unused} if unused else {}),
                 }
                 self._collect_environment(key, maker, unchecked)
             level, depth = below, depth + 1
@@ -595,34 +752,32 @@ class Graph:
 
     def assumptions(self):
         """Every assumption in the study: data that something rests on and nothing produces."""
-        rows = self._all(
-            "SELECT * FROM data d WHERE id NOT IN (SELECT data FROM output) "
-            "AND (kind = 'claim' OR id IN (SELECT follows FROM edge)) ORDER BY name"
-        )
-        return [self._brief(r) for r in rows]
+        links = Links(self)
+        used = {e.follows for r in self._all("SELECT data FROM output") for e in links.edges(r["data"])}
+        rows = self._all("SELECT * FROM data WHERE id NOT IN (SELECT data FROM output) ORDER BY name")
+        return [self._brief(r) for r in rows if r["kind"] == "claim" or r["id"] in used]
 
     def affects(self, name):
         """What to reconsider if this data changes or turns out to be wrong."""
-        start = self.data(name)["id"]
-        direct = "SELECT output FROM edge WHERE input = ?1 AND NOT ignored"
-        covered = (
-            "SELECT c.output FROM cover c JOIN data k ON k.id = c.claim "
-            "WHERE c.claim = ?1 AND k.withdrawn IS NULL"
-        )
-        changes = self._reach([start], direct) - {start}
-        both = self._reach([start], f"{direct} UNION {covered}") - {start}
-        ignored = self._all(
-            "SELECT o.name AS data, k.name AS because FROM edge e JOIN data o ON o.id = e.output "
-            "JOIN data k ON k.id = e.follows WHERE e.input = ? AND e.ignored",
-            start,
-        )
+        start, links = self.data(name)["id"], Links(self)
+
+        def changed(key):
+            return [o for o, e in links.users(key) if e.input == key and not e.ignored]
+
+        def touched(key):
+            return [o for o, e in links.users(key) if e.follows == key or not e.ignored]
+
+        changes = self._reach([start], changed) - {start}
+        both = self._reach([start], touched) - {start}
+        ignored = [{"data": links.row(o)["name"], "because": links.row(e.follows)["name"]}
+                   for o, e in links.users(start) if e.input == start and e.ignored]
         names = self._names(both)
-        order = [k for k in self._order(self._upstream(both)) if k in both]
+        order = [k for k in self._order(self._upstream(both, links), links) if k in both]
         return {
             "data": name,
             "may_change": [names[k] for k in order if k in changes],
             "loses_support": [names[k] for k in order if k not in changes],
-            "ignored_by": [dict(r) for r in ignored],
+            "ignored_by": ignored,
         }
 
     def _names(self, ids):
@@ -633,12 +788,12 @@ class Graph:
     def run_of(self, data):
         """The run a result came from, or None."""
         row = self._one(
-            "SELECT r.*, s.port FROM result s JOIN run r ON r.id = s.run WHERE s.data = ?", data
+            "SELECT r.*, s.port, s.because FROM result s JOIN run r ON r.id = s.run WHERE s.data = ?", data
         )
         if row is None:
             return None
         run = dict(row)
-        for key in ("inputs", "files", "outputs", "facts"):
+        for key in ("inputs", "files", "outputs", "facts", "because"):
             run[key] = json.loads(run[key])
         run["digest"] = run["outputs"][run["port"]]
         return run
@@ -654,8 +809,9 @@ class Graph:
             (recipe, dumps(inputs), dumps(files or {}), dumps(outputs), dumps(facts), finished or time.time(), origin),
         ).lastrowid
 
-    def bind(self, data, run, port):
-        self.db.execute("INSERT OR REPLACE INTO result VALUES (?, ?, ?)", (data, run, port))
+    def bind(self, data, run, port, because=None):
+        self.db.execute("INSERT OR REPLACE INTO result VALUES (?, ?, ?, ?)",
+                        (data, run, port, dumps(because or {})))
 
     def digest_of(self, row):
         """The digest of the current bytes, or None if there are none yet."""
@@ -702,7 +858,10 @@ class Graph:
         """
         if op["kind"] != "execute":
             return op["kind"]
-        spec = self.template_spec(op["template"])
+        return self._recipe(self.template_spec(op["template"]))
+
+    @staticmethod
+    def _recipe(spec):
         size = {k: spec["resources"].get(k, usual) for k, usual in _COUNTED.items()}
         size = {k: v for k, v in size.items() if v != _COUNTED[k]}
         parts = [spec["argv"], spec["inputs"], spec["files"], spec["outputs"]]
@@ -715,30 +874,31 @@ class Graph:
         return {
             "name": name,
             "about": row["about"],
+            **({"deleted": True} if row["deleted"] else {}),
             **{k: json.loads(row[k]) for k in ("argv", "inputs", "files", "outputs", "resources")},
         }
 
-    def differences(self, key, op, run):
+    def differences(self, key, op, run, links=None):
         """Why a run no longer matches what the graph now says."""
         found = []
         if run["recipe"] != self.recipe(op):
             found.append({"changed": "command"})
         ports, files = set(), self.file_names(op)
-        for edge in self._all("SELECT port, input, ignored FROM edge WHERE output = ?", key):
-            ports.add(edge["port"])
-            row = self._one("SELECT * FROM data WHERE id = ?", edge["input"])
-            now = self.digest_of(row)
-            if edge["ignored"]:
+        links = links or Links(self)
+        for edge in links.edges(key):
+            ports.add(edge.port)
+            if edge.ignored:
                 continue
-            if now == run["inputs"].get(edge["port"]):
-                name, old = files.get(edge["port"]), run["files"].get(edge["port"])
+            row, now = links.row(edge.input), links.digest(edge.input)
+            if now == run["inputs"].get(edge.port):
+                name, old = files.get(edge.port), run["files"].get(edge.port)
                 if name != old and run["recipe"] == self.recipe(op):  # else a template set the name
                     found.append({"changed": f"the file name of {row['name']}", "used": old, "now": name})
             else:
                 found.append(
                     {
                         "changed": row["name"],
-                        "used": self._show_digest(run["inputs"].get(edge["port"])),
+                        "used": self._show_digest(run["inputs"].get(edge.port)),
                         "now": self._show_digest(now),
                     }
                 )
@@ -781,29 +941,25 @@ class Graph:
                 pass
         return key and key[:12]
 
-    def states(self, ids, *, levels=None):
+    def states(self, ids, *, levels=None, links=None):
         """{id: {state, reasons}} for these data and everything above them."""
-        nearby = self._upstream(ids) if levels is None else self._within(ids, levels)
-        result = {}
-        for key in self._order(nearby):
-            if key in nearby:
-                result[key] = self._state(key, result)
-        return result
+        links = links or Links(self, shallow=levels is not None)
+        nearby = self._upstream(ids, links) if levels is None else self._within(ids, levels, links)
+        for key in self._order({k for k in nearby if k not in links.known}, links):
+            if key in nearby and key not in links.known:
+                links.known[key] = self._state(key, links)
+        return {key: links.known[key] for key in nearby}
 
-    def _within(self, ids, levels):
+    @staticmethod
+    def _within(ids, levels, links):
         found = level = set(ids)
         for _ in range(levels - 1):
-            level = {
-                k
-                for key in level
-                for r in self._all("SELECT input, follows FROM edge WHERE output = ?", key)
-                for k in r
-            } - found
+            level = {k for key in level for k in links.above(key)} - found
             found = found | level
         return found
 
-    def _state(self, key, known):
-        row = self._one("SELECT * FROM data WHERE id = ?", key)
+    def _state(self, key, links):
+        row = links.row(key)
         if row["withdrawn"]:
             return {"state": WITHDRAWN, "reasons": [{"withdrawn": row["withdrawn"]}]}
         op = self.producer(key)
@@ -814,19 +970,19 @@ class Graph:
                 return {"state": MISSING, "reasons": [{"lost": row["name"]}]}
             return {"state": ASSUMED if row["kind"] == "claim" else CURRENT, "reasons": []}
         run = self.run_of(key)
-        reasons = self.differences(key, op, run) if run else []
+        reasons = self.differences(key, op, run, links) if run else []
         state = CURRENT
         if run is None:
             state = NOT_RUN
         elif reasons:
             state = REVIEW if op["kind"] == "judgment" else OUT_OF_DATE
-        for edge in self._all("SELECT * FROM edge WHERE output = ?", key):
-            needs = {edge["follows"]} if edge["ignored"] else {edge["input"], edge["follows"]}
+        for edge in links.edges(key):
+            needs = {edge.follows} if edge.ignored else {edge.input, edge.follows}
             for other in sorted(needs):
-                above = known.get(other, {"state": CURRENT})["state"]
+                above = links.known.get(other, {"state": CURRENT})["state"]
                 if above in FINE:
                     continue
-                name = self._one("SELECT name FROM data WHERE id = ?", other)["name"]
+                name = links.row(other)["name"]
                 reason = {"rests_on": name, "which_is": above}
                 if reason in reasons:
                     continue

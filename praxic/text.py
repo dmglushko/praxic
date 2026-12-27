@@ -3,6 +3,7 @@
 from .graph import text_of
 
 _LONG = 100
+_FEW = 20
 
 
 def _short(value, limit=_LONG):
@@ -84,6 +85,8 @@ def trace(r):
         yield f"  {name} <- {step['operation']}: {', '.join(step['rests_on'])}"
         for skip in step.get("skipped", ()):
             yield f"      {skip['because']} stands in for {skip['input']}"
+        for item in step.get("does_not_count", ()):
+            yield f"      {item['claim']} does not count for {item['input']}: {item['why']}"
     if r["environment_not_declared"]:
         yield "Recorded, but not declared as inputs:"
         for where, names in r["environment_not_declared"].items():
@@ -99,6 +102,42 @@ def affects(r):
         yield f"These lose support, but not their value: {', '.join(r['loses_support'])}"
     for item in r["ignored_by"]:
         yield f"{item['data']} ignores it, because of {item['because']}"
+
+
+def said(r):
+    """What ``ignore`` or ``depend`` did, or would do."""
+    does = "matters to" if r["depends"] else "does not matter to"
+    yield (f"{'Would say' if r.get('preview') else 'Said'} for {r['of']}: {r['input']} {does} "
+           + ", ".join(r["outputs"]) + (f", because of {r['claim']}" if "claim" in r else ""))
+    reached, others = r["counts_for"], list(r["not_for"].items())
+    more = f" and {len(reached) - _FEW} more" if len(reached) > _FEW else ""
+    yield f"This reaches {', '.join(reached[:_FEW])}{more}" if reached else "This reaches no result now."
+    yield from (f"  but not {name}: {why}" for name, why in others[:_FEW])
+    if len(others) > _FEW:
+        yield f"  and not {len(others) - _FEW} more. See --json"
+
+
+def map_(r):
+    """The map as a table, and below it the reasons."""
+    yield (f"Map of {r['operation']}" + (f", from the template {r['template']}" if "template" in r else "")
+           if "operation" in r else f"Map of the template {r['template']}")
+    ports = list(dict.fromkeys(p for row in r["map"].values() for p in row))
+    rows = [["", *ports]] + [
+        [output, *({True: "depends", False: "no", None: ""}[row.get(p, {}).get("depends")] for p in ports)]
+        for output, row in r["map"].items()]
+    wide = [max(map(len, column)) for column in zip(*rows)]
+    yield from ("  " + "  ".join(cell.ljust(w) for cell, w in zip(row, wide)).rstrip() for row in rows)
+    for output, row in r["map"].items():
+        for port, cell in row.items():
+            for reason in cell.get("because", ()):
+                given = ", ".join(f"{p} is {name}" for p, name in reason.get("given", {}).items())
+                yield (f"{output}, {port}: {'trusted' if cell['depends'] else 'no'}, because of "
+                       + reason["claim"] + (f", as long as {given}" if given else "")
+                       + (" (said for this operation)" if cell.get("said_by") == "operation" else ""))
+            if cell.get("said_by") == "operation" and "because" not in cell:
+                yield f"{output}, {port}: depends (said for this operation)"
+            for item in cell.get("does_not_count", ()):
+                yield f"{output}, {port}: {item['claim']} does not count, {item['why']}"
 
 
 def assumptions(r):
@@ -136,7 +175,8 @@ def listing(r):
     for item in r["data"]:
         yield (f"{item['name']} <- {item['from']}" if "from" in item else data_line(item))
     for spec in r["templates"]:
-        yield f"template {spec['name']}: {_short(' '.join(spec['argv']))}"
+        yield f"template {spec['name']}: {_short(' '.join(spec['argv']))}" + (
+            "  REMOVED, kept for its operations" if spec.get("deleted") else "")
 
 
 def compare(r):
@@ -195,7 +235,8 @@ def plain(value, indent=""):
 FORMATS = {
     "status": status, "check": check, "trace": trace, "affects": affects, "withdraw": affects,
     "assumptions": assumptions, "run": run, "plan": plan, "list": listing, "compare": compare,
-    "verify": verify, "path": path, "save": save,
+    "verify": verify, "path": path, "save": save, "ignore": said, "depend": said, "map": map_,
+    "inherit": map_,
 }
 
 

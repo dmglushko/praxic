@@ -106,7 +106,7 @@ class View(StudyCase):
         self.study.claim("c", "</script><script>alert(1)</script>")
         self.assertNotIn("</script><script>alert", page(self.study))
 
-    def test_edges_follow_the_covers(self):
+    def test_edges_follow_the_map(self):
         from praxic.view import model
 
         self.solver()

@@ -152,7 +152,7 @@ class Running(StudyCase):
         self.assertEqual(self.study.blobs.read(old), source)
 
 
-class Covering(StudyCase):
+class Ignoring(StudyCase):
     """The case with four and eight threads."""
 
     def setUp(self):
@@ -183,7 +183,7 @@ class Covering(StudyCase):
         self.study.withdraw("no-threads", "Never mind")
         self.assertTrue(self.study.check("solution8", "plot")["current"])
 
-    def test_an_uncovered_output_forces_a_run_that_replaces_both(self):
+    def test_an_output_that_depends_forces_a_run_that_replaces_both(self):
         self.threads_claim()
         self.study.run("solution4", "plot")
         self.assertEqual(self.study.read("plot"), b"A BY 4")
@@ -199,9 +199,18 @@ class Covering(StudyCase):
         self.assertTrue(report["current"])
         self.assertEqual(self.study.read("solution4"), self.study.read("solution8"))
 
+    def test_a_result_after_one_that_was_not_computed_twice(self):
+        self.threads_claim()
+        self.study.run("solution4", "plot")
+        self.write("matrix.txt", "B")
+        report = self.study.run("solution4", "plot")
+        self.assertIn("make-plot", report["ran"])
+        self.assertTrue(report["current"])
+        self.assertTrue(self.study.read("plot").startswith(b"B BY"))
+
     def test_a_correctness_claim_does_not_allow_reuse(self):
         self.study.claim("correct", "The solver is correct")
-        self.study.cover("correct", "code", template="solve")
+        self.study.depend("code", because="correct", given={"code": "solver.py"}, template="solve")
         self.study.run()
         self.write("solver.py", (self.root / "solver.py").read_text() + "# edited\n")
         self.assertEqual(self.state("solution8"), "out of date")
@@ -244,10 +253,13 @@ class Judging(StudyCase):
     def test_a_claim_does_not_support_itself(self):
         self.study.run()
         self.judge()
-        kept = self.study.cover("no-threads", "threads", template="solve",
-                                outputs=["solution"], ignore=True)
-        self.assertEqual(kept["covered"], [])
-        self.assertEqual(kept["evidence_kept_exact"], ["solution4", "solution8"])
+        kept = self.study.ignore("threads", because="no-threads", given={"code": "solver.py"},
+                                 template="solve", outputs=["solution"])
+        why = "this result is evidence for it"
+        self.assertEqual((kept["counts_for"], kept["not_for"]), ([], {"solution4": why, "solution8": why}))
+        self.assertEqual(self.study.judge("no-threads", reasoning="The difference is tiny", who="Ada",
+                                          evidence=["difference"])["evidence_kept_exact"],
+                         ["solution4", "solution8"])
         self.solve(16)
         self.assertEqual(self.study.run("solution16")["ran"], [])
         # Real threads stay visible, because the evidence rests on them.
@@ -259,7 +271,7 @@ class Judging(StudyCase):
         self.study.run("solution4")
         self.study.run("difference")
         self.assertEqual(self.study.read("difference"), b"A by 4A by 4")
-        with self.assertRaisesRegex(Error, "judge again"):
+        with self.assertRaisesRegex(Error, "now evidence for 'no-threads'.*judge again"):
             self.judge()
         self.study.run("difference")
         self.assertEqual(self.study.read("difference"), b"A by 4A by 8")
@@ -376,7 +388,7 @@ class Values(StudyCase):
         s.use("t", name="t1", inputs={"x": "a"}, outputs={"o": "one"})
         s.use("t", name="t2", inputs={"x": "b"}, outputs={"o": "two"})
         s.claim("same", "It does not matter")
-        s.cover("same", "x", template="t", ignore=True)
+        s.ignore("x", because="same", given={}, template="t")
         self.assertEqual(len(s.run()["ran"]), 1)
         self.assertEqual(self.state("two"), "current")
         self.assertEqual(s.show("two")["run"]["reused_despite"], [

@@ -45,6 +45,15 @@ def _amounts(items):
     return {k: int(v) if v.isdigit() else v for k, v in _pairs(items, values=False).items()}
 
 
+def _place(a):
+    """What ``ignore`` and ``depend`` are about."""
+    if a.given and a.always:
+        raise Error("Use --given or --always, not both")
+    given = {k: v or None for k, _, v in (i.partition("=") for i in a.given or ())}
+    return {"template": a.template, "operation": a.operation, "outputs": a.output,
+            "given": given or ({} if a.always else None), "preview": a.preview}
+
+
 def _parser():
     parser = argparse.ArgumentParser(
         prog="praxic", description="One graph of data and operations for computational research."
@@ -102,12 +111,24 @@ def _parser():
         arg("operation"), arg("name", nargs="?"),
         arg("--input", "-i", action="append", metavar="NAME=DATA", help=PAIRS),
         arg("--output", "-o", action="append", metavar="NAME=DATA"))
-    add("cover", lambda s, a: s.cover(a.claim, a.input, template=a.template, operation=a.operation,
-                                      outputs=a.output, ignore=a.ignore),
-        "Let a claim stand in for an input when tracing",
-        arg("claim"), arg("input"), arg("--template"), arg("--operation"),
-        arg("--output", "-o", action="append", help="only for this output"),
-        arg("--ignore", action="store_true", help="the input cannot affect the output"))
+    where = (arg("input"), arg("--template"), arg("--operation"),
+             arg("--output", "-o", action="append", help="only for this output"))
+    made_for = (arg("--given", action="append", metavar="INPUT=DATA",
+                    help="what the claim was made for, usually the program. If it changes, "
+                         "the claim stops counting until you confirm it"),
+                arg("--always", action="store_true", help="the claim holds whatever the other inputs are"),
+                arg("--preview", action="store_true", help="change nothing, show which results it reaches"))
+    add("ignore", lambda s, a: s.ignore(a.input, because=a.because, **_place(a)),
+        "Say that outputs do not depend on an input, for a template or one operation",
+        *where, arg("--because", required=True, metavar="CLAIM"), *made_for)
+    add("depend", lambda s, a: s.depend(a.input, because=a.because, **_place(a)),
+        "Say that outputs do depend on an input, as they do by default",
+        *where, arg("--because", metavar="CLAIM", help="a claim that vouches for the input"), *made_for)
+    add("inherit", lambda s, a: s.inherit(a.input, operation=a.operation, outputs=a.output),
+        "Let the template decide again about an input of an operation",
+        arg("input"), arg("--operation", required=True), where[-1])
+    add("map", lambda s, a: s.map(a.name),
+        "Show which output depends on which input, for an operation, a result or a template", name)
     add("judge", lambda s, a: s.judge(a.claim, a.text, lean=a.lean, reasoning=a.reasoning,
                                       evidence=a.evidence, who=a.who),
         "Conclude a claim from evidence",
@@ -115,12 +136,15 @@ def _parser():
         arg("--evidence", "-e", action="append", required=True), arg("--who", required=True),
         arg("--lean", help="the claim in Lean"))
     add("confirm", lambda s, a: s.confirm(a.claim, who=a.who),
-        "Judge again after the evidence changed", arg("claim"), arg("--who", required=True))
+        "Say that a claim still holds after its evidence or program changed",
+        arg("claim"), arg("--who", help="who judged. Needed if the claim comes from a judgment"))
     add("withdraw", lambda s, a: s.withdraw(a.name, a.reason),
         "Take back data or a claim, and see what loses support", name, arg("reason"))
     add("restore", lambda s, a: s.restore(a.name), "Undo a withdrawal", name)
-    add("remove", lambda s, a: s.remove(a.name, cascade=a.cascade),
+    add("remove", lambda s, a: s.remove_template(a.name) if a.template else s.remove(a.name, cascade=a.cascade),
         "Remove data or an operation", name,
+        arg("--template", action="store_true",
+            help="a template. Operations that use it keep it, but it gets no new ones"),
         arg("--cascade", action="store_true", help="also everything that needs it"))
     add("plan", lambda s, a: s.plan(*a.names, fresh=a.fresh),
         "Show what would run, without running it", names,

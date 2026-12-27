@@ -65,6 +65,6 @@ class StudyCase(unittest.TestCase):
 
     def threads_claim(self, **options):
         self.study.claim("no-threads", "Threads do not matter")
-        return self.study.cover(
-            "no-threads", "threads", template="solve", outputs=["solution"], ignore=True, **options
-        )
+        return self.study.ignore(**{
+            "input": "threads", "because": "no-threads", "template": "solve", "outputs": ["solution"],
+            "given": {"code": "solver.py"}, **options})

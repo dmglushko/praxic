@@ -30,8 +30,8 @@ work without opening the database.
 ### Equivalent versions
 
 You cannot say "the new solver gives the same solution as the old one" for just
-those two versions. A claim can only say that an input never matters, for every
-value it may get, or vouch for an input without allowing reuse.
+those two versions. A claim can only say that an output does not depend on an
+input, for every value it may get, or vouch for an input without allowing reuse.
 
 ### Slurm on a real cluster
 
@@ -41,6 +41,9 @@ hardware. Try a small study first.
 
 ## Describing work
 
+- **Wrong claims** are not detected. If two runs differ only in an ignored input and
+  give different results, Praxic does not say so. Compare them yourself with
+  `praxic run NAME --fresh` before you rely on such a claim.
 - **Forgotten inputs** are not detected if a command reaches them another way:
   through an absolute path, an installed library or the network.
 - **Programs that need a file name** are not detected. `{x:path}` calls the file `x`,

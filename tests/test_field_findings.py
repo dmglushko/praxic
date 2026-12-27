@@ -88,12 +88,12 @@ class Findings(StudyCase):
             with self.assertRaises(Error):
                 s.use("list", name="o", inputs={"code": "list.py", "parts/": wrong})
 
-    def test_a_folder_on_the_command_line_and_its_cover(self):
+    def test_a_folder_on_the_command_line_and_its_claim(self):
         self.folder("a.txt", "b.txt")
         self.text("use", "list", "--name", "l", "-i", "code=list.py", "-i", "parts/p=a.txt",
                   "-i", "parts/q=b.txt")
         self.text("claim", "fine", "The parts are right")
-        self.text("cover", "fine", "parts/", "--template", "list")
+        self.text("depend", "parts/", "--because", "fine", "--always", "--template", "list")
         self.text("run")
         self.assertEqual(self.read("l.out"), "p=a q=b")
         self.assertEqual(self.roots("l.out"), {"list.py", "fine"})
