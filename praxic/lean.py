@@ -236,6 +236,8 @@ def check(study, folder, *, proves=None):
     facts = {"lean": version, "project": _relative(study, folder),
              "seconds": round(time.monotonic() - start, 3)}
     with study.edit():
+        if spec and _render(study, spec) != generated.read_text():
+            raise Error("Something that the proofs use changed during the check. Try again")
         record = _Recorder(study, folder, sources, texts, imports, names, known, proves, facts)
         done = {t["name"]: record.theorem(t) for t in _lemmas_first(theorems, known)}
         gone = record.forget(before, done)

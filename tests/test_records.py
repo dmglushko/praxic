@@ -74,6 +74,68 @@ class TwoAtOnce(StudyCase):
         self.assertEqual(self.study.show("solution8")["run"]["inputs"]["threads"], "10")
         self.assertEqual(self.study.show("solution8"), self.other.show("solution8"))
 
+    def test_what_you_get_is_not_the_graph_itself(self):
+        s = self.study
+        with s.looking():
+            made = s.use("solve", name="new", inputs={"code": "solver.py", "matrix": "matrix", "threads": 1})
+            for inputs in (made["inputs"], s.show("new")["inputs"], s.listing()["operations"][-1]["inputs"],
+                           s.template_spec("solve")["inputs"], s.producer("new.solution")["inputs"]):
+                inputs["matrix"] = "solver.py"
+            s.data("matrix")["path"] = "solver.py"
+        self.assertEqual(s.listing(), self.other.listing())
+        s.run("new.solution")
+        self.assertEqual(s.read("new.solution"), b"A by 1")
+
+    def test_a_plan_is_not_applied_to_what_changed_since(self):
+        s = self.study
+        s.run()
+        s.value("solve8.threads", 4)
+        plan = s._plan()
+        self.assertIn("solution8", plan["reused"])
+        self.other.run("solution8", fresh=True)
+        newest = self.other.run_of("solution8")["id"]
+        s._reuse(plan)
+        self.assertEqual(self.other.run_of("solution8")["id"], newest)
+
+        s.value("solve8.threads", 8)
+        s.run()
+        s.value("solve8.threads", 4)
+        plan = s._plan()
+        self.other.remove("solve8", cascade=True)
+        self.other.use("solve", name="swapped", outputs={"timing": "solution8"},
+                       inputs={"code": "solver.py", "matrix": "matrix", "threads": 8})
+        s._reuse(plan)
+        self.assertEqual(self.state("solution8"), "not run")
+
+    def test_a_run_without_work_reports_the_latest_state(self):
+        self.study.run()
+        reuse = self.study._reuse
+
+        def late(plan):
+            reuse(plan)
+            self.other.withdraw("matrix", "Wrong")
+
+        with mock.patch.object(self.study, "_reuse", late):
+            self.assertFalse(self.study.run()["current"])
+
+    def test_imported_runs_survive_a_clean_during_a_look(self):
+        self.study.run()
+        with praxic.open_study(self.root / "sub", create=True) as here, praxic.open_study(self.root / "sub") as there:
+            here.import_study("..", "up")
+            with here.looking():
+                there.run("up/solution8", fresh=True)
+                there.clean()
+                self.assertEqual(here.show("up/solution8")["state"], "current")
+
+    def test_cleaning_spares_a_copy_that_is_being_written(self):
+        for name, age in ((".new-now", 0), (".new-old", 90000)):
+            path = self.study.blobs.directory / name
+            path.write_text("half")
+            os.utime(path, (praxic.store.time.time() - age,) * 2)
+        self.study.clean()
+        self.assertTrue((self.study.blobs.directory / ".new-now").exists())
+        self.assertFalse((self.study.blobs.directory / ".new-old").exists())
+
     def test_an_interrupted_load_is_repeated(self):
         self.other.value("more", 1)
         with mock.patch.object(self.study.records, "_add", side_effect=KeyboardInterrupt):

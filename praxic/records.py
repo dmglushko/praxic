@@ -10,11 +10,12 @@ the present contents in place of the names turns the first into the second, and
 comparing the two says whether a result is up to date.
 
 Declared records are held in memory and written through to SQLite, together with
-the operations that results came from. Three rules keep the memory right:
+the operations that results came from. Four rules keep the memory right:
 
 - Everything is loaded in one transaction, or loaded again.
 - What decides about a change is read inside ``edit``. It locks the database, and
   first takes in what others wrote.
+- Nobody outside gets a record itself, only a copy, see ``consistent``.
 - A method that only looks sees one state of the graph from beginning to end,
   see ``looking``. After a long wait it has to ask for a newer one.
 """
@@ -92,7 +93,8 @@ class Records:
         self.db = sqlite3.connect(path, timeout=30, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
-        self._depth = 0
+        self._depth = 0  # of blocks that look at one state
+        self._calls = 0  # of public methods, one inside another
         self._seen = None  # the version of the database that is in memory
         if self._version() == 0:
             with self.edit():
@@ -192,6 +194,8 @@ class Records:
             self._change("INSERT INTO data (name, kind) VALUES (?, ?)", name, fields["kind"])
             self.data[name] = {**dict.fromkeys(_DATA), "name": name, "because": {}, "about": "",
                                "rank": next(self._rank)}
+        if fields.get("run"):
+            self.run(fields["run"])  # keep it, someone else may clean it away
         if fields:
             values = [json.dumps(v) if k == "because" else v for k, v in fields.items()]
             self._change(f"UPDATE data SET {', '.join(f'{k} = ?' for k in fields)} WHERE name = ?", *values, name)
@@ -284,7 +288,7 @@ class Records:
 
 def _declared(name, does, inputs, outputs):
     return {"name": name, "does": does, "kind": "execute" if does.startswith(TEMPLATE) else does,
-            "inputs": inputs, "outputs": outputs}
+            "inputs": dict(inputs), "outputs": dict(outputs)}
 
 
 def _happened(row):
@@ -302,15 +306,26 @@ def change(method):
     return locked
 
 
+def _copy(value):
+    if isinstance(value, dict):
+        return {k: _copy(v) for k, v in value.items()}
+    return [_copy(v) for v in value] if isinstance(value, list) else value
+
+
 def consistent(cls):
-    """Make every public method see one state of the graph, whatever others write meanwhile."""
+    """Make every public method see one state of the graph, and return nothing that is part of it."""
     def wrap(method):
         @functools.wraps(method)
         def look(self, *args, **options):
-            if self.records._depth:
+            records = self.records
+            if records._calls:
                 return method(self, *args, **options)
-            with self.records.looking():
-                return method(self, *args, **options)
+            with records.looking():
+                records._calls += 1
+                try:
+                    return _copy(method(self, *args, **options))
+                finally:
+                    records._calls -= 1
         return look
 
     for name, method in list(vars(cls).items()):

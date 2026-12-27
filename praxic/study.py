@@ -499,6 +499,7 @@ class Study(Graph):
             "run": list(needed.values()),
             "wanted": wanted,
             "reused": found,
+            "before": {name: (self.producer(name), self.data(name)["run"]) for name in found},
             "unchanged": len(commands - changed - needed.keys()),
             "fresh": {self.producer(k)["name"] for k in goals if fresh and self.producer(k)},
         }
@@ -542,7 +543,8 @@ class Study(Graph):
     def _reuse(self, plan):
         with self.edit():
             for name, (run, because) in plan["reused"].items():
-                if self.producer(name) and self.records.run(run):  # else someone removed it since
+                known = name in self.records.data and (self.producer(name), self.data(name)["run"])
+                if known == plan["before"][name] and self.records.run(run):  # else someone changed it since
                     self.bind(name, run, because)
 
     def _needed(self, order, goals, settled, restore):
@@ -680,7 +682,6 @@ class Study(Graph):
             batch = self._batch(plan)
             start = time.monotonic()
             engine.work(batch, cores=cores, memory=memory)
-            self.records.refresh(now=True)
             report["seconds"] = round(time.monotonic() - start, 3)
             report["at_once"] = _most_at_once(engine.results(batch).values())
             part = self._import(batch)
@@ -689,6 +690,7 @@ class Study(Graph):
             report.update({k: part[k] for k in ("failed", "blocked")})
             if not part["failed"] and not part["unfinished"]:
                 shutil.rmtree(batch)
+        self.records.refresh(now=True)
         names = targets or [d for op in self.operations() for d in op["outputs"].values()]
         state = self.check(*names) if names else {"current": True, "problems": {}}
         return {**report, "current": state["current"], "problems": state["problems"]}
@@ -861,7 +863,7 @@ class Study(Graph):
         """
         check_name(prefix)
         source = Path(folder) if Path(folder).is_absolute() else self.root / folder
-        with Study(source) as other:
+        with Study(source) as other, other.looking():
             if other.root == self.root:
                 raise Error("A study cannot import itself")
             if engine.batches(other.home):
@@ -1207,10 +1209,18 @@ class Study(Graph):
                     keep |= {split(k)[0] for k in (*run["inputs"].values(), *run["outputs"].values())}
             freed = 0
             for path in self.blobs.directory.glob("*"):
-                if path.name not in keep:
+                if path.name not in keep and not _being_written(path):
                     freed += path.stat().st_size
                     path.unlink()
         return {"runs": runs, "bytes": freed}
+
+
+def _being_written(path):
+    """Whether another process may still be writing this copy. After a day it is a leftover."""
+    try:
+        return path.name.startswith(".new-") and time.time() - path.stat().st_mtime < 86400
+    except FileNotFoundError:
+        return True
 
 
 def _most_at_once(results):

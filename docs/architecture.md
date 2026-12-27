@@ -70,11 +70,12 @@ template or one operation:
 | `marked` | 1 if `use` wrote it for an input marked with `irrelevant` |
 
 Declared records, rules and the operations that results came from are held in memory
-and written through to SQLite in the same transaction. Three rules keep memory right:
+and written through to SQLite in the same transaction. Four rules keep memory right:
 
 - All of it is loaded in one transaction, or loaded again.
 - What decides about a change is read inside `edit`, which locks the database and
   first takes in what other processes wrote.
+- What a public method returns is a copy.
 - A public method sees one state of the graph from beginning to end. After a long wait,
   such as running commands, it has to ask for a newer one with `refresh(now=True)`.
 

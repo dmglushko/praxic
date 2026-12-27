@@ -246,6 +246,11 @@ or three types should be enough, but not how. This is an attempt, on the branch
 - **Digests of files are in a database of their own**, `digests.db`. It is only a
   cache and can be deleted. In the study, looking at it would count as a change.
 
+Neon judged three versions. After the last one it called three types the right
+number, and would merge once four regressions were fixed. They are fixed, but it
+has not looked at those fixes. A template still needs a prefix, `template NAME`, to
+share a table with other data.
+
 What it costs: SQLite no longer refuses a reference to data that is not there, so
 `Graph` has to. Opening a study reads the whole declared graph, about 0.2 seconds for
 20,000 operations. The code is hardly shorter.

@@ -1,6 +1,7 @@
 import os
 import shutil
 import unittest
+from unittest import mock
 
 from praxic import Error, lean
 from tests.helpers import StudyCase
@@ -98,6 +99,18 @@ theorem goal : accurate := by unfold accurate; have := error_eq; grind
         self.assertNotIn("small", names)
         self.assertNotIn("sensor", names)
         self.assertEqual(self.roots("accurate"), {"accurate"})
+
+    def test_an_input_that_changes_during_the_check(self):
+        compile, s = lean._compile, self.study
+
+        def slow(*args):
+            found = compile(*args)
+            s.value("error", 999)
+            return found
+
+        with mock.patch.object(lean, "_compile", slow), self.assertRaisesRegex(Error, "changed during the check"):
+            s.lean_check("proof")
+        self.assertEqual(s.show("accurate")["state"], "assumed")
 
     def test_a_theorem_that_is_gone_can_still_be_a_reason(self):
         s = self.study
