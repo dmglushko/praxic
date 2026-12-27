@@ -39,5 +39,12 @@ wrote down beforehand.
 The manager sends problems with Praxic to a maintainer. The maintainer tests
 each fix and installs the same version on the laptop and cluster. Jobs already
 running finish with their original version. The agents collect their results
-and continue the study with the new one. The manager combines their evidence
-and reports which predictions held.
+and continue the study with the new one.
+
+When an agent finishes a change or a piece of research, a second agent who
+took no part in it judges whether it makes sense and what might have been
+overlooked. An honest agent can report everything correctly and still be
+wrong. The reviewer copies the author's study, runs `verify` and `check`,
+then uses `trace` to find the evidence behind each number. This is how I
+want the agents to work, in line with [R21](decisions.md#r21-praxic-does-not-prescribe-how-to-do-research-2026-12-27).
+The manager combines the reviewed evidence and reports which predictions held.
