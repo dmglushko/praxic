@@ -219,6 +219,9 @@ reasoning is an input that nothing produces, so traces show it as the
 assumption. When the evidence changes, the claim needs review. Look at it again,
 then use `praxic confirm CLAIM --who NAME` or judge with new reasoning.
 
+Keep failed attempts, or say in the reasoning how many there were. The best of twenty
+variants is weaker evidence than the only one you tried, and nobody else can see that.
+
 A claim cannot support itself. For the results that serve as its evidence it does
 not count, and they are listed under `evidence_kept_exact`. If such a result
 was reused thanks to the claim, using it as evidence puts it out of date. It has
