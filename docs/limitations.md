@@ -88,6 +88,9 @@ limits on CPUs, memory and concurrent jobs per user.
   node per command, a certain host, or the node that holds an earlier output.
 - **Different job sizes** need separate submissions. Every job of one `submit`
   has the same size.
+- **Old workers** did not record which requested environment variables they
+  passed on. Inspect the job script and logs of a format 9 batch and repeat
+  with `--fresh` if a different checkout might have supplied the worker.
 - **Lost submission replies** can require intervention if Slurm has no
   unique matching job or accounting is unavailable. Follow the
   [recovery steps](../praxic/guide.md#recovering-an-interrupted-submission)

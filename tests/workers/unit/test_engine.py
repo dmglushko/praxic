@@ -6,6 +6,8 @@ import sys
 import threading
 import time
 import unittest
+from contextlib import chdir
+from pathlib import Path
 from unittest import mock
 
 from praxic import Error, open_study
@@ -324,6 +326,69 @@ class Slurm(SlurmCase):
         with mock.patch.dict(os.environ, OTHER="hidden", CMAKE_PREFIX_PATH="/wrong"):
             self.finish(s.submit()["batch"])
         self.assertEqual(s.read("build.o"), b"/lib1:/lib2|/opt|\n")
+
+    def test_worker_launch_pins_the_interpreter_and_ignores_a_checkout_in_the_working_directory(self):
+        s = self.study
+        s.template("t", ["sh", "-c", 'echo "$TOOLS" > {o}'], outputs=["o"], env={"TOOLS": "/declared"})
+        s.use("t", name="build")
+        self.write("praxic/__init__.py", 'raise RuntimeError("wrong Praxic")')
+        executable = Path(sys.executable)
+        current = self.root / "current"
+        current.symlink_to(executable.parent)
+        (self.home / "sbatch").write_text("#!/bin/sh\necho 41\n")
+        (self.home / "squeue").write_text("#!/bin/sh\nexit 0\n")
+        db = s.records.db
+        db.execute("PRAGMA user_version=9")
+        with mock.patch.object(sys, "executable", str(current / executable.name)):
+            batch = s.submit()["batch"]
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
+        current.unlink()
+        with chdir(self.root):
+            subprocess.run(["sh", s.home / "batches" / batch / "job.sh"], check=True, timeout=15)
+        self.assertEqual(s.collect()[batch]["ran"], ["build"])
+        self.assertEqual(s.read("build.o"), b"/declared\n")
+        self.assertEqual(s.show("build.o")["run"]["env"], {"TOOLS": "/declared"})
+
+    def test_mismatched_execution_settings_reject_a_result_and_its_dependents(self):
+        s = self.study
+        s.template("t", ["sh", "-c", 'echo "$TOOLS" > {o}'], outputs=["o"], env={"TOOLS": "/declared"})
+        s.use("t", name="build")
+        s.template("copy", "cp {x:path} {o}", outputs=["o"])
+        s.use("copy", name="use", inputs={"x": "build.o"})
+        for key in ("env", "worker_format"):
+            batch = self.batch()
+            engine.work(batch)
+            path = batch / "results" / "0"
+            raw = json.loads(path.read_text())
+            raw["facts"][key] = {"TOOLS": "/wrong"} if key == "env" else 1
+            path.write_text(json.dumps(raw))
+            report = s.collect()[batch.name]
+            self.assertIn("environment", report["failed"]["build"]["error"])
+            self.assertEqual(report["blocked"], ["use"])
+            self.assertEqual(s.plan()["run"], ["build", "use"])
+
+    def test_queued_old_batch_can_finish_and_warns_about_missing_environment_information(self):
+        s = self.study
+        s.template("t", ["sh", "-c", 'echo "$TOOLS" > {o}'], outputs=["o"], env={"TOOLS": "/old"})
+        s.use("t", name="build")
+        batch = self.batch()
+        path = batch / "manifest.json"
+        manifest = json.loads(path.read_text())
+        self.assertNotIn("tasks", manifest)  # pre-format workers cannot read this
+        manifest["tasks"] = manifest.pop("commands")
+        del manifest["format"]
+        path.write_text(json.dumps(manifest))
+        engine.work(batch)
+        path = batch / "results" / "0"
+        raw = json.loads(path.read_text())
+        for key in ("env", "worker_format"):
+            del raw["facts"][key]
+        path.write_text(json.dumps(raw))
+        report = s.collect()[batch.name]
+        self.assertIn("older worker", report["warnings"][0])
+        self.assertEqual(report["ran"], ["build"])
+        self.assertEqual(s.read("build.o"), b"/old\n")
+        self.assertTrue(s.check()["current"])
 
     def test_partition_changes_warn_about_current_gpu_results_and_allow_a_fresh_run(self):
         self.commands("echo ok > {o}", 1, gpus=1)

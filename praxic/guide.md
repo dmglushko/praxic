@@ -402,6 +402,14 @@ those paths can change independently, so declare version information too.
 The submitting shell still supplies `PATH`, and the worker controls GPU
 visibility, thread limits, temporary storage and Slurm settings.
 
+Slurm jobs use the submitting Praxic installation even from a directory
+containing another checkout. Leave that installation in place. Workers record
+the settings they supplied in `praxic --json show RESULT` under `run.env`.
+For new batches, a missing or different record fails the command and blocks
+its dependents. Older queued batches can still finish. Collection warns about
+old commands that requested settings but did not record them. If in doubt,
+repeat the affected result with `--fresh` before relying on it.
+
 ### Measuring GPU performance
 
 `--partition` only places new work. It does not change the inputs. If a

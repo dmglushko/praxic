@@ -51,6 +51,12 @@ A batch is a directory under `.praxic/batches` with the commands, and one file
 per claim and result. Workers create these files with a hard link, which is
 atomic and also works on network filesystems. They never open the database.
 
+The batch format is separate from the study format. A new manifest stores
+its version and an ordered `commands` list. A client can collect old
+unversioned `tasks` while a worker that knows only `tasks` cannot start on
+a new manifest. Workers and collectors check the execution format and
+declared environment in each new command's result before relying on it.
+
 A worker owns cores, memory and GPUs. It takes ready commands that fit, stages
 their inputs in a new directory, pins them to cores and saves the outputs. A
 heartbeat shows that it is alive. When it stops, others take over its commands.

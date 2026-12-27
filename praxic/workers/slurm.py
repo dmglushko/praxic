@@ -60,8 +60,12 @@ def submit(
         raise Error("Submit operations on several nodes separately from the others")
     if minutes < 2 or jobs < 1:
         raise Error("Request at least one job of two minutes")
+    # Pin a moving venv directory, preserving its bin/python symlink. With
+    # -P the submission directory cannot shadow our package on PYTHONPATH.
+    executable = Path(sys.executable)
+    interpreter = python or str(executable.parent.resolve() / executable.name)
     worker = [
-        python or sys.executable, "-m", "praxic.workers", str(batch),
+        interpreter, "-P", "-m", "praxic.workers", str(batch),
         "--cores", str(size["cores"]), "--nodes", str(size["nodes"]),
         "--walltime", str(minutes * 60 - _MARGIN),
     ]

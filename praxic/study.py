@@ -949,6 +949,11 @@ class Study(Graph):
                         run = result["run"]
                         made = {p: d for p, d in made.items() if p in task["wanted"]}
                     else:
+                        if "format" not in manifest and task.get("env") and "env" not in result["facts"]:
+                            report.setdefault("warnings", []).append(
+                                f"An older worker did not record the environment for {name}. "
+                                "Check the toolchain or repeat the result with --fresh"
+                            )
                         run = self.record(
                             task["recipe"], result["inputs"], result["outputs"], result["facts"],
                             origin=f"{batch.name}/{name}", finished=result["finished"],

@@ -56,3 +56,13 @@ exact job name from the queue or accounting. A missing reply or an empty
 queue alone cannot prove rejection. Keep uncertain batches until resolved
 and check the queue for all selected batches before archiving any. Revisit
 if Slurm provides a request identifier with a definitive outcome.
+
+## R34. Pin the worker and check its execution settings (2026-12-27)
+
+A checkout in the submitting directory could take precedence over the
+requested worker and silently ignore template settings. Pin the installation,
+use Python's safe path option and require new results to record the worker
+format and the declared variables it supplied. Give new batches a separate
+format so an old worker cannot start them. Collect already queued old work
+with a warning when these settings are unknown. Revisit when no unversioned
+batches remain in use.
