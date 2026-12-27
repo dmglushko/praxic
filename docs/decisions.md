@@ -112,3 +112,24 @@ these choices.
   and reuse need no new rules.
 - **Import copies a study under a prefix.** Links to a live study would need its
   files and its version at every check. A copy keeps one database per study.
+
+## R13. Data is contents, and the template says path or value (2026-12-27)
+
+Data used to be a file or a JSON value, and that kind decided whether a command
+got a file name or the contents. The digest did not show the difference. A value
+`4` and a file containing `4` counted as the same input although the command saw
+other arguments, so Praxic could reuse a wrong result.
+
+Now all contents are files, some of them kept by Praxic, and the template says
+`{name}` for a path or `{name:value}` for the contents. This follows `path` and
+`val` in Nextflow. As a consequence, results can be passed as values.
+
+We rejected types such as numbers and text. Praxic would have to parse contents
+that only the program needs to understand. The number of cores is the one
+exception, because Praxic reserves them. A path is the default, because most
+inputs are files and a forgotten `:value` usually fails at once.
+
+The extension of an automatic file name is part of the recipe. We rejected
+dropping it, because compilers and some libraries depend on it.
+
+Studies of format 1 cannot be opened. Run their script again.

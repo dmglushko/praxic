@@ -34,7 +34,7 @@ def compute(s):
                     "width": 0.1, "ends": 20.0}, about="SI units and °C")
     s.value("limit", 80, about="°C, from the data sheet")
 
-    s.template("solve", "python3 {code} {rod} {panels} {threads} {solution} {timing}",
+    s.template("solve", "python3 {code} {rod} {panels:value} {threads:value} {solution} {timing}",
                inputs={"rod": "rod.json"},
                outputs={"solution": "solution.json", "timing": "timing.json"},
                resources={"cores": "threads", "seconds": 600})

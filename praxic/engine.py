@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import secrets
 import shutil
 import signal
@@ -25,8 +26,9 @@ from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .store import Blobs, Error, digest, dumps, hash_file
+from .store import Blobs, Error, argument, digest, dumps, hash_file
 
+HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input}, {input:value} or {output} in a command
 LEASE = 60  # seconds without a heartbeat before others take over
 IDLE = 120  # seconds a spare worker waits for commands that others may release
 ATTEMPTS = 3  # starts of one command before a vanishing worker counts as a failure
@@ -35,6 +37,11 @@ THREAD_VARIABLES = (
     "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLIS_NUM_THREADS",
     "NUMEXPR_NUM_THREADS", "NUMBA_NUM_THREADS", "RAYON_NUM_THREADS", "JULIA_NUM_THREADS",
 )
+
+
+def fill(part, words):
+    """Replace every ``{name}`` or ``{name:value}`` that has a word."""
+    return HOLE.sub(lambda m: words.get(m[1].partition(":")[0], m[0]), part)
 
 
 def reuse_key(recipe, inputs, ignored):
@@ -345,8 +352,7 @@ class Worker:
     def _run(self, name, cpus, devices):
         task = self.tasks[name]
         inputs = {
-            port: ref.get("blob") or self.results[ref["task"]]["outputs"][ref["output"]]
-            for port, ref in task["inputs"].items()
+            port: self._key(ref) for port, ref in task["inputs"].items()
         }
         known = self.reuse.get(reuse_key(task["recipe"], inputs, task["ignored"]))
         if known and not task["fresh"]:
@@ -361,9 +367,13 @@ class Worker:
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
+    def _key(self, ref):
+        """The digest of a stored copy, or of what another command made."""
+        return ref.get("blob") or self.results[ref["task"]]["outputs"][ref["output"]]
+
     def _execute(self, name, task, inputs, folder, cpus, devices):
         for target, ref in task["stage"].items():
-            key = ref.get("blob") or self.results[ref["task"]]["outputs"][ref["output"]]
+            key = self._key(ref)
             path = folder / target
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(self.blobs.path(key), path)
@@ -371,7 +381,11 @@ class Worker:
                 raise Error(f"The stored copy of {target} is damaged")
         for target in task["outputs"].values():
             (folder / target).parent.mkdir(parents=True, exist_ok=True)
-        program, argv = task["program"], list(task["argv"])
+        # Only now are all values known. Some are the results of other commands.
+        words = {p: argument(self.blobs.read(self._key(ref)), ref["name"])
+                 for p, ref in task["values"].items()}
+        program = task["program"]
+        argv = [fill(part, {**task["names"], **words}) for part in task["argv"]]
         if program in task["stage"]:
             program = str(folder / program)
             os.chmod(program, 0o755)

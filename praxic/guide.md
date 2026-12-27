@@ -10,7 +10,9 @@ and what to do next.
 
 ## The idea
 
-- **Data** is a file, a JSON value or a claim. A claim is a statement.
+- **Data** is a name with contents. The contents are a file of yours, a small file
+  that Praxic keeps, or the result of an operation. A **claim** is data that
+  makes a statement.
 - An **operation** turns data into other data. There are three kinds: a command,
   a judgment by a person or an agent, and a Lean proof.
 - An **assumption** is data that no operation produces. Code, parameters and
@@ -22,7 +24,7 @@ and what to do next.
 praxic init
 praxic file solver.py
 praxic file matrix data/matrix.txt
-praxic template solve "python3 {code} {matrix} {threads} {solution}" -o solution
+praxic template solve "python3 {code} {matrix} {threads:value} {solution}" -o solution
 praxic use solve -i code=solver.py -i matrix=matrix -i threads:=4 -o solution=solution-4
 praxic run
 praxic read solution-4
@@ -30,8 +32,25 @@ praxic read solution-4
 
 A **template** says how to run something, as you would type it in a terminal.
 Each `{name}` that is not an output is an input. `praxic use` creates a real
-operation from it. `name=data` uses existing data and `name:=json` makes a new
-value.
+operation from it. `name=data` uses existing data and `name:=json` makes new data
+with these contents.
+
+The template also says how the command gets each input:
+
+| In the command | The command gets |
+| --- | --- |
+| `{matrix}` | A **path**: the name of a file with the contents |
+| `{threads:value}` | A **value**: the contents themselves, as text |
+
+Here it runs `python3 code.py matrix.txt 4 solution`. Any data can be passed
+either way, also a result as a value. Praxic does not look at what a value means.
+It drops one line break at the end, and refuses contents that are not text or
+are too large for a command line.
+
+To share a setting, give it a name with `praxic value threads 4` and use
+`-i threads=threads`. After `praxic value threads 8`, everything that uses it is
+out of date. If you prefer to edit a file, `praxic file threads threads.txt`
+works the same.
 
 Several operations can share a template, and an operation can use results that do
 not exist yet. Declaring something again under the same name replaces it, so you
@@ -50,10 +69,14 @@ Things to know about commands:
 - Absolute paths and installed libraries are not checked. Traces list the
   programs and machines under `environment_not_declared`.
 - Outputs are single files. Pack a directory into an archive.
-- `-o plot=plot.png` sets the file name of an output.
+- `-o plot=plot.png` sets the file name of an output, and `-i mesh=mesh.json` that
+  of an input. Otherwise an input is called like its slot, with the extension of
+  the file it comes from. The command can notice the extension, so the same
+  contents with another one are computed again.
 - `-r cores=4` reserves resources: `cores`, `memory` in MiB, `gpus`, `nodes`,
   `ranks` per node, and `seconds` as the time limit (one hour by default).
-  `-r cores=threads` takes the amount from the input `threads`. Changing the
+  `-r cores=threads` takes the amount from the input `threads`, which must then
+  contain a whole number and cannot be a result. Changing the
   cores, GPUs, nodes or ranks of a template puts its results out of date, because
   the command can notice them. More memory or time does not.
 - An input that ends in a slash is a **folder of files**. With `{parts/}` in the

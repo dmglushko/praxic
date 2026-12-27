@@ -13,26 +13,30 @@ import time
 from collections import defaultdict
 from contextlib import contextmanager
 from graphlib import CycleError, TopologicalSorter
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .store import Blobs, Error, digest, dumps, hash_file
 
-VERSION = 1
+VERSION = 2
 SCHEMA = """
+-- Data is a name and contents. The contents are a file of the researcher at
+-- `path`, or a stored copy named `content`, or they come from an operation.
 CREATE TABLE data (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
-    kind TEXT NOT NULL CHECK (kind IN ('file', 'value', 'claim')),
-    path TEXT,       -- a file without a producer
-    value TEXT,      -- JSON of a value, or the statement of a claim
+    kind TEXT NOT NULL CHECK (kind IN ('file', 'claim')),
+    path TEXT,
+    content TEXT,    -- digest of a stored copy. For a claim, of its statement
     lean TEXT,       -- optional Lean proposition of a claim
     about TEXT NOT NULL DEFAULT '',
-    withdrawn TEXT   -- the reason, or NULL
+    withdrawn TEXT,  -- the reason, or NULL
+    CHECK (path IS NULL OR content IS NULL)
 ) STRICT;
 CREATE TABLE template (
     name TEXT PRIMARY KEY,
     argv TEXT NOT NULL,
-    inputs TEXT NOT NULL,     -- {input: file name in the run directory, or null}
+    inputs TEXT NOT NULL,     -- {input: path, value or hidden}, how the command gets it
+    files TEXT NOT NULL,      -- {input: file name in the run directory}, where fixed
     outputs TEXT NOT NULL,    -- {output: file name}
     resources TEXT NOT NULL,
     about TEXT NOT NULL DEFAULT ''
@@ -127,10 +131,10 @@ def text_of(value):
     return value if isinstance(value, str) else dumps(value)
 
 
-def content_of(row):
-    """The bytes of a value or a claim. A claim includes its formal statement."""
-    text = text_of(json.loads(row["value"]))
-    return f"{text}\n{row['lean']}" if row["lean"] else text
+def slot_of(ports, port):
+    """The template's input behind a port: ``parts/a`` belongs to the folder ``parts/``."""
+    folder = port.partition("/")[0] + "/"
+    return port if port in ports or folder not in ports else folder
 
 
 def check_name(name):
@@ -210,6 +214,10 @@ class Graph:
         """Declare data, or change what is declared under the same name."""
         check_name(name)
         fields = {k: v for k, v in fields.items() if v is not None}
+        if "path" in fields:
+            fields["content"] = None
+        elif "content" in fields:
+            fields["path"] = None
         with self.edit():
             old = self._find(name)
             if old is None:
@@ -220,8 +228,9 @@ class Graph:
                 raise Error(f"{name!r} is already a {old['kind']}")
             elif kind != "claim" and self.producer(old["id"]):
                 raise Error(f"{name!r} is produced by an operation")
-            for key, value in fields.items():
-                self.db.execute(f"UPDATE data SET {key} = ? WHERE name = ?", (value, name))
+            if fields:
+                changes = ", ".join(f"{key} = ?" for key in fields)
+                self.db.execute(f"UPDATE data SET {changes} WHERE name = ?", (*fields.values(), name))
         return name
 
     def file(self, name, path=None, *, about=None):
@@ -244,13 +253,24 @@ class Graph:
         return os.path.relpath(full, self.root)
 
     def value(self, name, value, *, about=None):
-        return self._put(name, "value", value=dumps(value), about=about)
+        """A small file that Praxic keeps: a string as it is, anything else as JSON."""
+        check_name(name)
+        return self._put(name, "file", content=self.blobs.put(text_of(value)), about=about)
+
+    def contents(self, row, limit=None):
+        """The contents of data that Praxic keeps, as text to show or None if they are lost."""
+        try:
+            with open(self.blobs.path(row["content"]), "rb") as source:
+                return source.read(limit).decode(errors="replace")
+        except FileNotFoundError:
+            return None
 
     def claim(self, name, text, *, lean=None, about=None):
         """A statement. It is an assumption until a judgment or a proof produces it."""
         if not isinstance(text, str) or not text.strip():
             raise Error("A claim needs a statement")
-        return self._put(name, "claim", value=dumps(text), lean=lean, about=about)
+        check_name(name)
+        return self._put(name, "claim", content=self.blobs.put(text), lean=lean, about=about)
 
     def withdraw(self, name, reason):
         if not reason or not reason.strip():
@@ -331,7 +351,7 @@ class Graph:
             maker = self.producer(row["id"])
             if maker:
                 raise Error(f"{target!r} is already produced by {maker['name']!r}")
-            if row["path"]:
+            if row["path"] or row["kind"] == "file" and row["content"]:
                 raise Error(f"{target!r} is an existing file. Choose another name for the output")
             self.db.execute("INSERT INTO output VALUES (?, ?, ?)", (row["id"], op, port))
         for row in known.values():
@@ -569,10 +589,10 @@ class Graph:
 
     def _brief(self, row):
         result = {"name": row["name"], "kind": row["kind"]}
-        if row["kind"] == "file":
+        if row["path"]:
             result["path"] = row["path"]
         else:
-            result["value"] = json.loads(row["value"])
+            result["contents"] = self.contents(row)
         for key in ("about", "withdrawn"):
             if row[key]:
                 result[key] = row[key]
@@ -646,10 +666,13 @@ class Graph:
         """The digest of the current bytes, or None if there are none yet."""
         if row["path"]:
             return self._file_digest(row["path"])
-        if self.producer(row["id"]) and row["kind"] != "claim":
-            run = self.run_of(row["id"])
-            return run and run["digest"]
-        return digest(content_of(row))
+        if row["kind"] == "claim" and row["lean"]:  # its formal statement counts too
+            text = self.contents(row)
+            return text and digest(f"{text}\n{row['lean']}")
+        if row["content"]:
+            return row["content"]
+        run = self.run_of(row["id"])
+        return run and run["digest"]
 
     def _file_digest(self, path):
         full = self.root / path
@@ -680,15 +703,35 @@ class Graph:
         """What an operation does, apart from its inputs.
 
         Cores set the thread limits, and GPUs, nodes and ranks are visible to
-        the command too. Defaults are left out.
+        the command too. Defaults are left out. So are file names, except for
+        extensions that come from the data: the command sees those.
         """
         if op["kind"] != "execute":
             return op["kind"]
         spec = self.template_spec(op["template"])
         size = {k: spec["resources"].get(k, usual) for k, usual in _COUNTED.items()}
         size = {k: v for k, v in size.items() if v != _COUNTED[k]}
-        parts = [spec["argv"], spec["inputs"], spec["outputs"]]
-        return digest(dumps([*parts, size] if size else parts))
+        parts = [spec["argv"], spec["inputs"], spec["files"], spec["outputs"]]
+        return digest(dumps([*parts, self._extensions(op, spec), size]))
+
+    def _extensions(self, op, spec):
+        """{port: extension} for inputs whose file name in the run directory gets one."""
+        found = {}
+        for port, row in self.inputs(op["id"]).items():
+            slot = slot_of(spec["inputs"], port)
+            if spec["inputs"].get(slot) == "path" and (slot not in spec["files"] or slot != port):
+                suffix = self._suffix(row, self.producer(row["id"]))
+                if not port.endswith(suffix):
+                    found[port] = suffix
+        return found
+
+    def _suffix(self, row, source):
+        if row["path"]:
+            return PurePosixPath(row["path"]).suffix
+        if source and source["kind"] == "execute":
+            spec = self.template_spec(source["template"])
+            return PurePosixPath(spec["outputs"][source["port"]]).suffix
+        return ""
 
     def template_spec(self, name):
         row = self._one("SELECT * FROM template WHERE name = ?", name)
@@ -697,7 +740,7 @@ class Graph:
         return {
             "name": name,
             "about": row["about"],
-            **{k: json.loads(row[k]) for k in ("argv", "inputs", "outputs", "resources")},
+            **{k: json.loads(row[k]) for k in ("argv", "inputs", "files", "outputs", "resources")},
         }
 
     def differences(self, key, op, run):
@@ -715,17 +758,11 @@ class Graph:
                     {
                         "changed": row["name"],
                         "used": self._show_digest(run["inputs"].get(edge["port"])),
-                        "now": self._show(row, now),
+                        "now": self._show_digest(now),
                     }
                 )
         found += [{"changed": p, "now": "no longer an input"} for p in run["inputs"].keys() - ports]
         return found
-
-    def _show(self, row, key):
-        """The present content of data, as short as a digest."""
-        if row["kind"] == "value" and len(text := content_of(row)) <= 40:
-            return text
-        return self._show_digest(key)
 
     def _show_digest(self, key):
         """Short values are easier to read than their digests."""
@@ -765,6 +802,8 @@ class Graph:
         if op is None:
             if row["path"] and self.digest_of(row) is None:
                 return {"state": MISSING, "reasons": [{"missing": row["path"]}]}
+            if row["content"] and not self.blobs.has(row["content"]):
+                return {"state": MISSING, "reasons": [{"lost": row["name"]}]}
             return {"state": ASSUMED if row["kind"] == "claim" else CURRENT, "reasons": []}
         run = self.run_of(key)
         reasons = self.differences(key, op, run) if run else []
@@ -823,7 +862,7 @@ class Graph:
         return {
             "data": [
                 {**self._brief(r), **({"from": p["name"]} if (p := self.producer(r["id"])) else {})}
-                if not (r["kind"] == "file" and r["path"] is None)
+                if r["path"] or r["content"]
                 else {"name": r["name"], "kind": "file", "from": self.producer(r["id"])["name"]}
                 for r in self._all("SELECT * FROM data ORDER BY id")
             ],

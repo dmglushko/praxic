@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 _CHUNK = 1 << 20
+_ARGUMENT = 128 * 1024 - 1  # the longest argument Linux accepts
 
 
 class Error(ValueError):
@@ -22,6 +23,19 @@ def dumps(value):
         )
     except (TypeError, ValueError) as exc:
         raise Error(f"Expected a JSON value: {exc}") from None
+
+
+def argument(data, name):
+    """Contents as text for a command line, without the line break that ends most files."""
+    if len(data) > _ARGUMENT:
+        raise Error(f"{name!r} is too large to pass as a value. Pass it as a path")
+    try:
+        text = data.decode()
+    except UnicodeDecodeError:
+        text = "\0"
+    if "\0" in text:
+        raise Error(f"{name!r} is not text, so it cannot be passed as a value. Pass it as a path")
+    return text.removesuffix("\n").removesuffix("\r")
 
 
 def digest(data):

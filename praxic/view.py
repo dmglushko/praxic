@@ -3,8 +3,6 @@
 import json
 from pathlib import Path
 
-from .graph import content_of
-
 _PAGE = Path(__file__).with_name("view.html")
 _LIMIT = 400
 
@@ -17,13 +15,14 @@ def model(study):
     nodes, edges, outputs = [], {}, {}
     for row in rows:
         maker, run = study.producer(row["id"]), study.run_of(row["id"])
-        text = content_of(row)[:_LIMIT] if row["kind"] != "file" else ""
+        text = (study.contents(row, _LIMIT) or "") if row["content"] else ""
         if maker and row["kind"] == "file" and run and study.blobs.has(run["digest"]):
             text = _preview(study, run["digest"])
         nodes.append({
             "id": row["name"], "type": "data", "kind": row["kind"], "text": text,
             "about": row["about"], "root": maker is None, **states[row["id"]],
             **({"path": row["path"]} if row["path"] else {}),
+            **({"kept": True} if row["kind"] == "file" and row["content"] else {}),
             **({"run": _run(study, row["id"], run)} if run else {}),
         })
     for op in study._all("SELECT * FROM operation ORDER BY id"):

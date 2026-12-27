@@ -48,10 +48,15 @@ class Declaring(StudyCase):
                 "code": "solver.py", "matrix": "matrix", "threads": 1, "extra": 2}),
             lambda: s.use("missing", name="n"),
             lambda: s.value("two words", 1),
-            lambda: s.value("matrix", 1),
             lambda: s.value("solve4", 1),
             lambda: s.file("nowhere.txt"),
             lambda: s.template("t", "run {a}", outputs=[]),
+            lambda: s.template("t", "run {a:text} {o}", outputs=["o"]),
+            lambda: s.template("t", "run {a} {a:value} {o}", outputs=["o"]),
+            lambda: s.template("t", "run {o:value}", outputs=["o"]),
+            lambda: s.template("t", "run {a/:value} {o}", outputs=["o"]),
+            lambda: s.template("t", "{a:value} {o}", outputs=["o"]),
+            lambda: s.template("t", "run {a:value} {o}", outputs=["o"], inputs={"a": "a.txt"}),
             lambda: s.template("t", "run {a}", outputs={"o": "../o"}),
             lambda: s.template("t", "run {a} {o}", outputs=["o"], resources={"cores": "b"}),
             lambda: s.template("t", "run {a} {o}", outputs=["o"], resources={"cores": 0}),
@@ -153,7 +158,7 @@ class States(StudyCase):
         s = self.study
         s.value("a", 1)
         s.claim("fine", "It is fine")
-        s.template("t", "sh -c {script}", outputs=["o"], inputs={"a": "a", "why": None})
+        s.template("t", "sh -c {script:value}", outputs=["o"], inputs={"a": "a", "why": None})
         s.value("script", "cp a o")
         s.use("t", inputs={"a": "a", "why": "fine", "script": "script"}, outputs={"o": "out"})
         s.run()

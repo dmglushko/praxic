@@ -89,7 +89,7 @@ def _render(study, spec):
         row = study.data(name)
         note = f"/-- `{source}`"
         if row["kind"] == "claim":
-            text = json.loads(row["value"]).replace("-/", "- /")
+            text = study.read(name).decode().replace("-/", "- /")
             lines.append(f"{note}: {text} -/")
             if row["lean"]:
                 lines.append(f"def {alias} : Prop := {row['lean']}")

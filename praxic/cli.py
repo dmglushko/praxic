@@ -10,7 +10,7 @@ from . import __version__, text
 from .store import Error
 from .study import open_study
 
-PAIRS = "NAME=DATA uses existing data, NAME:=JSON a new value"
+PAIRS = "NAME=DATA uses existing data, NAME:=JSON makes new data with these contents"
 
 
 def _pairs(items, *, values=True):
@@ -74,7 +74,7 @@ def _parser():
     add("file", lambda s, a: s.file(a.name, a.path, about=a.about),
         "Declare an existing file, or say where it is now", name, arg("path", nargs="?"), about)
     add("value", lambda s, a: s.value(a.name, _json(a.value), about=a.about),
-        "Declare a JSON value", name, arg("value"), about)
+        "Declare data with these contents, given as JSON. Praxic keeps the file", name, arg("value"), about)
     add("claim", lambda s, a: s.claim(a.name, a.text, lean=a.lean, about=a.about),
         "State a claim. It is an assumption until something supports it",
         name, arg("text"), arg("--lean", help="the same statement in Lean"), about)
@@ -82,7 +82,7 @@ def _parser():
             a.name, a.run, outputs=_files(a.output), inputs=_files(a.input),
             resources=_amounts(a.resource), about=a.about or ""),
         "Describe how to run something",
-        name, arg("run", help="the command, with {input} and {output} in braces"),
+        name, arg("run", help="the command, with {input} for a path, {input:value} for contents, and {output}"),
         arg("--output", "-o", action="append", required=True, metavar="NAME[=FILE]"),
         arg("--input", "-i", action="append", metavar="NAME=[FILE]",
             help="an input the command does not name, or its file name"),

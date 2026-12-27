@@ -98,7 +98,7 @@ class Findings(StudyCase):
 
     def test_an_empty_name_means_no_file_in_python_too(self):
         self.study.template("t", "touch {o}", outputs=["o"], inputs={"campaign": ""})
-        self.assertEqual(self.study.template_spec("t")["inputs"], {"campaign": None})
+        self.assertEqual(self.study.template_spec("t")["inputs"], {"campaign": "hidden"})
 
     # Validity
 
@@ -172,7 +172,7 @@ class Findings(StudyCase):
 
     def test_a_run_says_what_overlapped(self):
         s = self.study
-        s.template("nap", ["sh", "-c", "sleep 0.5; echo {n} > {o}"], outputs=["o"])
+        s.template("nap", ["sh", "-c", "sleep 0.5; echo {n:value} > {o}"], outputs=["o"])
         for n in (1, 2):
             s.use("nap", name=f"nap{n}", inputs={"n": n})
         if len(os.sched_getaffinity(0)) > 1:
@@ -248,7 +248,9 @@ class Findings(StudyCase):
         copy.chmod(0o644)
         copy.write_text("other")
         self.assertIn("damaged", self.text("path", "solution4", code=2))
-        self.text("path", "solve4.threads", code=2)
+        self.assertEqual(Path(self.text("path", "solve4.threads").strip()).read_text(), "4")
+        self.study.claim("c", "It works")
+        self.text("path", "c", code=2)
 
     def test_saved_files_can_be_checked(self):
         self.solver()

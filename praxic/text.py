@@ -16,12 +16,14 @@ def _many(items, count, noun):
 
 def data_line(item):
     """One assumption: what it is, and its note."""
-    if item["kind"] == "file":
+    if "path" in item:
         line = item["name"] + ("" if item["path"] == item["name"] else f" ({item['path']})")
+    elif item["contents"] is None:
+        line = f"{item['name']} (its contents were deleted)"
     elif item["kind"] == "claim":
-        line = f"{item['name']}: \"{_short(item['value'])}\""
+        line = f"{item['name']}: \"{_short(item['contents'])}\""
     else:
-        line = f"{item['name']} = {_short(item['value'])}"
+        line = f"{item['name']} = {_short(item['contents'])}"
     if item.get("about"):
         line += f"  # {_short(item['about'])}"
     return line + ("  WITHDRAWN" if item.get("withdrawn") else "")
@@ -32,6 +34,8 @@ def reason_line(reason):
         return _short(reason["withdrawn"])
     if "missing" in reason:
         return f"no file at {reason['missing']}. If it moved: praxic file NAME PATH"
+    if "lost" in reason:
+        return "its stored contents were deleted. Declare it again"
     if "rests_on" in reason:
         return f"rests on {reason['rests_on']}, which is {reason['which_is']}"
     if "used" in reason:

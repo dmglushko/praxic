@@ -183,9 +183,9 @@ function drawNode(n, x, y, h) {
   if (op) return line(cut(n.kind === "execute" ? n.id : n.kind === "lean" ? "Lean" : "judgment", 21), 23, "");
   if (chip) {
     // "solve-80.panels" on top of solve-80 is just "panels".
-    const name = n.kind === "value" && n.id.startsWith(host.get(n.id) + ".") ? n.id.slice(host.get(n.id).length + 1)
+    const name = n.kept && n.id.startsWith(host.get(n.id) + ".") ? n.id.slice(host.get(n.id).length + 1)
       : n.id.endsWith(".reasoning") ? "“" + n.text : n.id;
-    return line(cut(n.kind === "value" && !name.startsWith("“") ? `${name} = ${n.text}` : name, 23), 13, "sub");
+    return line(cut(n.kept && !name.startsWith("“") ? `${name} = ${n.text}` : name, 23), 13, "sub");
   }
   line(cut(n.id, 20), 16, "");
   line(cut(bad ? n.state : n.path ? (n.path !== n.id ? n.path : "file") : n.text || n.kind, 23), 30, "sub");

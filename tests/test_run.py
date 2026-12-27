@@ -284,7 +284,7 @@ class Values(StudyCase):
     def test_values_reach_the_command_or_a_file(self):
         s = self.study
         s.value("text", "two words")
-        s.template("t", ["sh", "-c", "echo {a} {b} > {o}; cat config.json >> {o}"],
+        s.template("t", ["sh", "-c", "echo {a:value} {b:value} > {o}; cat config.json >> {o}"],
                    outputs=["o"], inputs={"config": "config.json"})
         s.use("t", inputs={"a": "text", "b": 1.5, "config": {"k": [1]}}, outputs={"o": "out"})
         s.run()
@@ -292,15 +292,120 @@ class Values(StudyCase):
         self.assertEqual(first, "two words 1.5")
         self.assertEqual(json.loads(second), {"k": [1]})
 
+    def echo(self, slot, *sources):
+        """Pass data to a command that shows its argument, and say whether it ran."""
+        self.study.template("echo", ["sh", "-c", "printf '<%s>' \"$1\" > {o}", "sh", slot],
+                            outputs=["o"])
+        found = []
+        for source in sources:
+            self.study.use("echo", name="e", inputs={"x": source}, outputs={"o": "shown"})
+            ran = self.study.run("shown")["ran"]
+            found.append((self.study.read("shown").decode(), bool(ran)))
+        return found
+
+    def four(self):
+        s = self.study
+        s.value("threads", 4)
+        s.value("panels", 4)
+        s.file(self.write("four.txt", "4"))
+        s.file(self.write("line.txt", "4\n"))
+
+    def test_a_value_is_the_contents_whoever_keeps_the_file(self):
+        self.four()
+        self.assertEqual(self.echo("{x:value}", "threads", "panels", "four.txt", "line.txt"),
+                         [("<4>", True), ("<4>", False), ("<4>", False), ("<4>", True)])
+
+    def test_a_path_is_a_file_name_whoever_keeps_the_file(self):
+        self.four()
+        s = self.study
+        s.file("four.csv", self.write("four.csv", "4"))
+        # The command sees the extension, so another one is another computation.
+        self.assertEqual(self.echo("{x}", "threads", "panels", "four.txt", "four.csv", "threads"),
+                         [("<x>", True), ("<x>", False), ("<x.txt>", True), ("<x.csv>", True),
+                          ("<x>", False)])
+
+    def test_path_and_value_never_share_a_result(self):
+        self.four()
+        self.assertEqual(self.echo("{x:value}", "threads"), [("<4>", True)])
+        self.assertEqual(self.echo("{x}", "threads"), [("<x>", True)])
+
+    def test_a_fixed_file_name_makes_the_origin_irrelevant(self):
+        self.four()
+        s = self.study
+        s.template("copy", "cp n.txt {o}", outputs=["o"], inputs={"n": "n.txt"})
+        for source, ran in (("threads", True), ("four.txt", False)):
+            s.use("copy", name="c", inputs={"n": source}, outputs={"o": "out"})
+            self.assertEqual(bool(s.run("out")["ran"]), ran)
+
+    def test_a_result_can_be_a_value(self):
+        s = self.study
+        s.value("n", 3)
+        s.template("twice", ["sh", "-c", "echo $((2 * {n:value})) > {o}"], outputs=["o"])
+        s.use("twice", name="a", inputs={"n": "n"}, outputs={"o": "six"})
+        s.use("twice", name="b", inputs={"n": "six"}, outputs={"o": "twelve"})
+        self.assertEqual(s.run()["failed"], {})
+        self.assertEqual(s.read("twelve"), b"12\n")
+        s.value("n", 5)
+        self.assertCountEqual(s.run()["ran"], ["a", "b"])
+        self.assertEqual(s.read("twelve"), b"20\n")
+
+    def test_what_cannot_be_a_value_is_refused(self):
+        s = self.study
+        s.template("t", "echo {x:value} {o}", outputs=["o"])
+        for name, data in (("binary", b"\xff\xfe"), ("zero", b"a\0b"), ("large", b"a" * 200_000)):
+            (self.root / name).write_bytes(data)
+            s.file(name)
+            with self.assertRaisesRegex(Error, f"'{name}' .*Pass it as a path"):
+                s.use("t", name="t1", inputs={"x": name})
+        # A result is only known later.
+        s.template("make", ["sh", "-c", "printf '\\377' > {o}"], outputs=["o"])
+        s.use("make", name="m", outputs={"o": "made"})
+        s.use("t", name="t1", inputs={"x": "made"})
+        self.assertIn("'made' is not text", s.run()["failed"]["t1"]["error"])
+
+    def test_data_can_move_between_your_file_and_a_kept_one(self):
+        self.four()
+        self.assertEqual(self.echo("{x:value}", "threads"), [("<4>", True)])
+        self.study.file("threads", "four.txt")
+        self.assertEqual(self.state("shown"), "current")
+        self.study.value("threads", 8)
+        self.assertEqual(self.state("shown"), "out of date")
+        self.assertEqual(self.echo("{x:value}", "threads"), [("<8>", True)])
+
+    def test_contents_survive_cleaning_and_their_loss_is_noticed(self):
+        s = self.study
+        s.value("unused", "keep me")
+        s.claim("c", "Something holds")
+        s.clean()
+        self.assertEqual(s.read("unused"), b"keep me")
+        self.assertEqual(s.read("c"), b"Something holds")
+        s.blobs.path(s.data("unused")["content"]).unlink()
+        self.assertEqual(self.state("unused"), "missing")
+        self.assertEqual(s.verify()["deleted"], ["unused"])
+        self.assertTrue(s.listing())
+        with self.assertRaisesRegex(Error, "Declare it again"):
+            s.read("unused")
+        s.value("unused", "keep me")
+        self.assertEqual(self.state("unused"), "current")
+
     def test_cores_from_an_input(self):
         s = self.study
-        s.template("t", ["sh", "-c", "echo $OMP_NUM_THREADS {n} > {o}; nproc >> {o}"],
+        s.template("t", ["sh", "-c", "echo $OMP_NUM_THREADS {n:value} > {o}; nproc >> {o}"],
                    outputs=["o"], resources={"cores": "n"})
         s.use("t", inputs={"n": 2}, outputs={"o": "out"})
         s.run()
         self.assertEqual(s.read("out").split(), [b"2", b"2", b"2"])
         with self.assertRaisesRegex(Error, "whole number"):
             s.use("t", inputs={"n": 1.5}, outputs={"o": "out2"})
+        s.file("two", self.write("two.txt", "2\n"))
+        s.use("t", inputs={"n": "two"}, outputs={"o": "out3"})
+        s.run("out3")
+        self.assertEqual(s.read("out3").split(), [b"2", b"2", b"2"])
+        self.write("two.txt", "many")
+        with self.assertRaisesRegex(Error, "cores must be a whole number.*'many'"):
+            s.run("out3")
+        with self.assertRaisesRegex(Error, "cannot wait for a result"):
+            s.use("t", inputs={"n": "out"}, outputs={"o": "out4"})
 
 
 if __name__ == "__main__":

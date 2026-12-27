@@ -2,7 +2,6 @@
 
 import json
 import os
-import re
 import shlex
 import shutil
 import time
@@ -16,12 +15,11 @@ from .graph import (
     REVIEW,
     Graph,
     check_name,
-    content_of,
-    text_of,
+    slot_of,
 )
-from .store import Error, digest, dumps, hash_file
+from .store import Error, argument, digest, dumps, hash_file
 
-_HOLE = re.compile(r"\{([^{}\s]+)\}")
+_HOLE = engine.HOLE
 _RESOURCES = {"cores": 1, "memory": 0, "gpus": 0, "nodes": 1, "ranks": 1, "seconds": 3600}
 
 
@@ -42,12 +40,6 @@ def _file_name(name):
     return name
 
 
-def _slot(ports, port):
-    """The template's input behind a port: ``parts/a`` belongs to the folder ``parts/``."""
-    folder = port.partition("/")[0] + "/"
-    return port if port in ports or folder not in ports else folder
-
-
 def _with_suffix(name, suffix):
     return name if name.endswith(suffix) else name + suffix
 
@@ -59,11 +51,15 @@ class Study(Graph):
         """Describe how to run something, without saying on what.
 
         ``command`` is what you would type in a terminal, with ``{name}`` for
-        each input and output. No shell interprets it. ``outputs`` names the
-        files it creates: a list, or ``{output: file name}``. ``inputs`` lists
-        what the command needs without naming it, as ``{input: file name}``,
-        and can fix the file name of one it does name. Give None instead of a
-        file name for an input that only tells runs apart, like a repetition.
+        each input and output. No shell interprets it. ``{name}`` is a path:
+        the command gets the name of a file. ``{name:value}`` is a value: the
+        command gets the contents of the data as text.
+
+        ``outputs`` names the files it creates: a list, or ``{output: file
+        name}``. ``inputs`` lists what the command needs without naming it, as
+        ``{input: file name}``, and can fix the file name of one it does name.
+        Give None instead of a file name for an input that only tells runs
+        apart, like a repetition. The command never sees it.
 
         An input whose name ends in a slash, like ``parts/``, is a folder of
         any number of files. The command sees the folder's name.
@@ -76,17 +72,20 @@ class Study(Graph):
             outputs = {o: o for o in outputs}
         if not outputs:
             raise Error("An operation needs at least one output")
-        holes = dict.fromkeys(h for a in argv for h in _HOLE.findall(a))
-        ports = {h: None for h in holes if h not in outputs} | dict(inputs or {})
-        ports = {p: (f.rstrip("/") if p.endswith("/") else f) if f else None for p, f in ports.items()}
+        ports = self._parameters(argv, outputs)
+        files = {p: f.rstrip("/") if p.endswith("/") else f for p, f in (inputs or {}).items() if f}
+        for port in inputs or ():
+            if port in files and ports.setdefault(port, "path") != "path":
+                raise Error(f"{port!r} is passed as a value, so it has no file name")
+            ports.setdefault(port, "hidden")
         for port in (*ports, *outputs):
             check_name(port)
             if "/" in port[:-1] or port in outputs and "/" in port:
                 raise Error(f"Invalid name {port!r}. Only a folder of inputs has a slash, at its end")
         if both := ports.keys() & outputs.keys():
             raise Error(f"Both an input and an output: {', '.join(sorted(both))}")
-        files = [_file_name(f) for f in (*outputs.values(), *ports.values()) if f is not None]
-        if len(set(files)) != len(files):
+        taken = [_file_name(f) for f in (*outputs.values(), *files.values())]
+        if len(set(taken)) != len(taken):
             raise Error("Two inputs or outputs share a file name")
         resources = dict(resources or {})
         for key, amount in resources.items():
@@ -98,22 +97,44 @@ class Study(Graph):
                 raise Error(f"{key} takes its amount from an unknown input {amount!r}")
         with self.edit():
             for op in self._all("SELECT * FROM operation WHERE template = ?", name):
-                used = {_slot(ports, p) for p in self.inputs(op["id"])}, self.outputs(op["id"]).keys()
+                used = {slot_of(ports, p) for p in self.inputs(op["id"])}, self.outputs(op["id"]).keys()
                 if used[0] != ports.keys() or not used[1] <= outputs.keys():
                     raise Error(f"{op['name']!r} uses other inputs or outputs of {name!r}")
             self.db.execute(
-                "INSERT INTO template VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET "
-                "argv = excluded.argv, inputs = excluded.inputs, outputs = excluded.outputs, "
+                "INSERT INTO template VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET "
+                "argv = excluded.argv, inputs = excluded.inputs, files = excluded.files, outputs = excluded.outputs, "
                 "resources = excluded.resources, about = excluded.about",
-                (name, dumps(argv), dumps(ports), dumps(outputs), dumps(resources), about),
+                (name, dumps(argv), dumps(ports), dumps(files), dumps(outputs), dumps(resources), about),
             )
         return name
+
+    @staticmethod
+    def _parameters(argv, outputs):
+        """How the command gets each input it names: as a path or as a value."""
+        ports = {}
+        for i, part in enumerate(argv):
+            for hole in _HOLE.findall(part):
+                port, _, way = hole.partition(":")
+                way = way or "path"
+                if way not in ("path", "value"):
+                    raise Error(f"{{{hole}}} is unclear. Write {{{port}}} for a path or {{{port}:value}}")
+                if port in outputs:
+                    if way == "value":
+                        raise Error(f"The output {port!r} is a file, so it cannot be a value")
+                    continue
+                if way == "value" and port.endswith("/"):
+                    raise Error(f"The folder {port!r} cannot be a value")
+                if way == "value" and i == 0:
+                    raise Error(f"The program cannot be a value. Start it with: env {{{hole}}} ...")
+                if ports.setdefault(port, way) != way:
+                    raise Error(f"{port!r} is both a path and a value. Choose one")
+        return ports
 
     def use(self, template, *, inputs=None, outputs=None, name=None):
         """Create a real operation: this template, on this data, producing that data.
 
         ``inputs`` names existing data. Anything that is not a string becomes
-        a value of its own, so ``{"threads": 8}`` works. An output left out
+        data of its own, so ``{"threads": 8}`` works. An output left out
         is called ``operation.output``. Using the same name again replaces
         the inputs, which puts the old results out of date.
 
@@ -126,7 +147,7 @@ class Study(Graph):
             if not outputs:
                 raise Error("Give the operation a name, or name its outputs")
             name = f"{template}:{next(iter(outputs.values()))}"
-        slots = {_slot(spec["inputs"], p) for p in inputs}
+        slots = {slot_of(spec["inputs"], p) for p in inputs}
         if missing := spec["inputs"].keys() - slots:
             raise Error(f"{template!r} also needs {', '.join(sorted(missing))}")
         if extra := (slots - spec["inputs"].keys()) | (outputs.keys() - spec["outputs"].keys()):
@@ -167,17 +188,13 @@ class Study(Graph):
         return found
 
     def _layout(self, op, spec):
-        """Where the inputs go: what each ``{name}`` stands for, and {port: file name}."""
-        mentioned = set(_HOLE.findall(" ".join(spec["argv"])))
+        """Where the paths go: the file name each ``{name}`` stands for, and {port: file name}."""
         names, files, owner = dict(spec["outputs"]), {}, {f: p for p, f in spec["outputs"].items()}
         for port, row in self.inputs(op["id"]).items():
-            slot = _slot(spec["inputs"], port)
-            target, folder = spec["inputs"][slot], slot.endswith("/")
-            if target is None and slot not in mentioned:
-                continue  # it only tells runs apart
-            if row["kind"] in ("value", "claim") and target is None and not folder:
-                names[port] = text_of(json.loads(row["value"]))
+            slot = slot_of(spec["inputs"], port)
+            if spec["inputs"][slot] != "path":
                 continue
+            target, folder = spec["files"].get(slot), slot.endswith("/")
             suffix = self._suffix(row, self.producer(row["id"]))
             if folder:
                 names[slot] = target or slot[:-1]
@@ -201,19 +218,31 @@ class Study(Graph):
             raise Error(f"{operation!r} is a {op['kind']}. Only commands can be cloned")
         given = dict(inputs or {})
         for port, row in self.inputs(op["id"]).items():
-            if port not in given and _slot(given, port) == port:
-                # A value made for this operation alone gets a copy of its own.
-                own = row["name"] == f"{operation}.{port}" and row["kind"] == "value"
-                value = json.loads(row["value"]) if own else None
-                given[port] = row["name"] if not own or isinstance(value, str) else value
+            if port not in given and slot_of(given, port) == port:
+                given[port] = row["name"]
+                if row["name"] == f"{operation}.{port}" and row["content"]:
+                    # Made for this operation alone, so the clone gets its own.
+                    text = self.read(row["name"]).decode()
+                    try:
+                        value = json.loads(text)
+                    except ValueError:
+                        continue
+                    if not isinstance(value, str) and dumps(value) == text:
+                        given[port] = value
         return self.use(op["template"], name=name, inputs=given, outputs=outputs)
 
     def _check_source(self, template, spec, port, row):
+        """Refuse at once what cannot work. Later contents are checked before they are used."""
+        made = row["kind"] != "claim" and not row["path"] and not row["content"]
         for key, amount in spec["resources"].items():
             if amount == port:
-                if row["kind"] != "value":
-                    raise Error(f"{template!r} takes {key} from {port!r}, so it must be a value")
-                _check_amount(key, json.loads(row["value"]))
+                if made:
+                    raise Error(f"{template!r} takes {key} from {port!r}, so it cannot wait for a result")
+                self._read_amount(key, row)
+        if spec["inputs"].get(port) == "value" and not made:
+            if row["path"] and not (self.root / row["path"]).is_file():
+                return
+            argument(self.read(row["name"]), row["name"])
 
     # Judgment ---------------------------------------------------------------
 
@@ -297,7 +326,11 @@ class Study(Graph):
             return known if self.blobs.has(known) else self.blobs.put_file(self.root / row["path"])
         if row["kind"] != "claim" and (run := self.run_of(row["id"])):
             return run["digest"]
-        return self.blobs.put(content_of(row))
+        if not self.blobs.has(row["content"]):
+            raise Error(f"The contents of {row['name']!r} were deleted. Declare it again")
+        if row["kind"] == "claim" and row["lean"]:
+            return self.blobs.put(f"{self.contents(row)}\n{row['lean']}")
+        return row["content"]
 
     def _reusable(self, recipe, output, wanted, ignored, index):
         """A run of the same recipe with the same inputs, apart from ignored ones."""
@@ -447,7 +480,7 @@ class Study(Graph):
         for op in plan["run"]:
             spec = self.template_spec(op["template"])
             names, files = self._layout(op, spec)
-            stage, counted, fixed = {}, {}, {}
+            stage, values, counted, fixed = {}, {}, {}, {}
             wanted = plan["wanted"][op["name"]]
             outs = [r["id"] for p, r in self.outputs(op["id"]).items() if p in wanted]
             ignored = {
@@ -466,20 +499,24 @@ class Study(Graph):
                     fixed[port] = ref["blob"]
                 if port in files:
                     stage[files[port]] = ref
+                elif spec["inputs"].get(port) == "value":
+                    values[port] = {**ref, "name": row["name"]}
                 counted[port] = ref
             recipe = self.recipe(op)
             if twin := twins.find(recipe, counted, frozenset(ignored)):
                 same[op["name"]] = twin
                 continue
             twins.add(op["name"], recipe, counted)
-            argv = [_HOLE.sub(lambda m, names=names: names.get(m[1], m[0]), a) for a in spec["argv"]]
             resources = {
                 key: self._amount(op, amount) if isinstance(amount, str) else amount
                 for key, amount in {**_RESOURCES, **spec["resources"]}.items()
             }
-            program = argv[0] if argv[0] in stage else self._program(op, argv[0])
+            program = engine.fill(spec["argv"][0], names)
+            if program not in stage:
+                program = self._program(op, program)
             tasks.append({
-                "name": op["name"], "program": program, "argv": argv, "stage": stage,
+                "name": op["name"], "program": program, "argv": spec["argv"],
+                "names": names, "values": values, "stage": stage,
                 "outputs": spec["outputs"], "inputs": counted, "ignored": sorted(ignored),
                 "wanted": wanted, "fresh": op["name"] in plan["fresh"],
                 "recipe": recipe, "resources": resources,
@@ -501,7 +538,18 @@ class Study(Graph):
 
     def _amount(self, op, port):
         """A resource whose amount is one of the inputs."""
-        return json.loads(self.inputs(op["id"])[port]["value"])
+        key = next(k for k, v in self.template_spec(op["template"])["resources"].items() if v == port)
+        return self._read_amount(key, self.inputs(op["id"])[port])
+
+    def _read_amount(self, key, row):
+        """The one place where Praxic has to understand a value."""
+        text = argument(self.read(row["name"]), row["name"])
+        try:
+            amount = json.loads(text)
+        except ValueError:
+            amount = text
+        _check_amount(key, amount)
+        return amount
 
     @staticmethod
     def _program(op, name):
@@ -511,14 +559,6 @@ class Study(Graph):
         if path is None:
             raise Error(f"{op['name']!r} runs {name!r}, which is not installed")
         return path
-
-    def _suffix(self, row, source):
-        if row["path"]:
-            return PurePosixPath(row["path"]).suffix
-        if source and source["kind"] == "execute":
-            spec = self.template_spec(source["template"])
-            return PurePosixPath(spec["outputs"][source["port"]]).suffix
-        return ""
 
     def run(self, *targets, fresh=False, cores=None, memory=None):
         """Bring results up to date on this machine. Runs only what is needed.
@@ -723,13 +763,15 @@ class Study(Graph):
             rows = other._all("SELECT * FROM data ORDER BY id")
             runs = {r["id"]: run for r in rows if (run := other.run_of(r["id"]))}
             lacking = set()
+            copies = {r["content"] for r in rows if r["content"]}
             for run in runs.values():
-                for key in {*run["inputs"].values(), *run["outputs"].values()}:
-                    if not self.blobs.has(key):
-                        if not other.blobs.has(key):
-                            lacking.add(key)
-                        elif self.blobs.put_file(other.blobs.path(key)) != key:
-                            raise Error(f"A stored copy in {other.root} is damaged. Run praxic verify there")
+                copies |= {*run["inputs"].values(), *run["outputs"].values()}
+            for key in copies:
+                if not self.blobs.has(key):
+                    if not other.blobs.has(key):
+                        lacking.add(key)
+                    elif self.blobs.put_file(other.blobs.path(key)) != key:
+                        raise Error(f"A stored copy in {other.root} is damaged. Run praxic verify there")
             with self.edit():
                 names = self._import_graph(other, prefix, rows, runs)
         old = [r[0] for r in self._all("SELECT name FROM data")
@@ -743,24 +785,24 @@ class Study(Graph):
 
         name_of = {r["id"]: renamed(r["name"]) for r in rows}
         for row in rows:
-            name, made = name_of[row["id"]], other.producer(row["id"])
+            name = name_of[row["id"]]
             if row["path"]:
                 path = Path(row["path"])
                 path = self._stored(other.root / path, path.is_absolute())
                 self._put(name, "file", path=path, about=row["about"])
-            elif made and row["kind"] == "file":
+            elif not row["content"]:
                 if self._find(name) is None:
                     self._put(name, "file")
             else:
-                self._put(name, row["kind"], value=row["value"], lean=row["lean"], about=row["about"])
+                self._put(name, row["kind"], content=row["content"], lean=row["lean"], about=row["about"])
             if row["withdrawn"]:
                 self.db.execute("UPDATE data SET withdrawn = ? WHERE name = ?", (row["withdrawn"], name))
         ids = {k: self.data(n)["id"] for k, n in name_of.items()}
         for row in other._all("SELECT * FROM template"):
-            self.db.execute("INSERT OR IGNORE INTO template VALUES (?, ?, ?, ?, ?, ?)",
+            self.db.execute("INSERT OR IGNORE INTO template VALUES (?, ?, ?, ?, ?, ?, ?)",
                             (renamed(row["name"]), *tuple(row)[1:]))
             self.db.execute(
-                "UPDATE template SET argv = ?, inputs = ?, outputs = ?, resources = ?, about = ? "
+                "UPDATE template SET argv = ?, inputs = ?, files = ?, outputs = ?, resources = ?, about = ? "
                 "WHERE name = ?", (*tuple(row)[1:], renamed(row["name"])))
         for op in other._all("SELECT * FROM operation ORDER BY id"):
             inputs = {p: name_of[r["id"]] for p, r in other.inputs(op["id"]).items()}
@@ -791,16 +833,18 @@ class Study(Graph):
     # Looking at results --------------------------------------------------------
 
     def read(self, name):
-        """The bytes of any data: a result, a file or a value."""
+        """The bytes of any data."""
         row = self.data(name)
         key = self.digest_of(row)
         if key is None:
             raise Error(f"{name!r} has no result yet" if not row["path"] else f"{name!r} is missing")
         if row["path"]:
             return (self.root / row["path"]).read_bytes()
-        if self.producer(row["id"]) and row["kind"] != "claim":
-            return self.blobs.read(key)
-        return text_of(json.loads(row["value"])).encode()
+        if row["content"]:
+            if not self.blobs.has(row["content"]):
+                raise Error(f"The contents of {name!r} were deleted. Declare it again")
+            return self.blobs.read(row["content"])
+        return self.blobs.read(key)
 
     def path(self, name):
         """A file with the bytes of a result, checked, to open or map without loading it.
@@ -881,8 +925,8 @@ class Study(Graph):
             }
         key, op = row["id"], self.producer(row["id"])
         result = {"data": name, "kind": row["kind"], **self.states([key])[key]}
-        if row["kind"] != "file":
-            result["value"] = json.loads(row["value"])
+        if row["content"]:
+            result["contents"] = self.contents(row)
         for field in ("path", "lean", "about"):
             if row[field]:
                 result[field] = row[field]
@@ -950,7 +994,7 @@ class Study(Graph):
             if not p or not q or p["kind"] != q["kind"] or p["port"] != q["port"]:
                 keys = self.digest_of(x), self.digest_of(y)
                 if None in keys or keys[0] != keys[1]:
-                    show = [f"{r['name']} ({self._show(r, k) or 'no result'})"
+                    show = [f"{r['name']} ({self._show_digest(k) or 'no result'})"
                             for r, k in zip((x, y), keys)]
                     found.append({"at": at or "result", "a": show[0], "b": show[1]})
                 continue
@@ -973,8 +1017,8 @@ class Study(Graph):
                 "same_content": None if None in keys else keys[0] == keys[1]}
 
     def verify(self):
-        """Read every copy behind the present results and compare it with its digest."""
-        copies = {}
+        """Read every copy that data or present results need and compare it with its digest."""
+        copies = {r["content"]: r["name"] for r in self._all("SELECT * FROM data WHERE content IS NOT NULL")}
         for row in self._all("SELECT d.id, d.name FROM result s JOIN data d ON d.id = s.data"):
             run = self.run_of(row["id"])
             copies.setdefault(run["digest"], row["name"])
@@ -999,7 +1043,7 @@ class Study(Graph):
             if now != used:
                 because = self._one("SELECT name FROM data WHERE id = ?", edge["follows"])["name"]
                 found.append({"input": row["name"], "used": self._show_digest(used),
-                              "asked": self._show(row, now), "because": because})
+                              "asked": self._show_digest(now), "because": because})
         return found
 
     def drop(self, *names):
@@ -1026,14 +1070,14 @@ class Study(Graph):
         return {"dropped": list(names), "bytes": size}
 
     def clean(self):
-        """Forget runs that no result comes from, and copies that no run mentions."""
+        """Forget runs that no result comes from, and copies that no run or data mentions."""
         if engine.batches(self.home):
             raise Error("Collect or cancel the unfinished batches first")
         with self.edit():
             runs = self.db.execute(
                 "DELETE FROM run WHERE id NOT IN (SELECT run FROM result)"
             ).rowcount
-            keep = set()
+            keep = {r[0] for r in self._all("SELECT content FROM data WHERE content IS NOT NULL")}
             for row in self._all("SELECT inputs, outputs FROM run"):
                 for part in row:
                     keep.update(json.loads(part).values())

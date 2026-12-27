@@ -46,7 +46,7 @@ class StudyCase(unittest.TestCase):
         s.file("solver.py")
         s.file("matrix", "matrix.txt")
         s.template(
-            "solve", "python3 {code} {matrix} {threads} {solution} {timing}",
+            "solve", "python3 {code} {matrix} {threads:value} {solution} {timing}",
             outputs=["solution", "timing"],
         )
         for n in threads:

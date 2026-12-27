@@ -12,6 +12,24 @@
 | `cli.py`, `text.py` | One command per method, and its short text |
 | `guide.md` | The guide, which `praxic guide` prints |
 
+## Data
+
+Data is a name with contents, and there are three places for the contents:
+
+| Contents | Stored in the graph |
+| --- | --- |
+| A file of the researcher | Its path. The present bytes count |
+| A small file that Praxic keeps, or the statement of a claim | The digest of a copy in `blobs` |
+| What an operation makes | Nothing. `result` and `run` lead to the digest |
+
+The place never matters to a run, which only knows digests. The template decides
+how a command gets each input: as a `path`, as a `value`, or not at all
+(`hidden`). That is part of the recipe. So is an extension that a file name takes
+from the data, because the command sees it.
+
+Values may be results of the same batch. So a worker completes the command just
+before it starts it, and checks then that each value is text.
+
 ## The graph
 
 `data`, `operation`, `input` and `output` describe the graph. Data has at most

@@ -129,7 +129,7 @@ class Workers(EngineCase):
         self.assertEqual(engine.results(batch), {})
 
     def test_results_survive_an_interrupted_launcher(self):
-        self.commands("test {n} = 0 || sleep 30; true > {o}", 2)
+        self.commands("test {n:value} = 0 || sleep 30; true > {o}", 2)
         code = f"import praxic; praxic.open_study({str(self.root)!r}).run()"
         launcher = subprocess.Popen([sys.executable, "-c", code],
                                     env={**os.environ, "PYTHONPATH": str(SOURCE)})
@@ -138,7 +138,7 @@ class Workers(EngineCase):
             time.sleep(0.02)
         launcher.kill()
         launcher.wait()
-        self.study.template("work", ["sh", "-c", "test {n} = 0 || sleep 30; true > {o}"],
+        self.study.template("work", ["sh", "-c", "test {n:value} = 0 || sleep 30; true > {o}"],
                             outputs=["o"], inputs={"n": None})
         report = self.study.collect()
         self.assertEqual(next(iter(report.values()))["ran"], ["w0"])
