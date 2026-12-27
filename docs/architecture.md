@@ -68,6 +68,11 @@ registers its PID before releasing the lock and reacquires the lock to import.
 Workers never need this lock. Active batches own their operation names,
 including operations that share a command.
 
+Collection writes the final report and renames an ended batch into
+`.praxic/history`. Looking up its ID reads that report without importing again.
+Successful local runs discard their batches. Logs are separate from the
+graph, so cleaning unused runs does not erase the logs.
+
 ## Lean
 
 `Inspect.lean` lists each declaration with the constants it uses and its axioms.

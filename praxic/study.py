@@ -708,7 +708,7 @@ class Study(Graph):
         ``ran`` lists operations and ``reused`` lists results. ``unchanged``
         counts the operations that already had what the graph asks for.
         """
-        self.collect()
+        _check_collected(self.collect())
         plan = self._plan_and_reuse(*targets, fresh=fresh)
         loads = self.records.loads
         with _batch_lock(self):
@@ -718,7 +718,7 @@ class Study(Graph):
             if plan["run"]:
                 batch = self._batch(plan)
                 owner = engine.register_launcher(batch)
-        report = {"ran": [], "reused": sorted(plan["reused"]), "failed": {}, "blocked": [],
+        report = {"ran": [], "reused": sorted(plan["reused"]), "failed": {}, "blocked": [], "unfinished": [],
                   "unchanged": plan["unchanged"]}
         if plan["run"]:
             try:
@@ -730,11 +730,14 @@ class Study(Graph):
                 with _batch_lock(self, wait=True):
                     owner.unlink()
                     part = self._import(batch)
-                    if not part["failed"] and not part["unfinished"]:
+                    if part["failed"] or part["unfinished"]:
+                        self._archive(batch, part)
+                        report["archive"] = part["archive"]
+                    else:
                         shutil.rmtree(batch)
             for key in ("ran", "reused"):
                 report[key] = [*report[key], *part[key]]
-            report.update({k: part[k] for k in ("failed", "blocked")})
+            report.update({k: part[k] for k in ("failed", "blocked", "unfinished")})
         self.records.refresh(now=True)
         names = targets or [d for op in self.operations() for d in op["outputs"].values()]
         state = self.check(*names) if names else {"current": True, "problems": {}}
@@ -774,7 +777,7 @@ class Study(Graph):
         """
         from .workers import slurm
 
-        self._collect()
+        _check_collected(self._collect())
         plan = self._plan_and_reuse(*targets)
         if not plan["run"]:
             return {"batch": None, "reused": sorted(plan["reused"]), "jobs": []}
@@ -793,13 +796,19 @@ class Study(Graph):
         }
 
     @_batch_change
-    def collect(self):
-        """Import finished results of every batch, and clean up batches that ended."""
-        return self._collect()
+    def collect(self, batch=None):
+        """Import active batches or read the saved report of a named, ended batch."""
+        return self._collect(batch)
 
-    def _collect(self):
+    def _collect(self, selected=None):
         from .workers import slurm
 
+        if selected is not None:
+            if not selected or Path(selected).name != selected or selected == "..":
+                raise Error(f"Invalid batch name {selected!r}")
+            saved = self.home / "history" / selected / "report.json"
+            if saved.is_file():
+                return {selected: json.loads(saved.read_text())}
         batches = engine.batches(self.home)
         # Older submitters could race. Never let directory order choose a measurement.
         owners = {}
@@ -814,13 +823,28 @@ class Study(Graph):
                 owners[name] = batch.name
         report = {}
         for batch in batches:
+            if selected is not None and batch.name != selected:
+                continue
             # Ask first. A result that arrives in between must not be deleted.
             live = slurm.live(batch)
             running = bool(live) or engine.busy(batch)
-            report[batch.name] = {**self._import(batch), "jobs": live, "running": running}
+            report[batch.name] = part = {
+                **self._import(batch), "jobs": live, "job_ids": slurm.jobs_of(batch), "running": running,
+            }
             if not running:
-                shutil.rmtree(batch)
+                self._archive(batch, part)
+        if selected is not None and not report:
+            raise Error(f"There is no batch {selected!r}")
         return report
+
+    def _archive(self, batch, report):
+        """Publish the report together with the original logs and worker results."""
+        destination = self.home / "history" / batch.name
+        destination.parent.mkdir(exist_ok=True)
+        report["archive"] = str(destination.relative_to(self.root))
+        saved = {"jobs": {}, "job_ids": [], "running": False, **report}
+        (batch / "report.json").write_text(dumps(saved))
+        batch.rename(destination)
 
     @_batch_change
     def cancel(self, batch):
@@ -870,7 +894,7 @@ class Study(Graph):
                             origin=f"{batch.name}/{name}", finished=result["finished"],
                         )
                     bound = self._bind_all(name, run, made)
-                    if bound and result["status"] == "ran":
+                    if result["status"] == "ran":
                         report["ran"].append(name)
                     elif bound:
                         report["reused"] += bound
@@ -880,18 +904,21 @@ class Study(Graph):
     def _bind_all(self, name, run, made):
         """Point results at a run, unless they already have one that fits better.
 
-        Returns the names of those it pointed there.
+        Returns the names pointing there, including ones bound by an earlier poll.
         The operation may have been changed or removed since the batch started.
         """
         op = self.records.ops.get(name)
         if op is None or op["kind"] != "execute":
             return []
-        changed, links, own, new = [], Links(self), self.own_names(op), self.records.run(run)
+        bound, links, own, new = [], Links(self), self.own_names(op), self.records.run(run)
         if new is None:
             return []  # it would have been reused, but someone cleaned it away meanwhile
         for port, out in op["outputs"].items():
             old = self.run_of(out)
-            if port not in made or (old and old["id"] == run):
+            if port not in made:
+                continue
+            if old and old["id"] == run:
+                bound.append(out)
                 continue
             if (
                 old is None
@@ -901,8 +928,8 @@ class Study(Graph):
                 edges = links.edges(out)
                 now = {e.port: exact(links.digest(e.input), own.get(e.port)) for e in edges}
                 self.bind(out, run, self._excuses(edges, {e.port for e in edges if e.ignored}, now, new["inputs"]))
-                changed.append(out)
-        return changed
+                bound.append(out)
+        return bound
 
     # Lean -------------------------------------------------------------------
 
@@ -1276,6 +1303,15 @@ class Study(Graph):
                     freed += path.stat().st_size
                     path.unlink()
         return {"runs": runs, "bytes": freed}
+
+
+def _check_collected(reports):
+    """Do not silently retry a failed or interrupted submission on the next run."""
+    problems = [name for name, r in reports.items()
+                if not r["running"] and (r["failed"] or r["blocked"] or r["unfinished"])]
+    if problems:
+        commands = ", ".join(f"praxic collect {name}" for name in problems)
+        raise Error(f"Earlier work failed or ended early. No new work started. See {commands}")
 
 
 def _being_written(path):

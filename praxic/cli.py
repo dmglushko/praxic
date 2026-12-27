@@ -180,7 +180,9 @@ def _parser():
         *(arg(f"--{k}") for k in ("partition", "account", "qos", "constraint")),
         arg("--python", help="interpreter on the nodes"),
         arg("--extra", action="append", help="another sbatch option, like --extra=--exclusive"))
-    add("collect", lambda s, a: s.collect(), "Import finished results of submitted work")
+    add("collect", lambda s, a: s.collect(a.batch),
+        "Import results. Exit 1 while work remains or if anything failed",
+        arg("batch", nargs="?", help="one batch, including a previously collected one"))
     add("cancel", lambda s, a: s.cancel(a.batch), "Stop submitted work", arg("batch"))
     add("check", lambda s, a: s.check(*a.names, levels=a.levels),
         "Say which results are up to date, and why not. Exits with 1 if any is not", names, levels)
@@ -234,7 +236,10 @@ def _unhappy(args, result):
     """Whether a script should stop here."""
     match args.command:
         case "run":
-            return bool(result["failed"] or result["blocked"])
+            return bool(result["failed"] or result["blocked"] or result["unfinished"])
+        case "collect":
+            return any(r["failed"] or r["blocked"] or r["unfinished"] or r["running"]
+                       for r in result.values())
         case "check":
             return not result["current"]
         case "verify":

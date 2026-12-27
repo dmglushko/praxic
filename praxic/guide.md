@@ -277,8 +277,28 @@ praxic collect
 ```
 
 Each job is a worker that takes operations until none are left, so many short
-ones share a job. `collect` imports what is finished and shows what still runs.
-If jobs end early, collect and submit again. Finished work is not repeated.
+ones share a job. Save the batch ID from `submit`. Use `praxic --json collect BATCH`
+to import finished results and check that particular batch, even after another
+client collected it. Without a name, `collect` looks only at batches still in
+`.praxic/batches`. An empty answer says nothing about earlier jobs.
+
+- Exit 0 means all reported batches finished successfully. Exit 1 means a batch
+  is still running or has failed, blocked or unfinished operations. Exit 2
+  means the command itself failed.
+- While `running` is true, poll again later. `jobs` lists live jobs and
+  `job_ids` lists all jobs. The report includes earlier polls' completed work.
+  When jobs end, check `failed`, `blocked` and `unfinished` even if Slurm says
+  `COMPLETED`. Workers stop a minute before the job limit. Allow time for
+  the longest command, then submit again to finish the rest.
+- The final report names its `archive` at `.praxic/history/BATCH`. It holds
+  `report.json`, the manifest, worker results and full logs in `logs/`.
+  Command logs start with the task's zero-based index in the manifest.
+  Failed local runs also keep an archive. `clean` leaves these directories
+  alone. Move them elsewhere when space is tight.
+- `run` and `submit` collect automatically. If that reveals an ended batch
+  with problems, the command stops before starting new work. Inspect it with
+  `praxic collect BATCH`, then retry. Check the current graph with
+  `praxic check RESULT...` after collection, especially if inputs changed.
 
 - The study directory must be on a filesystem that the nodes see at the same
   path. Only the machine where you call `praxic` opens the database.

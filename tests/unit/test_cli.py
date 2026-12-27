@@ -4,6 +4,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 
 from praxic.cli import main
+from praxic.workers import engine
 from tests.helpers import StudyCase
 
 
@@ -91,6 +92,66 @@ class CommandLine(StudyCase):
         self.call("template", "t", "false {o}", "-o", "o")
         self.call("use", "t", "--name", "t1")
         self.assertIn("t1", self.call("run", code=1)["failed"])
+
+    def test_collect_keeps_failures_and_full_logs_after_another_collect_and_clean(self):
+        s = self.study
+        s.template("fail", ["sh", "-c", "echo first; head -c 5000 /dev/zero; echo last; exit 23",
+                            "{x}"], outputs=["x"])
+        s.use("fail", outputs={"x": "broken"}, name="fail1")
+        self.upper("broken", "later")
+        batch = s._batch(s._plan())
+        engine.work(batch)
+        report = self.call("collect", code=1)[batch.name]
+        self.assertEqual(report["failed"]["fail1"]["error"], "Exit status 23")
+        self.assertEqual(report["blocked"], ["make-later"])
+        self.assertNotIn("first", report["failed"]["fail1"]["log"])
+        self.assertEqual(self.call("collect"), {})
+        self.call("clean")
+        self.assertEqual(self.call("collect", batch.name, code=1)[batch.name], report)
+        log, = (self.root / report["archive"] / "logs").glob("0-*")
+        self.assertTrue(log.read_bytes().startswith(b"first"))
+        self.assertIn("last", self.text("collect", batch.name, code=1))
+
+    def test_collect_while_running_and_after_early_exit(self):
+        self.solver(threads=(4,))
+        s = self.study
+        batch = s._batch(s._plan())
+        owner = engine.register_launcher(batch)
+        live = self.call("collect", batch.name, code=1)[batch.name]
+        self.assertTrue(live["running"])
+        self.assertNotIn("archive", live)
+        owner.unlink()
+        ended = self.call("collect", code=1)[batch.name]
+        self.assertFalse(ended["running"])
+        self.assertEqual(ended["unfinished"], ["solve4"])
+        self.assertEqual(self.call("run")["ran"], ["solve4"])
+        self.assertEqual(self.call("collect", batch.name, code=1)[batch.name], ended)
+        self.assertTrue(self.call("check")["current"])
+
+    def test_completed_work_and_reuse_stay_in_the_final_report(self):
+        self.solver(threads=(4, 8))
+        s = self.study
+        s.value("solve8.threads", 4)
+        batch = s._batch(s._plan())
+        owner = engine.register_launcher(batch)
+        engine.work(batch)
+        live = self.call("collect", code=1)[batch.name]
+        self.assertTrue(live["reused"])
+        owner.unlink()
+        final = self.call("collect", batch.name)[batch.name]
+        self.assertEqual(final["reused"], live["reused"])
+        self.assertEqual(final["ran"], live["ran"])
+        self.assertEqual(self.call("collect", batch.name)[batch.name], final)
+
+    def test_implicit_collection_does_not_hide_or_repeat_a_failure(self):
+        self.study.template("fail", "false {x}", outputs=["x"])
+        self.study.use("fail", name="bad")
+        for command in ("run", "submit"):
+            batch = self.study._batch(self.study._plan())
+            engine.work(batch)
+            self.assertIn(f"praxic collect {batch.name}", self.call(command, code=2)["error"])
+            self.assertIn("bad", self.call("collect", batch.name, code=1)[batch.name]["failed"])
+        self.assertIn("no batch", self.call("collect", "unknown", code=2)["error"])
 
 
 class View(StudyCase):

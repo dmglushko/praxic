@@ -157,7 +157,11 @@ def run(r):
                 yield f"  {key}: {value if isinstance(value, str) else text_of(value)}"
     if r["blocked"]:
         yield f"Not run, because something above failed: {', '.join(r['blocked'])}"
-    if r["failed"] or r["blocked"]:
+    if r["unfinished"]:
+        yield f"Unfinished: {', '.join(r['unfinished'])}"
+    if "archive" in r:
+        yield f"Logs and report in {r['archive']}"
+    if r["failed"] or r["blocked"] or r["unfinished"]:
         if r["current"]:
             yield "The earlier results are still there and up to date."
     elif r["current"]:

@@ -238,9 +238,13 @@ class Slurm(SlurmCase):
         for wanted in ("--cpus-per-task=2", "--mem-per-cpu=50M", "--partition=compute", "--time=5",
                        "--exclusive"):
             self.assertIn(wanted, arguments)
-        self.finish(sent["batch"])
+        report = self.finish(sent["batch"])
         self.assertTrue(self.study.check()["current"])
         self.assertEqual(self.study.collect(), {})
+        self.assertEqual(report["job_ids"], ["1", "2"])
+        self.assertEqual(len(report["ran"]), 6)
+        self.assertEqual(self.study.collect(sent["batch"])[sent["batch"]], report)
+        self.assertTrue((self.root / report["archive"] / "jobs.json").exists())
 
     def test_default_gpu_allocation(self):
         self.commands("echo $CUDA_VISIBLE_DEVICES > {o}", 1, gpus=1)
