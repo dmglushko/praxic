@@ -175,7 +175,8 @@ def _parser():
             constraint=a.constraint, python=a.python, extra=a.extra or ()),
         "Bring results up to date on Slurm", names,
         arg("--jobs", type=int, default=1), arg("--minutes", type=int, default=60),
-        *(arg(f"--{k}", type=int) for k in ("cores", "memory", "gpus", "nodes")),
+        *(arg(f"--{k}", type=int) for k in ("cores", "gpus", "nodes")),
+        arg("--memory", type=int, help="MiB per node (largest request, otherwise 2048 per CPU)"),
         *(arg(f"--{k}") for k in ("partition", "account", "qos", "constraint")),
         arg("--python", help="interpreter on the nodes"),
         arg("--extra", action="append", help="another sbatch option, like --extra=--exclusive"))

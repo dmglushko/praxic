@@ -11,6 +11,7 @@ from ..store import Error, dumps
 from . import engine
 
 _MARGIN = 60  # seconds to hand back unfinished commands before Slurm ends the job
+_DEFAULT_MIB_PER_CPU = 2048
 
 
 def _call(*argv):
@@ -32,8 +33,8 @@ def submit(
     """Queue ``jobs`` equal workers and return their Slurm IDs.
 
     ``memory`` is in MiB per node. By default a job is as large as the largest
-    operation. ``extra`` passes further sbatch options as they are. ``python``
-    is the interpreter on the nodes.
+    operation, with 2048 MiB per CPU if no memory was requested. ``extra``
+    passes further sbatch options. ``python`` is the interpreter on the nodes.
     """
     needs = [t["resources"] for t in engine.load(batch)["tasks"].values()]
     size = {}
@@ -59,9 +60,18 @@ def submit(
         f"--time={minutes}",
         "--signal=B:USR1@30",
     ]
-    if size["memory"]:
-        options.append(f"--mem={size['memory']}M")
-        worker += ["--memory", str(size["memory"])]
+    supplied = {flag.partition("=")[0] for flag in extra}
+    if not supplied.intersection({"--ntasks", "-n"}):
+        options.append(f"--ntasks={size['nodes']}")
+    if supplied.intersection({"--mem", "--mem-per-cpu", "--mem-per-gpu"}):
+        if size["memory"]:
+            raise Error("Use --memory or -r memory alone. Remove the extra Slurm memory option")
+    else:
+        # Slurm rounds the allocation up. Keep the requested limit for scheduling commands.
+        budget = size["memory"] or _DEFAULT_MIB_PER_CPU * size["cores"]
+        per_cpu = (budget + size["cores"] - 1) // size["cores"]
+        options.append(f"--mem-per-cpu={per_cpu}M")
+        worker += ["--memory", str(budget)]
     if size["gpus"]:
         options.append(f"--gpus-per-node={size['gpus']}")
         worker += ["--gpus", str(size["gpus"])]

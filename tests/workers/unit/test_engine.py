@@ -182,12 +182,43 @@ class Slurm(SlurmCase):
         sent = self.study.submit(jobs=2, minutes=5, partition="compute", extra=["--exclusive"])
         self.assertEqual(sent["jobs"], ["1", "2"])
         arguments = (self.home / "1.args").read_text().splitlines()
-        for wanted in ("--cpus-per-task=2", "--mem=100M", "--partition=compute", "--time=5",
+        for wanted in ("--cpus-per-task=2", "--mem-per-cpu=50M", "--partition=compute", "--time=5",
                        "--exclusive"):
             self.assertIn(wanted, arguments)
         self.finish(sent["batch"])
         self.assertTrue(self.study.check()["current"])
         self.assertEqual(self.study.collect(), {})
+
+    def test_default_gpu_allocation(self):
+        self.commands("echo $CUDA_VISIBLE_DEVICES > {o}", 1, gpus=1)
+        sent = self.study.submit()
+        args = (self.home / "1.args").read_text().splitlines()
+        self.assertIn("--ntasks=1", args)
+        self.assertIn("--gpus-per-node=1", args)
+        self.assertIn("--mem-per-cpu=2048M", args)
+        self.finish(sent["batch"])
+        self.assertTrue(self.study.check()["current"])
+
+    def test_round_up_slurm_memory_but_keep_the_worker_budget(self):
+        self.commands("true > {o}", 1, memory=100)
+        sent = self.study.submit(cores=2, memory=101)
+        args = (self.home / "1.args").read_text().splitlines()
+        self.assertEqual([a for a in args if a.startswith("--mem")], ["--mem-per-cpu=51M"])
+        script = self.study.home / "batches" / sent["batch"] / "job.sh"
+        self.assertIn("--memory 101", script.read_text())
+        self.finish(sent["batch"])
+        self.assertTrue(self.study.check()["current"])
+
+    def test_site_specific_memory_and_task_options(self):
+        self.commands("true > {o}", 1)
+        extra = ["--ntasks=1", "--mem-per-cpu=4096M"]
+        with self.assertRaisesRegex(Error, "Remove the extra Slurm memory"):
+            self.study.submit(memory=1024, extra=extra)
+        sent = self.study.submit(extra=extra)
+        args = (self.home / "1.args").read_text().splitlines()
+        self.assertEqual([a for a in args if a.startswith(("--ntasks=", "--mem"))], extra)
+        self.finish(sent["batch"])
+        self.assertTrue(self.study.check()["current"])
 
     def test_cancel_and_submit_again(self):
         self.commands("sleep 30; true > {o}", 1)
@@ -202,6 +233,7 @@ class Slurm(SlurmCase):
         with mock.patch.dict(os.environ, SLURM_JOB_ID="99"):
             sent = self.study.submit()
         self.assertIn("--nodes=2", (self.home / "1.args").read_text())
+        self.assertIn("--ntasks=2", (self.home / "1.args").read_text())
         self.assertEqual(self.finish(sent["batch"])["failed"], {})
         self.assertEqual(self.study.read("o0"), b"99\n")
 

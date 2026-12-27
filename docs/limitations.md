@@ -35,9 +35,10 @@ input, for every value it may get, or vouch for an input without allowing reuse.
 
 ### Slurm on a real cluster
 
-Submission, collection and cancellation were tested only with stand-ins for the
-Slurm commands. Commands on several nodes and on GPUs have never run on real
-hardware. Try a small study first.
+Single-node submission and collection have run on DelftBlue with CPU commands
+and a CUDA build and kernel on an A100 slice. Several nodes and cancellation
+still need real cluster tests. Try a small study first and check the partition's
+limits on CPUs, memory and concurrent jobs per user.
 
 ## Describing work
 

@@ -282,8 +282,17 @@ If jobs end early, collect and submit again. Finished work is not repeated.
 
 - The study directory must be on a filesystem that the nodes see at the same
   path. Only the machine where you call `praxic` opens the database.
-- Jobs are as large as the largest operation unless you say otherwise.
-  `--extra=--exclusive` passes any other option to `sbatch`.
+- Each job requests one task per node and enough cores, GPUs and host memory
+  for the largest request of each kind. With no memory request the default
+  is 2048 MiB per CPU. Use `submit --cores 2 --memory 8192` for 8192 MiB per
+  node. Slurm gets 4096 MiB per CPU (rounded up as needed). The worker
+  reserves each command's `-r memory` from the node budget. An undeclared
+  amount counts as zero. GPU memory is separate.
+- `--extra=--exclusive` passes another option to `sbatch`. To supply Slurm's
+  memory option yourself, omit both `--memory` and `-r memory`. In that case
+  the worker cannot account for memory.
+- Check the partition's limit on running jobs per user. If it is one, share
+  one worker among many short operations.
 - A command on several nodes starts through `srun`.
 
 ## Storage

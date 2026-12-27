@@ -25,3 +25,17 @@ from a few runs that a metric differs by at most 1e-10. From then on, results
 from other numbers of threads are reused. Later I prove a bound on the error, and the
 proof uses the same 1e-10. If the judgment turns out to be wrong, I see that the proof
 has lost its support.
+
+## Several agents share scarce GPUs (2026-12-27)
+
+I ask a manager agent to run a large GPU study in another project. It divides
+the work among research agents. They run small experiments on the cluster to
+find scaling laws and predict what will happen at production sizes. Only at a
+milestone do they spend GPU time on a large run to test a prediction they
+wrote down beforehand.
+
+The manager sends problems with Praxic to a maintainer. The maintainer tests
+each fix and installs the same version on the laptop and cluster. Jobs already
+running finish with their original version. The agents collect their results
+and continue the study with the new one. The manager combines their evidence
+and reports which predictions held.

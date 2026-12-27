@@ -34,3 +34,13 @@ We rejected `select.select` because it breaks past file descriptor 1023, and we
 kept `halt()` free of `Event.set()` so signal handlers cannot deadlock on the
 event lock. Look at this again if workers move to a different platform or need
 explicit NUMA placement.
+
+## R22. Ask Slurm for tasks and memory per CPU (2026-12-27)
+
+DelftBlue rejected jobs without a task count and rejected memory per node.
+Request one task per node, with the worker's cores per task. Divide the node
+budget by those cores, rounding up for Slurm only. When nobody sets a budget,
+use 2048 MiB per CPU, the amount used for the first CUDA probe. Keeping the
+study in MiB per node lets the same commands run locally. Reconsider the default
+if it prevents work at another site. A site can supply a raw memory option
+when no command reserves memory.
