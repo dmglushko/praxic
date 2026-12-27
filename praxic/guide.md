@@ -358,9 +358,12 @@ praxic save results summary.json plot=figure.png --check   # do they still match
 
 ## Hand over and combine
 
-To hand a study to someone else, copy its directory with `.praxic` inside. They
-can run `praxic verify` to check every stored copy, `praxic check` to see what is
-up to date, and continue from there. Looking also works if they may not write.
+Collect all jobs before handing a study to someone else. Copy the study
+directory, including `.praxic` and the declared source files. At the destination
+run `praxic verify && praxic check`. The first checks stored copies and now
+exits 1 for missing sources too (`missing_sources` in JSON). The second
+checks whether the results match the current inputs. An edited source can
+pass verification and leave a result out of date. Both checks work read-only.
 
 Files outside the directory do not travel with it. Declare them with a relative
 path, like `../shared/data.csv`, and move both together, or say where a file is

@@ -230,6 +230,14 @@ would repeat ordinary work on scarce GPUs and would still miss differences
 within a queue. The benchmark declares and checks its device. Revisit if
 Praxic gains a way to ask for a particular model and verify it directly.
 
+## R26. Check for missing sources on transfer (2026-12-27)
+
+Copying only `.praxic` passed verification but left a study without its
+source files. `verify` now lists missing sources and fails for an incomplete
+copy. It still leaves freshness to `check`, since editing an input is a
+normal part of research. Restoring an old stored input automatically could
+hide a newer one. Revisit when studies have a portable export format.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.

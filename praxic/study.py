@@ -1251,9 +1251,13 @@ class Study(Graph):
                 "same_content": None if None in keys else keys[0] == keys[1]}
 
     def verify(self):
-        """Read every copy that data or present results need and compare it with its digest."""
+        """Check stored digests and the presence of declared source files."""
         copies = {r["content"]: name for name, r in self.records.data.items() if r["content"]}
+        missing = {}
         for name in self.names():
+            path = self.data(name)["path"]
+            if path and not (self.root / path).is_file():
+                missing[name] = path
             if run := self.run_of(name):
                 copies.setdefault(run["digest"], name)
                 for port, ref in run["inputs"].items():
@@ -1265,8 +1269,9 @@ class Study(Graph):
                 deleted.append(name)
             elif hash_file(path) != key:
                 damaged.append({"data": name, "copy": str(path)})
-        return {"intact": not damaged, "complete": not deleted, "checked": len(copies) - len(deleted),
-                "damaged": damaged, "deleted": deleted}
+        return {"intact": not damaged, "complete": not deleted and not missing,
+                "checked": len(copies) - len(deleted), "damaged": damaged, "deleted": deleted,
+                "missing_sources": missing}
 
     def _ignored_differences(self, key, run):
         """Where a reused result came from other inputs than the graph asks for."""

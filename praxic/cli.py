@@ -205,7 +205,7 @@ def _parser():
     add("import", lambda s, a: s.import_study(a.folder, a.prefix),
         "Copy another study into this one, with PREFIX/ before every name",
         arg("folder"), arg("prefix"))
-    add("verify", lambda s, a: s.verify(), "Check that all stored copies are there and intact")
+    add("verify", lambda s, a: s.verify(), "Check stored copies and look for missing source files")
     add("drop", lambda s, a: s.drop(*a.names), "Delete the bytes of results but keep their place",
         arg("names", nargs="+"))
     add("clean", lambda s, a: s.clean(), "Forget cached runs that no result comes from")

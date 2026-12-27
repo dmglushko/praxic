@@ -193,8 +193,16 @@ def compare(r):
 
 
 def verify(r):
-    yield (f"All {r['checked']} stored copies are intact." if r["intact"] else
-           "Some stored copies are damaged. Delete them and run again:")
+    if r["missing_sources"]:
+        yield "Missing source files"
+        yield from (f"  {name}: {path}" for name, path in r["missing_sources"].items())
+        yield "Copy the missing files or update their paths with praxic file NAME PATH"
+    if not r["intact"]:
+        yield "Some stored copies are damaged. Delete them and run again:"
+    elif r["complete"]:
+        yield f"All {r['checked']} stored copies are intact. Source files are present."
+    else:
+        yield f"Checked {r['checked']} stored copies."
     yield from (f"  {d['data']}: {d['copy']}" for d in r["damaged"])
     if r["deleted"]:
         yield f"No bytes kept for {', '.join(r['deleted'])}"

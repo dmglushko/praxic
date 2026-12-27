@@ -1,5 +1,6 @@
 import io
 import json
+import shutil
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 
@@ -87,6 +88,21 @@ class CommandLine(StudyCase):
         path.chmod(0o644)
         path.write_text("other")
         self.assertIn("solution4", self.text("verify", code=1))
+
+    def test_verify_a_transfer_with_stored_bytes_but_no_sources(self):
+        self.solver(threads=(4,))
+        self.study.run()
+        original, self.root = self.root, self.root / "transfer"
+        shutil.copytree(original / ".praxic", self.root / ".praxic")
+        report = self.call("verify", code=1)
+        self.assertTrue(report["intact"])
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["missing_sources"], {"matrix": "matrix.txt", "solver.py": "solver.py"})
+        self.assertIn("matrix.txt", self.text("verify", code=1))
+        shutil.copy(original / "solver.py", self.root)
+        self.write("matrix.txt", "changed")
+        self.assertTrue(self.call("verify")["complete"])
+        self.assertFalse(self.call("check", code=1)["current"])
 
     def test_a_failed_run_has_its_own_exit_code(self):
         self.call("template", "t", "false {o}", "-o", "o")
