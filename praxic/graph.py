@@ -222,7 +222,8 @@ class Graph:
         for target in known:
             self._disown(target)
         self._drop_rules(name, inputs, outputs)
-        self._sweep_templates()
+        if old and old["does"] != does:
+            self._sweep_templates([old["does"]])
         return op
 
     def _disown(self, name):
@@ -492,16 +493,14 @@ class Graph:
 
     # Removing ------------------------------------------------------------------------
 
-    def _sweep_templates(self):
-        """A removed template goes for good with its last operation."""
-        gone = [r["name"] for r in self.records.data.values() if r["kind"] == "template" and r["withdrawn"]]
-        if gone:
-            used = {op["does"] for op in self.records.ops.values()}
-            for name in gone:
-                if name not in used:
-                    for one in list(self.records.about.get(name, ())):
-                        self._drop_rule(one)
-                    self.records.drop_data(name)
+    def _sweep_templates(self, names):
+        """Of these templates, a removed one goes for good with its last operation."""
+        for name in names:
+            row = self.records.data.get(name)
+            if row and row["withdrawn"] and all(op["does"] != name for op in self.records.ops.values()):
+                for one in list(self.records.about.get(name, ())):
+                    self._drop_rule(one)
+                self.records.drop_data(name)
 
     def remove_template(self, name):
         """Allow no new operations. It disappears when no operation uses it any more."""
@@ -509,7 +508,7 @@ class Graph:
         users = [op["name"] for op in self.operations("execute") if op["does"] == TEMPLATE + name]
         with self.edit():
             self.records.put_data(TEMPLATE + name, withdrawn="removed")
-            self._sweep_templates()
+            self._sweep_templates([TEMPLATE + name])
         return {"template": name, "kept_for": users}
 
     def remove(self, name, *, cascade=False):
@@ -541,11 +540,13 @@ class Graph:
                 if one["of"] in records.ops:
                     # Without its claim an operation's own statement still replaces the template's.
                     self._put_rule(True, one["input"], one["output"], one["of"], None, None, {}, marked=marked)
-            for key in [k for k, kind in doomed.items() if kind == "operation"]:
+            gone = [k for k, kind in doomed.items() if kind == "operation"]
+            used = {records.ops[key]["does"] for key in gone}
+            for key in gone:
                 self._drop_op(key)
             for key in [k for k, kind in doomed.items() if kind != "operation"]:
                 records.drop_data(key)
-            self._sweep_templates()
+            self._sweep_templates(used)
         return sorted(doomed)
 
     # Walking the graph -------------------------------------------------------
