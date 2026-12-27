@@ -259,26 +259,31 @@ def main(argv=None):
     if args.command == "guide":
         print(Path(__file__).with_name("guide.md").read_text(), end="")
         return 0
+    reported = []
     try:
         with open_study(args.root, create=args.command == "init") as study:
+            study._after_output = reported
             if args.command == "init":
                 result = {"study": str(study.root)}
             else:
                 result = args.call(study, args)
         if args.command != "read":
             print(json.dumps(result, indent=2, ensure_ascii=False) if args.json
-                  else text.render(args.command, result))
-        return int(_unhappy(args, result))
+                  else text.render(args.command, result), flush=True)
+        code = int(_unhappy(args, result))
     except Error as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False) if args.json
-              else f"Error: {exc}", file=sys.stderr)
-        return 2
+              else f"Error: {exc}", file=sys.stderr, flush=True)
+        code = 2
     except sqlite3.OperationalError as exc:
         text_of = f"Cannot use the database of this study: {exc}"
         print(json.dumps({"error": text_of}) if args.json else f"Error: {text_of}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 130
+    for marker in reported:
+        marker.unlink(missing_ok=True)
+    return code
 
 
 if __name__ == "__main__":

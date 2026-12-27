@@ -3,6 +3,7 @@ import json
 import shutil
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 from praxic.cli import main
 from praxic.workers import engine
@@ -226,6 +227,38 @@ class CommandLine(StudyCase):
         self.assertEqual(final["reused"], live["reused"])
         self.assertEqual(final["ran"], live["ran"])
         self.assertEqual(self.call("collect", batch.name)[batch.name], final)
+
+    def test_failed_output_delivery_leaves_a_notice_for_the_next_command(self):
+        s = self.study
+        s.template("fail", "false {x}", outputs=["x"])
+        s.use("fail", name="bad")
+        for command in ("collect", "submit", "run"):
+            if command != "run":
+                engine.work(s._batch(s._plan()))
+            before = set((s.home / "history").glob("*"))
+            with mock.patch("builtins.print", side_effect=BrokenPipeError), self.assertRaises(BrokenPipeError):
+                main(["--root", str(self.root), command])
+            archived, = set((s.home / "history").glob("*")) - before
+            self.assertIn(archived.name, self.call("run", code=2)["error"])
+            self.assertEqual(self.call("collect"), {})
+            self.assertIn("bad", self.call("collect", archived.name, code=1)[archived.name]["failed"])
+
+    def test_partial_archive_is_reported_again_after_the_collector_is_interrupted(self):
+        s = self.study
+        s.template("fail", "false {x}", outputs=["x"])
+        s.use("fail", name="bad")
+        batch = s._batch(s._plan())
+        engine.work(batch)
+        archive = s._archive
+
+        def interrupted(folder, report):
+            archive(folder, report)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(s, "_archive", interrupted), self.assertRaises(KeyboardInterrupt):
+            s.collect(batch.name)
+        self.assertIn("bad", self.call("collect", code=1)[batch.name]["failed"])
+        self.assertEqual(self.call("collect"), {})
 
     def test_implicit_collection_does_not_hide_or_repeat_a_failure(self):
         self.study.template("fail", "false {x}", outputs=["x"])

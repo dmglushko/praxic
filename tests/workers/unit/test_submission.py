@@ -178,6 +178,27 @@ echo 61""")
         self.script("squeue", "echo '61 PENDING'")
         self.assertEqual(self.study.collect()[batch.name]["jobs"], {"61": "PENDING"})
 
+    def test_pending_submissions_cannot_hide_other_failures(self):
+        s = self.study
+        s.template("bad", "false {o}", outputs=["o"])
+        s.use("bad", name="a")
+        s.use("bad", name="b")
+        s.clone("w0", name="more")
+        failed = [s._batch(s._plan(t)) for t in ("a.o", "b.o")]
+        for batch in failed:
+            engine.work(batch)
+        uncertain = [s._batch(s._plan(t)) for t in ("o0", "more.o")]
+        for batch in uncertain:
+            (batch / "submitting.json").write_text(json.dumps({"name": f"praxic-{batch.name}", "slot": 0}))
+        self.script("sbatch", f"touch {self.home}/started; echo 43")
+        with self.assertRaisesRegex(Error, "uncertain") as issue:
+            s.submit("a.o")
+        for batch in [*failed, *uncertain]:
+            self.assertIn(f"praxic collect {batch.name}", str(issue.exception))
+        self.assertFalse((self.home / "started").exists())
+        self.script("squeue", "\n".join(f"echo '{i} PENDING praxic-{b.name}'" for i, b in enumerate(uncertain, 41)))
+        self.assertEqual(s.submit("a.o")["jobs"], ["43"])
+
     def test_implicit_collection_checks_all_jobs_before_archiving_any(self):
         self.study.template("bad", "false {o}", outputs=["o"])
         self.study.use("bad", name="bad1")

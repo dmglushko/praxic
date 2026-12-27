@@ -84,7 +84,10 @@ consults accounting for an unresolved name that has left the queue.
 
 Collection writes the final report and renames an ended batch into
 `.praxic/history`. Looking up its ID reads that report without importing again.
-Successful local runs discard their batches. Logs are separate from the
+Before moving a failed or incomplete batch, create an `unreported` file
+inside it. The next collector also looks up marked archives.
+Remove a marker when the Python call delivers its outcome or the CLI has
+flushed its report or error. Successful local runs discard their batches. Logs are separate from the
 graph, so cleaning unused runs does not erase the logs.
 
 ## Lean

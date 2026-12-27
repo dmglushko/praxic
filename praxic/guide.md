@@ -13,7 +13,8 @@ and what to do next.
 This client reads formats 9 and 10, including copies. Inspection alone keeps
 format 9. The first graph change or new batch makes the study format 10.
 Stop old clients, including Python sessions, and activate the new environment
-everywhere before continuing. If you see `This study uses format 10, but Praxic
+everywhere before continuing. An old Python session that already has the
+study open can still write after the switch. If you see `This study uses format 10, but Praxic
 expects 9`, reactivate the new environment in that shell. Keep old installations
 in place until queued and running workers have finished. Use the new client to
 collect their batches on the original submitting host. Copies keep the
@@ -55,6 +56,9 @@ such as `-i device=model` stays shared. Praxic refuses to overwrite an unrelated
 source named `operation.device`. Choose another operation name or name the input
 explicitly. Format 9 did not record which inputs were inline. Cloning an old
 operation shares all its inputs unless you give the clone a value with `:=`.
+Repeating an old `use` with `-i n:=0` is refused even when the value is still
+zero. Use `-i n=OPERATION.n` to keep that input, change it with `value`, or
+declare a new operation with its own inline value.
 
 An output is written as `{name}` and is always a file. For each input the template
 must say how the command gets it, as a **path** or as a **value**:
@@ -321,8 +325,10 @@ praxic collect
 Each job is a worker that takes operations until none are left, so many short
 ones share a job. Save the batch ID from `submit`. Use `praxic --json collect BATCH`
 to import finished results and check that particular batch, even after another
-client collected it. Without a name, `collect` looks only at batches still in
-`.praxic/batches`. An empty answer says nothing about earlier jobs.
+client collected it. Without a name, `collect` looks at active batches.
+Either form also includes failures archived before their report reached
+the caller.
+An empty answer says nothing about earlier jobs.
 
 - Exit 0 means all reported batches finished successfully. Exit 1 means a batch
   is still running or has failed, blocked or unfinished operations. Exit 2
@@ -343,7 +349,9 @@ client collected it. Without a name, `collect` looks only at batches still in
   `praxic check RESULT...` after collection, especially if inputs changed.
   If polling or import fails, check each saved batch ID and retry collection.
   Praxic checks the queue and imports all selected batches before archiving
-  any of them.
+  any of them. A failure and an uncertain submission can appear together.
+  If printing the report is interrupted, the next `collect`, `run` or
+  `submit` reports the archived failure again.
 
 ### Recovering an interrupted submission
 

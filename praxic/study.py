@@ -728,7 +728,8 @@ class Study(Graph):
         ``ran`` lists operations and ``reused`` lists results. ``unchanged``
         counts the operations that already had what the graph asks for.
         """
-        warnings = _check_collected(self.collect())
+        with _batch_lock(self):
+            warnings = self._auto_collect()
         plan = self._plan_and_reuse(*targets, fresh=fresh)
         loads = self.records.loads
         with _batch_lock(self):
@@ -765,6 +766,8 @@ class Study(Graph):
         state = self.check(*names) if names else {"current": True, "problems": {}}
         if state.get("warnings"):
             report.setdefault("warnings", []).extend(state["warnings"])
+        if "archive" in report:
+            self._reported(batch.name)
         return {**report, "current": state["current"], "problems": state["problems"]}
 
     def _restore_inputs(self, targets):
@@ -803,7 +806,7 @@ class Study(Graph):
         from .workers import slurm
 
         slurm.check_extra(allocation.get("extra", ()))
-        warnings = _check_collected(self._collect())
+        warnings = self._auto_collect()
         plan = self._plan_and_reuse(*targets, fresh=fresh)
         report = {"batch": None, "reused": sorted(plan["reused"]), "jobs": [],
                   "unchanged": plan["unchanged"]}
@@ -854,7 +857,43 @@ class Study(Graph):
         """Import active batches or read the saved report of a named, ended batch."""
         if confirm_ended and batch is None:
             raise Error("Name the batch whose submission you checked")
-        return self._collect(batch, confirm_ended=confirm_ended)
+        reports = self._collect(batch, confirm_ended=confirm_ended)
+        if batch is not None:
+            for marker in self._unreported():
+                if marker.parent.name != batch:
+                    reports[marker.parent.name] = self._saved_report(marker.parent / "report.json")
+        for name, result in reports.items():
+            if "archive" in result and _incomplete(result):
+                self._reported(name)
+        return reports
+
+    _after_output = None
+
+    def _unreported(self):
+        return sorted((self.home / "history").glob("*/unreported"))
+
+    def _reported(self, name):
+        """For the CLI, wait until the report or error is actually printed."""
+        marker = self.home / "history" / name / "unreported"
+        if self._after_output is None:
+            marker.unlink(missing_ok=True)
+        else:
+            self._after_output.append(marker)
+
+    def _auto_collect(self):
+        reports = self._collect()
+        problems = [name for name, r in reports.items() if _problem(r)]
+        notices = [f"Submission of {r['unconfirmed']} is uncertain. Run praxic collect {name}"
+                   for name, r in reports.items() if "unconfirmed" in r]
+        if problems:
+            commands = ", ".join(f"praxic collect {name}" for name in problems)
+            notices.append(f"Earlier work failed or ended early. See {commands}")
+        if notices:
+            for name in problems:
+                if "archive" in reports[name]:
+                    self._reported(name)
+            raise Error(". ".join([*notices, "No new work started"]))
+        return [f"Batch {name}: {warning}" for name, r in reports.items() for warning in r.get("warnings", [])]
 
     def _collect(self, selected=None, *, confirm_ended=False):
         from .workers import slurm
@@ -879,7 +918,16 @@ class Study(Graph):
                 owners[name] = batch.name
         targets = [b for b in batches if selected is None or b.name == selected]
         report = {}
-        for batch, (live, pending) in slurm.status(targets, confirm_ended=confirm_ended).items():
+        if selected is None:
+            for marker in self._unreported():
+                report[marker.parent.name] = self._saved_report(marker.parent / "report.json")
+        try:
+            statuses = slurm.status(targets, confirm_ended=confirm_ended)
+        except Error as exc:
+            if report:
+                raise _collection_error(None, report, exc) from None
+            raise
+        for batch, (live, pending) in statuses.items():
             try:
                 running = bool(live or pending) or engine.busy(batch)
                 if confirm_ended and running:
@@ -943,6 +991,10 @@ class Study(Graph):
         report["archive"] = str(destination.relative_to(self.root))
         saved = {"jobs": {}, "job_ids": [], "running": False, **report}
         (batch / "report.json").write_text(dumps(saved))
+        if _incomplete(report):
+            # Mark it first. A crash before rename leaves an active batch,
+            # one after rename leaves a report for the next collector.
+            (batch / "unreported").touch()
         batch.rename(destination)
 
     @_batch_change
@@ -1419,26 +1471,23 @@ class Study(Graph):
         return {"runs": runs, "bytes": freed}
 
 
+def _incomplete(report):
+    return report["failed"] or report["blocked"] or report["unfinished"]
+
+
+def _problem(report):
+    return report["failed"] or report["blocked"] or (not report["running"] and report["unfinished"])
+
+
 def _collection_error(batch, reports, exc):
-    message = f"Cannot collect batch {batch.name}: {exc}"
-    problems = [name for name, r in reports.items() if r["failed"] or r["blocked"]
-                or (not r["running"] and r["unfinished"])]
+    message = f"Cannot collect batch {batch.name}: {exc}" if batch else str(exc)
+    problems = [name for name, r in reports.items() if _problem(r)]
     if problems:
         message += ". Work failed or ended early. See " + ", ".join(f"praxic collect {name}" for name in problems)
+    for name, r in reports.items():
+        if "unconfirmed" in r:
+            message += f". Submission of {r['unconfirmed']} is uncertain. Run praxic collect {name}"
     return Error(message)
-
-
-def _check_collected(reports):
-    """Do not silently retry a failed or interrupted submission on the next run."""
-    for batch, report in reports.items():
-        if "unconfirmed" in report:
-            raise Error(f"Submission of {report['unconfirmed']} is uncertain. Run praxic collect {batch}")
-    problems = [name for name, r in reports.items()
-                if not r["running"] and (r["failed"] or r["blocked"] or r["unfinished"])]
-    if problems:
-        commands = ", ".join(f"praxic collect {name}" for name in problems)
-        raise Error(f"Earlier work failed or ended early. No new work started. See {commands}")
-    return [f"Batch {name}: {warning}" for name, r in reports.items() for warning in r.get("warnings", [])]
 
 
 def _being_written(path):

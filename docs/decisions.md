@@ -222,8 +222,10 @@ Polling by ID lets a second agent check the outcome after the first left.
 Check all selected jobs before importing, then finish the imports before
 archiving. This keeps failures visible on retry if another import fails.
 Report known IDs after a partial submission. Batch changes stay outside
-graph edits (R30). Listing all previous failures on every poll would hide
-new work. Revisit
+graph edits (R30). Report every failed and uncertain batch in one error.
+Keep a reminder until the outcome reaches the caller, even after archival.
+A duplicate notice after interruption costs less than a silent repeat.
+Listing all previous failures on every poll would hide new work. Revisit
 retention if the logs become expensive to keep.
 
 ## R25. Report GPU reuse across partitions (2026-12-27)
