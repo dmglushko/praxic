@@ -8,6 +8,7 @@ operation that made it with the declared one.
 import json
 import os
 import re
+import shlex
 import time
 from collections import defaultdict
 from graphlib import CycleError, TopologicalSorter
@@ -590,7 +591,7 @@ class Graph:
                 }
                 self._collect_environment(key, maker, unchecked)
             level, depth = below, depth + 1
-        return {
+        report = {
             "data": name,
             "state": states[name]["state"],
             "assumptions": [self._brief(self.data(k)) for k in assumptions],
@@ -598,6 +599,7 @@ class Graph:
             "steps": steps,
             "environment_not_declared": unchecked,
         }
+        return self._warn_settings(report, steps)
 
     def _collect_environment(self, key, maker, found):
         run = self.run_of(key)
@@ -837,6 +839,25 @@ class Graph:
                     state = WAITING
         return {"state": state, "reasons": reasons}
 
+    @staticmethod
+    def _warn_unrecorded(report, name, requested):
+        variables = ", ".join(sorted(requested))
+        warning = (f"An older worker did not record the requested environment ({variables}) for {name}. "
+                   f"Repeat it with praxic run --fresh -- {shlex.quote(name)} or submit it with --fresh")
+        warnings = report.setdefault("warnings", [])
+        if warning not in warnings:
+            warnings.append(warning)
+
+    def _warn_settings(self, report, names, *, reuse=None):
+        """Old workers could ignore requested settings, even on a run that matches by digest."""
+        for name in sorted(names):
+            op = self.producer(name)
+            if op and op["kind"] == "execute" and (requested := self.spec_of(op).get("env")):
+                run = self.records.run(reuse[name][0]) if reuse and name in reuse else self.run_of(name)
+                if run and run["recipe"] == self.recipe(op) and run["facts"].get("env") != requested:
+                    self._warn_unrecorded(report, name, requested)
+        return report
+
     def check(self, *names, levels=None):
         """Compare results with what the graph says now. Runs nothing.
 
@@ -856,11 +877,12 @@ class Graph:
         counts = defaultdict(int)
         for entry in shown.values():
             counts[entry["state"]] += 1
-        return {
+        report = {
             "current": counts.keys() <= FINE,
             "counts": dict(counts),
             "problems": {k: v for k, v in shown.items() if v["state"] not in FINE},
         }
+        return self._warn_settings(report, states)
 
     def listing(self):
         data = []

@@ -68,8 +68,9 @@ requested worker and silently ignore template settings. Pin the installation,
 use Python's safe path option and require new results to record the worker
 format and the declared variables it supplied. Give new batches a separate
 format so an old worker cannot start them. Collect already queued old work
-with a warning when these settings are unknown. Revisit when no unversioned
-batches remain in use.
+with a warning when these settings are unknown. A previous client may already
+have collected such work. Repeat the warning on inspection and reuse, even
+on reading a saved report. Revisit when no unversioned runs remain in use.
 
 ## R35. Identify local workers by PID and start time (2026-12-27)
 

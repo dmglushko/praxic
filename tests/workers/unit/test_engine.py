@@ -421,6 +421,24 @@ class Slurm(SlurmCase):
         self.assertEqual(s.read("build.o"), b"/old\n")
         self.assertTrue(s.check()["current"])
 
+        # A previous collector saved no warning. Leave its report unchanged.
+        saved = self.root / report["archive"] / "report.json"
+        saved.write_text(json.dumps({k: v for k, v in report.items() if k != "warnings"}))
+        original = saved.read_bytes()
+        for result in (s.collect(batch.name)[batch.name], s.check(), s.verify(), s.trace("build.o"),
+                       s.show("build.o"), s.run("build.o"), s.submit("build.o")):
+            warning, = result["warnings"]
+            for word in ("build.o", "TOOLS", "--fresh"):
+                self.assertIn(word, warning)
+        self.assertEqual(saved.read_bytes(), original)
+        s.clone("build", "other")
+        self.assertIn("other.o", s.plan("other.o")["warnings"][0])
+        self.assertIn("other.o", s.submit("other.o")["warnings"][0])
+        self.assertNotIn("warnings", s.run("build.o", fresh=True))
+        self.assertNotIn("warnings", s.check("build.o"))
+        self.assertIn("warnings", s.collect(batch.name)[batch.name])
+        self.assertIn("warnings", s.check("other.o"))
+
     def test_partition_changes_warn_about_current_gpu_results_and_allow_a_fresh_run(self):
         self.commands("echo ok > {o}", 1, gpus=1)
         s = self.study

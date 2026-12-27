@@ -91,8 +91,11 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Different job sizes** need separate submissions. Every job of one `submit`
   has the same size.
 - **Old workers** did not record which requested environment variables they
-  passed on. Inspect the job script and logs of a format 9 batch and repeat
-  with `--fresh` if a different checkout might have supplied the worker.
+  passed on. The warning on a format 9 run can persist even after collection.
+  Repeat the named result with `--fresh` before relying on the settings.
+- **Copies of active studies** retain the original job IDs and absolute paths.
+  Use them for inspection only. Cancel jobs from the original study and
+  never execute copied job scripts.
 - **Lost submission replies** can require intervention if Slurm has no
   unique matching job or accounting is unavailable. Follow the
   [recovery steps](../praxic/guide.md#recovering-an-interrupted-submission)

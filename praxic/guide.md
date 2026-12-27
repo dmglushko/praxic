@@ -16,7 +16,11 @@ Stop old clients, including Python sessions, and activate the new environment
 everywhere before continuing. If you see `This study uses format 10, but Praxic
 expects 9`, reactivate the new environment in that shell. Keep old installations
 in place until queued and running workers have finished. Use the new client to
-collect their batches.
+collect their batches on the original submitting host. Copies keep the
+original job IDs and absolute paths in their job scripts. Never cancel a job
+or run its script from a copy. Collecting there reads scheduler state and
+imports the results present in that copy. It cannot retrieve later writes
+to the original directory.
 
 ## The idea
 
@@ -414,9 +418,13 @@ Slurm jobs use the submitting Praxic installation even from a directory
 containing another checkout. Leave that installation in place. Workers record
 the settings they supplied in `praxic --json show RESULT` under `run.env`.
 For new batches, a missing or different record fails the command and blocks
-its dependents. Older queued batches can still finish. Collection warns about
-old commands that requested settings but did not record them. If in doubt,
-repeat the affected result with `--fresh` before relying on it.
+its dependents. Older queued batches can still finish. Older workers could
+ignore settings without recording what they used. When settings were
+requested but the run has no record of them, `check`, `verify`, `trace`,
+`show`, planning, reuse and collection warn and name the result. This also
+applies to older saved reports, which stay unchanged on disk. A matching
+recipe and intact bytes alone cannot confirm those settings. Repeat the
+named result with `--fresh` before relying on it.
 
 ### Measuring GPU performance
 

@@ -501,7 +501,8 @@ class Study(Graph):
     def plan(self, *targets, fresh=False):
         """The operations that ``run`` would run and the results it would reuse. Changes nothing."""
         plan = self._plan(*targets, fresh=fresh)
-        return {"run": [op["name"] for op in plan["run"]], "reused": sorted(plan["reused"])}
+        report = {"run": [op["name"] for op in plan["run"]], "reused": sorted(plan["reused"])}
+        return self._warn_settings(report, plan["available"], reuse=plan["reused"])
 
     def _goals(self, targets, links=None):
         """The named results. For a claim, the results that its evidence consists of."""
@@ -762,6 +763,8 @@ class Study(Graph):
         self.records.refresh(now=True)
         names = targets or [d for op in self.operations() for d in op["outputs"].values()]
         state = self.check(*names) if names else {"current": True, "problems": {}}
+        if state.get("warnings"):
+            report.setdefault("warnings", []).extend(state["warnings"])
         return {**report, "current": state["current"], "problems": state["problems"]}
 
     def _restore_inputs(self, targets):
@@ -806,6 +809,7 @@ class Study(Graph):
                   "unchanged": plan["unchanged"]}
         if warnings:
             report["warnings"] = warnings
+        self._warn_settings(report, plan["available"])
         self._warn_gpu_reuse(report, partition, plan["available"])
         if not plan["run"]:
             return report
@@ -860,7 +864,7 @@ class Study(Graph):
                 raise Error(f"Invalid batch name {selected!r}")
             saved = self.home / "history" / selected / "report.json"
             if saved.is_file():
-                return {selected: json.loads(saved.read_text())}
+                return {selected: self._saved_report(saved)}
         batches = engine.batches(self.home)
         # Older submitters could race. Never let directory order choose a measurement.
         owners = {}
@@ -905,6 +909,32 @@ class Study(Graph):
         if selected is not None and not report:
             raise Error(f"There is no batch {selected!r}")
         return report
+
+    def _saved_report(self, saved):
+        report = json.loads(saved.read_text())
+        # A previous collector could already have archived an uncertain run.
+        # Add the warning on read, without rewriting the saved evidence.
+        if (saved.parent / "manifest.json").is_file():
+            manifest = engine.load(saved.parent)
+            self._warn_old_batch(report, manifest)
+        return report
+
+    def _warn_old_batch(self, report, manifest):
+        if "format" in manifest:
+            return
+        for name, task in manifest["tasks"].items():
+            if not task.get("env"):
+                continue
+            op = self.records.ops.get(name)
+            if op:
+                for output in op["outputs"].values():
+                    if name in report["ran"] or output in report["reused"]:
+                        self._warn_unrecorded(report, output, task["env"])
+            elif name in report["ran"]:
+                report.setdefault("warnings", []).append(
+                    f"An older worker did not record the environment for removed operation {name}. "
+                    "Restore its declaration and repeat its results with --fresh"
+                )
 
     def _archive(self, batch, report):
         """Publish the report together with the original logs and worker results."""
@@ -958,11 +988,6 @@ class Study(Graph):
                         run = result["run"]
                         made = {p: d for p, d in made.items() if p in task["wanted"]}
                     else:
-                        if "format" not in manifest and task.get("env") and "env" not in result["facts"]:
-                            report.setdefault("warnings", []).append(
-                                f"An older worker did not record the environment for {name}. "
-                                "Check the toolchain or repeat the result with --fresh"
-                            )
                         run = self.record(
                             task["recipe"], result["inputs"], result["outputs"], result["facts"],
                             origin=f"{batch.name}/{name}", finished=result["finished"],
@@ -973,6 +998,8 @@ class Study(Graph):
                     elif bound:
                         report["reused"] += bound
                 runs[name] = run, result["outputs"]
+        self._warn_old_batch(report, manifest)
+        self._warn_settings(report, report["reused"])
         self._warn_gpu_reuse(report, manifest.get("partition"), report["reused"])
         return report
 
@@ -1223,7 +1250,7 @@ class Study(Graph):
                 if "peak_memory" in result["run"]:
                     result["run"]["max_process_rss_mib"] = result["run"].pop("peak_memory")
                 result["bytes_available"] = self.blobs.has(run["digest"])
-        return result
+        return self._warn_settings(result, [name])
 
     def status(self):
         """Where the study stands, and what to do next."""
@@ -1324,9 +1351,10 @@ class Study(Graph):
                 deleted.append(name)
             elif hash_file(path) != key:
                 damaged.append({"data": name, "copy": str(path)})
-        return {"intact": not damaged, "complete": not deleted and not missing,
-                "checked": len(copies) - len(deleted), "damaged": damaged, "deleted": deleted,
-                "missing_sources": missing}
+        report = {"intact": not damaged, "complete": not deleted and not missing,
+                  "checked": len(copies) - len(deleted), "damaged": damaged, "deleted": deleted,
+                  "missing_sources": missing}
+        return self._warn_settings(report, self.names())
 
     def _ignored_differences(self, key, run):
         """Where a reused result came from other inputs than the graph asks for."""

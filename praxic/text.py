@@ -52,7 +52,13 @@ def _problems(problems):
             f"; and {more} more" if more > 0 else "")
 
 
+def _warnings(r):
+    for warning in r.get("warnings", []):
+        yield f"Warning: {warning}"
+
+
 def check(r):
+    yield from _warnings(r)
     counts = ", ".join(f"{n} {state}" for state, n in sorted(r["counts"].items()))
     yield "All results are up to date." if r["current"] else "Not everything is up to date."
     yield counts or "The study is empty."
@@ -73,6 +79,7 @@ def status(r):
 
 
 def trace(r):
+    yield from _warnings(r)
     yield f"{r['data']} is {r['state']}" + (
         ": nothing supports it yet." if r["state"] == "assumed" else ".")
     yield "It rests on " + _many(r["assumptions"], len(r["assumptions"]), "assumption")
@@ -145,8 +152,7 @@ def assumptions(r):
 
 
 def run(r):
-    for warning in r.get("warnings", []):
-        yield f"Warning: {warning}"
+    yield from _warnings(r)
     if r["ran"]:
         yield f"Ran {', '.join(r['ran'])}" + (
             f" ({r['seconds']} s, at most {r['at_once']} at once)" if len(r["ran"]) > 1 else "")
@@ -172,6 +178,7 @@ def run(r):
 
 
 def plan(r):
+    yield from _warnings(r)
     yield f"Would run {', '.join(r['run'])}" if r["run"] else "Nothing to run."
     if r["reused"]:
         yield f"Reuses {', '.join(r['reused'])}"
@@ -195,6 +202,7 @@ def compare(r):
 
 
 def verify(r):
+    yield from _warnings(r)
     if r["missing_sources"]:
         yield "Missing source files"
         yield from (f"  {name}: {path}" for name, path in r["missing_sources"].items())
