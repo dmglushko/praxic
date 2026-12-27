@@ -14,8 +14,8 @@ file access did not give reliable dependencies. Running in a directory with only
 the declared inputs catches most forgotten files. Lean is the exception, because
 it reports exactly what a proof used.
 
-This is how we do it today, and no promise. If automatic discovery worked fully, the
-researcher would not need declarations.
+This is how we do it today, and no promise. Full automatic discovery might partially
+replace declarations, if it worked.
 
 ## R7. Trust honest agents (2026-12-24)
 
@@ -182,6 +182,22 @@ dependencies beyond Python 3.11+. Plain `unittest discover` and `pytest` stay
 supported. Look at this again if the suite grows to need test sharding across
 machines or per-test resource budgets.
 
+## R21. Praxic does not prescribe how to do research (2026-12-27)
+
+Agents can overstate a result, or do something else than they were asked. We considered
+three requirements against this and rejected them:
+
+- **Every conclusion names the cases it holds for.** The trace already leads to the
+  cases it was tested on, and some research has no test cases.
+- **Every study records the request and what counts as success.** Success is often hard
+  to define beforehand. Who wants it can write it in a file or tell the agent.
+- **Every attempt is kept.** An agent that wants to delete something can do so, and we
+  build for honest ones.
+
+They would force a structure that does not fit every field. Instead, a second agent
+judges the study and reports to the researcher. Praxic makes that easy, but does not
+enforce it.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
@@ -205,10 +221,9 @@ Remove an entry when it is decided, and add a decision if it needs one.
   configuration file, a claim can only be about the whole file. Make it an input.
 - **Warnings for runs that contradict a claim** (2026-12-27). If two runs differ only in
   an ignored input and give other results, Praxic does not point it out. The researcher
-  wants a warning, and the claim keeps counting. Threads on a GPU do change the
-  result, you just do not care, and nobody has said how large a difference is fine. Open:
-  how to state that limit, so that the warning does not appear every time. Until then,
-  compare with `praxic run NAME --fresh`.
+  wants a warning, and the claim keeps counting. How it should work is open. A limit for
+  the difference is rejected, because files cannot be compared that way in general. Until
+  then, compare with `praxic run NAME --fresh`.
 - **Which input is the program** (2026-12-27). Praxic has to ask what a claim was
   made for. A template could name its program and make that the default.
 - **Who confirmed** (2026-12-27). Confirming a claim without a judgment, after its

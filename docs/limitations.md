@@ -55,6 +55,8 @@ hardware. Try a small study first.
 - **The environment** is recorded and shown, but a new Python or library version
   does not put results out of date. Declare a file with the versions, such as the
   output of `pip freeze`, as an input if that matters.
+- **Timings from another machine** are reused like any result, because the machine does
+  not count. Make its name an input of what you measure.
 - **Directories** cannot be outputs, and as inputs only file by file. Use an
   archive.
 - **Large inputs** are always copied. There is no way to store only a hash.

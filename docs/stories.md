@@ -1,39 +1,27 @@
 # Stories
 
-What the researcher said about real use, in their words. The [promises](promises.md)
-come from here. Rough and unfinished is fine. Add the date.
+How the researcher wants to use Praxic, from start to finish. The
+[promises](promises.md) and scenario tests come from here. Rough and unfinished
+is fine. Add the date.
 
-## Why there is a database (2026-12-27)
+## One agent optimizes, another one checks (2026-12-27)
 
-> I was thinking about why we actually need this database, and what guides the
-> design. It is how well we can trace the dependencies, and how correctly we can
-> trust them.
+I work on Poisson, a FEM solver. I ask an agent to improve the preprocessing of the
+mesh: use the geometry and the charges to make a good mesh before the first solve,
+so that fewer refinement cycles and less time give the same error.
 
-Led to: trace-both-ways, current-means-current.
+1. The agent tries its ideas in a study and ends with a conclusion.
+2. A second agent opens the study. It follows the conclusion back to the cases it was
+   tested on, and judges whether they are representative and whether everything makes
+   sense. It can also ask the first agent.
+3. It tells me what was done, and whether that is what I asked for.
 
-## A result that held only in one case (2026-12-27)
+If the improvement was only tested on one special geometry, the second agent sees it.
 
-This is why Praxic exists. The researcher works on Poisson, a FEM solver for the
-Poisson equation, and asked an AI to improve the preprocessing of the mesh: use the
-geometry and the charges to make a good mesh before the first solve, so that fewer
-adaptive refinement cycles and less time give the same error.
+## Ignore a small difference, and account for it later (2026-12-27)
 
-> I was getting spectacular results. AI was telling me that we got the same error as
-> if you would solve the thing for nine adaptive mesh refinement cycles. However,
-> later I learned that it worked only on a very specific geometry, in a very specific
-> case.
-
-> First I wanted to make a tool that would prevent AI from lying, something like Lean,
-> that would check the claims that AI makes. It doesn't prevent AI from lying, but it
-> forces AI into a structure where it needs to make a formal proof, and which will be
-> easy to check if it lied.
-
-Led to: the goal, open-assumptions, proofs-show-their-basis. No promise yet says that
-a conclusion shows the cases it was tested on.
-
-## Done, but not what was asked (2026-12-27)
-
-> I ask it to optimize or do something, and then it says "oh yeah, I've done it". Then
-> some time later I discover that this is not quite what I wanted.
-
-Led to: nothing yet.
+The number of threads changes my result a little, and I do not care. An agent judges
+from a few runs that a metric differs by at most 1e-10. From then on, results
+from other numbers of threads are reused. Later I prove a bound on the error, and the
+proof uses the same 1e-10. If the judgment turns out to be wrong, I see that the proof
+has lost its support.

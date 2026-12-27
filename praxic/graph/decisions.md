@@ -3,6 +3,9 @@
 Decisions that affect more than the graph are in the
 [project log](../../docs/decisions.md). The numbers are shared.
 
+What guides the design is how well dependencies can be traced, and how far they can be
+trusted.
+
 ## R2. Two kinds of nodes, and templates outside the graph (2026-12-25)
 
 The graph holds data and operations. A template is not a node. The same solver on
