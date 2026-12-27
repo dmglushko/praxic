@@ -54,6 +54,21 @@ def _place(a):
             "given": given or ({} if a.always else None), "preview": a.preview}
 
 
+class _Command(argparse.ArgumentParser):
+    """Takes options between names. Python 3.11 refuses ``save out --check a`` without this."""
+
+    _nested = False
+
+    def parse_known_args(self, args=None, namespace=None):
+        if self._nested:
+            return super().parse_known_args(args, namespace)
+        self._nested = True
+        try:
+            return self.parse_known_intermixed_args(args, namespace)
+        finally:
+            self._nested = False
+
+
 def _parser():
     parser = argparse.ArgumentParser(
         prog="praxic", description="One graph of data and operations for computational research."
@@ -61,7 +76,8 @@ def _parser():
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--root", default=".", help="directory of the study")
     parser.add_argument("--json", action="store_true", help="print everything, as JSON")
-    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND",
+                                     parser_class=_Command)
 
     def add(name, call, help, *arguments):
         sub = commands.add_parser(name, help=help, description=help)
