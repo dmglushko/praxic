@@ -323,6 +323,23 @@ client collected it. Without a name, `collect` looks only at batches still in
   one worker among many short operations.
 - A command on several nodes starts through `srun`.
 
+### Measuring GPU performance
+
+`--partition` only places new work. It does not change the inputs. If a
+GPU result came from a different or unknown partition, an explicit partition
+request gives a warning in `submit`, even when no job is needed. A worker
+may discover reuse only after an input is computed. In that case look for
+`warnings` in `collect`. See `praxic show RESULT` for the host, assigned GPU
+IDs and, when Slurm provides them, the actual partition and job ID.
+
+For a comparison, make the model, slice profile, toolchain and repetition
+inputs. Check the actual hardware against those inputs inside the benchmark.
+A partition can contain different devices, and a device ID can change between
+allocations. Name separate outputs for separate measurements. To test a
+repeat without keeping both names, use
+`praxic submit RESULT --fresh --partition QUEUE`. This replaces the binding
+of the named result on success, and can still reuse its inputs.
+
 ## Storage
 
 `.praxic` holds the graph in `study.db` and copies of all inputs and outputs in

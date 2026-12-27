@@ -220,6 +220,16 @@ Polling by ID lets a second agent check the outcome after the first left.
 Listing all previous failures on every poll would hide new work. Revisit
 retention if the logs become expensive to keep.
 
+## R25. Report GPU reuse across partitions (2026-12-27)
+
+Asking for a different queue appeared to give a new timing, but submitted
+nothing. Show the previous and requested partitions when they differ or the
+previous one is unknown. Record what Slurm actually assigned and offer
+`submit --fresh` for a deliberate repeat. Including a queue in every recipe
+would repeat ordinary work on scarce GPUs and would still miss differences
+within a queue. The benchmark declares and checks its device. Revisit if
+Praxic gains a way to ask for a particular model and verify it directly.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.

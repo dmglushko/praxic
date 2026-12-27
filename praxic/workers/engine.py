@@ -496,6 +496,8 @@ class Worker:
             # srun starts ranks elsewhere, so their memory is unknown here.
             **({"peak_memory": peak} if argv[0] == program else {}),
             **({"gpus": devices} if devices else {}),
+            **({"partition": os.environ["SLURM_JOB_PARTITION"]} if "SLURM_JOB_PARTITION" in os.environ else {}),
+            **({"job_id": os.environ["SLURM_JOB_ID"]} if "SLURM_JOB_ID" in os.environ else {}),
             **({"nodes": need["nodes"]} if need["nodes"] > 1 else {}),
         }
         return {"status": "ran", "inputs": inputs, "outputs": made, "facts": facts}

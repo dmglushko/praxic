@@ -533,6 +533,7 @@ class Study(Graph):
             "run": list(needed.values()),
             "wanted": wanted,
             "reused": found,
+            "available": [k for k in order if settled.get(k)],
             "unchanged": len(commands - changed - needed.keys()),
             "fresh": {self.producer(k)["name"] for k in goals if fresh and self.producer(k)},
         }
@@ -753,7 +754,7 @@ class Study(Graph):
                     if used and not self.blobs.has(used) and self.digest_of(row) == used:
                         self._keep(row)
 
-    def _batch(self, plan):
+    def _batch(self, plan, *, partition=None):
         names = {op["name"] for op in plan["run"]}
         for other in engine.batches(self.home):  # collect() left only the live ones
             if both := names.intersection(engine.load(other)["order"]):
@@ -765,11 +766,11 @@ class Study(Graph):
         twins = {name: {"of": twin, "wanted": plan["wanted"][name]} for name, twin in same.items()}
         return engine.create(
             self.home, tasks, reuse, twins=twins, order=[op["name"] for op in plan["run"]],
-            path=os.environ.get("PATH", os.defpath)
+            path=os.environ.get("PATH", os.defpath), partition=partition,
         )
 
     @_batch_change
-    def submit(self, *targets, jobs=1, **allocation):
+    def submit(self, *targets, jobs=1, fresh=False, partition=None, **allocation):
         """Run on Slurm. The project must be on a filesystem the nodes share.
 
         Each job is a worker that takes operations until none are left. Call
@@ -778,22 +779,43 @@ class Study(Graph):
         from .workers import slurm
 
         _check_collected(self._collect())
-        plan = self._plan_and_reuse(*targets)
+        plan = self._plan_and_reuse(*targets, fresh=fresh)
+        report = {"batch": None, "reused": sorted(plan["reused"]), "jobs": [],
+                  "unchanged": plan["unchanged"]}
+        self._warn_gpu_reuse(report, partition, plan["available"])
         if not plan["run"]:
-            return {"batch": None, "reused": sorted(plan["reused"]), "jobs": []}
-        batch = self._batch(plan)
+            return report
+        batch = self._batch(plan, partition=partition)
         try:
-            ids = slurm.submit(batch, jobs=jobs, **allocation)
+            ids = slurm.submit(batch, jobs=jobs, partition=partition, **allocation)
         except BaseException:
             if not slurm.jobs_of(batch):
                 shutil.rmtree(batch)
             raise
         return {
-            "batch": batch.name,
-            "reused": sorted(plan["reused"]),
+            **report, "batch": batch.name,
             "operations": [op["name"] for op in plan["run"]],
             "jobs": ids,
         }
+
+    def _warn_gpu_reuse(self, report, partition, names):
+        """A queue choice cannot tell us whether two measurements are comparable."""
+        if not partition:
+            return
+        other = {}
+        for name in names:
+            run = self.run_of(name)
+            if run and run["facts"].get("gpus"):
+                where = run["facts"].get("partition")
+                if where != partition:
+                    other.setdefault(where or "unknown", []).append(name)
+        if other:
+            report["warnings"] = [
+                f"Using GPU results from partition {where} for {', '.join(outputs)}. "
+                f"Requesting {partition} only places new work. For timings, declare the GPU "
+                "model, slice and repeat as inputs or submit a named result with --fresh."
+                for where, outputs in other.items()
+            ]
 
     @_batch_change
     def collect(self, batch=None):
@@ -899,6 +921,7 @@ class Study(Graph):
                     elif bound:
                         report["reused"] += bound
                 runs[name] = run, result["outputs"]
+        self._warn_gpu_reuse(report, manifest.get("partition"), report["reused"])
         return report
 
     def _bind_all(self, name, run, made):

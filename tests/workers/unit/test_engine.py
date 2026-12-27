@@ -255,6 +255,42 @@ class Slurm(SlurmCase):
         self.assertIn("--mem-per-cpu=2048M", args)
         self.finish(sent["batch"])
         self.assertTrue(self.study.check()["current"])
+        warning, = self.study.submit("o0", partition="gpu-b")["warnings"]
+        self.assertIn("unknown", warning)
+        self.assertIn("gpu-b", warning)
+
+    def test_partition_changes_warn_about_current_gpu_results_and_allow_a_fresh_run(self):
+        self.commands("echo ok > {o}", 1, gpus=1)
+        s = self.study
+        with mock.patch.dict(os.environ, SLURM_JOB_PARTITION="gpu-a", SLURM_JOB_ID="41"):
+            self.finish(s.submit("o0", partition="gpu-a")["batch"])
+        self.assertEqual(s.show("o0")["run"]["partition"], "gpu-a")
+        self.assertEqual(s.show("o0")["run"]["job_id"], "41")
+        self.assertNotIn("warnings", s.submit("o0", partition="gpu-a"))
+        different = s.submit("o0", partition="gpu-b")
+        self.assertEqual(different["jobs"], [])
+        warning, = different["warnings"]
+        for word in ("o0", "gpu-a", "gpu-b", "--fresh"):
+            self.assertIn(word, warning)
+        with mock.patch.dict(os.environ, SLURM_JOB_PARTITION="gpu-b"):
+            fresh = s.submit("o0", partition="gpu-b", fresh=True)
+        self.assertNotIn("warnings", fresh)
+        self.assertEqual(self.finish(fresh["batch"])["ran"], ["w0"])
+        self.assertEqual(s.show("o0")["run"]["partition"], "gpu-b")
+
+    def test_gpu_reuse_discovered_by_worker_warns_on_collection(self):
+        self.commands("echo unchanged > {o}", 1)
+        s = self.study
+        s.template("bench", "cp {x:path} {y}", outputs=["y"], resources={"gpus": 1})
+        s.use("bench", inputs={"x": "o0"}, outputs={"y": "time"})
+        with mock.patch.dict(os.environ, SLURM_JOB_PARTITION="gpu-a"):
+            self.finish(s.submit("time", partition="gpu-a")["batch"])
+        s.value("w0.n", 1)
+        sent = s.submit("time", partition="gpu-b")
+        self.assertNotIn("warnings", sent)
+        finished = self.finish(sent["batch"])
+        self.assertEqual(finished["reused"], ["time"])
+        self.assertIn("gpu-a", finished["warnings"][0])
 
     def test_round_up_slurm_memory_but_keep_the_worker_budget(self):
         self.commands("true > {o}", 1, memory=100)

@@ -170,10 +170,11 @@ def _parser():
         arg("--fresh", action="store_true", help="do not reuse a result for these"),
         arg("--cores", type=int), arg("--memory", type=int, help="MiB"))
     add("submit", lambda s, a: s.submit(
-            *a.names, jobs=a.jobs, minutes=a.minutes, cores=a.cores, memory=a.memory, gpus=a.gpus,
+            *a.names, jobs=a.jobs, minutes=a.minutes, cores=a.cores, memory=a.memory, gpus=a.gpus, fresh=a.fresh,
             nodes=a.nodes, partition=a.partition, account=a.account, qos=a.qos,
             constraint=a.constraint, python=a.python, extra=a.extra or ()),
         "Bring results up to date on Slurm", names,
+        arg("--fresh", action="store_true", help="run named results again, even if current"),
         arg("--jobs", type=int, default=1), arg("--minutes", type=int, default=60),
         *(arg(f"--{k}", type=int) for k in ("cores", "gpus", "nodes")),
         arg("--memory", type=int, help="MiB per node (largest request, otherwise 2048 per CPU)"),
