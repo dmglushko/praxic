@@ -88,6 +88,10 @@ limits on CPUs, memory and concurrent jobs per user.
   node per command, a certain host, or the node that holds an earlier output.
 - **Different job sizes** need separate submissions. Every job of one `submit`
   has the same size.
+- **Lost submission replies** can require intervention if Slurm has no
+  unique matching job or accounting is unavailable. Follow the
+  [recovery steps](../praxic/guide.md#recovering-an-interrupted-submission)
+  before retrying. Do not remove the batch directory.
 - **Measurements** of hardware and builds through hwloc, Spack, CUDA, ReFrame and
   Adiak are gone. Run such a tool as a command and keep its output as data.
   Before: `praxic_evidence/instruments/`.

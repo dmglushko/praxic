@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -12,17 +13,29 @@ from . import engine
 
 _MARGIN = 60  # seconds to hand back unfinished commands before Slurm ends the job
 _DEFAULT_MIB_PER_CPU = 2048
+_ENDED = {"BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "NODE_FAIL",
+          "OUT_OF_MEMORY", "PREEMPTED", "REVOKED", "TIMEOUT"}
+
+
+class _Rejected(Error):
+    """A local error or a definite refusal, before any work was accepted."""
 
 
 def _call(*argv):
     try:
         done = subprocess.run(argv, capture_output=True, text=True, timeout=60)
     except FileNotFoundError:
-        raise Error(f"{argv[0]} is not installed here") from None
+        raise _Rejected(f"{argv[0]} is not installed here") from None
     except subprocess.TimeoutExpired:
         raise Error(f"{argv[0]} did not answer") from None
     if done.returncode:
-        raise Error(f"{argv[0]} failed: {done.stderr.strip() or done.returncode}")
+        message = f"{argv[0]} failed: {done.stderr.strip() or done.returncode}"
+        if done.returncode > 0 and re.search(
+            r"no such partition|invalid partition|unrecognized option|invalid account|"
+            r"job size specification needs to be provided", done.stderr, re.IGNORECASE
+        ):
+            raise _Rejected(message)
+        raise Error(message)
     return done.stdout
 
 
@@ -53,7 +66,6 @@ def submit(
         "--walltime", str(minutes * 60 - _MARGIN),
     ]
     options = [
-        f"--job-name=praxic-{Path(batch).name}",
         f"--output={batch}/logs/slurm-%j",
         f"--nodes={size['nodes']}",
         f"--cpus-per-task={size['cores']}",
@@ -61,6 +73,8 @@ def submit(
         "--signal=B:USR1@30",
     ]
     supplied = {flag.partition("=")[0] for flag in extra}
+    if "--job-name" in supplied or any(flag.startswith("-J") for flag in extra):
+        raise Error("Praxic needs the Slurm job name to recover interrupted submissions")
     if not supplied.intersection({"--ntasks", "-n"}):
         options.append(f"--ntasks={size['nodes']}")
     if supplied.intersection({"--mem", "--mem-per-cpu", "--mem-per-gpu"}):
@@ -81,19 +95,41 @@ def submit(
         if value:
             options.append(f"--{key}={value}")
     source = Path(__file__).resolve().parents[2]
-    script = Path(batch) / "job.sh"
+    batch = Path(batch)
+    known = jobs_of(batch)
+    _save(batch / "jobs.json", known)
+    script = batch / "job.sh"
     script.write_text(
         f"#!/bin/sh\nexport PYTHONPATH={shlex.quote(str(source))}\nexec {shlex.join(worker)}\n"
     )
-    known = jobs_of(batch)
+    pending = batch / "submitting.json"
     for _ in range(jobs):
-        reply = _call("sbatch", "--parsable", *options, *extra, str(script))
+        name = f"praxic-{batch.name}" + (f"-{len(known) + 1}" if known else "")
+        # Only one request can be in flight. Its slot distinguishes a lost
+        # reply from an interruption just after the ID was saved.
+        _save(pending, {"name": name, "slot": len(known)})
+        try:
+            reply = _call("sbatch", "--parsable", *options, *extra, f"--job-name={name}", str(script))
+            if not re.fullmatch(r"[0-9]+(?:;[^;\s]+)?", reply.strip()):
+                raise Error(f"Unexpected reply from sbatch: {reply!r}")
+        except _Rejected:
+            pending.unlink()
+            raise
+        except Error as exc:
+            raise Error(f"{exc}. Submission uncertain. Run praxic collect {batch.name}") from None
         known.append(reply.strip().partition(";")[0])
-        # Save after each one, so an interruption cannot lose a job.
-        temp = Path(batch) / ".jobs"
-        temp.write_text(dumps(known))
-        os.replace(temp, Path(batch) / "jobs.json")
+        _save(batch / "jobs.json", known)
+        pending.unlink()
     return known
+
+
+def _save(path, value):
+    temp = path.with_name("." + path.name)
+    with temp.open("w") as target:
+        target.write(dumps(value))
+        target.flush()
+        os.fsync(target.fileno())
+    os.replace(temp, path)
 
 
 def jobs_of(batch):
@@ -101,16 +137,66 @@ def jobs_of(batch):
     return json.loads(path.read_text()) if path.exists() else []
 
 
-def live(batch):
-    """{job: state} of the jobs that Slurm still lists as unfinished."""
-    known = jobs_of(batch)
-    if not known:
+def _pending(batch, known):
+    path = batch / "submitting.json"
+    if path.exists():
+        intent = json.loads(path.read_text())
+        if len(known) <= intent["slot"]:
+            return intent["name"]
+    elif (batch / "job.sh").exists() and not (batch / "jobs.json").exists():
+        # A previous launcher could die before recording its first job.
+        return f"praxic-{batch.name}"
+    return None
+
+
+def _accounting(batch, name):
+    """Try the accounting log for a job that already left the queue."""
+    date = batch.name[:8]
+    try:
+        listing = _call("sacct", "-nP", "-X", "-S", f"{date[:4]}-{date[4:6]}-{date[6:]}",
+                        "-o", "JobIDRaw,JobName,State")
+    except Error:
         return {}
-    listed = _call("squeue", "--me", "--noheader", "--format=%i %T")
-    rows = dict(line.split(None, 1) for line in listed.splitlines() if line.strip())
-    return {j: rows[j] for j in known if j in rows}
+    found = {}
+    for line in listing.splitlines():
+        fields = line.split("|")
+        if len(fields) == 3 and fields[0].isdigit() and fields[1] == name:
+            found[fields[0]] = fields[2].partition(" ")[0]
+    return found
+
+
+def status(batches, *, confirm_ended=False):
+    """One queue snapshot before any batch can be archived. Recover lost replies by name."""
+    jobs = {b: jobs_of(b) for b in batches}
+    pending = {b: _pending(b, ids) for b, ids in jobs.items()}
+    queue, names = {}, {}
+    if any(jobs.values()) or any(pending.values()):
+        listed = _call("squeue", "--me", "--noheader", "--format=%i %T %j")
+        for line in listed.splitlines():
+            if line.strip():
+                job, state, *name = line.split(None, 2)
+                queue[job] = state
+                if name:
+                    names[job] = name[0]
+    result = {}
+    for batch, ids in jobs.items():
+        name = pending[batch]
+        if name:
+            active = {j: queue[j] for j in names if names[j] == name}
+            found = active or _accounting(batch, name)
+            if len(found) == 1 and (active or next(iter(found.values())) in _ENDED):
+                ids.extend(found)
+                _save(batch / "jobs.json", ids)
+                name = None
+            elif confirm_ended and not active and all(state in _ENDED for state in found.values()):
+                name = None
+        result[batch] = {j: queue[j] for j in ids if j in queue}, name
+    return result
 
 
 def cancel(batch):
-    if known := live(batch):
+    known, pending = status([batch])[batch]
+    if known:
         _call("scancel", *known)
+    if pending:
+        raise Error(f"Cancellation marked, but Slurm has not confirmed {pending}. Collect again later")

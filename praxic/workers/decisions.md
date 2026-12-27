@@ -47,3 +47,12 @@ when no command reserves memory.
 
 The worker and Slurm both count cores per rank and memory per node. Counting
 only one rank on the worker let two ranks start in a single CPU slot.
+
+## R31. Save the job name before requesting an allocation (2026-12-27)
+
+An interrupted submitter could lose the job ID and delete a worker's
+published result. Save each request before calling Slurm. Recover its ID by
+exact job name from the queue or accounting. A missing reply or an empty
+queue alone cannot prove rejection. Keep uncertain batches until resolved
+and check the queue for all selected batches before archiving any. Revisit
+if Slurm provides a request identifier with a definitive outcome.

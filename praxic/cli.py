@@ -183,9 +183,11 @@ def _parser():
         *(arg(f"--{k}") for k in ("partition", "account", "qos", "constraint")),
         arg("--python", help="interpreter on the nodes"),
         arg("--extra", action="append", help="another sbatch option, like --extra=--exclusive"))
-    add("collect", lambda s, a: s.collect(a.batch),
+    add("collect", lambda s, a: s.collect(a.batch, confirm_ended=a.confirm_ended),
         "Import results. Exit 1 while work remains or if anything failed",
-        arg("batch", nargs="?", help="one batch, including a previously collected one"))
+        arg("batch", nargs="?", help="one batch, including a previously collected one"),
+        arg("--confirm-ended", action="store_true",
+            help="resolve a lost submission reply after checking that no job can still run"))
     add("cancel", lambda s, a: s.cancel(a.batch), "Stop submitted work", arg("batch"))
     add("check", lambda s, a: s.check(*a.names, levels=a.levels),
         "Say which results are up to date, and why not. Exits with 1 if any is not", names, levels)

@@ -797,8 +797,12 @@ class Study(Graph):
         batch = self._batch(plan, partition=partition)
         try:
             ids = slurm.submit(batch, jobs=jobs, partition=partition, **allocation)
-        except BaseException:
-            if not slurm.jobs_of(batch):
+        except BaseException as exc:
+            known = slurm.jobs_of(batch)
+            if known and isinstance(exc, Error):
+                raise Error(f"{exc}. Already submitted {', '.join(known)}. "
+                            f"Run praxic collect {batch.name}") from None
+            if not known and not (batch / "submitting.json").exists():
                 shutil.rmtree(batch)
             raise
         return {
@@ -827,11 +831,13 @@ class Study(Graph):
             ]
 
     @_batch_change
-    def collect(self, batch=None):
+    def collect(self, batch=None, *, confirm_ended=False):
         """Import active batches or read the saved report of a named, ended batch."""
-        return self._collect(batch)
+        if confirm_ended and batch is None:
+            raise Error("Name the batch whose submission you checked")
+        return self._collect(batch, confirm_ended=confirm_ended)
 
-    def _collect(self, selected=None):
+    def _collect(self, selected=None, *, confirm_ended=False):
         from .workers import slurm
 
         if selected is not None:
@@ -852,17 +858,24 @@ class Study(Graph):
                         "move one out of .praxic/batches before collecting"
                     )
                 owners[name] = batch.name
+        targets = [b for b in batches if selected is None or b.name == selected]
         report = {}
-        for batch in batches:
-            if selected is not None and batch.name != selected:
-                continue
-            # Ask first. A result that arrives in between must not be deleted.
-            live = slurm.live(batch)
-            running = bool(live) or engine.busy(batch)
+        for batch, (live, pending) in slurm.status(targets, confirm_ended=confirm_ended).items():
+            running = bool(live or pending) or engine.busy(batch)
+            if confirm_ended and running:
+                raise Error(f"Batch {batch.name} still has active or unconfirmed jobs")
             report[batch.name] = part = {
                 **self._import(batch), "jobs": live, "job_ids": slurm.jobs_of(batch), "running": running,
             }
+            if pending:
+                part["unconfirmed"] = pending
+                part.setdefault("warnings", []).append(
+                    f"Slurm has not confirmed submission of {pending}. Check squeue and sacct. "
+                    f"Only after ruling out live jobs, use praxic collect {batch.name} --confirm-ended"
+                )
             if not running:
+                if confirm_ended:
+                    part["confirmed_ended"] = True
                 self._archive(batch, part)
         if selected is not None and not report:
             raise Error(f"There is no batch {selected!r}")
@@ -1306,6 +1319,8 @@ class Study(Graph):
     @_batch_change
     def drop(self, *names):
         """Delete the bytes of results. Their place in the graph and their digests stay."""
+        if engine.batches(self.home):
+            raise Error("Collect unfinished batches before dropping stored copies")
         keys, doomed = {}, set()
         for name in names:
             row = self.data(name)
@@ -1348,6 +1363,9 @@ class Study(Graph):
 
 def _check_collected(reports):
     """Do not silently retry a failed or interrupted submission on the next run."""
+    for batch, report in reports.items():
+        if "unconfirmed" in report:
+            raise Error(f"Submission of {report['unconfirmed']} is uncertain. Run praxic collect {batch}")
     problems = [name for name, r in reports.items()
                 if not r["running"] and (r["failed"] or r["blocked"] or r["unfinished"])]
     if problems:

@@ -321,6 +321,23 @@ client collected it. Without a name, `collect` looks only at batches still in
   `praxic collect BATCH`, then retry. Check the current graph with
   `praxic check RESULT...` after collection, especially if inputs changed.
 
+### Recovering an interrupted submission
+
+If `submit` stops before printing a job ID, run `praxic status` and
+`praxic --json collect BATCH` on the same cluster. Praxic saves the job name
+before asking Slurm and tries to recover the ID from the queue or accounting
+records. A partial submission can still have running jobs.
+
+An `unconfirmed` name means the request might have reached Slurm. Praxic
+imports completed work, keeps the batch open and reports `running` until
+the uncertainty is resolved. Check that exact name in `squeue --me -o "%i %T %j"`
+and `sacct -X -S YYYY-MM-DD -o JobID,JobName%60,State` from the submission
+date. Accounting can lag. Retry collection first. Only if you have established
+that no job can still start or run, use `praxic collect BATCH --confirm-ended`.
+This releases the reservation and preserves any results and logs.
+
+### Job sizes and shared studies
+
 - The study directory must be on a filesystem that the nodes see at the same
   path. Only the machine where you call `praxic` opens the database.
 - Use one login host per study. When another client is updating batches,
@@ -392,6 +409,8 @@ the binding of the named result. Its inputs can still be reused.
 `blobs`. `praxic drop NAME...` deletes the bytes of results and keeps their
 place. They are computed again when something needs them or when you name them in
 `praxic run`. `praxic clean` forgets earlier runs that no result comes from.
+Finish collecting all batches before using `drop` or `clean`. A worker may
+already have stored identical bytes for another result.
 Praxic keeps no log of edits.
 
 In Python, finish `with study.edit():` before calling `run`, `submit`,

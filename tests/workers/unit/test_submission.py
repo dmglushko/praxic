@@ -1,0 +1,144 @@
+"""A submission can lose its reply after the scheduler accepted the job."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+
+from praxic import Error
+from praxic.workers import engine
+from tests.workers.helpers import SOURCE, SlurmCase
+
+
+class LostReply(SlurmCase):
+    def setUp(self):
+        super().setUp()
+        self.commands("echo full-log; echo kept > {o}", 1)
+        self.script("sacct", "")
+        self.script("squeue", "")
+
+    def script(self, name, body):
+        path = self.home / name
+        path.write_text("#!/bin/sh\nset -e\n" + body + "\n")
+        path.chmod(0o755)
+
+    def interrupt(self, body, *args):
+        self.script("sbatch", """
+for arg in "$@"; do
+    case "$arg" in --job-name=*) name=${arg#*=} ;; esac
+done
+echo "$name" >> "$PWD/names"
+""" + body)
+        proc = subprocess.run(
+            [sys.executable, "-m", "praxic", "submit", *args], cwd=self.root, timeout=15,
+            env={**os.environ, "PYTHONPATH": str(SOURCE)}, capture_output=True, text=True,
+        )
+        self.assertIn(proc.returncode, (130, -signal.SIGKILL, 2), proc)
+        batch, = engine.batches(self.study.home)
+        names = (self.root / "names").read_text().splitlines()
+        return batch, names
+
+    def test_interrupted_after_the_worker_finished(self):
+        batch, names = self.interrupt('sh "$arg"\nkill -INT "$PPID"')
+        self.script("sacct", f"echo '91|{names[0]}|COMPLETED'")
+        report = self.study.collect()[batch.name]
+        self.assertEqual(report["job_ids"], ["91"])
+        self.assertFalse(report["running"])
+        self.assertEqual(self.study.read("o0"), b"kept\n")
+        log, = (self.root / report["archive"] / "logs").glob("0-*")
+        self.assertEqual(log.read_text(), "full-log\n")
+
+    def test_killed_during_second_job_recovers_only_the_lost_id(self):
+        batch, names = self.interrupt(
+            'if [ "$(wc -l < names)" = 1 ]; then echo 11; else kill -KILL "$PPID"; fi',
+            "--jobs", "2",
+        )
+        self.assertNotEqual(*names)
+        self.script("squeue", f"echo '12 PENDING {names[1]}'\necho '27 RUNNING unrelated'")
+        report = self.study.collect()[batch.name]
+        self.assertEqual(report["jobs"], {"12": "PENDING"})
+        self.assertEqual(json.loads((batch / "jobs.json").read_text()), ["11", "12"])
+        with self.assertRaisesRegex(Error, "still working"):
+            self.study.submit()
+        self.script("scancel", f'echo "$@" > {self.home}/cancelled')
+        self.study.cancel(batch.name)
+        self.assertEqual((self.home / "cancelled").read_text(), "12\n")
+
+    def test_empty_reply_and_absent_accounting_do_not_release_the_operation(self):
+        batch, names = self.interrupt("exit 0")
+        report = self.study.collect()[batch.name]
+        self.assertEqual(report["unconfirmed"], names[0])
+        self.assertTrue(report["running"])
+        self.assertNotIn("archive", report)
+        with self.assertRaises(Error):
+            self.study.submit()
+        self.assertTrue(batch.exists())
+        self.assertEqual((self.root / "names").read_text().splitlines(), names)
+        with self.assertRaises(Error):
+            self.study.collect(confirm_ended=True)
+        final = self.study.collect(batch.name, confirm_ended=True)[batch.name]
+        self.assertFalse(final["running"])
+        self.assertEqual(final["unfinished"], ["w0"])
+        self.assertEqual(self.study.plan()["run"], ["w0"])
+
+    def test_transport_error_and_late_accounting_keep_the_reservation(self):
+        batch, names = self.interrupt("echo 'socket timed out' >&2; exit 1")
+        self.script("sacct", f"echo '92|{names[0]}|RUNNING'")
+        self.assertTrue(self.study.collect()[batch.name]["running"])
+        with self.assertRaisesRegex(Error, "still has active"):
+            self.study.collect(batch.name, confirm_ended=True)
+        self.script("squeue", f"echo '92 PENDING {names[0]}'")
+        with self.assertRaisesRegex(Error, "still has active"):
+            self.study.collect(batch.name, confirm_ended=True)
+        self.assertTrue(batch.exists())
+        self.assertEqual(self.study.collect()[batch.name]["job_ids"], ["92"])
+
+    def test_recover_an_old_submission_with_no_jobs_file(self):
+        batch = self.batch()
+        (batch / "job.sh").touch()
+        self.script("squeue", f"echo '33 PENDING praxic-{batch.name}'")
+        report = self.study.collect()[batch.name]
+        self.assertEqual(report["jobs"], {"33": "PENDING"})
+        self.assertTrue(batch.exists())
+
+    def test_partial_refusal_points_to_the_accepted_job(self):
+        self.script("sbatch", f"""
+if [ -e {self.home}/started ]; then echo 'no such partition' >&2; exit 1; fi
+touch {self.home}/started
+echo 61""")
+        with self.assertRaisesRegex(Error, "Already submitted 61") as issue:
+            self.study.submit(jobs=2)
+        batch, = engine.batches(self.study.home)
+        self.assertIn(batch.name, str(issue.exception))
+        self.script("squeue", "echo '61 PENDING'")
+        self.assertEqual(self.study.collect()[batch.name]["jobs"], {"61": "PENDING"})
+
+    def test_implicit_collection_checks_all_jobs_before_archiving_any(self):
+        self.study.template("bad", "false {o}", outputs=["o"])
+        self.study.use("bad", name="bad1")
+        batches = [self.study._batch(self.study._plan(target)) for target in ("o0", "bad1.o")]
+        for i, batch in enumerate(batches):
+            engine.work(batch)
+            (batch / "jobs.json").write_text(json.dumps([str(i + 1)]))
+        self.script("squeue", "echo 'offline' >&2; exit 1")
+        with self.assertRaisesRegex(Error, "offline"):
+            self.study.submit()
+        self.assertCountEqual(engine.batches(self.study.home), batches)
+        self.script("squeue", f"echo one >> {self.home}/calls")
+        with self.assertRaisesRegex(Error, "Earlier work failed"):
+            self.study.submit()
+        self.assertEqual((self.home / "calls").read_text(), "one\n")
+        self.assertEqual(self.study.read("o0"), b"kept\n")
+        self.assertIn("bad1", self.study.collect(batches[1].name)[batches[1].name]["failed"])
+
+    def test_drop_cannot_remove_a_blob_published_by_an_uncollected_worker(self):
+        self.study.run("o0")
+        self.study.template("same", ["sh", "-c", "echo kept > {o}"], outputs=["o"])
+        self.study.use("same", name="also")
+        batch = self.batch()
+        engine.work(batch)
+        with self.assertRaisesRegex(Error, "Collect"):
+            self.study.drop("o0")
+        self.study.collect()
+        self.assertEqual(self.study.read("also.o"), b"kept\n")

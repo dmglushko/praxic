@@ -68,6 +68,12 @@ registers its PID before releasing the lock and reacquires the lock to import.
 Workers never need this lock. Active batches own their operation names,
 including operations that share a command.
 
+Before each `sbatch` call the submitter publishes the job name and its slot
+in the job ID list. The next slot is not started until that ID is saved.
+After a crash, a missing ID keeps the batch open. Collection takes one
+queue snapshot for all selected batches before moving any of them and
+consults accounting for an unresolved name that has left the queue.
+
 Collection writes the final report and renames an ended batch into
 `.praxic/history`. Looking up its ID reads that report without importing again.
 Successful local runs discard their batches. Logs are separate from the
