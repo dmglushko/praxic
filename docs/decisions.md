@@ -280,6 +280,15 @@ is using it, so a local worker only takes devices the caller offered through
 `CUDA_VISIBLE_DEVICES`. When none are available, give an example in the error.
 Revisit if local workers can coordinate device reservations across studies.
 
+## R33. Read format 9 and write format 10 (2026-12-27)
+
+A study can move between versions while jobs are queued. Opening a copy for
+review must leave it usable by its original client. Mark the first graph write
+or new batch as format 10 so an old client stops before it can ignore settings
+or discard logs. Record inline inputs explicitly. Guessing from a name like
+`a.device` broke shared inputs and could replace another source on clone.
+Treat old names as shared. Revisit the reader once no studies need format 9.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.

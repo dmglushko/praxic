@@ -264,10 +264,18 @@ class Study(Graph):
             raise Error(f"{template!r} was removed, so it gets no new operations. Declare it again first")
         with self.edit():
             prev = self.records.ops.get(name)
+            inline = []
             for port, source in inputs.items():
                 if not isinstance(source, str):
                     contents = source.contents if isinstance(source, Text) else source
-                    inputs[port] = self.value(f"{name}.{port}", contents)
+                    key = f"{name}.{port}"
+                    row = self._find(key)
+                    if row and not (prev and port in prev.get("inline", ()) and prev["inputs"][port] == key
+                                    and row["kind"] == "file" and row["content"]):
+                        raise Error(f"{key!r} already exists. Use {port}={key} to share it, "
+                                    "or choose a different operation name")
+                    inputs[port] = self.value(key, contents)
+                    inline.append(port)
                 self._check_source(template, spec, port, self.data(inputs[port]))
             made = {}
             for port in spec["outputs"]:
@@ -276,7 +284,7 @@ class Study(Graph):
                     self._put(made[port], "file")
                 elif self.data(made[port])["kind"] != "file":
                     raise Error(f"{made[port]!r} is not a file, so {template!r} cannot produce it")
-            op = self._connect(name, TEMPLATE + template, inputs, made)
+            op = self._connect(name, TEMPLATE + template, inputs, made, inline=inline)
             self._write_marks(name, marks)
             if prev is None or prev["inputs"] != inputs or prev["outputs"] != made:
                 self._require_acyclic(made.values())
@@ -340,7 +348,7 @@ class Study(Graph):
         for port, row in self.inputs(op).items():
             if port not in given and _slot(given, port) == port:
                 given[port] = row["name"]
-                if row["name"] == f"{operation}.{port}" and row["kind"] == "file" and row["content"]:
+                if port in op.get("inline", ()) and row["kind"] == "file" and row["content"]:
                     # The clone owns a copy of the exact contents, including literal text.
                     given[port] = Text(self.read(row["name"]).decode())
         with self.edit():
@@ -775,6 +783,7 @@ class Study(Graph):
                 )
         tasks, reuse, same = self._tasks(plan)
         twins = {name: {"of": twin, "wanted": plan["wanted"][name]} for name, twin in same.items()}
+        self.records.require_current()
         return engine.create(
             self.home, tasks, reuse, twins=twins, order=[op["name"] for op in plan["run"]],
             path=os.environ.get("PATH", os.defpath), partition=partition,
@@ -1067,7 +1076,7 @@ class Study(Graph):
             # Later judgments of the claim look for this name.
             ops[op["name"]] = f"judge:{outputs['claim']}" if op["kind"] == "judgment" else renamed(op["name"])
             does = renamed(op["does"]) if op["kind"] == "execute" else op["does"]
-            self._connect(ops[op["name"]], does, inputs, outputs)
+            self._connect(ops[op["name"]], does, inputs, outputs, inline=op.get("inline", ()))
         for row in rows:
             if row["kind"] == "template":
                 self.records.put_data(renamed(row["name"]), command=row["command"])

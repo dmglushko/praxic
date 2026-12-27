@@ -29,7 +29,7 @@ from contextlib import contextmanager
 
 from ..store import Error
 
-VERSION = 9
+VERSION = 10
 SCHEMA = """
 CREATE TABLE data (
     name TEXT PRIMARY KEY,
@@ -52,7 +52,7 @@ CREATE TABLE operation (
     id INTEGER PRIMARY KEY AUTOINCREMENT,  -- never the id of one that was cleaned away
     name TEXT UNIQUE,       -- one that happened needs none, but importing twice must be harmless
     does TEXT NOT NULL,     -- declared: a template by name. Happened: its digest. Or judgment, lean, ...
-    inputs TEXT NOT NULL,   -- {port: name of data}, or {port: digest[/file name]} once it happened
+    inputs TEXT NOT NULL,   -- declared: name or {"inline": name} per port. Happened: digest[/file name]
     outputs TEXT NOT NULL,  -- {port: name of data}, or {port: digest}
     happened TEXT           -- when, where and how, or who judged. NULL if only declared
 ) STRICT;
@@ -105,12 +105,19 @@ class Records:
                     for statement in filter(str.strip, SCHEMA.split(";\n")):
                         self.db.execute(statement)
                     self.db.execute(f"PRAGMA user_version = {VERSION}")
-        if (version := self._version()) != VERSION:
-            raise Error(f"This study uses format {version}, but Praxic expects {VERSION}")
+        if (version := self._version()) not in (9, VERSION):
+            raise Error(f"This study uses format {version}, but Praxic reads 9 and {VERSION}. "
+                        f"Activate a Praxic environment that supports format {version}")
         self.refresh()
 
     def _version(self):
         return self.db.execute("PRAGMA user_version").fetchone()[0]
+
+    def require_current(self):
+        """Mark a write or new batch before any older client can see it."""
+        with self.edit():
+            if self._version() == 9:
+                self.db.execute(f"PRAGMA user_version = {VERSION}")
 
     def _load(self):
         """Read everything. Call it inside a transaction."""
@@ -171,10 +178,14 @@ class Records:
         self.db.execute("BEGIN IMMEDIATE")
         done = False
         try:
-            if self._version() and self._seen != self._now():
+            version = self._version()
+            if version and self._seen != self._now():
                 self._load()
+            changes = self.db.total_changes
             yield
             if not pretend:
+                if version == 9 and self.db.total_changes != changes:
+                    self.require_current()
                 self.db.execute("COMMIT")
                 done = True
         finally:
@@ -215,7 +226,8 @@ class Records:
 
     # Declared operations
 
-    def put_op(self, name, does, inputs, outputs):
+    def put_op(self, name, does, inputs, outputs, *, inline=()):
+        inputs = {p: {"inline": d} if p in inline else d for p, d in inputs.items()}
         self._change(
             "INSERT INTO operation (name, does, inputs, outputs) VALUES (?, ?, ?, ?) ON CONFLICT (name) "
             "DO UPDATE SET does = excluded.does, inputs = excluded.inputs, outputs = excluded.outputs",
@@ -294,8 +306,10 @@ class Records:
 
 
 def _declared(name, does, inputs, outputs):
+    inline = [p for p, d in inputs.items() if isinstance(d, dict)]
+    names = {p: d["inline"] if isinstance(d, dict) else d for p, d in inputs.items()}
     return {"name": name, "does": does, "kind": "execute" if does.startswith(TEMPLATE) else does,
-            "inputs": dict(inputs), "outputs": dict(outputs)}
+            "inputs": names, "outputs": dict(outputs), **({"inline": inline} if inline else {})}
 
 
 def _happened(row):

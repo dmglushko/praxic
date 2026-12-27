@@ -27,6 +27,11 @@ each. `digests.db` next to it is only a cache for the digests of files.
 
 - **A rule** says whether one output depends on one input, because of which claim.
 
+In format 10 a declared inline input stores `{"inline": name}` in place of
+the name alone. On load it becomes a name and a mark on that input port.
+Only cloning and redeclaration care about the mark. Format 9 lacked the
+mark, so all of its names stay shared.
+
 A run is an operation with exact contents in place of the names. If the present
 contents of the names give what happened, the result is up to date. A result points to
 the operation that happened and made it. A template is data, with the command as its

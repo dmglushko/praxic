@@ -97,6 +97,57 @@ class CommandLine(StudyCase):
         self.assertEqual(self.call("read", "ref.out"), "named device")
         self.assertEqual(self.call("read", "empty.out"), "")
 
+    def test_explicit_input_named_like_an_inline_value_stays_shared_after_cloning(self):
+        self.call("template", "t", "cp {device:path} {out}", "-o", "out")
+        self.call("value", "a.device", '"first"')
+        self.call("use", "t", "--name", "a", "-i", "device=a.device")
+        self.write("saved", "untouched")
+        self.call("file", "b.device", "saved")
+        clone = self.call("clone", "a", "b")
+        self.assertEqual(clone["inputs"]["device"], "a.device")
+        self.call("value", "a.device", '"edited"')
+        self.call("run")
+        self.assertEqual(self.call("read", "b.out"), "edited")
+        self.assertEqual(self.call("show", "b.device")["path"], "saved")
+
+    def test_inline_input_cannot_replace_an_unrelated_source(self):
+        self.call("template", "t", "cp {device:path} {out}", "-o", "out")
+        self.call("use", "t", "--name", "a", "-i", 'device:="first"')
+        self.write("saved", "untouched")
+        self.call("file", "b.device", "saved")
+        self.assertIn("b.device", self.call("clone", "a", "b", code=2)["error"])
+        self.assertIn("b.device", self.call("use", "t", "--name", "b", "-i", 'device:="x"', code=2)["error"])
+        self.assertEqual(self.call("show", "b.device")["path"], "saved")
+        self.assertEqual(self.call("read", "b.device"), "untouched")
+
+    def test_old_study_stays_readable_until_a_write_and_old_names_are_shared(self):
+        self.call("template", "t", "cp {device:path} {out}", "-o", "out")
+        self.call("value", "a.device", '"first"')
+        self.call("use", "t", "--name", "a", "-i", "device=a.device")
+        db = self.study.records.db
+        db.execute("PRAGMA user_version=9")
+        self.call("plan")
+        self.call("verify")
+        self.call("use", "t", "--name", "a", "-i", 'device:="other"', code=2)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 9)
+        self.assertEqual(self.call("clone", "a", "b")["inputs"]["device"], "a.device")
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
+        self.assertEqual(self.call("read", "a.device"), "first")
+
+    def test_unknown_study_format_suggests_a_compatible_environment(self):
+        self.study.records.db.execute("PRAGMA user_version=11")
+        self.assertIn("environment that supports format 11", self.call("check", code=2)["error"])
+
+    def test_import_keeps_inline_ports(self):
+        self.call("template", "t", "cp {device:path} {out}", "-o", "out")
+        self.call("use", "t", "--name", "a", "-i", 'device:="first"')
+        self.call("use", "t", "--name", "a", "-i", 'device:="second"')
+        shutil.copytree(self.root / ".praxic", self.root / "other" / ".praxic")
+        self.study.import_study("other", "x")
+        self.call("clone", "x/a", "b")
+        self.call("value", "x/a.device", '"updated"')
+        self.assertEqual(self.call("read", "b.device"), "second")
+
     def test_verify_finds_a_damaged_copy(self):
         self.solver()
         self.text("run")

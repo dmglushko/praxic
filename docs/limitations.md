@@ -114,7 +114,11 @@ limits on CPUs, memory and concurrent jobs per user.
 - **No history of edits.** Praxic knows where each result came from, but not what
   the graph looked like last week. Keep the study script in Git.
 - **No export** of a result with its evidence for someone else. Copy the study.
-- **No migration** from studies of the old system.
+- **Format 9** did not distinguish inline values from shared inputs. Cloning an
+  old operation shares them. Set an independent value with `clone -i port:=JSON`.
+  Clients that expect format 9 cannot open a study after a format 10 write.
+  Reactivate the new environment, including in long-lived Python sessions.
+- **No migration** from studies of the old system before format 9.
 - **No protection against cheating.** Anyone who can write to the study can change
   its record.
 - **Several reasons for one claim** are not possible, because data has at most one

@@ -193,7 +193,7 @@ class Graph:
     def outputs(self, op):
         return {p: self.records.data[d] for p, d in op["outputs"].items()}
 
-    def _connect(self, name, does, inputs, outputs):
+    def _connect(self, name, does, inputs, outputs, *, inline=()):
         """Create an operation, or replace the inputs of the one with this name."""
         check_name(name)
         if self._find(name):
@@ -215,7 +215,7 @@ class Graph:
                 raise Error(f"{target!r} is already produced by {maker['name']!r}")
             if row["path"] or row["kind"] == "file" and row["content"]:
                 raise Error(f"{target!r} is an existing file. Choose another name for the output")
-        op = self.records.put_op(name, does, inputs, outputs)
+        op = self.records.put_op(name, does, inputs, outputs, inline=inline)
         for target in known:
             self._disown(target)
         self._drop_rules(name, inputs, outputs)

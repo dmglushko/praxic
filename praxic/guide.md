@@ -8,6 +8,16 @@ a command. Commands print short text, or everything as JSON with
 Lost, or new to a study someone else made? `praxic status` says where it stands
 and what to do next.
 
+## Moving a study to this version
+
+This client reads formats 9 and 10, including copies. Inspection alone keeps
+format 9. The first graph change or new batch makes the study format 10.
+Stop old clients, including Python sessions, and activate the new environment
+everywhere before continuing. If you see `This study uses format 10, but Praxic
+expects 9`, reactivate the new environment in that shell. Keep old installations
+in place until queued and running workers have finished. Use the new client to
+collect their batches.
+
 ## The idea
 
 - **Data** is a name with contents. The contents are a file of yours, a small file
@@ -37,7 +47,10 @@ string inside the shell argument. For example, `-i 'device:="RTX 3050"'`
 gives the operation its own text. In Python write
 `inputs={"device": praxic.Text("RTX 3050")}`. Both `use` and `clone` accept
 this form. A clone gets its own copy of an inline value. A named input
-such as `-i device=model` stays shared.
+such as `-i device=model` stays shared. Praxic refuses to overwrite an unrelated
+source named `operation.device`. Choose another operation name or name the input
+explicitly. Format 9 did not record which inputs were inline. Cloning an old
+operation shares all its inputs unless you give the clone a value with `:=`.
 
 An output is written as `{name}` and is always a file. For each input the template
 must say how the command gets it, as a **path** or as a **value**:
