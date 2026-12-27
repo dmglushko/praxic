@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from .links import Links
+from .records import TEMPLATE
 
 _PAGE = Path(__file__).with_name("view.html")
 _LIMIT = 400
@@ -11,35 +12,35 @@ _LIMIT = 400
 
 def model(study):
     """Nodes and edges for drawing, with what tracing follows for each output."""
-    rows = study._all("SELECT * FROM data ORDER BY id")
-    names = {r["id"]: r["name"] for r in rows}
-    states = study.states(list(names))
+    rows = [study.data(n) for n in study.names()]
+    states = study.states([r["name"] for r in rows])
     nodes, edges, outputs = [], {}, {}
     for row in rows:
-        maker, run = study.producer(row["id"]), study.run_of(row["id"])
+        maker, run = study.producer(row["name"]), study.run_of(row["name"])
         text = (study.contents(row, _LIMIT) or "") if row["content"] else ""
         if maker and row["kind"] == "file" and run and study.blobs.has(run["digest"]):
             text = _preview(study, run["digest"])
         nodes.append({
             "id": row["name"], "type": "data", "kind": row["kind"], "text": text,
-            "about": row["about"], "root": maker is None, **states[row["id"]],
+            "about": row["about"], "root": maker is None, **states[row["name"]],
             **({"path": row["path"]} if row["path"] else {}),
             **({"kept": True} if row["kind"] == "file" and row["content"] else {}),
-            **({"run": _run(study, row["id"], run)} if run else {}),
+            **({"run": _run(study, row["name"], run)} if run else {}),
         })
     links = Links(study)
-    for op in study._all("SELECT * FROM operation ORDER BY id"):
-        command = study.template_spec(op["template"])["argv"] if op["template"] else None
+    for op in study.operations():
+        command = study.spec_of(op)["argv"] if op["kind"] == "execute" else None
+        who = study.show(op["name"]).get("who")
         nodes.append({
             "id": op["name"], "type": "operation", "kind": op["kind"],
-            "text": " ".join(command) if command else "", "label": op["template"] or op["kind"],
-            **({"who": op["who"]} if op["who"] else {}),
+            "text": " ".join(command) if command else "", "label": op["does"].removeprefix(TEMPLATE),
+            **({"who": who} if who else {}),
         })
-        for row in study.outputs(op["id"]).values():
-            edges[op["name"], row["name"]] = "makes"
-            entry = outputs[row["name"]] = {"follows": [], "uses": []}
-            for edge in links.edges(row["id"]):
-                used, followed = names[edge.input], names[edge.follows]
+        for name in op["outputs"].values():
+            edges[op["name"], name] = "makes"
+            entry = outputs[name] = {"follows": [], "uses": []}
+            for edge in links.edges(name):
+                used, followed = edge.input, edge.follows
                 entry["follows"].append(followed)
                 entry["uses"].append(followed if edge.ignored else used)
                 if used == followed:

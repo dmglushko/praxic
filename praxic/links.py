@@ -1,17 +1,18 @@
 """The map of an operation: which output depends on which input, and why not.
 
-People only write statements, on a template or on one operation. Everything here
+People only declare rules, on a template or on one operation. Everything here
 is worked out from them on request, so there is no copy that can be wrong.
 """
 
-import json
 from typing import NamedTuple
+
+from .records import TEMPLATE
 
 
 class Edge(NamedTuple):
     port: str
-    input: int  # the data that the operation really gets
-    follows: int  # where tracing goes: a claim that speaks for the input, or the input
+    input: str  # the data that the operation really gets
+    follows: str  # where tracing goes: a claim that speaks for the input, or the input
     ignored: bool  # True if this output does not depend on the input
     source: str  # who says so: "operation", "template", or "" for the default
     given: tuple  # the inputs that the claim was made for
@@ -26,6 +27,7 @@ class Links:
         self.shallow = shallow  # take what lies further up as it is
         self.known = {}  # {data: its state}, filled by Graph.states
         self._memo = {}
+        graph.records.refresh()
 
     def _once(self, kind, key, work):
         if (kind, key) not in self._memo:
@@ -35,48 +37,39 @@ class Links:
     def maker(self, data):
         return self._once("maker", data, self.graph.producer)
 
-    def inputs(self, op):
-        return self._once("inputs", op, lambda key: {r["port"]: r["data"] for r in self.graph._all(
-            "SELECT port, data FROM input WHERE operation = ? ORDER BY rowid", key)})
-
-    def row(self, data):
-        return self._once("row", data, lambda key: self.graph._one("SELECT * FROM data WHERE id = ?", key))
-
     def digest(self, data):
-        return self._once("digest", data, lambda key: self.graph.digest_of(self.row(key)))
-
-    def recipe(self, op):
-        return self._once("recipe", op["template"] or op["kind"], lambda _: self.graph.recipe(op))
+        return self._once("digest", data, lambda key: self.graph.digest_of(self.graph.records.data[key]))
 
     # What people said ------------------------------------------------------------
 
     def said(self, op, output, port):
-        """Who speaks about one square of the map, and their statements.
+        """Who speaks about one square of the map, and the rules.
 
         What an operation says replaces what its template says, also when its
         claim no longer counts. So losing a claim never makes a map looser.
         """
         folder = port.partition("/")[0] + "/" if "/" in port else None
-        for source, key in (("operation", op["id"]), ("template", op["template"])):
-            if key is None:
-                continue
-            found = self._once(source, key, lambda k, column=source: self._statements(column, k))
-            for name in filter(None, (port, folder)):
+        for source, key in (("operation", op["name"]), ("template", op["does"])):
+            found = self.rules(key)
+            for name in filter(None, (port, folder)) if found else ():
                 if rows := found.get((output, name)):
                     return source, rows
         return "", ()
 
-    def _statements(self, column, key):
+    def rules(self, of):
+        """{(output, input): [rule]}"""
+        return self._once("rules", of, self._rules)
+
+    def _rules(self, of):
         found = {}
-        for row in self.graph._all(f"SELECT * FROM statement WHERE {column} = ? ORDER BY id", key):
-            found.setdefault((row["output"], row["input"]), []).append(
-                {**dict(row), "given": json.loads(row["given"])})
+        for row in self.graph.rules(of):
+            found.setdefault((row["output"], row["input"]), []).append(row)
         return found
 
     def claims(self, data):
         """Every claim that someone wrote into the map of this output, whether it counts or not."""
         if op := self.maker(data):
-            for port in self.inputs(op["id"]):
+            for port in op["inputs"]:
                 for row in self.said(op, op["port"], port)[1]:
                     if row["claim"]:
                         yield row["claim"]
@@ -95,7 +88,7 @@ class Links:
         while todo:
             key = todo.pop()
             op = self.maker(key)
-            for other in {*(self.inputs(op["id"]).values() if op else ()), *self.claims(key)} - found:
+            for other in {*(op["inputs"].values() if op else ()), *self.claims(key)} - found:
                 found.add(other)
                 todo.append(other)
         return found
@@ -105,7 +98,7 @@ class Links:
         op = self.maker(data)
         if op is None:
             return set()
-        return {*self.inputs(op["id"]).values(),
+        return {*op["inputs"].values(),
                 *(c for c in self.claims(data) if data not in self.evidence(c))}
 
     # The map ---------------------------------------------------------------------
@@ -116,7 +109,7 @@ class Links:
 
     def _edges(self, data):
         op, found = self.maker(data), []
-        for port, source in self.inputs(op["id"]).items() if op else ():
+        for port, source in op["inputs"].items() if op else ():
             who, rows = self.said(op, op["port"], port)
             good, unused = [], []
             for row in rows:
@@ -140,27 +133,31 @@ class Links:
 
     def _rank(self, row):
         """Show the best supported claim. This never decides whether one counts."""
-        claim = self.row(row["claim"])
-        return claim["withdrawn"] is not None, self.maker(row["claim"]) is None, row["id"]
+        withdrawn = self.graph.records.data[row["claim"]]["withdrawn"] is not None
+        return withdrawn, self.maker(row["claim"]) is None
 
     def _objection(self, data, op, row):
-        """Why a claim does not count for this output, or None."""
-        if data in self.evidence(row["claim"]):
+        """Why a claim does not count for this output, or None.
+
+        The rule happened with exact contents, like any run. It speaks for
+        this operation if the operation has the same ones.
+        """
+        claim, then = row["claim"], row["run"]["inputs"]
+        if data in self.evidence(claim):
             return "this result is evidence for it"
-        if row["recipe"] != self.recipe(op):
+        if then.get("command") != (self.graph.recipe(op) if op["does"].startswith(TEMPLATE) else None):
             return "the command changed since"
-        inputs = self.inputs(op["id"])
-        for port, (_, digest) in row["given"].items():
-            now = self.digest(inputs[port])
+        for port in row["given"]:
+            now = self.digest(op["inputs"][port])
             if now is None:
                 return f"{port} has no contents yet"
-            if now != digest:
+            if now != then[f"given {port}"]:
                 return f"it was made for another {port}"
         if row["depends"]:
             return None  # the claim is a reason to trust the input. Its state shows in the result
-        if self.row(row["claim"])["withdrawn"] is not None:
+        if self.graph.records.data[claim]["withdrawn"] is not None:
             return "it is withdrawn"
-        state = self.state(row["claim"])
+        state = self.state(claim)
         return None if state in self.graph.FINE else f"it is {state}"
 
     def state(self, data):
@@ -174,10 +171,13 @@ class Links:
 
     def users(self, data):
         """[(output, edge)] for every output that gets this data or follows it."""
-        rows = self.graph._all(
-            "SELECT o.data FROM output o WHERE o.operation IN ("
-            "SELECT operation FROM input WHERE data = ?1 "
-            "UNION SELECT operation FROM statement WHERE claim = ?1 AND operation IS NOT NULL "
-            "UNION SELECT p.id FROM statement s JOIN operation p ON p.template = s.template "
-            "WHERE s.claim = ?1) ORDER BY o.data", data)
-        return [(r["data"], e) for r in rows for e in self.edges(r["data"]) if data in (e.input, e.follows)]
+        graph, ops = self.graph, {}
+        for name in graph.records.users.get(data, ()):
+            op = graph.records.ops[name]
+            if op["kind"] != "rule":
+                ops[name] = op
+            elif op["rule"]["claim"] == data:
+                of = op["rule"]["of"]
+                ops |= {o["name"]: o for o in graph.operations() if of in (o["name"], o["does"])}
+        made = {d: None for op in ops.values() for d in op["outputs"].values()}
+        return [(o, e) for o in made for e in self.edges(o) if data in (e.input, e.follows)]

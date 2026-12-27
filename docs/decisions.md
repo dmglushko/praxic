@@ -221,6 +221,36 @@ gets slow.
 
 Studies of an earlier format cannot be opened. Run their script again.
 
+## R16. Two kinds of records: data and operations (2026-12-27, experiment)
+
+The graph had nine tables. The researcher found it too much: a graph that is a
+preview of the execution, runs and results stored next to it, and a separate
+structure that says which input matters. A software engineer they trust
+said that two or three types should be enough, but not how. This is an attempt, on the branch
+`dm/two-types`.
+
+- **A run is an operation with contents in place of names.** The graph and its
+  execution need the same fields, so they share one table.
+- **A template is data**, because the vision says that the program itself is data.
+- **"This input does not matter" is an operation**, and the program it was said
+  about is its input. "Made for another program" is then the ordinary question
+  whether what happened still fits, and confirming it means that it happens again.
+- **SQLite stays**, for transactions and locks. The declared graph is held in
+  memory, because following names there is simpler and faster than SQL.
+
+What it costs: SQLite no longer refuses a reference to something that is not
+there, so `Graph` has to. Opening a study reads the whole declared graph. And a rule
+is still treated specially when the map is worked out. It is stored
+like the rest, but the idea did not go away.
+
+We rejected a graph database. It stores nodes and edges, but the difficult
+part is comparing what was declared with what happened, and it does not help there.
+We rejected naming each operation by the hash of its inputs, as Nix does. It
+needs a third type for results that are equal although their inputs changed, and
+two measurements with equal inputs would become one.
+
+Studies of an earlier format cannot be opened. Run their script again.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.

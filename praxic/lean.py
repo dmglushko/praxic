@@ -97,7 +97,7 @@ def _render(study, spec):
                 lines.append(f"opaque {alias} : Prop")
             lines.append(f"axiom {alias}_holds : {alias}")
             continue
-        state = study.states([row["id"]])[row["id"]]["state"]
+        state = study.states([name])[name]["state"]
         if state != CURRENT:
             raise Error(f"{name!r} is {state}. Bring it up to date before you use it in Lean")
         number = _number(study.read(name), pointer, source)
@@ -245,11 +245,11 @@ def check(study, folder, *, proves=None):
 def _recorded(study, project):
     """{theorem: its run} for what earlier checks of this project recorded."""
     found = {}
-    for op in study._all("SELECT * FROM operation WHERE kind = 'lean'"):
-        for row in study.outputs(op["id"]).values():
-            run = study.run_of(row["id"])
+    for op in study.operations("lean"):
+        for claim in op["outputs"].values():
+            run = study.run_of(claim)
             if run["facts"]["project"] == project:
-                found[run["facts"]["theorem"]] = {**run, "operation": op["id"], "claim": row["name"]}
+                found[run["facts"]["theorem"]] = {**run, "operation": op["name"], "claim": claim}
     return found
 
 
@@ -276,8 +276,8 @@ class _Recorder:
     def _file(self, module):
         if module not in self.files:
             path = _relative(self.study, self.sources[module])
-            old = self.study._one("SELECT name FROM data WHERE path = ?", path)
-            self.files[module] = old["name"] if old else self.study.file(path.replace(" ", "_"), path)
+            old = next((n for n, r in self.study.records.data.items() if r["path"] == path), None)
+            self.files[module] = old or self.study.file(path.replace(" ", "_"), path)
         return self.files[module]
 
     def _modules(self, module):
@@ -300,7 +300,7 @@ class _Recorder:
             return None
         if name not in self.claims:  # an axiom the author added
             old = self.study._find(name)
-            if old and self.study.producer(old["id"]):
+            if old and self.study.producer(name):
                 raise Error(f"{name} was a proved theorem and is now an axiom. Remove its claim first")
             self.claims[name] = self.study.claim(name, row["type"])
         return self.claims[name]
@@ -338,21 +338,21 @@ class _Recorder:
             study.claim(meaning, f"The Lean theorem {name} says what is meant by {claim!r}",
                         about=theorem["type"])
             inputs[meaning] = meaning
-        maker = study.producer(row["id"])
-        same = study._one("SELECT * FROM operation WHERE name = ?", f"lean:{name}")
+        maker = study.producer(claim)
+        same = study.records.ops.get(f"lean:{name}")
         for old in filter(None, (maker, same)):
             if old["kind"] == "lean":
-                target = next(iter(study.outputs(old["id"]).values()), None)
-                other = target and study.run_of(target["id"])["facts"]["project"]
+                target = next(iter(old["outputs"].values()), None)
+                other = target and study.run_of(target)["facts"]["project"]
                 if other and other != self.facts["project"]:
                     raise Error(f"{name!r} or {claim!r} is already proved in {other}. Rename one")
         if maker and maker["name"] != f"lean:{name}":
             # A proof replaces a judgment, or the theorem was renamed.
-            study.db.execute("DELETE FROM operation WHERE id = ?", (maker["id"],))
-        op, ids = study._connect(f"lean:{name}", "lean", inputs, {"claim": claim})
+            study._drop_op(maker["name"])
+        op = study._connect(f"lean:{name}", "lean", inputs, {"claim": claim})
         for port in files:
             study._write(1, port, CHECKER, {}, None, f"lean:{name}", None)
-        study._require_acyclic(ids)
+        study._require_acyclic([claim])
         used = {}
         for port, source in study.inputs(op).items():
             used[port] = study._keep(source)
@@ -364,22 +364,19 @@ class _Recorder:
         facts = {**self.facts, "stated": stated, "introduced": introduced, "theorem": name, "statement": theorem["type"],
                  "standard_axioms": sorted(STANDARD & set(theorem["axioms"]))}
         run = study.record("lean", used, {"claim": study._keep(study.data(claim))}, facts)
-        study.bind(ids[0], run, "claim")
+        study.bind(claim, run)
         return {"claim": claim, "uses": [i for i in inputs if i not in files]}
 
     def forget(self, before, done):
         """Theorems that left the project support nothing. Drop what only served them."""
         study, gone = self.study, sorted(before.keys() - done.keys())
         for name in gone:
-            study.db.execute("DELETE FROM operation WHERE id = ?", (before[name]["operation"],))
+            study._drop_op(before[name]["operation"])
         aside = {n for run in before.values() for n in run["facts"]["introduced"]}
         aside |= {run["claim"] for run in before.values() if not run["facts"]["stated"]}
-        used = (
-            "SELECT 1 FROM input WHERE data = ?1 UNION SELECT 1 FROM statement WHERE claim = ?1 "
-            "UNION SELECT 1 FROM output WHERE data = ?1"
-        )
+        records = study.records
         for name in aside:
             row = study._find(name)
-            if row and row["kind"] == "claim" and not study._one(used, row["id"]):
-                study.db.execute("DELETE FROM data WHERE id = ?", (row["id"],))
+            if row and row["kind"] == "claim" and not records.users.get(name) and name not in records.makers:
+                records.drop_data(name)
         return gone

@@ -130,9 +130,9 @@ class Running(StudyCase):
     def test_fresh_runs_again(self):
         self.solver(threads=(4,))
         self.study.run()
-        old = self.study.run_of(self.study.data("solution4")["id"])["id"]
+        old = self.study.run_of("solution4")["id"]
         self.assertEqual(self.study.run("solution4", fresh=True)["ran"], ["solve4"])
-        self.assertNotEqual(old, self.study.run_of(self.study.data("solution4")["id"])["id"])
+        self.assertNotEqual(old, self.study.run_of("solution4")["id"])
 
     def test_clean_keeps_what_results_need(self):
         self.solver()
@@ -146,7 +146,7 @@ class Running(StudyCase):
     def test_the_run_used_the_saved_copy(self):
         self.solver(threads=(4,))
         self.study.run()
-        old = self.study.run_of(self.study.data("solution4")["id"])["inputs"]["code"]
+        old = self.study.run_of("solution4")["inputs"]["code"]
         source = (self.root / "solver.py").read_bytes()
         self.write("solver.py", "broken")
         self.assertEqual(self.study.blobs.read(old), source)

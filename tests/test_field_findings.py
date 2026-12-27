@@ -276,7 +276,7 @@ class Findings(StudyCase):
         self.study.run()
         os.utime(self.root / "matrix.txt", (1, 1))
         real = praxic.graph.time.time
-        self.study.db.execute("DELETE FROM seen")
+        self.study.records.db.execute("UPDATE data SET stamp = NULL")
         self.study.close()
         home = self.root / ".praxic"
         try:
@@ -342,9 +342,9 @@ class Findings(StudyCase):
         found = s.import_study("other", "o")
         self.assertIn("o/timing4", found["no_longer_there"])
         self.assertEqual(self.state("all"), "unsupported")
-        runs = s._one("SELECT COUNT(*) FROM run")[0]
+        runs = s.records.db.execute("SELECT COUNT(*) FROM operation WHERE happened IS NOT NULL").fetchone()[0]
         s.import_study("other", "o")
-        self.assertEqual(s._one("SELECT COUNT(*) FROM run")[0], runs)
+        self.assertEqual(s.records.db.execute("SELECT COUNT(*) FROM operation WHERE happened IS NOT NULL").fetchone()[0], runs)
 
     @unittest.skipUnless("PRAXIC_LEAN" in os.environ, "needs Lean")
     def test_a_stale_proof_asks_for_a_proof(self):

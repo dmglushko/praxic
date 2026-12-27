@@ -19,6 +19,7 @@ from .graph import (
     check_name,
 )
 from .links import Links
+from .records import TEMPLATE, exact, hidden, split
 from .store import Error, argument, digest, dumps, hash_file
 
 _HOLE = engine.HOLE
@@ -141,17 +142,17 @@ class Study(Graph):
             elif amount not in ports or amount.endswith("/"):
                 raise Error(f"{key} takes its amount from an unknown input {amount!r}")
         with self.edit():
-            for op in self._all("SELECT * FROM operation WHERE template = ?", name):
-                used = {_slot(ports, p) for p in self.inputs(op["id"])}, self.outputs(op["id"]).keys()
+            for op in self.operations("execute"):
+                if op["does"] != TEMPLATE + name:
+                    continue
+                used = {_slot(ports, p) for p in op["inputs"]}, op["outputs"].keys()
                 if used[0] != ports.keys() or not used[1] <= outputs.keys():
                     raise Error(f"{op['name']!r} uses other inputs or outputs of {name!r}")
-            self.db.execute(
-                "INSERT INTO template VALUES (?, ?, ?, ?, ?, ?, ?, 0) ON CONFLICT (name) DO UPDATE SET "
-                "argv = excluded.argv, inputs = excluded.inputs, files = excluded.files, outputs = excluded.outputs, "
-                "resources = excluded.resources, about = excluded.about, deleted = 0",
-                (name, dumps(argv), dumps(ports), dumps(files), dumps(outputs), dumps(resources), about),
-            )
-            self._drop_statements("template", name, ports, outputs)
+            spec = {"argv": argv, "inputs": ports, "files": files, "outputs": outputs, "resources": resources}
+            # Unsorted, because the order of the inputs is the order of the map.
+            self.records.put_data(TEMPLATE + name, kind="template", content=self.blobs.put(json.dumps(spec)),
+                                  about=about, withdrawn=None)
+            self._drop_rules(TEMPLATE + name, ports, outputs)
         return name
 
     @staticmethod
@@ -213,8 +214,8 @@ class Study(Graph):
             raise Error(f"{template!r} also needs {', '.join(sorted(missing))}")
         if extra := (slots - spec["inputs"].keys()) | (outputs.keys() - spec["outputs"].keys()):
             raise Error(f"{template!r} has no {', '.join(sorted(extra))}")
-        if spec.get("deleted") and not self._one(
-                "SELECT 1 FROM operation WHERE name = ? AND template = ?", name, template):
+        old = self.records.ops.get(name)
+        if spec.get("deleted") and not (old and old["does"] == TEMPLATE + template):
             raise Error(f"{template!r} was removed, so it gets no new operations. Declare it again first")
         with self.edit():
             for port, source in inputs.items():
@@ -228,18 +229,19 @@ class Study(Graph):
                     self._put(made[port], "file")
                 elif self.data(made[port])["kind"] != "file":
                     raise Error(f"{made[port]!r} is not a file, so {template!r} cannot produce it")
-            op, ids = self._connect(name, "execute", inputs, made, template=template)
-            self._write_marks(op, name, marks)
-            self._require_acyclic(ids)
-            self._layout(self._operation(name), spec)
+            op = self._connect(name, TEMPLATE + template, inputs, made)
+            self._write_marks(name, marks)
+            self._require_acyclic(made.values())
+            self._layout(op, spec)
         return {"operation": name, "inputs": inputs, "outputs": made}
 
-    def _write_marks(self, op, name, marks):
-        """Turn marked inputs into statements of this operation, and drop those of earlier marks."""
-        self.db.execute("UPDATE statement SET stamped = 2 WHERE operation = ? AND stamped = 1", (op,))
+    def _write_marks(self, name, marks):
+        """Turn marked inputs into rules of this operation, and drop those of earlier marks."""
+        earlier = {one["name"] for one in self.rules(name) if one["marked"]}
         for port, mark in marks.items():
-            self._write(0, port, mark.because, mark.given, None, name, mark.outputs, stamped=1)
-        self.db.execute("DELETE FROM statement WHERE operation = ? AND stamped = 2", (op,))
+            earlier -= set(self._write(0, port, mark.because, mark.given, None, name, mark.outputs, marked=True)[1])
+        for one in earlier & self.records.ops.keys():
+            self._drop_rule(one)
 
     @staticmethod
     def _unfold(spec, inputs):
@@ -263,9 +265,9 @@ class Study(Graph):
         own = {p: files[p] for p, way in spec["inputs"].items() if way == "own"}
         for port, file in own.items():
             if file is None:
-                data = self.inputs(op["id"])[port]["name"]
+                data = op["inputs"][port]
                 raise Error(f"{port!r} should keep its own file name, but {data!r} has none, because Praxic "
-                            f"keeps it. Write {{{port}:path}} or {{{port}:path=NAME}} in {spec['name']!r}")
+                            f"keeps it. Write {{{port}:path}} or {{{port}:path=NAME}} in {op['does'].removeprefix(TEMPLATE)!r}")
             if not _PLAIN.fullmatch(file):
                 raise Error(f"In {op['name']!r}, {port!r} is called {file!r}, which a shell or program "
                             f"could misread. Write {{{port}:path}} or {{{port}:path=NAME}} in the template")
@@ -283,7 +285,7 @@ class Study(Graph):
         if op["kind"] != "execute":
             raise Error(f"{operation!r} is a {op['kind']}. Only commands can be cloned")
         given = dict(inputs or {})
-        for port, row in self.inputs(op["id"]).items():
+        for port, row in self.inputs(op).items():
             if port not in given and _slot(given, port) == port:
                 given[port] = row["name"]
                 if row["name"] == f"{operation}.{port}" and row["content"]:
@@ -296,23 +298,22 @@ class Study(Graph):
                     if not isinstance(value, str) and dumps(value) == text:
                         given[port] = value
         with self.edit():
-            made = self.use(op["template"], name=name, inputs=given, outputs=outputs)
-            new = self._operation(made["operation"])["id"]
-            own = {(r["output"], r["input"]) for r in self._all(
-                "SELECT output, input FROM statement WHERE operation = ?", new)}
-            for row in self._all("SELECT * FROM statement WHERE operation = ? ORDER BY id", op["id"]):
+            made = self.use(op["does"].removeprefix(TEMPLATE), name=name, inputs=given, outputs=outputs)
+            new = self._operation(made["operation"])
+            own = {(one["output"], one["input"]) for one in self.rules(new["name"])}
+            for one in self.rules(operation):
                 # A mark belongs to the input, so it goes when that is replaced.
-                replaced = any(p == row["input"] or _slot((), p) == row["input"] for p in inputs or ())
-                if (row["output"], row["input"]) not in own and not (row["stamped"] and replaced):
-                    self._copy_statement(row, "operation", new, row["claim"], row["given"])
-            self._drop_statements("operation", new, self.inputs(new), self.outputs(new))
+                replaced = any(p == one["input"] or _slot((), p) == one["input"] for p in inputs or ())
+                if (one["output"], one["input"]) not in own and not (one["marked"] and replaced):
+                    self._copy_rule(one, new["name"], one["claim"], one["given"], one["key"])
+            self._drop_rules(new["name"], new["inputs"], new["outputs"])
         return made
 
-    def _copy_statement(self, row, column, owner, claim, given):
-        self.db.execute(
-            f"INSERT INTO statement ({column}, output, input, depends, claim, given, recipe, stamped) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (owner, row["output"], row["input"], row["depends"], claim, given, row["recipe"], row["stamped"]))
+    def _copy_rule(self, one, of, claim, given, run):
+        """The same rule about another operation, as it was said then."""
+        command = of if hidden(of) else self.records.ops[of]["does"]
+        self._put_rule(one["depends"], one["input"], one["output"], of, claim,
+                       command if hidden(command) else None, given, run=run, marked=one["marked"])
 
     def _check_source(self, template, spec, port, row):
         """Refuse at once what cannot work. Later contents are checked before they are used."""
@@ -348,27 +349,22 @@ class Study(Graph):
             if row["kind"] != "claim":
                 raise Error(f"{claim!r} is a {row['kind']}, not a claim")
             why = self.value(f"{claim}.reasoning", reasoning)
-            old = self.producer(row["id"])
-            before = old and (old["who"], self.run_of(row["id"]))
-            op, ids = self._connect(
-                name, "judgment", {"reasoning": why, **{e: e for e in evidence}},
-                {"claim": claim}, who=who,
-            )
-            self._require_acyclic(ids)
+            old = self.producer(claim)
+            before = old and self.run_of(claim)
+            op = self._connect(name, "judgment", {"reasoning": why, **{e: e for e in evidence}}, {"claim": claim})
+            self._require_acyclic([claim])
         # Declared separately. If evidence must run first, that run now treats
         # it as evidence and does not rely on the claim.
         with self.edit():
             same = (
                 before
-                and before[1]
-                and before[0] == who
-                and before[1]["inputs"].keys() == self.inputs(op).keys()
-                and before[1]["inputs"]["reasoning"] == digest(reasoning)
+                and before["facts"].get("who") == who
+                and before["inputs"].keys() == op["inputs"].keys()
+                and before["inputs"]["reasoning"] == digest(reasoning)
             )
             if not same:
-                self._record_judgment(op, row, who)
-        kept = sorted(self._names(self._own_evidence(row["id"])).values())
-        return {"claim": claim, "evidence_kept_exact": kept, **self._outcome(claim)}
+                self._record_judgment(op, claim, who)
+        return {"claim": claim, "evidence_kept_exact": sorted(self._own_evidence(claim)), **self._outcome(claim)}
 
     def _own_evidence(self, claim):
         """Results that a claim would speak for if they were not evidence for it."""
@@ -382,56 +378,52 @@ class Study(Graph):
         reasoning. And where the claim was made for a program or command that
         changed since, it now counts for the new one.
         """
-        row = self.data(claim)
-        op, outdated = self.producer(row["id"]), self._outdated(row["id"])
+        self.data(claim)
+        op, outdated = self.producer(claim), self._outdated(claim)
         judged = op is not None and op["kind"] == "judgment"
         if not judged and not outdated:
             raise Error(f"{claim!r} does not come from a judgment, and nothing it was made for has changed")
         if judged and not (who and who.strip()):
             raise Error("A judgment needs the name of who judged")
         with self.edit():
-            for old, given, recipe in outdated:
-                self.db.execute("UPDATE statement SET given = ?, recipe = ? WHERE id = ?",
-                                (dumps(given), recipe, old["id"]))
+            for one in outdated:
+                self._happen(one["name"], {"who": who} if who else None)
             if judged:
-                self.db.execute("UPDATE operation SET who = ? WHERE id = ?", (who, op["id"]))
-                self._record_judgment(op["id"], row, who)
-        places = [old["template"] or self._one(
-            "SELECT name FROM operation WHERE id = ?", old["operation"])[0] for old, *_ in outdated]
+                self._record_judgment(op, claim, who)
+        places = [one["rule"]["of"].removeprefix(TEMPLATE) for one in outdated]
         return {"claim": claim, "renewed_for": list(dict.fromkeys(places)), **self._outcome(claim)}
 
     def _outcome(self, name):
-        return self.states([(key := self.data(name)["id"])])[key]
+        return self.states([name])[name]
 
     def _record_judgment(self, op, claim, who):
         inputs = self.inputs(op)
-        states = self.states([r["id"] for r in inputs.values()])
+        states = self.states([r["name"] for r in inputs.values()])
         for row in inputs.values():
-            state = states[row["id"]]["state"]
+            state = states[row["name"]]["state"]
             if state not in FINE:
-                own = self._own_evidence(claim["id"])
+                own = self._own_evidence(claim)
                 own = [k for k, entry in self.states(own).items() if k in own and entry["state"] not in FINE]
                 why = "".join(
-                    f"{name!r} is now evidence for {claim['name']!r}, so this claim cannot excuse its "
-                    "inputs any more and it needs a run of its own. " for name in self._names(own).values())
+                    f"{name!r} is now evidence for {claim!r}, so this claim cannot excuse its "
+                    "inputs any more and it needs a run of its own. " for name in own)
                 raise Error(
                     f"Cannot judge from {row['name']!r}, which is {state}. {why}"
                     "Bring it up to date, then judge again"
                 )
         used = {port: self._keep(row) for port, row in inputs.items()}
-        run = self.record("judgment", used, {"claim": self._keep(claim)}, {"who": who})
-        self.bind(claim["id"], run, "claim")
+        self.bind(claim, self.record("judgment", used, {"claim": self._keep(self.data(claim))}, {"who": who}))
 
     # Running ----------------------------------------------------------------
 
     def _keep(self, row):
         """Save a copy of the current bytes and return their digest."""
         if row["path"]:
-            known = self._file_digest(row["path"])
+            known = self._file_digest(row)
             if known is None:
                 raise Error(f"No file at {self.root / row['path']}")
             return known if self.blobs.has(known) else self.blobs.put_file(self.root / row["path"])
-        if row["kind"] != "claim" and (run := self.run_of(row["id"])):
+        if row["kind"] != "claim" and (run := self.run_of(row["name"])):
             return run["digest"]
         if not self.blobs.has(row["content"]):
             raise Error(f"The contents of {row['name']!r} were deleted. Declare it again")
@@ -445,11 +437,9 @@ class Study(Graph):
             table = index.get((recipe, output, skip))
             if table is None:
                 table = index[recipe, output, skip] = {}
-                for row in self._all(
-                    "SELECT id, inputs, files, outputs FROM run WHERE recipe = ? ORDER BY id", recipe
-                ):
-                    if output in (made := json.loads(row["outputs"])):
-                        table[_key(_seen(row), skip)] = row["id"], made[output]
+                for run in self.records.runs(recipe):
+                    if output in run["outputs"]:
+                        table[_key(run["inputs"], skip)] = run, run["outputs"][output]
             if found := table.get(_key(wanted, skip)):
                 return found
         return None
@@ -462,7 +452,7 @@ class Study(Graph):
     def _goals(self, targets, links=None):
         """The named results. For a claim, the results that its evidence consists of."""
         links = links or Links(self)
-        goals, seen, todo = [], set(), [self.data(t)["id"] for t in reversed(targets)]
+        goals, seen, todo = [], set(), [self.data(t)["name"] for t in reversed(targets)]
         while todo:
             if (key := todo.pop()) in seen:
                 continue
@@ -471,7 +461,7 @@ class Study(Graph):
             if op and op["kind"] == "execute":
                 goals.append(key)
             elif op:
-                todo += sorted(links.above(key), reverse=True)
+                todo += sorted(links.above(key), key=lambda n: self.data(n)["rank"], reverse=True)
         return goals
 
     def _plan(self, *targets, fresh=False):
@@ -482,10 +472,7 @@ class Study(Graph):
         if targets:
             goals = self._goals(targets, links)
         else:
-            goals = [r[0] for r in self._all(
-                "SELECT o.data FROM output o JOIN operation p ON p.id = o.operation "
-                "WHERE p.kind = 'execute'"
-            )]
+            goals = [d for op in self.operations("execute") for d in op["outputs"].values()]
         order = self._order(self._upstream(goals, links), links) if goals else []
         index, rerun = {}, {}
         while True:
@@ -495,24 +482,21 @@ class Study(Graph):
             # will come from the new run. So none counts as settled before it.
             stale = [
                 op for op in needed.values()
-                if any(settled[r["id"]] for r in self.outputs(op["id"]).values() if r["id"] in settled)
+                if any(settled.get(d) for d in op["outputs"].values())
             ]
             if not stale:
                 break
-            rerun |= {op["id"]: op for op in stale}
-        names = self._names(found)
-        commands = {op["id"] for k in order if (op := self.producer(k)) and op["kind"] == "execute"}
-        changed = {self.producer(k)["id"] for k in found}
+            rerun |= {op["name"]: op for op in stale}
+        commands = {op["name"] for k in order if (op := self.producer(k)) and op["kind"] == "execute"}
+        changed = {self.producer(k)["name"] for k in found}
         wanted = {
-            op["name"]: [r["port"] for r in self._all(
-                "SELECT port, data FROM output WHERE operation = ?", op["id"])
-                if r["data"] in demanded]
+            op["name"]: [p for p, d in op["outputs"].items() if d in demanded]
             for op in needed.values()
         }
         return {
             "run": list(needed.values()),
             "wanted": wanted,
-            "reused": {names[key]: (key, *hit) for key, hit in found.items()},
+            "reused": found,
             "unchanged": len(commands - changed - needed.keys()),
             "fresh": {self.producer(k)["name"] for k in goals if fresh and self.producer(k)},
         }
@@ -523,42 +507,40 @@ class Study(Graph):
         for key in order:
             op = self.producer(key)
             if op is None or op["kind"] != "execute":
-                row = self._one("SELECT * FROM data WHERE id = ?", key)
-                settled[key] = self.digest_of(row)
+                settled[key] = links.digest(key)
                 continue
             settled[key] = None
-            if op["id"] in rerun or key in fresh:
+            if op["name"] in rerun or key in fresh:
                 continue
-            edges, files, source = links.edges(key), self.file_names(op), links.inputs(op["id"])
-            now = {e.port: (settled[e.input], files.get(e.port)) for e in edges}
+            edges, own, source = links.edges(key), self.own_names(op), op["inputs"]
+            now = {e.port: exact(settled[e.input], own.get(e.port)) for e in edges}
             # What a claim was made for must also stay the same in this run.
             ignored = frozenset(e.port for e in edges if e.ignored and all(
                 settled[source[p]] == links.digest(source[p]) for p in e.given))
-            if any(now[p][0] is None for p in now.keys() - ignored):
+            if any(now[p] is None for p in now.keys() - ignored):
                 continue
             recipe, run = self.recipe(op), self.run_of(key)
             if (
                 run
                 and run["recipe"] == recipe
-                and _key(engine.seen(run["inputs"], run["files"]), ignored) == _key(now, ignored)
+                and _key(run["inputs"], ignored) == _key(now, ignored)
             ):
                 settled[key] = run["digest"]
             elif hit := self._reusable(recipe, op["port"], now, ignored, index):
-                used = _seen(self._one("SELECT inputs, files FROM run WHERE id = ?", hit[0]))
-                found[key] = hit[0], op["port"], self._excuses(edges, ignored, now, used, links)
-                settled[key] = hit[1]
+                run, settled[key] = hit
+                found[key] = run["id"], self._excuses(edges, ignored, now, run["inputs"])
         return settled, found
 
     @staticmethod
-    def _excuses(edges, ignored, now, used, links):
+    def _excuses(edges, ignored, now, used):
         """{input: claim} for each input that a run had different from what the graph asks for."""
-        return {e.port: links.row(e.follows)["name"] for e in edges
+        return {e.port: e.follows for e in edges
                 if e.port in ignored and now[e.port] != used.get(e.port)}
 
     def _reuse(self, plan):
         with self.edit():
-            for key, run, port, because in plan["reused"].values():
-                self.bind(key, run, port, because)
+            for name, (run, because) in plan["reused"].items():
+                self.bind(name, run, because)
 
     def _needed(self, order, goals, settled, restore):
         """The operations to run, inputs first, and the data they are run for.
@@ -572,18 +554,18 @@ class Study(Graph):
         wanted, needed = {k for k in goals if (lacking(k) if restore else settled[k] is None)}, {}
         for key in reversed(order):
             op = self.producer(key)
-            if key not in wanted or op["id"] in needed:
+            if key not in wanted or op["name"] in needed:
                 continue
-            needed[op["id"]] = op
-            for row in self.inputs(op["id"]).values():
-                source = self.producer(row["id"])
-                if source and source["kind"] == "execute" and lacking(row["id"]):
-                    settled[row["id"]] = None
-                    wanted.add(row["id"])
+            needed[op["name"]] = op
+            for name in op["inputs"].values():
+                source = self.producer(name)
+                if source and source["kind"] == "execute" and lacking(name):
+                    settled[name] = None
+                    wanted.add(name)
         place = {}
         for i, key in enumerate(order):
             if op := self.producer(key):
-                place.setdefault(op["id"], i)
+                place.setdefault(op["name"], i)
         return dict(sorted(needed.items(), key=lambda item: place[item[0]])), wanted
 
     def _tasks(self, plan):
@@ -592,32 +574,31 @@ class Study(Graph):
         Returns the commands, earlier results they may turn out to repeat, and
         ``{operation: other}`` for operations that need only what another makes.
         """
-        running = {op["id"]: op["name"] for op in plan["run"]}
+        running = {op["name"] for op in plan["run"]}
         tasks, reuse, same, twins, links = [], {}, {}, _Twins(), Links(self)
         for op in plan["run"]:
-            spec = self.template_spec(op["template"])
+            spec, own = self.spec_of(op), self.own_names(op)
             names, files = self._layout(op, spec)
             stage, values, counted, fixed = {}, {}, {}, {}
             wanted = plan["wanted"][op["name"]]
-            outs = [r["id"] for p, r in self.outputs(op["id"]).items() if p in wanted]
-            making = {p for p, k in links.inputs(op["id"]).items()
-                      if (maker := links.maker(k)) and maker["id"] in running}
+            outs = [d for p, d in op["outputs"].items() if p in wanted]
+            making = {p for p, k in op["inputs"].items() if (maker := links.maker(k)) and maker["name"] in running}
             # What a claim was made for must not change during this run.
             ignored = set.intersection(*(
                 {e.port for e in links.edges(k) if e.ignored and not making & set(e.given)} for k in outs))
-            for port, row in self.inputs(op["id"]).items():
-                source = self.producer(row["id"])
-                if source and source["id"] in running:
-                    maker = running[source["id"]]
+            for port, row in self.inputs(op).items():
+                source = links.maker(row["name"])
+                if source and source["name"] in running:
+                    maker = source["name"]
                     ref = {"task": same.get(maker, maker), "output": source["port"]}
                 else:
                     ref = {"blob": self._keep(row)}
-                    fixed[port] = ref["blob"]
+                    fixed[port] = exact(ref["blob"], own.get(port))
                 if port in files:
                     stage[files[port]] = ref
                 elif spec["inputs"].get(port) == "value":
                     values[port] = {**ref, "name": row["name"]}
-                counted[port] = {**ref, "file": files.get(port)}
+                counted[port] = {**ref, "name": own.get(port)}
             recipe = self.recipe(op)
             if twin := twins.find(recipe, counted, frozenset(ignored)):
                 same[op["name"]] = twin
@@ -640,22 +621,22 @@ class Study(Graph):
             if fixed.keys() != counted.keys():
                 # The bytes of some inputs appear only during the run. Take along
                 # earlier results that would fit, so unchanged bytes stop the rerun.
-                for row in self._all("SELECT * FROM run WHERE recipe = ? ORDER BY id", recipe):
-                    used, made = _seen(row), json.loads(row["outputs"])
+                for run in self.records.runs(recipe):
+                    used, made = run["inputs"], run["outputs"]
                     if (
                         used.keys() == counted.keys()
                         and made.keys() == spec["outputs"].keys()
-                        and all(used[p] == (k, files.get(p)) for p, k in fixed.items() if p not in ignored)
+                        and all(used[p] == k for p, k in fixed.items() if p not in ignored)
                         and all(map(self.blobs.has, made.values()))
                     ):
                         key = engine.reuse_key(recipe, used, ignored)
-                        reuse[key] = {"run": row["id"], "outputs": made}
+                        reuse[key] = {"run": run["id"], "outputs": made}
         return tasks, reuse, same
 
     def _amount(self, op, port):
         """A resource whose amount is one of the inputs."""
-        key = next(k for k, v in self.template_spec(op["template"])["resources"].items() if v == port)
-        return self._read_amount(key, self.inputs(op["id"])[port])
+        key = next(k for k, v in self.spec_of(op)["resources"].items() if v == port)
+        return self._read_amount(key, self.inputs(op)[port])
 
     def _read_amount(self, key, row):
         """The one place where Praxic has to understand a value."""
@@ -704,19 +685,17 @@ class Study(Graph):
             report.update({k: part[k] for k in ("failed", "blocked")})
             if not part["failed"] and not part["unfinished"]:
                 shutil.rmtree(batch)
-        names = targets or [
-            r[0] for r in self._all("SELECT d.name FROM output o JOIN data d ON d.id = o.data")
-        ]
+        names = targets or [d for op in self.operations() for d in op["outputs"].values()]
         state = self.check(*names) if names else {"current": True, "problems": {}}
         return {**report, "current": state["current"], "problems": state["problems"]}
 
     def _restore_inputs(self, targets):
         """Copy files and values again whose stored copy was deleted."""
         for key in self._goals(targets):
-            run, inputs = self.run_of(key), self.inputs(self.producer(key)["id"])
+            run, inputs = self.run_of(key), self.inputs(self.producer(key))
             for port, row in inputs.items():
-                if run and not self.producer(row["id"]):
-                    used = run["inputs"].get(port)
+                if run and not self.producer(row["name"]):
+                    used, _ = split(run["inputs"].get(port))
                     if used and not self.blobs.has(used) and self.digest_of(row) == used:
                         self._keep(row)
 
@@ -820,7 +799,6 @@ class Study(Graph):
                     else:
                         run = self.record(
                             task["recipe"], result["inputs"], result["outputs"], result["facts"],
-                            files={p: ref["file"] for p, ref in task["inputs"].items() if ref["file"]},
                             origin=f"{batch.name}/{name}", finished=result["finished"],
                         )
                     bound = self._bind_all(name, run, made)
@@ -837,26 +815,23 @@ class Study(Graph):
         Returns the names of those it pointed there.
         The operation may have been changed or removed since the batch started.
         """
-        op = self._one("SELECT * FROM operation WHERE name = ? AND kind = 'execute'", name)
-        row = self._one("SELECT recipe, inputs, files FROM run WHERE id = ?", run)
-        new = {"recipe": row["recipe"], "inputs": json.loads(row["inputs"]),
-               "files": json.loads(row["files"])}
-        changed, links, files = [], Links(self), self.file_names(op) if op else {}
-        for port, out in self.outputs(op["id"]).items() if op else ():
-            old = self.run_of(out["id"])
+        op = self.records.ops.get(name)
+        if op is None or op["kind"] != "execute":
+            return []
+        changed, links, own, new = [], Links(self), self.own_names(op), self.records.run(run)
+        for port, out in op["outputs"].items():
+            old = self.run_of(out)
             if port not in made or (old and old["id"] == run):
                 continue
             if (
                 old is None
-                or not self.differences(out["id"], op, new, links)
-                or self.differences(out["id"], op, old, links)
+                or not self.differences(out, op, new, links)
+                or self.differences(out, op, old, links)
             ):
-                edges = links.edges(out["id"])
-                now = {e.port: (links.digest(e.input), files.get(e.port)) for e in edges}
-                excuses = self._excuses(edges, {e.port for e in edges if e.ignored}, now,
-                                        engine.seen(new["inputs"], new["files"]), links)
-                self.bind(out["id"], run, port, excuses)
-                changed.append(out["name"])
+                edges = links.edges(out)
+                now = {e.port: exact(links.digest(e.input), own.get(e.port)) for e in edges}
+                self.bind(out, run, self._excuses(edges, {e.port for e in edges if e.ignored}, now, new["inputs"]))
+                changed.append(out)
         return changed
 
     # Lean -------------------------------------------------------------------
@@ -885,12 +860,13 @@ class Study(Graph):
                 raise Error("A study cannot import itself")
             if engine.batches(other.home):
                 raise Error(f"{other.root} has unfinished batches. Collect them there first")
-            rows = other._all("SELECT * FROM data ORDER BY id")
-            runs = {r["id"]: run for r in rows if (run := other.run_of(r["id"]))}
+            rows = list(other.records.data.values())
+            runs = {r["name"]: run for r in rows if (run := other.run_of(r["name"]))}
             lacking = set()
             copies = {r["content"] for r in rows if r["content"]}
-            for run in runs.values():
-                copies |= {*run["inputs"].values(), *run["outputs"].values()}
+            for name, run in runs.items():
+                if not hidden(name):
+                    copies |= {split(k)[0] for k in (*run["inputs"].values(), *run["outputs"].values())}
             for key in copies:
                 if not self.blobs.has(key):
                     if not other.blobs.has(key):
@@ -899,18 +875,32 @@ class Study(Graph):
                         raise Error(f"A stored copy in {other.root} is damaged. Run praxic verify there")
             with self.edit():
                 names = self._import_graph(other, prefix, rows, runs)
-        old = [r[0] for r in self._all("SELECT name FROM data")
-               if r[0].startswith(f"{prefix}/") and r[0] not in names]
+        old = [n for n in self.names() if n.startswith(f"{prefix}/") and n not in names]
         return {"imported": prefix, "data": len(names), "copies_missing_there": len(lacking),
                 "no_longer_there": sorted(old)}
 
     def _import_graph(self, other, prefix, rows, runs):
         def renamed(name):
+            if name.startswith(TEMPLATE):
+                return f"{TEMPLATE}{prefix}/{name.removeprefix(TEMPLATE)}"
             return f"{prefix}/{name}"
 
-        name_of = {r["id"]: renamed(r["name"]) for r in rows}
+        def copied(run):
+            """The same operation that happened there, as one that happened here."""
+            facts = run["facts"]
+            if "project" in facts:  # its proofs are checked there, not here
+                facts = {**facts, "project": f"{prefix}: {facts['project']}", "imported": str(other.root)}
+            content = [run["recipe"], run["inputs"], run["outputs"], facts]
+            return self.record(*content, origin=f"import {digest(dumps([*content, run['finished']]))}",
+                               finished=run["finished"])
+
         for row in rows:
-            name = name_of[row["id"]]
+            name = renamed(row["name"])
+            if hidden(row["name"]) and row["kind"] == "claim":
+                continue  # a rule, see below
+            if row["kind"] == "template":
+                self.records.put_data(name, **{k: row[k] for k in ("kind", "content", "about")}, withdrawn=None)
+                continue
             if row["path"]:
                 path = Path(row["path"])
                 path = self._stored(other.root / path, path.is_absolute())
@@ -921,41 +911,31 @@ class Study(Graph):
             else:
                 self._put(name, row["kind"], content=row["content"], lean=row["lean"], about=row["about"])
             if row["withdrawn"]:
-                self.db.execute("UPDATE data SET withdrawn = ? WHERE name = ?", (row["withdrawn"], name))
-        ids = {k: self.data(n)["id"] for k, n in name_of.items()}
-        for row in other._all("SELECT * FROM template"):
-            self.db.execute("INSERT OR IGNORE INTO template VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                            (renamed(row["name"]), *tuple(row)[1:]))
-            self.db.execute(
-                "UPDATE template SET argv = ?, inputs = ?, files = ?, outputs = ?, resources = ?, about = ?, deleted = ? "
-                "WHERE name = ?", (*tuple(row)[1:], renamed(row["name"])))
-        made = {}
-        for op in other._all("SELECT * FROM operation ORDER BY id"):
-            inputs = {p: name_of[r["id"]] for p, r in other.inputs(op["id"]).items()}
-            outputs = {p: name_of[r["id"]] for p, r in other.outputs(op["id"]).items()}
+                self.records.put_data(name, withdrawn=row["withdrawn"])
+        ops = {}
+        for op in other.operations():
+            inputs, outputs = ({p: renamed(d) for p, d in op[k].items()} for k in ("inputs", "outputs"))
             # Later judgments of the claim look for this name.
-            name = f"judge:{outputs['claim']}" if op["kind"] == "judgment" else renamed(op["name"])
-            made[op["id"]], _ = self._connect(name, op["kind"], inputs, outputs, who=op["who"],
-                                              template=op["template"] and renamed(op["template"]))
-        for new in made.values():
-            self.db.execute("DELETE FROM statement WHERE operation = ?", (new,))
-        for row in other._all("SELECT name FROM template"):
-            self.db.execute("DELETE FROM statement WHERE template = ?", (renamed(row["name"]),))
-        for row in other._all("SELECT * FROM statement ORDER BY id"):
-            given = {p: [renamed(name), key] for p, (name, key) in json.loads(row["given"]).items()}
-            place = ("operation", made[row["operation"]]) if row["operation"] else (
-                "template", renamed(row["template"]))
-            self._copy_statement(row, *place, row["claim"] and ids[row["claim"]], dumps(given))
-        for key, run in runs.items():
-            facts = run["facts"]
-            if "project" in facts:  # its proofs are checked there, not here
-                facts = {**facts, "project": f"{prefix}: {facts['project']}", "imported": str(other.root)}
-            content = [run["recipe"], run["inputs"], run["outputs"], facts, run["files"], run["finished"]]
-            new = self.record(*content[:4], files=run["files"], origin=f"import/{digest(dumps(content))}",
-                              finished=run["finished"])
-            self.bind(ids[key], new, run["port"], {p: renamed(c) for p, c in run["because"].items()})
-        self._require_acyclic(ids.values())
-        return set(name_of.values())
+            ops[op["name"]] = f"judge:{outputs['claim']}" if op["kind"] == "judgment" else renamed(op["name"])
+            does = renamed(op["does"]) if op["kind"] == "execute" else op["does"]
+            self._connect(ops[op["name"]], does, inputs, outputs)
+        for row in rows:  # only now, or a removed template would go before its operations come
+            if row["kind"] == "template" and row["withdrawn"]:
+                self.records.put_data(renamed(row["name"]), withdrawn=row["withdrawn"])
+        places = {**ops, **{r["name"]: renamed(r["name"]) for r in rows if r["kind"] == "template"}}
+        for there, here in places.items():
+            for one in self.rules(here):
+                self._drop_rule(one["name"])
+            for one in other.rules(there):
+                self._copy_rule(one, here, one["claim"] and renamed(one["claim"]),
+                                {p: renamed(d) for p, d in one["given"].items()},
+                                one["run"] and copied(one["run"]))
+        for name, run in runs.items():
+            if not hidden(name):
+                self.bind(renamed(name), copied(run), {p: renamed(c) for p, c in run["because"].items()})
+        names = {renamed(r["name"]) for r in rows if not hidden(r["name"])}
+        self._require_acyclic(names)
+        return names
 
     # Looking at results --------------------------------------------------------
 
@@ -995,13 +975,11 @@ class Study(Graph):
         folder = self.root / folder  # an absolute folder stays as it is
         every = names is None
         if every:
-            names = [r[0] for r in self._all(
-                "SELECT d.name FROM result r JOIN data d ON d.id = r.data WHERE d.kind = 'file'")]
+            names = [n for n in self.names() if self.data(n)["run"] and self.data(n)["kind"] == "file"]
         if not isinstance(names, dict):
             names = {n: None for n in names}
         report = {"folder": str(folder), "files": {}, "differ": [], "missing": [], "not_current": []}
-        sources = {(self.root / r[0]).resolve()
-                   for r in self._all("SELECT path FROM data WHERE path IS NOT NULL")}
+        sources = {(self.root / r["path"]).resolve() for r in self.records.data.values() if r["path"]}
         todo = {}
         for name, file in names.items():
             row = self.data(name)
@@ -1019,9 +997,9 @@ class Study(Graph):
                     raise Error(f"{target} exists and did not come from this study. Move it away first")
             todo[target] = name, row, key, now
             report["files"][name] = file
-        states = self.states([row["id"] for _, row, *_ in todo.values()])
+        states = self.states([name for name, *_ in todo.values()])
         for target, (name, row, key, now) in todo.items():
-            if states[row["id"]]["state"] not in FINE:
+            if states[name]["state"] not in FINE:
                 report["not_current"].append(name)
             if now is None and check:
                 report["missing"].append(name)
@@ -1039,34 +1017,34 @@ class Study(Graph):
         """Everything recorded about one piece of data, operation or template."""
         row = self._find(name)
         if row is None:
-            if self._one("SELECT 1 FROM template WHERE name = ?", name):
+            if self._find(TEMPLATE + name):
                 return {"template": self.template_spec(name)}
             op = self._operation(name)
+            run = self.run_of(op["outputs"]["claim"]) if op["kind"] == "judgment" else None
             return {
                 "operation": name,
                 "kind": op["kind"],
-                **({"template": self.template_spec(op["template"])} if op["template"] else {}),
-                **({"who": op["who"]} if op["who"] else {}),
-                "inputs": {p: r["name"] for p, r in self.inputs(op["id"]).items()},
-                "outputs": {p: r["name"] for p, r in self.outputs(op["id"]).items()},
+                **({"template": self.template_spec(op["does"].removeprefix(TEMPLATE))}
+                   if op["kind"] == "execute" else {}),
+                **({"who": run["facts"]["who"]} if run else {}),
+                "inputs": op["inputs"],
+                "outputs": op["outputs"],
             }
-        key, op = row["id"], self.producer(row["id"])
-        result = {"data": name, "kind": row["kind"], **self.states([key])[key]}
+        op = self.producer(name)
+        result = {"data": name, "kind": row["kind"], **self.states([name])[name]}
         if row["content"]:
             result["contents"] = self.contents(row)
         for field in ("path", "lean", "about"):
             if row[field]:
                 result[field] = row[field]
         result["digest"] = self.digest_of(row)
-        result["used_by"] = sorted({r["name"] for r in self._all(
-            "SELECT p.name FROM input i JOIN operation p ON p.id = i.operation WHERE i.data = ?", key
-        )})
+        result["used_by"] = sorted(n for n in self.records.users.get(name, ()) if not hidden(n))
         if op:
             result["from"] = op["name"]
-            if run := self.run_of(key):
-                differs = self._ignored_differences(key, run)
+            if run := self.run_of(name):
+                differs = self._ignored_differences(name, run)
                 result["run"] = {
-                    "inputs": {p: self._show_digest(d) for p, d in run["inputs"].items()},
+                    "inputs": {p: self._show_digest(split(d)[0]) for p, d in run["inputs"].items()},
                     **run["facts"],
                     "finished": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(run["finished"])),
                     **({"reused_despite": differs} if differs else {}),
@@ -1084,9 +1062,9 @@ class Study(Graph):
             steps.append("praxic collect")
         proofs = {}  # what a run cannot bring up to date
         for name, entry in check["problems"].items():
-            op = self.producer(self.data(name)["id"])
+            op = self.producer(name)
             if op and op["kind"] == "lean" and entry["state"] == OUT_OF_DATE:
-                proofs[name] = self.run_of(self.data(name)["id"])["facts"]
+                proofs[name] = self.run_of(name)["facts"]
         if any(entry["state"] in (OUT_OF_DATE, NOT_RUN) and name not in proofs
                for name, entry in check["problems"].items()):
             steps.append("praxic plan, then praxic run")
@@ -1099,48 +1077,45 @@ class Study(Graph):
             if entry["state"] == REVIEW:
                 steps.append(f"look at the evidence of {name}, then: praxic confirm {name} --who YOU")
         outdated = {}
-        for row, *_ in self._outdated():
-            claim = self._one("SELECT * FROM data WHERE id = ?", row["claim"])
+        for one in self._outdated():
+            claim = self.data(one["rule"]["claim"])
             if claim["withdrawn"] is None and check["problems"].get(claim["name"], {}).get("state") != REVIEW:
-                op = self.producer(claim["id"])
+                op = self.producer(claim["name"])
                 outdated[claim["name"]] = " --who YOU" if op and op["kind"] == "judgment" else ""
         for name, who in outdated.items():
             steps.append(f"see if {name} still holds for the changed program or command, "
                          f"then: praxic confirm {name}{who}")
 
-        def count(table):
-            return self._one(f"SELECT COUNT(*) FROM {table}")[0]
-
         return {
             "study": str(self.root),
-            "size": {"data": count("data"), "operations": count("operation"),
-                     "templates": count("template")},
+            "size": {"data": len(self.names()), "operations": len(self.operations()),
+                     "templates": len(self.templates())},
             "running": running, "check": check, "unsupported_claims": bare, "next": steps,
         }
 
     def compare(self, a, b):
         """Where two results come from different steps or inputs. Follows real inputs."""
         first, second = self.data(a), self.data(b)
-        found, seen, todo = [], set(), [(first, second, "")]
+        found, seen, todo = [], set(), [(a, b, "")]
         while todo:
             x, y, at = todo.pop(0)
-            if x["id"] == y["id"] or (x["id"], y["id"]) in seen:
+            if x == y or (x, y) in seen:
                 continue
-            seen.add((x["id"], y["id"]))
-            p, q = self.producer(x["id"]), self.producer(y["id"])
+            seen.add((x, y))
+            p, q = self.producer(x), self.producer(y)
             if not p or not q or p["kind"] != q["kind"] or p["port"] != q["port"]:
-                keys = self.digest_of(x), self.digest_of(y)
+                keys = self.digest_of(self.data(x)), self.digest_of(self.data(y))
                 if None in keys or keys[0] != keys[1]:
-                    show = [f"{r['name']} ({self._show_digest(k) or 'no result'})"
+                    show = [f"{r} ({self._show_digest(k) or 'no result'})"
                             for r, k in zip((x, y), keys)]
                     found.append({"at": at or "result", "a": show[0], "b": show[1]})
                 continue
             if self.recipe(p) != self.recipe(q):
-                commands = [o["template"] or o["name"] for o in (p, q)]
+                commands = [self._template_of(o).get("template", o["name"]) for o in (p, q)]
                 found.append({"at": f"{at}command", "a": commands[0], "b": commands[1]})
-            if p["id"] == q["id"]:
+            if p["name"] == q["name"]:
                 continue
-            left, right = self.inputs(p["id"]), self.inputs(q["id"])
+            left, right = p["inputs"], q["inputs"]
             files = self.file_names(p), self.file_names(q)
             for port in dict.fromkeys([*left, *right]):
                 if port in left and port in right:
@@ -1149,8 +1124,8 @@ class Study(Graph):
                         found.append({"at": f"{at}{port} name", "a": called[0], "b": called[1]})
                     todo.append((left[port], right[port], f"{at}{port} "))
                 else:
-                    found.append({"at": f"{at}{port}", "a": left[port]["name"] if port in left else
-                                  "none", "b": right[port]["name"] if port in right else "none"})
+                    found.append({"at": f"{at}{port}", "a": left.get(port, "none"),
+                                  "b": right.get(port, "none")})
         for item in found:
             item["at"] = " > ".join(item["at"].split())
         keys = self.digest_of(first), self.digest_of(second)
@@ -1159,12 +1134,12 @@ class Study(Graph):
 
     def verify(self):
         """Read every copy that data or present results need and compare it with its digest."""
-        copies = {r["content"]: r["name"] for r in self._all("SELECT * FROM data WHERE content IS NOT NULL")}
-        for row in self._all("SELECT d.id, d.name FROM result s JOIN data d ON d.id = s.data"):
-            run = self.run_of(row["id"])
-            copies.setdefault(run["digest"], row["name"])
-            for port, key in run["inputs"].items():
-                copies.setdefault(key, f"{port} of {row['name']}")
+        copies = {r["content"]: name for name, r in self.records.data.items() if r["content"]}
+        for name in self.names():
+            if run := self.run_of(name):
+                copies.setdefault(run["digest"], name)
+                for port, ref in run["inputs"].items():
+                    copies.setdefault(split(ref)[0], f"{port} of {name}")
         damaged, deleted = [], []
         for key, name in copies.items():
             path = self.blobs.path(key)
@@ -1178,18 +1153,18 @@ class Study(Graph):
     def _ignored_differences(self, key, run):
         """Where a reused result came from other inputs than the graph asks for."""
         op, links = self.producer(key), Links(self)
-        found, files = [], self.file_names(op)
+        found, own = [], self.own_names(op)
         for edge in links.edges(key):
             # Say so also after the claim stopped counting.
-            because = links.row(edge.follows)["name"] if edge.ignored else run["because"].get(edge.port)
+            because = edge.follows if edge.ignored else run["because"].get(edge.port)
             if because is None:
                 continue
-            row, now, used = links.row(edge.input), links.digest(edge.input), run["inputs"].get(edge.port)
+            now, (used, old) = links.digest(edge.input), split(run["inputs"].get(edge.port))
             if now != used:
-                found.append({"input": row["name"], "used": self._show_digest(used),
+                found.append({"input": edge.input, "used": self._show_digest(used),
                               "asked": self._show_digest(now), "because": because})
-            elif (name := files.get(edge.port)) != (old := run["files"].get(edge.port)):
-                found.append({"input": f"the file name of {row['name']}", "used": old,
+            elif (name := own.get(edge.port)) != old and run["recipe"] == self.recipe(op):
+                found.append({"input": f"the file name of {edge.input}", "used": old,
                               "asked": name, "because": because})
         return found
 
@@ -1198,14 +1173,14 @@ class Study(Graph):
         keys, doomed = {}, set()
         for name in names:
             row = self.data(name)
-            run = self.run_of(row["id"])
+            run = self.run_of(name)
             if run is None or row["kind"] == "claim":
                 raise Error(f"{name!r} has no stored result")
             keys[run["digest"]] = name
-            doomed.add(row["id"])
+            doomed.add(name)
         # Equal bytes are stored once, so other data may need the same copy.
-        for row in self._all("SELECT * FROM data ORDER BY id"):
-            if row["id"] not in doomed and (key := self.digest_of(row)) in keys:
+        for row in list(self.records.data.values()):
+            if row["name"] not in doomed and (key := self.digest_of(row)) in keys:
                 raise Error(
                     f"{keys[key]!r} and {row['name']!r} have equal bytes and share one stored copy. "
                     "Nothing was deleted. Drop them together, if both are results"
@@ -1221,13 +1196,11 @@ class Study(Graph):
         if engine.batches(self.home):
             raise Error("Collect or cancel the unfinished batches first")
         with self.edit():
-            runs = self.db.execute(
-                "DELETE FROM run WHERE id NOT IN (SELECT run FROM result)"
-            ).rowcount
-            keep = {r[0] for r in self._all("SELECT content FROM data WHERE content IS NOT NULL")}
-            for row in self._all("SELECT inputs, outputs FROM run"):
-                for part in row:
-                    keep.update(json.loads(part).values())
+            runs = self.records.drop_unused_runs()
+            keep = {r["content"] for r in self.records.data.values() if r["content"]}
+            for name in self.names():
+                if run := self.run_of(name):
+                    keep |= {split(k)[0] for k in (*run["inputs"].values(), *run["outputs"].values())}
             freed = 0
             for path in self.blobs.directory.glob("*"):
                 if path.name not in keep:
@@ -1253,10 +1226,6 @@ def _unmark(inputs, marks):
     marks |= {port: source for port, source in inputs.items() if isinstance(source, Irrelevant)}
     return {port: source.source if isinstance(source, Irrelevant) else source
             for port, source in inputs.items()}
-
-
-def _seen(run):
-    return engine.seen(json.loads(run["inputs"]), json.loads(run["files"]))
 
 
 def _key(inputs, ignored):

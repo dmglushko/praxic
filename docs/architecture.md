@@ -2,7 +2,8 @@
 
 | Module | Role |
 | --- | --- |
-| `graph.py` | The database, tracing, and whether results are up to date |
+| `records.py` | The two kinds of records, in memory and in SQLite |
+| `graph.py` | Declaring, tracing, and whether results are up to date |
 | `links.py` | Which output depends on which input, worked out from statements |
 | `study.py` | Templates, judgments, planning, reuse and import of results |
 | `engine.py` | The workflow manager: batches and workers |
@@ -13,40 +14,67 @@
 | `cli.py`, `text.py` | One command per method, and its short text |
 | `guide.md` | The guide, which `praxic guide` prints |
 
-## Data
+## Two kinds of records
 
-Data is a name with contents, and there are three places for the contents:
+A study consists of **data** and **operations**. `study.db` has one table for each.
+
+- **Data** is a name with contents.
+- **An operation** has something it does, inputs and outputs. It is *declared* or it has
+  *happened*, and both have the same fields:
+
+| | Declared | Happened |
+| --- | --- | --- |
+| `does` | a template, by name | the digest of that template |
+| `inputs` | `{port: name of data}` | `{port: digest}` |
+| `outputs` | `{port: name of data}` | `{port: digest}` |
+| Changes | when you declare it again | never |
+
+A run is an operation with exact contents in place of the names. `Graph.pin` puts in
+the present ones. If that gives what happened, the result is up to date.
+
+What used to be separate records are uses of these two:
+
+| | Is |
+| --- | --- |
+| Template | Data named `template NAME`, with the command as its contents |
+| Run | An operation that happened |
+| Which run a result came from | The contents of that data: a reference to the operation that happened |
+| "This input does not matter" | An operation, called a rule. Its inputs are the claim, the command and the program that the claim was made for |
+| Confirming a claim | The same rule happens again |
+
+Names that contain a space belong to Praxic. A researcher cannot choose them, and
+lists and traces leave them out.
+
+There are three places for contents:
 
 | Contents | Stored in the graph |
 | --- | --- |
 | A file of the researcher | Its path. The present bytes count |
-| A small file that Praxic keeps, or the statement of a claim | The digest of a copy in `blobs` |
-| What an operation makes | Nothing. `result` and `run` lead to the digest |
+| A small file that Praxic keeps, the statement of a claim, or a template | The digest of a copy in `blobs` |
+| What an operation makes | The operation that happened and made it |
 
 The place never matters to a run, which only knows digests and file names. The template decides
 how a command gets each input: as a `path`, as a path with its `own` name, as a
 `value`, or not at all (`hidden`). That is part of the recipe, and so is the file
 name of each `path`, which is the name of the input unless the template sets
 another. The command cannot see what such a file is really called, so only its
-digest counts. With `own` the command does see it. A run records the names in
-`files`, and two inputs are the same only if digest and name agree.
+digest counts. With `own` the command does see it. An operation that happened then has
+`digest/file name` as its input, so two inputs are the same only if both agree.
 
 Values may be results of the same batch. So a worker completes the command just
 before it starts it, and checks then that each value is text.
 
 ## The graph
 
-`data`, `operation`, `input` and `output` describe the graph. Data has at most
-one producer. Whether an output depends on an input is worked out from the table
-`statement`. A row says for one output and one input of a template, or of one
-operation:
+Data has at most one producer. Whether an output depends on an input is worked out
+from the rules. What a rule does is a sentence, such as
+`ignore threads for solution of template solve`. It speaks for one output and one
+input of a template, or of one operation. `ignore` needs a claim. `depend` can have
+one that vouches for the input. When you declare a rule it happens at once, so the
+command and the contents of the program are pinned like the inputs of any run.
 
-| Column | Meaning |
-| --- | --- |
-| `depends` | 0 if the output does not depend on the input, otherwise 1 |
-| `claim` | Why. Needed for 0. For 1 it is a claim that vouches for the input |
-| `given`, `recipe` | The contents and the command that the claim was made for |
-| `stamped` | 1 if `use` wrote it for an input marked with `irrelevant` |
+Declared records are kept in memory and written through to SQLite in the same
+transaction. Operations that happened are read when needed.
 
 A `Links` object is one look at the graph. Its `edges(output)` has one entry per
 input: the real input, what tracing follows (the claim or the input), whether
@@ -56,9 +84,9 @@ is stored.
 
 For each output and input:
 
-1. Statements of the operation replace those of its template. Without any, the
+1. Rules of the operation replace those of its template. Without any, the
    output depends on the input.
-2. A claim counts if the command and the `given` contents are still the same and
+2. A claim counts if its rule happened with the same command and program, and
    the output is not evidence for it. To ignore an input, the claim must also be
    `current` or `assumed`. A claim that vouches may be in any state, because
    that state then shows in the result.
@@ -75,17 +103,16 @@ assumptions. Going forward along inputs that are not ignored gives what may
 change.
 
 A folder input such as `parts/` exists only in the template. Each file in it is an
-input of the operation with the port `parts/NAME`. A statement about `parts/`
+input of the operation with the port `parts/NAME`. A rule about `parts/`
 counts for all of them, and one about a single file goes first.
 
 A removed template is only marked. It goes when no operation uses it any more.
 
 ## Runs and states
 
-A `run` stores the digest of every input, also of ignored ones, the digests of
-its outputs, and where it ran or who judged. `result` points each output to one
-run, and names the claims that allowed other inputs. That is all the history
-there is.
+An operation that happened has the digest of every input, also of ignored ones, and
+where it ran or who judged. Results point to it, and name the claims that allowed
+other inputs. That is all the history there is.
 
 A result is up to date if its run matches the present recipe and inputs, apart
 from ignored ones, and everything above it is up to date. This is computed when

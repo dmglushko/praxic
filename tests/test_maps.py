@@ -29,8 +29,8 @@ class MapCase(StudyCase):
             "solve", "python3 -B {code:path} {matrix:path} {threads:value} {solution} {timing}",
             outputs=["solution", "timing"])
 
-    def count(self, where="1"):
-        return self.study._one(f"SELECT COUNT(*) FROM statement WHERE {where}")[0]
+    def count(self, study=None, of=""):
+        return sum(op["rule"]["of"].startswith(of) for op in (study or self.study).operations("rule"))
 
     def cli(self, *argv, code=0):
         out, err = io.StringIO(), io.StringIO()
@@ -273,8 +273,8 @@ class Templates(MapCase):
         seen = self.threads_claim(preview=True)
         self.assertEqual((seen["counts_for"], list(seen["not_for"])), (["solution4"], ["solution8"]))
         self.assertTrue(self.depends("solve4"))
-        self.assertEqual(self.count("template IS NOT NULL"), 0)
-        self.assertFalse(self.study.db.in_transaction)
+        self.assertEqual(self.count(of="template "), 0)
+        self.assertFalse(self.study.records.db.in_transaction)
 
 
 class Marks(MapCase):
@@ -331,9 +331,19 @@ class Importing(MapCase):
             cell = other.map("up/solve8")["map"]["solution"]["threads"]
             self.assertEqual((cell["depends"], cell["because"]), (False, [{"claim": "up/no-threads"}]))
             self.assertTrue(other.map("up/solve4")["map"]["solution"]["threads"]["depends"])
-            self.assertEqual(other._one("SELECT COUNT(*) FROM statement")[0], self.count())
+            self.assertEqual(self.count(other), self.count())
             self.assertEqual(other.map("up/solve")["map"]["solution"]["threads"]["because"],
                              [{"claim": "up/no-threads", "given": {"code": "up/solver.py"}}])
+
+
+    def test_a_removed_template_comes_along_with_its_operations(self):
+        self.upper()
+        self.study.remove_template("solve")
+        with praxic.open_study(self.root / "sub", create=True) as other:
+            for _ in range(2):
+                other.import_study("..", "up")
+            self.assertTrue(other.template_spec("up/solve")["deleted"])
+            self.assertTrue(other.map("up/solve8")["map"]["solution"]["threads"]["depends"])
 
 
 class CommandLine(MapCase):

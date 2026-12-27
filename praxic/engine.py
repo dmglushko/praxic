@@ -26,6 +26,7 @@ from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from .records import exact
 from .store import Blobs, Error, argument, digest, dumps, hash_file
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
@@ -42,11 +43,6 @@ THREAD_VARIABLES = (
 def fill(part, words):
     """Replace every ``{name}`` or ``{name:way}`` that has a word."""
     return HOLE.sub(lambda m: words.get(m[1].partition(":")[0], m[0]), part)
-
-
-def seen(inputs, files):
-    """{port: (digest, file name)}. Two inputs are the same if both agree."""
-    return {port: (key, files.get(port)) for port, key in inputs.items()}
 
 
 def reuse_key(recipe, inputs, ignored):
@@ -357,10 +353,9 @@ class Worker:
     def _run(self, name, cpus, devices):
         task = self.tasks[name]
         inputs = {
-            port: self._key(ref) for port, ref in task["inputs"].items()
+            port: exact(self._key(ref), ref["name"]) for port, ref in task["inputs"].items()
         }
-        files = {port: ref["file"] for port, ref in task["inputs"].items()}
-        known = self.reuse.get(reuse_key(task["recipe"], seen(inputs, files), task["ignored"]))
+        known = self.reuse.get(reuse_key(task["recipe"], inputs, task["ignored"]))
         if known and not task["fresh"]:
             return self._finish(name, {"status": "reused", **known})
         # Ranks on other nodes need the directory too.
