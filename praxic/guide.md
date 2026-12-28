@@ -98,6 +98,24 @@ Several operations can share a template, and an operation can use results that d
 not exist yet. Declaring something again under the same name replaces it, so you
 can keep a study in a script and run the script repeatedly.
 
+On shared storage, starting the CLI for every declaration can be slow.
+Open the study once and group the changes in one edit. Use `edit()` on the
+open study. Let errors leave the block so the whole edit rolls back.
+
+```python
+import praxic
+
+with praxic.open_study(".", create=True) as study:
+    with study.edit():
+        study.file("solver.py")
+        study.file("matrix", "data/matrix.txt")
+        study.template("solve", "python3 {code:path} {matrix:path} {threads:value} {solution}",
+                       outputs=["solution"])
+        study.use("solve", inputs={"code": "solver.py", "matrix": "matrix", "threads": 4},
+                  outputs={"solution": "solution-4"})
+    print(study.plan("solution-4"))
+```
+
 Things to know about commands:
 
 - A command runs in an empty directory that contains only its inputs. **Declare
@@ -501,6 +519,11 @@ is, which helps to read a part of a large file. To put results next to a report:
 praxic save results summary.json plot=figure.png
 praxic save results summary.json plot=figure.png --check   # do they still match?
 ```
+
+`--check` and Python's `check=True` only compare existing files. To write
+and then verify, call `study.save(folder, names)` first. Then call
+`study.save(folder, names, check=True)` and inspect `missing`, `differ` and
+`not_current` in the returned report. The CLI exits 1 for missing or different files.
 
 ## Hand over and combine
 

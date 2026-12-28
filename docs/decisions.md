@@ -353,6 +353,11 @@ Remove an entry when it is decided, and add a decision if it needs one.
   about 40 seconds on shared storage. Measure startup and file access on
   comparable declarations before optimizing. Use one Python study and
   group declarations in `with study.edit():` in the meantime.
+- **Checking saved files** (2026-12-28). A tracer agent expected
+  `save(check=True)` to write and verify in one call. Consider naming the
+  comparison `verify_saved` or its flag `check_only` at the next Python API
+  revision. Both steps already work separately. Save first, then compare
+  and inspect the returned report.
 - **Combined memory use** (2026-12-27). Several compiler processes can exceed a
   reservation based on a single process. Revisit when workers can reliably
   isolate each operation in its own memory accounting group on the cluster.
