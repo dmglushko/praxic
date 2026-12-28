@@ -96,6 +96,7 @@ does not show that a live study was affected.
 | 27 and 28 Dec, history and field update judges, reports | Six packing commands exceeded 15 seconds. Eight generation tasks exceeded 75 seconds. Expected to keep finished work. | Works as intended. Replacement packs matched. A longer retry kept 15 files and produced the remaining eight. |
 | 27 and 28 Dec, tracer, solver and field update judge, logs | Three study checks rejected a boundary image, launch order and analytic continuation respectively. Praxic returned the failing command and diagnostic. | Outside Praxic. Corrected the study code or inputs before retrying. |
 | 28 Dec, tracer, report | A missing library left an MPI rank waiting at cleanup. On retry launcher diagnostics mixed with CSV. | Outside Praxic. Checked the library at build time, fixed cleanup and had rank zero write the file. |
+| 28 Dec, hexahedra solver, log | A summary assumed every trial used the same number of bytes. The archived traceback showed two different values. | Outside Praxic. After the script changed, the plan and run covered just the summary. Two earlier steps stayed unchanged and the export matched. |
 
 ### Moving studies and checking evidence
 
@@ -122,3 +123,6 @@ does not show that a live study was affected.
 | 28 Dec, geometry judge, report | Wanted the successful command and blob digests directly in `trace` to check binary provenance. | Open. Use `show` on the result for digests and on the operation for its present command. |
 | 28 Dec, mesh study, report | Two names referred to identical Gmsh output. Praxic reused the conversion and ran only the check. Archived logs located failed Gmsh attempts and changing the geometry reran only affected work. | Works as intended. |
 | 28 Dec, geometry judge, report | Wanted to tell pinned tetrahedra from the Gmsh rebuild despite identical bytes. Two traces distinguished the paths. All 13 items were current, 11 copies intact and the regenerated digest matched. | Works as intended. |
+| 28 Dec, geometry judge, report | The mesh studies declared executables as inputs. Their digests alone could not establish the source revision. Independent rebuilds matched all 72 original rows and the separate import row from `read` byte for byte. | Readback worked. External builds still need separate evidence. |
+| 28 Dec, mesh study, report | Added tag checks to the quality program for the junction fixture, declared the new binary by digest and kept the same result name. The run was current and `save` returned the expected four rows. | Works as intended. A private temporary directory also avoided work file collisions. |
+| 28 Dec, tracer geometry judge, log | Looked for a study to copy and verify for the geometry claims. Found only build logs in the expected directory. | Outside Praxic. Asked the author what evidence was recorded and checked the code independently. |
