@@ -143,3 +143,8 @@ match, keep just the machine in the environment list. On a mismatch show
 both digest prefixes. Searching the whole trace for equal bytes could hide
 an unrelated program. Revisit if workers start recording programs launched
 inside scripts.
+
+Review on 2026-12-28 found that a changed template could give the program's
+old path to a different input. Use the template's file names only when the
+run's recipe matches. Otherwise show the recorded path and digest. A repeated
+line costs less than attributing the run to the wrong build.

@@ -623,7 +623,8 @@ class Graph:
     def _program_input(self, op, run):
         """Find the staged executable. Other files can have identical bytes."""
         path = run["facts"]["program"]["path"]
-        if not os.path.isabs(path):
+        # A newer recipe may have assigned this path to a different input.
+        if not os.path.isabs(path) and run["recipe"] == self.recipe(op):
             for port, file in self.file_names(op).items():
                 # With :own the build may now supply a different file name.
                 _, own = split(run["inputs"].get(port))

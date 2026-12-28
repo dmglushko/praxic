@@ -269,6 +269,8 @@ When the program matches a build visible under `Steps`, the trace lists
 only the machine for that run under `Recorded, but not declared as inputs`.
 The compiler still appears there. A prebuilt program also appears there,
 as does a program whose build you left out with `--levels 1`.
+If the command's recipe has changed, the trace keeps the recorded program
+path and digest. The new template may give that path to another input.
 
 The trace follows the current declarations. If you change `x * x` to
 `x * x * x`, it still names `square.c`. The stored copies pass `verify`

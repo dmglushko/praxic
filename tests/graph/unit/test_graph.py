@@ -93,6 +93,33 @@ class Declaring(StudyCase):
 
 class Tracing(StudyCase):
 
+    def test_trace_keeps_the_recorded_program_when_a_template_swaps_paths(self):
+        s = self.study
+        s.template("build", "cp {src:path} {bin}", outputs=["bin"])
+        for name in ("a", "b"):
+            s.value(name + ".src", '#!/bin/sh\necho first > "$1"\n')
+            s.use("build", inputs={"src": name + ".src"}, outputs={"bin": name})
+        s.template("measure", "{exe:path=tool} {out} {other:path=spare}", outputs=["out"])
+        s.use("measure", inputs={"exe": "a", "other": "b"}, outputs={"out": "answer"})
+        self.assertTrue(s.run("answer")["current"])
+        used = s.show("answer")["run"]["program"]["digest"]
+        self.assertEqual(used, s.show("b")["digest"])
+        s.value("a.src", '#!/bin/sh\necho second > "$1"\n')
+        s.run("a")
+        self.assertIn("digest differs from a", "\n".join(s.trace("answer")["environment_not_declared"]))
+
+        s.template("measure", "{exe:path=spare} {out} {other:path=tool}", outputs=["out"])
+        for rebuild_spare in (False, True):
+            with self.subTest(rebuild_spare=rebuild_spare):
+                if rebuild_spare:
+                    s.value("b.src", '#!/bin/sh\necho third > "$1"\n')
+                    s.run("b")
+                trace = s.trace("answer")
+                self.assertEqual(trace["state"], "out of date")
+                label, = (k for k, v in trace["environment_not_declared"].items() if "answer" in v)
+                self.assertIn(f"tool ({used[:12]})", label)
+                self.assertNotIn("digest differs", label)
+
     def test_equal_bytes_in_another_input_do_not_make_it_the_program(self):
         s = self.study
         s.file(self.write("external", '#!/bin/sh\necho ok > "$1"\n'))
