@@ -127,6 +127,22 @@ class WorkFiles(StudyCase):
         with self.assertRaisesRegex(Error, "inside"):
             s.use("folder", name="overlap", inputs={"data/": {"a": "source", "a/b": "source"}})
 
+    def test_adding_a_named_input_to_a_used_template_suggests_fresh_names(self):
+        s = self.study
+        s.value("source", "first")
+        s.value("extra", "second")
+        s.template("review", "cp item {out}", inputs={"x": "item"}, outputs=["out"])
+        s.use("review", inputs={"x": "source"}, outputs={"out": "summary"})
+        s.run("summary")
+        files = {"x": "item", "y": "extra"}
+        with self.assertRaisesRegex(Error, "review:summary.*new template name.*new output"):
+            s.template("review", "cp extra {out}", inputs=files, outputs=["out"])
+        s.template("expanded", "cp extra {out}", inputs=files, outputs=["out"])
+        s.use("expanded", inputs={"x": "source", "y": "extra"}, outputs={"out": "updated"})
+        self.assertEqual(s.run()["ran"], ["expanded:updated"])
+        self.assertEqual(s.read("summary"), b"first")
+        self.assertEqual(s.read("updated"), b"second")
+
     def test_old_automatic_names_survive_redeclaration_and_source_rename(self):
         s = self.study
         s.file("plan", self.write("plan.txt", "ok"))

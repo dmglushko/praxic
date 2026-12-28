@@ -227,7 +227,8 @@ class Study(Graph):
                     continue
                 used = {_slot(ports, p) for p in op["inputs"]}, op["outputs"].keys()
                 if used[0] != ports.keys() or not used[1] <= outputs.keys():
-                    raise Error(f"{op['name']!r} uses other inputs or outputs of {name!r}")
+                    raise Error(f"{op['name']!r} uses other inputs or outputs of {name!r}. "
+                                "Use a new template name and new output names to keep the existing results")
             spec = {"argv": argv, "inputs": ports, "files": files, "outputs": outputs, "resources": resources}
             if environment:
                 spec["env"] = environment
