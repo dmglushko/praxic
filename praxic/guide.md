@@ -217,6 +217,9 @@ rerun gives the same bytes as before, nothing after it runs again.
 `--levels 1` checks a result against its own inputs only. `praxic plan` shows what
 would happen and changes nothing.
 
+If you declare predictions or notes as inputs, keep a frozen copy in each
+study. Appending later notes to a shared file can trigger expensive reruns.
+
 To compare two versions of a program, declare the new one as another file and
 clone the operation:
 
@@ -549,6 +552,8 @@ exits 1 for missing sources too (`missing_sources` in JSON). The `sources`
 map in JSON lists all declared source paths, even when present. The second
 checks whether the results match the current inputs. An edited source can
 pass verification and leave a result out of date. Both checks work read-only.
+Use `check TARGET` for one result and `trace TARGET` for its inputs.
+`verify` checks stored copies across the whole study and takes no target.
 
 Files outside the directory do not travel with it. Declare them with a relative
 path, like `../shared/data.csv`, and move both together, or say where a file is

@@ -344,6 +344,19 @@ argument lists, so reading them needs no interpretation.
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
+- **Run notes, proposal only** (2026-12-28). A later prediction added to a
+  shared file put 38 earlier GPU results out of date. For now freeze one
+  copy per study. Should a researcher also be able to attach a note to a
+  run? Snapshot a prediction at submission or local launch, keeping the
+  exact bytes, digest and time with that attempt.
+  Show notes separately in `trace` and `show`, and check the copies in
+  `verify`. Never pass them to the program or count them for reuse. On
+  reuse keep the original run's notes. Label later comments with their
+  own dates so a new prediction cannot appear to predate an old result.
+  A program that reads the text still needs an ordinary input. A judgment
+  about whether a prediction held needs that exact text as evidence.
+  Before adding this feature, decide how to show a new note on a request
+  that reused an older run.
 - **Import one result** (2026-12-28). A solver agent wanted one binary
   from a 229-item study. Should `import --only RESULT` bring in a frozen
   snapshot, or refresh its producers and supporting claims each time?

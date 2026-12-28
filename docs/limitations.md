@@ -126,6 +126,12 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## The record
 
+- **`verify` checks the whole study.** To review one target, run `check TARGET`
+  for freshness and `trace TARGET` for its inputs. Checking stored copies
+  still requires `verify` without a target.
+- **Predictions and notes** declared as inputs count for reuse. Keep a
+  frozen copy in each study. Adding later notes to a shared source can put
+  every earlier result that used it out of date.
 - **Successful local commands** leave no batch archive. Use `show RESULT`
   for digests, `show OPERATION` for the current template and keep the
   original command in the study script.

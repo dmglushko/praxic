@@ -48,3 +48,9 @@ wrong. The reviewer copies the author's study, runs `verify` and `check`,
 then uses `trace` to find the evidence behind each number. This is how I
 want the agents to work, in line with [R21](decisions.md#r21-praxic-does-not-prescribe-how-to-do-research-2026-12-27).
 The manager combines the reviewed evidence and reports which predictions held.
+
+On 2026-12-28 an agent added predictions for the next experiment to the same
+document. I want a reviewer to see exactly what was written before each run.
+Writing a later prediction should leave the earlier measurements current.
+If a score uses a prediction, changing that prediction should still affect
+the score.
