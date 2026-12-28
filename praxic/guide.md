@@ -759,9 +759,10 @@ In Python, finish `with study.edit():` before calling `run`, `submit`,
 that a database rollback cannot restore.
 
 `praxic read NAME` prints a result. If the next command in a pipeline
-closes its input early, a further write by any Praxic command ends it
-quietly with `SIGPIPE` (status 141 in Bash). With `pipefail`, this can
-make the pipeline fail even if `head` got everything it needed.
+closes its input early, Praxic finishes any changes to the study and
+exits quietly with status 141 if it cannot finish writing its report.
+With `pipefail`, this can make the pipeline fail even if `head` got
+everything it needed. Check `praxic status` before repeating work.
 `praxic path NAME` locates a checked copy. To sample a large result, use
 `head -c 1600 "$(praxic path field)"`.
 

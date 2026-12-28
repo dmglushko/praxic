@@ -1,33 +1,38 @@
 import io
 import json
 import os
+import select
 import shutil
 import signal
 import subprocess
 import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest import mock
 
+from praxic import open_study
 from praxic.cli import main
 from praxic.workers import engine
 from tests.helpers import StudyCase
 
 
 class CommandLine(StudyCase):
-    def closed_pipe(self, *args, error=False):
+    def closed_pipe(self, *args, error=False, warnings=False):
         # Close before launching so even a short, buffered write meets a
         # pipe with no reader. A race with head could let the whole write fit.
         reader, writer = os.pipe()
         os.close(reader)
+        flags = ["-X", "warn_default_encoding"] if warnings else []
         with os.fdopen(writer, "wb") as pipe:
             proc = subprocess.run(
-                [sys.executable, "-m", "praxic", "--root", str(self.root), *args],
-                stdout=subprocess.PIPE if error else pipe, stderr=pipe if error else subprocess.PIPE,
+                [sys.executable, *flags, "-m", "praxic", "--root", str(self.root), *args],
+                stdout=subprocess.PIPE if error else pipe, stderr=pipe if error or warnings else subprocess.PIPE,
                 timeout=15,
             )
-        self.assertEqual(proc.returncode, -signal.SIGPIPE, proc)
-        self.assertEqual(proc.stdout if error else proc.stderr, b"")
+        self.assertEqual(proc.returncode, 141, proc)
+        if not warnings:
+            self.assertEqual(proc.stdout if error else proc.stderr, b"")
 
     def test_closed_pipe_stops_binary_text_json_and_help_quietly(self):
         self.study.file(self.write("field", "x" * (1 << 20)))
@@ -37,6 +42,76 @@ class CommandLine(StudyCase):
             with self.subTest(args=args):
                 self.closed_pipe(*args)
         self.closed_pipe("read", "absent", error=True)
+
+    def test_head_gets_its_prefix_without_a_traceback(self):
+        s = self.study
+        data = "x" * (1 << 20)
+        s.value("field", data)
+        # Trace shortens values but writes the full operation name.
+        s.template("copy", "cp {src:path} {out}", outputs=["out"])
+        s.use("copy", name=data, inputs={"src": "field"}, outputs={"out": "answer"})
+        for args in (("read", "field"), ("show", "field"), ("trace", "answer")):
+            with self.subTest(command=args[0]), subprocess.Popen(
+                [sys.executable, "-m", "praxic", "--root", str(self.root), *args],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            ) as proc:
+                # Only head holds the read end while Praxic writes the rest.
+                with subprocess.Popen(["head", "-c", "1600"], stdin=proc.stdout, stdout=subprocess.PIPE) as head:
+                    proc.stdout.close()
+                    prefix, _ = head.communicate(timeout=15)
+                    self.assertEqual(head.returncode, 0)
+                self.assertEqual(len(prefix), 1600)
+                self.assertTrue(prefix.endswith(b"x" * 1000))
+                self.assertEqual(proc.wait(timeout=15), 141)
+                self.assertEqual(proc.stderr.read(), b"")
+
+    def test_closing_the_pipe_during_a_run_does_not_interrupt_either_step(self):
+        ready, go = self.root / "ready", self.root / "go"
+        for path in (ready, go):
+            os.mkfifo(path)
+        s = self.study
+        command = f'echo $$ > "{ready}"; read answer < "{go}"; echo done > {{out}}'
+        s.template("first", ["sh", "-c", command], outputs=["out"])
+        s.use("first", name="one")
+        s.template("next", "cp {src:path} {out}", outputs=["out"])
+        s.use("next", name="two", inputs={"src": "one.out"})
+        # Encoding warnings go to the same pipe as the final report. One
+        # arrives just as Praxic records the first command's result.
+        with (ready.open("r+b", buffering=0) as reader, go.open("r+b", buffering=0) as writer,
+              subprocess.Popen(
+                  [sys.executable, "-X", "warn_default_encoding", "-m", "praxic",
+                   "--root", str(self.root), "run", "--cores", "1"],
+                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+              ) as proc):
+            try:
+                self.assertTrue(select.select([reader], [], [], 10)[0])
+                child = int(reader.readline())
+                status = Path(f"/proc/{child}/status").read_text()
+                ignored = int(status.split("SigIgn:")[1].split()[0], 16)
+                self.assertFalse(ignored & (1 << (signal.SIGPIPE - 1)))
+            finally:
+                proc.stdout.close()
+                writer.write(b"go\n")
+            code = proc.wait(timeout=15)
+        self.assertEqual(s.read("one.out"), b"done\n")
+        self.assertEqual(s.read("two.out"), b"done\n")
+        self.assertEqual(s.status()["running"], [])
+        self.assertEqual(code, 141)
+
+    def test_collect_save_and_import_finish_even_if_the_reader_has_gone(self):
+        self.solver(threads=(4,))
+        s = self.study
+        batch = s._batch(s._plan())
+        engine.work(batch)
+        self.closed_pipe("collect", batch.name, warnings=True)
+        self.assertEqual(s.read("solution4"), b"A by 4")
+        self.assertFalse(batch.exists())
+        self.closed_pipe("save", "export", "solution4", warnings=True)
+        self.assertEqual((self.root / "export" / "solution4").read_bytes(), b"A by 4")
+        with open_study(self.root / "other", create=True) as other:
+            other.value("copied", "yes")
+        self.closed_pipe("import", "other", "trial", warnings=True)
+        self.assertEqual(s.read("trial/copied"), b"yes")
 
     def test_closed_pipe_keeps_the_undelivered_failure(self):
         s = self.study

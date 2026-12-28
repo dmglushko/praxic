@@ -340,14 +340,16 @@ literally. Attached characters in words such as `a>b` stay literal. Revisit
 if real commands need more shell syntax. Existing records already contain
 argument lists, so reading them needs no interpretation.
 
-## R41. Let the shell report a closed pipe (2026-12-28)
+## R41. Finish the work before reporting a closed pipe (2026-12-28)
 
 A judge reading a prefix of a large file got the right bytes and a Python
-traceback. The standalone CLI now uses the default Linux action for
-`SIGPIPE`. This covers binary output, help and buffered writes at exit.
-Treating a broken pipe as success could hide an incomplete report.
-Praxic still clears a failure notice only after flushing the report.
-Revisit if the CLI needs to continue working after its reader exits.
+traceback. Restoring the default action for `SIGPIPE` let a warning kill
+a local worker before it saved either result. Leave Python's signal
+handling alone. The standalone CLI catches a broken pipe when writing
+or flushing its output, redirects further writes to the null device and
+exits quietly with status 141. Success could hide an incomplete report.
+Clear a failure notice only after flushing the report. Revisit if the
+CLI starts streaming progress while the study is changing.
 
 ## Deferred
 

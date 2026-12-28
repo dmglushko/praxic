@@ -2,9 +2,11 @@
 
 import argparse
 import json
+import os
 import signal
 import sqlite3
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import __version__, text
@@ -207,7 +209,7 @@ def _parser():
     add("assumptions", lambda s, a: s.assumptions(), "List all assumptions of the study")
     add("show", lambda s, a: s.show(a.name), "Show data, an operation or a template", name)
     add("list", lambda s, a: s.listing(), "List everything declared")
-    add("read", _read, "Print the bytes of data", name)
+    add("read", lambda s, a: s.read(a.name), "Print the bytes of data", name)
     add("path", lambda s, a: {"path": s.path(a.name)},
         "Print where the bytes of a result are, to read a part of a large file", name)
     add("save", lambda s, a: s.save(a.folder, _files(a.names) or None, check=a.check),
@@ -234,10 +236,6 @@ def _parser():
     return parser
 
 
-def _read(study, a):
-    sys.stdout.buffer.write(study.read(a.name))
-
-
 def _view(study, a):
     from .view import page
 
@@ -262,15 +260,33 @@ def _unhappy(args, result):
     return False
 
 
+@contextmanager
+def _output(standalone):
+    """Only the standalone CLI owns the descriptors Python flushes at exit."""
+    if not standalone:
+        yield
+        return
+    try:
+        try:
+            yield
+        finally:
+            # argparse can exit with buffered help waiting to be written.
+            sys.stdout.flush()
+            sys.stderr.flush()
+    except BrokenPipeError:
+        # A second failed flush at shutdown would print a warning and exit 120.
+        with open(os.devnull, "wb") as sink:
+            for stream in (sys.stdout, sys.stderr):
+                os.dup2(sink.fileno(), stream.fileno())
+        raise SystemExit(128 + signal.SIGPIPE) from None
+
+
 def main(argv=None):
-    if argv is None:
-        # Only the standalone CLI owns the process. Let the shell see SIGPIPE
-        # even when the first write happens at interpreter shutdown.
-        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-    args = _parser().parse_args(argv)
-    if args.command == "guide":
-        print(Path(__file__).with_name("guide.md").read_text(), end="")
-        return 0
+    with _output(argv is None):
+        args = _parser().parse_args(argv)
+        if args.command == "guide":
+            print(Path(__file__).with_name("guide.md").read_text(), end="")
+            return 0
     reported = []
     try:
         with open_study(args.root, create=args.command == "init") as study:
@@ -279,20 +295,26 @@ def main(argv=None):
                 result = {"study": str(study.root)}
             else:
                 result = args.call(study, args)
-        if args.command != "read":
-            print(json.dumps(result, indent=2, ensure_ascii=False) if args.json
-                  else text.render(args.command, result), flush=True)
         code = int(_unhappy(args, result))
     except Error as exc:
-        print(json.dumps({"error": str(exc)}, ensure_ascii=False) if args.json
-              else f"Error: {exc}", file=sys.stderr, flush=True)
+        with _output(argv is None):
+            print(json.dumps({"error": str(exc)}, ensure_ascii=False) if args.json
+                  else f"Error: {exc}", file=sys.stderr, flush=True)
         code = 2
     except sqlite3.OperationalError as exc:
         text_of = f"Cannot use the database of this study: {exc}"
-        print(json.dumps({"error": text_of}) if args.json else f"Error: {text_of}", file=sys.stderr)
+        with _output(argv is None):
+            print(json.dumps({"error": text_of}) if args.json else f"Error: {text_of}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 130
+    else:
+        with _output(argv is None):
+            if args.command == "read":
+                sys.stdout.buffer.write(result)
+            else:
+                print(json.dumps(result, indent=2, ensure_ascii=False) if args.json
+                      else text.render(args.command, result), flush=True)
     for marker in reported:
         marker.unlink(missing_ok=True)
     return code
