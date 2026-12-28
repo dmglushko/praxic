@@ -432,6 +432,25 @@ date. Accounting can lag. Retry collection first. Only if you have established
 that no job can still start or run, use `praxic collect BATCH --confirm-ended`.
 This releases the reservation and preserves any results and logs.
 
+### Revising a memory request
+
+Before submitting, divide the job's MiB per node by its CPUs per node and
+round up. Compare that number with the partition's limit per CPU. For
+example, 19000 MiB on two CPUs needs 9500 MiB per CPU. If the limit is
+8000, three CPUs would fit the same budget at 6334 MiB per CPU.
+
+If Slurm refuses the request and Praxic says `Submission uncertain`, follow
+the [recovery steps](#recovering-an-interrupted-submission) before retrying.
+If only the job size needs changing, adjust `submit --cores` or `--memory`.
+Keep enough for the largest command and leave headroom for the worker.
+
+If the command's reservation was wrong, repeat the full `study.template()`
+call with the **same name** and the corrected `resources`. This updates all
+operations using that template. Check `study.template_spec("solve")["resources"]`
+for a template named `solve`, then plan and submit the original targets.
+There is no need to call `study.use()` again. A new operation claiming the
+same output would get an `already produced by` error.
+
 ### Job sizes and shared studies
 
 - The study directory must be on a filesystem that the nodes see at the same
