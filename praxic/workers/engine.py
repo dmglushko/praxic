@@ -548,7 +548,7 @@ class Worker:
         else:
             for port, target in task["outputs"].items():
                 if not (folder / target).is_file():
-                    problem = f"It did not create {port}"
+                    problem = f"Missing output {port!r}. Expected file {target!r}"
                     break
         if problem:
             with log.open("rb") as source:

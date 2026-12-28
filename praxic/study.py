@@ -34,7 +34,8 @@ from .workers import engine
 _HOLE = engine.HOLE
 _PLAIN = re.compile(r"[\w.+@%=,:][\w.+@%=,:-]*")
 _RESOURCES = {"cores": 1, "memory": 0, "gpus": 0, "nodes": 1, "ranks": 1, "seconds": 3600}
-_SHELL_OPERATORS = {"&&", "||", ";", "|", "|&", "&", ">", ">>", "<", "<<", "2>", "2>>", "2>&1", "&>"}
+_SHELL_OPERATORS = {"&&", "||", ";", "|", "|&", "&", "&>", "&>>"}
+_REDIRECTION = re.compile(r"[0-9]*(?:>|>>|<|<<|<<<|<<-|<>|>\||[<>]&(?:[0-9]+|-)?)")
 
 
 def open_study(root=".", *, create=False):
@@ -57,7 +58,8 @@ def _arguments(command):
             raise Error(f"Invalid command: {exc}") from None
         if word is None:
             return argv
-        if word in _SHELL_OPERATORS and command[start:lexer.instream.tell()].strip(lexer.whitespace) == word:
+        operator = word in _SHELL_OPERATORS or _REDIRECTION.fullmatch(word)
+        if operator and command[start:lexer.instream.tell()].strip(lexer.whitespace) == word:
             raise Error(f"No shell interprets {word!r} in a template. Use a script or "
                         """bash -c 'cat "$1" > "$2"' bash {src:path} {out}. """
                         f"For a literal argument quote '{word}' in the template or pass a list in Python")
@@ -90,6 +92,9 @@ def _keep_apart(names):
         if (other := owner.setdefault(_file_name(file), port)) != port:
             raise Error(f"{other!r} and {port!r} would both be the file {file!r}. "
                         "Give one of them another name in the template, like {input:path=NAME}")
+        if any(len(os.fsencode(part)) > 255 for part in PurePosixPath(file).parts):
+            raise Error(f"A name in work path {file!r} for {port!r} exceeds 255 bytes. "
+                        "Choose a shorter file name in the template")
     for file, port in owner.items():
         for parent in PurePosixPath(file).parents:
             if other := owner.get(str(parent)):
@@ -188,7 +193,7 @@ class Study(Graph):
             raise Error("An operation needs at least one output")
         previous = self.records.data.get(TEMPLATE + name)
         old = self._spec(previous) if previous else {}
-        ports, files = self._parameters(argv, outputs, old)
+        ports, files, automatic = self._parameters(argv, outputs, old)
         for port, file in (inputs or {}).items():
             if port in ports:
                 raise Error(f"The command already names {port!r}, so leave it out here. To choose what its "
@@ -200,6 +205,10 @@ class Study(Graph):
             check_name(port)
             if "/" in port[:-1] or port in outputs and "/" in port:
                 raise Error(f"Invalid name {port!r}. Only a folder of inputs has a slash, at its end")
+            if owner := automatic.get(port.rstrip("/")):
+                hint = f"-o {owner}=NAME" if owner in outputs else f"{{{owner}:path=NAME}}"
+                raise Error(f"The automatic file name for {owner!r} matches another port {port!r}. "
+                            f"Choose an explicit file name with {hint}")
         if both := ports.keys() & outputs.keys():
             raise Error(f"Both an input and an output: {', '.join(sorted(both))}")
         _keep_apart({**outputs, **files})
@@ -231,7 +240,17 @@ class Study(Graph):
     @staticmethod
     def _parameters(argv, outputs, old):
         """Resolve file arguments once, so the recipe and worker see the same names."""
-        ports, files = {}, {}
+        ports, files, automatic = {}, {}, {}
+
+        def default_name(port, *, output=False):
+            # Keep the bare names used by older study scripts on redeclaration.
+            previous = old.get("outputs" if output else "files", {})
+            if port.endswith("/") or previous.get(port) == port:
+                return port
+            file = ("out-" if output else "in-") + port
+            automatic[file] = port
+            return file
+
         for i, part in enumerate(argv):
             for hole in _HOLE.findall(part):
                 port, _, way = hole.partition(":")
@@ -240,7 +259,7 @@ class Study(Graph):
                     if way or named:
                         raise Error(f"An output is always a file. Write {{{port}}}")
                     if outputs[port] is None:
-                        outputs[port] = port if old.get("outputs", {}).get(port) == port else f"out-{port}"
+                        outputs[port] = default_name(port, output=True)
                     continue
                 if way not in ("path", "path:own", "value") or named and (way != "path" or not file):
                     raise Error(f"{{{hole}}} does not say how to pass this input. Write {{{port}:path}} for a "
@@ -256,17 +275,14 @@ class Study(Graph):
                 if way == "value" and i == 0:
                     raise Error(f"The program cannot be a value. Start it with: env {{{hole}}} ...")
                 if way == "path" and not named:
-                    # Preserve the resolved names of existing bare ports, even
-                    # when a study script declares the same template again.
-                    bare = port.endswith("/") or old.get("files", {}).get(port) == port
-                    file = port if bare else f"in-{port}"
+                    file = default_name(port)
                 file = file.rstrip("/") if way == "path" else None
                 if ports.setdefault(port, way) != way or files.setdefault(port, file) != file:
                     raise Error(f"{port!r} is passed in two ways. Write it the same everywhere")
         for port, file in outputs.items():
             if file is None:  # no placeholder, so the program supplies this name
                 outputs[port] = port
-        return ports, {port: file for port, file in files.items() if file}
+        return ports, {port: file for port, file in files.items() if file}, automatic
 
     @change
     def use(self, template, *, inputs=None, outputs=None, name=None):
@@ -368,6 +384,9 @@ class Study(Graph):
                             f"could misread. Write {{{port}:path}} or {{{port}:path=NAME}} in the template")
         names = {**spec["outputs"], **spec["files"], **own}
         _keep_apart(names)
+        # Folder members are known only at use time. Check them separately
+        # because each must live inside its declared folder.
+        _keep_apart({port: file for port, file in files.items() if "/" in port})
         return names, files
 
     @change

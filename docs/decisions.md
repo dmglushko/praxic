@@ -314,6 +314,13 @@ and even keeping a source suffix would make renames count for reuse.
 Folders, explicit names and outputs the program creates without an argument
 keep their names.
 
+Refuse a new automatic name that matches another input or output port,
+even when the two actual paths differ. A script opening `in-x` by convention
+could otherwise read `x` instead of `in-x` without any error. Require an
+explicit name in this case. Picking another prefix could hide the same bug.
+Check the 255-byte limit for each component after adding prefixes, before
+a worker is requested. Truncating a name could introduce a new collision.
+
 The template already stores the names its commands use. Keep a bare name
 already stored for that port on redeclaration. Rewriting existing templates
 would invalidate measurements. A new study made from the same script uses
@@ -324,7 +331,8 @@ prefixes themselves conflict with common work directories.
 ## R38. Refuse unquoted shell operators in command strings (2026-12-28)
 
 Four agents passed shell operators directly to programs. Some commands
-succeeded but created no file. Catch common standalone operators before
+succeeded but created no file. Catch common standalone operators, including
+redirections with a file descriptor such as `1>>` or `2>&1`, before
 saving the template and show a shell example. Never start a shell implicitly.
 Quoted or escaped words and Python argument lists can pass an operator
 literally. Attached characters in words such as `a>b` stay literal. Revisit

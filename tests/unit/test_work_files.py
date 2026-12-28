@@ -95,6 +95,38 @@ class WorkFiles(StudyCase):
         self.call("run")
         self.assertEqual(self.study.read("logged"), b"")
 
+    def test_missing_output_names_the_expected_file_even_if_a_bare_file_exists(self):
+        for output, file in (("y", "out-y"), ("y=report.csv", "report.csv")):
+            with self.subTest(output=output):
+                self.call("template", "write", """sh -c 'echo ok > y' sh {y}""", "-o", output)
+                self.call("use", "write", "-o", "y=result")
+                report = json.loads(self.call("--json", "run", code=1))
+                failure = report["failed"]["write:result"]
+                self.assertEqual(failure["error"], f"Missing output 'y'. Expected file '{file}'")
+                self.assertEqual(report["work_files"]["write:result"]["y"], file)
+
+    def test_file_name_limit_counts_prefix_and_encoded_bytes(self):
+        s = self.study
+        x, y = "x" * 252, "y" * 251
+        s.template("fits", f"cp {{{x}:path}} {{{y}}}", outputs=[y])
+        for port in ("x" * 253, "é" * 127):
+            with self.subTest(port=port):
+                with self.assertRaisesRegex(Error, "255 bytes.*shorter"):
+                    s.template("long", f"cp {{{port}:path}} {{y}}", outputs=["y"])
+                s.template("short", f"cp {{{port}:path=short}} {{y}}", outputs=["y"])
+        y += "y"
+        with self.assertRaisesRegex(Error, "255 bytes.*shorter"):
+            s.template("long", f"touch {{{y}}}", outputs=[y])
+        s.template("short", f"touch {{{y}}}", outputs={y: "short"})
+        with self.assertRaisesRegex(Error, "255 bytes.*shorter"):
+            s.template("long", "true", outputs={"y": "folder/" + ("z" * 256)})
+        s.template("folder", "true {data/:path}", outputs=["y"])
+        s.value("source", "ok")
+        with self.assertRaisesRegex(Error, "255 bytes.*shorter"):
+            s.use("folder", name="long", inputs={"data/": {"z" * 256: "source"}})
+        with self.assertRaisesRegex(Error, "inside"):
+            s.use("folder", name="overlap", inputs={"data/": {"a": "source", "a/b": "source"}})
+
     def test_old_automatic_names_survive_redeclaration_and_source_rename(self):
         s = self.study
         s.file("plan", self.write("plan.txt", "ok"))
@@ -128,6 +160,63 @@ class WorkFiles(StudyCase):
         with self.assertRaisesRegex(Error, "out-file"):
             self.study.template("t", "cp {trace:path=out-file} {file}", outputs=["file"])
 
+    def test_hardcoded_input_cannot_silently_switch_to_another_port(self):
+        s = self.study
+        s.value("first", "A")
+        s.value("second", "B")
+        command = ["sh", "-ec", 'cat in-x > "$3"', "sh", "{x:path}", "{in-x:path}", "{answer}"]
+        with self.assertRaisesRegex(Error, r"in-x.*explicit.*\{x:path=NAME\}"):
+            s.template("read", command, outputs=["answer"])
+        self.assertEqual(s.templates(), [])
+        # A template from before the change stores the original argument list
+        # and both bare names. Changing the list itself would require a run.
+        s.template("read", [*command[:4], "{x:path=x}", "{in-x:path=in-x}", "{answer}"],
+                   outputs={"answer": "answer"})
+        with s.edit():
+            spec = json.loads(s.records.data["template read"]["command"])
+            spec["argv"] = command
+            s.records.put_data("template read", command=json.dumps(spec))
+        s.use("read", inputs={"x": "first", "in-x": "second"}, outputs={"answer": "got"})
+        s.run()
+        self.assertEqual(s.read("got"), b"B")
+        s.template("read", command, outputs=["answer"])
+        self.assertEqual(s.run()["ran"], [])
+        self.assertEqual(s.read("got"), b"B")
+
+    def test_explicit_and_older_output_names_stay_distinct_on_redeclaration(self):
+        command = """sh -ec 'echo A > "$1"; echo B > out-y' sh {y} {out-y}"""
+        self.call("template", "write", command, "-o", "y=y", "-o", "out-y=out-y")
+        self.call("use", "write", "-o", "y=first", "-o", "out-y=second")
+        self.call("run")
+        self.call("template", "write", command, "-o", "y", "-o", "out-y")
+        self.assertEqual(self.study.plan()["run"], [])
+        self.assertEqual((self.study.read("first"), self.study.read("second")), (b"A\n", b"B\n"))
+
+    def test_automatic_files_cannot_take_another_input_or_output_name(self):
+        for command, inputs, outputs, message in (
+            ("cmd {x:path} {in-x}", {}, ["in-x"], "in-x.*explicit.*x:path=NAME"),
+            ("cmd {x:path}", {}, ["in-x"], "in-x.*explicit.*x:path=NAME"),
+            ("cmd {x:path}", {}, {"in-x": "data"}, "in-x.*explicit.*x:path=NAME"),
+            ("cmd {x:path} {in-x/:path=folder}", {}, ["y"], "in-x.*explicit.*x:path=NAME"),
+            ("cmd {y} {out-y:path}", {}, ["y"], "out-y.*explicit.*-o y=NAME"),
+            ("cmd {y}", {"out-y": "data"}, ["y"], "out-y.*explicit.*-o y=NAME"),
+            ("cmd {out-y} {y}", {}, ["y", "out-y"], "out-y.*explicit.*-o y=NAME"),
+            ("cmd {y}", {}, ["y", "out-y"], "out-y.*explicit.*-o y=NAME"),
+            ("cmd {y}", {}, {"y": None, "out-y": "data"}, "out-y.*explicit.*-o y=NAME"),
+        ):
+            with self.subTest(command=command, outputs=outputs):
+                with self.assertRaisesRegex(Error, message):
+                    self.study.template("t", command, inputs=inputs, outputs=outputs)
+        self.assertEqual(self.study.templates(), [])
+
+    def test_explicit_file_names_can_match_port_names_when_files_are_distinct(self):
+        s = self.study
+        s.template("t", "cp {x:path=in-x} {y}", inputs={"in-x": "other", "out-y": "another"},
+                   outputs={"y": "out-y"})
+        spec = s.template_spec("t")
+        self.assertEqual(spec["files"]["x"], "in-x")
+        self.assertEqual(spec["outputs"]["y"], "out-y")
+
 
 class CommandArguments(StudyCase):
     def test_bare_operators_are_refused_before_saving_the_template(self):
@@ -135,7 +224,9 @@ class CommandArguments(StudyCase):
                         "cp {exe:path} check && chmod +x check && ./check {stack:path} > {out}",
                         "python3 {model:path} > {out}",
                         "python3 {code:path} > {out} && other >> {out}",
-                        "cat {plan:path} | sort", "one ; two", "one || two", "one 2>&1"):
+                        "cat {plan:path} | sort", "one ; two", "one || two", "one 2>&1",
+                        "one 1> {out}", "one 1>> {out}", "one &>> {out}", "one <<< text",
+                        "one 3>&2", "one 2>&-", "one 0< data"):
             with self.subTest(command=command):
                 with self.assertRaisesRegex(Error, "shell.*bash -c.*literal"):
                     self.study.template("bad", command, outputs=["out"])

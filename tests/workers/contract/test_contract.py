@@ -29,7 +29,7 @@ class OnlyDeclaredInputs(StudyCase):
         self.assertEqual(s.run("out2")["failed"], {})
         s.template("t3", "true {o}", outputs=["o"])
         s.use("t3", outputs={"o": "out3"}, name="t3")
-        self.assertEqual(s.run("out3")["failed"]["t3"]["error"], "It did not create o")
+        self.assertEqual(s.run("out3")["failed"]["t3"]["error"], "Missing output 'o'. Expected file 'out-o'")
 
 
 class OneResult(EngineCase):

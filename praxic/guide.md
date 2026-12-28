@@ -30,6 +30,14 @@ the program. A script that opens `driver` by convention needs
 `{driver:path=driver}`. For a fixed output use `-o result=result` or
 `outputs={"result": "result"}` in Python.
 
+An automatic file name cannot be the name of another input or output in
+the template. For example, with inputs `x` and `in-x`, a script opening
+`in-x` could silently read the bytes of `x`. Praxic refuses this declaration.
+Choose names explicitly, for example `{x:path=x}` and `{in-x:path=in-x}`.
+For outputs `y` and `out-y`, use `-o y=y -o out-y=out-y` to keep both names.
+Each file or directory name in a work path can take at most 255 bytes,
+including the prefix. Give a long port a shorter file name explicitly.
+
 Existing templates retain their bare file names, including when a study
 script repeats the declaration. Recreating the study from scratch uses the
 new defaults. Check `praxic plan` before submitting. It lists the work files
@@ -122,7 +130,7 @@ Things to know about commands:
   every file it reads**, also the ones it does not name:
   `-i helper=helper.py` in the template puts that input there as `helper.py`.
 - No shell interprets the command. New declarations reject common bare
-  operators such as `&&`, `|`, `;`, `>` and `>>` as separate words. A word like
+  operators such as `&&`, `|`, `;`, `>`, `1>>` and `2>&1` as separate words. A word like
   `a>b` stays one argument. To pass a literal operator, quote it inside
   the template string (for example `"echo '>'"`) or use a Python argument
   list. For actual redirection or pipelines, declare a script or pass the
@@ -136,7 +144,8 @@ Things to know about commands:
   programs and machines under `environment_not_declared`.
 - Outputs are single files. An output the command never mentions keeps
   the name you give it. For example, `-o report` without `{report}` expects
-  the program to write `report`. Pack a directory into an archive.
+  the program to write `report`. If an output is missing, the error gives
+  its port and expected file name. Pack a directory into an archive.
 - Extract archives in a private subdirectory. A script can still overwrite
   a work file, for instance if it unpacks `inputs/` over an older template's
   `inputs`. You can also choose a file name with `{inputs:path=stacks.tgz}`.
