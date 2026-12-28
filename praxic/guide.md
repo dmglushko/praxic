@@ -38,9 +38,13 @@ For outputs `y` and `out-y`, use `-o y=y -o out-y=out-y` to keep both names.
 Each file or directory name in a work path can take at most 255 bytes,
 including the prefix. Give a long port a shorter file name explicitly.
 
-Existing templates retain their bare file names, including when a study
-script repeats the declaration. Recreating the study from scratch uses the
-new defaults. Check `praxic plan` before submitting. It lists the work files
+The template stores the work file names. An older template keeps its bare
+names when you repeat the declaration or use it for a new target. For
+example, a new build can still receive `driver` and need a separate directory
+for unpacking. A new template in the same study gets the new defaults, as
+does a study recreated from scratch.
+
+Check `praxic plan` before submitting. It lists the work files
 for each planned command. A failure reports the names used in that attempt
 too (`work_files` in JSON). To change an existing template's names, set
 them explicitly. Changing what the program sees can require a new run.
