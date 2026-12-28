@@ -305,6 +305,17 @@ Treat old names as shared. Revisit the reader once no studies need format 9.
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
+- **Archive names in the work directory** (2026-12-28). Two agents lost
+  cluster jobs when a staged archive and a directory their scripts created
+  shared the name `inputs` or `driver`. Keep the default in R14 for now.
+  Keeping original names would give both solver binaries the name `binary`.
+  Even a suffix changes what `sha256sum` prints, so it would have to count
+  for reuse. Renaming `driver.tgz` to `driver.tar.gz` could then repeat a
+  build with identical input bytes. Use `{driver:path=driver.tgz}` or unpack
+  in a separate directory. If `use` and `clone` gain hints for successful
+  declarations, consider one when a staged archive loses its `.tar`, `.tgz`,
+  `.tar.gz` or `.zip` ending. Show both names and suggest the explicit path
+  before submission, without changing file names or reuse.
 - **Combined memory use** (2026-12-27). Several compiler processes can exceed a
   reservation based on a single process. Revisit when workers can reliably
   isolate each operation in its own memory accounting group on the cluster.
