@@ -94,8 +94,10 @@ per CPU, how to revise the same template and how to inspect its resources.
 Keep the submitted amounts with the job name so a later edit cannot change
 the advice in the final report. A recovered job ID rules out that advice.
 
-Keep the five known controller refusals. They reject the request before
-accepting a job, so a mistyped partition needs no manual recovery.
-We left site messages out of that list because a lost reply can also
-produce an error. Revisit when Slurm gives a reliable way to distinguish
-the two. See [Deferred](../../docs/decisions.md#deferred).
+Accept the five known refusals only on a positive exit code, with empty
+stdout and the message on a line starting with `sbatch: ` on stderr.
+A mistyped partition still needs no manual recovery. A wrapper can print
+a job ID and then fail its own option check. Matching words anywhere in
+stderr let a retry queue that job twice. Keep stdout for inspection and
+recover the ID by name as in R31. Revisit when Slurm can reliably identify
+other refusals. See [Deferred](../../docs/decisions.md#deferred).

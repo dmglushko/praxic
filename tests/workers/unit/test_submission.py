@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+from unittest import mock
 
 from praxic import Error
 from praxic.workers import engine
@@ -107,6 +108,75 @@ echo 41""")
         self.assertFalse(final["running"])
         self.assertEqual(final["unfinished"], ["w0"])
         self.assertEqual(self.study.plan()["run"], ["w0"])
+
+    def test_error_after_queuing_keeps_the_reply_but_only_the_name_can_confirm_it(self):
+        calls = self.home / "calls"
+        self.script("sbatch", f"""
+echo queued >> {calls}
+echo 101
+echo 'post-submit check: unrecognized option --brief' >&2
+exit 1""")
+        with self.assertRaisesRegex(Error, "Submission uncertain") as error:
+            self.study.submit()
+        self.assertIn("101", str(error.exception))
+        batch, = engine.batches(self.study.home)
+        name = f"praxic-{batch.name}"
+        self.script("squeue", "echo '101 PENDING unrelated'")
+        pending = self.study.collect()[batch.name]
+        self.assertEqual(pending["sbatch_stdout"], "101\n")
+        self.assertEqual(pending["unconfirmed"], name)
+        self.assertEqual(pending["job_ids"], [])
+        self.script("squeue", f"echo '101 PENDING {name}'")
+        with self.assertRaisesRegex(Error, "still working"):
+            self.study.submit()
+        self.assertEqual(calls.read_text(), "queued\n")
+        self.assertEqual(self.study.collect()[batch.name]["jobs"], {"101": "PENDING"})
+        engine.work(batch)
+        self.script("squeue", "")
+        self.study.collect()
+        saved = self.study.collect(batch.name)[batch.name]
+        self.assertEqual(saved["sbatch_stdout"], "101\n")
+        self.assertEqual(saved["job_ids"], ["101"])
+        self.assertEqual(self.study.read("o0"), b"kept\n")
+
+    def test_timeout_keeps_a_partial_reply_for_inspection(self):
+        timeout = subprocess.TimeoutExpired("sbatch", 60, output=b"12;cluster")
+        with mock.patch("subprocess.run", side_effect=timeout), self.assertRaisesRegex(Error, "12;cluster"):
+            self.study.submit()
+        report, = self.study.collect().values()
+        self.assertEqual(report["sbatch_stdout"], "12;cluster")
+        self.assertEqual(report["job_ids"], [])
+        self.assertIn("unconfirmed", report)
+
+    def test_only_a_positive_exit_with_empty_stdout_and_an_sbatch_line_is_a_refusal(self):
+        for script in (
+            "echo 'unrecognized option --brief' >&2; exit 1",
+            "echo 'wrapper: sbatch: invalid partition' >&2; exit 1",
+            "echo 'sbatch: warning' >&2; echo 'Invalid account' >&2; exit 1",
+            "echo 101; echo 'sbatch: unrecognized option --brief' >&2; exit 1",
+            "echo; echo 'sbatch: invalid partition' >&2; exit 1",
+            "echo 'sbatch: invalid partition' >&2; kill -TERM $$",
+            "echo 'sbatch: invalid partition' >&2; exit 0",
+        ):
+            with self.subTest(script=script):
+                self.script("sbatch", script)
+                with self.assertRaisesRegex(Error, "Submission uncertain"):
+                    self.study.submit()
+                batch, = engine.batches(self.study.home)
+                self.assertIn("unconfirmed", self.study.collect()[batch.name])
+                self.study.collect(batch.name, confirm_ended=True)
+
+    def test_retry_advice_shows_resources_even_when_an_output_shares_the_template_name(self):
+        s = self.study
+        s.template("solve", "touch {result}", outputs=["result"], resources={"memory": 19000})
+        s.use("solve", outputs={"result": "solve"})
+        self.script("sbatch", "echo 'sbatch: error: invalid partition' >&2; exit 1")
+        with self.assertRaises(Error) as error:
+            s.submit("solve")
+        self.assertIn("praxic show solve:solve", str(error.exception))
+        s.template("solve", "touch {result}", outputs=["result"], resources={"memory": 14000})
+        self.assertNotIn("template", s.show("solve"))
+        self.assertEqual(s.show("solve:solve")["template"]["resources"]["memory"], 14000)
 
     def test_refused_memory_request_keeps_its_size_and_retry_instructions(self):
         s = self.study
@@ -217,7 +287,7 @@ echo '44 PENDING praxic-{batch.name}-other'""")
 
     def test_partial_refusal_points_to_the_accepted_job(self):
         self.script("sbatch", f"""
-if [ -e {self.home}/started ]; then echo 'no such partition' >&2; exit 1; fi
+if [ -e {self.home}/started ]; then echo 'sbatch: error: no such partition' >&2; exit 1; fi
 touch {self.home}/started
 echo 61""")
         with self.assertRaisesRegex(Error, "Already submitted 61") as issue:

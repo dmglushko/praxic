@@ -994,6 +994,7 @@ class Study(Graph):
                 report[batch.name] = part = {
                     **self._import(batch), "jobs": live, "job_ids": slurm.jobs_of(batch), "running": running,
                 }
+                slurm.add_submission_details(batch, part)
             except (Error, OSError, json.JSONDecodeError, sqlite3.OperationalError) as exc:
                 raise _collection_error(batch, report, exc) from None
             if pending:
@@ -1002,8 +1003,6 @@ class Study(Graph):
                     f"Slurm has not confirmed submission of {pending}. Check squeue and sacct. "
                     f"Only after ruling out live jobs, use praxic collect {batch.name} --confirm-ended"
                 )
-            elif not running and part["unfinished"] and (hint := slurm.retry_hint(batch, part["job_ids"])):
-                part.setdefault("warnings", []).append(hint)
         # Do not let an error importing a later batch hide an earlier failure
         # on retry. Completed imports can safely be replayed.
         for batch in targets:

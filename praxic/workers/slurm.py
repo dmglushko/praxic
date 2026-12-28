@@ -15,10 +15,22 @@ _MARGIN = 60  # seconds to hand back unfinished commands before Slurm ends the j
 _DEFAULT_MIB_PER_CPU = 2048
 _ENDED = {"BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "NODE_FAIL",
           "OUT_OF_MEMORY", "PREEMPTED", "REVOKED", "TIMEOUT"}
+_REFUSAL = re.compile(
+    r"no such partition|invalid partition|unrecognized option|invalid account|"
+    r"job size specification needs to be provided", re.IGNORECASE,
+)
 
 
 class _Rejected(Error):
     """The controller refused this request before accepting a job."""
+
+
+class _UnconfirmedReply(Error):
+    """A failed sbatch may already have printed a job ID."""
+
+    def __init__(self, message, stdout):
+        self.stdout = stdout
+        super().__init__(f"{message}. Unconfirmed sbatch stdout: {stdout!r}")
 
 
 class _NotInstalled(Error):
@@ -30,15 +42,20 @@ def _call(*argv):
         done = subprocess.run(argv, capture_output=True, text=True, timeout=60)
     except FileNotFoundError:
         raise _NotInstalled(f"{argv[0]} is not installed here") from None
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        if argv[0] == "sbatch" and exc.stdout:
+            raise _UnconfirmedReply("sbatch did not answer", exc.stdout.decode(errors="replace")) from None
         raise Error(f"{argv[0]} did not answer") from None
     if done.returncode:
         message = f"{argv[0]} failed: {done.stderr.strip() or done.returncode}"
-        if done.returncode > 0 and re.search(
-            r"no such partition|invalid partition|unrecognized option|invalid account|"
-            r"job size specification needs to be provided", done.stderr, re.IGNORECASE
-        ):
-            raise _Rejected(message)
+        if argv[0] == "sbatch":
+            # A wrapper can fail its own checks after queuing the job.
+            if done.stdout:
+                raise _UnconfirmedReply(message, done.stdout)
+            if done.returncode > 0 and any(
+                line.startswith("sbatch: ") and _REFUSAL.search(line) for line in done.stderr.splitlines()
+            ):
+                raise _Rejected(message)
         raise Error(message)
     return done.stdout
 
@@ -71,18 +88,20 @@ def _revision_hint(request):
                   f"rounded up gives {_per_cpu(memory, cores)} MiB per CPU.")
     return (f"{sizing} Check the partition limit. To resize the job, adjust praxic submit --memory or --cores. "
             "For command resources, repeat praxic template with the same name and new -r values "
-            "(study.template in Python). Check with praxic show TEMPLATE. "
+            "(study.template in Python). Check the operation with praxic show OPERATION "
+            "(by default TEMPLATE:FIRST_OUTPUT, for example praxic show solve:solve). "
             "See 'Revising a memory request' in praxic guide")
 
 
-def retry_hint(batch, known):
-    """An ended batch needs advice only if a submission still has no job ID."""
+def add_submission_details(batch, report):
+    """Keep the original reply separate from IDs confirmed by the scheduler."""
     for path in (batch / "submitting.json", batch / "refused.json"):
         if path.exists():
             request = json.loads(path.read_text())
-            if len(known) <= request["slot"]:
-                return _revision_hint(request)
-    return None
+            if "stdout" in request:
+                report["sbatch_stdout"] = request["stdout"]
+            if not report["running"] and report["unfinished"] and len(report["job_ids"]) <= request["slot"]:
+                report.setdefault("warnings", []).append(_revision_hint(request))
 
 
 def submit(
@@ -171,6 +190,9 @@ def submit(
             pending.rename(batch / "refused.json")
             raise _Rejected(f"{exc}. {_revision_hint(request)}") from None
         except Error as exc:
+            if isinstance(exc, _UnconfirmedReply):
+                request["stdout"] = exc.stdout
+                _save(pending, request)
             raise Error(f"{exc}. Submission uncertain. Run praxic collect {batch.name}. "
                         f"Resolve the batch before retrying. {_revision_hint(request)}") from None
         known.append(reply.strip().partition(";")[0])

@@ -554,9 +554,14 @@ class Slurm(SlurmCase):
         # job. A mistyped partition should not require manual recovery. Other
         # errors, including site memory messages, keep the reservation.
         self.commands("true > {o}", 1)
-        for reply in ("no such partition", "invalid partition", "unrecognized option",
-                      "invalid account", "job size specification needs to be provided"):
-            (self.home / "sbatch").write_text(f"#!/bin/sh\necho '{reply}' >&2; exit 1\n")
+        for reply in (
+            "sbatch: error: No such partition",
+            "sbatch: error: Batch job submission failed: Invalid partition name specified",
+            "sbatch: unrecognized option '--brief'",
+            "sbatch: error: Batch job submission failed: Invalid account or account/partition combination specified",
+            "sbatch: error: Batch job submission failed: Job size specification needs to be provided",
+        ):
+            (self.home / "sbatch").write_text(f'#!/bin/sh\necho "{reply}" >&2; exit 1\n')
             with self.assertRaisesRegex(Error, reply) as issue:
                 self.study.submit(cores=3, memory=19000)
             self.assertIn("19000 MiB / 3 CPUs", str(issue.exception))

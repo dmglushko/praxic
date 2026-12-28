@@ -576,6 +576,11 @@ records. A partial submission can still have running jobs. For older
 batches, collection also checks for live jobs with the original batch name
 even when some job IDs were saved.
 
+If `sbatch` printed a number and then failed, look for `sbatch_stdout` in
+the collection report. A wrapper can fail after submitting a job. Use that
+number to help find it. Praxic checks the job name before adding the ID to
+`job_ids`.
+
 An `unconfirmed` name means the request might have reached Slurm. Praxic
 imports completed work, keeps the batch open and reports `running` until
 the uncertainty is resolved. Check that exact name in `squeue --me -o "%i %T %j"`
@@ -609,9 +614,12 @@ Keep enough for the largest command and leave headroom for the worker.
 If the command's reservation was wrong, repeat the full `praxic template`
 command with the **same name** and a corrected `-r memory=AMOUNT`. In Python
 repeat `study.template()` with the corrected `resources`. This updates all
-operations using that template. For a template named `solve`, check
-`praxic show solve` or `study.template_spec("solve")["resources"]`, then
-plan and submit the original targets. There is no need to repeat `use`.
+operations using that template. Check the resources with `praxic show OPERATION`.
+Use the name you gave the operation or, by default, `TEMPLATE:FIRST_OUTPUT`.
+For example, after `praxic use solve -o result=solve`, run
+`praxic show solve:solve`. The shorter `praxic show solve` shows the output.
+In Python, check `study.template_spec("solve")["resources"]`. Then plan
+and submit the original targets. There is no need to repeat `use`.
 A new operation claiming the same output would get an `already produced by`
 error.
 
