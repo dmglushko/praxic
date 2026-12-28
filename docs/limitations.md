@@ -61,6 +61,10 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Installed programs and libraries** can change without putting results out
   of date. Capture relevant settings with `template --env NAME` and declare a
   file with versions, such as the output of `pip freeze`, when they matter.
+- **Prebuilt executables** declared as files have no recorded build.
+  Their digests identify the bytes, but cannot establish which source
+  produced them. [Build from source in the study](../praxic/guide.md#build-the-executable-from-source)
+  or import the study that built the executable.
 - **Hardware-sensitive measurements** need an explicit input for the machine
   or device model and slice. Slurm warns about GPU reuse across a requested
   partition change or an unknown previous partition. Two jobs in one partition

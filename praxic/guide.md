@@ -8,6 +8,9 @@ a command. Commands print short text, or everything as JSON with
 Lost, or new to a study someone else made? `praxic status` says where it stands
 and what to do next.
 
+Using a compiled program? [Build the executable from source](#build-the-executable-from-source)
+in the study so a reviewer can trace a result back to the code.
+
 ## Moving a study to this version
 
 This client reads formats 9 and 10, including copies. Inspection alone keeps
@@ -199,6 +202,51 @@ Allow headroom for missed peaks and larger cases. Use `-r memory` for the
 command's combined demand per node and `--memory` for the job, allowing for
 all concurrent commands and the worker.
 
+## Build the executable from source
+
+If you declare a prebuilt binary with `praxic file`, its bytes are an
+assumption. A trace stops there. To record which source produced it, make
+compilation one operation and pass its output to the next as the program.
+
+Try this in an empty directory with a C compiler called `cc`.
+
+```bash
+cat > square.c <<'EOF'
+#include <stdio.h>
+#include <stdlib.h>
+int main(int argc, char **argv) {
+    if (argc != 3) return 1;
+    int x = atoi(argv[1]);
+    FILE *out = fopen(argv[2], "w");
+    if (!out) return 1;
+    fprintf(out, "%d\n", x * x);
+    return fclose(out) != 0;
+}
+EOF
+cc --version > compiler.txt
+praxic init
+praxic file square.c
+praxic file compiler.txt
+praxic template compile 'cc -O2 {source:path=square.c} -o {binary}' -i compiler= -o binary
+praxic use compile -i source=square.c -i compiler=compiler.txt -o binary=square
+praxic template compute '{program:path} {x:value} {answer}' -o answer
+praxic use compute -i program=square -i x:=7 -o answer=square-7
+praxic run square-7
+praxic read square-7
+praxic trace square-7
+```
+
+`read` prints 49. In the trace, follow `square-7` to `square` and then to
+`square.c` and `compiler.txt`. Praxic makes the working copy executable
+when `{program:path}` is the first word of the command. Use the same
+`program=square` for more cases.
+
+`-i compiler=` makes the version report count for reuse without passing it
+to the command. Refresh it when the compiler changes. The report alone
+cannot identify every installed header or library. For a larger project,
+declare the build script and a frozen source archive including the headers
+and build files. See [Using modules](#using-modules) for an example.
+
 ## What is up to date?
 
 `praxic check` compares every result with the current inputs. It runs nothing,
@@ -265,6 +313,17 @@ praxic assumptions            # of the whole study
 praxic withdraw matrix "Wrong sample"
 praxic view graph.html        # the graph as a page
 ```
+
+If `trace` lists the executable as an assumption, the study records which
+binary ran. To follow the trace to the source, [record the build](#build-the-executable-from-source).
+If another study already built it, [import that study](#hand-over-and-combine)
+and use its prefixed result name as the program input.
+
+To identify a Slurm job, follow the trace to the output of the cluster
+command. Run `praxic --json show RESULT` on that output. Look for
+`run.job_id`, `run.partition` and, for GPU work, `run.gpus`. A later
+score has its own run. On one node with one rank, the worker can record
+the job ID even though the [wrapper](#using-modules) receives no `SLURM_JOB_ID`.
 
 ## Which input matters?
 
@@ -502,12 +561,16 @@ same output would get an `already produced by` error.
 
 Load the toolchain before declaring templates and submitting jobs.
 To give a command the module's search paths without loading the modules
-in every script, capture the variables it needs. For example, after loading
-a module that sets both paths:
+in every script, capture the variables it needs. For example, load a module
+that sets both paths below. Here `build.sh` takes the source archive as
+`$1` and writes the executable to `$2`.
 
 ```bash
-praxic template build 'bash {script:path} {binary}' -o binary \
+praxic file build.sh
+praxic file source.tar
+praxic template build 'bash {script:path} {source:path} {binary}' -o binary \
   --env LD_LIBRARY_PATH --env CMAKE_PREFIX_PATH
+praxic use build -i script=build.sh -i source=source.tar -o binary=solver
 ```
 
 In Python use `env=["LD_LIBRARY_PATH", "CMAKE_PREFIX_PATH"]` or a dictionary
