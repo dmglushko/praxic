@@ -151,6 +151,11 @@ def assumptions(r):
     yield from map(data_line, r)
 
 
+def _work_files(r):
+    for name, files in r.get("work_files", {}).items():
+        yield f"  Work files for {name}: " + ", ".join(f"{p}={f}" for p, f in files.items())
+
+
 def run(r):
     yield from _warnings(r)
     if r["ran"]:
@@ -163,6 +168,7 @@ def run(r):
         for key, value in failure.items():
             if key != "error" and value:
                 yield f"  {key}: {value if isinstance(value, str) else text_of(value)}"
+    yield from _work_files(r)
     if r["blocked"]:
         yield f"Not run, because something above failed: {', '.join(r['blocked'])}"
     if r["unfinished"]:
@@ -180,6 +186,7 @@ def run(r):
 def plan(r):
     yield from _warnings(r)
     yield f"Would run {', '.join(r['run'])}" if r["run"] else "Nothing to run."
+    yield from _work_files(r)
     if r["reused"]:
         yield f"Reuses {', '.join(r['reused'])}"
 

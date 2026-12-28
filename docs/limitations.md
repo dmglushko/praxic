@@ -47,13 +47,11 @@ limits on CPUs, memory and concurrent jobs per user.
   `praxic run NAME --fresh` before you rely on such a claim.
 - **Forgotten inputs** are not detected if a command reaches them another way:
   through an absolute path, an installed library or the network.
-- **Programs that need a file name** are not detected. `{x:path}` calls the file `x`,
+- **Programs that need a file name** are not detected. `{x:path}` hides the source name,
   so a program that looks at the ending, or reads something from the name, may
   fail or take a default. Use `{x:path=x.csv}` or `{x:path:own}`.
-- **Directories a script creates** can collide with declared files. With
-  `{driver:path}`, the archive is already a file called `driver` when the
-  script calls `mkdir driver`. Use `{driver:path=driver.tgz}` or create a
-  directory with a different name.
+- **A script can overwrite work files.** Check `plan` for the names,
+  including bare names in older templates. Extract in a separate directory.
 - **A name that is visible but irrelevant** cannot be claimed separately. With
   `{x:path:own}`, a cover with `--ignore` ignores the contents too, so do not use it
   for this. Use `{x:path=NAME}` if the program can do without the real name.

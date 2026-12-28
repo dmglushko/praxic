@@ -546,9 +546,9 @@ class Worker:
         elif process.returncode:
             problem = f"Exit status {process.returncode}"
         else:
-            for target in task["outputs"].values():
+            for port, target in task["outputs"].items():
                 if not (folder / target).is_file():
-                    problem = f"It did not create {target}"
+                    problem = f"It did not create {port}"
                     break
         if problem:
             with log.open("rb") as source:

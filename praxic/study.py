@@ -134,7 +134,7 @@ class Study(Graph):
         ``command`` is what you would type in a terminal, with ``{name}`` for
         each output. For each input, say how the command gets it:
 
-        ``{name:path}``       a file called ``name``. Only its contents count
+        ``{name:path}``       a file called ``in-name``. Only its contents count
         ``{name:path=FILE}``  a file called FILE. Only its contents count
         ``{name:path:own}``   a file with its own name, which counts too
         ``{name:value}``      the contents as text
@@ -143,8 +143,11 @@ class Study(Graph):
         to capture now, or maps names to values. Their values are public
         parts of the template and count for reuse.
 
-        ``outputs`` names the files it creates: a list, or ``{output: file
-        name}``. ``inputs`` lists what the command needs without naming it, as
+        ``outputs`` lists the outputs, or sets names with ``{output: file name}``.
+        An automatic ``{result}`` is called ``out-result``. An output the command
+        does not mention keeps its literal name. Older templates keep their
+        bare names on redeclaration. See ``plan()`` for the actual files.
+        ``inputs`` lists what the command needs without naming it, as
         ``{input: file name}``. Give None instead of a file name for an input
         that only tells runs apart, like a repetition. The command never sees it.
 
@@ -155,11 +158,12 @@ class Study(Graph):
         argv = shlex.split(command) if isinstance(command, str) else list(command)
         if not argv:
             raise Error("Empty command")
-        if not isinstance(outputs, dict):
-            outputs = {o: o for o in outputs}
+        outputs = dict(outputs) if isinstance(outputs, dict) else dict.fromkeys(outputs)
         if not outputs:
             raise Error("An operation needs at least one output")
-        ports, files = self._parameters(argv, outputs)
+        previous = self.records.data.get(TEMPLATE + name)
+        old = self._spec(previous) if previous else {}
+        ports, files = self._parameters(argv, outputs, old)
         for port, file in (inputs or {}).items():
             if port in ports:
                 raise Error(f"The command already names {port!r}, so leave it out here. To choose what its "
@@ -200,12 +204,8 @@ class Study(Graph):
         return name
 
     @staticmethod
-    def _parameters(argv, outputs):
-        """How the command gets each input it names, and the file names it sets.
-
-        A path is "own" if the file keeps its name. Otherwise it is called like
-        the input, unless the command says ``{input:path=FILE}``.
-        """
+    def _parameters(argv, outputs, old):
+        """Resolve file arguments once, so the recipe and worker see the same names."""
         ports, files = {}, {}
         for i, part in enumerate(argv):
             for hole in _HOLE.findall(part):
@@ -214,6 +214,8 @@ class Study(Graph):
                 if port in outputs:
                     if way or named:
                         raise Error(f"An output is always a file. Write {{{port}}}")
+                    if outputs[port] is None:
+                        outputs[port] = port if old.get("outputs", {}).get(port) == port else f"out-{port}"
                     continue
                 if way not in ("path", "path:own", "value") or named and (way != "path" or not file):
                     raise Error(f"{{{hole}}} does not say how to pass this input. Write {{{port}:path}} for a "
@@ -228,9 +230,17 @@ class Study(Graph):
                     raise Error(f"The folder {port!r} cannot be a value")
                 if way == "value" and i == 0:
                     raise Error(f"The program cannot be a value. Start it with: env {{{hole}}} ...")
-                file = (file or port).rstrip("/") if way == "path" else None
+                if way == "path" and not named:
+                    # Preserve the resolved names of existing bare ports, even
+                    # when a study script declares the same template again.
+                    bare = port.endswith("/") or old.get("files", {}).get(port) == port
+                    file = port if bare else f"in-{port}"
+                file = file.rstrip("/") if way == "path" else None
                 if ports.setdefault(port, way) != way or files.setdefault(port, file) != file:
                     raise Error(f"{port!r} is passed in two ways. Write it the same everywhere")
+        for port, file in outputs.items():
+            if file is None:  # no placeholder, so the program supplies this name
+                outputs[port] = port
         return ports, {port: file for port, file in files.items() if file}
 
     @change
@@ -502,6 +512,9 @@ class Study(Graph):
         """The operations that ``run`` would run and the results it would reuse. Changes nothing."""
         plan = self._plan(*targets, fresh=fresh)
         report = {"run": [op["name"] for op in plan["run"]], "reused": sorted(plan["reused"])}
+        if plan["run"]:
+            report["work_files"] = {op["name"]: self._layout(op, self.spec_of(op))[0]
+                                    for op in plan["run"]}
         return self._warn_settings(report, plan["available"], reuse=plan["reused"])
 
     def _goals(self, targets, links=None):
@@ -761,6 +774,8 @@ class Study(Graph):
             for key in ("ran", "reused"):
                 report[key] = [*report[key], *part[key]]
             report.update({k: part[k] for k in ("failed", "blocked", "unfinished")})
+            if "work_files" in part:
+                report["work_files"] = part["work_files"]
         self.records.refresh(now=True)
         names = targets or [d for op in self.operations() for d in op["outputs"].values()]
         state = self.check(*names) if names else {"current": True, "problems": {}}
@@ -1033,6 +1048,7 @@ class Study(Graph):
                 report["blocked"].append(name)
             elif result["status"] == "failed":
                 report["failed"][name] = {k: result[k] for k in ("error", "log") if result.get(k)}
+                report.setdefault("work_files", {})[name] = task["names"]
             else:
                 made = result["outputs"]
                 with self.edit():
@@ -1387,11 +1403,13 @@ class Study(Graph):
     def verify(self):
         """Check stored digests and the presence of declared source files."""
         copies = {r["content"]: name for name, r in self.records.data.items() if r["content"]}
-        missing = {}
+        sources, missing = {}, {}
         for name in self.names():
             path = self.data(name)["path"]
-            if path and not (self.root / path).is_file():
-                missing[name] = path
+            if path:
+                sources[name] = path
+                if not (self.root / path).is_file():
+                    missing[name] = path
             if run := self.run_of(name):
                 copies.setdefault(run["digest"], name)
                 for port, ref in run["inputs"].items():
@@ -1405,7 +1423,7 @@ class Study(Graph):
                 damaged.append({"data": name, "copy": str(path)})
         report = {"intact": not damaged, "complete": not deleted and not missing,
                   "checked": len(copies) - len(deleted), "damaged": damaged, "deleted": deleted,
-                  "missing_sources": missing}
+                  "sources": sources, "missing_sources": missing}
         return self._warn_settings(report, self.names())
 
     def _ignored_differences(self, key, run):

@@ -303,7 +303,7 @@ class Values(StudyCase):
         s.file("four.csv", self.write("four.csv", "4"))
         sources = "threads", "panels", "four.txt", "four.csv", "line.txt"
         ran = True, False, False, False, True
-        self.assertEqual(self.echo("{x:path}", *sources), [("<x>", r) for r in ran])
+        self.assertEqual(self.echo("{x:path}", *sources), [("<in-x>", r) for r in ran])
         self.assertEqual(self.echo("{x:path=n.json}", *sources), [("<n.json>", r) for r in ran])
 
     def test_a_renamed_file_is_the_same_input(self):
@@ -398,7 +398,7 @@ class Values(StudyCase):
     def test_path_and_value_never_share_a_result(self):
         self.four()
         self.assertEqual(self.echo("{x:value}", "threads"), [("<4>", True)])
-        self.assertEqual(self.echo("{x:path}", "threads"), [("<x>", True)])
+        self.assertEqual(self.echo("{x:path}", "threads"), [("<in-x>", True)])
 
     def test_a_fixed_file_name_makes_the_origin_irrelevant(self):
         self.four()

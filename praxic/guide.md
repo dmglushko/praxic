@@ -23,6 +23,20 @@ or run its script from a copy. Collecting there reads scheduler state and
 imports the results present in that copy. It cannot retrieve later writes
 to the original directory.
 
+**File names in new templates have changed.** `{driver:path}` now supplies
+`in-driver`, and `{result}` with `-o result` supplies `out-result`. This leaves
+`driver/` and `result/` free for the script. Read the file arguments passed to
+the program. A script that opens `driver` by convention needs
+`{driver:path=driver}`. For a fixed output use `-o result=result` or
+`outputs={"result": "result"}` in Python.
+
+Existing templates retain their bare file names, including when a study
+script repeats the declaration. Recreating the study from scratch uses the
+new defaults. Check `praxic plan` before submitting. It lists the work files
+for each planned command. A failure reports the names used in that attempt
+too (`work_files` in JSON). To change an existing template's names, set
+them explicitly. Changing what the program sees can require a new run.
+
 ## The idea
 
 - **Data** is a name with contents. The contents are a file of yours, a small file
@@ -65,12 +79,12 @@ must say how the command gets it, as a **path** or as a **value**:
 
 | In the command | The command gets | What counts |
 | --- | --- | --- |
-| `{matrix:path}` | A file called `matrix` | Its contents |
+| `{matrix:path}` | A file called `in-matrix` | Its contents |
 | `{matrix:path=m.txt}` | A file called `m.txt` | Its contents |
 | `{matrix:path:own}` | A file with its own name, here `matrix.txt` | Its contents and that name |
 | `{threads:value}` | The contents themselves, as text | The contents |
 
-Here it runs `python3 code matrix 4 solution`. Any data can be passed as a path
+Here it runs `python3 in-code in-matrix 4 out-solution`. Any data can be passed as a path
 or as a value, also a result. Praxic does not look at what a value means.
 It drops one line break at the end, and refuses contents that are not text or
 are too large for a command line.
@@ -96,10 +110,12 @@ Things to know about commands:
   To capture another variable, add `--env NAME` to the template.
 - Absolute paths and installed libraries are not checked. Traces list the
   programs and machines under `environment_not_declared`.
-- Outputs are single files. Pack a directory into an archive.
-- If an archive passed as `{inputs:path}` contains `inputs/`, unpack it in a
-  separate directory or use `{inputs:path=stacks.tgz}` to keep `tar` from
-  replacing the file `inputs` with that directory.
+- Outputs are single files. An output the command never mentions keeps
+  the name you give it. For example, `-o report` without `{report}` expects
+  the program to write `report`. Pack a directory into an archive.
+- Extract archives in a private subdirectory. A script can still overwrite
+  a work file, for instance if it unpacks `inputs/` over an older template's
+  `inputs`. You can also choose a file name with `{inputs:path=stacks.tgz}`.
 - **A command does not see what your file is called**, so you can rename it and
   nothing runs again. If the program looks at the ending, choose a name that has
   it: `{mesh:path=mesh.json}`. For an output that is `-o plot=plot.png`.
@@ -485,7 +501,8 @@ praxic save results summary.json plot=figure.png --check   # do they still match
 Collect all jobs before handing a study to someone else. Copy the study
 directory, including `.praxic` and the declared source files. At the destination
 run `praxic verify && praxic check`. The first checks stored copies and now
-exits 1 for missing sources too (`missing_sources` in JSON). The second
+exits 1 for missing sources too (`missing_sources` in JSON). The `sources`
+map in JSON lists all declared source paths, even when present. The second
 checks whether the results match the current inputs. An edited source can
 pass verification and leave a result out of date. Both checks work read-only.
 

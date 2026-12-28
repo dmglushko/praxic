@@ -110,7 +110,7 @@ input:
 
 | In the command | The program sees | The name of your file |
 | --- | --- | --- |
-| `{x:path}` | `x` | Does not count |
+| `{x:path}` | `in-x` in new templates (R37) | Does not count |
 | `{x:path=NAME}` | `NAME` | Does not count |
 | `{x:path:own}` | The name of your file | Counts like the contents |
 
@@ -124,7 +124,7 @@ input:
   Claude, Astra and Neon ended at "no default, always write one of the last two forms".
   The researcher chose the first form as the default, because it is shorter and
   equally safe for reuse. Path or value still has no default (R13).
-- **The file is called like the input**, without an ending. We rejected keeping
+- **The name comes from the input port** (see R37). We rejected keeping
   the ending of the original, because the program would see it while Praxic
   ignores it.
 - **What Praxic keeps has no name of its own**, so `:own` refuses it. We rejected
@@ -300,6 +300,27 @@ or discard logs. Record inline inputs explicitly. Guessing from a name like
 `a.device` broke shared inputs and could replace another source on clone.
 Treat old names as shared. Revisit the reader once no studies need format 9.
 
+## R37. Leave bare names free for a program's directories (2026-12-28)
+
+Seven cluster jobs failed because their scripts needed directories named
+like file arguments. Two of the files were a build script and a plan, so
+a warning about archive endings would have missed them. An output argument
+can collide the same way when the program writes it.
+
+Use `in-x` for `{x:path}` and `out-y` for `{y}` in new templates. Prefixes
+leave any suffix on the port intact. The original source name stays hidden
+as in R14. Keeping basenames would clash for two inputs called `binary`,
+and even keeping a source suffix would make renames count for reuse.
+Folders, explicit names and outputs the program creates without an argument
+keep their names.
+
+The template already stores the names its commands use. Keep a bare name
+already stored for that port on redeclaration. Rewriting existing templates
+would invalidate measurements. A new study made from the same script uses
+the new defaults, so show the actual paths in plans and failure reports.
+Choose explicit names for scripts that rely on them. Revisit if the
+prefixes themselves conflict with common work directories.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
@@ -313,11 +334,6 @@ Remove an entry when it is decided, and add a decision if it needs one.
   on a withdrawn claim. Until we decide how to handle changed dependencies
   on refresh, import the whole study, or save the file and its trace as
   separate inputs when a human will check the evidence.
-- **Files in the work directory** (2026-12-28). Seven cluster jobs lost
-  time to collisions with directories created by the command, including
-  a script and a plan. Archive hints alone would miss both. Keep declared
-  names and reuse stable while testing a fixed name derived from each port.
-  Until then choose explicit paths or unpack in a separate directory.
 - **Shell operators** (2026-12-28). Four commands passed operators as
   arguments. Consider refusing them before submission once literal
   arguments can still be expressed. Use a wrapper or `bash -c` for now.
