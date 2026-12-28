@@ -40,6 +40,7 @@ venv/bin/praxic --root /tmp/rod affects solver.py
 - **[Architecture](docs/architecture.md)**: how it works inside
 - **[Decisions](docs/decisions.md)**: why it is this way
 - **[What does not work yet](docs/limitations.md)**: limits and workarounds
+- **[Agent feedback](docs/agent-feedback.md)** from real studies and independent reviews
 - **[Contributing](CONTRIBUTING.md)**
 
 A result is only as good as the assumptions that a trace shows. Praxic does not

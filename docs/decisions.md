@@ -305,17 +305,31 @@ Treat old names as shared. Revisit the reader once no studies need format 9.
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
-- **Archive names in the work directory** (2026-12-28). Two agents lost
-  cluster jobs when a staged archive and a directory their scripts created
-  shared the name `inputs` or `driver`. Keep the default in R14 for now.
-  Keeping original names would give both solver binaries the name `binary`.
-  Even a suffix changes what `sha256sum` prints, so it would have to count
-  for reuse. Renaming `driver.tgz` to `driver.tar.gz` could then repeat a
-  build with identical input bytes. Use `{driver:path=driver.tgz}` or unpack
-  in a separate directory. If `use` and `clone` gain hints for successful
-  declarations, consider one when a staged archive loses its `.tar`, `.tgz`,
-  `.tar.gz` or `.zip` ending. Show both names and suggest the explicit path
-  before submission, without changing file names or reuse.
+- **Import one result** (2026-12-28). A solver agent wanted one binary
+  from a 229-item study. Should `import --only RESULT` bring in a frozen
+  snapshot, or refresh its producers and supporting claims each time?
+  Prefer refresh under the same prefix, propagating withdrawals and
+  preserving local withdrawals. A frozen copy could silently keep relying
+  on a withdrawn claim. Until we decide how to handle changed dependencies
+  on refresh, import the whole study, or save the file and its trace as
+  separate inputs when a human will check the evidence.
+- **Files in the work directory** (2026-12-28). Seven cluster jobs lost
+  time to collisions with directories created by the command, including
+  a script and a plan. Archive hints alone would miss both. Keep declared
+  names and reuse stable while testing a fixed name derived from each port.
+  Until then choose explicit paths or unpack in a separate directory.
+- **Shell operators** (2026-12-28). Four commands passed operators as
+  arguments. Consider refusing them before submission once literal
+  arguments can still be expressed. Use a wrapper or `bash -c` for now.
+- **Reviewing a run** (2026-12-28). Judges want command lines and digests
+  in traces and an easier way to audit a batch. A current template can
+  differ from the one used. Decide what to retain from each successful
+  local execution first. Until then keep scripts in Git and inspect
+  `show RESULT`, `show OPERATION` and `collect BATCH` together.
+- **Repeated CLI startup** (2026-12-28). Eleven short invocations took
+  about 40 seconds on shared storage. Measure startup and file access on
+  comparable declarations before optimizing. Use one Python study and
+  group declarations in `with study.edit():` in the meantime.
 - **Combined memory use** (2026-12-27). Several compiler processes can exceed a
   reservation based on a single process. Revisit when workers can reliably
   isolate each operation in its own memory accounting group on the cluster.

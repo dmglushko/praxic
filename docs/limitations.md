@@ -68,6 +68,8 @@ limits on CPUs, memory and concurrent jobs per user.
   archive.
 - **Large inputs** are always copied. There is no way to store only a hash.
 - **Randomness** is not detected. Make the seed an input.
+- **Selective import** is unavailable. Import a whole study for connected
+  evidence. Saving a result and its trace separately leaves review to you.
 - **Imported studies are copies.** Praxic does not notice changes in the original,
   and it only takes present results, not the whole cache. What was removed
   there stays here and is listed.
@@ -77,6 +79,8 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## Running work
 
+- **Physical cores** can be shared by logical CPUs. For timing, restrict
+  affinity to distinct cores and check each rank's actual placement.
 - **NUMA placement**: workers pin commands to cores, but do not look at which
   cores share memory. Measurements that depend on it need `numactl` in the
   command. Before: `praxic_evidence/pool/locality.py`.
@@ -98,8 +102,9 @@ limits on CPUs, memory and concurrent jobs per user.
   passed on. The warning on a format 9 run can persist even after collection.
   Repeat the named result with `--fresh` before relying on the settings.
 - **Copies of active studies** retain the original job IDs and absolute paths.
-  Use them for inspection only. Cancel jobs from the original study and
-  never execute copied job scripts.
+  A copy made while a writer is active can also miss results. Wait for
+  the writer to finish. Use active copies for inspection only. Cancel jobs
+  from the original study and never execute copied job scripts.
 - **Lost submission replies** can require intervention if Slurm has no
   unique matching job or accounting is unavailable. Follow the
   [recovery steps](../praxic/guide.md#recovering-an-interrupted-submission)
@@ -123,6 +128,9 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## The record
 
+- **Successful local commands** leave no batch archive. Use `show RESULT`
+  for digests, `show OPERATION` for the current template and keep the
+  original command in the study script.
 - **No history of edits.** Praxic knows where each result came from, but not what
   the graph looked like last week. Keep the study script in Git.
 - **No export** of a result with its evidence for someone else. Copy the study.
