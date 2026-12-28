@@ -562,7 +562,7 @@ class Graph:
         links = Links(self, shallow=levels is not None)
         states = self.states([name], levels=levels, links=links)
         level, seen, steps = [name], {name}, {}
-        assumptions, stopped, unchecked, depth = [], [], {}, 0
+        assumptions, stopped, depth = [], [], 0
         while level:
             below = []
             for key in level:
@@ -589,7 +589,6 @@ class Graph:
                     **({"skipped": skipped} if skipped else {}),
                     **({"does_not_count": unused} if unused else {}),
                 }
-                self._collect_environment(key, maker, unchecked)
             level, depth = below, depth + 1
         report = {
             "data": name,
@@ -597,16 +596,40 @@ class Graph:
             "assumptions": [self._brief(self.data(k)) for k in assumptions],
             **({"stopped_at": stopped} if levels is not None else {}),
             "steps": steps,
-            "environment_not_declared": unchecked,
+            "environment_not_declared": self._trace_environment(steps, links),
         }
         return self._warn_settings(report, steps)
 
-    def _collect_environment(self, key, maker, found):
-        run = self.run_of(key)
-        if maker["kind"] == "execute" and run:
+    def _trace_environment(self, steps, links):
+        """Only the completed trace tells us which builds are visible to the reader."""
+        found = {}
+        for key, step in steps.items():
+            maker = links.maker(key)
+            if maker["kind"] != "execute" or not (run := self.run_of(key)):
+                continue
             facts = run["facts"]
-            label = f"{facts['program']['path']} ({facts['program']['digest'][:12]})"
-            found.setdefault(f"{label} on {facts['host']}, {facts['cpu']}", []).append(key)
+            path, used = facts["program"]["path"], facts["program"]["digest"]
+            machine = f"{facts['host']}, {facts['cpu']}"
+            label = f"{path} ({used[:12]}) on {machine}"
+            binary = self._program_input(maker, run)
+            if binary in steps and binary in step["rests_on"] and (built := links.digest(binary)):
+                if used == built:
+                    label = machine
+                else:
+                    label += f" (program digest differs from {binary} {built[:12]})"
+            found.setdefault(label, []).append(key)
+        return found
+
+    def _program_input(self, op, run):
+        """Find the staged executable. Other files can have identical bytes."""
+        path = run["facts"]["program"]["path"]
+        if not os.path.isabs(path):
+            for port, file in self.file_names(op).items():
+                # With :own the build may now supply a different file name.
+                _, own = split(run["inputs"].get(port))
+                if (own or file) == path:
+                    return op["inputs"][port]
+        return None
 
     def _brief(self, row):
         result = {"name": row["name"], "kind": row["kind"]}

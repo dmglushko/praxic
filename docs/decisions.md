@@ -4,7 +4,7 @@ One short entry per choice: what, why, and when to look at it again. The records
 before the redesign are in the Git history up to `d46973f`.
 
 A decision about one module is in the log of that module:
-[graph](../praxic/graph/decisions.md) (R2 to R5, R15, R16, R19) and
+[graph](../praxic/graph/decisions.md) (R2 to R5, R15, R16, R19, R39) and
 [workers](../praxic/workers/decisions.md) (R6, R20). Part of R8 is there too.
 
 ## R1. Declare inputs and outputs, do not discover them (2026-12-24)
@@ -376,10 +376,6 @@ Remove an entry when it is decided, and add a decision if it needs one.
   differ from the one used. Decide what to retain from each successful
   local execution first. Until then keep scripts in Git and inspect
   `show RESULT`, `show OPERATION` and `collect BATCH` together.
-  When revisiting traces, distinguish the program the worker launched
-  from the inputs the operation declares. A fresh reader saw the same
-  binary under both `Steps` and `Recorded, but not declared as inputs`.
-  For now [compare the two digests](../praxic/guide.md#check-the-build-later).
 - **Repeated CLI startup** (2026-12-28). Eleven short invocations took
   about 40 seconds on shared storage. Measure startup and file access on
   comparable declarations before optimizing. Use one Python study and

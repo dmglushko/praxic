@@ -93,6 +93,51 @@ class Declaring(StudyCase):
 
 class Tracing(StudyCase):
 
+    def test_equal_bytes_in_another_input_do_not_make_it_the_program(self):
+        s = self.study
+        s.file(self.write("external", '#!/bin/sh\necho ok > "$1"\n'))
+        s.template("copy", "cp {src:path} {out}", outputs={"out": "tool.sh"})
+        s.use("copy", inputs={"src": "external"}, outputs={"out": "copy-of-tool"})
+        s.template("call", "{cmd:path=run.sh} {out} {other:path}", outputs=["out"])
+        s.use("call", inputs={"cmd": "external", "other": "copy-of-tool"}, outputs={"out": "answer"})
+        self.assertTrue(s.run()["current"])
+        trace = s.trace("answer")
+        self.assertIn("copy-of-tool", trace["steps"])
+        self.assertIn("run.sh", "\n".join(trace["environment_not_declared"]))
+
+    def test_trace_requires_a_visible_build_even_with_an_explicit_program_name(self):
+        s = self.study
+        s.value("source", '#!/bin/sh\necho ok > "$1"\n')
+        s.template("build", "cp {src:path} {bin}", outputs={"bin": "tool.sh"})
+        s.use("build", inputs={"src": "source"}, outputs={"bin": "tool"})
+        for i, way in enumerate(("path=tool.sh", "path:own")):
+            name = f"invoke{i}"
+            s.template(name, f"{{cmd:{way}}} {{out}}", outputs=["out"])
+            s.use(name, name=name, inputs={"cmd": "tool"})
+            result = f"{name}.out"
+            self.assertTrue(s.run(result)["current"])
+            self.assertNotIn("tool.sh", "\n".join(s.trace(result)["environment_not_declared"]))
+            s.claim(f"reason{i}", "Trust this build")
+            s.depend("cmd", template=name, because=f"reason{i}", given={"cmd": "tool"})
+            trace = s.trace(result)
+            self.assertNotIn("tool", trace["steps"])
+            self.assertIn("tool.sh", "\n".join(trace["environment_not_declared"]))
+
+    def test_trace_remembers_the_name_a_rebuilt_executable_used_to_have(self):
+        s = self.study
+        s.value("source", '#!/bin/sh\necho first > "$1"\n')
+        s.template("build", "cp {src:path} {bin}", outputs={"bin": "first.sh"})
+        s.use("build", inputs={"src": "source"}, outputs={"bin": "tool"})
+        s.template("call", "{cmd:path:own} {out}", outputs=["out"])
+        s.use("call", inputs={"cmd": "tool"}, outputs={"out": "answer"})
+        self.assertTrue(s.run()["current"])
+        s.template("build", "cp {src:path} {bin}", outputs={"bin": "second.sh"})
+        s.value("source", '#!/bin/sh\necho second > "$1"\n')
+        self.assertTrue(s.run("tool")["current"])
+        labels = "\n".join(s.trace("answer")["environment_not_declared"])
+        self.assertIn("first.sh", labels)
+        self.assertIn("digest differs from tool", labels)
+
     def test_levels(self):
         self.solver()
         self.upper()

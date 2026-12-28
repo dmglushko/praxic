@@ -88,6 +88,39 @@ class CommandLine(StudyCase):
         self.assertIn("threads: solve4.threads (4) | solve9.threads (9)",
                       self.text("compare", "solution4", "solution9"))
 
+    def test_trace_compares_the_program_that_ran_with_its_build(self):
+        s = self.study
+        s.value("source", '#!/bin/sh\necho first > "$1"\n')
+        s.template("build", "cp {src:path} {bin}", outputs=["bin"])
+        s.use("build", inputs={"src": "source"}, outputs={"bin": "tool"})
+        s.template("measure", "{exe:path} {out}", outputs=["out"])
+        s.use("measure", inputs={"exe": "tool"}, outputs={"out": "answer"})
+        self.assertTrue(s.run("answer")["current"])
+        facts = s.show("answer")["run"]
+        first = facts["program"]["digest"]
+        trace = self.call("trace", "answer")
+        self.assertEqual(trace["steps"]["tool"]["rests_on"], ["source"])
+        labels = "\n".join(trace["environment_not_declared"])
+        self.assertNotIn("in-exe", labels)
+        self.assertIn(facts["host"], labels)
+        self.assertIn(s.show("tool")["run"]["program"]["path"], labels)
+        self.assertNotIn("in-exe", self.text("trace", "answer"))
+        self.assertIn("in-exe", self.text("trace", "answer", "--levels", "1"))
+
+        s.value("source", '#!/bin/sh\necho second > "$1"\n')
+        s.run("tool")
+        second = s.show("tool")["digest"]
+        self.assertNotEqual(first, second)
+        self.assertEqual(s.read("answer"), b"first\n")
+        changed = self.call("trace", "answer")
+        self.assertEqual(changed["state"], "out of date")
+        text = self.text("trace", "answer")
+        for detail in ("in-exe", "digest differs", "tool", first[:12], second[:12]):
+            self.assertIn(detail, text)
+            self.assertIn(detail, "\n".join(changed["environment_not_declared"]))
+        self.call("run", "answer")
+        self.assertNotIn("in-exe", self.text("trace", "answer"))
+
     def test_inline_text_is_independent_of_named_data_and_of_a_clone(self):
         self.call("value", "gpu", '"named device"')
         # A file input makes even empty strings observable without shell quoting.

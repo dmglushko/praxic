@@ -133,3 +133,13 @@ We rejected keeping a persistent topological order, because rebuilding it on
 edits is complex and this simple guard already keeps chain declarations linear.
 Look at this again if large studies frequently rewire interior nodes of deep
 graphs.
+
+## R39. Show a built program once in a trace (2026-12-28)
+
+A reader saw the same executable as a build result and as an undeclared
+program. Compare the recorded program digest with the full digest of the
+input staged at that path. If its build appears in the trace and the bytes
+match, keep just the machine in the environment list. On a mismatch show
+both digest prefixes. Searching the whole trace for equal bytes could hide
+an unrelated program. Revisit if workers start recording programs launched
+inside scripts.

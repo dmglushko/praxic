@@ -150,8 +150,8 @@ Things to know about commands:
 - It sees your `PATH`, `HOME`, `CUDA_VISIBLE_DEVICES`, and thread limits such as
   `OMP_NUM_THREADS`, which equal the `cores` it reserves (one by default).
   To capture another variable, add `--env NAME` to the template.
-- Absolute paths and installed libraries are not checked. Traces list the
-  programs and machines under `environment_not_declared`.
+- Absolute paths and installed libraries are not checked. Traces list machines
+  and programs without a matching build under `environment_not_declared`.
 - Outputs are single files. An output the command never mentions keeps
   the name you give it. For example, `-o report` without `{report}` expects
   the program to write `report`. If an output is missing, the error gives
@@ -265,14 +265,19 @@ In this example, `run.inputs.source` for `square` shows the first 12 characters
 of the source digest. `check` compares the full digests.
 The full digest of `square` matches `run.program.digest` for `square-7`.
 
-The trace also lists `in-program` under `Recorded, but not declared as inputs`.
-That is the worker's name for its copy of `square`. Under `Steps` you can see
-that `square` is a declared input.
+When the program matches a build visible under `Steps`, the trace lists
+only the machine for that run under `Recorded, but not declared as inputs`.
+The compiler still appears there. A prebuilt program also appears there,
+as does a program whose build you left out with `--levels 1`.
 
 The trace follows the current declarations. If you change `x * x` to
 `x * x * x`, it still names `square.c`. The stored copies pass `verify`
 and `read` still prints 49. But `check square square-7` identifies the
 changed source and reports `square` as `out of date` and `square-7` as `waiting`.
+If you rebuild only `square`, the old result still comes from the earlier
+binary. The trace now shows `in-program`, the worker's copy of that binary,
+and says its digest differs from `square`. Run `praxic run square-7` to
+compute the new answer.
 
 ### Capture stdout
 
