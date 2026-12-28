@@ -748,8 +748,14 @@ In Python, finish `with study.edit():` before calling `run`, `submit`,
 `collect`, `cancel`, `clean` or `drop`. These methods change files or jobs
 that a database rollback cannot restore.
 
-`praxic read NAME` prints a result. `praxic path NAME` says where a checked copy
-is, which helps to read a part of a large file. To put results next to a report:
+`praxic read NAME` prints a result. If the next command in a pipeline
+closes its input early, a further write by any Praxic command ends it
+quietly with `SIGPIPE` (status 141 in Bash). With `pipefail`, this can
+make the pipeline fail even if `head` got everything it needed.
+`praxic path NAME` locates a checked copy. To sample a large result, use
+`head -c 1600 "$(praxic path field)"`.
+
+Use `save` to put results next to a report.
 
 ```bash
 praxic save results summary.json plot=figure.png

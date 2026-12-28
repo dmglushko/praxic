@@ -340,6 +340,15 @@ literally. Attached characters in words such as `a>b` stay literal. Revisit
 if real commands need more shell syntax. Existing records already contain
 argument lists, so reading them needs no interpretation.
 
+## R41. Let the shell report a closed pipe (2026-12-28)
+
+A judge reading a prefix of a large file got the right bytes and a Python
+traceback. The standalone CLI now uses the default Linux action for
+`SIGPIPE`. This covers binary output, help and buffered writes at exit.
+Treating a broken pipe as success could hide an incomplete report.
+Praxic still clears a failure notice only after flushing the report.
+Revisit if the CLI needs to continue working after its reader exits.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.

@@ -1,6 +1,10 @@
 import io
 import json
+import os
 import shutil
+import signal
+import subprocess
+import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
@@ -11,6 +15,39 @@ from tests.helpers import StudyCase
 
 
 class CommandLine(StudyCase):
+    def closed_pipe(self, *args, error=False):
+        # Close before launching so even a short, buffered write meets a
+        # pipe with no reader. A race with head could let the whole write fit.
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as pipe:
+            proc = subprocess.run(
+                [sys.executable, "-m", "praxic", "--root", str(self.root), *args],
+                stdout=subprocess.PIPE if error else pipe, stderr=pipe if error else subprocess.PIPE,
+                timeout=15,
+            )
+        self.assertEqual(proc.returncode, -signal.SIGPIPE, proc)
+        self.assertEqual(proc.stdout if error else proc.stderr, b"")
+
+    def test_closed_pipe_stops_binary_text_json_and_help_quietly(self):
+        self.study.file(self.write("field", "x" * (1 << 20)))
+        self.study.value("small", 1)
+        for args in (("read", "field"), ("read", "small"), ("list",),
+                     ("--json", "show", "field"), ("guide",), ("--help",)):
+            with self.subTest(args=args):
+                self.closed_pipe(*args)
+        self.closed_pipe("read", "absent", error=True)
+
+    def test_closed_pipe_keeps_the_undelivered_failure(self):
+        s = self.study
+        s.template("fail", "false {x}", outputs=["x"])
+        s.use("fail", name="bad")
+        batch = s._batch(s._plan())
+        engine.work(batch)
+        self.closed_pipe("collect", batch.name)
+        self.assertIn("bad", self.call("collect", code=1)[batch.name]["failed"])
+        self.assertEqual(self.call("collect"), {})
+
     def call(self, *argv, code=0):
         out, err = io.TextIOWrapper(io.BytesIO()), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):

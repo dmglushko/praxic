@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import signal
 import sqlite3
 import sys
 from pathlib import Path
@@ -262,6 +263,10 @@ def _unhappy(args, result):
 
 
 def main(argv=None):
+    if argv is None:
+        # Only the standalone CLI owns the process. Let the shell see SIGPIPE
+        # even when the first write happens at interpreter shutdown.
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     args = _parser().parse_args(argv)
     if args.command == "guide":
         print(Path(__file__).with_name("guide.md").read_text(), end="")
