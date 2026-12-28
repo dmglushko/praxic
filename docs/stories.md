@@ -28,29 +28,18 @@ has lost its support.
 
 ## Several agents share scarce GPUs (2026-12-27)
 
-I ask a manager agent to run a large GPU study in another project. It divides
-the work among research agents. Only one of our jobs can run on the A100
-slices at a time, and larger GPUs can take hours to get. Losing a run or
-repeating it unnecessarily costs everyone time. The agents run small experiments to
-find scaling laws and predict what will happen at production sizes. Only at a
-milestone do they spend GPU time on a large run to test a prediction they
-wrote down beforehand.
+I ask a manager agent to coordinate a GPU study in another project. It
+delegates the research to several agents. Computing time is scarce, so
+the agents use small experiments to infer scaling laws and save large
+runs for milestones.
 
-The manager sends problems with Praxic to a maintainer. The maintainer tests
-each fix and installs the same version on the laptop and cluster. Jobs already
-running finish with their original version. The agents collect their results
-and continue the study with the new one.
+The agents report problems with Praxic to the manager. I want a record of
+what the agents say about Praxic, including every issue they encounter.
+The manager asks another agent to fix the problems on a separate branch.
+The study uses that branch as the work continues. I review the fixes and
+decide which to keep.
 
-When an agent finishes a change or a piece of research, a second agent who
-took no part in it judges whether it makes sense and what might have been
-overlooked. An honest agent can report everything correctly and still be
-wrong. The reviewer copies the author's study, runs `verify` and `check`,
-then uses `trace` to find the evidence behind each number. This is how I
-want the agents to work, in line with [R21](decisions.md#r21-praxic-does-not-prescribe-how-to-do-research-2026-12-27).
-The manager combines the reviewed evidence and reports which predictions held.
-
-On 2026-12-28 an agent added predictions for the next experiment to the same
-document. I want a reviewer to see exactly what was written before each run.
-Writing a later prediction should leave the earlier measurements current.
-If a score uses a prediction, changing that prediction should still affect
-the score.
+When an agent finishes a change or a piece of research, another agent
+reviews the work. Even an honest agent can report everything correctly
+and still be wrong. The reviewer checks whether the work makes sense and
+what the first agent might have overlooked.
