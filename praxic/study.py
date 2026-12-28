@@ -34,10 +34,34 @@ from .workers import engine
 _HOLE = engine.HOLE
 _PLAIN = re.compile(r"[\w.+@%=,:][\w.+@%=,:-]*")
 _RESOURCES = {"cores": 1, "memory": 0, "gpus": 0, "nodes": 1, "ranks": 1, "seconds": 3600}
+_SHELL_OPERATORS = {"&&", "||", ";", "|", "|&", "&", ">", ">>", "<", "<<", "2>", "2>>", "2>&1", "&>"}
 
 
 def open_study(root=".", *, create=False):
     return Study(root, create=create)
+
+
+def _arguments(command):
+    """Split like shlex.split, preserving the distinction between > and '>'."""
+    if not isinstance(command, str):
+        return list(command)
+    lexer = shlex.shlex(command, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    argv = []
+    while True:
+        start = lexer.instream.tell()
+        try:
+            word = lexer.get_token()
+        except ValueError as exc:
+            raise Error(f"Invalid command: {exc}") from None
+        if word is None:
+            return argv
+        if word in _SHELL_OPERATORS and command[start:lexer.instream.tell()].strip(lexer.whitespace) == word:
+            raise Error(f"No shell interprets {word!r} in a template. Use a script or "
+                        """bash -c 'cat "$1" > "$2"' bash {src:path} {out}. """
+                        f"For a literal argument quote '{word}' in the template or pass a list in Python")
+        argv.append(word)
 
 
 def _check_amount(key, amount):
@@ -139,7 +163,8 @@ class Study(Graph):
         ``{name:path:own}``   a file with its own name, which counts too
         ``{name:value}``      the contents as text
 
-        No shell interprets the command. ``env`` names environment variables
+        No shell interprets the command. Quote literal shell operators in
+        a string or pass a list of arguments. ``env`` names environment variables
         to capture now, or maps names to values. Their values are public
         parts of the template and count for reuse.
 
@@ -155,7 +180,7 @@ class Study(Graph):
         any number of files. The command sees the folder's name.
         """
         check_name(name)
-        argv = shlex.split(command) if isinstance(command, str) else list(command)
+        argv = _arguments(command)
         if not argv:
             raise Error("Empty command")
         outputs = dict(outputs) if isinstance(outputs, dict) else dict.fromkeys(outputs)

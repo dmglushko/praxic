@@ -112,7 +112,8 @@ def _parser():
             a.name, a.run, outputs=_outputs(a.output), inputs=_files(a.input),
             resources=_amounts(a.resource), env=a.env or (), about=a.about or ""),
         "Describe how to run something",
-        name, arg("run", help="the command, with {input:path} for in-input, {input:value} for contents, and "
+        name, arg("run", help="command without a shell. Quote literal operators like '>' inside it. "
+                                "Use {input:path} for in-input, {input:value} for contents, and "
                                 "{output} for out-output. See plan for the actual names. "
                                 "{input:path=NAME} sets the name of the file, {input:path:own} keeps and counts its own"),
         arg("--output", "-o", action="append", required=True, metavar="NAME[=FILE]"),

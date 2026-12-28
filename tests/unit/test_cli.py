@@ -50,6 +50,13 @@ class CommandLine(StudyCase):
         self.assertIn("no data named", self.call("trace", "nothing", code=2)["error"])
         self.assertIn("not JSON", self.call("value", "a", "{", code=2)["error"])
 
+    def test_shell_hint_precedes_submission_and_preserves_a_literal_operator(self):
+        error = self.call("template", "t", "echo hello > {out}", "-o", "out", code=2)["error"]
+        self.assertIn("bash -c", error)
+        self.assertIn("quote '>'", error)
+        self.call("template", "t", "echo '>'", "-o", "out")
+        self.assertEqual(self.call("show", "t")["template"]["argv"], ["echo", ">"])
+
     def text(self, *argv, code=0):
         out = io.StringIO()
         with redirect_stdout(out):

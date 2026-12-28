@@ -127,3 +127,41 @@ class WorkFiles(StudyCase):
             self.study.template("t", "cp {trace:path} {file}", outputs={"file": "in-trace"})
         with self.assertRaisesRegex(Error, "out-file"):
             self.study.template("t", "cp {trace:path=out-file} {file}", outputs=["file"])
+
+
+class CommandArguments(StudyCase):
+    def test_bare_operators_are_refused_before_saving_the_template(self):
+        for command in ("cp {exe:path} app && ./app {out}",
+                        "cp {exe:path} check && chmod +x check && ./check {stack:path} > {out}",
+                        "python3 {model:path} > {out}",
+                        "python3 {code:path} > {out} && other >> {out}",
+                        "cat {plan:path} | sort", "one ; two", "one || two", "one 2>&1"):
+            with self.subTest(command=command):
+                with self.assertRaisesRegex(Error, "shell.*bash -c.*literal"):
+                    self.study.template("bad", command, outputs=["out"])
+        self.assertEqual(self.study.templates(), [])
+
+    def test_quoted_and_explicit_arguments_are_literal(self):
+        for i, command in enumerate((r"""echo '&&' "|" \> ';' '2>&1' a>b""",
+                                     ["echo", "&&", "|", ">", ";", "2>&1", "a>b"])):
+            name = f"literal{i}"
+            self.study.template(name, command, outputs=["log"])
+            self.assertEqual(self.study.template_spec(name)["argv"],
+                             ["echo", "&&", "|", ">", ";", "2>&1", "a>b"])
+
+    def test_shell_script_with_positional_arguments_runs(self):
+        s = self.study
+        s.template("ok", """bash -c 'test -f "$1" && cat "$1" | sort > "$2"' bash {data:path} {out}""",
+                   outputs=["out"])
+        s.value("source", "two\none\n")
+        s.use("ok", inputs={"data": "source"}, outputs={"out": "sorted"})
+        self.assertFalse(s.run()["failed"])
+        self.assertEqual(s.read("sorted"), b"one\ntwo\n")
+
+    def test_a_bad_edit_preserves_the_previous_template(self):
+        s = self.study
+        s.template("ok", "touch {out}", outputs=["out"])
+        for command in ("echo > {out}", "echo '"):
+            with self.assertRaises(Error):
+                s.template("ok", command, outputs=["out"])
+        self.assertEqual(s.template_spec("ok")["argv"], ["touch", "{out}"])

@@ -321,6 +321,16 @@ the new defaults, so show the actual paths in plans and failure reports.
 Choose explicit names for scripts that rely on them. Revisit if the
 prefixes themselves conflict with common work directories.
 
+## R38. Refuse unquoted shell operators in command strings (2026-12-28)
+
+Four agents passed shell operators directly to programs. Some commands
+succeeded but created no file. Catch common standalone operators before
+saving the template and show a shell example. Never start a shell implicitly.
+Quoted or escaped words and Python argument lists can pass an operator
+literally. Attached characters in words such as `a>b` stay literal. Revisit
+if real commands need more shell syntax. Existing records already contain
+argument lists, so reading them needs no interpretation.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
@@ -334,9 +344,6 @@ Remove an entry when it is decided, and add a decision if it needs one.
   on a withdrawn claim. Until we decide how to handle changed dependencies
   on refresh, import the whole study, or save the file and its trace as
   separate inputs when a human will check the evidence.
-- **Shell operators** (2026-12-28). Four commands passed operators as
-  arguments. Consider refusing them before submission once literal
-  arguments can still be expressed. Use a wrapper or `bash -c` for now.
 - **Reviewing a run** (2026-12-28). Judges want command lines and digests
   in traces and an easier way to audit a batch. A current template can
   differ from the one used. Decide what to retain from each successful

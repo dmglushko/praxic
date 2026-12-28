@@ -103,7 +103,13 @@ Things to know about commands:
 - A command runs in an empty directory that contains only its inputs. **Declare
   every file it reads**, also the ones it does not name:
   `-i helper=helper.py` in the template puts that input there as `helper.py`.
-- No shell interprets the command. Write `sh -c "..."` if you need one.
+- No shell interprets the command. New declarations reject common bare
+  operators such as `&&`, `|`, `;`, `>` and `>>` as separate words. A word like
+  `a>b` stays one argument. To pass a literal operator, quote it inside
+  the template string (for example `"echo '>'"`) or use a Python argument
+  list. For actual redirection or pipelines, declare a script or pass the
+  inputs as positional arguments to a shell. For example,
+  `bash -c 'sort "$1" > "$2"' bash {data:path} {out}`.
 - Any `{word}` in braces is an input or output. Put code with braces in a file.
 - It sees your `PATH`, `HOME`, `CUDA_VISIBLE_DEVICES`, and thread limits such as
   `OMP_NUM_THREADS`, which equal the `cores` it reserves (one by default).
