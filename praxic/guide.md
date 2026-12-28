@@ -590,6 +590,12 @@ praxic save results summary.json plot=figure.png
 praxic save results summary.json plot=figure.png --check   # do they still match?
 ```
 
+**Relative folders start at the study directory.** If you open `trial` from
+its parent, `study.save("raw", names)` writes to `trial/raw`. To use `raw`
+in the Python process's working directory, import `Path` from `pathlib` and
+pass `Path("raw").resolve()` when writing and checking. Both calls return
+the directory Praxic used in `report["folder"]`.
+
 **Checking writes nothing.** If the destination is empty, `--check` or
 `check=True` reports every requested file as missing. To write and then
 verify the same two files in Python, make two calls.
