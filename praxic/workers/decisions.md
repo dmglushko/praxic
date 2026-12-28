@@ -85,3 +85,17 @@ Raw array flags could make a live task disappear from collection because
 the queue listed only its element ID. Reject those flags and keep old
 batches live for their elements. Use `--jobs` until a study needs enough
 workers to justify tracking individual array tasks through recovery.
+
+## R40. Explain how to revise a refused request (2026-12-28)
+
+Three agents exceeded a partition's memory limit. Two tried to replace
+the operation and ran into an existing producer. Show the rounded MiB
+per CPU, how to revise the same template and how to inspect its resources.
+Keep the submitted amounts with the job name so a later edit cannot change
+the advice in the final report. A recovered job ID rules out that advice.
+
+Keep the five known controller refusals. They reject the request before
+accepting a job, so a mistyped partition needs no manual recovery.
+We left site messages out of that list because a lost reply can also
+produce an error. Revisit when Slurm gives a reliable way to distinguish
+the two. See [Deferred](../../docs/decisions.md#deferred).

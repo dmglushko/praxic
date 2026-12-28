@@ -76,11 +76,14 @@ owns its batch, even if its parent has yet to reap it or its PID is reused.
 Workers never need this lock. Active batches own their operation names,
 including operations that share a command.
 
-Before each `sbatch` call the submitter publishes the job name and its slot
-in the job ID list. The next slot is not started until that ID is saved.
+Before each `sbatch` call the submitter publishes the job name, its slot
+in the job ID list and the requested memory and cores per node.
+The next slot is not started until that ID is saved.
 After a crash, a missing ID keeps the batch open. Collection takes one
 queue snapshot for all selected batches before moving any of them and
 consults accounting for an unresolved name that has left the queue.
+After a definite refusal partway through a batch, `refused.json` keeps
+the request for the final report without reserving another job.
 
 Collection writes the final report and renames an ended batch into
 `.praxic/history`. Looking up its ID reads that report without importing again.

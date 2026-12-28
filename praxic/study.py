@@ -1002,6 +1002,8 @@ class Study(Graph):
                     f"Slurm has not confirmed submission of {pending}. Check squeue and sacct. "
                     f"Only after ruling out live jobs, use praxic collect {batch.name} --confirm-ended"
                 )
+            elif not running and part["unfinished"] and (hint := slurm.retry_hint(batch, part["job_ids"])):
+                part.setdefault("warnings", []).append(hint)
         # Do not let an error importing a later batch hide an earlier failure
         # on retry. Completed imports can safely be replayed.
         for batch in targets:

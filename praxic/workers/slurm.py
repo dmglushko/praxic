@@ -18,14 +18,18 @@ _ENDED = {"BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "NODE_FAI
 
 
 class _Rejected(Error):
-    """A local error or a definite refusal, before any work was accepted."""
+    """The controller refused this request before accepting a job."""
+
+
+class _NotInstalled(Error):
+    """The local command could not start."""
 
 
 def _call(*argv):
     try:
         done = subprocess.run(argv, capture_output=True, text=True, timeout=60)
     except FileNotFoundError:
-        raise _Rejected(f"{argv[0]} is not installed here") from None
+        raise _NotInstalled(f"{argv[0]} is not installed here") from None
     except subprocess.TimeoutExpired:
         raise Error(f"{argv[0]} did not answer") from None
     if done.returncode:
@@ -49,6 +53,36 @@ def check_extra(extra):
             raise Error("Praxic needs the Slurm job name to recover interrupted submissions")
         if flag.startswith("-p") or key == "--partition":
             raise Error("Use --partition directly so Praxic can check GPU reuse")
+
+
+def _per_cpu(memory, cores):
+    return (memory + cores - 1) // cores
+
+
+def _revision_hint(request):
+    if "memory" not in request:  # an older submission
+        sizing = "Divide MiB per node by CPUs per node and round up."
+    elif request["memory"] is None:
+        sizing = ("Check the Slurm memory option in --extra. "
+                  "Normally Praxic divides MiB per node by CPUs per node and rounds up.")
+    else:
+        memory, cores = request["memory"], request["cores"]
+        sizing = (f"Per node, {memory} MiB / {cores} {'CPU' if cores == 1 else 'CPUs'} "
+                  f"rounded up gives {_per_cpu(memory, cores)} MiB per CPU.")
+    return (f"{sizing} Check the partition limit. To resize the job, adjust praxic submit --memory or --cores. "
+            "For command resources, repeat praxic template with the same name and new -r values "
+            "(study.template in Python). Check with praxic show TEMPLATE. "
+            "See 'Revising a memory request' in praxic guide")
+
+
+def retry_hint(batch, known):
+    """An ended batch needs advice only if a submission still has no job ID."""
+    for path in (batch / "submitting.json", batch / "refused.json"):
+        if path.exists():
+            request = json.loads(path.read_text())
+            if len(known) <= request["slot"]:
+                return _revision_hint(request)
+    return None
 
 
 def submit(
@@ -94,10 +128,11 @@ def submit(
     if supplied.intersection({"--mem", "--mem-per-cpu", "--mem-per-gpu"}):
         if size["memory"]:
             raise Error("Use --memory or -r memory alone. Remove the extra Slurm memory option")
+        budget = None
     else:
         # Slurm rounds the allocation up. Keep the requested limit for scheduling commands.
         budget = size["memory"] or _DEFAULT_MIB_PER_CPU * size["cores"]
-        per_cpu = (budget + size["cores"] - 1) // size["cores"]
+        per_cpu = _per_cpu(budget, size["cores"])
         options.append(f"--mem-per-cpu={per_cpu}M")
         worker += ["--memory", str(budget)]
     if size["gpus"]:
@@ -121,16 +156,23 @@ def submit(
         name = f"praxic-{batch.name}" + (f"-{len(known) + 1}" if known else "")
         # Only one request can be in flight. Its slot distinguishes a lost
         # reply from an interruption just after the ID was saved.
-        _save(pending, {"name": name, "slot": len(known)})
+        request = {"name": name, "slot": len(known), "cores": size["cores"], "memory": budget}
+        _save(pending, request)
         try:
             reply = _call("sbatch", "--parsable", *options, *extra, f"--job-name={name}", str(script))
             if not re.fullmatch(r"[0-9]+(?:;[^;\s]+)?", reply.strip()):
                 raise Error(f"Unexpected reply from sbatch: {reply!r}")
-        except _Rejected:
+        except _NotInstalled:
             pending.unlink()
             raise
+        except _Rejected as exc:
+            # Earlier workers may still finish. Keep the original allocation
+            # for their final report without leaving a pending submission.
+            pending.rename(batch / "refused.json")
+            raise _Rejected(f"{exc}. {_revision_hint(request)}") from None
         except Error as exc:
-            raise Error(f"{exc}. Submission uncertain. Run praxic collect {batch.name}") from None
+            raise Error(f"{exc}. Submission uncertain. Run praxic collect {batch.name}. "
+                        f"Resolve the batch before retrying. {_revision_hint(request)}") from None
         known.append(reply.strip().partition(";")[0])
         _save(batch / "jobs.json", known)
         pending.unlink()

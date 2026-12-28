@@ -108,6 +108,55 @@ echo 41""")
         self.assertEqual(final["unfinished"], ["w0"])
         self.assertEqual(self.study.plan()["run"], ["w0"])
 
+    def test_refused_memory_request_keeps_its_size_and_retry_instructions(self):
+        s = self.study
+        self.script("sbatch", "echo 'Exceeded the memory limit per CPU' >&2; exit 1")
+        with self.assertRaisesRegex(Error, "Submission uncertain") as error:
+            s.submit(memory=19001, cores=2)
+        batch, = engine.batches(s.home)
+        self.assertIn(f"praxic collect {batch.name}", str(error.exception))
+        pending = s.collect(batch.name)[batch.name]
+        self.assertTrue(pending["running"])
+        self.assertIn("unconfirmed", pending)
+        self.assertIn("--confirm-ended", pending["warnings"][0])
+        with self.assertRaisesRegex(Error, "uncertain"):
+            s.submit()
+
+        # A later template edit must not change the figures from sbatch.
+        s.template("work", ["sh", "-c", "echo full-log; echo kept > {o}"], inputs={"n": None},
+                   outputs=["o"], resources={"memory": 6000})
+        final = s.collect(batch.name, confirm_ended=True)[batch.name]
+        self.assertEqual(final["unfinished"], ["w0"])
+        self.assertEqual(s.collect(batch.name)[batch.name], final)
+        for message in (str(error.exception), " ".join(final["warnings"])):
+            for detail in ("19001 MiB / 2 CPUs", "9501 MiB per CPU", "round", "same name",
+                           "resources", "praxic show", "praxic guide", "Revising a memory request"):
+                self.assertIn(detail, message)
+        self.assertEqual(s.show("work")["template"]["resources"]["memory"], 6000)
+        self.script("sbatch", 'for arg do :; done\nsh "$arg"\necho 91')
+        sent = s.submit("o0")
+        self.assertEqual(s.collect(sent["batch"])[sent["batch"]]["ran"], ["w0"])
+        self.assertEqual(s.read("o0"), b"kept\n")
+
+    def test_lost_reply_with_recovered_job_does_not_suggest_revising_resources(self):
+        batch, names = self.interrupt("echo 'memory limit' >&2; exit 1")
+        self.script("squeue", f"echo '92 PENDING {names[0]}'")
+        active = self.study.collect(batch.name)[batch.name]
+        self.assertEqual(active["jobs"], {"92": "PENDING"})
+        self.script("squeue", "")
+        ended = self.study.collect(batch.name)[batch.name]
+        self.assertEqual(ended["unfinished"], ["w0"])
+        self.assertNotIn("warnings", ended)
+
+    def test_external_memory_option_has_no_invented_allocation(self):
+        self.script("sbatch", "echo 'unknown allocation failure' >&2; exit 1")
+        with self.assertRaisesRegex(Error, "Submission uncertain") as error:
+            self.study.submit(extra=["--mem-per-gpu=8G"])
+        self.assertNotIn("2048 MiB", str(error.exception))
+        batch, = engine.batches(self.study.home)
+        report = self.study.collect(batch.name, confirm_ended=True)[batch.name]
+        self.assertIn("--extra", " ".join(report["warnings"]))
+
     def test_transport_error_and_late_accounting_keep_the_reservation(self):
         batch, names = self.interrupt("echo 'socket timed out' >&2; exit 1")
         self.script("sacct", f"echo '92|{names[0]}|RUNNING'")
@@ -176,7 +225,20 @@ echo 61""")
         batch, = engine.batches(self.study.home)
         self.assertIn(batch.name, str(issue.exception))
         self.script("squeue", "echo '61 PENDING'")
-        self.assertEqual(self.study.collect()[batch.name]["jobs"], {"61": "PENDING"})
+        active = self.study.collect()[batch.name]
+        self.assertEqual(active["jobs"], {"61": "PENDING"})
+        self.assertNotIn("unconfirmed", active)
+        self.assertNotIn("warnings", active)
+        self.script("squeue", "")
+        ended = self.study.collect()[batch.name]
+        self.assertIn("2048 MiB / 1 CPU", " ".join(ended["warnings"]))
+        self.assertEqual(ended["job_ids"], ["61"])
+
+    def test_old_request_has_no_saved_allocation(self):
+        batch = self.batch()
+        (batch / "submitting.json").write_text(json.dumps({"name": f"praxic-{batch.name}", "slot": 0}))
+        ended = self.study.collect(batch.name, confirm_ended=True)[batch.name]
+        self.assertIn("Divide MiB per node", " ".join(ended["warnings"]))
 
     def test_pending_submissions_cannot_hide_other_failures(self):
         s = self.study

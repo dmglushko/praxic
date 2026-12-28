@@ -591,8 +591,16 @@ round up. Compare that number with the partition's limit per CPU. For
 example, 19000 MiB on two CPUs needs 9500 MiB per CPU. If the limit is
 8000, three CPUs would fit the same budget at 6334 MiB per CPU.
 
-If Slurm refuses the request and Praxic says `Submission uncertain`, follow
-the [recovery steps](#recovering-an-interrupted-submission) before retrying.
+If `sbatch` fails, the message shows this division for the job Praxic
+requested. If you supplied a Slurm memory option in `--extra`, check that
+option directly. Praxic does not check the partition limit.
+
+If Praxic says `Submission uncertain`, follow the
+[recovery steps](#recovering-an-interrupted-submission) before retrying.
+When the batch ends with unfinished work and no job ID for the request,
+`collect` repeats the advice in `warnings`. The figures come from the
+original submission even if you have since changed the template.
+
 If only the job size needs changing, adjust `submit --cores` or `--memory`.
 Keep enough for the largest command and leave headroom for the worker.
 

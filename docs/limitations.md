@@ -106,9 +106,10 @@ limits on CPUs, memory and concurrent jobs per user.
   batch with several workers.
 - **Different job sizes** need separate submissions. Every job of one `submit`
   has the same size.
-- **Partition memory limits** are not checked before submission. A refusal
-  can leave the batch unconfirmed. [Check the per-CPU request and resolve
-  the batch](../praxic/guide.md#revising-a-memory-request) before retrying.
+- **Partition memory limits** are not checked before submission. Compare
+  the MiB per CPU in the error with the site limit. An unfamiliar refusal
+  can leave the batch unconfirmed. [Resolve the batch and revise the
+  request](../praxic/guide.md#revising-a-memory-request) before retrying.
 - **Old workers** did not record which requested environment variables they
   passed on. The warning on a format 9 run can persist even after collection.
   Repeat the named result with `--fresh` before relying on the settings.

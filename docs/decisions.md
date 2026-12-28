@@ -5,7 +5,8 @@ before the redesign are in the Git history up to `d46973f`.
 
 A decision about one module is in the log of that module:
 [graph](../praxic/graph/decisions.md) (R2 to R5, R15, R16, R19, R39) and
-[workers](../praxic/workers/decisions.md) (R6, R20). Part of R8 is there too.
+[workers](../praxic/workers/decisions.md) (R6, R20, R22, R31, R34 to R36,
+R40). Part of R8 is there too.
 
 ## R1. Declare inputs and outputs, do not discover them (2026-12-24)
 
@@ -399,9 +400,14 @@ Remove an entry when it is decided, and add a decision if it needs one.
   Limits vary by site, and guessing from unfamiliar error messages risks
   releasing work that Slurm accepted. Until we have a reliable source for
   the limit, [check the request and recover the batch](../praxic/guide.md#revising-a-memory-request)
-  before retrying. Two agents ran into `already produced by` on retry.
-  Consider pointing to the same instructions in the recovery message
-  once the batch is resolved.
+  before retrying.
+- **Check the queue after a refusal** (2026-12-28). Three agents hit
+  a memory limit. Could `submit` immediately look up the unique job name
+  in `squeue` and `sacct` and show what it found? An empty answer can
+  precede an accounting record. Decide how to explain that delay before
+  shortening recovery. For now `collect` looks up the name and keeps the
+  reservation until the job is accounted for or the researcher confirms
+  that it cannot run.
 - **Combined memory use** (2026-12-27). Several compiler processes can exceed a
   reservation based on a single process. Revisit when workers can reliably
   isolate each operation in its own memory accounting group on the cluster.

@@ -550,11 +550,20 @@ class Slurm(SlurmCase):
         self.assertEqual(engine.batches(self.study.home), [])
 
     def test_a_refused_job_leaves_nothing_behind(self):
+        # These five controller replies refuse the request before accepting a
+        # job. A mistyped partition should not require manual recovery. Other
+        # errors, including site memory messages, keep the reservation.
         self.commands("true > {o}", 1)
-        (self.home / "sbatch").write_text("#!/bin/sh\necho no such partition >&2; exit 1\n")
-        with self.assertRaisesRegex(Error, "no such partition"):
-            self.study.submit()
-        self.assertEqual(engine.batches(self.study.home), [])
+        for reply in ("no such partition", "invalid partition", "unrecognized option",
+                      "invalid account", "job size specification needs to be provided"):
+            (self.home / "sbatch").write_text(f"#!/bin/sh\necho '{reply}' >&2; exit 1\n")
+            with self.assertRaisesRegex(Error, reply) as issue:
+                self.study.submit(cores=3, memory=19000)
+            self.assertIn("19000 MiB / 3 CPUs", str(issue.exception))
+            self.assertIn("6334 MiB per CPU", str(issue.exception))
+            self.assertIn("praxic show", str(issue.exception))
+            self.assertIn("Revising a memory request", str(issue.exception))
+            self.assertEqual(engine.batches(self.study.home), [])
 
 
 if __name__ == "__main__":
