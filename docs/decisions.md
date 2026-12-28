@@ -357,6 +357,12 @@ Remove an entry when it is decided, and add a decision if it needs one.
   about whether a prediction held needs that exact text as evidence.
   Before adding this feature, decide how to show a new note on a request
   that reused an older run.
+- **Portable study copy** (2026-12-28). A flight judge needed a sibling
+  folder as well as the study. Could a single snapshot include external
+  sources and preserve their visible names? Decide how to distinguish
+  missing sources from older stored bytes before automating this. For now,
+  inspect `sources` in `praxic --json verify`, copy the study and its sources
+  together, then run `verify` and `check` on the copy.
 - **Import one result** (2026-12-28). A solver agent wanted one binary
   from a 229-item study. Should `import --only RESULT` bring in a frozen
   snapshot, or refresh its producers and supporting claims each time?

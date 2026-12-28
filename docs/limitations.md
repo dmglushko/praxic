@@ -143,7 +143,9 @@ limits on CPUs, memory and concurrent jobs per user.
   task's `names` in the archived manifest.
 - **No history of edits.** Praxic knows where each result came from, but not what
   the graph looked like last week. Keep the study script in Git.
-- **No export** of a result with its evidence for someone else. Copy the study.
+- **No self-contained export** of a result or study with its evidence.
+  Copy the study and any external files listed in `praxic --json verify`.
+  Preserve relative paths, including sibling directories.
 - **Format 9** did not distinguish inline values from shared inputs. Cloning an
   old operation shares them. Set an independent value with `clone -i port:=JSON`.
   Clients that expect format 9 cannot open a study after a format 10 write.

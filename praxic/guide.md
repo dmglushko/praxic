@@ -235,6 +235,9 @@ praxic compare solution-4 solution-v2
 
 ## What does it rest on?
 
+Use `praxic list` to find the name to give `trace` or `read`. A file written
+by `save` can have a different name from the result in the study.
+
 ```bash
 praxic trace solution-4       # back to its assumptions
 praxic affects matrix         # everything a change would touch
