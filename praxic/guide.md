@@ -576,10 +576,12 @@ records. A partial submission can still have running jobs. For older
 batches, collection also checks for live jobs with the original batch name
 even when some job IDs were saved.
 
-If `sbatch` printed a number and then failed, look for `sbatch_stdout` in
-the collection report. A wrapper can fail after submitting a job. Use that
-number to help find it. Praxic checks the job name before adding the ID to
-`job_ids`.
+If `sbatch` printed a number and then failed or printed extra lines,
+look for `sbatch_stdout` in the collection report. Use that number to help
+find the job. Praxic checks the job name before adding the ID to `job_ids`.
+A warning mentioning a bad option or account does not prove rejection.
+Even with a familiar refusal, another error such as a timeout leaves the
+submission uncertain.
 
 An `unconfirmed` name means the request might have reached Slurm. Praxic
 imports completed work, keeps the batch open and reports `running` until

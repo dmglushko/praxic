@@ -139,6 +139,27 @@ exit 1""")
         self.assertEqual(saved["job_ids"], ["101"])
         self.assertEqual(self.study.read("o0"), b"kept\n")
 
+    def test_warning_followed_by_timeout_does_not_queue_a_second_job(self):
+        batch, names = self.interrupt("""
+echo 'sbatch: warning: ignoring invalid account setting, using default' >&2
+echo 'sbatch: error: Socket timed out on send/recv operation' >&2
+exit 1""")
+        self.script("squeue", f"echo '101 PENDING {names[0]}'")
+        with self.assertRaisesRegex(Error, "still working"):
+            self.study.submit()
+        self.assertEqual((self.root / "names").read_text().splitlines(), names)
+        self.assertEqual(self.study.collect()[batch.name]["jobs"], {"101": "PENDING"})
+
+    def test_malformed_success_keeps_the_entire_reply_for_collection(self):
+        batch, names = self.interrupt("echo 101; echo 'site notice'")
+        for _ in range(2):
+            report = self.study.collect()[batch.name]
+            self.assertEqual(report["sbatch_stdout"], "101\nsite notice\n")
+            self.assertEqual(report["job_ids"], [])
+            self.assertEqual(report["unconfirmed"], names[0])
+        self.script("sacct", f"echo '92|{names[0]}|COMPLETED'")
+        self.assertEqual(self.study.collect()[batch.name]["job_ids"], ["92"])
+
     def test_timeout_keeps_a_partial_reply_for_inspection(self):
         timeout = subprocess.TimeoutExpired("sbatch", 60, output=b"12;cluster")
         with mock.patch("subprocess.run", side_effect=timeout), self.assertRaisesRegex(Error, "12;cluster"):
@@ -149,14 +170,25 @@ exit 1""")
         self.assertIn("unconfirmed", report)
 
     def test_only_a_positive_exit_with_empty_stdout_and_an_sbatch_line_is_a_refusal(self):
+        timeout = "echo 'sbatch: error: Socket timed out on send/recv operation' >&2"
+        refusal = "echo 'sbatch: error: No such partition' >&2"
         for script in (
             "echo 'unrecognized option --brief' >&2; exit 1",
             "echo 'wrapper: sbatch: invalid partition' >&2; exit 1",
             "echo 'sbatch: warning' >&2; echo 'Invalid account' >&2; exit 1",
-            "echo 101; echo 'sbatch: unrecognized option --brief' >&2; exit 1",
-            "echo; echo 'sbatch: invalid partition' >&2; exit 1",
-            "echo 'sbatch: invalid partition' >&2; kill -TERM $$",
-            "echo 'sbatch: invalid partition' >&2; exit 0",
+            "echo 'sbatch: post-submit check: unrecognized option --brief' >&2; exit 1",
+            "echo 'sbatch: error: post-submit check: unrecognized option --brief' >&2; exit 1",
+            "echo 'sbatch: info: contact support if you see Invalid partition name specified' >&2; exit 1",
+            "echo 'sbatch: warning: invalid account' >&2; exit 1",
+            "echo 'sbatch: error: No such partition reported by earlier check' >&2; exit 1",
+            "echo 'sbatch: error: invalid partition specified: missing' >&2; exit 1",
+            f"{refusal}; {timeout}; exit 1",
+            f"{timeout}; {refusal}; exit 1",
+            f"""{timeout}; echo "sbatch: unrecognized option '--brief'" >&2; exit 1""",
+            f"echo 101; {refusal}; exit 1",
+            f"echo; {refusal}; exit 1",
+            f"{refusal}; kill -TERM $$",
+            f"{refusal}; exit 0",
         ):
             with self.subTest(script=script):
                 self.script("sbatch", script)

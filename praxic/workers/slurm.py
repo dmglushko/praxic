@@ -15,10 +15,18 @@ _MARGIN = 60  # seconds to hand back unfinished commands before Slurm ends the j
 _DEFAULT_MIB_PER_CPU = 2048
 _ENDED = {"BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "NODE_FAIL",
           "OUT_OF_MEMORY", "PREEMPTED", "REVOKED", "TIMEOUT"}
-_REFUSAL = re.compile(
-    r"no such partition|invalid partition|unrecognized option|invalid account|"
-    r"job size specification needs to be provided", re.IGNORECASE,
-)
+_PARTITION_REFUSAL = "sbatch: error: Batch job submission failed: Invalid partition name specified"
+_SIZE_REFUSAL = "sbatch: error: Batch job submission failed: Job size specification needs to be provided"
+_REFUSALS = {
+    "sbatch: error: No such partition", "sbatch: error: no such partition",
+    "sbatch: error: invalid partition", _PARTITION_REFUSAL, _SIZE_REFUSAL,
+    "sbatch: error: Batch job submission failed: Invalid account or account/partition combination specified",
+}
+_SIZE_DETAILS = {
+    "sbatch: error: This job submission doesn't specify the number of tasks. Specify '--ntasks=<ntasks>'.",
+    "sbatch: error: This job submission doesn't specify the amount of memory per-cpu (or per-gpu). "
+    "Specify '--mem-per-cpu=<mem>'.",
+}
 
 
 class _Rejected(Error):
@@ -26,7 +34,7 @@ class _Rejected(Error):
 
 
 class _UnconfirmedReply(Error):
-    """A failed sbatch may already have printed a job ID."""
+    """Even an unexpected reply may contain a job ID."""
 
     def __init__(self, message, stdout):
         self.stdout = stdout
@@ -35,6 +43,21 @@ class _UnconfirmedReply(Error):
 
 class _NotInstalled(Error):
     """The local command could not start."""
+
+
+def _refused(stderr):
+    """A warning cannot prove refusal, and one unknown error rules it out."""
+    lines = stderr.splitlines()
+    errors = {line for line in lines if line.startswith("sbatch: error:")}
+    if not errors:
+        return any(re.fullmatch(r"sbatch: unrecognized option '--[^'\s]+'", line) for line in lines)
+    # These details accompany a specific refusal. Alone they prove nothing.
+    if _SIZE_REFUSAL in errors:
+        errors -= _SIZE_DETAILS
+    if _PARTITION_REFUSAL in errors:
+        detail = r"sbatch: error: invalid partition specified: \S+"
+        errors = {line for line in errors if not re.fullmatch(detail, line)}
+    return errors <= _REFUSALS
 
 
 def _call(*argv):
@@ -52,9 +75,7 @@ def _call(*argv):
             # A wrapper can fail its own checks after queuing the job.
             if done.stdout:
                 raise _UnconfirmedReply(message, done.stdout)
-            if done.returncode > 0 and any(
-                line.startswith("sbatch: ") and _REFUSAL.search(line) for line in done.stderr.splitlines()
-            ):
+            if done.returncode > 0 and _refused(done.stderr):
                 raise _Rejected(message)
         raise Error(message)
     return done.stdout
@@ -180,7 +201,7 @@ def submit(
         try:
             reply = _call("sbatch", "--parsable", *options, *extra, f"--job-name={name}", str(script))
             if not re.fullmatch(r"[0-9]+(?:;[^;\s]+)?", reply.strip()):
-                raise Error(f"Unexpected reply from sbatch: {reply!r}")
+                raise _UnconfirmedReply("Unexpected reply from sbatch", reply)
         except _NotInstalled:
             pending.unlink()
             raise
@@ -190,7 +211,7 @@ def submit(
             pending.rename(batch / "refused.json")
             raise _Rejected(f"{exc}. {_revision_hint(request)}") from None
         except Error as exc:
-            if isinstance(exc, _UnconfirmedReply):
+            if isinstance(exc, _UnconfirmedReply) and exc.stdout:
                 request["stdout"] = exc.stdout
                 _save(pending, request)
             raise Error(f"{exc}. Submission uncertain. Run praxic collect {batch.name}. "

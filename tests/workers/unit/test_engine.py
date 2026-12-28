@@ -557,18 +557,27 @@ class Slurm(SlurmCase):
         for reply in (
             "sbatch: error: No such partition",
             "sbatch: error: Batch job submission failed: Invalid partition name specified",
+            "sbatch: error: invalid partition specified: missing\n"
+            "sbatch: error: Batch job submission failed: Invalid partition name specified",
             "sbatch: unrecognized option '--brief'",
             "sbatch: error: Batch job submission failed: Invalid account or account/partition combination specified",
             "sbatch: error: Batch job submission failed: Job size specification needs to be provided",
+            "sbatch: error: This job submission doesn't specify the number of tasks. Specify '--ntasks=<ntasks>'.\n"
+            "sbatch: error: This job submission doesn't specify the amount of memory per-cpu (or per-gpu). "
+            "Specify '--mem-per-cpu=<mem>'.\n"
+            "sbatch: error: Batch job submission failed: Job size specification needs to be provided",
         ):
-            (self.home / "sbatch").write_text(f'#!/bin/sh\necho "{reply}" >&2; exit 1\n')
-            with self.assertRaisesRegex(Error, reply) as issue:
-                self.study.submit(cores=3, memory=19000)
-            self.assertIn("19000 MiB / 3 CPUs", str(issue.exception))
-            self.assertIn("6334 MiB per CPU", str(issue.exception))
-            self.assertIn("praxic show", str(issue.exception))
-            self.assertIn("Revising a memory request", str(issue.exception))
-            self.assertEqual(engine.batches(self.study.home), [])
+            for warning in ("", "sbatch: warning: site default selected\n"):
+                with self.subTest(reply=reply, warning=warning):
+                    (self.home / "sbatch").write_text(f'#!/bin/sh\necho "{warning}{reply}" >&2; exit 1\n')
+                    with self.assertRaises(Error) as issue:
+                        self.study.submit(cores=3, memory=19000)
+                    self.assertIn(reply, str(issue.exception))
+                    self.assertIn("19000 MiB / 3 CPUs", str(issue.exception))
+                    self.assertIn("6334 MiB per CPU", str(issue.exception))
+                    self.assertIn("praxic show", str(issue.exception))
+                    self.assertIn("Revising a memory request", str(issue.exception))
+                    self.assertEqual(engine.batches(self.study.home), [])
 
 
 if __name__ == "__main__":
