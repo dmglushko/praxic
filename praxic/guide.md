@@ -218,8 +218,24 @@ and exits with 1 if something is not up to date.
 `praxic run` brings results up to date, all of them or those you name. It reuses
 any earlier run with the same inputs, so undoing an edit costs nothing. If a
 rerun gives the same bytes as before, nothing after it runs again.
-`--levels 1` checks a result against its own inputs only. `praxic plan` shows what
-would happen and changes nothing.
+`--levels 1` checks a result against its own inputs only.
+
+`praxic plan RESULT` uses the results collected so far. It changes nothing.
+A build can appear in the plan while a worker is already building it, or
+after it finishes but before collection. Use `praxic status` to find the
+batch ID, then `praxic --json collect BATCH` to import finished results.
+If `running` is true and the build is in `unfinished`, collect again later.
+Plan again after collecting the build.
+
+In the report from `study.run()` or `praxic --json run`, `ran` lists the
+operations executed successfully and `reused` lists the names of results
+taken from earlier runs.
+`unchanged` counts operations in the requested work and its dependencies
+whose results were already in place. Each operation counts once, however
+many files it produces. For example, if a new scoring step writes two CSVs
+from an archive made by one current operation, `ran` lists the scorer and
+`unchanged` is 1 for the archive producer. Repeat the same request without
+edits and `ran` is empty while `unchanged` is 2.
 
 If you declare predictions or notes as inputs, keep a frozen copy in each
 study. Appending later notes to a shared file can trigger expensive reruns.

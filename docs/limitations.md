@@ -80,6 +80,9 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## Running work
 
+- **`plan` does not mark pending work.** A build can still appear in the
+  plan until you collect its result. Find the batch with `praxic status`,
+  run `praxic --json collect BATCH` and plan again after collection.
 - **Physical cores** can be shared by logical CPUs. For timing, restrict
   affinity to distinct cores and check each rank's actual placement.
 - **NUMA placement**: workers pin commands to cores, but do not look at which

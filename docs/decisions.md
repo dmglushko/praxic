@@ -380,6 +380,13 @@ Remove an entry when it is decided, and add a decision if it needs one.
   about 40 seconds on shared storage. Measure startup and file access on
   comparable declarations before optimizing. Use one Python study and
   group declarations in `with study.edit():` in the meantime.
+- **Pending work in a plan** (2026-12-28). A solver agent saw a build in
+  `plan` that a worker had already started. Consider showing
+  which batch holds each operation. A reservation can outlast the job,
+  and inputs may have changed since submission. Decide how to distinguish
+  these cases before labelling work as running. Praxic already refuses a
+  second submission of a reserved operation. For now use `status`, collect
+  the batch and plan again.
 - **Checking saved files** (2026-12-28). The tracer and solver agents both
   expected `save(check=True)` to write and verify in one call. They suggested
   `verify_saved`, `check_only` or `dry_run`. Prefer `check_only` if we keep
