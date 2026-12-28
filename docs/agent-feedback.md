@@ -9,7 +9,7 @@ carry just one result into a new study with its evidence.
 
 **The most expensive surprises came after waiting for a worker.** Seven
 jobs stopped when an input occupied a directory name. Five commands expected
-shell syntax. Local GPU availability surprised five roles on six runs.
+shell syntax. Six roles missed the local GPU setting on seven runs.
 
 **What helped most** was being able to check somebody else's numbers without
 spending another GPU allocation. Judges traced the inputs, read the exact
@@ -82,6 +82,7 @@ does not show that a live study was affected.
 | 28 Dec, hexahedra solver judge, report | A wrapper recorded a GPU job as local because it did not see `SLURM_JOB_ID`. Expected the ID or instructions for opting in. | Works as intended. Single-rank commands on one node have no Slurm variables. The guide now points to `run.job_id` in `show`. |
 | 27 Dec, cluster scout, report | Expected the full Python test set. The solver's CMake skipped it because the selected interpreter lacked pytest. | Outside Praxic. Choose a solver test environment. |
 | 27 and 28 Dec, coarse solver, field updates, integration, field update judge and hexahedra solver, reports and logs | Six local runs saw zero GPUs despite a visible device. Field updates hit this twice. The hexahedra solver found the message actionable and ran with `CUDA_VISIBLE_DEVICES=0`. | Diagnostic fixed in `22b3c04`. Local devices remain opt-in on a shared machine. |
+| 28 Dec, hexahedra tracer, report | On `7c4bc26` the local H3 trial stopped before the command ran because the agent forgot to offer a GPU. The message explained how to set `CUDA_VISIBLE_DEVICES=0` and `work_files` listed `in-entry` and `in-exe`. | Worked as intended. The agent found the recovery instructions helpful. |
 | 28 Dec, solver and field updates, log | Expected the submission GPU option on local runs too. CLI `run --gpus` and Python `run(gpus=...)` both failed. | Works as intended. Offer devices through the environment and reserve them on the template. |
 | 27 Dec, cluster scout, report | A different requested GPU partition returned nothing to run and no warning. Expected a new measurement or a warning. | Fixed in `b3892f5`. Warn on reuse with a different or unknown previous partition. |
 | 27 Dec, Praxic reviewer, probe | Two ways to miss that warning were automatic collection and a raw partition flag. No explicit destination also means no comparison. | Fixed in `22b3c04` for the two bypasses. Still declare model, slice and repeat as inputs. |
