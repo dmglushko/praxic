@@ -571,10 +571,23 @@ praxic save results summary.json plot=figure.png
 praxic save results summary.json plot=figure.png --check   # do they still match?
 ```
 
-`--check` and Python's `check=True` only compare existing files. To write
-and then verify, call `study.save(folder, names)` first. Then call
-`study.save(folder, names, check=True)` and inspect `missing`, `differ` and
-`not_current` in the returned report. The CLI exits 1 for missing or different files.
+**Checking writes nothing.** If the destination is empty, `--check` or
+`check=True` reports every requested file as missing. To write and then
+verify the same two files in Python, make two calls.
+
+```python
+import praxic
+
+with praxic.open_study(".") as study:
+    names = {"summary.json": "summary.json", "plot": "figure.png"}
+    study.save("results", names)
+    report = study.save("results", names, check=True)
+    if report["missing"] or report["differ"] or report["not_current"]:
+        raise RuntimeError(report)
+```
+
+The CLI exits 1 for missing or different files. The example also checks
+`not_current` because saved files can still match an outdated result.
 
 ## Hand over and combine
 
