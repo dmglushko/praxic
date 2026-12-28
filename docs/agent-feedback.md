@@ -2,11 +2,14 @@
 
 ## GPU solver and electron tracing, 27 and 28 December 2026
 
-**The most expensive surprises happened after waiting for a worker.** Seven
+**Still open.** A parallel build can use much more memory than the figure in
+`show`. Eleven short commands took about 40 seconds on shared storage.
+Judges want the exact command and digests in a trace. Agents also want to
+carry just one result into a new study with its evidence.
+
+**The most expensive surprises came after waiting for a worker.** Seven
 jobs stopped when an input occupied a directory name. Four commands expected
-shell syntax. Local GPU availability surprised four roles on five runs. A
-parallel build can still use much more memory than the figure in `show`.
-Agents also want to carry just one result into a new study with its evidence.
+shell syntax. Local GPU availability surprised five roles on six runs.
 
 **What helped most** was being able to check somebody else's numbers without
 spending another GPU allocation. Judges traced the inputs, read the exact
@@ -39,8 +42,8 @@ does not show that a live study was affected.
 
 | Date and source | What the agent expected and what happened | Outcome |
 | --- | --- | --- |
-| 27 and 28 Dec, field updates and mesh studies, log and report | Twice a command starting with `cp` expected `&&` to start another program. Instead `cp` received a profiling option or the intended output path. The mesh agent liked the per-target log and archive path and wanted a hint before running. | Open. Use a script or `bash -c` with positional arguments. |
-| 28 Dec, tracer and integration studies, log | Two commands expected `>` to save stdout. One printed CSV into the log and missed `out`. The other also used `&&` and `>>` and missed `report.txt`. | Open. The first program now writes the output itself. The second uses a wrapper. |
+| 27 and 28 Dec, field updates and mesh studies, log and report | Twice a command starting with `cp` expected `&&` to start another program. Instead `cp` received a profiling option or the intended output path. The mesh agent liked the per-target log and archive path and wanted a hint before running. | Fixed in `f65cba6` for command strings. Use a script or `bash -c` with positional arguments. |
+| 28 Dec, tracer and integration studies, log | Two commands expected `>` to save stdout. One printed CSV into the log and missed `out`. The other also used `&&` and `>>` and missed `report.txt`. | Fixed in `f65cba6` for command strings. The first program now writes the output itself. The second uses a wrapper. |
 | 27 and 28 Dec, field updates and integration, log | Both wrapper fixes added an input to a template already in use. The old operations lacked that input so redeclaration failed. | Works as intended. One used a new template and result, the other a new study. |
 | 27 Dec, tracer and field updates, report and log | Both expected `-i port:=JSON` to accept text, for a device and a refinement level. Both had to declare a separate value first. | Fixed in `5be4c05`. Use `port:="text"` or Python `Text`. |
 | 27 Dec, Praxic reviewer, probe | Cloning a named input spelled like an inline value detached it from future edits. A second clone silently replaced an existing file declaration. | Fixed in `11df1df`. Record ownership and refuse name conflicts. |
@@ -49,6 +52,7 @@ does not show that a live study was affected.
 | 27 Dec, history judge, log | Expected `Study.list` to mirror the CLI and `s.path(name)` to return a Path. Got an attribute error in each case. | Works as intended. Use `s.names()` or `s.listing()`, and `s.read(name)` for bytes. |
 | 27 and 28 Dec, tracer, solver, coarse solver, field updates and integration, reports | Five agents considering the field studies skill found it describes Praxic's example suite. They needed to run their own experiments. | Outside Praxic. Used the study environment and CLI directly. |
 | 28 Dec, hexahedra solver, report | Eight file declarations, a template, a use and a plan took about 40 seconds on the cluster. Expected a few seconds. The plan was right. | Open. One Python process with `s.edit()` took 1.94 seconds for one file, template, use and plan. Different workload. The cause remains unmeasured. |
+| 28 Dec, hexahedra solver, report | One study context and `s.edit()` worked well. Opening, declaring and planning took 0.741 seconds on the cluster with three files. On the laptop a new declaration took 0.077 seconds and a repeat 0.025. | Works as intended. The agent preferred this to one CLI call per change. |
 
 ### Resources, scheduling and measurements
 
@@ -65,7 +69,7 @@ does not show that a live study was affected.
 | 27 Dec, cluster scout and coarse solver, reports | Expected loaded module paths and feature switches to reach the command. Library and job variables were absent. Scripts reloaded modules or set flags. | Fixed for selected settings in `442e3d3`. Use `template --env` and declare tool versions. |
 | 27 Dec, field update judge, log | Tried to capture BLAS and OpenMP thread counts. Praxic refused the worker-controlled setting. | Works as intended. Removed both captures and used the core reservation. |
 | 27 Dec, cluster scout, report | Expected the full Python test set. The solver's CMake skipped it because the selected interpreter lacked pytest. | Outside Praxic. Choose a solver test environment. |
-| 27 and 28 Dec, coarse solver, field updates, integration and field update judge, report and logs | Five local runs saw zero GPUs despite a visible device. Field updates hit this twice. Explicit `CUDA_VISIBLE_DEVICES=0` worked. | Diagnostic fixed in `22b3c04`. Local devices remain opt-in on a shared machine. |
+| 27 and 28 Dec, coarse solver, field updates, integration, field update judge and hexahedra solver, reports and logs | Six local runs saw zero GPUs despite a visible device. Field updates hit this twice. The hexahedra solver found the message actionable and ran with `CUDA_VISIBLE_DEVICES=0`. | Diagnostic fixed in `22b3c04`. Local devices remain opt-in on a shared machine. |
 | 28 Dec, solver and field updates, log | Expected the submission GPU option on local runs too. CLI `run --gpus` and Python `run(gpus=...)` both failed. | Works as intended. Offer devices through the environment and reserve them on the template. |
 | 27 Dec, cluster scout, report | A different requested GPU partition returned nothing to run and no warning. Expected a new measurement or a warning. | Fixed in `b3892f5`. Warn on reuse with a different or unknown previous partition. |
 | 27 Dec, Praxic reviewer, probe | Two ways to miss that warning were automatic collection and a raw partition flag. No explicit destination also means no comparison. | Fixed in `22b3c04` for the two bypasses. Still declare model, slice and repeat as inputs. |
