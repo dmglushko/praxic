@@ -150,6 +150,23 @@ exit 1""")
         self.assertEqual((self.root / "names").read_text().splitlines(), names)
         self.assertEqual(self.study.collect()[batch.name]["jobs"], {"101": "PENDING"})
 
+    def test_a_conflicting_sbatch_line_prevents_a_duplicate_even_with_a_known_refusal(self):
+        fatal = "sbatch: fatal: Socket timed out on send/recv operation"
+        refusal = "sbatch: error: No such partition"
+        option = "sbatch: unrecognized option '--brief'"
+        for first, second in (
+            (fatal, refusal), (refusal, fatal), (fatal, option),
+            ("sbatch: Submitted batch job 101", option), (refusal, "sbatch: unexpected response"),
+        ):
+            with self.subTest(first=first, second=second):
+                batch, names = self.interrupt(f'echo "{first}" >&2\necho "{second}" >&2\nexit 1')
+                self.script("squeue", f"echo '101 PENDING {names[-1]}'")
+                with self.assertRaisesRegex(Error, "still working"):
+                    self.study.submit()
+                self.assertEqual((self.root / "names").read_text().splitlines(), names)
+                self.script("squeue", "")
+                self.assertEqual(self.study.collect()[batch.name]["job_ids"], ["101"])
+
     def test_malformed_success_keeps_the_entire_reply_for_collection(self):
         batch, names = self.interrupt("echo 101; echo 'site notice'")
         for _ in range(2):

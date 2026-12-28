@@ -567,7 +567,7 @@ class Slurm(SlurmCase):
             "Specify '--mem-per-cpu=<mem>'.\n"
             "sbatch: error: Batch job submission failed: Job size specification needs to be provided",
         ):
-            for warning in ("", "sbatch: warning: site default selected\n"):
+            for warning in ("", "sbatch: warning: site default selected\n", "site notice\nsbatch: info: defaults\n"):
                 with self.subTest(reply=reply, warning=warning):
                     (self.home / "sbatch").write_text(f'#!/bin/sh\necho "{warning}{reply}" >&2; exit 1\n')
                     with self.assertRaises(Error) as issue:

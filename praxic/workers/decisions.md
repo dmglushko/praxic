@@ -95,10 +95,11 @@ Keep the submitted amounts with the job name so a later edit cannot change
 the advice in the final report. A recovered job ID rules out that advice.
 
 Accept the five known refusals only on a positive exit code with empty
-stdout. Match complete `sbatch: error:` messages or the option parser's
-own diagnostic. A single unknown error keeps the reservation. A warning
-about an invalid account followed by a timeout once let a simulated retry
-queue the same work twice. Ignore warnings and informational messages.
+stdout. Ignore site notices and lines marked as warnings or information.
+Require at least one refusal. Every other `sbatch:` line must also be a
+known refusal or its accompanying detail. Looking only at `error:` lines
+missed a fatal timeout or a report that Slurm had accepted the job, and
+a simulated retry queued the same work twice.
 Keep unexpected stdout for inspection even on exit zero and recover the
 ID by name as in R31. Revisit when Slurm can reliably identify other
 refusals. See [Deferred](../../docs/decisions.md#deferred).

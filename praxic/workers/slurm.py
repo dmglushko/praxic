@@ -46,18 +46,21 @@ class _NotInstalled(Error):
 
 
 def _refused(stderr):
-    """A warning cannot prove refusal, and one unknown error rules it out."""
-    lines = stderr.splitlines()
-    errors = {line for line in lines if line.startswith("sbatch: error:")}
-    if not errors:
-        return any(re.fullmatch(r"sbatch: unrecognized option '--[^'\s]+'", line) for line in lines)
+    """Every sbatch diagnostic except warnings and information must agree."""
+    messages = {
+        line for line in stderr.splitlines()
+        if line.startswith("sbatch:") and not line.startswith(("sbatch: warning:", "sbatch: info:"))
+    }
     # These details accompany a specific refusal. Alone they prove nothing.
-    if _SIZE_REFUSAL in errors:
-        errors -= _SIZE_DETAILS
-    if _PARTITION_REFUSAL in errors:
+    if _SIZE_REFUSAL in messages:
+        messages -= _SIZE_DETAILS
+    if _PARTITION_REFUSAL in messages:
         detail = r"sbatch: error: invalid partition specified: \S+"
-        errors = {line for line in errors if not re.fullmatch(detail, line)}
-    return errors <= _REFUSALS
+        messages = {line for line in messages if not re.fullmatch(detail, line)}
+    return bool(messages) and all(
+        line in _REFUSALS or re.fullmatch(r"sbatch: unrecognized option '--[^'\s]+'", line)
+        for line in messages
+    )
 
 
 def _call(*argv):

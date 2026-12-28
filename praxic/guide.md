@@ -580,8 +580,9 @@ If `sbatch` printed a number and then failed or printed extra lines,
 look for `sbatch_stdout` in the collection report. Use that number to help
 find the job. Praxic checks the job name before adding the ID to `job_ids`.
 A warning mentioning a bad option or account does not prove rejection.
-Even with a familiar refusal, another error such as a timeout leaves the
-submission uncertain.
+Even with a familiar refusal, conflicting or unknown `sbatch:` messages
+leave the submission uncertain. Praxic ignores lines marked `warning:`
+or `info:` and site notices without the `sbatch:` prefix.
 
 An `unconfirmed` name means the request might have reached Slurm. Praxic
 imports completed work, keeps the batch open and reports `running` until
