@@ -8,7 +8,7 @@ Judges want the exact command and digests in a trace. Agents also want to
 carry just one result into a new study with its evidence.
 
 **The most expensive surprises came after waiting for a worker.** Seven
-jobs stopped when an input occupied a directory name. Four commands expected
+jobs stopped when an input occupied a directory name. Five commands expected
 shell syntax. Local GPU availability surprised five roles on six runs.
 
 **What helped most** was being able to check somebody else's numbers without
@@ -40,6 +40,9 @@ does not show that a live study was affected.
 | 28 Dec, rollout judge, probe | With inputs `x` and `in-x`, a script opening `in-x` read the wrong bytes in a fresh study on the first candidate. Both checks passed. The old study still read the right bytes. | Fixed in `7c4bc26`. Require an explicit name when a new automatic name matches another port. |
 | 28 Dec, rollout judge, probe | A script created `y` but the failure said it had not. The expected file was actually `out-y`. An explicit `report.csv` had the same problem. | Fixed in `7c4bc26`. The error gives both the output port and the expected file. |
 | 28 Dec, rollout judge, probe | Prefixes pushed a 253-byte input and a 252-byte output name over the file system limit. Both declarations succeeded and failed later on the worker. | Fixed in `7c4bc26`. Check the 255-byte limit up front and choose shorter file names explicitly. |
+| 28 Dec, hexahedra solver, report | After the switch, `plan` showed every work file for a new scoring step, including `in-script`, `in-evidence` and `out-out`. Earlier trials stayed current and the saved score matched the laptop result byte for byte. | The agent found the new names in `work_files` helpful. |
+| 28 Dec, rollout judge, probe | Fresh declarations from all seven failed manifests left the needed directories free. Small reproductions of the seven failures passed with the installed release. One original log was empty. | Fixed for new templates. The judge tested the failure mechanisms without repeating the full workloads. Old templates keep their paths. |
+| 28 Dec, rollout judge, probe | The new checks accepted 255-byte names and rejected oversized UTF-8 names and nested files `a` and `a/b`. A script could still try to create `in-x/` over `in-x`, or silently substitute a default for a missing file. | Outside the declaration checks. Use the actual arguments, choose explicit names and extract in a private directory. |
 
 ### Describing a command
 
@@ -47,7 +50,9 @@ does not show that a live study was affected.
 | --- | --- | --- |
 | 27 and 28 Dec, field updates and mesh studies, log and report | Twice a command starting with `cp` expected `&&` to start another program. Instead `cp` received a profiling option or the intended output path. The mesh agent liked the per-target log and archive path and wanted a hint before running. | Fixed in `f65cba6` for command strings. Use a script or `bash -c` with positional arguments. |
 | 28 Dec, tracer and integration studies, log | Two commands expected `>` to save stdout. One printed CSV into the log and missed `out`. The other also used `&&` and `>>` and missed `report.txt`. | Fixed in `f65cba6` for command strings. The first program now writes the output itself. The second uses a wrapper. |
+| 28 Dec, field updates, report | On `4c1c9d9`, a curvature script printed CSV to stdout and no file appeared. Expected `>` to redirect, or a hint with an example. | A direct file argument worked. The declaration check in `f65cba6` gives a shell example. |
 | 28 Dec, rollout judge, probe | All 14 listed operators and their literal forms worked as documented, but `1>`, `1>>`, `&>>` and `<<<` still slipped through as arguments. | Fixed in `7c4bc26`. Quote literal redirects or pass an argument list. |
+| 28 Dec, rollout judge, probe | All 14,280 combinations of 34 tokens and 5,000 argument-list round trips passed. All 236 templates could be declared afresh, three after restoring quotes. | Works as intended. The check is limited. Parentheses, `;;` and attached text like `a>b` still pass literally. |
 | 27 and 28 Dec, field updates and integration, log | Both wrapper fixes added an input to a template already in use. The old operations lacked that input so redeclaration failed. | Works as intended. One used a new template and result, the other a new study. |
 | 27 Dec, tracer and field updates, report and log | Both expected `-i port:=JSON` to accept text, for a device and a refinement level. Both had to declare a separate value first. | Fixed in `5be4c05`. Use `port:="text"` or Python `Text`. |
 | 27 Dec, Praxic reviewer, probe | Cloning a named input spelled like an inline value detached it from future edits. A second clone silently replaced an existing file declaration. | Fixed in `11df1df`. Record ownership and refuse name conflicts. |
@@ -102,6 +107,9 @@ does not show that a live study was affected.
 | 27 and 28 Dec, tracer, solver and field update judge, logs | Three study checks rejected a boundary image, launch order and analytic continuation respectively. Praxic returned the failing command and diagnostic. | Outside Praxic. Corrected the study code or inputs before retrying. |
 | 28 Dec, tracer, report | A missing library left an MPI rank waiting at cleanup. On retry launcher diagnostics mixed with CSV. | Outside Praxic. Checked the library at build time, fixed cleanup and had rank zero write the file. |
 | 28 Dec, hexahedra solver, log | A summary assumed every trial used the same number of bytes. The archived traceback showed two different values. | Outside Praxic. After the script changed, the plan and run covered just the summary. Two earlier steps stayed unchanged and the export matched. |
+| 28 Dec, rollout judge, probe | On a copy, two collections of a pending GPU batch preserved all six recipes and path maps. A duplicate request was refused. An older running build also stayed reserved and its two outputs bound once. | Worked as intended. The pending job still depended on the old installation. Its eventual result was untested at the switch. |
+| 28 Dec, rollout judge, probe | Interrupted an old private worker after one of two steps finished. The new collector kept that result and two polls agreed. Replaying a separate failed profile showed the old `trace=trace` mapping and preserved the successful result. | Worked as intended. Only the unfinished step ran on retry. Older archived reports can lack the work file map. |
+| 28 Dec, rollout judge, probe | Both ranks of a real CPU job received the new paths on the first candidate. The allocation timed out during a later copy. | Finished copying separately. The release passed a two-process replay with a stand-in launcher. No second allocation was used. |
 
 ### Moving studies and checking evidence
 
@@ -139,3 +147,9 @@ does not show that a live study was affected.
 | 28 Dec, field updates, report | Wanted to check the stored bytes of one expensive target and its inputs. `verify TARGET` rejected the name. | Open. Whole-study `verify` found 14 intact copies. Use `check TARGET` for freshness and `trace TARGET` to see the inputs. |
 | 28 Dec, rollout judge, probe | Checked for unwanted repeats or changes to older commands. All 236 templates in 34 copies retained their specifications and recipes on redeclaration. All 1,793 bindings stayed unchanged. Fresh declarations found no collision in this sample. | Worked as intended on the first candidate. |
 | 28 Dec, rollout judge, probe | A two-rank CPU check passed and an older build yielded both outputs on a copy. Collecting another old GPU batch on separate copies gave the same report, trace and digest in both clients. | Worked as intended. Each copy gained one run without duplicates. |
+| 28 Dec, rollout judge, probe | After freezing the predictions, the old and new clients agreed across 34 copied studies on 1,793 bound results, 3,137 checked copies and 843 current GPU outputs. Several outputs can come from one run. | No reruns. The reviewer cleared `7c4bc26` with limits on all five claims. |
+| 28 Dec, rollout judge, probe | All 34 studies had intact stored bytes. Four laptop copies already lacked eight source references in total. Five GPU outputs were waiting and four were out of date before the switch. | Unchanged. Check freshness and carry the source files separately. The largest field study kept 639 current GPU outputs and 1,416 intact copies. |
+| 28 Dec, rollout judge, probe | A clone and an equal source under a new name reused the result. A fresh request ran once. Changing the visible output name put a consumer using `:own` out of date. | Worked as intended. Recreating a template with different file arguments can require a new run. |
+| 28 Dec, rollout judge and maintainer, probes | The new tests exposed 25 failures including subtests on the first candidate. The release suite passed with eight Lean checks skipped by the reviewer. | The maintainer ran all 297 tests and 39 subtests with Lean. The installed release also passed 17 focused tests on both machines. |
+| 28 Dec, manager and maintainer, report and probe | The manager switched both machines to `7c4bc26` after review. Read-only checks through the new links found nine current items on the laptop and four on the cluster. | Both installations matched all 19 package files. Kept `4c1c9d9` for a queued GPU job. |
+| 28 Dec, hexahedra solver judge, report | After the switch, four named results stayed current, all 33 stored copies were intact and a trace was unchanged. `show` gave the expected job IDs and partitions. Files located with `path` matched the raw exports. | Worked as expected, including the job lookup for commands that could not see Slurm variables. |

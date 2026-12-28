@@ -52,6 +52,9 @@ limits on CPUs, memory and concurrent jobs per user.
   fail or take a default. Use `{x:path=x.csv}` or `{x:path:own}`.
 - **A script can overwrite work files.** Check `plan` for the names,
   including bare names in older templates. Extract in a separate directory.
+  A script that silently substitutes a default for a missing file can
+  still succeed. Use the supplied file arguments and check the inputs.
+  A whole path can exceed the filesystem limit even if each part fits.
 - **A name that is visible but irrelevant** cannot be claimed separately. With
   `{x:path:own}`, a cover with `--ignore` ignores the contents too, so do not use it
   for this. Use `{x:path=NAME}` if the program can do without the real name.
@@ -135,6 +138,9 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Successful local commands** leave no batch archive. Use `show RESULT`
   for digests, `show OPERATION` for the current template and keep the
   original command in the study script.
+- **Earlier failure reports** can lack the work file names. The collector
+  returns the archived report as saved. For an old attempt, inspect the
+  task's `names` in the archived manifest.
 - **No history of edits.** Praxic knows where each result came from, but not what
   the graph looked like last week. Keep the study script in Git.
 - **No export** of a result with its evidence for someone else. Copy the study.
