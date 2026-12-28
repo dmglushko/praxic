@@ -465,6 +465,12 @@ those paths can change independently, so declare version information too.
 The submitting shell still supplies `PATH`, and the worker controls GPU
 visibility, thread limits, temporary storage and Slurm settings.
 
+On one node with one rank the command receives no `SLURM_*` variables,
+even inside an allocation. A missing `SLURM_JOB_ID` does not mean the run
+was local. For the actual job, inspect `run.job_id` and `run.partition` in
+`praxic --json show RESULT`. The worker passes Slurm variables to `srun`
+when launching several ranks or nodes. You cannot capture them with `--env`.
+
 Slurm jobs use the submitting Praxic installation even from a directory
 containing another checkout. Leave that installation in place. Workers record
 the settings they supplied in `praxic --json show RESULT` under `run.env`.
