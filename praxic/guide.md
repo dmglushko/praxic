@@ -8,7 +8,8 @@ a command. Commands print short text, or everything as JSON with
 Lost, or new to a study someone else made? `praxic status` says where it stands
 and what to do next.
 
-Using a compiled program? [Build the executable from source](#build-the-executable-from-source)
+Using C, C++ or another compiled language?
+[Build the executable from source](#build-the-executable-from-source)
 in the study so a reviewer can trace a result back to the code.
 
 ## Moving a study to this version
@@ -111,7 +112,9 @@ works the same.
 
 Several operations can share a template, and an operation can use results that do
 not exist yet. Declaring something again under the same name replaces it, so you
-can keep a study in a script and run the script repeatedly.
+can keep a study in a script and run the script repeatedly. Praxic refuses
+to add an input to a template already in use. If you need another input,
+such as a wrapper script, give the new template and its result fresh names.
 
 On shared storage, starting the CLI for every declaration can be slow.
 Open the study once and group the changes in one edit. Use `edit()` on the
@@ -205,8 +208,8 @@ all concurrent commands and the worker.
 ## Build the executable from source
 
 If you declare a prebuilt binary with `praxic file`, its bytes are an
-assumption. A trace stops there. To record which source produced it, make
-compilation one operation and pass its output to the next as the program.
+assumption. A trace stops there even if you also declare the source file.
+Make compilation one operation and pass its output to the next as the program.
 
 Try this in an empty directory with a C compiler called `cc`.
 
@@ -236,16 +239,81 @@ praxic read square-7
 praxic trace square-7
 ```
 
-`read` prints 49. In the trace, follow `square-7` to `square` and then to
-`square.c` and `compiler.txt`. Praxic makes the working copy executable
-when `{program:path}` is the first word of the command. Use the same
-`program=square` for more cases.
+`read` prints 49. Under `Steps`, follow `square-7` to the binary `square`
+and then to `square.c` and `compiler.txt`. To start at the binary, run
+`praxic trace square`. Use the same `program=square` for more cases.
 
 `-i compiler=` makes the version report count for reuse without passing it
 to the command. Refresh it when the compiler changes. The report alone
-cannot identify every installed header or library. For a larger project,
-declare the build script and a frozen source archive including the headers
-and build files. See [Using modules](#using-modules) for an example.
+cannot identify every installed header or library.
+
+### Check the build later
+
+Before editing the source, [copy the study and its inputs](#hand-over-and-combine).
+In the copy, check both results and inspect the two steps.
+
+```bash
+praxic verify && praxic check square square-7
+praxic trace square-7
+praxic show compile:square   # current compiler command and input names
+praxic show square.c         # current source path and digest
+praxic show square           # binary digest and inputs used to build it
+praxic show square-7         # result digest and program that ran
+```
+
+In this example, `run.inputs.source` for `square` shows the first 12 characters
+of the source digest. `check` compares the full digests.
+The full digest of `square` matches `run.program.digest` for `square-7`.
+
+The trace also lists `in-program` under `Recorded, but not declared as inputs`.
+That is the worker's name for its copy of `square`. Under `Steps` you can see
+that `square` is a declared input.
+
+The trace follows the current declarations. If you change `x * x` to
+`x * x * x`, it still names `square.c`. The stored copies pass `verify`
+and `read` still prints 49. But `check square square-7` identifies the
+changed source and reports `square` as `out of date` and `square-7` as `waiting`.
+
+### Capture stdout
+
+Suppose your C++ program takes no arguments and prints the answer. Start
+in a fresh directory with a copy of `energy.cpp`. Keep the `.cpp` extension
+in `{source:path=energy.cpp}` so the compiler sees it.
+
+In the C example, `{program:path}` comes first, so Praxic makes the working
+copy executable. Here Bash comes first. The wrapper must set execute
+permission itself to avoid `Permission denied`.
+
+```bash
+c++ --version > compiler.txt
+praxic init
+praxic file energy.cpp
+praxic file compiler.txt
+praxic template compile 'c++ -O2 {source:path=energy.cpp} -o {binary}' -i compiler= -o binary
+praxic use compile -i source=energy.cpp -i compiler=compiler.txt -o binary=energy
+
+cat > capture.sh <<'EOF'
+set -e
+chmod u+x "$1"
+exec "./$1" > "$2"
+EOF
+praxic file capture.sh
+praxic template capture 'bash {wrapper:path} {program:path} {out}' -o out
+praxic use capture -i wrapper=capture.sh -i program=energy -o out=energy-total
+praxic run energy-total
+praxic read energy-total
+praxic trace energy-total
+```
+
+In `praxic show energy-total`, `run.program` describes Bash. Follow `energy`
+in the trace to its build.
+
+For a local `#include "stats.hpp"`, declare `praxic file stats.hpp` before
+the build and add `-i header=stats.hpp` to both `template compile` and
+`use compile`. The first sets the name the compiler sees and the second
+supplies the file. For a larger project, declare the build script and a
+frozen source archive including the headers and build files.
+See [Using modules](#using-modules) for an example.
 
 ## What is up to date?
 
@@ -318,6 +386,8 @@ If `trace` lists the executable as an assumption, the study records which
 binary ran. To follow the trace to the source, [record the build](#build-the-executable-from-source).
 If another study already built it, [import that study](#hand-over-and-combine)
 and use its prefixed result name as the program input.
+If the trace reaches the source, [check the build](#check-the-build-later)
+to see whether the source still matches.
 
 To identify a Slurm job, follow the trace to the output of the cluster
 command. Run `praxic --json show RESULT` on that output. Look for
@@ -506,6 +576,8 @@ and `sacct -X -S YYYY-MM-DD -o JobID,JobName%60,State` from the submission
 date. Accounting can lag. Retry collection first. Only if you have established
 that no job can still start or run, use `praxic collect BATCH --confirm-ended`.
 This releases the reservation and preserves any results and logs.
+If Slurm rejected a memory request, [revise it](#revising-a-memory-request)
+before resubmitting the same targets. Keep the operation and output names.
 
 ### Revising a memory request
 
@@ -519,12 +591,14 @@ the [recovery steps](#recovering-an-interrupted-submission) before retrying.
 If only the job size needs changing, adjust `submit --cores` or `--memory`.
 Keep enough for the largest command and leave headroom for the worker.
 
-If the command's reservation was wrong, repeat the full `study.template()`
-call with the **same name** and the corrected `resources`. This updates all
-operations using that template. Check `study.template_spec("solve")["resources"]`
-for a template named `solve`, then plan and submit the original targets.
-There is no need to call `study.use()` again. A new operation claiming the
-same output would get an `already produced by` error.
+If the command's reservation was wrong, repeat the full `praxic template`
+command with the **same name** and a corrected `-r memory=AMOUNT`. In Python
+repeat `study.template()` with the corrected `resources`. This updates all
+operations using that template. For a template named `solve`, check
+`praxic show solve` or `study.template_spec("solve")["resources"]`, then
+plan and submit the original targets. There is no need to repeat `use`.
+A new operation claiming the same output would get an `already produced by`
+error.
 
 ### Job sizes and shared studies
 

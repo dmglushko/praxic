@@ -142,6 +142,10 @@ limits on CPUs, memory and concurrent jobs per user.
 - **`verify` checks the whole study.** To review one target, run `check TARGET`
   for freshness and `trace TARGET` for its inputs. Checking stored copies
   still requires `verify` without a target.
+- **A declared executable can appear under `Recorded, but not declared as inputs`.**
+  This section lists every program the worker launched, including binaries
+  built in the study. Follow the binary under `Steps` and
+  [check the build](../praxic/guide.md#check-the-build-later).
 - **Predictions and notes** declared as inputs count for reuse. Keep a
   frozen copy in each study. Adding later notes to a shared source can put
   every earlier result that used it out of date.

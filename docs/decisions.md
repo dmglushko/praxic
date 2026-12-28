@@ -376,6 +376,10 @@ Remove an entry when it is decided, and add a decision if it needs one.
   differ from the one used. Decide what to retain from each successful
   local execution first. Until then keep scripts in Git and inspect
   `show RESULT`, `show OPERATION` and `collect BATCH` together.
+  When revisiting traces, distinguish the program the worker launched
+  from the inputs the operation declares. A fresh reader saw the same
+  binary under both `Steps` and `Recorded, but not declared as inputs`.
+  For now [compare the two digests](../praxic/guide.md#check-the-build-later).
 - **Repeated CLI startup** (2026-12-28). Eleven short invocations took
   about 40 seconds on shared storage. Measure startup and file access on
   comparable declarations before optimizing. Use one Python study and
@@ -393,13 +397,15 @@ Remove an entry when it is decided, and add a decision if it needs one.
   a flag. A dry run could suggest a preview of what would be written.
   Revisit the name at the next Python API revision. Both steps already work
   separately, as shown in the [guide](../praxic/guide.md#storage).
-- **Partition memory limits** (2026-12-28). Two requests above the site's
+- **Partition memory limits** (2026-12-28). Requests above the site's
   per-CPU limit left unconfirmed batches. Consider checking the rounded
   request against a limit supplied for the partition before calling Slurm.
   Limits vary by site, and guessing from unfamiliar error messages risks
   releasing work that Slurm accepted. Until we have a reliable source for
   the limit, [check the request and recover the batch](../praxic/guide.md#revising-a-memory-request)
-  before retrying.
+  before retrying. Two agents ran into `already produced by` on retry.
+  Consider pointing to the same instructions in the recovery message
+  once the batch is resolved.
 - **Combined memory use** (2026-12-27). Several compiler processes can exceed a
   reservation based on a single process. Revisit when workers can reliably
   isolate each operation in its own memory accounting group on the cluster.
