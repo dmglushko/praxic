@@ -356,6 +356,12 @@ CLI starts streaming progress while the study is changing.
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
+- **Replacing an operation with results** (2026-12-28). Should Praxic warn
+  when a declaration replaces an operation that has results? Reusing
+  `--name` with a different template and outputs removed the old output
+  names in a probe. Repeating declarations is also how study scripts make
+  intentional changes. Until we can distinguish the cases, choose a new
+  operation name as well as new output names to keep both sets of results.
 - **Run notes, proposal only** (2026-12-28). A later prediction added to a
   shared file put 38 earlier GPU results out of date. For now freeze one
   copy per study. Should a researcher also be able to attach a note to a
@@ -385,13 +391,26 @@ Remove an entry when it is decided, and add a decision if it needs one.
   separate inputs when a human will check the evidence.
 - **Reviewing a run** (2026-12-28). Judges want command lines and digests
   in traces and an easier way to audit a batch. A current template can
-  differ from the one used. Decide what to retain from each successful
-  local execution first. Until then keep scripts in Git and inspect
+  differ from the one used. Replacing a program with a later build of
+  identical bytes also changes where a trace leads. Decide whether to
+  keep the original input names alongside the contents for each run.
+  Until then keep scripts in Git, copy the study before editing and inspect
   `show RESULT`, `show OPERATION` and `collect BATCH` together.
 - **Repeated CLI startup** (2026-12-28). Eleven short invocations took
   about 40 seconds on shared storage. Measure startup and file access on
   comparable declarations before optimizing. Use one Python study and
-  group declarations in `with study.edit():` in the meantime.
+  group declarations in `with study.edit():` in the meantime. Outside the
+  edit, [collect, check and save in one process](../praxic/guide.md#collect-check-and-save-in-one-process).
+- **Literal text in Python** (2026-12-28). A solver agent expected a
+  string bound to a value argument to pass through as text. Consider a
+  hint on missing inputs to `use` and `clone`. The same lookup error can
+  mean a typo elsewhere. Until we can target the hint, pass literal
+  strings as `praxic.Text(value)`.
+- **Empty command logs** (2026-12-28). A script redirected its own
+  diagnostic and deleted it on failure. Consider pointing to the exact
+  log file and suggesting a check of redirects and traps. Many commands
+  fail silently for other reasons. Until then inspect `logs/` in the
+  reported archive and copy diagnostics to stderr before cleanup.
 - **Pending work in a plan** (2026-12-28). A solver agent saw a build in
   `plan` that a worker had already started. Consider showing
   which batch holds each operation. A reservation can outlast the job,

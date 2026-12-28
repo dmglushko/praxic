@@ -42,6 +42,9 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## Describing work
 
+- **Python strings in `use` and `clone`** name data. Even for a
+  `{port:value}` argument, a missing name gives a lookup error. Use
+  `praxic.Text(value)` for literal text.
 - **Wrong claims** are not detected. If two runs differ only in an ignored input and
   give different results, Praxic does not say so. Compare them yourself with
   `praxic run NAME --fresh` before you rely on such a claim.
@@ -84,6 +87,11 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## Running work
 
+- **Repeated CLI startup** can be slow on shared storage. Open a study
+  once in Python to [collect, check and save](../praxic/guide.md#collect-check-and-save-in-one-process).
+- **Empty failure logs** can result from a script redirecting its own
+  diagnostics. Look under `logs/` in the reported archive and check
+  redirects and cleanup traps. Praxic cannot recover a deleted log.
 - **`plan` does not mark pending work.** A build can still appear in the
   plan until you collect its result. Find the batch with `praxic status`,
   run `praxic --json collect BATCH` and plan again after collection.
@@ -140,6 +148,9 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## The record
 
+- **Reusing an operation name** replaces the old operation without warning.
+  Its previous results can lose their names. To keep them, use fresh output
+  names and a new `--name` or omit `--name` and let Praxic choose one.
 - **`verify` checks the whole study.** To review one target, run `check TARGET`
   for freshness and `trace TARGET` for its inputs. Checking stored copies
   still requires `verify` without a target.
@@ -152,8 +163,10 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Earlier failure reports** can lack the work file names. The collector
   returns the archived report as saved. For an old attempt, inspect the
   task's `names` in the archived manifest.
-- **No history of edits.** Praxic knows where each result came from, but not what
-  the graph looked like last week. Keep the study script in Git.
+- **No history of edits.** Runs identify inputs by their contents and
+  ports. Linking an identical later build can change the source shown in
+  a trace while the result stays current. Keep the study script in Git
+  and [copy the study before changing it](../praxic/guide.md#check-the-build-later).
 - **No self-contained export** of a result or study with its evidence.
   Copy the study and any external files listed in `praxic --json verify`.
   Preserve relative paths, including sibling directories.

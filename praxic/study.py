@@ -228,7 +228,8 @@ class Study(Graph):
                 used = {_slot(ports, p) for p in op["inputs"]}, op["outputs"].keys()
                 if used[0] != ports.keys() or not used[1] <= outputs.keys():
                     raise Error(f"{op['name']!r} uses other inputs or outputs of {name!r}. "
-                                "Use a new template name and new output names to keep the existing results")
+                                "Use a new template name and new output names to keep the existing results. "
+                                "If you set --name, choose a new operation name too.")
             spec = {"argv": argv, "inputs": ports, "files": files, "outputs": outputs, "resources": resources}
             if environment:
                 spec["env"] = environment
@@ -1279,6 +1280,10 @@ class Study(Graph):
 
     def save(self, folder, names=None, *, check=False):
         """Write results as ordinary files, or ``check`` files written earlier.
+
+        Relative folders start at the study directory. To use the caller's
+        working directory, pass an absolute path such as ``Path("raw").resolve()``.
+        Both modes return the destination in ``report["folder"]``.
 
         ``names`` lists data, or maps data to file names. By default all
         results of commands are saved under their own names.

@@ -132,14 +132,14 @@ class WorkFiles(StudyCase):
         s.value("source", "first")
         s.value("extra", "second")
         s.template("review", "cp item {out}", inputs={"x": "item"}, outputs=["out"])
-        s.use("review", inputs={"x": "source"}, outputs={"out": "summary"})
+        s.use("review", name="original", inputs={"x": "source"}, outputs={"out": "summary"})
         s.run("summary")
         files = {"x": "item", "y": "extra"}
-        with self.assertRaisesRegex(Error, "review:summary.*new template name.*new output"):
+        with self.assertRaisesRegex(Error, "original.*new template name.*new output.*--name.*new operation name"):
             s.template("review", "cp extra {out}", inputs=files, outputs=["out"])
         s.template("expanded", "cp extra {out}", inputs=files, outputs=["out"])
-        s.use("expanded", inputs={"x": "source", "y": "extra"}, outputs={"out": "updated"})
-        self.assertEqual(s.run()["ran"], ["expanded:updated"])
+        s.use("expanded", name="again", inputs={"x": "source", "y": "extra"}, outputs={"out": "updated"})
+        self.assertEqual(s.run()["ran"], ["again"])
         self.assertEqual(s.read("summary"), b"first")
         self.assertEqual(s.read("updated"), b"second")
 

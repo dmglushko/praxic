@@ -79,9 +79,11 @@ A **template** says how to run something, as you would type it in a terminal.
 `praxic use` creates a real operation from it. `name=data` uses existing data and
 `name:=json` makes new data with these contents. For text, quote the JSON
 string inside the shell argument. For example, `-i 'device:="RTX 3050"'`
-gives the operation its own text. In Python write
-`inputs={"device": praxic.Text("RTX 3050")}`. Both `use` and `clone` accept
-this form. A clone gets its own copy of an inline value. A named input
+gives the operation its own text. In Python a plain string names existing
+data, even for `{device:value}`. If you see `There is no data named` and
+meant literal text, write `inputs={"device": praxic.Text("RTX 3050")}`.
+Both `use` and `clone` accept this form. A clone gets its own copy of an
+inline value. A named input
 such as `-i device=model` stays shared. Praxic refuses to overwrite an unrelated
 source named `operation.device`. Choose another operation name or name the input
 explicitly. Format 9 did not record which inputs were inline. Cloning an old
@@ -115,6 +117,9 @@ not exist yet. Declaring something again under the same name replaces it, so you
 can keep a study in a script and run the script repeatedly. Praxic refuses
 to add an input to a template already in use. If you need another input,
 such as a wrapper script, give the new template and its result fresh names.
+If you set `--name`, choose a new operation name too. In Python the same
+applies to `name=` in `study.use()`. Reusing an operation name replaces
+that operation and can remove the old result names.
 
 On shared storage, starting the CLI for every declaration can be slow.
 Open the study once and group the changes in one edit. Use `edit()` on the
@@ -249,7 +254,8 @@ cannot identify every installed header or library.
 
 ### Check the build later
 
-Before editing the source, [copy the study and its inputs](#hand-over-and-combine).
+After the run, before editing the source or changing any inputs,
+[copy the study and its inputs](#hand-over-and-combine).
 In the copy, check both results and inspect the two steps.
 
 ```bash
@@ -267,12 +273,19 @@ The full digest of `square` matches `run.program.digest` for `square-7`.
 
 When the program matches a build visible under `Steps`, the trace lists
 only the machine for that run under `Recorded, but not declared as inputs`.
-The compiler still appears there. A prebuilt program also appears there,
-as does a program whose build you left out with `--levels 1`.
+The compiler still appears there. If the program input is currently a
+prebuilt file, its path and digest appear too. The same applies if you
+left the build out with `--levels 1`.
 If the command's recipe has changed, the trace keeps the recorded program
 path and digest. The new template may give that path to another input.
 
-The trace follows the current declarations. If you change `x * x` to
+**The trace follows the current declarations.** A run records the bytes
+used at each input. If you replace a prebuilt program with a later build
+that produces identical bytes, the result stays current and the trace now
+leads to that build. The digest alone cannot tell you which build supplied
+the program at the time. Keep the original declarations with the copy.
+
+If you change `x * x` to
 `x * x * x`, it still names `square.c`. The stored copies pass `verify`
 and `read` still prints 49. But `check square square-7` identifies the
 changed source and reports `square` as `out of date` and `square-7` as `waiting`.
@@ -555,8 +568,10 @@ An empty answer says nothing about earlier jobs.
 - The final report names its `archive` at `.praxic/history/BATCH`. It holds
   `report.json`, the manifest, worker results and full logs in `logs/`.
   Command logs start with the task's zero-based index in the manifest.
-  Failed local runs also keep an archive. `clean` leaves these directories
-  alone. Move them elsewhere when space is tight.
+  Failed local runs also keep an archive. If a log is empty, check whether
+  the script redirected its errors to a temporary file. A shell trap may
+  have deleted it. Send diagnostics to stderr before removing the file.
+  `clean` leaves archives alone. Move them elsewhere when space is tight.
 - `run` and `submit` collect automatically. If that reveals an ended batch
   with problems, the command stops before starting new work. Inspect it with
   `praxic collect BATCH`, then retry. Check the current graph with
@@ -566,6 +581,30 @@ An empty answer says nothing about earlier jobs.
   any of them. A failure and an uncertain submission can appear together.
   If printing the report is interrupted, the next `collect`, `run` or
   `submit` reports the archived failure again.
+
+### Collect, check and save in one process
+
+On shared storage, you can avoid three CLI starts by opening the study
+once. Save this as `export.py` and run `python3 export.py BATCH` from the
+study directory with the batch ID from `submit`. Replace the result names
+with your own. The script stops before writing if work is outstanding,
+an earlier failure needs attention or a selected result is out of date.
+
+```python
+import sys
+import praxic
+
+with praxic.open_study(".") as study:
+    reports = study.collect(sys.argv[1])
+    for batch in reports.values():
+        if batch["running"] or batch["failed"] or batch["blocked"] or batch["unfinished"]:
+            raise SystemExit(reports)
+    names = ["summary.json", "plot"]
+    check = study.check(*names)
+    if not check["current"]:
+        raise SystemExit(check["problems"])
+    print(study.save("results", names)["folder"])
+```
 
 ### Recovering an interrupted submission
 
@@ -740,6 +779,9 @@ IDs and, when Slurm provides them, the actual partition and job ID.
 
 For a comparison, make the model, slice profile, toolchain and repetition
 inputs. Check the actual hardware against those inputs inside the benchmark.
+A command with one rank on one node can run on a cluster without seeing
+`SLURM_JOB_ID`. If you only check the device when that variable is set,
+you can skip the check on a real GPU job.
 A partition can contain different devices, and a device ID can change between
 allocations. Name separate outputs for separate measurements. To test a
 repeat without keeping both names, use
