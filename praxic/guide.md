@@ -486,6 +486,32 @@ was local. For the actual job, inspect `run.job_id` and `run.partition` in
 `praxic --json show RESULT`. The worker passes Slurm variables to `srun`
 when launching several ranks or nodes. You cannot capture them with `--env`.
 
+For a wrapper shared between a laptop and a cluster, check for the
+module setup script before loading libraries. Testing `SLURM_JOB_ID` here
+can skip the load and leave a single-rank command without its libraries.
+Use `OMP_NUM_THREADS` for the cores reserved for this command per rank.
+The worker can have more cores.
+
+For example, declare `bash {wrapper:path} {exe:path} {result}` for a program
+that accepts `--threads` and writes to stdout. This wrapper assumes only
+the cluster has this setup script and the laptop already has the libraries.
+Adapt the path and module names to your installation.
+
+```bash
+set -e
+threads=$OMP_NUM_THREADS
+if [[ -r /etc/profile.d/modules.sh ]]; then
+    source /etc/profile.d/modules.sh
+    module load 2025 gcc/13.3.0 cuda/12.9
+fi
+export OMP_NUM_THREADS="$threads"
+chmod u+x "$1"
+exec "./$1" --threads "$threads" > "$2"
+```
+
+Declare the toolchain version as an input if it affects the result.
+Praxic tracks the wrapper's contents, but cannot see which modules it loaded.
+
 Slurm jobs use the submitting Praxic installation even from a directory
 containing another checkout. Leave that installation in place. Workers record
 the settings they supplied in `praxic --json show RESULT` under `run.env`.
