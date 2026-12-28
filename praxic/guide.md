@@ -97,6 +97,9 @@ Things to know about commands:
 - Absolute paths and installed libraries are not checked. Traces list the
   programs and machines under `environment_not_declared`.
 - Outputs are single files. Pack a directory into an archive.
+- If an archive passed as `{inputs:path}` contains `inputs/`, unpack it in a
+  separate directory or use `{inputs:path=stacks.tgz}` to keep `tar` from
+  replacing the file `inputs` with that directory.
 - **A command does not see what your file is called**, so you can rename it and
   nothing runs again. If the program looks at the ending, choose a name that has
   it: `{mesh:path=mesh.json}`. For an output that is `-o plot=plot.png`.
