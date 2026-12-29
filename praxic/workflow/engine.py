@@ -35,7 +35,7 @@ from ..store import Blobs, Error, argument, digest, dumps, hash_file
 from . import runner
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
-BATCH_FORMAT = 5
+BATCH_FORMAT = 6
 LEASE = 60  # seconds without a heartbeat before others take over
 POLL = 0.5  # seconds between checks for other workers' results and claims
 ATTEMPTS = 3  # starts of one command before a vanishing worker counts as a failure
@@ -82,6 +82,27 @@ def per_node(resources):
     return {**resources, "cores": resources["cores"] * resources["ranks"]}
 
 
+DIMENSIONS = ("cores", "memory", "gpus", "nodes")
+
+
+def missing(need, capacity):
+    return next((k for k in DIMENSIONS if need[k] > capacity[k]), None)
+
+
+def check_fit(tasks, capacities):
+    for task in tasks:
+        need = per_node(task["resources"])
+        reasons = []
+        for capacity in capacities:
+            key = missing(need, capacity)
+            if not key:
+                break
+            reasons.append(f"needs {need[key]} {key}, worker has {capacity[key]}")
+        else:
+            why = " or ".join(dict.fromkeys(reasons)) or "no eligible workers remain"
+            raise Error(f"{task['name']} {why}. Use praxic submit with larger workers")
+
+
 # Batches ----------------------------------------------------------------------
 
 
@@ -114,10 +135,10 @@ def entry(pool, number):
     return pool / "entries" / str(number)
 
 
-def close_slot(pool, number):
+def close_slot(pool, number, record=None):
     """Compete with an addition at exactly the position we saw empty."""
     try:
-        return _publish(entry(pool, number), {})
+        return _publish(entry(pool, number), record or {})
     except FileNotFoundError:
         # A conflicting link can be visible on the server while samefile
         # still sees a cached negative lookup. Never leave on that reply.
@@ -127,7 +148,11 @@ def close_slot(pool, number):
 def read_slot(pool, number):
     """An empty object closes admission. None means the slot is still open."""
     try:
-        return json.loads(entry(pool, number).read_bytes())
+        record = json.loads(entry(pool, number).read_bytes())
+        if not isinstance(record, dict) or ("departed" in record and (
+                len(record) != 1 or type(record["departed"]) is not int or record["departed"] < 0)):
+            raise Error(f"Invalid entry {number} in pool {pool.name}")
+        return record
     except FileNotFoundError:
         return None
 
@@ -189,18 +214,20 @@ def _result(path, task, reusable):
 
 
 def _confirm_absent(path):
-    """Only after Slurm workers have ended. A cached negative lookup can lie.
+    """Probe only after all possible publishers have ended. Cached misses can lie.
 
-    Creating a directory at this name must reach the server and cannot
-    replace a publication. Only the collector ever creates directories
-    here. A previous collector may have died before removing its probe.
+    Exclusive creation must reach the server. A previous probe may have
+    died before removing its directory, or two spares may check at once.
     """
     try:
         path.mkdir()
     except FileExistsError:
         if not path.is_dir():
             raise Error(f"Stale listing for results/{path.name}. Collect again when it is visible") from None
-    path.rmdir()
+    try:
+        path.rmdir()
+    except FileNotFoundError:
+        pass
 
 
 def results(batch, manifest=None, *, final=False):
@@ -425,7 +452,10 @@ class _Queue:
         for entry in os.scandir(self.batch / "results"):
             if entry.name.isdigit() and self.names[int(entry.name)] not in self.results:
                 task = self.tasks[self.names[int(entry.name)]]
-                result = _result(Path(entry.path), task, self.reusable)
+                try:
+                    result = _result(Path(entry.path), task, self.reusable)
+                except (IsADirectoryError, FileNotFoundError):
+                    continue  # another worker probing a lost supplier
                 self._accept(self.names[int(entry.name)], result)
 
     def _accept(self, name, result):
@@ -500,7 +530,10 @@ class _Queue:
 
     def _dispatch(self, pool, running, cpus, gpus, memory):
         """Start ready work and return the resources still free on this worker."""
-        for key, queue in list(self.ready.items()):
+        groups = list(self.ready.items())
+        if self.worker.slot is not None and gpus:
+            groups.sort(key=lambda group: -group[0][2])
+        for key, queue in groups:
             if not cpus or self.worker.stop:
                 break
             while queue and cpus and not self.worker.stop:
@@ -512,6 +545,9 @@ class _Queue:
                 if problem := self.worker._unfit(need):
                     # A match consumes no execution resources.
                     match = self._match(name)
+                    if not match and self.worker.slot is not None:
+                        queue.popleft()
+                        continue
                     result = match or {"status": "failed", "error": problem}
                     self._accept(name, self._finish(name, result))
                     queue.popleft()
@@ -724,7 +760,7 @@ class _Queue:
 
 
 class Worker(_Queue):
-    def __init__(self, batch, *, cores=None, memory=None, gpus=None, nodes=1, walltime=None):
+    def __init__(self, batch, *, cores=None, memory=None, gpus=None, nodes=1, walltime=None, slot=None):
         self.batch = Path(batch)
         self.blobs = Blobs(self.batch.parent.parent / "blobs")
         manifest = load(batch)
@@ -753,6 +789,19 @@ class Worker(_Queue):
         self.deadline = None if walltime is None else time.monotonic() + walltime
         self.id = secrets.token_hex(8)
         self.me = {"id": self.id, **_identity()}
+        self.gone = set()
+        self.slot = slot
+        if slot is not None:
+            self.capacities = json.loads((self.batch / "capacity.json").read_bytes())
+            self.capacity = self.capacities[slot]
+            self.me["slot"] = slot
+            if len(self.gpus) < self.capacity["gpus"]:
+                raise Error(f"Expected {self.capacity['gpus']} GPUs, saw {len(self.gpus)}")
+            self.gpus = self.gpus[:self.capacity["gpus"]]
+            self.total["gpus"] = len(self.gpus)
+            if key := missing(self.capacity, {**self.total, "nodes": nodes}):
+                raise Error(f"Worker has fewer {key} than requested")
+        self.mixed = slot is not None and self.capacities[-1]["kind"] > 1
         self.stop = False
         self._wake = threading.Event()
         self._stop_pipe = None
@@ -770,12 +819,72 @@ class Worker(_Queue):
             if not record:
                 self.closed = True
                 return
+            if "departed" in record:
+                self.gone.add(record["departed"])
+                self.next_slot += 1
+                continue
             folder = addition(self.batch, self.next_slot)
             # A network client may see the link before the directory.
             if not (folder / "results").is_dir():
                 return
             self.queues.append(_Queue(self, folder, _manifest(folder, record)))
             self.next_slot += 1
+
+    def _suppliers(self):
+        """Unstarted jobs may wait hours. Only positive evidence rules them out."""
+        for filename in ("ended.json", "refused.json"):
+            try:
+                record = json.loads((self.batch / filename).read_bytes())
+            except FileNotFoundError:
+                continue
+            if filename == "refused.json":
+                self.gone.update(range(record["slot"], len(self.capacities)))
+            else:
+                self.gone.update(map(int, record))
+        for path in (self.batch / "workers").iterdir():
+            if path.name.startswith("."):
+                continue
+            info = _claim_owner(path)
+            if "slot" in info and (info.get("left") or (
+                    info.get("host") == platform.node() and not _alive_here(info))):
+                self.gone.add(info["slot"])
+        return [size for i, size in enumerate(self.capacities) if i not in self.gone]
+
+    def _needed(self):
+        """Keep spares and downstream workers, including behind a queued parent."""
+        if not self.mixed:
+            return bool(self.queues)
+        suppliers = None
+        for queue in self.queues:
+            if not any(n not in queue.results and n not in queue.blocked and
+                       not missing(need, self.capacity) for n, need in queue.reservations.items()):
+                # A synchronous reuse may have unlocked another ready match.
+                if queue.ready:
+                    return True
+                continue
+            stalled = set()
+            for name, need in queue.reservations.items():  # parents first
+                if name in queue.results or name in queue.blocked:
+                    continue
+                if stalled and stalled.intersection(_parents(queue.tasks[name])):
+                    stalled.add(name)
+                    continue
+                if not missing(need, self.capacity):
+                    return True
+                if queue.open_parents[name]:
+                    continue
+                if queue._match(name):
+                    return True  # a synchronous reuse just unlocked this command
+                if suppliers is None:
+                    suppliers = self._suppliers()
+                if any(not missing(need, size) for size in suppliers):
+                    continue
+                try:
+                    _confirm_absent(queue.batch / "results" / str(queue.index[name]))
+                except Error:
+                    return True  # a publication is still on its way
+                stalled.add(name)
+        return False
 
     def _beat(self, count, **extra):
         path = self.batch / "workers" / self.id
@@ -825,8 +934,6 @@ class Worker(_Queue):
                         if now - last_poll > poll:
                             last_poll = now
                             self._receive()
-                            if self.queues:
-                                idle_until = None
                             for queue in self.queues:
                                 queue._refresh()
                                 for name in [n for n in queue.elsewhere if queue._abandoned(n)]:
@@ -874,7 +981,7 @@ class Worker(_Queue):
                                 self.queues = self.queues[turn:] + self.queues[:turn]
                             self.queues = [q for q in self.queues
                                            if len(q.results) + len(q.blocked) < len(q.tasks)]
-                            if running or self.queues or failures:
+                            if running or failures or self._needed():
                                 idle_until = None
                             elif self.closed:
                                 return
@@ -882,16 +989,17 @@ class Worker(_Queue):
                                 if idle_until is None:
                                     idle_until = time.monotonic() + self.idle_seconds
                                 if time.monotonic() >= idle_until:
-                                    if close_slot(self.batch, self.next_slot):
+                                    if self.mixed and len(self.gone) < len(self.capacities) - 1:
+                                        if close_slot(self.batch, self.next_slot, {"departed": self.slot}):
+                                            return
+                                    elif close_slot(self.batch, self.next_slot):
                                         return
                                     # An addition or close won. Poll again even
                                     # if our client still caches a missing entry.
                                     self._receive()
-                                    if self.closed and not self.queues:
-                                        return
-                                    if self.queues:
-                                        idle_until = None
+                                    if self.closed or self.queues:
                                         last_poll = 0
+                                    idle_until = time.monotonic() + poll
                         # A spare is the only recovery path if a long command loses
                         # its worker. Stay until completion, cancellation or walltime.
                         delay = last_poll + poll - time.monotonic()
@@ -909,13 +1017,17 @@ class Worker(_Queue):
                 finally:
                     for future in running:
                         future.exception()  # Never release a claim before its command stops.
-                    self._beat(beat + 1, left=True)
+                    reason = "walltime" if self.deadline and time.monotonic() >= self.deadline else (
+                        "interrupted" if self.stop else "finished")
+                    self._beat(beat + 1, left=True, reason=reason)
         finally:
             self._stop_pipe = None
             os.close(r_fd)
             os.close(w_fd)
 
     def _unfit(self, need):
+        if self.slot is not None:
+            return missing(need, self.capacity)
         if need["nodes"] > self.nodes:
             return f"Needs {need['nodes']} nodes, but the worker has {self.nodes}. Submit it to Slurm"
         for key, have in self.total.items():
@@ -956,10 +1068,20 @@ def work(batch, *, announce=None, **options):
 def main():
     parser = argparse.ArgumentParser(description="Work on a batch until nothing is left.")
     parser.add_argument("batch", type=Path)
-    for name in ("cores", "memory", "gpus", "nodes", "walltime"):
+    for name in ("cores", "memory", "gpus", "nodes", "walltime", "slot"):
         parser.add_argument(f"--{name}", type=int, default=1 if name == "nodes" else None)
     options = vars(parser.parse_args())
-    worker = Worker(options.pop("batch"), **options)
+    batch = options.pop("batch")
+    try:
+        worker = Worker(batch, **options)
+    except Error as exc:
+        if options["slot"] is not None:
+            identity = secrets.token_hex(8)
+            _publish(batch / "workers" / identity, {
+                **_identity(), "id": identity, "slot": options["slot"], "left": True,
+                "reason": f"Cannot start worker. {exc}",
+            })
+        raise SystemExit(str(exc)) from None
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1, signal.SIGHUP):
         signal.signal(number, lambda *_: worker.halt())
     worker.work()

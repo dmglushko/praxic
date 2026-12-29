@@ -73,6 +73,12 @@ def status(r):
     for pool, info in r["pools"].items():
         state = "cancelled" if info["cancelled"] else "closed" if info["closed"] else "open"
         yield f"Pool {pool} ({state}, idle wait {info['idle_seconds']} s): " + ", ".join(info["batches"])
+        for row in info.get("workers", []):
+            yield (f"  Kind {row['kind']} ({row['partition'] or 'default'}), job {row['job'] or '?'} "
+                   f"{row['state']}, {row['nodes']} nodes, {row['cores']} cores, "
+                   f"{row['memory']} MiB, {row['gpus']} GPUs per node, {row['minutes']} minutes")
+        for name, why in info.get("waiting", {}).items():
+            yield f"  {name}: {why}"
     for batch, states in r["operations"].items():
         counts = Counter(states.values())
         summary = ", ".join(f"{n} {state}" for state, n in sorted(counts.items()))
@@ -217,7 +223,7 @@ def _additions(report):
     summary = ", ".join(f"{n} {state}" for state, n in sorted(states.items()))
     yield f"Pool {report['pool']} has {len(parts)} added batches ({summary})."
     for name, part in parts.items():
-        if part["failed"] or part["blocked"] or "stopped" in part:
+        if part["failed"] or part["blocked"] or "stopped" in part or "waiting" in part:
             yield from plain({name: part})
 
 

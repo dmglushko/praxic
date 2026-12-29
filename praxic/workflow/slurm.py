@@ -2,6 +2,7 @@
 
 import json
 import os
+import platform
 import re
 import shlex
 import subprocess
@@ -89,6 +90,9 @@ def check_extra(extra):
     """These options affect how Praxic identifies jobs or checks reuse."""
     for flag in extra:
         key = flag.partition("=")[0]
+        if (flag.startswith(("-c", "-G", "-N", "-t")) or
+                key in ("--cpus-per-task", "--gpus", "--gpus-per-node", "--nodes", "--time")):
+            raise Error(f"Use cores, gpus, nodes and minutes directly instead of {flag}")
         if flag.startswith("-a") or key in ("--ar", "--arr", "--arra", "--array"):
             raise Error("Slurm job arrays are unsupported. Use --jobs for multiple workers")
         if flag.startswith("-J") or key == "--job-name":
@@ -127,25 +131,40 @@ def add_submission_details(batch, report):
                 report.setdefault("warnings", []).append(_revision_hint(request))
 
 
-def submit(
-    batch, *, jobs=1, minutes=60, cores=None, memory=None, gpus=None, nodes=None,
-    partition=None, account=None, qos=None, constraint=None, python=None, extra=(),
-):
-    """Queue ``jobs`` equal workers and return their Slurm IDs.
+def profiles(workers, **allocation):
+    """Keep automatic sizing for the shorthand. Explicit workers stand alone."""
+    supplied = {k: v for k, v in allocation.items() if v is not None}
+    if workers is None:
+        workers = [supplied]
+    elif supplied:
+        raise Error("Put all job options inside each --worker, including jobs and minutes")
+    elif not isinstance(workers, (list, tuple)) or not workers:
+        raise Error("Supply a nonempty list of workers")
+    result = []
+    for spec in workers:
+        if not isinstance(spec, dict):
+            raise Error("Each --worker must be a JSON object")
+        for key, value in spec.items():
+            if key in ("cores", "memory", "nodes", "gpus", "minutes", "jobs"):
+                minimum = 0 if key in ("gpus", "memory") else 2 if key == "minutes" else 1
+                if type(value) is not int or value < minimum:
+                    raise Error(f"Worker {key} must be a whole number of at least {minimum}")
+            elif key in ("account", "partition", "constraint", "qos", "python"):
+                if not isinstance(value, str) or not value or "\0" in value:
+                    raise Error(f"Expected text for worker {key}")
+            elif key == "extra":
+                if not isinstance(value, (list, tuple)) or not all(
+                        isinstance(v, str) and "\0" not in v for v in value):
+                    raise Error("Worker extra must be a list of Slurm arguments")
+                check_extra(value)
+            else:
+                raise Error(f"Unknown worker option {key!r}")
+        result.append(dict(spec))
+    return result
 
-    ``memory`` is in MiB per node. By default a job is as large as the largest
-    operation, with 2048 MiB per CPU if no memory was requested. ``extra``
-    passes further sbatch options. ``python`` is the interpreter on the nodes.
-    """
-    needs = [engine.per_node(t["resources"]) for t in engine.load(batch)["tasks"].values()]
-    size = {}
-    for key, given in (("cores", cores), ("memory", memory), ("gpus", gpus), ("nodes", nodes)):
-        amounts = [n[key] for n in needs]
-        size[key] = max(amounts) if given is None else given
-        if size[key] < max(amounts):
-            raise Error(f"An operation needs {max(amounts)} {key}, more than the {given} requested")
-    if minutes < 2 or jobs < 1:
-        raise Error("Request at least one job of two minutes")
+
+def _job(batch, size, *, minutes=60, partition=None, account=None,
+         qos=None, constraint=None, python=None, extra=()):
     # Pin a moving venv directory, preserving its bin/python symlink. With
     # -P the submission directory cannot shadow our package on PYTHONPATH.
     executable = Path(sys.executable)
@@ -183,37 +202,62 @@ def submit(
     ):
         if value:
             options.append(f"--{key}={value}")
+    capacity = {**size, "memory": budget or 0, "minutes": minutes, "partition": partition}
+    return capacity, worker, [*options, *extra]
+
+
+def submit(batch, *, profiles, automatic):
+    """Validate the entire plan before the first sbatch. IDs follow slot order."""
+    tasks = engine.load(batch)["tasks"].values()
+    defaults = dict(cores=1, nodes=1, gpus=0, memory=0)
+    if automatic:
+        needs = [engine.per_node(t["resources"]) for t in tasks]
+        defaults = {k: max(n[k] for n in needs) for k in defaults}
+    slots = []
+    for kind, profile in enumerate(profiles, 1):
+        options = dict(profile)
+        size = {k: options.pop(k, v) for k, v in defaults.items()}
+        jobs = options.pop("jobs", 1)
+        capacity, worker, flags = _job(batch, size, **options)
+        slots.extend([({**capacity, "kind": kind}, worker, flags)] * jobs)
+    capacities = [c for c, _, _ in slots]
+    engine.check_fit(tasks, capacities)
     source = Path(__file__).resolve().parents[2]
-    batch = Path(batch)
     known = jobs_of(batch)
-    engine._publish(batch / "capacity.json", {**size, "memory": budget or 0})
+    engine._publish(batch / "capacity.json", capacities)
     _save(batch / "jobs.json", known)
-    script = batch / "job.sh"
-    script.write_text(
-        f"#!/bin/sh\nexport PYTHONPATH={shlex.quote(str(source))}\nexec {shlex.join(worker)}\n"
-    )
     pending = batch / "submitting.json"
-    for _ in range(jobs):
+    for slot, (capacity, worker, options) in enumerate(slots):
+        script = batch / (f"job-{slot}.sh" if slot else "job.sh")
+        command = shlex.join([*worker, "--slot", str(slot)])
+        script.write_text(
+            f"#!/bin/sh\nexport PYTHONPATH={shlex.quote(str(source))}\nexec {command}\n"
+        )
         if (batch / "cancel").exists():
             raise Error(f"Batch {batch.name} was cancelled during submission")
         name = f"praxic-{batch.name}" + (f"-{len(known) + 1}" if known else "")
         # Only one request can be in flight. Its slot distinguishes a lost
         # reply from an interruption just after the ID was saved.
-        request = {"name": name, "slot": len(known), "cores": size["cores"], "memory": budget}
+        request = {"name": name, "slot": len(known), "cores": capacity["cores"], "memory": capacity["memory"] or None}
         _save(pending, request)
         try:
-            reply = _call("sbatch", "--parsable", *options, *extra, f"--job-name={name}", str(script))
+            reply = _call("sbatch", "--parsable", *options, f"--job-name={name}", str(script))
             if not re.fullmatch(r"[0-9]+(?:;[^;\s]+)?", reply.strip()):
                 raise _UnconfirmedReply("Unexpected reply from sbatch", reply)
         except _NotInstalled:
             pending.unlink()
             raise
         except _Rejected as exc:
-            if not known and any(os.listdir(batch / d) for d in ("workers", "results", "claims", "logs")):
+            reached = any(engine._claim_owner(path).get("slot") == slot
+                          for path in (batch / "workers").iterdir())
+            if reached or (not known and any(os.listdir(batch / d)
+                                             for d in ("workers", "results", "claims", "logs"))):
                 raise Error(f"{exc}. A worker reached the batch. Submission uncertain. "
                             f"Run praxic collect {batch.name}") from None
             # Earlier workers may still finish. Keep the original allocation
             # for their final report without leaving a pending submission.
+            request["reason"] = str(exc)
+            _save(pending, request)
             pending.rename(batch / "refused.json")
             raise _Rejected(f"{exc}. {_revision_hint(request)}") from None
         except Error as exc:
@@ -238,11 +282,12 @@ def jobs_of(batch):
 
 def _pending(batch, known):
     path = batch / "submitting.json"
-    if path.exists():
+    try:
         intent = json.loads(path.read_text())
-        if len(known) <= intent["slot"]:
-            return intent["name"]
-    return None
+    except FileNotFoundError:
+        return None
+    if len(known) <= intent["slot"]:
+        return intent["name"]
 
 
 def _sacct(option, value):
@@ -314,6 +359,115 @@ def status(batches, *, confirm_ended=False):
                     live[job] = state
         result[batch] = live, name, ended
     return result
+
+
+def workers(batch, departed, *, live=None, ended=None, submitting=False, pending=None):
+    """Combine the last queue observation and worker registrations by submission slot."""
+    if not (batch / "jobs.json").exists() or not (batch / "capacity.json").exists():
+        return []
+    capacities = json.loads((batch / "capacity.json").read_bytes())
+    if isinstance(capacities, dict):
+        return []  # Local run
+    ids = jobs_of(batch)
+    beats = {}
+    for path in (batch / "workers").iterdir():
+        if not path.name.startswith("."):
+            info = engine._claim_owner(path)
+            if "slot" in info:
+                beats[info["slot"]] = info
+    refused = batch / "refused.json"
+    refusal = json.loads(refused.read_bytes()) if refused.exists() else {}
+    if live is None:
+        pending = _pending(batch, ids)
+    states = {re.split(r"[_+]", j)[0]: state for j, state in (live or {}).items()}
+    try:
+        lost = json.loads((batch / "ended.json").read_bytes())
+    except FileNotFoundError:
+        lost = {}
+    if live is not None and not submitting:
+        # Remember terminal accounting even when a later poll forgets it.
+        updates = {}
+        for i, job in enumerate(ids):
+            info = beats.get(i)
+            if job not in states and not (info and engine._alive_here(info)):
+                updates[str(i)] = ended.get(job, lost.get(str(i), "ended"))
+        start = len(ids) + bool(pending)
+        updates.update({str(i): "not submitted" for i in range(start, len(capacities))
+                        if i != refusal.get("slot")})
+        if updates.items() - lost.items() and capacities[-1]["kind"] > 1:
+            lost.update(updates)
+            _save(batch / "ended.json", lost)
+    rows = []
+    for i, size in enumerate(capacities):
+        job = ids[i] if i < len(ids) else None
+        info = beats.get(i, {})
+        present = info and not info.get("left") and (
+            info["host"] != platform.node() or engine._alive_here(info))
+        if i in departed:
+            state = "departed"
+        elif info.get("left") and info.get("reason", "finished") != "finished":
+            state = info["reason"]
+            if str(i) in lost:
+                state += f" ({lost[str(i)]})"
+        elif str(i) in lost:
+            state = lost[str(i)]
+        elif info.get("left"):
+            state = info.get("reason", "ended")
+        elif job and ended and job in ended:
+            state = ended[job]
+        elif (job and live is not None and job not in states and not submitting
+              and not (present and info["host"] == platform.node())):
+            state = "ended"
+        elif present:
+            state = "working"
+        elif info:
+            state = "worker disappeared"
+        elif job:
+            state = states.get(job, "awaiting worker")
+        elif i == refusal.get("slot"):
+            state = "refused " + refusal.get("reason", "")
+        elif submitting:
+            state = "submitting"
+        elif pending and i == len(ids):
+            state = "unconfirmed"
+        else:
+            state = "not submitted"
+        rows.append(dict(size, job=job, state=state))
+    return rows
+
+
+def available(batch, departed):
+    live, pending, ended = status([batch])[batch]
+    rows = workers(batch, departed, live=live, pending=pending, ended=ended)
+    active = {re.split(r"[_+]", j)[0]: state for j, state in live.items()
+              if state.partition(" ")[0] not in ENDED}
+    return [row for row in rows if row["job"] in active and
+            row["state"] in ("working", active[row["job"]])]
+
+
+def waiting(manifest, operations, rows):
+    """Explain gaps without turning a queue snapshot into command failures."""
+    waiting = {}
+    cause = {}
+    for name, task in manifest["tasks"].items():
+        if operations[name] in ("finished", "failed", "blocked"):
+            continue
+        parent = next((p for p in engine._parents(task) if p in waiting), None)
+        if parent:
+            cause[name] = cause.get(parent, parent)
+            waiting[name] = f"Waiting for {cause[name]}. {waiting[cause[name]]}"
+            continue
+        need = engine.per_node(task["resources"])
+        fits = [row for row in rows if not engine.missing(need, row)]
+        if any(row["state"] == "working" for row in fits):
+            continue
+        details = ", ".join(dict.fromkeys(f"kind {r['kind']} {r['state']}" for r in fits))
+        waiting[name] = (f"No present worker fits. {details}. Check praxic collect. "
+                         "After the pool ends, submit unfinished targets again")
+    for name, twin in manifest["twins"].items():
+        if twin["of"] in waiting:
+            waiting[name] = waiting[twin["of"]]
+    return waiting
 
 
 def cancel(batch):

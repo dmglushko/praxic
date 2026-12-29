@@ -852,14 +852,18 @@ class Study(Graph):
                           if (op := self.producer(key))}
         return self.batches.settle(self._import, operations)
 
-    def submit(self, *targets, jobs=1, fresh=False, partition=None, idle_seconds=0, **allocation):
+    def submit(self, *targets, workers=None, fresh=False, idle_seconds=0, **allocation):
         """Run on Slurm. The project must be on a filesystem the nodes share.
 
         Each job is a worker that takes operations until none are left. Call
-        ``collect`` for the results. See ``slurm.submit`` for the options.
+        ``collect`` for the results. Pass job options directly for automatic
+        sizing or give explicit sizes, e.g. workers=[dict(cores=4), dict(gpus=1)].
         """
         _check_idle(idle_seconds)
-        slurm.check_extra(allocation.get("extra", ()))
+        profiles = slurm.profiles(workers, **allocation)
+        partition = ", ".join(dict.fromkeys(
+            p["partition"] for p in profiles if p.get("partition") and (workers is None or p.get("gpus"))
+        ))
         with ExitStack() as submitting:
             with self._batch_lock():
                 warnings = self._settle_batches(targets)
@@ -871,7 +875,7 @@ class Study(Graph):
                     return report
                 batch = self._batch(plan, partition=partition, idle_seconds=idle_seconds)
                 submitting.enter_context(self.batches.submission(batch))
-            ids = self.batches.submit(batch, jobs=jobs, partition=partition, **allocation)
+            ids = self.batches.submit(batch, profiles=profiles, automatic=workers is None)
         return {**report, "batch": batch.name, "pool": batch.name,
                 "operations": [op["name"] for op in plan["run"]], "jobs": ids}
 
@@ -904,13 +908,8 @@ class Study(Graph):
             self._restore_inputs(targets)
             if not names:
                 return {**report, "state": "current"}
-            for task in tasks:
-                need = engine.per_node(task["resources"])
-                for key, have in capacity.items():
-                    if need[key] > have:
-                        raise Error(f"{task['name']} needs {need[key]} {key}, but pool {pool} has {have}. "
-                                    "Use praxic submit with larger workers")
-        number = len(parts)
+            engine.check_fit(tasks, capacity)
+        number = parts.next_slot
         folder = engine.addition(root, number)
         self._write_batch(plan, commands, partition, folder=folder)
         self.batches.admit(root, folder, number)

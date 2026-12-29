@@ -89,9 +89,14 @@ class Batches:
                 parts = _parts(batch, snapshot=True)
                 active = (batch / "jobs.json").exists() or engine.busy(batch)
                 pools[batch.name] = _state(batch, parts)
+                rows = slurm.workers(batch, parts.departed, submitting=self._submitting(batch))
+                if rows:
+                    pools[batch.name]["workers"] = rows
                 for folder, manifest in parts.items():
                     results = engine.results(folder, manifest)
                     progress[folder.name] = _operations(folder, manifest, results, active, batch)
+                    if rows and (waiting := slurm.waiting(manifest, progress[folder.name], rows)):
+                        pools[batch.name].setdefault("waiting", {}).update(waiting)
             except FileNotFoundError:
                 if (batch / "manifest.json").exists():
                     raise
@@ -129,14 +134,15 @@ class Batches:
         if self._submitting(pool):
             raise Error(f"Still submitting {name}. Retry add after submission")
         if (pool / "jobs.json").exists():
-            live, _, _ = slurm.status([pool])[pool]
-            active = any(state.partition(" ")[0] not in slurm.ENDED for state in live.values())
+            available = slurm.available(pool, parts.departed)
         else:
             owner = engine._active(pool)
-            active = owner and engine._running(owner)
-        if not active or not (pool / "capacity.json").exists():
+            capacity = pool / "capacity.json"
+            available = ([json.loads(capacity.read_bytes())]
+                         if owner and engine._running(owner) and capacity.exists() else [])
+        if not available:
             raise Error(f"No live or pending worker for {name}. Collect it and submit again")
-        return pool, pools, json.loads((pool / "capacity.json").read_bytes())
+        return pool, pools, available
 
     def check_add(self, root, pools, upstream, requested, tasks, twins):
         """Check dependencies even if an old cached value could bypass a pending fresh run."""
@@ -166,8 +172,13 @@ class Batches:
         pool = self.pool(name)
         self._check_pool(pool)
         try:
-            number = len(_parts(pool))
-            closed = engine.close_slot(pool, number) or engine.read_slot(pool, number) == {}
+            number = _parts(pool).next_slot
+            while not (closed := engine.close_slot(pool, number)):
+                winner = engine.read_slot(pool, number)
+                if not winner or "departed" not in winner:
+                    closed = winner == {}
+                    break
+                number += 1
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise Error(f"Pool {name} needs attention: {exc}") from None
         if not closed:
@@ -183,7 +194,13 @@ class Batches:
                 if (os.path.samefile(folder / "manifest.json", slot)
                         or slot.read_bytes() == (folder / "manifest.json").read_bytes()):
                     return
-                closed = engine.read_slot(pool, number) == {}
+                winner = engine.read_slot(pool, number)
+                if winner and "departed" in winner:
+                    self._discard(folder)
+                    if recovering:
+                        return
+                    raise Error(f"A worker left {pool.name} during add. Retry add to check remaining capacity")
+                closed = winner == {}
             except OSError:
                 closed = False
             if not closed:
@@ -263,6 +280,8 @@ class Batches:
                 reports = {name: {**part, "running": full["running"] and bool(part["unfinished"]),
                                   "pool_running": full["running"], "closed": full["closed"],
                                   "job_ids": full["job_ids"], "jobs": full["jobs"]}}
+                if "workers" in full:
+                    reports[name]["workers"] = full["workers"]
                 if "archive" in full:
                     reports[name]["archive"] = full["archive"]
                 if any(batch != name for batch, _, _ in self._outstanding(parent, full)):
@@ -391,6 +410,15 @@ class Batches:
                 report = _pool_report(batch, batches[batch], bring_in, running,
                                       release=batch not in submitting and not pending)
                 report.update(jobs=live, job_ids=slurm.jobs_of(batch), running=running)
+                parts = batches[batch]
+                rows = slurm.workers(batch, parts.departed, live=live, ended=ended,
+                                     submitting=batch in submitting, pending=pending)
+                if rows:
+                    report["workers"] = rows
+                    for folder, manifest in parts.items():
+                        part = report if folder == batch else report["additions"][folder.name]
+                        if waiting := slurm.waiting(manifest, part["operations"], rows):
+                            part["waiting"] = waiting
                 if ended:
                     report["job_outcomes"] = ended
                     states = ", ".join(f"{j} {state}" for j, state in ended.items())
@@ -582,21 +610,34 @@ def _same_request(old, new, results):
             and set(new["wanted"]) <= set(old["wanted"]))
 
 
+class _Parts(dict):
+    """The accepted manifests and departures in one contiguous prefix."""
+
+    def __init__(self, pool):
+        super().__init__({pool: engine.load(pool)})
+        self.next_slot = 1
+        self.departed = set()
+
+
 def _parts(pool, *, snapshot=False):
-    parts = {pool: engine.load(pool)}
-    while record := engine.read_slot(pool, len(parts)):
-        folder = engine.addition(pool, len(parts))
-        parts[folder] = engine._manifest(folder, record)
-    if not snapshot and (engine.addition(pool, len(parts)) / "manifest.json").exists():
+    parts = _Parts(pool)
+    while record := engine.read_slot(pool, parts.next_slot):
+        if "departed" in record:
+            parts.departed.add(record["departed"])
+        else:
+            folder = engine.addition(pool, parts.next_slot)
+            parts[folder] = engine._manifest(folder, record)
+        parts.next_slot += 1
+    if not snapshot and (engine.addition(pool, parts.next_slot) / "manifest.json").exists():
         # Recovery already resolved any pending intent under the lock.
         # Never archive or reserve from a shorter, cached prefix.
-        raise Error(f"Missing entry {len(parts)} in pool {pool.name}. Retry collection when visible")
+        raise Error(f"Missing entry {parts.next_slot} in pool {pool.name}. Retry collection when visible")
     return parts
 
 
 def _state(pool, parts):
     return {"batches": [b.name for b in parts], "idle_seconds": parts[pool].get("idle_seconds", 0),
-            "closed": engine.read_slot(pool, len(parts)) == {}, "cancelled": (pool / "cancel").exists()}
+            "closed": engine.read_slot(pool, parts.next_slot) == {}, "cancelled": (pool / "cancel").exists()}
 
 
 def _imported(batch):
