@@ -143,8 +143,8 @@ def submit(
         size[key] = max(amounts) if given is None else given
         if size[key] < max(amounts):
             raise Error(f"An operation needs {max(amounts)} {key}, more than the {given} requested")
-    if len({n["nodes"] > 1 for n in needs}) > 1:
-        raise Error("Submit operations on several nodes separately from the others")
+    if any(n["nodes"] != size["nodes"] for n in needs):
+        raise Error("Each operation needs the same number of nodes as its worker. Submit different sizes separately")
     if minutes < 2 or jobs < 1:
         raise Error("Request at least one job of two minutes")
     # Pin a moving venv directory, preserving its bin/python symlink. With
@@ -194,6 +194,8 @@ def submit(
     )
     pending = batch / "submitting.json"
     for _ in range(jobs):
+        if (batch / "cancel").exists():
+            raise Error(f"Batch {batch.name} was cancelled during submission")
         name = f"praxic-{batch.name}" + (f"-{len(known) + 1}" if known else "")
         # Only one request can be in flight. Its slot distinguishes a lost
         # reply from an interruption just after the ID was saved.
@@ -207,6 +209,9 @@ def submit(
             pending.unlink()
             raise
         except _Rejected as exc:
+            if not known and any(os.listdir(batch / d) for d in ("workers", "results", "claims", "logs")):
+                raise Error(f"{exc}. A worker reached the batch. Submission uncertain. "
+                            f"Run praxic collect {batch.name}") from None
             # Earlier workers may still finish. Keep the original allocation
             # for their final report without leaving a pending submission.
             pending.rename(batch / "refused.json")
@@ -220,6 +225,9 @@ def submit(
         known.append(reply.strip().partition(";")[0])
         _save(batch / "jobs.json", known)
         pending.unlink()
+        if (batch / "cancel").exists():
+            cancel(batch)
+            raise Error(f"Batch {batch.name} was cancelled during submission")
     return known
 
 
@@ -271,17 +279,25 @@ def status(batches, *, confirm_ended=False):
         listed = _call("squeue", "--me", "--noheader", "--format=%i %T %j")
         for line in listed.splitlines():
             if line.strip():
-                job, state, *name = line.split(None, 2)
+                fields = line.split(None, 2)
+                if len(fields) < 2 or not fields[0].partition("_")[0].isdigit():
+                    raise Error(f"Unexpected reply from squeue: {line!r}")
+                job, state, *name = fields
                 queue[job] = state
                 if name:
                     names[job] = name[0]
+    visible = {j.partition("_")[0] for j in queue}
+    missing = {j for ids in jobs.values() for j in ids if j not in visible}
+    accounting = _outcomes(missing) if missing else {}
     result = {}
     for batch, ids in jobs.items():
         name = pending[batch]
         if name:
-            active = {j: queue[j] for j in names if names[j] == name}
+            active = {j.partition("_")[0]: queue[j] for j in names if names[j] == name}
             found = active or _accounting(batch, name)
             if len(found) == 1 and (active or next(iter(found.values())) in _ENDED):
+                if not active:
+                    accounting.update(found)
                 ids.extend(found)
                 _save(batch / "jobs.json", ids)
                 name = None
@@ -290,13 +306,35 @@ def status(batches, *, confirm_ended=False):
         # SBATCH_ARRAY_INX can turn a job into an array behind our back. Its
         # elements, listed like 41_0 or 41_[1-3], still own the batch.
         live = {j: state for j, state in queue.items() if j.partition("_")[0] in ids}
-        result[batch] = live, name
+        ended = {}
+        for job in ids:
+            if job in accounting:
+                state = accounting[job]
+                if state.partition(" ")[0] in _ENDED:
+                    ended[job] = state
+                else:
+                    live[job] = state
+        result[batch] = live, name, ended
     return result
 
 
 def cancel(batch):
-    known, pending = status([batch])[batch]
+    known, pending, _ = status([batch])[batch]
     if known:
         _call("scancel", *known)
     if pending:
         raise Error(f"Cancellation marked, but Slurm has not confirmed {pending}. Collect again later")
+
+
+def _outcomes(ids):
+    """Accounting may lag or be unavailable. Never let it hide a missing result."""
+    try:
+        listing = _call("sacct", "-nP", "-X", "-j", ",".join(ids), "-o", "JobIDRaw,JobName,State")
+    except Error:
+        return {}
+    states = {}
+    for line in listing.splitlines():
+        fields = line.split("|")
+        if len(fields) == 3 and fields[0] in ids:
+            states[fields[0]] = fields[2]
+    return states

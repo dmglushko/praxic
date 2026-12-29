@@ -1,8 +1,17 @@
 """Cross-process observations of the batch lifecycle, using only temporary studies."""
 
-from praxic import Error
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from unittest import mock
+
+from praxic import Error, open_study
 from praxic.workflow import engine
-from tests.workflow.helpers import SlurmCase
+from tests.workflow.helpers import SOURCE, SlurmCase
 
 
 class Lifecycle(SlurmCase):
@@ -10,6 +19,459 @@ class Lifecycle(SlurmCase):
         path = self.home / name
         path.write_text("#!/bin/sh\nset -e\n" + body + "\n")
         path.chmod(0o755)
+
+    def start(self, *args, code=None):
+        cmd = ["-c", code] if code else ["-m", "praxic", "--json", *args]
+        proc = subprocess.Popen([sys.executable, *cmd], cwd=self.root, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env={**os.environ, "PYTHONPATH": str(SOURCE)})
+        self.addCleanup(proc.communicate)
+        self.addCleanup(proc.kill)
+        return proc
+
+    def wait_for(self, condition):
+        until = time.monotonic() + 10
+        while not condition():
+            self.assertLess(time.monotonic(), until)
+
+    def test_local_progress_and_cancel_from_another_process(self):
+        started = self.root / "pid"
+        self.commands(f"case {{n:value}} in 1) exit 7;; 2) echo $$ > {started}; exec sleep 60;; esac; "
+                      "echo ok > {o}", 4)
+        self.study.clone("w2", name="also")
+        launcher = self.start("run", "--cores", "1")
+        self.wait_for(lambda: started.exists() and started.read_text())
+        batch, = self.study.status()["running"]
+        try:
+            progress = self.study.status()["operations"][batch]
+            self.assertEqual(progress, {"w0": "finished", "w1": "failed", "w2": "running",
+                                        "also": "running", "w3": "queued"})
+            self.assertEqual(self.study.collect(batch)[batch]["operations"], progress)
+            self.assertEqual(self.study.read("o0"), b"ok\n")
+        finally:
+            self.study.cancel(batch)
+            stdout, stderr = launcher.communicate(timeout=10)
+        self.assertEqual(launcher.returncode, 1, stderr)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(started.read_text()), 0)
+        final = self.study.collect(batch)[batch]
+        self.assertEqual(final["operations"]["also"], "unfinished")
+        self.assertIn("cancel", final["stopped"])
+        self.assertEqual(json.loads(stdout)["stopped"], final["stopped"])
+        self.assertEqual(self.study.read("o0"), b"ok\n")
+
+    def test_full_log_and_missing_log_are_explicit(self):
+        self.commands("echo first; head -c 5000 /dev/zero; echo last; exit 23; true > {o}", 1)
+        self.study.template("large", "true {x}", outputs=["x"], resources={"cores": 2})
+        self.study.use("large", name="big")
+        report = self.study.run(cores=1)
+        self.assertNotIn("first", report["failed"]["w0"]["log"])
+        log, = report["logs"]["w0"]
+        self.assertTrue((self.root / report["archive"] / log).read_bytes().startswith(b"first"))
+        self.assertEqual(report["logs"]["big"], [])
+
+    def test_dead_job_reports_accounting_and_worker_log(self):
+        self.commands("true > {o}", 1)
+        self.script("sbatch", "echo 45")
+        self.script("squeue", "")
+        self.script("sacct", "echo '45|job|TIMEOUT'")
+        name = self.study.submit()["batch"]
+        batch, = engine.batches(self.study.home)
+        (batch / "logs" / "slurm-45").write_text("worker stopped")
+        report = self.study.collect(name)[name]
+        self.assertEqual(report["operations"], {"w0": "unfinished"})
+        self.assertIn("TIMEOUT", report["stopped"])
+        self.assertIn("logs/slurm-45", report["worker_logs"])
+        self.assertEqual(self.study.collect(name)[name], report)
+
+    def test_bad_result_keeps_its_batch_and_imports_other_results(self):
+        self.commands("echo {n:value} > {o}", 2)
+        batch = self.batch()
+        engine.work(batch)
+        path = batch / "results" / "0"
+        original = path.read_bytes()
+        result = json.loads(original)
+        bad_input = json.dumps({**result, "inputs": {"n": 123}}).encode()
+        bad_reuse = json.dumps({"status": "reused", "run": 100000, "outputs": result["outputs"]}).encode()
+        for bad in (bad_input, bad_reuse, b'{', b'{}', b'{"status":"ran"}', b'{"status":"failed"}', b'null', b'\xff'):
+            with self.subTest(bad=bad):
+                path.write_bytes(bad)
+                report = self.study.collect(batch.name)[batch.name]
+                self.assertIn("results/0", report["failed"]["w0"]["error"])
+                self.assertNotIn("archive", report)
+                self.assertEqual(self.study.read("o1"), b"1\n")
+        path.write_bytes(original)
+        self.assertEqual(self.study.collect(batch.name)[batch.name]["ran"], ["w0", "w1"])
+
+    def test_failed_cancel_keeps_reservation_and_late_result(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "echo 11 RUNNING")
+        self.script("scancel", "echo refused >&2; exit 1")
+        name = self.study.submit()["batch"]
+        batch, = engine.batches(self.study.home)
+        original = engine._publish
+
+        def cancel_before_result(path, result):
+            if path.parent.name == "results":
+                with open_study(self.root) as other:
+                    with self.assertRaisesRegex(Error, "refused"):
+                        other.cancel(name)
+                    self.assertTrue(other.collect(name)[name]["running"])
+            return original(path, result)
+
+        with mock.patch.object(engine, "_publish", cancel_before_result):
+            engine.work(batch)
+        self.script("squeue", "")
+        self.assertEqual(self.study.collect(name)[name]["ran"], ["w0"])
+        self.assertEqual(self.study.read("o0"), b"ok\n")
+
+    def test_submitters_run_and_collect_while_a_reply_is_outstanding(self):
+        self.commands("echo {n:value} > {o}", 4)
+        self.study.clone("w0", name="also")
+        gate = self.root / "gate"
+        os.mkfifo(gate)
+        self.script("sbatch", f"""
+if mkdir {self.home}/first 2>/dev/null; then
+    read answer < {gate}
+    echo 11
+else
+    echo second >> {self.home}/calls
+    echo 12
+fi""")
+        self.script("squeue", "echo 11 PENDING; echo 12 PENDING")
+        first = self.start("submit", "o0", "also.o")
+        self.wait_for((self.home / "first").exists)
+        try:
+            another = self.start("submit", "o1")
+            local = self.start("run", "o2")
+            overlaps = [self.start("submit", "o0", "o3"), self.start("run", "also.o"),
+                        self.start("submit", "o0", "also.o"), self.start("run", "o0", "also.o")]
+            collectors = [self.start("collect") for _ in range(2)]
+            stdout, stderr = another.communicate(timeout=10)
+            self.assertEqual(another.returncode, 0, stderr)
+            second = json.loads(stdout)["batch"]
+            self.assertEqual(self.study.collect(second)[second]["jobs"], {"12": "PENDING"})
+            stdout, stderr = local.communicate(timeout=10)
+            self.assertEqual(local.returncode, 0, stderr)
+            for proc in overlaps:
+                _, stderr = proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, 2, stderr)
+            for proc in collectors:
+                stdout, stderr = proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, 1, stderr)
+                self.assertTrue(any(r.get("submitting") for r in json.loads(stdout).values()))
+            self.assertEqual((self.home / "calls").read_text(), "second\n")
+        finally:
+            gate.write_text("answer\n")
+            first.communicate(timeout=10)
+        self.assertEqual(first.returncode, 0)
+        self.assertEqual(self.study.read("o2"), b"2\n")
+
+    def test_independent_failure_does_not_stop_named_work_or_consume_notice(self):
+        self.commands("test {n:value} != 0 || exit 1; echo yes > {o}", 3)
+        bad = self.study._batch(self.study._plan("o0"))
+        engine.work(bad)
+        self.assertEqual(self.study.run("o1")["ran"], ["w1"])
+        self.study.batches.defer = True
+        self.study.collect(bad.name)
+        self.study.batches.defer = False
+        good = self.study.submit("o2")["batch"]
+        self.wait_for(lambda: not self.study.collect(good)[good]["running"])
+        self.assertEqual(list(self.study.collect(good)), [good])
+        self.assertIn(bad.name, self.study.collect())
+        self.assertEqual(self.study.collect(), {})
+
+    def test_lost_reply_for_array_element_keeps_the_whole_job_reserved(self):
+        self.commands("true > {o}", 1)
+        self.script("sbatch", "exit 1")
+        with self.assertRaisesRegex(Error, "uncertain"):
+            self.study.submit()
+        batch, = engine.batches(self.study.home)
+        self.script("squeue", f"echo 41_0 RUNNING praxic-{batch.name}")
+        self.assertTrue(self.study.collect()[batch.name]["running"])
+        self.script("squeue", "echo 41_1 PENDING")
+        self.assertTrue(self.study.collect()[batch.name]["running"])
+        with self.assertRaisesRegex(Error, "still working"):
+            self.study.submit()
+
+    def test_reject_incompatible_node_counts_before_queueing(self):
+        self.commands("echo hi > {o}", 1, nodes=2)
+        with self.assertRaisesRegex(Error, "nodes"):
+            self.study.submit(nodes=3)
+        self.assertFalse((self.home / "1.args").exists())
+
+    def test_malformed_queue_does_not_release_the_operation(self):
+        self.commands("echo hi > {o}", 1)
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "echo 11")
+        name = self.study.submit()["batch"]
+        with self.assertRaisesRegex(Error, "squeue"):
+            self.study.collect()
+        self.assertIn(name, self.study.status()["running"])
+
+    def test_collect_does_not_visit_each_old_archive(self):
+        history = self.study.home / "history"
+        old = history / "old"
+        old.mkdir(parents=True)
+        glob = Path.glob
+
+        def no_scan(path, *args, **kwargs):
+            self.assertNotEqual(path, history)
+            return glob(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "glob", no_scan):
+            self.assertEqual(self.study.collect(), {})
+
+    def test_collector_killed_on_both_sides_of_import_and_rename(self):
+        self.commands("test {n:value} = 0 || exit 1; echo ok > {o}", 2)
+        for point in ("before_import", "after_import", "before_rename", "after_rename"):
+            with self.subTest(point=point):
+                batch = self.study._batch(self.study._plan("o0", "o1", fresh=True))
+                engine.work(batch)
+                proc = self.start(code=f"""
+import os, signal, praxic
+from pathlib import Path
+study = praxic.open_study()
+def stop(where):
+    if where == {point!r}:
+        os.kill(os.getpid(), signal.SIGKILL)
+original_import, original_rename = study._import, Path.rename
+def interrupted_import(*args):
+    stop('before_import')
+    report = original_import(*args)
+    stop('after_import')
+    return report
+def interrupted_rename(path, dest):
+    stop('before_rename')
+    result = original_rename(path, dest)
+    stop('after_rename')
+    return result
+study._import, Path.rename = interrupted_import, interrupted_rename
+study.collect()
+""")
+                _, error = proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, -signal.SIGKILL, error)
+                report = self.study.collect()[batch.name]
+                self.assertIn("w1", report["failed"])
+                self.assertEqual(self.study.read("o0"), b"ok\n")
+                self.assertEqual(self.study.collect(), {})
+                self.assertEqual(self.study.collect(batch.name)[batch.name], report)
+
+    def test_accounting_says_job_still_active_even_though_queue_is_empty(self):
+        self.commands("echo hi > {o}", 1)
+        self.script("sbatch", "echo queued >> " + str(self.home / "calls") + "; echo 11")
+        self.script("squeue", "")
+        self.script("sacct", "echo '11|job|RUNNING'")
+        name = self.study.submit()["batch"]
+        self.assertTrue(self.study.collect()[name]["running"])
+        with self.assertRaisesRegex(Error, "still working"):
+            self.study.submit()
+        self.assertEqual((self.home / "calls").read_text(), "queued\n")
+
+    def test_launcher_killed_during_clean_up_leaves_no_half_batch(self):
+        self.commands("echo ok > {o}", 1)
+        proc = self.start(code="""
+import os, signal, shutil, praxic
+original = shutil.rmtree
+def interrupted(path, *args, **kwargs):
+    if (path / 'manifest.json').exists():
+        original(path / 'workers')
+        os.kill(os.getpid(), signal.SIGKILL)
+    return original(path, *args, **kwargs)
+shutil.rmtree = interrupted
+praxic.open_study().run()
+""")
+        _, error = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, -signal.SIGKILL, error)
+        self.assertEqual(self.study.read("o0"), b"ok\n")
+        self.assertEqual(self.study.collect(), {})
+
+    def test_kill_between_submission_steps(self):
+        self.commands("true > {o}", 1)
+        self.script("sbatch", f"echo call >> {self.home}/calls; echo 23")
+        self.script("sacct", "")
+        for point in ("registered", "intent", "reply", "saved", "cleared"):
+            with self.subTest(point=point):
+                self.script("squeue", "")
+                proc = self.start(code=f"""
+import os, signal, praxic
+from pathlib import Path
+from praxic.workflow import slurm
+def stop(stage):
+    if stage == {point!r}:
+        os.kill(os.getpid(), signal.SIGKILL)
+save, call, unlink = slurm._save, slurm._call, Path.unlink
+def write(path, value):
+    save(path, value)
+    stop('intent' if path.name == 'submitting.json' else 'saved' if value else 'registered')
+def request(*args):
+    reply = call(*args)
+    stop('reply')
+    return reply
+def remove(path, *args, **kwargs):
+    unlink(path, *args, **kwargs)
+    if path.name == 'submitting.json':
+        stop('cleared')
+slurm._save, slurm._call, Path.unlink = write, request, remove
+praxic.open_study().submit()
+""")
+                _, error = proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, -signal.SIGKILL, error)
+                batch, = engine.batches(self.study.home)
+                if point in ("reply", "saved", "cleared"):
+                    self.script("squeue", f"echo 23 PENDING praxic-{batch.name}")
+                report = self.study.collect()[batch.name]
+                if point != "registered":
+                    self.assertTrue(report["running"])
+                    with self.assertRaises(Error):
+                        self.study.submit()
+                    self.script("squeue", "")
+                    self.study.collect(batch.name, confirm_ended=True)
+        self.assertEqual((self.home / "calls").read_text().splitlines(), ["call"] * 3)
+
+    def test_worker_finishes_before_submit_returns(self):
+        self.commands("echo ok > {o}", 1)
+        gate = self.root / "gate"
+        os.mkfifo(gate)
+        self.script("sbatch", f"""
+for last do :; done
+sh "$last"
+touch {self.home}/done
+read answer < {gate}
+echo 21""")
+        self.script("squeue", "")
+        first = self.start("submit")
+        self.wait_for((self.home / "done").exists)
+        try:
+            batch, = self.study.status()["running"]
+            poll = self.study.collect(batch)[batch]
+            self.assertTrue(poll["running"])
+            self.assertTrue(poll["submitting"])
+            self.assertEqual(self.study.read("o0"), b"ok\n")
+        finally:
+            gate.write_text("answer\n")
+            first.communicate(timeout=10)
+        self.assertEqual(self.study.collect()[batch]["job_ids"], ["21"])
+
+    def test_failed_sibling_does_not_stop_a_new_child(self):
+        self.commands("test {n:value} != 0 || exit 1; echo ok > {o}", 2)
+        batch = self.batch()
+        engine.work(batch)
+        self.upper("o1", "later")
+        self.assertEqual(self.study.run("later")["ran"], ["make-later"])
+        self.assertIn("w0", self.study.collect()[batch.name]["failed"])
+
+    def test_cancel_during_submission_stops_later_requests(self):
+        self.commands("echo ok > {o}", 1)
+        gate = self.root / "gate"
+        os.mkfifo(gate)
+        self.script("sbatch", f"""
+echo call >> {self.home}/calls
+if mkdir {self.home}/first 2>/dev/null; then read answer < {gate}; fi
+echo 21""")
+        self.script("squeue", "")
+        first = self.start("submit", "--jobs", "3")
+        self.wait_for((self.home / "first").exists)
+        try:
+            batch, = self.study.status()["running"]
+            with self.assertRaisesRegex(Error, "marked"):
+                self.study.cancel(batch)
+        finally:
+            gate.write_text("answer\n")
+            first.communicate(timeout=10)
+        self.assertEqual((self.home / "calls").read_text(), "call\n")
+        self.assertIn("cancel", self.study.collect()[batch]["stopped"])
+
+    def test_worker_publication_outweighs_apparent_refusal(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", """
+for last do :; done
+sh "$last"
+echo 'sbatch: error: No such partition' >&2
+exit 1""")
+        self.script("squeue", "")
+        self.script("sacct", "")
+        with self.assertRaisesRegex(Error, "uncertain"):
+            self.study.submit()
+        batch, = self.study.collect().values()
+        self.assertIn("unconfirmed", batch)
+        self.assertEqual(self.study.read("o0"), b"ok\n")
+
+    def test_status_skips_reading_nonclaim_inputs(self):
+        self.commands("echo hi > {o}", 10)
+        self.study.claim("unsupported", "An assumption")
+        original = self.study.contents
+
+        def claims_only(row):
+            self.assertEqual(row["kind"], "claim")
+            return original(row)
+
+        with mock.patch.object(self.study, "contents", claims_only):
+            claim, = self.study.status()["unsupported_claims"]
+            self.assertEqual(claim["name"], "unsupported")
+
+    def test_interrupted_report_is_visible_from_status(self):
+        self.commands("exit 7; echo ok > {o}", 1)
+        batch = self.batch()
+        engine.work(batch)
+        self.study.batches.defer = True
+        self.study.collect()
+        self.assertIn(f"praxic collect {batch.name}", self.study.status()["next"])
+        self.study.batches.acknowledge()
+        self.assertNotIn(f"praxic collect {batch.name}", self.study.status()["next"])
+
+    def test_dead_worker_does_not_leave_a_running_claim_in_status(self):
+        self.commands(f"echo $$ > {self.root}/pid; exec sleep 60; echo hi > {{o}}", 1)
+        launcher = self.start("run")
+        pid = self.root / "pid"
+        self.wait_for(lambda: pid.exists() and pid.read_text())
+        launcher.kill()
+        launcher.wait(timeout=10)
+        try:
+            batch, = self.study.status()["running"]
+            self.assertEqual(self.study.status()["operations"][batch]["w0"], "unfinished")
+            report = self.study.collect(batch)[batch]
+            self.assertIn("No workers", report["stopped"])
+            self.assertTrue(report["logs"]["w0"])
+        finally:
+            try:
+                os.kill(int(pid.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def test_collection_text_distinguishes_empty_and_missing_logs(self):
+        self.commands("exit 7; echo ok > {o}", 1)
+        self.study.template("large", "true {x}", outputs=["x"], resources={"cores": 2})
+        self.study.use("large", name="big")
+        batch = self.batch()
+        engine.work(batch, cores=1)
+        proc = subprocess.run([sys.executable, "-m", "praxic", "collect", batch.name], cwd=self.root,
+                              capture_output=True, text=True, timeout=10,
+                              env={**os.environ, "PYTHONPATH": str(SOURCE)})
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertRegex(proc.stdout, r"w0: logs/[0-9]+-")
+        self.assertIn("big: No command log", proc.stdout)
+
+    def test_stale_listing_cannot_hide_a_published_result_at_archive(self):
+        self.commands("echo saved > {o}", 1)
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "echo 11 RUNNING")
+        name = self.study.submit()["batch"]
+        self.assertEqual(self.study.collect()[name]["unfinished"], ["w0"])
+        batch, = engine.batches(self.study.home)
+        engine.work(batch)
+        self.script("squeue", "")
+        listing = os.listdir
+
+        def stale(path):
+            return [] if path == batch / "results" else listing(path)
+
+        with mock.patch.object(os, "listdir", stale):
+            with self.assertRaisesRegex(Error, "results/0"):
+                self.study.collect()
+        self.assertTrue(batch.exists())
+        self.assertEqual(self.study.collect()[name]["ran"], ["w0"])
+        self.assertEqual(self.study.read("o0"), b"saved\n")
 
     def test_changed_input_stays_reserved_and_an_older_poll_cannot_undo_newer_reuse(self):
         self.commands("echo {n:value} > {o}", 2)
@@ -28,3 +490,29 @@ class Lifecycle(SlurmCase):
         self.study.value("w0.n", 2)
         self.study.collect(name)
         self.assertEqual(self.study.run_of("o0")["id"], newer)
+
+    def test_live_batch_failure_leaves_unrelated_targets_alone(self):
+        self.commands("test {n:value} != 0 || exit 1; echo ok > {o}", 3)
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "echo 11 RUNNING")
+        name = self.study.submit("o0")["batch"]
+        batch, = engine.batches(self.study.home)
+        engine.work(batch)
+        self.assertIn("w0", self.study.collect(name)[name]["failed"])
+        self.assertEqual(self.study.run("o1")["ran"], ["w1"])
+        self.script("sbatch", "echo 12")
+        self.assertEqual(self.study.submit("o2")["jobs"], ["12"])
+        self.assertIn("w0", self.study.collect(name)[name]["failed"])
+
+    def test_interrupted_absence_check_can_be_repeated(self):
+        self.commands("echo hi > {o}", 1)
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "")
+        name = self.study.submit()["batch"]
+        batch, = engine.batches(self.study.home)
+        path = batch / "results" / "0"
+        with mock.patch.object(Path, "rmdir", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.study.collect()
+        self.assertTrue(path.is_dir())
+        self.assertIn(name, self.study.status()["running"])
+        self.assertEqual(self.study.collect()[name]["unfinished"], ["w0"])

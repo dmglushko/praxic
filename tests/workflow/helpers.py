@@ -61,7 +61,8 @@ class SlurmCase(EngineCase):
         super().setUp()
         self.home = self.root / "slurm"
         self.home.mkdir()
-        for name, text in (("sbatch", SBATCH), ("squeue", SQUEUE), ("scancel", SCANCEL)):
+        for name, text in (("sbatch", SBATCH), ("squeue", SQUEUE), ("scancel", SCANCEL),
+                           ("sacct", "#!/bin/sh\n")):
             path = self.home / name
             path.write_text(text.format(home=str(self.home), python=sys.executable))
             path.chmod(0o755)

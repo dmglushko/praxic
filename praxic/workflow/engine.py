@@ -33,7 +33,7 @@ from ..graph.records import exact
 from ..store import Blobs, Error, argument, digest, dumps, hash_file
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
-BATCH_FORMAT = 2
+BATCH_FORMAT = 3
 LEASE = 60  # seconds without a heartbeat before others take over
 POLL = 0.5  # seconds between checks for other workers' results and claims
 IDLE = 120  # seconds a spare worker waits for commands that others may release
@@ -110,14 +110,66 @@ def load(batch):
     return {**manifest, "tasks": {t["name"]: t for t in tasks}}
 
 
-def results(batch):
+def _result(path, task, reusable):
+    """Treat a damaged publication as a problem with this operation only."""
+    try:
+        result = json.loads(path.read_bytes())
+        status = result["status"]
+        if status == "failed":
+            if isinstance(result["error"], str) and result["error"] and isinstance(result.get("log", ""), str):
+                return result
+            raise ValueError("invalid failure")
+        outputs = result["outputs"]
+        if not (isinstance(outputs, dict) and outputs.keys() == task["outputs"].keys()
+                and all(isinstance(d, str) and re.fullmatch("[0-9a-f]{64}", d) for d in outputs.values())):
+            raise ValueError("invalid outputs")
+        if status == "reused" and reusable.get(result["run"]) == outputs:
+            return result
+        if status == "ran":
+            inputs = result["inputs"]
+            if (isinstance(result["facts"], dict) and isinstance(result["finished"], (float, int))
+                    and isinstance(inputs, dict) and inputs.keys() == task["inputs"].keys()
+                    and all(isinstance(d, str) and re.fullmatch("[0-9a-f]{64}", d.partition("/")[0])
+                            for d in inputs.values())):
+                return result
+        raise ValueError("invalid result fields")
+    except (ValueError, KeyError, TypeError) as exc:
+        return {"status": "failed", "error": f"Damaged results/{path.name}: {exc}", "damaged": True}
+
+
+def _confirm_absent(path):
+    """Only after Slurm workers have ended. A cached negative lookup can lie.
+
+    Creating a directory at this name must reach the server and cannot
+    replace a publication. Only the collector ever creates directories
+    here. A previous collector may have died before removing its probe.
+    """
+    try:
+        path.mkdir()
+    except FileExistsError:
+        if not path.is_dir():
+            raise Error(f"Stale listing for results/{path.name}. Collect again when it is visible") from None
+    path.rmdir()
+
+
+def results(batch, manifest=None, *, final=False):
     """{task: result}. A command behind a failed one is reported as blocked."""
+    manifest = manifest or load(batch)
+    tasks = manifest["tasks"]
+    reusable = {r["run"]: r["outputs"] for r in manifest["reuse"].values()}
+    directory = Path(batch) / "results"
+    published = set(os.listdir(directory))
     found = {}
-    for index, (name, task) in enumerate(load(batch)["tasks"].items()):
-        path = Path(batch) / "results" / str(index)
-        if path.exists():
-            found[name] = json.loads(path.read_text())
-        elif any(found.get(p, {}).get("status") in ("failed", "blocked") for p in _parents(task)):
+    for index, (name, task) in enumerate(tasks.items()):
+        if str(index) in published:
+            try:
+                found[name] = _result(directory / str(index), task, reusable)
+                continue
+            except IsADirectoryError:
+                pass  # a collector's probe
+        if final:
+            _confirm_absent(directory / str(index))
+        if any(found.get(p, {}).get("status") in ("failed", "blocked") for p in _parents(task)):
             found[name] = {"status": "blocked"}
     return found
 

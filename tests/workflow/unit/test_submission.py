@@ -40,7 +40,7 @@ echo "$name" >> "$PWD/names"
         names = (self.root / "names").read_text().splitlines()
         return batch, names
 
-    def test_second_cli_cannot_submit_or_collect_before_the_first_reply(self):
+    def test_second_cli_can_poll_but_not_resubmit_before_the_first_reply(self):
         # The scheduler runs two competing CLI calls while it owes the first
         # submitter a job ID. A second sbatch call would be visible in calls.
         self.script("sbatch", f"""
@@ -48,7 +48,8 @@ echo call >> calls
 if [ "$(wc -l < calls)" = 1 ]; then
     for cmd in submit collect; do
         "{sys.executable}" -m praxic --json "$cmd" 2> "$cmd.err" > "$cmd.out" && exit 99
-        test "$?" = 2
+        code=$?
+        if [ "$cmd" = submit ]; then test "$code" = 2; else test "$code" = 1; fi
     done
     for last do :; done
     sh "$last"
@@ -59,10 +60,12 @@ echo 41""")
             env={**os.environ, "PYTHONPATH": str(SOURCE)}, capture_output=True, text=True, check=True,
         )
         self.assertEqual((self.root / "calls").read_text(), "call\n")
-        for cmd in ("submit", "collect"):
-            error = json.loads((self.root / f"{cmd}.err").read_text())["error"]
-            self.assertIn("another process", error)
+        error = json.loads((self.root / "submit.err").read_text())["error"]
+        self.assertIn("another process", error)
         batch = json.loads(sent.stdout)["batch"]
+        poll = json.loads((self.root / "collect.out").read_text())[batch]
+        self.assertTrue(poll["running"])
+        self.assertTrue(poll["submitting"])
         self.assertEqual(self.study.collect(batch)[batch]["job_ids"], ["41"])
         self.assertEqual(self.study.read("o0"), b"kept\n")
 
@@ -338,7 +341,7 @@ echo 61""")
                 {"name": f"praxic-{batch.name}", "slot": 0, "cores": 1, "memory": 2048}))
         self.script("sbatch", f"touch {self.home}/started; echo 43")
         with self.assertRaisesRegex(Error, "uncertain") as issue:
-            s.submit("a.o")
+            s.submit()
         for batch in [*failed, *uncertain]:
             self.assertIn(f"praxic collect {batch.name}", str(issue.exception))
         self.assertFalse((self.home / "started").exists())

@@ -68,6 +68,9 @@ def status(r):
     yield f"{r['study']}: " + ", ".join(f"{n} {k}" for k, n in r["size"].items())
     if r["running"]:
         yield f"Unfinished batches: {', '.join(r['running'])}"
+    for batch, states in r["operations"].items():
+        for name, state in states.items():
+            yield f"  {batch}  {name}  {state}"
     yield from check(r["check"])
     if r["unsupported_claims"]:
         yield "Claims that nothing supports yet:"
@@ -171,6 +174,10 @@ def run(r):
         yield f"Not run, because something above failed: {', '.join(r['blocked'])}"
     if r["unfinished"]:
         yield f"Unfinished: {', '.join(r['unfinished'])}"
+    if "stopped" in r:
+        yield r["stopped"]
+    for name, paths in r.get("logs", {}).items():
+        yield f"  {name}: " + (", ".join(paths) if paths else "No command log was created")
     if "archive" in r:
         yield f"Logs and report in {r['archive']}"
     if r["failed"] or r["blocked"] or r["unfinished"]:
@@ -179,6 +186,14 @@ def run(r):
     elif r["current"]:
         yield "Up to date." if r["ran"] or r["reused"] else "Nothing to do. Up to date."
     yield from _problems(r["problems"])
+
+
+def collect(reports):
+    for batch, report in reports.items():
+        if "logs" in report:
+            logs = {name: paths or "No command log was created" for name, paths in report["logs"].items()}
+            report = {**report, "logs": logs}
+        yield from plain({batch: report})
 
 
 def plan(r):
@@ -261,7 +276,7 @@ FORMATS = {
     "status": status, "check": check, "trace": trace, "affects": affects, "withdraw": affects,
     "assumptions": assumptions, "run": run, "plan": plan, "list": listing, "compare": compare,
     "verify": verify, "path": path, "save": save, "ignore": said, "depend": said, "map": map_,
-    "inherit": map_,
+    "inherit": map_, "collect": collect,
 }
 
 
