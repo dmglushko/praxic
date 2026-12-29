@@ -166,11 +166,15 @@ def load(batch):
     return _manifest(batch, manifest)
 
 
+class BatchFormatError(Error):
+    """An incompatible active batch requires its original reader."""
+
+
 def _manifest(batch, manifest):
     if not isinstance(manifest, dict):
         raise Error(f"Invalid manifest for {Path(batch).name}")
     if manifest.get("format") != BATCH_FORMAT:
-        raise Error(f"Praxic reads batches of format {BATCH_FORMAT}, but {Path(batch).name} has "
+        raise BatchFormatError(f"Praxic reads batches of format {BATCH_FORMAT}, but {Path(batch).name} has "
                     f"{manifest.get('format', 'none')}. Collect it with the version that submitted it")
     tasks = manifest.pop("commands")
     return {**manifest, "tasks": {t["name"]: t for t in tasks}}
@@ -226,6 +230,8 @@ def _confirm_absent(path):
             raise Error(f"Stale listing for results/{path.name}. Collect again when it is visible") from None
     try:
         path.rmdir()
+    except NotADirectoryError:
+        raise Error(f"A publication arrived at {path}. Collect again") from None
     except FileNotFoundError:
         pass
 
@@ -351,6 +357,22 @@ def _active(batch, *, collecting=False):
                     continue
             return worker
     return launcher
+
+
+def registrations(batch):
+    """A requeued slot may have heartbeats from several incarnations."""
+    beats = {}
+    for path in (batch / "workers").iterdir():
+        if path.name.startswith("."):
+            continue
+        info = _claim_owner(path)
+        if "slot" not in info or "host" not in info:
+            continue
+        slot = info["slot"]
+        if slot not in beats or (not info.get("left") and (
+                info["host"] != platform.node() or _alive_here(info))):
+            beats[slot] = info
+    return beats
 
 
 def _alive_here(worker):
@@ -480,9 +502,21 @@ class _Queue:
         """The first result of a command counts, whoever ran it."""
         path = self.batch / "results" / str(self.index[name])
         result = {**result, "finished": time.time()}
-        if not _publish(path, result):
-            result = _result(path, self.tasks[name], self.reusable)
-        return result
+        while True:
+            try:
+                if _publish(path, result):
+                    return result
+                return _result(path, self.tasks[name], self.reusable)
+            except IsADirectoryError:
+                # A probe raced publication or died. Only empty probe
+                # directories can occupy this name. Never unlink a file.
+                try:
+                    path.rmdir()
+                except (FileNotFoundError, NotADirectoryError):
+                    pass
+            except FileNotFoundError:
+                if not path.parent.is_dir():
+                    raise
 
     def _claim(self, name):
         """Take a command. False if another live worker has it."""
@@ -528,12 +562,16 @@ class _Queue:
             return True
         return time.monotonic() - since < LEASE
 
-    def _dispatch(self, pool, running, cpus, gpus, memory):
+    def _dispatch(self, pool, running, cpus, gpus, memory, *, gpu_pass=None):
         """Start ready work and return the resources still free on this worker."""
         groups = list(self.ready.items())
         if self.worker.slot is not None and gpus:
             groups.sort(key=lambda group: -group[0][2])
         for key, queue in groups:
+            if gpu_pass is not None and bool(key[2]) != gpu_pass:
+                continue
+            if not key[2] and self.worker.hold_cores:
+                continue
             if not cpus or self.worker.stop:
                 break
             while queue and cpus and not self.worker.stop:
@@ -559,6 +597,9 @@ class _Queue:
                     or need["memory"] > memory
                     or (whole and running)
                 ):
+                    if (self.worker.slot is not None and 0 < need["gpus"] <= len(gpus)
+                            and need["cores"] > len(cpus)):
+                        self.worker.hold_cores = True
                     break
                 with ExitStack() as held:
                     devices, locks = runner.reserve(gpus, need["gpus"], self.worker.slurm, held)
@@ -790,7 +831,13 @@ class Worker(_Queue):
         self.deadline = None if walltime is None else time.monotonic() + walltime
         self.id = secrets.token_hex(8)
         self.me = {"id": self.id, **_identity()}
-        self.gone = set()
+        self.gone = set()  # only ordered departures are irrevocable
+        self.last_progress = time.monotonic()
+        self.last_ids = None
+        self.observed = {}
+        self.next_query = 0
+        self.queued = None
+        self.hold_cores = False
         self.slot = slot
         if slot is not None:
             self.capacities = json.loads((self.batch / "capacity.json").read_bytes())
@@ -831,25 +878,76 @@ class Worker(_Queue):
             self.queues.append(_Queue(self, folder, _manifest(folder, record)))
             self.next_slot += 1
 
+    def _present(self):
+        now = time.monotonic()
+        active = set()
+        for slot, info in registrations(self.batch).items():
+            if info.get("left") or slot in self.gone:
+                continue
+            if info["host"] == platform.node():
+                if _alive_here(info):
+                    active.add(slot)
+                continue
+            token = info["id"], info.get("beat")
+            if self.observed.get(slot, (None,))[0] != token:
+                self.observed[slot] = token, now
+            if now - self.observed[slot][1] < 3 * LEASE:
+                active.add(slot)
+        return active
+
     def _suppliers(self):
-        """Unstarted jobs may wait hours. Only positive evidence rules them out."""
+        """Check missing peers occasionally. A queued job has no start deadline."""
+        from . import slurm
+
+        active = self._present()
+        missing_slots = set(range(len(self.capacities))) - active - self.gone
         for filename in ("ended.json", "refused.json"):
             try:
                 record = json.loads((self.batch / filename).read_bytes())
             except FileNotFoundError:
                 continue
             if filename == "refused.json":
-                self.gone.update(range(record["slot"], len(self.capacities)))
+                missing_slots.difference_update(range(record["slot"], len(self.capacities)))
             else:
-                self.gone.update(map(int, record))
-        for path in (self.batch / "workers").iterdir():
-            if path.name.startswith("."):
-                continue
-            info = _claim_owner(path)
-            if "slot" in info and (info.get("left") or (
-                    info.get("host") == platform.node() and not _alive_here(info))):
-                self.gone.add(info["slot"])
-        return [size for i, size in enumerate(self.capacities) if i not in self.gone]
+                missing_slots.difference_update(map(int, record))
+        now = time.monotonic()
+        ids = slurm.jobs_of(self.batch)
+        if ids != self.last_ids:
+            self.last_ids, self.last_progress = ids, now
+            self.queued = None
+        if missing_slots and now - self.last_progress >= 3 * LEASE:
+            if now >= self.next_query:
+                self.next_query = now + LEASE
+                try:
+                    self.queued = slurm.queued_slots(self.batch, ids)
+                except (Error, OSError):
+                    pass  # never infer loss of a pending job from a failed poll
+            if self.queued is not None:
+                missing_slots.intersection_update(self.queued)
+                missing_slots.difference_update(i for i in self.observed
+                                                if self.queued.get(i) == "RUNNING")
+            else:
+                # No scheduler access. Only discount previously observed
+                # workers that have gone silent, never an unseen queued job.
+                missing_slots.difference_update(self.observed)
+        return [self.capacities[i] for i in active | missing_slots]
+
+    def _cpu_covered(self):
+        """Yield an expensive GPU job only to registered CPU workers."""
+        if not self.mixed or not self.gpus:
+            return False
+        remaining = []
+        for queue in self.queues:
+            for name, need in queue.reservations.items():
+                if name in queue.results or name in queue.blocked:
+                    continue
+                if need["gpus"]:
+                    return False
+                remaining.append(need)
+        if not remaining:
+            return False
+        cpus = [self.capacities[i] for i in self._present() if not self.capacities[i]["gpus"]]
+        return all(any(not missing(need, cpu) for cpu in cpus) for need in remaining)
 
     def _needed(self):
         """Keep spares and downstream workers, including behind a queued parent."""
@@ -971,18 +1069,25 @@ class Worker(_Queue):
                             # Rotate after the last batch to take resources,
                             # including when memory or GPUs fill before CPUs.
                             turn = 0
-                            for i, queue in enumerate(self.queues):
-                                if not cpus:
+                            self.hold_cores = False
+                            covered = self._cpu_covered()
+                            passes = (True, False) if self.slot is not None and gpus else (None,)
+                            for gpu_pass in passes:
+                                if covered or self.hold_cores:
                                     break
-                                before = len(running)
-                                cpus, gpus, memory = queue._dispatch(pool, running, cpus, gpus, memory)
-                                if len(running) > before:
-                                    turn = i + 1
+                                for i, queue in enumerate(self.queues):
+                                    if not cpus:
+                                        break
+                                    before = len(running)
+                                    cpus, gpus, memory = queue._dispatch(
+                                        pool, running, cpus, gpus, memory, gpu_pass=gpu_pass)
+                                    if len(running) > before:
+                                        turn = i + 1
                             if 0 < turn < len(self.queues):
                                 self.queues = self.queues[turn:] + self.queues[:turn]
                             self.queues = [q for q in self.queues
                                            if len(q.results) + len(q.blocked) < len(q.tasks)]
-                            if running or failures or self._needed():
+                            if running or failures or (not covered and self._needed()):
                                 idle_until = None
                             elif self.closed:
                                 return

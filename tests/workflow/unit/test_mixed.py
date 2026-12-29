@@ -224,6 +224,8 @@ echo 1
         self.wait_for(lambda: (self.home / "started").exists())
         gpu.terminate()
         self.assertEqual(gpu.wait(10), 0)
+        # The old job is still finishing. PENDING would mean a requeue.
+        (self.home / "queue").write_text("1 PENDING\n2 COMPLETING\n")
         with self.assertRaisesRegex(Error, "gpus"):
             self.study.add(pool, "o1")
         self.assertIn("interrupted", self.end(pool)["waiting"]["w0"])
@@ -320,8 +322,12 @@ echo 1
         path = batch / "results/0"
         publish = engine._publish
 
+        injected = False
+
         def probe(target, value, **kw):
-            if target == path and value["status"] == "ran" and not path.exists():
+            nonlocal injected
+            if target == path and value["status"] == "ran" and not injected:
+                injected = True
                 path.mkdir()
                 try:
                     return publish(target, value, **kw)
@@ -382,3 +388,27 @@ echo 1
         for spec, why in [({"cpu": 1}, "cores"), ({"memory": "4G"}, "MiB")]:
             with self.assertRaisesRegex(Error, why):
                 self.study.submit(workers=[spec])
+
+    def test_silent_remote_supplier_can_return(self):
+        self.chain()
+        pool = self.study.submit("post", workers=[CPU, GPU])["pool"]
+        root = self.study.home / "batches" / pool
+        cpu = engine.Worker(root, slot=0, cores=1, memory=4096)
+        beat = root / "workers/remote"
+        engine.save(beat, dict(id="remote", slot=1, host="remote", beat=1))
+        (self.home / "queue").write_text("1 RUNNING\n2 RUNNING\n")
+        with patch.object(engine.time, "monotonic", return_value=1000) as clock:
+            self.assertEqual(len(cpu._suppliers()), 2)
+            clock.return_value += 4 * engine.LEASE
+            self.assertEqual(len(cpu._suppliers()), 1)
+            engine.save(beat, dict(id="remote", slot=1, host="remote", beat=2))
+            self.assertEqual(len(cpu._suppliers()), 2)
+
+    def test_no_gpu_hold_for_local_device_contention(self):
+        self.commands("touch {o}", 1)
+        self.study.template("gpu", "touch {out}", outputs=["out"], resources={"gpus": 1, "cores": 2})
+        self.study.use("gpu", name="solve")
+        worker = engine.Worker(self.batch(), cores=2)
+        with patch.object(worker, "_claim", return_value=False) as claim:
+            worker._dispatch(None, {}, worker.cpus[:1], worker.gpus, 2048)
+            claim.assert_called_once_with("w0")

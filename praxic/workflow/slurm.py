@@ -65,9 +65,9 @@ def _refused(stderr):
     )
 
 
-def _call(*argv):
+def _call(*argv, timeout=60):
     try:
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError:
         raise _NotInstalled(f"{argv[0]} is not installed here") from None
     except subprocess.TimeoutExpired as exc:
@@ -148,7 +148,8 @@ def profiles(workers, **allocation):
             if key in ("cores", "memory", "nodes", "gpus", "minutes", "jobs"):
                 minimum = 0 if key in ("gpus", "memory") else 2 if key == "minutes" else 1
                 if type(value) is not int or value < minimum:
-                    raise Error(f"Worker {key} must be a whole number of at least {minimum}")
+                    unit = " MiB per node" if key == "memory" else ""
+                    raise Error(f"Worker {key} must be a whole number of at least {minimum}{unit}")
             elif key in ("account", "partition", "constraint", "qos", "python"):
                 if not isinstance(value, str) or not value or "\0" in value:
                     raise Error(f"Expected text for worker {key}")
@@ -158,7 +159,8 @@ def profiles(workers, **allocation):
                     raise Error("Worker extra must be a list of Slurm arguments")
                 check_extra(value)
             else:
-                raise Error(f"Unknown worker option {key!r}")
+                raise Error(f"Unknown worker option {key!r}. Choose cores, memory, nodes, gpus, "
+                            "minutes, jobs, partition, account, constraint, qos, python or extra")
         result.append(dict(spec))
     return result
 
@@ -309,26 +311,46 @@ def _accounting(batch, name):
     return {job: state.partition(" ")[0] for job, label, state in _sacct("-S", start) if label == name}
 
 
+def _queue(timeout=60):
+    queue, names, parents = {}, {}, {}
+    listed = _call("squeue", "--me", "--noheader", "--format=%i %T %j", timeout=timeout)
+    for line in listed.splitlines():
+        if line.strip():
+            fields = line.split(None, 2)
+            # Array elements and heterogeneous components belong to
+            # their parent job. Preserve the full ID for scancel.
+            parent = re.split(r"[_+]", fields[0], maxsplit=1)[0]
+            if len(fields) < 2 or not parent.isdigit():
+                raise Error(f"Unexpected reply from squeue: {line!r}")
+            job, state, *name = fields
+            queue[job] = state
+            parents[job] = parent
+            if name:
+                names[job] = name[0]
+    return queue, names, parents
+
+
+def queued_slots(batch, ids):
+    """Read only. A compute node must never register IDs or resolve a lost reply."""
+    pending = _pending(batch, ids)
+    queue, names, parents = _queue(timeout=5)
+    states = {parents[j]: state for j, state in queue.items() if state not in ENDED}
+    slots = {i: states[j] for i, j in enumerate(ids) if j in states}
+    if pending:
+        for j, name in names.items():
+            if name == pending:
+                slots[len(ids)] = queue[j]
+    return slots
+
+
 def status(batches, *, confirm_ended=False):
     """One queue snapshot before any batch can be archived. Recover lost replies by name."""
     jobs = {b: jobs_of(b) for b in batches}
     pending = {b: _pending(b, ids) for b, ids in jobs.items()}
-    queue, names, parents = {}, {}, {}
     if any(jobs.values()) or any(pending.values()):
-        listed = _call("squeue", "--me", "--noheader", "--format=%i %T %j")
-        for line in listed.splitlines():
-            if line.strip():
-                fields = line.split(None, 2)
-                # Array elements and heterogeneous components belong to
-                # their parent job. Preserve the full ID for scancel.
-                parent = re.split(r"[_+]", fields[0], maxsplit=1)[0]
-                if len(fields) < 2 or not parent.isdigit():
-                    raise Error(f"Unexpected reply from squeue: {line!r}")
-                job, state, *name = fields
-                queue[job] = state
-                parents[job] = parent
-                if name:
-                    names[job] = name[0]
+        queue, names, parents = _queue()
+    else:
+        queue, names, parents = {}, {}, {}
     visible = set(parents.values())
     missing = {j for ids in jobs.values() for j in ids if j not in visible}
     accounting = _outcomes(missing) if missing else {}
@@ -369,12 +391,7 @@ def workers(batch, departed, *, live=None, ended=None, submitting=False, pending
     if isinstance(capacities, dict):
         return []  # Local run
     ids = jobs_of(batch)
-    beats = {}
-    for path in (batch / "workers").iterdir():
-        if not path.name.startswith("."):
-            info = engine._claim_owner(path)
-            if "slot" in info:
-                beats[info["slot"]] = info
+    beats = engine.registrations(batch)
     refused = batch / "refused.json"
     refusal = json.loads(refused.read_bytes()) if refused.exists() else {}
     if live is None:
@@ -386,7 +403,7 @@ def workers(batch, departed, *, live=None, ended=None, submitting=False, pending
         lost = {}
     if live is not None and not submitting:
         # Remember terminal accounting even when a later poll forgets it.
-        updates = {}
+        updates = {k: v for k, v in lost.items() if int(k) >= len(ids)}
         for i, job in enumerate(ids):
             info = beats.get(i)
             if job not in states and not (info and engine._alive_here(info)):
@@ -394,8 +411,8 @@ def workers(batch, departed, *, live=None, ended=None, submitting=False, pending
         start = len(ids) + bool(pending)
         updates.update({str(i): "not submitted" for i in range(start, len(capacities))
                         if i != refusal.get("slot")})
-        if updates.items() - lost.items() and capacities[-1]["kind"] > 1:
-            lost.update(updates)
+        if updates != lost and capacities[-1]["kind"] > 1:
+            lost = updates
             _save(batch / "ended.json", lost)
     rows = []
     for i, size in enumerate(capacities):
@@ -405,6 +422,10 @@ def workers(batch, departed, *, live=None, ended=None, submitting=False, pending
             info["host"] != platform.node() or engine._alive_here(info))
         if i in departed:
             state = "departed"
+        elif present and (live is None or job in states or submitting or engine._alive_here(info)):
+            state = "working"
+        elif states.get(job) in ("PENDING", "REQUEUED", "CONFIGURING"):
+            state = states[job]
         elif info.get("left") and info.get("reason", "finished") != "finished":
             state = info["reason"]
             if str(i) in lost:
@@ -461,9 +482,17 @@ def waiting(manifest, operations, rows):
         fits = [row for row in rows if not engine.missing(need, row)]
         if any(row["state"] == "working" for row in fits):
             continue
-        details = ", ".join(dict.fromkeys(f"kind {r['kind']} {r['state']}" for r in fits))
-        waiting[name] = (f"No present worker fits. {details}. Check praxic collect. "
-                         "After the pool ends, submit unfinished targets again")
+        starting = [r for r in fits if r["state"] in {
+            "PENDING", "RUNNING", "REQUEUED", "CONFIGURING", "awaiting worker", "submitting"}]
+        if starting:
+            kinds = ", ".join(dict.fromkeys(str(r["kind"]) for r in starting))
+            states = ", ".join(dict.fromkeys(r["state"] for r in starting))
+            waiting[name] = f"Waiting for kind {kinds} to start ({states})"
+        elif any(r["state"] == "unconfirmed" for r in fits):
+            waiting[name] = "Submission unconfirmed. Resolve the job before retrying"
+        else:
+            details = ", ".join(dict.fromkeys(f"kind {r['kind']} {r['state']}" for r in fits))
+            waiting[name] = f"No present worker fits. {details}. Submit unfinished targets after the pool ends"
     for name, twin in manifest["twins"].items():
         if twin["of"] in waiting:
             waiting[name] = waiting[twin["of"]]

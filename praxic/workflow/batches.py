@@ -373,7 +373,9 @@ class Batches:
                     except (OSError, ValueError):
                         try:
                             order = engine.load(folder)["order"]
-                        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                        except (OSError, ValueError, KeyError, TypeError, AttributeError) as problem:
+                            if isinstance(problem, engine.BatchFormatError):
+                                raise
                             raise Error(f"Cannot determine reservations for {folder.name}. "
                                         "Restore its names.json or manifest.json before queuing work") from None
                     batches[pool][folder] = {"order": order}
