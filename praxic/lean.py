@@ -83,7 +83,13 @@ def _result_source(study, source):
     name, pointer = _split(source)
     if not study._find(name) and source in study.records.ops:
         return study._result(source)
-    return study._result(name) + (":" + pointer if pointer else "")
+    result = study._result(name)
+    if not pointer:
+        return result
+    resolved = result + ":" + pointer
+    if ":/" in result or study._find(resolved):
+        raise Error(f"Ambiguous JSON source {resolved!r}. Give the result a distinct name")
+    return resolved
 
 
 def _render(study, spec):

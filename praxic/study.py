@@ -26,7 +26,6 @@ from .graph import (
     exact,
     split,
 )
-from .graph.graph import _suggest
 from .store import Error, argument, digest, dumps, hash_file
 from .workflow import engine, failures, slurm
 from .workflow.batches import Batches
@@ -461,7 +460,6 @@ class Study(Graph):
         evidence = [evidence] if isinstance(evidence, str) else list(evidence)
         name = f"judge:{claim}"
         with self.edit():
-            evidence = self._targets(evidence)
             if text is not None or self._find(claim) is None:
                 self.claim(claim, text, lean=lean)
             row = self.data(claim)
@@ -471,7 +469,7 @@ class Study(Graph):
             old = self.producer(claim)
             prev = self.records.ops.get(name)
             before = old and self.run_of(claim)
-            inputs = {"reasoning": why, **{e: e for e in evidence}}
+            inputs = {"reasoning": why, **{e: e for e in self._targets(evidence)}}
             outputs = {"claim": claim}
             op = self._connect(name, "judgment", inputs, outputs)
             if prev is None or prev["inputs"] != inputs or prev["outputs"] != outputs:
@@ -1237,13 +1235,9 @@ class Study(Graph):
         report = {"folder": str(folder), "files": {}, "differ": [], "missing": [], "not_current": []}
         sources = {(self.root / r["path"]).resolve() for r in self.records.data.values() if r["path"]}
         todo = {}
-        expanded = []
-        for name, file in names.items():
-            if self._find(name) is None and (file is None or file == name):
-                expanded.extend((out, out if file else None) for out in self._results(name))
-            else:
-                expanded.append((self._result(name), file))
-        for name, file in expanded:
+        expanded = {n: file for name, file in names.items()
+                    for n in (self._results(name) if file is None else [self._result(name)])}
+        for name, file in expanded.items():
             row = self.data(name)
             if file is None:
                 file = _with_suffix(name, PurePosixPath(self.own_file_name(row) or "").suffix)
@@ -1289,9 +1283,7 @@ class Study(Graph):
                     result["operation"] = self.show(name, kind="operation")
                 return result
             if kind is None and name not in self.records.ops:
-                candidates = [*self.names(), *self.records.ops, *self.templates()]
-                raise Error(f"No data, operation or template named {name!r}"
-                            + _suggest(name, set(candidates)))
+                raise self._unknown_name(name)
             op = self._operation(name)
             run = self.run_of(op["outputs"]["claim"]) if op["kind"] == "judgment" else None
             failure = self._failures(op["outputs"].values()).get(name)

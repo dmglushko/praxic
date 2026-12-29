@@ -115,6 +115,10 @@ class Graph:
     def _targets(self, names):
         return [result for name in names for result in self._results(name)]
 
+    def _unknown_name(self, name):
+        candidates = set(self.names()).union(self.records.ops, self.templates())
+        return Error(f"No data, operation or template named {name!r}" + _suggest(name, candidates))
+
     def names(self):
         """All data that a researcher named, in the order of declaration."""
         return [name for name, row in self.records.data.items() if row["kind"] != "template"]
@@ -439,6 +443,8 @@ class Graph:
                 operation = maker["name"]
             elif TEMPLATE + name in self.records.data:
                 template = name
+            elif name not in self.records.ops:
+                raise self._unknown_name(name)
             else:
                 operation = name
         if (template is None) == (operation is None):

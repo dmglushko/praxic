@@ -111,7 +111,7 @@ def trace(r):
         return
     yield f"{r['data']} is {r['state']}" + (
         ": nothing supports it yet." if r["state"] == "assumed" else ".")
-    prefix = "Found so far: " if r.get("stopped_at") else "It rests on "
+    prefix = "So far the trace reaches " if r.get("stopped_at") else "It rests on "
     yield prefix + _many(r["assumptions"], len(r["assumptions"]), "assumption")
     yield from (f"  {data_line(a)}" for a in r["assumptions"])
     if r.get("stopped_at"):

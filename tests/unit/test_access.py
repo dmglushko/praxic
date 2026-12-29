@@ -59,12 +59,26 @@ class Names(AccessCase):
         self.assertEqual(s.run("solve4")["ran"], ["solve4"])
         self.assertEqual(s.save("out", ["solve4"])["files"].keys(), {"solution4", "timing4"})
         for args in (["drop", "solve4"], ["withdraw", "solve4", "wrong"], ["read", "solve4"],
-                     ["compare", "solution4", "solve4"], ["save", "out", "solve4=copy"]):
+                     ["compare", "solution4", "solve4"], ["save", "out", "solve4=copy"],
+                     ["save", "out", "solve4=solve4"]):
             error = self.report(*args, code=2)["error"]
             self.assertIn("solution4", error)
             self.assertIn("timing4", error)
         self.assertTrue(s.check()["current"])
         self.assertEqual(s.read("solution4"), b"A by 4")
+        s.judge("tested", "Both files look right", evidence=["solve4"], reasoning="Read both", who="A")
+        self.assertEqual(self.study.show("judge:tested")["inputs"]["solution4"], "solution4")
+
+    def test_export_resolves_an_operation_once_and_never_uses_an_unrelated_value(self):
+        s = self.study
+        s.template("copy", "cp {x:path} {out}", outputs=["out"])
+        s.use("copy", name="solve", inputs={"x": {"n": 5}}, outputs={"out": "solution"})
+        s.run()
+        names = self.report("export", "proof", "n=solve:/n")["names"]
+        self.assertEqual(names, {"n": "solution:/n"})
+        s.value("solution:/n", 42)
+        self.assertIn("Ambiguous", self.cli("export", "proof", "n=solve:/n", code=2))
+        self.assertEqual(self.report("export", "proof", "n=solution:/n")["names"], names)
 
     def test_suggestions_and_public_methods(self):
         self.solver()

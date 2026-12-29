@@ -78,8 +78,9 @@ def table(study, template, *, state, inputs, name, fields):
             run = study.run_of(result)
             if not run or not study.blobs.has(run["digest"]):
                 continue
+            data = study.read(result)
             try:
-                doc = json.loads(study.read(result))
+                doc = json.loads(data)
             except ValueError:
                 raise Error(f"{result!r} is not JSON") from None
             for field, pointer in pointers[p].items():

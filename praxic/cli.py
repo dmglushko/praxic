@@ -100,6 +100,7 @@ def _parser():
         for flags, options in arguments:
             sub.add_argument(*flags, **options)
         sub.set_defaults(call=call)
+        return sub
 
     def arg(*flags, **options):
         return flags, options
@@ -222,9 +223,11 @@ def _parser():
     add("compare", lambda s, a: s.compare(a.a, a.b),
         "Show where two results come from different inputs", arg("a"), arg("b"))
     add("assumptions", lambda s, a: s.assumptions(), "List all assumptions of the study")
-    add("show", lambda s, a: s.show(a.name, kind=a.kind), "Show data, an operation or a template", name,
-        arg("--operation", dest="kind", action="store_const", const="operation", help="only the operation"),
-        arg("--template", dest="kind", action="store_const", const="template", help="only the template"))
+    show = add("show", lambda s, a: s.show(a.name, kind=a.kind),
+               "Show data, an operation or a template", name)
+    kinds = show.add_mutually_exclusive_group()
+    for kind in ("operation", "template"):
+        kinds.add_argument("--" + kind, dest="kind", action="store_const", const=kind, help=f"only the {kind}")
     add("list", _list, "List declarations or tabulate a sweep",
         arg("--template", help="only results of this template"),
         arg("--state", help="freshness, e.g. 'out of date' or 'not run'"),
@@ -238,7 +241,7 @@ def _parser():
     add("read", lambda s, a: s.read(a.name), "Print the bytes of data", name)
     add("path", lambda s, a: {"path": s.path(a.name)},
         "Print where the bytes of a result are, to read a part of a large file", name)
-    add("save", lambda s, a: s.save(a.folder, _files(a.names) or None, check=a.check),
+    add("save", _save,
         "Write results as ordinary files", arg("folder"),
         arg("names", nargs="*", metavar="DATA[=FILE]", help="by default all results"),
         arg("--check", action="store_true", help="write nothing, compare the files that are there"))
@@ -272,6 +275,18 @@ def _list(study, a):
     if a.json and a.csv:
         raise Error("Choose --json or --csv")
     return study.table(**options, fields=a.field or ())
+
+
+def _save(study, a):
+    """A bare name keeps the data name. An explicit file takes a single result."""
+    with study.looking():
+        files = {}
+        for item in a.names:
+            if "=" in item:
+                files.update(_files([item]))
+            else:
+                files.update((n, n) for n in study._results(item))
+        return study.save(a.folder, files or None, check=a.check)
 
 
 def _view(study, a):
