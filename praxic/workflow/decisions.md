@@ -139,18 +139,19 @@ itself is a further step, because a trace must then show what chose them.
 Successful local batches used to discard logs. Keep the same archive locally
 as on Slurm and record return code, timing, log path and available usage for
 every command that returns, including one whose output cannot be saved.
-Finish and collect format 2 batches with the old version. Format 3 counts
-each claim towards the retry limit, including graceful preemption. Deleting
-a claim on handoff allowed unlimited restarts.
+Finish and collect format 2 batches with the old version. Only vanished
+workers count towards the three losses. Ordinary walltime expiry and
+preemption release work cleanly and the number of submitted jobs bounds
+these retries. Wait a lease before replacing unreadable claims or heartbeats.
 
 A spare used to leave after two minutes, before a long command needed it.
 Keep spares until the batch or allocation ends. A separate runner watches
 for worker death so a local retry can wait for cleanup. Killing just the
 leader left shell children and MPI ranks running. Signal the MPI launcher
-first and give it up to three seconds to stop its ranks. Local workers in a
-batch reserve CPU and GPU identifiers with Linux abstract sockets. These
-disappear on exit and need no shared filesystem lock. Revisit if we need
-isolation of detached processes or coordination across separate batches.
+first and give it up to three seconds to stop its ranks. Local workers reserve
+GPU identifiers per user with Linux abstract sockets across studies.
+CPU locks stalled unrelated workers when other cores were free. Leave CPU
+sharing to affinity and Slurm. Revisit if detached processes need isolation.
 
 Checking every ready command on each completion cost 1,275 checks for 50
 commands sharing one slot. Group identical requests and skip a group when

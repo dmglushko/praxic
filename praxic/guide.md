@@ -143,7 +143,8 @@ Things to know about commands:
 - On a shared machine, agree which devices are free before offering one to
   a local worker with `CUDA_VISIBLE_DEVICES=0 praxic run RESULT`. A local
   run with this variable unset has no GPUs. The variable limits visibility
-  within a worker. It does not reserve a device against other agents.
+  within a worker. Local runs by the same user coordinate matching GPU
+  identifiers across studies. Slurm controls devices inside its jobs.
 - An input that ends in a slash is a **folder of files**. With `{parts/:path}` in the
   command, give `-i parts/a.csv=DATA -i parts/b.csv=OTHER`, any number of them. In
   Python that is `{"parts/": {"a.csv": "DATA", "b.csv": "OTHER"}}`. The command sees
@@ -526,12 +527,15 @@ An empty answer says nothing about earlier jobs.
   `COMPLETED`. Workers stop a minute before the job limit. Allow time for
   the longest command, then submit again to finish the rest. Spares wait
   for unfinished work until the batch ends or their allocation runs out.
-  After three interrupted attempts a surviving worker reports a failure.
+  Waiting consumes allocation. Request fewer jobs for a long tail of work.
+  After three vanished workers a survivor reports a failure. Clean stops
+  and walltime expiry do not count.
 - The final report names its `archive` at `.praxic/history/BATCH`. It holds
   `report.json`, the manifest, worker results and full logs in `logs/`.
   Command logs start with the task's zero-based index in the manifest.
   Local runs keep an archive on success and failure. In the JSON report,
-  look up the operation under `executions`. Its `log_file` is relative to
+  look up failed commands under `executions`. Successful runs keep details in
+  `show RESULT` and the archive’s numbered `results/` files. The `log_file` is relative to
   the archive. A negative `returncode` gives the signal number with a minus
   sign. A zero exit can still fail if an output is missing or cannot be saved.
   If a log is empty, check whether

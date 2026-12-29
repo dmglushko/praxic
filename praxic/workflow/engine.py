@@ -301,8 +301,7 @@ class Worker:
             attempt += 1
         if attempt:
             last = self.batch / "claims" / f"{number}.{attempt - 1}"
-            owner = json.loads(last.read_text())["id"]
-            if self._is_alive(owner):
+            if self._claimed(last):
                 self.elsewhere[name] = last
                 return False
             # Its owner may have published and left since our last scan.
@@ -310,8 +309,9 @@ class Worker:
             if result.exists():
                 self._accept(name, json.loads(result.read_text()))
                 return False
-            if attempt >= ATTEMPTS:
-                error = f"Its worker disappeared {attempt} times, perhaps for lack of memory"
+            lost = sum(not self._released(last.with_name(f"{number}.{i}")) for i in range(attempt))
+            if lost >= ATTEMPTS:
+                error = f"Its worker disappeared {lost} times, perhaps for lack of memory"
                 self._accept(name, self._finish(name, {"status": "failed", "error": error}))
                 return False
         # A claim is transient like the heartbeat. Results still get fsync.
@@ -320,19 +320,30 @@ class Worker:
         self.elsewhere[name] = path
         return False
 
-    def _is_alive(self, worker):
-        """Time the lack of heartbeats on our own clock. Clocks differ between machines."""
+    def _owner(self, path):
         try:
-            info = json.loads((self.batch / "workers" / worker).read_text())
-        except FileNotFoundError:
-            info = {"host": None, "beat": None}
+            worker = json.loads(path.read_bytes())["id"]
+            info = json.loads((self.batch / "workers" / worker).read_bytes())
+            if isinstance(info, dict) and "host" in info and ("beat" in info or "pid" in info):
+                return info
+        except (FileNotFoundError, ValueError, KeyError, TypeError):
+            pass
+        return {}
+
+    def _released(self, path):
+        return self._owner(path).get("left", False)
+
+    def _claimed(self, path):
+        """Give an unreadable claim or heartbeat a full lease to recover."""
+        info = self._owner(path)
         if info.get("left"):
             return False
-        if info["host"] == platform.node():
+        if info.get("host") == platform.node():
             return _alive_here(info) or ("runner" in info and _alive_here(info["runner"]))
+        worker = info.get("id", path)
         beat, since = self.beats.get(worker, (None, None))
-        if since is None or beat != info["beat"]:
-            self.beats[worker] = info["beat"], time.monotonic()
+        if since is None or beat != info.get("beat"):
+            self.beats[worker] = info.get("beat"), time.monotonic()
             return True
         return time.monotonic() - since < LEASE
 
@@ -385,6 +396,8 @@ class Worker:
                             memory += amount
                             try:
                                 self._accept(name, future.result())
+                            except runner.Lost:
+                                self.halt()
                             except _Stopped:
                                 pass  # Keep the attempt. The final heartbeat releases it.
                         if self.stop:
@@ -457,7 +470,7 @@ class Worker:
         return cpus, gpus, memory
 
     def _abandoned(self, name):
-        return not self._is_alive(json.loads(self.elsewhere[name].read_text())["id"])
+        return not self._claimed(self.elsewhere[name])
 
     def _unfit(self, need):
         if need["nodes"] > self.nodes:
@@ -537,6 +550,10 @@ class Worker:
         }
         if need["ranks"] > 1 and not self.slurm and self.nodes == 1:
             # MPI launchers can reset affinity. Reapply the reservation inside each rank.
+            # Open MPI counts physical cores by default, even when the
+            # operation can use more logical CPUs inside its reservation.
+            environment.setdefault("PRTE_MCA_rmaps_default_mapping_policy", ":oversubscribe")
+            environment.setdefault("OMPI_MCA_rmaps_base_oversubscribe", "1")
             argv = ["mpiexec", "-n", str(need["ranks"]), "taskset", "-c",
                     ",".join(map(str, cpus)), *argv]
         elif need["nodes"] > 1 or need["ranks"] > 1:
@@ -548,10 +565,10 @@ class Worker:
         log = self.batch / "logs" / f"{self.index[name]}-{self.id}"
         outcome = runner.execute(
             self.control, argv=argv, folder=str(folder), env=environment,
-            batch=None if self.slurm else self.batch.name, devices=devices,
+            devices=[] if self.slurm else devices,
             cpus=cpus, log=str(log), seconds=need["seconds"], launcher=argv[0] != program,
         )
-        if outcome.get("stopped"):
+        if outcome.get("stopped") or (self.stop and outcome["returncode"] < 0):
             raise _Stopped
         code = outcome["returncode"]
         problem = None
@@ -659,7 +676,7 @@ def main():
         parser.add_argument(f"--{name}", type=int, default=1 if name == "nodes" else None)
     options = vars(parser.parse_args())
     worker = Worker(options.pop("batch"), **options)
-    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1):
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1, signal.SIGHUP):
         signal.signal(number, lambda *_: worker.halt())
     worker.work()
 

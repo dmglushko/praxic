@@ -109,12 +109,14 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Memory** is reserved, not enforced. A command that uses more can take down
   others. It is not retried with more memory. Before:
   `praxic_evidence/pool/retry.py`.
-- **Several local runs at once** do not know about each other. Each assumes it has
-  all cores and memory of the machine, and the GPUs you offer it. Give each a share with
+- **Several local runs at once** share CPU and memory without coordination.
+  Only matching GPU identifiers for the same local user are reserved. Give each a share with
   `--cores`, `--memory` and `CUDA_VISIBLE_DEVICES`, or use one run.
 - **Local worker cleanup** covers commands in their process group. If the
-  runner itself is killed, or a program detaches, check for leftover processes
+  runner itself is killed during launch, or a program detaches, check for leftover processes
   before retrying. MPI cleanup relies on the launcher forwarding termination.
+  If the command invokes `mpiexec` itself, ranks can survive its time limit.
+  Use template `ranks` so Praxic can signal the launcher.
   A lost worker may leave a partial log without final usage or exit status.
 - **Several workers of one local batch** must have the same capacity and use
   consistent device identifiers. A smaller worker can reject a command for

@@ -1,6 +1,8 @@
 """Execution probes using private batches and real commands."""
 
+import json
 import os
+from pathlib import Path
 import shutil
 import signal
 import threading
@@ -15,6 +17,7 @@ class Audit(EngineCase):
     def test_success_keeps_full_log_and_status(self):
         self.commands("echo hello; echo goodbye >&2; echo ok > {o}", 1)
         report = self.study.run()
+        self.assertNotIn("executions", report)
         facts = self.study.show("o0")["run"]
         self.assertEqual((self.root / report["archive"] / facts["log_file"]).read_bytes(),
                          b"hello\ngoodbye\n")
@@ -143,9 +146,9 @@ class Placement(SlurmCase):
 
 
 class Scheduling(EngineCase):
-    def test_preemptions_count_towards_attempt_limit(self):
+    def test_preemptions_do_not_exhaust_attempt_limit(self):
         starts = self.root / "starts"
-        self.commands(f"echo start >> {starts}; exec sleep 30", 1)
+        self.commands(f"echo start >> {starts}; test -e {self.root}/finish || exec sleep 30; true > {{o}}", 1)
         batch = self.batch()
         for attempt in range(engine.ATTEMPTS):
             worker = self.worker(batch)
@@ -158,9 +161,9 @@ class Scheduling(EngineCase):
             finally:
                 worker.kill()
                 worker.wait(10)
-        engine.work(batch, walltime=1)
-        self.assertEqual(len(starts.read_text().split()), engine.ATTEMPTS)
-        self.assertIn("disappeared", engine.results(batch)["w0"]["error"])
+        (self.root / "finish").touch()
+        engine.work(batch, walltime=5)
+        self.assertEqual(engine.results(batch)["w0"]["status"], "ran")
 
     def test_failed_output_storage_keeps_execution_and_log(self):
         self.commands("echo diagnostic; echo good > {o}", 1)
@@ -201,18 +204,100 @@ class Scheduling(EngineCase):
         # through a nonblocking file lock. No physical GPU is needed.
         script = self.root / "probe"
         self.commands(f"sh {script} > {{o}}", 2, gpus=1)
-        batch = self.batch()
+        batches = [self.study._batch(self.study._plan(f"o{i}")) for i in range(2)]
         script.write_text(
-            f"while [ ! -e {batch}/claims/1.0 ]; do :; done\n"
+            f"while [ ! -e {batches[0]}/claims/0.0 ] || [ ! -e {batches[1]}/claims/0.0 ]; do :; done\n"
             f"exec 3>{self.root}/lock\n"
             "flock -n 3 || exit 9\n"
             "i=0; while [ $i -lt 100000 ]; do i=$((i + 1)); done\n"
             "echo $CUDA_VISIBLE_DEVICES\n"
         )
-        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="0"):
-            workers = [self.worker(batch, "--cores", "1") for _ in range(2)]
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES=self.root.name):
+            workers = [self.worker(batch, "--cores", "1") for batch in batches]
         for worker in workers:
             self.addCleanup(worker.wait, 10)
             self.addCleanup(worker.kill)
         self.assertEqual([w.wait(10) for w in workers], [0, 0])
-        self.assertEqual(self.study.collect(batch.name)[batch.name]["failed"], {})
+        for batch in batches:
+            self.assertEqual(self.study.collect(batch.name)[batch.name]["failed"], {})
+
+
+class Recovery(EngineCase):
+    def test_truncated_claim(self):
+        self._damaged(True)
+
+    def test_truncated_heartbeat(self):
+        self._damaged(False)
+
+    def _damaged(self, claim):
+        self.commands("echo ok > {o}", 1)
+        batch = self.batch()
+        (batch / "claims/0.0").write_text("" if claim else '{"id":"dead"}')
+        (batch / "workers/dead").touch()
+        with mock.patch.object(engine, "LEASE", 0.1):
+            engine.work(batch, walltime=5)
+        self.assertEqual(engine.results(batch)["w0"]["status"], "ran")
+
+    def test_local_logical_cpu_ranks(self):
+        ranks = len(os.sched_getaffinity(0))
+        if not shutil.which("mpiexec") or not 1 < ranks <= 16:
+            self.skipTest("requires MPI and a small machine")
+        self.commands("echo $$ >> {o}", 1, ranks=ranks)
+        self.assertFalse(self.study.run()["failed"])
+        self.assertEqual(len(self.study.read("o0").splitlines()), ranks)
+
+    def _running(self):
+        marker = self.root / "started"
+        self.commands(f"echo $$ $PWD > {marker}; exec sleep 20", 5)
+        batch = self.batch()
+        worker = self.worker(batch, "--cores", "1")
+        self.addCleanup(worker.wait, 5)
+        self.addCleanup(worker.kill)
+        limit = time.monotonic() + 10
+        while not marker.exists() or not marker.read_text():
+            self.assertLess(time.monotonic(), limit)
+        pid, folder = marker.read_text().split()
+        def cleanup():
+            try:
+                os.kill(int(pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        self.addCleanup(cleanup)
+        owner = json.loads((batch / "claims/0.0").read_text())
+        return worker, batch, owner["runner"]["pid"], int(pid), Path(folder)
+
+    def test_runner_kill(self):
+        worker, batch, runner, pid, _ = self._running()
+        os.kill(runner, signal.SIGKILL)
+        worker.wait(5)
+        self.assertEqual(engine.results(batch), {})
+        self.assertFalse(Path(f"/proc/{pid}").exists() and engine._process(pid)[0] != b"Z")
+
+    def test_job_term(self):
+        worker, batch, runner, _, _ = self._running()
+        os.kill(runner, signal.SIGTERM)
+        worker.terminate()
+        worker.wait(5)
+        self.assertEqual(engine.results(batch), {})
+
+    def test_staged_inputs_removed(self):
+        worker, _, runner, _, folder = self._running()
+        worker.kill()
+        worker.wait(5)
+        limit = time.monotonic() + 5
+        while folder.exists() and Path(f"/proc/{runner}").exists():
+            if engine._process(runner)[0] == b"Z":
+                break
+            self.assertLess(time.monotonic(), limit)
+        self.assertFalse(folder.exists())
+
+    def test_command_receiving_job_signal_is_interrupted(self):
+        worker, batch, runner, pid, _ = self._running()
+        os.kill(runner, signal.SIGSTOP)
+        try:
+            worker.terminate()
+            os.kill(pid, signal.SIGTERM)
+        finally:
+            os.kill(runner, signal.SIGCONT)
+        worker.wait(5)
+        self.assertEqual(engine.results(batch), {})

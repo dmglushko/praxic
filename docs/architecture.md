@@ -62,8 +62,8 @@ Workers group ready commands by resource request. A full worker skips the
 queue, and a request that cannot fit for now lets it skip that entire group.
 Completion wakes the scheduler. It polls shared files for other workers,
 cancellation and lost claims. Results are flushed to disk before publication.
-Claims only need atomic publication. The last owner's heartbeat releases a
-claim, so preemption and a crash both count towards the three attempts.
+Claims only need atomic publication. A clean exit releases a claim.
+Only workers that disappear count towards the three losses.
 Spare workers wait for the remaining work or the end of their allocation.
 Before taking over, a worker checks again for a published result. A failure
 blocks only its descendants.
@@ -71,8 +71,7 @@ blocks only its descendants.
 One runner process per worker starts commands in new sessions. It watches a
 pipe that closes if the worker dies, and ends command groups before exiting.
 A local takeover waits for that runner too. Linux abstract socket names keep
-local workers of one batch from using the same logical CPU or GPU identifier
-at once. Slurm controls placement across its jobs. Ranks can run outside the
+one user’s local workers from using the same GPU identifier at once. Slurm controls placement across its jobs. Ranks can run outside the
 launcher's process group, so termination goes to the launcher first.
 
 `run` is one worker in the calling process. `submit` starts workers in Slurm jobs.

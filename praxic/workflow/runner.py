@@ -10,6 +10,7 @@ import json
 import math
 import os
 import select
+import shutil
 import signal
 import socket
 import subprocess
@@ -33,18 +34,41 @@ def start(stop_fd, slots):
             parent.close()
 
 
+class Lost(Exception):
+    """The worker lost its runner, so the command outcome is unknown."""
+
+
+def _ticks(pid):
+    with open(f"/proc/{pid}/stat", "rb") as source:
+        return int(source.read().rsplit(b")", 1)[1].split()[19])
+
+
 def execute(control, **request):
-    client, server = socket.socketpair()
-    with client, server:
-        socket.send_fds(control, [b"x"], [server.fileno()])
-        server.close()
-        client.sendall(json.dumps(request).encode())
-        client.shutdown(socket.SHUT_WR)
-        with client.makefile("rb") as source:
-            reply = source.read()
-    if not reply:
-        raise OSError("The command runner stopped without a reply")
-    result = json.loads(reply)
+    child = None
+    try:
+        client, server = socket.socketpair()
+        with client, server:
+            socket.send_fds(control, [b"x"], [server.fileno()])
+            server.close()
+            client.sendall(json.dumps(request).encode())
+            client.shutdown(socket.SHUT_WR)
+            with client.makefile("rb") as source:
+                first = json.loads(source.readline())
+                if "pid" in first:
+                    child = first
+                    result = json.load(source)
+                else:
+                    result = first
+    except (OSError, ValueError) as exc:
+        # The runner normally owns cleanup. If it died, stop the command
+        # only if the PID still belongs to the process it announced.
+        if child:
+            try:
+                if _ticks(child["pid"]) == child["ticks"]:
+                    os.killpg(child["pid"], signal.SIGKILL)
+            except OSError:
+                pass
+        raise Lost from exc
     if "error" in result:
         raise OSError(result["error"])
     return result
@@ -99,23 +123,15 @@ def _wait(process, limit, stop_fd, launcher):
         process.wait()
 
 
-def _reserve(stop_fd, batch, cpus, devices, held):
-    """Linux abstract socket names are machine-local and vanish on exit.
-
-    Local workers sharing a batch can be offered overlapping sets. Take
-    resources in the same order everywhere so there is no circular wait.
-    Slurm allocates devices separately and may renumber them inside a job.
-    """
-    if not batch:
-        return True
+def _reserve(stop_fd, devices, held):
+    """Order GPU reservations consistently across this user's local batches."""
     poll = select.poll()
     poll.register(stop_fd, select.POLLIN)
-    resources = [f"cpu-{cpu}" for cpu in sorted(cpus)] + [f"gpu-{d}" for d in sorted(devices)]
-    for resource in resources:
+    for device in sorted(devices):
         lock = held.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM))
         while True:
             try:
-                lock.bind(f"\0praxic-{batch}-{resource}")
+                lock.bind(f"\0praxic-{os.getuid()}-gpu-{device}")
                 break
             except OSError as exc:
                 if exc.errno != errno.EADDRINUSE:
@@ -125,36 +141,47 @@ def _reserve(stop_fd, batch, cpus, devices, held):
     return True
 
 
-def _run(stop_fd, *, argv, folder, env, cpus, log, seconds, launcher, batch, devices):
+def _run(stop_fd, request, *, argv, folder, env, cpus, log, seconds, launcher, devices):
     # This thread and its child inherit the reservation.
     os.sched_setaffinity(0, cpus)
     with ExitStack() as held, open(log, "wb") as sink:
-        if not _reserve(stop_fd, batch, cpus, devices, held):
+        if not _reserve(stop_fd, devices, held):
             return {"stopped": True}
         started, start = time.time(), time.monotonic()
         process = subprocess.Popen(
             argv, cwd=folder, env=env, stdin=subprocess.DEVNULL,
             stdout=sink, stderr=subprocess.STDOUT, start_new_session=True,
         )
+        try:
+            child = {"pid": process.pid, "ticks": _ticks(process.pid)}
+            request.sendall(json.dumps(child).encode() + b"\n")
+        except OSError:
+            pass  # Still reap the command if its worker has gone.
         result = _wait(process, start + seconds, stop_fd, launcher)
         return dict(result, returncode=process.returncode, started=started,
-                    seconds=time.monotonic() - start)
+                    seconds=round(time.monotonic() - start, 3))
 
 
 def _serve(fd, stop_fd):
     with socket.socket(fileno=fd) as request:
+        args = {}
         try:
             with request.makefile("rb") as source:
-                result = _run(stop_fd, **json.load(source))
+                args = json.load(source)
+            result = _run(stop_fd, request, **args)
         except (OSError, ValueError) as exc:
             result = {"error": str(exc)}
         try:
             request.sendall(json.dumps(result).encode())
-        except BrokenPipeError:
-            pass  # The worker died.
+        except (BrokenPipeError, ConnectionResetError):
+            if "folder" in args:
+                shutil.rmtree(args["folder"], ignore_errors=True)
 
 
 if __name__ == "__main__":
+    # Caught handlers revert to default across exec. SIG_IGN would survive.
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1, signal.SIGHUP):
+        signal.signal(number, lambda *_: None)
     with socket.socket(fileno=0) as control, ThreadPoolExecutor(int(sys.argv[2])) as pool:
         while True:
             _, fds, _, _ = socket.recv_fds(control, 1, 1)
