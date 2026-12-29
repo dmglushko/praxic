@@ -156,6 +156,14 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## The record
 
+- **`show` hides an operation that shares its name with a template.** It shows only
+  the template. Find the inputs in `praxic --json list`, or give the operation
+  another `--name`.
+- **A failed run leaves no mark on its result.** `status`, `check` and `show` say
+  `not run` or `out of date`. Look in the reported archive under `.praxic/history`.
+- **Earlier runs of a result cannot be listed.** They stay stored until `clean`,
+  but only the present one has a name. Save a result before you change its inputs
+  if you want to compare the contents.
 - **Reusing an operation name** replaces the old operation without warning.
   Its previous results can lose their names. To keep them, use fresh output
   names and a new `--name` or omit `--name` and let Praxic choose one.

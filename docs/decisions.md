@@ -381,6 +381,14 @@ the rejection of module goals in R17 and R43.
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
+- **Easier access to what the graph knows** (2026-12-29). The researcher worries
+  that the API lacks many small conveniences. An audit on the rod example and a
+  study with 2410 data found that most of the information is stored but hard to
+  ask for. Candidates, most useful first: accept an operation name wherever a
+  result is accepted, filter `list` by template, state and input value, list the
+  earlier runs of a result with their contents, and limit `affects` by levels.
+  Nothing is lost by waiting. Until then use `trace NAME --levels N`,
+  and filter `praxic --json list` in a script.
 - **Optional strict input isolation** (2026-12-29). The researcher does not
   want strict isolation (hiding undeclared files and environment variables) to
   be a mandatory default promise of the workflow manager, since Praxic is built
