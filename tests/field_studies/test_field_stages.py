@@ -51,7 +51,7 @@ class Stages(unittest.TestCase):
         lab.snapshot(target)
         self.assertTrue((target / "praxic/guide.md").is_file())
         self.assertTrue((target / "praxic/cli.py").is_file())
-        for name in ("decisions.md", "goal.md", "promises.md", "stories.md", "CONTRACT.md"):
+        for name in ("decisions.md", "goal.md", "promises.md", "stories.md"):
             self.assertEqual(list(target.rglob(name)), [])
         self.assertFalse((target / "examples/field_studies").exists())
 

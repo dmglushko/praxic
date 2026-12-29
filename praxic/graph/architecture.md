@@ -1,6 +1,7 @@
 # How the graph works inside
 
-What other modules can rely on is in the [contract](CONTRACT.md). How the parts of
+What other modules can rely on is in [promises.md](promises.md) (and why the
+graph exists is in [goal.md](goal.md)). How the parts of
 Praxic work together is on the [project page](../../docs/architecture.md).
 
 | File | Role |

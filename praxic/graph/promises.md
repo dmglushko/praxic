@@ -1,11 +1,11 @@
-# Graph
+# What the graph promises
 
-Holds what was declared and what happened, and answers what depends on what.
-The rest of Praxic uses it to plan, show and import.
+Why this module exists is in [its goal](goal.md).
 
-Serves: complete-record, trace-both-ways, current-means-current, open-assumptions.
+Serves: `complete-record`, `trace-both-ways`, `current-means-current`,
+`open-assumptions`.
 
-## Promises
+## Current
 
 **complete-trace**: A trace finds everything a result rests on. It stops only at
 data that nothing produces, and at a claim that speaks for an input.
@@ -24,9 +24,8 @@ and the command it was made for, and never for its own evidence. Example:
 **whole-changes**: A change happens completely or not at all, and other
 processes see it.
 
-## When things go wrong
-
-- A wrong name, a circle or a second producer raises `Error`, and nothing changes.
+When things go wrong:
+- A wrong name, a cycle or a second producer raises `Error`, and nothing changes.
 - A file that is gone gives the state `missing`, and what needs it is not current.
 
 ## Left open

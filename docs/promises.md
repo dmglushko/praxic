@@ -2,8 +2,10 @@
 
 Why Praxic exists is in [the goal](goal.md).
 
-A researcher here is an agent or a person. Tests and contracts refer to a promise
-by its name.
+A researcher here is an agent or a person. Tests and module promises refer to a
+project promise by its name.
+
+## Current
 
 **complete-record**: The whole study is one record, from the data and programs
 through computations, judgments and proofs to the conclusions. Every step and result

@@ -25,7 +25,7 @@ events instead of long sleeps. Run the smallest test target that covers your
 change while iterating, and run the full suite once before finishing.
 
 `tests/scenarios` checks the [promises](docs/promises.md) of the project, and
-`tests/*/contract` those of a module. Each test class names the promise it checks.
+`tests/*/promises` those of a module. Each test class names the promise it checks.
 These change only with approval. Everything else is a unit test.
 
 To lint, run `ruff check praxic tests examples`.

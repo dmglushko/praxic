@@ -359,11 +359,34 @@ exits quietly with status 141. Success could hide an incomplete report.
 Clear a failure notice only after flushing the report. Revisit if the
 CLI starts streaming progress while the study is changing.
 
+## R45. Same goal and promises structure for modules as for the project (2026-12-29)
+
+`CONTRACT.md` collapsed module intent and invariants into a flat list of
+one-sentence promises, leaving out why a module exists and mixing current
+guarantees with unbuilt plans. It also treated module interfaces like fixed
+pre-AI team contracts, even though agents can update callers cheaply when a
+better shape is found.
+
+Modules now use the same `goal.md`, `promises.md`, `stories.md`,
+`architecture.md` and `decisions.md` structure as the project root, creating
+each file only when there is information that belongs specifically to it.
+`promises.md` splits promises into Current and Planned sections, and module
+promise tests live in `tests/<module>/promises/`. Anything an agent should not
+change without approval goes in `goal.md` or `promises.md`; changeable shapes
+go in `decisions.md`. This supersedes the single-file `CONTRACT.md` layout and
+the rejection of module goals in R17 and R43.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
+- **Optional strict input isolation** (2026-12-29). The researcher does not
+  want strict isolation (hiding undeclared files and environment variables) to
+  be a mandatory default promise of the workflow manager, since Praxic is built
+  for honest agents; it belongs as an optional verification step instead.
+  Workers currently still isolate each operation in its own directory by
+  default. Revisit when deciding how optional verification modes should work.
 - **Discovering outputs** (2026-12-29). The researcher wants to give a command
   and its inputs, and have Praxic find the files it makes. New files in the
   operation's directory are easy to list after a run. Files written elsewhere may

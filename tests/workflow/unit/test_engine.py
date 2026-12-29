@@ -515,5 +515,33 @@ class Slurm(SlurmCase):
                     self.assertEqual(engine.batches(self.study.home), [])
 
 
+class WorkingDirectoryIsolation(EngineCase):
+    """Current default behavior: each operation runs in an isolated directory."""
+
+    def test_a_forgotten_input_or_output_fails(self):
+        s = self.study
+        self.write("helper.py", "x = 1")
+        self.write("main.py", "import helper, sys; open(sys.argv[1], 'w').write(str(helper.x))")
+        s.file("helper.py")
+        s.file("main.py")
+        s.template("t", "python3 {main:path} {o}", outputs=["o"])
+        s.use("t", inputs={"main": "main.py"}, outputs={"o": "out"}, name="t1")
+        self.assertIn("No module named 'helper'", s.run()["failed"]["t1"]["log"])
+        s.template("t2", "python3 {main:path} {o}", outputs=["o"], inputs={"helper": "helper.py"})
+        s.use("t2", inputs={"main": "main.py", "helper": "helper.py"}, outputs={"o": "out2"})
+        self.assertEqual(s.run("out2")["failed"], {})
+        s.template("t3", "true {o}", outputs=["o"])
+        s.use("t3", outputs={"o": "out3"}, name="t3")
+        self.assertEqual(s.run("out3")["failed"]["t3"]["error"], "Missing output 'o'. Expected file 'out-o'")
+
+    def test_only_named_environment_variables_arrive(self):
+        s = self.study
+        s.template("t", ["sh", "-c", 'echo "$NAMED|$OTHER" > {o}'], outputs=["o"], env={"NAMED": "yes"})
+        s.use("t", outputs={"o": "out"})
+        with mock.patch.dict(os.environ, OTHER="hidden"):
+            s.run()
+        self.assertEqual(s.read("out"), b"yes|\n")
+
+
 if __name__ == "__main__":
     unittest.main()

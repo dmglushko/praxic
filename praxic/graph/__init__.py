@@ -1,4 +1,4 @@
-"""What was declared, what happened, and what depends on what. See CONTRACT.md."""
+"""What was declared, what happened, and what depends on what. See goal.md and promises.md."""
 
 from .graph import (
     CURRENT,

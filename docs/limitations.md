@@ -11,8 +11,8 @@ the lessons, and design the feature again for the graph.
 
 ### Adding operations while others run
 
-Running jobs do not pick up operations that you add later, although the
-[contract](../praxic/workflow/CONTRACT.md) promises it.
+Running jobs do not pick up operations that you add later; it is listed as a
+planned promise in [workflow promises](../praxic/workflow/promises.md#planned).
 
 **For now**, submit the new operations separately. They get their own job.
 

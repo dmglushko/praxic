@@ -1,7 +1,8 @@
 # Architecture
 
-What the [graph](../praxic/graph/CONTRACT.md) and the [workflow manager](../praxic/workflow/CONTRACT.md)
-promise to the other modules is in their contracts.
+What the [graph](../praxic/graph/promises.md) and the [workflow manager](../praxic/workflow/promises.md)
+promise to the other modules lives next to their code, along with their goals
+([graph](../praxic/graph/goal.md), [workflow](../praxic/workflow/goal.md)).
 
 | Module | Role |
 | --- | --- |

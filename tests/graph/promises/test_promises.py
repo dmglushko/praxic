@@ -1,4 +1,4 @@
-"""The promises in praxic/graph/CONTRACT.md. Each class is named after one."""
+"""The promises in praxic/graph/promises.md. Each class is named after one."""
 
 import unittest
 
