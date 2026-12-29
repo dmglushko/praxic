@@ -13,11 +13,12 @@ import select
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 
 
 @contextmanager
@@ -38,9 +39,60 @@ class Lost(Exception):
     """The worker lost its runner, so the command outcome is unknown."""
 
 
-def _ticks(pid):
+def cleanup(folder):
+    # A file can be a hard link to an input outside this run. Only restore
+    # access to directories, including ones too restricted for os.walk.
+    pending = [folder]
+    while pending:
+        path = pending.pop()
+        with suppress(OSError, NotImplementedError):
+            mode = os.lstat(path).st_mode
+            if not stat.S_ISDIR(mode):
+                continue
+            if mode & 0o700 != 0o700:
+                os.chmod(path, mode | 0o700, follow_symlinks=False)
+            with os.scandir(path) as entries:
+                pending.extend(e.path for e in entries if e.is_dir(follow_symlinks=False))
+    with suppress(OSError, RecursionError):
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _identity(pid):
     with open(f"/proc/{pid}/stat", "rb") as source:
-        return int(source.read().rsplit(b")", 1)[1].split()[19])
+        fields = source.read().rsplit(b")", 1)[1].split()
+        return int(fields[2]), int(fields[19])  # process group and start ticks
+
+
+def _stop_orphans(child, launcher):
+    pid = child["pid"]
+    identity = (pid, child["ticks"])
+    if _identity(pid) != identity:
+        return
+    if not launcher:
+        os.killpg(pid, signal.SIGKILL)
+        return
+    # A launcher can exit on TERM before its children. Remember the group
+    # while its leader still exists and check each identity before killing.
+    members = {}
+    for entry in os.listdir("/proc"):
+        if entry.isdigit():
+            with suppress(OSError):
+                group, ticks = _identity(int(entry))
+                if group == pid:
+                    members[int(entry)] = group, ticks
+    with suppress(OSError):
+        if _identity(pid) == identity:
+            os.kill(pid, signal.SIGTERM)
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline and _identity(pid) == identity:
+                time.sleep(0.02)
+            if _identity(pid) == identity:
+                os.killpg(pid, signal.SIGKILL)
+                return
+    for member, original in members.items():
+        with suppress(OSError):
+            if _identity(member) == original:
+                os.kill(member, signal.SIGKILL)
 
 
 def execute(control, *, locks, **request):
@@ -63,17 +115,8 @@ def execute(control, *, locks, **request):
         # The runner normally owns cleanup. If it died, stop the command
         # only if the PID still belongs to the process it announced.
         if child:
-            try:
-                pid = child["pid"]
-                if request["launcher"] and _ticks(pid) == child["ticks"]:
-                    os.kill(pid, signal.SIGTERM)
-                    deadline = time.monotonic() + 3
-                    while time.monotonic() < deadline and _ticks(pid) == child["ticks"]:
-                        time.sleep(0.02)
-                if _ticks(pid) == child["ticks"]:
-                    os.killpg(pid, signal.SIGKILL)
-            except OSError:
-                pass
+            with suppress(OSError):
+                _stop_orphans(child, request["launcher"])
         raise Lost from exc
     if "error" in result:
         raise OSError(result["error"])
@@ -162,7 +205,7 @@ def _run(stop_fd, request, *, argv, folder, env, cpus, log, seconds, launcher):
             stdout=sink, stderr=subprocess.STDOUT, start_new_session=True,
         )
         try:
-            child = {"pid": process.pid, "ticks": _ticks(process.pid)}
+            child = {"pid": process.pid, "ticks": _identity(process.pid)[1]}
             with process.stdin:
                 request.sendall(json.dumps(child).encode() + b"\n")
                 process.stdin.write(b'exec "$@" </dev/null\n')
@@ -189,7 +232,7 @@ def _serve(fds, stop_fd):
             request.sendall(json.dumps(result).encode())
         except (BrokenPipeError, ConnectionResetError):
             if "folder" in args:
-                shutil.rmtree(args["folder"], ignore_errors=True)
+                cleanup(args["folder"])
 
 
 if __name__ == "__main__":

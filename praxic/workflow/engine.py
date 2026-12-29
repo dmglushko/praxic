@@ -496,6 +496,7 @@ class Worker:
         beat, last_beat, last_poll = 0, 0.0, 0.0
         poll = min(POLL, LEASE / 4)
         lost = False
+        failures = deque()
         running = {}  # future -> (name, cpus, gpus, memory)
         cpus, gpus, memory = list(self.cpus), list(self.gpus), self.memory
         r_fd, w_fd = os.pipe()
@@ -531,7 +532,13 @@ class Worker:
                             gpus = gpus + devices
                             memory += amount
                             try:
-                                self._accept(name, future.result())
+                                result = future.result()
+                                if "finished" in result:
+                                    self._accept(name, result)
+                                else:
+                                    # A job signal may reach the command before Python
+                                    # handles it here. Release resources while waiting.
+                                    failures.append((time.monotonic() + 0.1, name, result))
                             except runner.Lost:
                                 self.halt()
                                 if not lost:
@@ -540,6 +547,9 @@ class Worker:
                                           "Stopping worker and releasing unfinished work.", file=sys.stderr)
                             except _Stopped:
                                 pass  # Keep the attempt. The final heartbeat releases it.
+                        while failures and failures[0][0] <= time.monotonic() and not self.stop:
+                            _, name, result = failures.popleft()
+                            self._accept(name, self._finish(name, result))
                         if self.stop:
                             if not running:
                                 return
@@ -551,6 +561,8 @@ class Worker:
                         # A spare is the only recovery path if a long command loses
                         # its worker. Stay until completion, cancellation or walltime.
                         delay = last_poll + poll - time.monotonic()
+                        if failures and not self.stop:
+                            delay = min(delay, failures[0][0] - time.monotonic())
                         if self.deadline and not self.stop:
                             delay = min(delay, self.deadline - time.monotonic())
                         self._wake.wait(max(0, delay))
@@ -653,12 +665,18 @@ class Worker:
         inputs = self._inputs(task)
         # Ranks on other nodes need the directory too.
         shared = self.batch / "work" if task["resources"]["nodes"] > 1 else None
+        folder = None
         try:
-            with tempfile.TemporaryDirectory(prefix="praxic-", dir=shared, ignore_cleanup_errors=True) as folder:
-                result = self._execute(name, task, inputs, Path(folder), cpus, devices, locks)
-                return self._finish(name, result)
+            folder = Path(tempfile.mkdtemp(prefix="praxic-", dir=shared))
+            result = self._execute(name, task, inputs, folder, cpus, devices, locks)
+            if result["status"] == "failed":
+                return result  # The scheduler gives a concurrent stop time to arrive.
+            return self._finish(name, result)
         except (OSError, Error) as exc:
             return self._finish(name, {"status": "failed", "error": f"{type(exc).__name__}: {exc}"})
+        finally:
+            if folder is not None:
+                runner.cleanup(folder)
 
     def _key(self, ref):
         """The digest of a stored copy, or of what another command made."""

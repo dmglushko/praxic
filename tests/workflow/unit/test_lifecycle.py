@@ -42,6 +42,8 @@ class Lifecycle(SlurmCase):
         self.wait_for(lambda: started.exists() and started.read_text())
         batch, = self.study.status()["running"]
         try:
+            # The next command can start during the signal grace period.
+            self.wait_for(lambda: self.study.status()["operations"][batch]["w1"] == "failed")
             progress = self.study.status()["operations"][batch]
             self.assertEqual(progress, {"w0": "finished", "w1": "failed", "w2": "running",
                                         "also": "running", "w3": "queued"})

@@ -456,3 +456,77 @@ class FinalReview(EngineCase):
                 self.assertLess(len(runner.reserve([first, second], 2, False, waiting)[0]), 2)
             with ExitStack() as other:
                 self.assertEqual(runner.reserve([second, first], 1, False, other)[0], [first])
+
+
+class CleanupAndSignals(EngineCase):
+    def test_cleanup_never_changes_link_targets(self):
+        target = self.root / "outside"
+        target.write_text("original")
+        target.chmod(0o644)
+        self.commands(f"mkdir locked links; ln {target} locked/hard; ln -s {target} links/soft; "
+                      "chmod 555 locked links; echo ok > {o}", 1)
+        self.assertTrue(self.study.run()["current"])
+        self.assertEqual(target.stat().st_mode & 0o777, 0o644)
+
+    def test_cleanup_error_cannot_turn_interruption_into_failure(self):
+        self.commands("echo ok > {o}", 1)
+        batch = self.batch()
+        worker = engine.Worker(batch)
+        remove = shutil.rmtree
+
+        def denied(path, **kwargs):
+            remove(path, ignore_errors=True)
+            raise PermissionError("cleanup failed")
+
+        def stop(*args):
+            worker.halt()
+            raise engine._Stopped
+
+        with mock.patch.object(worker, "_execute", stop), \
+                mock.patch.object(shutil, "rmtree", denied):
+            worker.work()
+        self.assertEqual(engine.results(batch), {})
+
+    def test_stop_after_command_thread_returns_keeps_failure_unpublished(self):
+        self.commands("exit 7", 1)
+        batch = self.batch()
+        worker = engine.Worker(batch)
+        run = worker._run
+
+        def late_stop(*args):
+            result = run(*args)
+            worker.halt()
+            return result
+
+        with mock.patch.object(worker, "_run", late_stop):
+            worker.work()
+        self.assertEqual(engine.results(batch), {})
+
+    def test_launcher_exit_does_not_spare_child_ignoring_term(self):
+        marker = self.root / "child"
+        launcher = self.root / "mpiexec"
+        launcher.write_text(f"""#!/bin/sh
+trap 'exit 0' TERM
+sh -c 'trap "" TERM; echo $$ > {marker}; exec sleep 30' &
+wait
+""")
+        launcher.chmod(0o755)
+        self.commands("true > {o}", 1, ranks=2)
+        with mock.patch.dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}"):
+            batch = self.batch()
+            worker = self.worker(batch, "--cores", "2")
+        self.addCleanup(worker.wait, 5)
+        self.addCleanup(worker.kill)
+        limit = time.monotonic() + 10
+        while not marker.exists() or not marker.read_text():
+            self.assertLess(time.monotonic(), limit)
+        pid = int(marker.read_text())
+        runner = json.loads((batch / "claims/0.0").read_text())["runner"]["pid"]
+        os.kill(runner, signal.SIGKILL)
+        worker.wait(8)
+        try:
+            if engine._process(pid)[0] != b"Z":
+                os.kill(pid, signal.SIGKILL)
+                self.fail("launcher left its child running")
+        except (FileNotFoundError, ProcessLookupError):
+            pass

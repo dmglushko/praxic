@@ -129,11 +129,11 @@ limits on CPUs, memory and concurrent jobs per user.
   A busy GPU leaves the operation queued. Another study can repeatedly
   take the device before the next poll. Give each study a share with
   `--cores`, `--memory` and `CUDA_VISIBLE_DEVICES`, or use one run.
-- **Signals can arrive in different orders.** A command that exits before
-  its worker receives the job's stop signal can look like a genuine failure,
-  even if only milliseconds separate them. Compare the log with scheduler
-  accounting and rerun interrupted work. Once the worker knows it is
-  stopping, a failed command is left unfinished and a success still counts.
+- **Signals can arrive in different orders.** After a command fails, the
+  worker waits 100 ms for a job stop before publishing the failure. Status
+  can still show the command running during that time. A stop in that window
+  leaves even a genuine failure unfinished. A later stop can miss an
+  interruption. Compare the log with scheduler accounting before retrying.
 - **Local worker cleanup** covers commands in their process group. If the
   worker and runner both die or a program detaches, check for leftover
   processes before retrying. MPI cleanup relies on the launcher forwarding termination.

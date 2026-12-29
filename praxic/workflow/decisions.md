@@ -215,7 +215,14 @@ retaining idle workers or waiting behind small commands becomes significant.
 Commands trapping TERM can exit normally with an error or missing output.
 Once the worker is stopping, hand those back as interrupted. Still publish
 a complete success. Guessing from exit codes alone failed in both cases.
+Under load the command sometimes exited before Python handled the signal.
+Give failures 100 ms in the scheduler so other work can use the resources.
 Revisit if Slurm supplies an earlier reliable notice for every preemption.
+
+Cleanup must preserve the outcome. Restore access only to real directories
+because temporary directory cleanup could change permissions on a hard link
+to an outside file. After runner loss, remember local group members before
+signalling an MPI launcher that may exit before its children.
 
 Waiting for a GPU after claiming work held a core and stopped independent
 CPU work. Try the reservation first, release partial sets and pass the
