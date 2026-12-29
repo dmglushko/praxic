@@ -11,6 +11,7 @@ import re
 import time
 from collections import defaultdict
 from difflib import get_close_matches
+from fnmatch import fnmatchcase
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 
@@ -29,6 +30,7 @@ WAITING = "waiting"
 ASSUMED = "assumed"  # a claim that nothing supports. Fine, but not established
 CURRENT = "current"
 FINE = {CURRENT, ASSUMED}
+_STATES = (CURRENT, ASSUMED, NOT_RUN, OUT_OF_DATE, WAITING, REVIEW, WITHDRAWN, UNSUPPORTED, MISSING)
 
 # How a resource changes what a command does. More memory or time does not.
 _COUNTED = {"cores": 1, "gpus": 0, "nodes": 1, "ranks": 1}  # with their defaults
@@ -67,7 +69,7 @@ class Graph:
         self.blobs = Blobs(self.home / "blobs")
         self.records = Records(path)
         self.edit, self.looking = self.records.edit, self.records.looking
-        self.digests = Digests(self.home / "digests.db")
+        self.digests = Digests(self.home / "digests.db", create=create)
         self._specs = {}  # {command: the same, parsed}
 
     def close(self):
@@ -923,18 +925,80 @@ class Graph:
             "problems": {k: v for k, v in shown.items() if v["state"] not in FINE},
         }
 
-    def listing(self):
+    def _select(self, template, state, inputs, name, *, table=False):
+        """Filter declarations first. Compute freshness once, and only if needed."""
+        spec = self.template_spec(template) if template is not None else None
+        if state is not None and state not in _STATES:
+            raise Error(f"Unknown state {state!r}. Choose from " + ", ".join(_STATES))
+        wanted = {p: text_of(v).encode() for p, v in (inputs or {}).items()}
+        for port in wanted:
+            if spec and port not in spec["inputs"] and port.partition("/")[0] + "/" not in spec["inputs"]:
+                raise Error(f"{template!r} has no input {port!r}")
+
+        def matches(op):
+            if spec and op["does"] != TEMPLATE + template:
+                return False
+            for port, value in wanted.items():
+                if port not in op["inputs"]:
+                    return False
+                as_value = op["kind"] == "execute" and self.spec_of(op)["inputs"].get(port) == "value"
+                if not self._matches(self.data(op["inputs"][port]), value, as_value):
+                    return False
+            return True
+
+        ops = [op for op in self.operations() if matches(op)]
+        made = {d for op in ops for d in op["outputs"].values()
+                if name is None or fnmatchcase(op["name"], name) or fnmatchcase(d, name)}
+        names = [n for n in self.names() if n in made or (
+            not (spec or wanted) and n not in self.records.makers and (name is None or fnmatchcase(n, name)))]
+        if table:
+            owners = {self.records.makers[n][0] for n in names}
+            states = self.states([n for op in ops if op["name"] in owners for n in op["outputs"].values()])
+        else:
+            states = self.states(names) if state is not None else {}
+        if state is not None:
+            names = [n for n in names if states[n]["state"] == state]
+        selected = set(names)
+        ops = [op for op in ops if any(n in selected for n in op["outputs"].values())]
+        return names, ops, states
+
+    def _matches(self, row, value, as_value):
+        """Compare bytes, allowing the line ending removed by a value argument."""
+        if row["path"]:
+            try:
+                with (self.root / row["path"]).open("rb") as source:
+                    data = source.read(len(value) + 3)
+            except FileNotFoundError:
+                return False
+            return (data.removesuffix(b"\n").removesuffix(b"\r") if as_value else data) == value
+        key = row["content"] or self.digest_of(row)
+        if not as_value:
+            return key == digest(value)
+        return any(key == digest(data) for ending in (b"", b"\n", b"\r", b"\r\n")
+                   if (data := value + ending).removesuffix(b"\n").removesuffix(b"\r") == value)
+
+    def listing(self, *, template=None, state=None, inputs=None, name=None):
+        """List declarations, optionally filtering by template, state, input contents and name glob."""
+        templates = self.templates()
+        if template is not None or state is not None or inputs or name is not None:
+            names, ops, states = self._select(template, state, inputs, name)
+            used = {op["does"] for op in ops}
+            templates = [t for t in templates if TEMPLATE + t in used]
+        else:
+            names, ops = self.names(), self.operations()
         data = []
-        for name in self.names():
+        for name in names:
             row, maker = self.data(name), self.producer(name)
             brief = self._brief(row) if row["path"] or row["content"] else {"name": name, "kind": "file"}
+            if state is not None:
+                brief["state"] = states[name]["state"]
             data.append({**brief, **({"from": maker["name"]} if maker else {})})
         return {
             "data": data,
-            "templates": [self.template_spec(n) for n in self.templates()],
+            "templates": [self.template_spec(n) for n in templates],
             "operations": [
                 {"name": op["name"], "kind": op["kind"], **self._template_of(op),
                  "inputs": op["inputs"], "outputs": op["outputs"]}
-                for op in self.operations()
+                for op in ops
             ],
         }

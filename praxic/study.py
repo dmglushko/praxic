@@ -11,7 +11,7 @@ from functools import wraps
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from . import lean
+from . import lean, sweep
 from .graph import (
     FINE,
     NOT_RUN,
@@ -151,7 +151,7 @@ class Study(Graph):
         "ignore", "depend", "inherit", "map", "judge", "confirm", "withdraw", "restore",
         "remove", "remove_template", "plan", "run", "submit", "collect", "cancel",
         "status", "check", "trace", "affects", "compare", "assumptions", "show",
-        "listing", "names", "operations", "templates", "template_spec", "read", "path",
+        "listing", "table", "names", "operations", "templates", "template_spec", "read", "path",
         "save", "import_study", "verify", "drop", "clean", "lean_export", "lean_check",
     )
 
@@ -848,6 +848,7 @@ class Study(Graph):
     def _batch(self, plan, *, partition=None):
         self.batches.refuse_overlap({op["name"] for op in plan["run"]})
         tasks, reuse, same = self._tasks(plan)
+        self.digests.save()
         twins = {name: {"of": twin, "wanted": plan["wanted"][name]} for name, twin in same.items()}
         self.records.require_current()
         return engine.create(
@@ -1082,6 +1083,10 @@ class Study(Graph):
         return names
 
     # Looking at results --------------------------------------------------------
+
+    def table(self, template, *, state=None, inputs=None, name=None, fields=()):
+        """One row per matching operation. Extract JSON fields with OUTPUT:/pointer."""
+        return sweep.table(self, template, state=state, inputs=inputs, name=name, fields=fields)
 
     def read(self, name):
         """The bytes of any data."""

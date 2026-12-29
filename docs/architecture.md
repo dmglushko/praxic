@@ -8,6 +8,7 @@ promise to the other modules lives next to their code, along with their goals
 | --- | --- |
 | [`graph/`](../praxic/graph/architecture.md) | What was declared, what happened, and what depends on what |
 | `study.py` | Templates, judgments, planning, reuse and import of results |
+| `sweep.py` | Matching operations as rows with optional JSON fields |
 | `workflow/engine.py` | Workers, and the files of a batch |
 | `workflow/batches.py` | The life of a batch: reservation, collection, archive and reports |
 | `workflow/slurm.py` | Starts workers with `sbatch` and finds their jobs again |

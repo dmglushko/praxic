@@ -385,6 +385,15 @@ the first would make the answer depend on port order. Never expand a drop or
 withdrawal. Keep both meanings visible in `show` when a template shares an
 operation's name. Revisit if we add groups of results.
 
+## R47. Filter declarations before reading results (2026-12-29)
+
+A study with 2,410 data items took 2,445 lines to list. Match names, template,
+state and input contents directly so agents need no naming convention or
+query language. A table groups the same selection by operation and shows
+each output's state because reuse can supply only some outputs. Parse JSON
+only for fields the caller requests. Revisit if field studies need to filter
+on result contents.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.

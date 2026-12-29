@@ -1,5 +1,7 @@
 """Short text for people and agents. ``--json`` prints everything instead."""
 
+import csv
+
 from .graph import text_of
 
 _LONG = 100
@@ -198,11 +200,25 @@ def plan(r):
 
 
 def listing(r):
+    if "rows" in r:
+        lines = [r["columns"], *[
+            ["-" if v is None else _short(v) for v in row.values()] for row in r["rows"]]]
+        widths = [max(map(len, column)) for column in zip(*lines)]
+        for line in lines:
+            yield "  ".join(v.ljust(w) for v, w in zip(line, widths)).rstrip()
+        return
     for item in r["data"]:
         yield (f"{item['name']} <- {item['from']}" if "from" in item else data_line(item))
     for spec in r["templates"]:
         yield f"template {spec['name']}: {_short(' '.join(spec['argv']))}" + (
             "  REMOVED, kept for its operations" if spec.get("deleted") else "")
+
+
+def csv_table(r, stream):
+    writer = csv.writer(stream)
+    writer.writerow(r["columns"])
+    for row in r["rows"]:
+        writer.writerow("" if v is None else text_of(v) for v in row.values())
 
 
 def compare(r):

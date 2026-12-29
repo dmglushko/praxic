@@ -174,6 +174,27 @@ Use `show --operation converge` or `show --template converge` to pick one.
 - Freeze any notes or predictions declared as inputs so later edits do not
   invalidate earlier runs.
 
+### Find results and compare a sweep
+
+```bash
+praxic list --state 'out of date'
+praxic list --template solve --input panels=160 --name 'solution-*'
+praxic list --template solve --table --field solution:/rise/1
+praxic --json list --template solve --table
+praxic list --template solve --csv --field timing:/seconds
+```
+
+Filters combine. `--name` matches a data or operation name using shell patterns.
+Repeat `--input PORT=TEXT` for several settings. It compares current input
+contents, removing a final line ending for value arguments. In Python use
+`study.listing(template="solve", inputs={"panels": 160})`.
+
+`--table` or `study.table("solve", fields=["timing:/seconds"])` gives one row
+per operation with a matching output. It pairs today's inputs with each
+result's **last stored** value and state. Check the state before using a value.
+`@name` points to a file or long value. Absent bytes leave an empty CSV cell
+or JSON null. Repeat `--field OUTPUT:/pointer` to read specific JSON fields.
+
 ## Claims, reuse rules, and judgments
 
 By default, every output depends on every input. When you know an input does

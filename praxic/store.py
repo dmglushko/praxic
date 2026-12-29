@@ -110,11 +110,16 @@ class Blobs:
 class Digests:
     """Remembers the digests of files that did not change since. Only a cache, safe to delete."""
 
-    def __init__(self, path):
+    def __init__(self, path, *, create=True):
         self.memory = {}
+        self.pending = {}
+        self.db = None
         try:
-            self.db = sqlite3.connect(path, timeout=1, isolation_level=None)
-            self.db.execute("CREATE TABLE IF NOT EXISTS seen (path TEXT PRIMARY KEY, stamp TEXT, digest TEXT)")
+            mode = "rwc" if create else "rw"
+            self.db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=" + mode,
+                                      uri=True, timeout=1, isolation_level=None)
+            if create:
+                self.db.execute("CREATE TABLE IF NOT EXISTS seen (path TEXT PRIMARY KEY, stamp TEXT, digest TEXT)")
         except sqlite3.Error:  # nobody may write here
             self.db = None
 
@@ -135,8 +140,14 @@ class Digests:
         # A second edit within the clock's resolution would keep the same stamp.
         if now - stat.st_mtime > 2 and now - stat.st_ctime > 2:
             self.memory[key] = stamp, value
-            self._ask("INSERT OR REPLACE INTO seen VALUES (?, ?, ?)", key, stamp, value)
+            self.pending[key] = stamp, value
         return value
+
+    def save(self):
+        """Only batch creation writes the cache, even on a writable copy of a study."""
+        for key, (stamp, value) in self.pending.items():
+            self._ask("INSERT OR REPLACE INTO seen VALUES (?, ?, ?)", key, stamp, value)
+        self.pending.clear()
 
     def _ask(self, sql, *args):
         try:

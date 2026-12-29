@@ -211,7 +211,16 @@ def _parser():
     add("show", lambda s, a: s.show(a.name, kind=a.kind), "Show data, an operation or a template", name,
         arg("--operation", dest="kind", action="store_const", const="operation", help="only the operation"),
         arg("--template", dest="kind", action="store_const", const="template", help="only the template"))
-    add("list", lambda s, a: s.listing(), "List everything declared")
+    add("list", _list, "List declarations or tabulate a sweep",
+        arg("--template", help="only results of this template"),
+        arg("--state", help="freshness, e.g. 'out of date' or 'not run'"),
+        arg("--name", help="shell pattern for data or operation names"),
+        arg("--input", "-i", action="append", metavar="PORT=TEXT",
+            help="match input contents, e.g. panels=160. Repeat to require all"),
+        arg("--table", action="store_true", help="one row per operation of --template"),
+        arg("--field", action="append", metavar="OUTPUT:/pointer",
+            help="extract this JSON field in the table. Repeat for more columns"),
+        arg("--csv", action="store_true", help="print the table as CSV"))
     add("read", lambda s, a: s.read(a.name), "Print the bytes of data", name)
     add("path", lambda s, a: {"path": s.path(a.name)},
         "Print where the bytes of a result are, to read a part of a large file", name)
@@ -237,6 +246,18 @@ def _parser():
         arg("--proves", action="append", metavar="THEOREM=CLAIM"))
     add("view", _view, "Write the graph as an HTML page", arg("path", nargs="?", default="graph.html"))
     return parser
+
+
+def _list(study, a):
+    inputs = {p: v.contents if isinstance(v, Text) else v for p, v in _pairs(a.input).items()}
+    options = dict(template=a.template, state=a.state, name=a.name, inputs=inputs)
+    if not (a.table or a.field or a.csv):
+        return study.listing(**options)
+    if a.template is None:
+        raise Error("Choose a template for the table with --template NAME")
+    if a.json and a.csv:
+        raise Error("Choose --json or --csv")
+    return study.table(**options, fields=a.field or ())
 
 
 def _view(study, a):
@@ -315,6 +336,9 @@ def main(argv=None):
         with _output(argv is None):
             if args.command == "read":
                 sys.stdout.buffer.write(result)
+            elif args.command == "list" and args.csv:
+                text.csv_table(result, sys.stdout)
+                sys.stdout.flush()
             else:
                 print(json.dumps(result, indent=2, ensure_ascii=False) if args.json
                       else text.render(args.command, result), flush=True)
