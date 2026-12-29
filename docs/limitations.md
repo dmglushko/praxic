@@ -87,7 +87,7 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## Running work
 
-- **Batch format 4** adds worker pools and numbered additions. Finish active
+- **Batch format 5** records individual imports and delivered failures. Finish active
   batches and collect outstanding reports with the version that submitted
   them before updating. Old notices inside archives are no longer scanned.
 - **Progress is a snapshot.** A remote claim can look live after a worker
@@ -96,8 +96,13 @@ limits on CPUs, memory and concurrent jobs per user.
   It depends on atomic exclusive creation and a scheduler that reports
   active jobs. Retry if the collector reports a stale listing.
 - **An addition cannot wait for an unfinished parent in another batch.**
-  Collect the parent first. To change it and rerun, finish and collect
-  the whole batch containing it. Put unrelated work in separate additions.
+  Wait for the parent to finish, then collect it. Other operations in
+  that batch can keep running while you correct it or add a child.
+- **Damaged results** can still be repaired while workers are live.
+  Close the pool and collect after the workers leave to release the affected
+  names. A damaged admission record needs inspection. Keep a copy and
+  check both the numbered entry and its addition manifest. Work on
+  unrelated named targets while resolving the affected pool.
 - **Open pools can lose their workers.** After a crash or walltime expiry,
   collect the pool and submit the unfinished targets again. Waiting costs
   allocation. NFS can cache a missing file for 30 to 60 seconds. Allow

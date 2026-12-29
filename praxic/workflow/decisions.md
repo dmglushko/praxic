@@ -233,9 +233,22 @@ Give each addition a batch under the original one. A scheduling trial
 showed that the queues can share one worker's free resources, runner and
 heartbeat. Keep their directories together until the jobs end. Moving
 one out early would race workers still reading claims or writing logs.
-One rename now archives the whole pool. Each batch releases its names
-after its own complete import. Keeping the imported report lets an agent
-correct an input immediately without a later poll rebinding the old run.
+One rename archives the whole pool. Waiting for the entire batch to
+finish blocked corrections to a single case behind the slowest sibling.
+Release each operation after its import and skip it on future polls.
+Keep the cumulative report so those polls cannot rebind the old run.
+Track failure delivery separately. An interrupted collector owes the next
+caller a notice, but an old reported failure must not block a correction.
+Use the planner after collection. A permanent failed-parent list rejected
+even a parent restored to known good inputs.
+
+Keep a second copy of the operation names so a damaged entry need not
+stop independent work. Compare bytes when a copied entry no longer
+shares an inode with its manifest. Revisit this extra file if filesystem
+cost becomes significant. Rotate the first queue served after dispatch.
+Always starting with the original batch delayed an addition behind 40
+commands. Revisit with mixed sizes if large requests still wait too long.
+
 Editing one manifest in place would also mix command indices and reuse
 the same run origin for successive attempts.
 

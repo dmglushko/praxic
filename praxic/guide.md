@@ -343,8 +343,8 @@ Use `praxic cancel BATCH` for a local run or Slurm submission. This requests
 a stop. Poll until the batch ends. A failed `scancel` leaves the stop
 request in place for workers. Retry cancellation after a submission reply
 or scheduler error. A result published during cancellation still counts.
-Each batch releases its operation names once submission is settled and
-you collect all its outcomes. See [giving a pool more work](#give-a-running-pool-more-work).
+Once submission is settled, collecting a finished operation releases its
+name even if other operations in that batch are still running. See [giving a pool more work](#give-a-running-pool-more-work).
 
 In the report from `study.run()` or `praxic --json run`, `ran` lists the
 operations executed successfully and `reused` lists the names of results
@@ -537,7 +537,8 @@ ones share a job. Save the batch ID from `submit`. Use `praxic --json collect BA
 to import finished results and check that particular batch, even after another
 client collected it. Without a name, `collect` looks at active batches and
 failures archived before their report reached the caller. A named poll
-reports the whole pool, including any additions. Named requests to run, submit, collect or cancel
+by pool ID reports the whole pool. Naming an addition imports the pool
+and returns just that addition. Named requests to run, submit, collect or cancel
 warn about unread failures in other batches. The warning leaves those
 reports unread. Use `collect` to see them.
 An empty answer says nothing about earlier jobs.
@@ -573,17 +574,20 @@ An empty answer says nothing about earlier jobs.
 - `run` and `submit` collect automatically. With targets, they check batches
   containing requested operations or their dependencies. Unrelated failures
   stay available for collection. Without targets, they check all batches.
-  A relevant failure or uncertain submission stops the command. Inspect it with
+  A new relevant failure or uncertain submission stops the command. Inspect it with
   `praxic collect BATCH`, then retry. Check the current graph with
   `praxic check RESULT...` after collection, especially if inputs changed.
   If polling or import fails, check each saved batch ID and retry collection.
   Praxic checks the queue and imports all selected batches before archiving
   any of them. A failure and an uncertain submission can appear together.
   If printing the report is interrupted, the next unqualified `collect`,
-  `run` or `submit` reports the archived failure again.
+  `run` or `submit` reports the failure again. Once delivered, an old
+  failure stays in explicit collection reports without stopping another
+  automatic collection. A later failure gets its own notice.
 - A damaged result is reported as a failed operation. Praxic imports
-  intact results and keeps the damaged file in the final archive. After
-  collection you can rerun the failed operation. If the collector reports
+  intact results and keeps the damaged file in the final archive. Use
+  `praxic close POOL`, wait for the workers to finish and collect the pool
+  before rerunning a command with a damaged result. If the collector reports
   a stale listing, retry collection once the filesystem shows the file.
 
 ### Give a running pool more work
@@ -606,23 +610,25 @@ praxic --json collect "$POOL"    # repeat until running is false
 ```
 
 With `praxic run coarse --idle-seconds 120`, leave that terminal running.
-Use `status` in another terminal for the ID and the same commands there.
+The CLI prints the pool ID and idle wait to standard error. Use the same
+commands in another terminal. You can also find the ID in `status`.
 Any client with write access to this study on the submitting host can
 add work, close the pool or cancel it. Close stops further additions and
 ends idle waiting. Accepted work continues. Cancel also stops commands.
 
 - **By default workers leave as soon as the work runs out.** With zero
   wait, add while work is still running or pending. A positive wait starts
-  when a worker sees all work finished. Waiting uses allocation, including
+  when a worker sees all work finished. The first idle worker whose wait
+  expires can close the pool for everyone. Waiting uses allocation, including
   on spare workers. It cannot extend walltime. Workers poll shared files.
   NFS can cache a missing entry for 30 to 60 seconds. Short waits leave
   little time to inspect a result and can expire before you issue `add`.
 - Use `collect POOL` before adding a child of an earlier operation.
   Unfinished parents cannot cross batches. A collected result can feed a
-  new command while unrelated commands run. To rerun the producer itself,
-  finish and collect its whole batch first. For quick corrections, put
-  independent experiments in separate additions. After a failure, correct
-  the producer and add it directly before asking for children.
+  new command while unrelated commands run. You can also change the
+  input and add the same operation again immediately after collecting it.
+  After collecting a failure, correct the input or recipe and ask for the
+  child again. Praxic can plan the corrected parent and child together.
 - `add` returns the pool, batch ID and state. Repeating the same pending
   request says `already queued`. A conflicting request tells you what to
   collect. A reusable result says `current` and needs no batch. Use
@@ -630,11 +636,17 @@ ends idle waiting. Accepted work continues. Cancel also stops commands.
   collect before retrying, especially with `--fresh`.
 - Check `pools[POOL].batches` and `operations[BATCH]` in JSON status.
   In `collect POOL`, the first batch is at the top level and each addition
-  has its own report in `additions[BATCH]`. Check each report, even after
+  has its own report in `additions[BATCH]`. Text summarizes finished batches.
+  Use `praxic --json collect POOL.1` or `study.collect("POOL.1")` with the
+  actual addition ID to inspect one. Its `running` refers to that addition
+  and `pool_running` to the jobs. Cancel takes the pool ID and affects
+  all its batches. Check each report, even after
   a successful correction. The original failure stays visible. Addition
   log paths start at its `directory` inside the pool or its archive.
   `closed` means admission ended. Jobs can still be running.
-- A new batch must fit the original worker size. If the pool closed,
+- Workers take turns between ready batches as resources become free.
+  An addition cannot interrupt a running command. A new batch must fit
+  the original worker size. If the pool closed,
   jobs ended, or time ran out, collect and submit any unfinished targets
   again. An accepted addition can lose its workers before it starts.
 
