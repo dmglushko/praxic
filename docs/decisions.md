@@ -419,14 +419,14 @@ searchable history of attempts.
 
 ## R54. Keep the chosen proof inputs (2026-12-29)
 
-Record in the generated Lean header which exports select JSON fields. Use
-the same selection for the axiom and its dependency. Looking up the full
-name again could silently switch a proof to newly declared data with a
-name like `solution:/n`. Accept an old export when only one reading works.
-If both work, require an explicit new export before checking. This narrow
-compatibility break protects provenance. Equal numbers and earlier proofs
-cannot establish which input the author intended. Revisit if exports
-record source identities separately from names.
+Only `export` records the choice of JSON fields in the Lean header. Use
+the same source for the axiom and its dependency. For old exports keep
+the original rule. A declared name like `solution:/n` wins, even if its
+bytes are unavailable. Otherwise use the field. If both can be exported,
+require a new export before checking. This narrow compatibility break
+protects provenance. Neither equal numbers, earlier proofs nor missing
+files tell us which input the author intended. Revisit if exports record
+source identities separately from names.
 
 ## Deferred
 

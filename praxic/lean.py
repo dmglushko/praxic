@@ -66,9 +66,13 @@ def export(study, folder, names, *, imports=(), fields=()):
     if path.exists() and _header(path) is None:
         raise Error(f"{path} was not written by Praxic")
     spec = {"names": names, "imports": list(imports)}
-    _pin_fields(study, spec, fields=fields)
-    path.write_text(_render(study, spec))
-    return {"file": str(path), "names": names}
+    result = {"file": str(path), "names": names}
+    if candidates := [alias for alias, source in names.items() if ":/" in source]:
+        spec["fields"] = _selected_fields(study, spec, fields)
+        result["selection"] = {a: "field" if a in spec["fields"] else "literal" for a in candidates}
+    rendered, _ = _render(study, spec, folder)
+    path.write_text(rendered)
+    return result
 
 
 def _header(path):
@@ -103,60 +107,49 @@ def _result_source(study, source, field):
     return resolved
 
 
-def _valid_source(study, name, pointer):
+def _selected_fields(study, spec, fields=()):
+    """Honor a recorded choice. Otherwise a declared name wins regardless of its contents."""
+    if "fields" in spec:
+        return spec["fields"]
+    return [alias for alias, source in spec["names"].items()
+            if ":/" in source and (alias in fields or not study._find(source))]
+
+
+def _contents(study, row):
+    name = row["name"]
+    if row["kind"] != "claim":
+        state = study.states([name])[name]["state"]
+        if state != CURRENT:
+            raise Error(f"{name!r} is {state}. Bring it up to date before you use it in Lean")
+    return study.read(name)
+
+
+def _usable_field(study, name, pointer):
     row = study._find(name)
-    if not row:
+    if not row or row["kind"] == "claim":
         return False
-    if row["kind"] == "claim":
-        return not pointer
     try:
-        _number(study.read(name), pointer, name)
-    except Error:
+        _number(_contents(study, row), pointer, name)
+    except (Error, OSError):
         return False
-    except OSError as exc:
-        raise Error(f"Cannot check export source {name!r}: {exc}") from None
     return True
 
 
-def _pin_fields(study, spec, *, fields=(), folder=None):
-    """Only legacy headers need disambiguation. Never infer intent from a number or a proof."""
-    if "fields" in spec or not any(":/" in source for source in spec["names"].values()):
-        return
-    selected, ambiguous = [], {}
-    for alias, source in spec["names"].items():
-        name, pointer = _split(source)
-        if not pointer:
-            continue
-        if alias in fields or not study._find(source):
-            selected.append(alias)
-        elif folder is not None and _valid_source(study, name, pointer):
-            if _valid_source(study, source, ""):
-                ambiguous[alias] = f"{alias} can mean data {source!r} or field {pointer!r} of {name!r}."
-            else:
-                selected.append(alias)
-    if ambiguous:
-        command = ["praxic", "export", _relative(study, folder)]
-        command.extend(f"{alias}={source}" for alias, source in spec["names"].items())
-        for module in spec["imports"]:
-            command.extend(["--import", module])
-        for alias in selected:
-            if study._find(spec["names"][alias]):
-                command.extend(["--field", alias])
-        literal = shlex.join(command)
-        for alias in ambiguous:
-            command.extend(["--field", alias])
-        raise Error("Ambiguous old export. " + " ".join(ambiguous.values())
-                    + f"\nFor the data names, run in the study directory\n  {literal}"
-                    + f"\nAdd --field for each field you want, as in\n  {shlex.join(command)}")
-    spec["fields"] = selected
+def _ambiguous_export(study, spec, folder, ambiguous):
+    path = _relative(study, folder)
+    command = ["praxic", "export", "./" + path if path.startswith("-") else path]
+    command.extend(f"{alias}={source}" for alias, source in spec["names"].items())
+    for module in spec["imports"]:
+        command.extend(["--import", module])
+    literal = shlex.join(command)
+    for alias in ambiguous:
+        command.extend(["--field", alias])
+    raise Error("Ambiguous old export. " + " ".join(ambiguous.values())
+                + f"\nFor the data names, run in the study directory\n  {literal}"
+                + f"\nAdd --field for each field you want, as in\n  {shlex.join(command)}")
 
 
-def _selection(spec, alias):
-    source = spec["names"][alias]
-    return _split(source) if alias in spec.get("fields", ()) else (source, "")
-
-
-def _render(study, spec):
+def _render(study, spec, folder):
     lines = [
         # The order matters to Lean, so this is a list of pairs.
         _HEADER + dumps({**spec, "names": list(spec["names"].items())}),
@@ -164,15 +157,20 @@ def _render(study, spec):
         *(f"import {m}" for m in spec["imports"]),
         f"namespace {MODULE}",
     ]
+    fields = _selected_fields(study, spec)
+    names, ambiguous = {}, {}
     for alias, source in spec["names"].items():
-        name, pointer = _selection(spec, alias)
+        name, pointer = _split(source) if alias in fields else (source, "")
+        names[alias] = name
         row = study.data(name)
-        if row["kind"] != "claim":
-            state = study.states([name])[name]["state"]
-            if state != CURRENT:
-                raise Error(f"{name!r} is {state}. Bring it up to date before you use it in Lean")
-        lines.append(_declaration(alias, source, pointer, row, study.read(name)))
-    return "\n".join([*lines, f"end {MODULE}", ""])
+        lines.append(_declaration(alias, source, pointer, row, _contents(study, row)))
+        if "fields" not in spec and not pointer and ":/" in source:
+            base, field = _split(source)
+            if _usable_field(study, base, field):
+                ambiguous[alias] = f"{alias} can mean data {source!r} or field {field!r} of {base!r}."
+    if ambiguous:
+        _ambiguous_export(study, spec, folder, ambiguous)
+    return "\n".join([*lines, f"end {MODULE}", ""]), names
 
 
 def _declaration(alias, source, pointer, row, data):
@@ -289,9 +287,8 @@ def check(study, folder, *, proves=None):
     spec = _header(generated) if generated.exists() else None
     names = {}
     if spec:
-        _pin_fields(study, spec, folder=folder)
-        names = {alias: _selection(spec, alias)[0] for alias in spec["names"]}
-        generated.write_text(_render(study, spec))
+        rendered, names = _render(study, spec, folder)
+        generated.write_text(rendered)
     sources = _sources(folder)
     texts = {m: p.read_bytes() for m, p in sources.items()}
     imports = {m: {i for i in _imports(t.decode()) if i in sources} for m, t in texts.items()}
@@ -318,7 +315,7 @@ def check(study, folder, *, proves=None):
     facts = {"lean": version, "project": _relative(study, folder),
              "seconds": round(time.monotonic() - start, 3)}
     with study.edit():
-        if spec and _render(study, spec) != texts[MODULE].decode():
+        if spec and _render(study, spec, folder) != (texts[MODULE].decode(), names):
             raise Error("Something that the proofs use changed during the check. Try again")
         record = _Recorder(study, folder, sources, texts, imports, names, known, proves, facts)
         done = {t["name"]: record.theorem(t) for t in _lemmas_first(theorems, known)}

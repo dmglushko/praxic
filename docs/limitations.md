@@ -186,9 +186,10 @@ limits on CPUs, memory and concurrent jobs per user.
 - **No independent check.** Praxic trusts the axioms that Lean reports. It does
   not replay a proof with a second checker.
 - **No drafts.** An unfinished theorem is listed but not kept in the graph.
-- **Old Lean exports** need a new export when both a literal data name
-  and a JSON field are valid. `prove` prints both commands. Include
-  `--field LEAN_NAME` for each alias that should select a JSON field.
+- **Old Lean exports** use the full data name if declared. Restore missing
+  contents or run the operation again. If both the name and the JSON field
+  can be exported, `prove` prints two commands. Export again with
+  `--field LEAN_NAME` for each alias that should select a field.
 - **Only numbers** go from results into Lean, one at a time. Decimals
   become the exact fraction that is written in the result.
 - **Meaning** is not checked. Whether a Lean statement says what the text says

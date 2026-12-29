@@ -278,9 +278,13 @@ records which data and field to keep using on later checks.
 
 If `result:/n` is also a data name, `praxic export proof n=result:/n` uses
 that name. Use `praxic export proof n=result:/n --field n` for field `/n`
-of `result` (in Python, `fields=["n"]`). For an old export where both
-readings work, `prove` stops before rewriting the file and prints both
-commands. Export once with your choice, then run `prove` again.
+of `result` (in Python, `fields=["n"]`). The export reports `literal` or
+`field` under `selection` and records the choice in `Praxic.lean`.
+
+For an old export, `prove` uses the full name if declared, otherwise the
+field. Missing or stale contents give an error without switching sources.
+If both can be exported, `prove` stops before rewriting the file and prints
+both commands. Export once with your choice, then run `prove` again.
 
 ## Slurm
 
