@@ -91,7 +91,7 @@ def create(home, tasks, reuse, **extra):
     for part in ("claims", "results", "workers", "logs", "work"):
         (folder / part).mkdir(parents=True)
     # A list, because the order matters and JSON objects are written sorted.
-    # Old workers expect "tasks" and would silently ignore new settings.
+    # Raise the format with any new setting, so a worker that would ignore it stops.
     manifest = {"format": BATCH_FORMAT, "commands": tasks, "reuse": reuse, **extra}
     _publish(folder / "manifest.json", manifest)
     return folder
@@ -103,35 +103,22 @@ def batches(home):
 
 def load(batch):
     manifest = json.loads((Path(batch) / "manifest.json").read_text())
-    if "format" not in manifest:  # already queued by a format 9 client
-        tasks = manifest.pop("tasks")
-    elif manifest["format"] == BATCH_FORMAT:
-        tasks = manifest.pop("commands")
-    else:
-        raise Error(f"Use a Praxic environment that supports batch format {manifest['format']}")
+    if manifest.get("format") != BATCH_FORMAT:
+        raise Error(f"Praxic reads batches of format {BATCH_FORMAT}, but {Path(batch).name} has "
+                    f"{manifest.get('format', 'none')}. Collect it with the version that submitted it")
+    tasks = manifest.pop("commands")
     return {**manifest, "tasks": {t["name"]: t for t in tasks}}
-
-
-def _checked(version, task, result):
-    """Check what the worker actually supplied before using a new result."""
-    if version is not None and result["status"] == "ran":
-        facts = result.get("facts", {})
-        if facts.get("worker_format") != version or facts.get("env", {}) != task.get("env", {}):
-            return {"status": "failed", "error": "The worker did not confirm the requested format "
-                    "and environment. Activate the submitting version of Praxic and run again"}
-    return result
 
 
 def results(batch):
     """{task: result}. A command behind a failed one is reported as blocked."""
     found = {}
-    manifest = load(batch)
-    for index, (name, task) in enumerate(manifest["tasks"].items()):
+    for index, (name, task) in enumerate(load(batch)["tasks"].items()):
         path = Path(batch) / "results" / str(index)
-        if any(found.get(p, {}).get("status") in ("failed", "blocked") for p in _parents(task)):
+        if path.exists():
+            found[name] = json.loads(path.read_text())
+        elif any(found.get(p, {}).get("status") in ("failed", "blocked") for p in _parents(task)):
             found[name] = {"status": "blocked"}
-        elif path.exists():
-            found[name] = _checked(manifest.get("format"), task, json.loads(path.read_text()))
     return found
 
 
@@ -173,7 +160,7 @@ def _alive_here(worker):
         return False
     except PermissionError:
         return True
-    return state not in (b"Z", b"X") and started == worker.get("start_ticks", started)
+    return state not in (b"Z", b"X") and started == worker["start_ticks"]
 
 
 def _parents(task):
@@ -210,7 +197,6 @@ class Worker:
         self.batch = Path(batch)
         self.blobs = Blobs(self.batch.parent.parent / "blobs")
         manifest = load(batch)
-        self.version = manifest.get("format")
         self.reuse = manifest["reuse"]
         self.path = manifest.get("path") or os.defpath
         self.names = list(manifest["tasks"])
@@ -279,7 +265,6 @@ class Worker:
     def _accept(self, name, result):
         if name in self.results:
             return
-        result = _checked(self.version, self.tasks[name], result)
         self.results[name] = result
         self.elsewhere.pop(name, None)
         if result["status"] == "failed":
@@ -557,7 +542,6 @@ class Worker:
             return {"status": "failed", "error": problem, "log": tail}
         made = {port: self.blobs.put_file(folder / f) for port, f in task["outputs"].items()}
         facts = {
-            "worker_format": BATCH_FORMAT,
             **({"env": {k: environment[k] for k in task["env"]}} if task.get("env") else {}),
             "host": platform.node(),
             "cpu": _cpu_model(),

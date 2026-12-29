@@ -287,10 +287,10 @@ def main(argv=None):
         if args.command == "guide":
             print(Path(__file__).with_name("guide.md").read_text(), end="")
             return 0
-    reported = []
+    batches = None
     try:
         with open_study(args.root, create=args.command == "init") as study:
-            study._after_output = reported
+            batches, study.batches.defer = study.batches, True
             if args.command == "init":
                 result = {"study": str(study.root)}
             else:
@@ -315,8 +315,8 @@ def main(argv=None):
             else:
                 print(json.dumps(result, indent=2, ensure_ascii=False) if args.json
                       else text.render(args.command, result), flush=True)
-    for marker in reported:
-        marker.unlink(missing_ok=True)
+    if batches:
+        batches.acknowledge()
     return code
 
 

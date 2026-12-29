@@ -58,7 +58,6 @@ def _warnings(r):
 
 
 def check(r):
-    yield from _warnings(r)
     counts = ", ".join(f"{n} {state}" for state, n in sorted(r["counts"].items()))
     yield "All results are up to date." if r["current"] else "Not everything is up to date."
     yield counts or "The study is empty."
@@ -79,7 +78,6 @@ def status(r):
 
 
 def trace(r):
-    yield from _warnings(r)
     yield f"{r['data']} is {r['state']}" + (
         ": nothing supports it yet." if r["state"] == "assumed" else ".")
     yield "It rests on " + _many(r["assumptions"], len(r["assumptions"]), "assumption")
@@ -184,7 +182,6 @@ def run(r):
 
 
 def plan(r):
-    yield from _warnings(r)
     yield f"Would run {', '.join(r['run'])}" if r["run"] else "Nothing to run."
     yield from _work_files(r)
     if r["reused"]:
@@ -209,7 +206,6 @@ def compare(r):
 
 
 def verify(r):
-    yield from _warnings(r)
     if r["missing_sources"]:
         yield "Missing source files"
         yield from (f"  {name}: {path}" for name, path in r["missing_sources"].items())

@@ -1,12 +1,10 @@
 """Declare work, run what is needed, and reuse what was already computed."""
 
-import fcntl
 import json
 import os
 import re
 import shlex
 import shutil
-import sqlite3
 import time
 from contextlib import contextmanager
 from functools import wraps
@@ -29,7 +27,8 @@ from .graph import (
     split,
 )
 from .store import Error, argument, digest, dumps, hash_file
-from .workers import engine
+from .workers import engine, slurm
+from .workers.batches import Batches
 
 _HOLE = engine.HOLE
 _PLAIN = re.compile(r"[\w.+@%=,:][\w.+@%=,:-]*")
@@ -130,30 +129,20 @@ def irrelevant(source, *, because, given, outputs=None):
     return Irrelevant(source, because, given, outputs)
 
 
-@contextmanager
-def _batch_lock(study, *, wait=False):
-    """Protect the batch directories across planning, registration and collection."""
-    if study.records.db.in_transaction:
-        raise Error("Change batches and stored files outside study.edit(). Only graph edits roll back")
-    with (study.home / "batches.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-        except BlockingIOError:
-            raise Error("Busy: another process is updating batches in this study. Try again") from None
-        study.records.refresh(now=True)
-        yield
-
-
 def _batch_change(method):
     @wraps(method)
     def locked(self, *args, **kwargs):
-        with _batch_lock(self):
+        with self._batch_lock():
             return method(self, *args, **kwargs)
     return locked
 
 
 @consistent
 class Study(Graph):
+    def __init__(self, root, *, create=False):
+        super().__init__(root, create=create)
+        self.batches = Batches(self.home)
+
     # Execute ----------------------------------------------------------------
 
     @change
@@ -175,8 +164,8 @@ class Study(Graph):
 
         ``outputs`` lists the outputs, or sets names with ``{output: file name}``.
         An automatic ``{result}`` is called ``out-result``. An output the command
-        does not mention keeps its literal name. Older templates keep their
-        bare names on redeclaration. See ``plan()`` for the actual files.
+        does not mention keeps its literal name. Templates that already have bare
+        names keep them when declared again. See ``plan()`` for the actual files.
         ``inputs`` lists what the command needs without naming it, as
         ``{input: file name}``. Give None instead of a file name for an input
         that only tells runs apart, like a repetition. The command never sees it.
@@ -192,8 +181,7 @@ class Study(Graph):
         if not outputs:
             raise Error("An operation needs at least one output")
         previous = self.records.data.get(TEMPLATE + name)
-        old = self._spec(previous) if previous else {}
-        ports, files, automatic = self._parameters(argv, outputs, old)
+        ports, files, automatic = self._parameters(argv, outputs, self._spec(previous) if previous else {})
         for port, file in (inputs or {}).items():
             if port in ports:
                 raise Error(f"The command already names {port!r}, so leave it out here. To choose what its "
@@ -245,7 +233,8 @@ class Study(Graph):
         ports, files, automatic = {}, {}, {}
 
         def default_name(port, *, output=False):
-            # Keep the bare names used by older study scripts on redeclaration.
+            # Templates from before the prefixes keep bare names. Renaming the
+            # files would put every result made with them out of date.
             previous = old.get("outputs" if output else "files", {})
             if port.endswith("/") or previous.get(port) == port:
                 return port
@@ -561,7 +550,7 @@ class Study(Graph):
         if plan["run"]:
             report["work_files"] = {op["name"]: self._layout(op, self.spec_of(op))[0]
                                     for op in plan["run"]}
-        return self._warn_settings(report, plan["available"], reuse=plan["reused"])
+        return report
 
     def _goals(self, targets, links=None):
         """The named results. For a claim, the results that its evidence consists of."""
@@ -787,21 +776,19 @@ class Study(Graph):
         ``ran`` lists operations and ``reused`` lists results. ``unchanged``
         counts the operations that already had what the graph asks for.
         """
-        with _batch_lock(self):
-            warnings = self._auto_collect()
+        with self._batch_lock():
+            warnings = self.batches.settle(self._import)
         plan = self._plan_and_reuse(*targets, fresh=fresh)
         loads = self.records.loads
-        with _batch_lock(self):
+        with self._batch_lock():
             if self.records.loads != loads:
                 plan = self._plan_and_reuse(*targets, fresh=fresh)
             self._restore_inputs(targets)
             if plan["run"]:
                 batch = self._batch(plan)
-                owner = engine.register_launcher(batch)
+                launcher = engine.register_launcher(batch)
         report = {"ran": [], "reused": sorted(plan["reused"]), "failed": {}, "blocked": [], "unfinished": [],
-                  "unchanged": plan["unchanged"]}
-        if warnings:
-            report["warnings"] = warnings
+                  "unchanged": plan["unchanged"], **({"warnings": warnings} if warnings else {})}
         if plan["run"]:
             try:
                 start = time.monotonic()
@@ -809,27 +796,25 @@ class Study(Graph):
                 report["seconds"] = round(time.monotonic() - start, 3)
                 report["at_once"] = _most_at_once(engine.results(batch).values())
             finally:
-                with _batch_lock(self, wait=True):
-                    owner.unlink()
-                    part = self._import(batch)
-                    if part["failed"] or part["unfinished"]:
-                        self._archive(batch, part)
-                        report["archive"] = part["archive"]
-                    else:
-                        shutil.rmtree(batch)
+                with self._batch_lock(wait=True):
+                    part = self.batches.finish_local(batch, launcher, self._import)
             for key in ("ran", "reused"):
-                report[key] = [*report[key], *part[key]]
-            report.update({k: part[k] for k in ("failed", "blocked", "unfinished")})
-            if "work_files" in part:
-                report["work_files"] = part["work_files"]
+                part[key] = [*report[key], *part[key]]
+            report.update(part)
         self.records.refresh(now=True)
         names = targets or [d for op in self.operations() for d in op["outputs"].values()]
         state = self.check(*names) if names else {"current": True, "problems": {}}
-        if state.get("warnings"):
-            report.setdefault("warnings", []).extend(state["warnings"])
         if "archive" in report:
-            self._reported(batch.name)
+            self.batches.deliver(batch.name)
         return {**report, "current": state["current"], "problems": state["problems"]}
+
+    @contextmanager
+    def _batch_lock(self, *, wait=False):
+        if self.records.db.in_transaction:
+            raise Error("Change batches and stored files outside study.edit(). Only graph edits roll back")
+        with self.batches.lock(wait=wait):
+            self.records.refresh(now=True)
+            yield
 
     def _restore_inputs(self, targets):
         """Copy files and values again whose stored copy was deleted."""
@@ -842,13 +827,7 @@ class Study(Graph):
                         self._keep(row)
 
     def _batch(self, plan, *, partition=None):
-        names = {op["name"] for op in plan["run"]}
-        for other in engine.batches(self.home):  # collect() left only the live ones
-            if both := names.intersection(engine.load(other)["order"]):
-                raise Error(
-                    f"Batch {other.name} is still working on {', '.join(sorted(both))}. "
-                    "Collect it later, or cancel it"
-                )
+        self.batches.refuse_overlap({op["name"] for op in plan["run"]})
         tasks, reuse, same = self._tasks(plan)
         twins = {name: {"of": twin, "wanted": plan["wanted"][name]} for name, twin in same.items()}
         self.records.require_current()
@@ -864,35 +843,17 @@ class Study(Graph):
         Each job is a worker that takes operations until none are left. Call
         ``collect`` for the results. See ``slurm.submit`` for the options.
         """
-        from .workers import slurm
-
         slurm.check_extra(allocation.get("extra", ()))
-        warnings = self._auto_collect()
+        warnings = self.batches.settle(self._import)
         plan = self._plan_and_reuse(*targets, fresh=fresh)
         report = {"batch": None, "reused": sorted(plan["reused"]), "jobs": [],
-                  "unchanged": plan["unchanged"]}
-        if warnings:
-            report["warnings"] = warnings
-        self._warn_settings(report, plan["available"])
+                  "unchanged": plan["unchanged"], **({"warnings": warnings} if warnings else {})}
         self._warn_gpu_reuse(report, partition, plan["available"])
         if not plan["run"]:
             return report
         batch = self._batch(plan, partition=partition)
-        try:
-            ids = slurm.submit(batch, jobs=jobs, partition=partition, **allocation)
-        except BaseException as exc:
-            known = slurm.jobs_of(batch)
-            if known and isinstance(exc, Error):
-                raise Error(f"{exc}. Already submitted {', '.join(known)}. "
-                            f"Run praxic collect {batch.name}") from None
-            if not known and not (batch / "submitting.json").exists():
-                shutil.rmtree(batch)
-            raise
-        return {
-            **report, "batch": batch.name,
-            "operations": [op["name"] for op in plan["run"]],
-            "jobs": ids,
-        }
+        ids = self.batches.submit(batch, jobs=jobs, partition=partition, **allocation)
+        return {**report, "batch": batch.name, "operations": [op["name"] for op in plan["run"]], "jobs": ids}
 
     def _warn_gpu_reuse(self, report, partition, names):
         """A queue choice cannot tell us whether two measurements are comparable."""
@@ -916,161 +877,15 @@ class Study(Graph):
     @_batch_change
     def collect(self, batch=None, *, confirm_ended=False):
         """Import active batches or read the saved report of a named, ended batch."""
-        if confirm_ended and batch is None:
-            raise Error("Name the batch whose submission you checked")
-        reports = self._collect(batch, confirm_ended=confirm_ended)
-        if batch is not None:
-            for marker in self._unreported():
-                if marker.parent.name != batch:
-                    reports[marker.parent.name] = self._saved_report(marker.parent / "report.json")
-        for name, result in reports.items():
-            if "archive" in result and _incomplete(result):
-                self._reported(name)
-        return reports
-
-    _after_output = None
-
-    def _unreported(self):
-        return sorted((self.home / "history").glob("*/unreported"))
-
-    def _reported(self, name):
-        """For the CLI, wait until the report or error is actually printed."""
-        marker = self.home / "history" / name / "unreported"
-        if self._after_output is None:
-            marker.unlink(missing_ok=True)
-        else:
-            self._after_output.append(marker)
-
-    def _auto_collect(self):
-        reports = self._collect()
-        problems = [name for name, r in reports.items() if _problem(r)]
-        notices = [f"Submission of {r['unconfirmed']} is uncertain. Run praxic collect {name}"
-                   for name, r in reports.items() if "unconfirmed" in r]
-        if problems:
-            commands = ", ".join(f"praxic collect {name}" for name in problems)
-            notices.append(f"Earlier work failed or ended early. See {commands}")
-        if notices:
-            for name in problems:
-                if "archive" in reports[name]:
-                    self._reported(name)
-            raise Error(". ".join([*notices, "No new work started"]))
-        return [f"Batch {name}: {warning}" for name, r in reports.items() for warning in r.get("warnings", [])]
-
-    def _collect(self, selected=None, *, confirm_ended=False):
-        from .workers import slurm
-
-        if selected is not None:
-            if not selected or Path(selected).name != selected or selected == "..":
-                raise Error(f"Invalid batch name {selected!r}")
-            saved = self.home / "history" / selected / "report.json"
-            if saved.is_file():
-                return {selected: self._saved_report(saved)}
-        batches = engine.batches(self.home)
-        # Older submitters could race. Never let directory order choose a measurement.
-        owners = {}
-        for batch in batches:
-            for name in engine.load(batch)["order"]:
-                if name in owners:
-                    raise Error(
-                        f"Both batches {owners[name]} and {batch.name} contain {name!r}. "
-                        "Nothing collected. After the jobs end, inspect both batches and "
-                        "move one out of .praxic/batches before collecting"
-                    )
-                owners[name] = batch.name
-        targets = [b for b in batches if selected is None or b.name == selected]
-        report = {}
-        if selected is None:
-            for marker in self._unreported():
-                report[marker.parent.name] = self._saved_report(marker.parent / "report.json")
-        try:
-            statuses = slurm.status(targets, confirm_ended=confirm_ended)
-        except Error as exc:
-            if report:
-                raise _collection_error(None, report, exc) from None
-            raise
-        for batch, (live, pending) in statuses.items():
-            try:
-                running = bool(live or pending) or engine.busy(batch)
-                if confirm_ended and running:
-                    raise Error(f"Batch {batch.name} still has active or unconfirmed jobs")
-                report[batch.name] = part = {
-                    **self._import(batch), "jobs": live, "job_ids": slurm.jobs_of(batch), "running": running,
-                }
-                slurm.add_submission_details(batch, part)
-            except (Error, OSError, json.JSONDecodeError, sqlite3.OperationalError) as exc:
-                raise _collection_error(batch, report, exc) from None
-            if pending:
-                part["unconfirmed"] = pending
-                part.setdefault("warnings", []).append(
-                    f"Slurm has not confirmed submission of {pending}. Check squeue and sacct. "
-                    f"Only after ruling out live jobs, use praxic collect {batch.name} --confirm-ended"
-                )
-        # Do not let an error importing a later batch hide an earlier failure
-        # on retry. Completed imports can safely be replayed.
-        for batch in targets:
-            part = report[batch.name]
-            if not part["running"]:
-                if confirm_ended:
-                    part["confirmed_ended"] = True
-                try:
-                    self._archive(batch, part)
-                except OSError as exc:
-                    raise _collection_error(batch, report, exc) from None
-        if selected is not None and not report:
-            raise Error(f"There is no batch {selected!r}")
-        return report
-
-    def _saved_report(self, saved):
-        report = json.loads(saved.read_text())
-        # A previous collector could already have archived an uncertain run.
-        # Add the warning on read, without rewriting the saved evidence.
-        if (saved.parent / "manifest.json").is_file():
-            manifest = engine.load(saved.parent)
-            self._warn_old_batch(report, manifest)
-        return report
-
-    def _warn_old_batch(self, report, manifest):
-        if "format" in manifest:
-            return
-        for name, task in manifest["tasks"].items():
-            if not task.get("env"):
-                continue
-            op = self.records.ops.get(name)
-            if op:
-                for output in op["outputs"].values():
-                    if name in report["ran"] or output in report["reused"]:
-                        self._warn_unrecorded(report, output, task["env"])
-            elif name in report["ran"]:
-                report.setdefault("warnings", []).append(
-                    f"An older worker did not record the environment for removed operation {name}. "
-                    "Restore its declaration and repeat its results with --fresh"
-                )
-
-    def _archive(self, batch, report):
-        """Publish the report together with the original logs and worker results."""
-        destination = self.home / "history" / batch.name
-        destination.parent.mkdir(exist_ok=True)
-        report["archive"] = str(destination.relative_to(self.root))
-        saved = {"jobs": {}, "job_ids": [], "running": False, **report}
-        (batch / "report.json").write_text(dumps(saved))
-        if _incomplete(report):
-            # Mark it first. A crash before rename leaves an active batch,
-            # one after rename leaves a report for the next collector.
-            (batch / "unreported").touch()
-        batch.rename(destination)
+        return self.batches.collect(self._import, batch, confirm_ended=confirm_ended)
 
     @_batch_change
     def cancel(self, batch):
-        from .workers import slurm
-
-        folder = self.home / "batches" / batch
-        if folder not in engine.batches(self.home):
-            raise Error(f"There is no batch {batch!r}")
-        engine.cancel(folder)
-        slurm.cancel(folder)
+        self.batches.cancel(batch)
         return {"cancelled": batch}
 
     def _import(self, batch):
+        """Bind the results of one batch. The graph's half of collection, safe to repeat."""
         manifest = engine.load(batch)
         results = engine.results(batch)
         report = {"ran": [], "reused": [], "failed": {}, "blocked": [], "unfinished": []}
@@ -1113,8 +928,6 @@ class Study(Graph):
                     elif bound:
                         report["reused"] += bound
                 runs[name] = run, result["outputs"]
-        self._warn_old_batch(report, manifest)
-        self._warn_settings(report, report["reused"])
         self._warn_gpu_reuse(report, manifest.get("partition"), report["reused"])
         return report
 
@@ -1365,17 +1178,14 @@ class Study(Graph):
                     "finished": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(run["finished"])),
                     **({"reused_despite": differs} if differs else {}),
                 }
-                # Older workers measured the same single-process maximum.
-                if "peak_memory" in result["run"]:
-                    result["run"]["max_process_rss_mib"] = result["run"].pop("peak_memory")
                 result["bytes_available"] = self.blobs.has(run["digest"])
-        return self._warn_settings(result, [name])
+        return result
 
     def status(self):
         """Where the study stands, and what to do next."""
         check = self.check()
         bare = [a for a in self.assumptions() if a["kind"] == "claim" and "withdrawn" not in a]
-        running = [b.name for b in engine.batches(self.home)]
+        running = [b.name for b in self.batches.active()]
         steps = []
         if running:
             steps.append("praxic collect")
@@ -1472,10 +1282,9 @@ class Study(Graph):
                 deleted.append(name)
             elif hash_file(path) != key:
                 damaged.append({"data": name, "copy": str(path)})
-        report = {"intact": not damaged, "complete": not deleted and not missing,
-                  "checked": len(copies) - len(deleted), "damaged": damaged, "deleted": deleted,
-                  "sources": sources, "missing_sources": missing}
-        return self._warn_settings(report, self.names())
+        return {"intact": not damaged, "complete": not deleted and not missing,
+                "checked": len(copies) - len(deleted), "damaged": damaged, "deleted": deleted,
+                "sources": sources, "missing_sources": missing}
 
     def _ignored_differences(self, key, run):
         """Where a reused result came from other inputs than the graph asks for."""
@@ -1498,7 +1307,7 @@ class Study(Graph):
     @_batch_change
     def drop(self, *names):
         """Delete the bytes of results. Their place in the graph and their digests stay."""
-        if engine.batches(self.home):
+        if self.batches.active():
             raise Error("Collect unfinished batches before dropping stored copies")
         keys, doomed = {}, set()
         for name in names:
@@ -1524,7 +1333,7 @@ class Study(Graph):
     @_batch_change
     def clean(self):
         """Forget runs that no result comes from, and copies that no run or data mentions."""
-        if engine.batches(self.home):
+        if self.batches.active():
             raise Error("Collect or cancel the unfinished batches first")
         with self.edit():
             runs = self.records.drop_unused_runs()
@@ -1538,25 +1347,6 @@ class Study(Graph):
                     freed += path.stat().st_size
                     path.unlink()
         return {"runs": runs, "bytes": freed}
-
-
-def _incomplete(report):
-    return report["failed"] or report["blocked"] or report["unfinished"]
-
-
-def _problem(report):
-    return report["failed"] or report["blocked"] or (not report["running"] and report["unfinished"])
-
-
-def _collection_error(batch, reports, exc):
-    message = f"Cannot collect batch {batch.name}: {exc}" if batch else str(exc)
-    problems = [name for name, r in reports.items() if _problem(r)]
-    if problems:
-        message += ". Work failed or ended early. See " + ", ".join(f"praxic collect {name}" for name in problems)
-    for name, r in reports.items():
-        if "unconfirmed" in r:
-            message += f". Submission of {r['unconfirmed']} is uncertain. Run praxic collect {name}"
-    return Error(message)
 
 
 def _being_written(path):

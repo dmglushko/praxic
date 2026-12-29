@@ -234,22 +234,6 @@ class Workers(EngineCase):
         self.assertEqual(self.study.read("o0"), b"ok\n")
         self.assertGreater(self.study.show("o0")["run"]["max_process_rss_mib"], 0)
 
-    def test_show_labels_old_rss_measurements_without_rewriting_the_run(self):
-        self.commands("echo ok > {o}", 1)
-        batch = self.batch()
-        engine.work(batch)
-        path = batch / "results" / "0"
-        result = json.loads(path.read_text())
-        facts = result["facts"]
-        facts.pop("max_process_rss_mib")
-        facts["peak_memory"] = 832.0
-        path.write_text(json.dumps(result))
-        self.study.collect()
-        shown = self.study.show("o0")["run"]
-        self.assertEqual(shown["max_process_rss_mib"], 832.0)
-        self.assertNotIn("peak_memory", shown)
-        self.assertEqual(self.study.run_of("o0")["facts"]["peak_memory"], 832.0)
-
 
 class Slurm(SlurmCase):
     def test_batch_changes_cannot_escape_an_edit_rollback(self):
@@ -380,64 +364,15 @@ class Slurm(SlurmCase):
         self.assertEqual(s.read("build.o"), b"/declared\n")
         self.assertEqual(s.show("build.o")["run"]["env"], {"TOOLS": "/declared"})
 
-    def test_mismatched_execution_settings_reject_a_result_and_its_dependents(self):
-        s = self.study
-        s.template("t", ["sh", "-c", 'echo "$TOOLS" > {o}'], outputs=["o"], env={"TOOLS": "/declared"})
-        s.use("t", name="build")
-        s.template("copy", "cp {x:path} {o}", outputs=["o"])
-        s.use("copy", name="use", inputs={"x": "build.o"})
-        for key in ("env", "worker_format"):
-            batch = self.batch()
-            engine.work(batch)
-            path = batch / "results" / "0"
-            raw = json.loads(path.read_text())
-            raw["facts"][key] = {"TOOLS": "/wrong"} if key == "env" else 1
-            path.write_text(json.dumps(raw))
-            report = s.collect()[batch.name]
-            self.assertIn("environment", report["failed"]["build"]["error"])
-            self.assertEqual(report["blocked"], ["use"])
-            self.assertEqual(s.plan()["run"], ["build", "use"])
-
-    def test_queued_old_batch_can_finish_and_warns_about_missing_environment_information(self):
-        s = self.study
-        s.template("t", ["sh", "-c", 'echo "$TOOLS" > {o}'], outputs=["o"], env={"TOOLS": "/old"})
-        s.use("t", name="build")
+    def test_a_batch_of_another_format_is_refused_and_kept(self):
+        self.commands("echo ok > {o}", 1)
         batch = self.batch()
         path = batch / "manifest.json"
-        manifest = json.loads(path.read_text())
-        self.assertNotIn("tasks", manifest)  # pre-format workers cannot read this
-        manifest["tasks"] = manifest.pop("commands")
-        del manifest["format"]
-        path.write_text(json.dumps(manifest))
-        engine.work(batch)
-        path = batch / "results" / "0"
-        raw = json.loads(path.read_text())
-        for key in ("env", "worker_format"):
-            del raw["facts"][key]
-        path.write_text(json.dumps(raw))
-        report = s.collect()[batch.name]
-        self.assertIn("older worker", report["warnings"][0])
-        self.assertEqual(report["ran"], ["build"])
-        self.assertEqual(s.read("build.o"), b"/old\n")
-        self.assertTrue(s.check()["current"])
-
-        # A previous collector saved no warning. Leave its report unchanged.
-        saved = self.root / report["archive"] / "report.json"
-        saved.write_text(json.dumps({k: v for k, v in report.items() if k != "warnings"}))
-        original = saved.read_bytes()
-        for result in (s.collect(batch.name)[batch.name], s.check(), s.verify(), s.trace("build.o"),
-                       s.show("build.o"), s.run("build.o"), s.submit("build.o")):
-            warning, = result["warnings"]
-            for word in ("build.o", "TOOLS", "--fresh"):
-                self.assertIn(word, warning)
-        self.assertEqual(saved.read_bytes(), original)
-        s.clone("build", "other")
-        self.assertIn("other.o", s.plan("other.o")["warnings"][0])
-        self.assertIn("other.o", s.submit("other.o")["warnings"][0])
-        self.assertNotIn("warnings", s.run("build.o", fresh=True))
-        self.assertNotIn("warnings", s.check("build.o"))
-        self.assertIn("warnings", s.collect(batch.name)[batch.name])
-        self.assertIn("warnings", s.check("other.o"))
+        path.write_text(json.dumps({**json.loads(path.read_text()), "format": engine.BATCH_FORMAT + 1}))
+        for action in (self.study.collect, self.study.run, self.study.submit, lambda: engine.work(batch)):
+            with self.assertRaisesRegex(Error, f"{batch.name}.*version that submitted it"):
+                action()
+        self.assertTrue(batch.exists())
 
     def test_partition_changes_warn_about_current_gpu_results_and_allow_a_fresh_run(self):
         self.commands("echo ok > {o}", 1, gpus=1)

@@ -288,15 +288,7 @@ exit 1""")
         self.assertTrue(batch.exists())
         self.assertEqual(self.study.collect()[batch.name]["job_ids"], ["92"])
 
-    def test_recover_an_old_submission_with_no_jobs_file(self):
-        batch = self.batch()
-        (batch / "job.sh").touch()
-        self.script("squeue", f"echo '33 PENDING praxic-{batch.name}'")
-        report = self.study.collect()[batch.name]
-        self.assertEqual(report["jobs"], {"33": "PENDING"})
-        self.assertTrue(batch.exists())
-
-    def test_job_arrays_are_refused_and_old_array_tasks_keep_a_batch_live(self):
+    def test_job_arrays_are_refused_and_array_elements_keep_a_batch_live(self):
         for option in ("--array=0-1", "-a", "-a0-1", "--arr=0-1"):
             with self.assertRaisesRegex(Error, "--jobs"):
                 self.study.submit(extra=[option])
@@ -310,29 +302,7 @@ exit 1""")
         self.assertTrue(report["running"])
         self.assertTrue(batch.exists())
         self.study.cancel(batch.name)
-        self.assertEqual((self.home / "cancelled").read_text(), "41\n")
-
-    def test_an_old_submitter_lost_its_second_reply_after_saving_the_first(self):
-        batch = self.batch()
-        path = batch / "manifest.json"
-        old = json.loads(path.read_text())
-        old["tasks"] = old.pop("commands")
-        del old["format"]
-        path.write_text(json.dumps(old))
-        (batch / "job.sh").touch()
-        (batch / "jobs.json").write_text('["41"]')
-        self.script("squeue", f"""echo '42 PENDING praxic-{batch.name}'
-echo '43 RUNNING praxic-{batch.name}'
-echo '44 PENDING praxic-{batch.name}-other'""")
-        report = self.study.collect(batch.name)[batch.name]
-        self.assertTrue(report["running"])
-        self.assertEqual(report["jobs"], {"42": "PENDING", "43": "RUNNING"})
-        self.assertEqual(report["job_ids"], ["41", "42", "43"])
-        self.assertTrue((batch / "job.sh").is_file())
-        with self.assertRaisesRegex(Error, "still working"):
-            self.study.submit()
-        self.script("squeue", "")
-        self.assertEqual(self.study.collect()[batch.name]["job_ids"], ["41", "42", "43"])
+        self.assertEqual((self.home / "cancelled").read_text(), "41_0 41_[1-2]\n")
 
     def test_partial_refusal_points_to_the_accepted_job(self):
         self.script("sbatch", f"""
@@ -353,12 +323,6 @@ echo 61""")
         self.assertIn("2048 MiB / 1 CPU", " ".join(ended["warnings"]))
         self.assertEqual(ended["job_ids"], ["61"])
 
-    def test_old_request_has_no_saved_allocation(self):
-        batch = self.batch()
-        (batch / "submitting.json").write_text(json.dumps({"name": f"praxic-{batch.name}", "slot": 0}))
-        ended = self.study.collect(batch.name, confirm_ended=True)[batch.name]
-        self.assertIn("Divide MiB per node", " ".join(ended["warnings"]))
-
     def test_pending_submissions_cannot_hide_other_failures(self):
         s = self.study
         s.template("bad", "false {o}", outputs=["o"])
@@ -370,7 +334,8 @@ echo 61""")
             engine.work(batch)
         uncertain = [s._batch(s._plan(t)) for t in ("o0", "more.o")]
         for batch in uncertain:
-            (batch / "submitting.json").write_text(json.dumps({"name": f"praxic-{batch.name}", "slot": 0}))
+            (batch / "submitting.json").write_text(json.dumps(
+                {"name": f"praxic-{batch.name}", "slot": 0, "cores": 1, "memory": 2048}))
         self.script("sbatch", f"touch {self.home}/started; echo 43")
         with self.assertRaisesRegex(Error, "uncertain") as issue:
             s.submit("a.o")

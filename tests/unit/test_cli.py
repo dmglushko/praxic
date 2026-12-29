@@ -401,13 +401,13 @@ class CommandLine(StudyCase):
         s.use("fail", name="bad")
         batch = s._batch(s._plan())
         engine.work(batch)
-        archive = s._archive
+        archive = s.batches._archive
 
         def interrupted(folder, report):
             archive(folder, report)
             raise KeyboardInterrupt
 
-        with mock.patch.object(s, "_archive", interrupted), self.assertRaises(KeyboardInterrupt):
+        with mock.patch.object(s.batches, "_archive", interrupted), self.assertRaises(KeyboardInterrupt):
             s.collect(batch.name)
         self.assertIn("bad", self.call("collect", code=1)[batch.name]["failed"])
         self.assertEqual(self.call("collect"), {})

@@ -101,9 +101,7 @@ def _per_cpu(memory, cores):
 
 
 def _revision_hint(request):
-    if "memory" not in request:  # an older submission
-        sizing = "Divide MiB per node by CPUs per node and round up."
-    elif request["memory"] is None:
+    if request["memory"] is None:
         sizing = ("Check the Slurm memory option in --extra. "
                   "Normally Praxic divides MiB per node by CPUs per node and rounds up.")
     else:
@@ -245,9 +243,6 @@ def _pending(batch, known):
         intent = json.loads(path.read_text())
         if len(known) <= intent["slot"]:
             return intent["name"]
-    elif (batch / "job.sh").exists() and not (batch / "jobs.json").exists():
-        # A previous launcher could die before recording its first job.
-        return f"praxic-{batch.name}"
     return None
 
 
@@ -283,16 +278,8 @@ def status(batches, *, confirm_ended=False):
     result = {}
     for batch, ids in jobs.items():
         name = pending[batch]
-        if (ids or name) and "format" not in engine.load(batch):
-            # Old submitters used the same job name for every worker. Even
-            # after an ID was saved, another reply could have gone missing.
-            active = {j.partition("_")[0] for j in names if names[j] == f"praxic-{batch.name}"}
-            if active.difference(ids):
-                ids.extend(sorted(active.difference(ids)))
-                _save(batch / "jobs.json", ids)
-                name = None
         if name:
-            active = {j.partition("_")[0]: queue[j] for j in names if names[j] == name}
+            active = {j: queue[j] for j in names if names[j] == name}
             found = active or _accounting(batch, name)
             if len(found) == 1 and (active or next(iter(found.values())) in _ENDED):
                 ids.extend(found)
@@ -300,8 +287,8 @@ def status(batches, *, confirm_ended=False):
                 name = None
             elif confirm_ended and not active and all(state in _ENDED for state in found.values()):
                 name = None
-        # Earlier clients could submit arrays. An active element still owns
-        # the batch, even when squeue lists only IDs like 41_0 or 41_[1-3].
+        # SBATCH_ARRAY_INX can turn a job into an array behind our back. Its
+        # elements, listed like 41_0 or 41_[1-3], still own the batch.
         live = {j: state for j, state in queue.items() if j.partition("_")[0] in ids}
         result[batch] = live, name
     return result
@@ -310,6 +297,6 @@ def status(batches, *, confirm_ended=False):
 def cancel(batch):
     known, pending = status([batch])[batch]
     if known:
-        _call("scancel", *dict.fromkeys(j.partition("_")[0] for j in known))
+        _call("scancel", *known)
     if pending:
         raise Error(f"Cancellation marked, but Slurm has not confirmed {pending}. Collect again later")
