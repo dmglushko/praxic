@@ -268,3 +268,13 @@ echo 1
         self.assertEqual(self.start(2).wait(10), 0)
         self.assertTrue(self.study.status()["pools"][pool]["closed"])
         self.assertEqual(self.end(pool)["additions"][added]["ran"], ["solve"])
+
+    def test_invisible_departure_cannot_hide_a_later_addition(self):
+        self.commands("echo {n:value} > {o}", 2, gpus=1)
+        pool = self.study.submit("o0", workers=[CPU, GPU])["pool"]
+        self.assertEqual(self.start(1).wait(10), 0)
+        added = self.study.add(pool, "o1")["batch"]
+        with patch.object(engine, "read_slot", return_value=None):
+            with self.assertRaisesRegex(Error, "entry"):
+                self.end(pool)
+        self.assertEqual(self.end(pool)["additions"][added]["unfinished"], ["w1"])

@@ -628,10 +628,23 @@ def _parts(pool, *, snapshot=False):
             folder = engine.addition(pool, parts.next_slot)
             parts[folder] = engine._manifest(folder, record)
         parts.next_slot += 1
-    if not snapshot and (engine.addition(pool, parts.next_slot) / "manifest.json").exists():
-        # Recovery already resolved any pending intent under the lock.
-        # Never archive or reserve from a shorter, cached prefix.
-        raise Error(f"Missing entry {parts.next_slot} in pool {pool.name}. Retry collection when visible")
+    if not snapshot:
+        # A cached miss may hide a departure, with no manifest at that
+        # number, followed by an accepted addition. Recovery already
+        # resolved staging under the lock. Account for every manifest.
+        # Keep the direct lookup too. The listing may itself be stale.
+        unseen = {engine.addition(pool, parts.next_slot)}
+        try:
+            for name in os.listdir(pool / "additions"):
+                folder = pool / "additions" / name
+                if folder not in parts:
+                    unseen.add(folder)
+        except FileNotFoundError:
+            pass
+        for folder in unseen:
+            if (folder / "manifest.json").exists():
+                raise Error(f"Missing entry {parts.next_slot} in pool {pool.name}. "
+                            "Retry collection when visible")
     return parts
 
 
