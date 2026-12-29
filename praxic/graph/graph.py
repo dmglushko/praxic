@@ -704,7 +704,9 @@ class Graph:
         def touched(key):
             return [o for o, e in links.users(key) if e.follows == key or not e.ignored]
 
-        changes = self._reach([name], changed, levels) - {name}
+        # A short path through a claim can hide a longer path through actual inputs.
+        # Limit the results shown, keeping the classification of the full walk.
+        changes = self._reach([name], changed)
         both = self._reach([name], touched, levels) - {name}
         if levels is None:
             order = [k for k in self._order(self._upstream(both, links), links) if k in both]

@@ -3,6 +3,7 @@
 import json
 from unittest.mock import patch
 
+from praxic import Error
 from praxic.workflow import engine
 from tests.unit.test_access import AccessCase
 from tests.workflow.helpers import SlurmCase
@@ -24,7 +25,9 @@ class Attempts(AccessCase):
         self.assertTrue(check["current"])
         self.assertIn("finish", check["failures"])
         self.write("seed", "b")
-        self.assertNotIn("failures", s.check("finish", levels=2))
+        deeper = s.check("finish", levels=2)
+        self.assertFalse(deeper["current"])
+        self.assertEqual(deeper["failures"], check["failures"])
 
     def test_bad_failure_index_only_warns_and_does_not_hold_a_batch_open(self):
         s = self.study
@@ -158,12 +161,73 @@ class Attempts(AccessCase):
         s.run()
         self.assertIn("last_failure", s.show("read.out"))
         self.write("seed", "b")
-        self.assertNotIn("failures", s.check())
+        self.assertIn("read", s.check()["failures"])
         batch = s._batch(s._plan())
         engine.work(batch)
         self.write("seed", "c")
         self.assertIn("read", s.collect(batch.name)[batch.name]["failed"])
+        self.assertIn("last_failure", s.show("read.out"))
+        s.run("parent")
         self.assertNotIn("last_failure", s.show("read.out"))
+
+    def test_input_freshness_is_independent_of_attempted_contents(self):
+        s = self.study
+        s.template("broken", "false {d:path} {x}", outputs=["x"])
+        s.template("cp", "cp {d:path} {x}", outputs=["x"])
+        s.value("seed", 1)
+        s.use("cp", name="parent", inputs={"d": "seed"})
+        s.use("cp", name="child", inputs={"d": "parent"})
+        s.use("broken", name="fail", inputs={"d": "child"})
+        s.run()
+
+        def visible(source, state):
+            with self.subTest(state=state):
+                self.assertEqual(self.state(source), state)
+                failure = s.check("fail", levels=1)["failures"]["fail"]
+                self.assertEqual(s.status()["check"]["failures"]["fail"], failure)
+                self.assertEqual(s.show("fail")["last_failure"], failure)
+                self.assertEqual(s.show("fail.x")["last_failure"], failure)
+
+        visible("child.x", "current")
+        s.value("seed", 2)
+        visible("child.x", "waiting")
+        s.run("parent")
+        visible("child.x", "out of date")
+        s.withdraw("seed", "Wrong")
+        visible("child.x", "unsupported")
+        s.withdraw("child.x", "Wrong")
+        visible("child.x", "withdrawn")
+        s.restore("seed")
+        s.restore("child.x")
+        s.run("child")
+        self.assertNotIn("failures", s.check("fail"))
+
+        s.claim("ok", "Good")
+        s.use("broken", name="fail", inputs={"d": "ok"})
+        s.run("fail")
+        visible("ok", "assumed")
+        s.use("cp", name="later", inputs={"d": 4})
+        with self.assertRaisesRegex(Error, "not run"):
+            s.judge("ok", evidence=["later.x"], reasoning="Read it", who="A")
+        visible("ok", "not run")
+        s.run("later")
+        s.confirm("ok", who="A")
+        s.value("later.d", 5)
+        s.run("later")
+        visible("ok", "needs review")
+        self.assertIn("fail", s.run("fail")["failed"])
+        visible("ok", "needs review")
+        s.claim("ok", "New text")
+        self.assertNotIn("failures", s.check("fail"))
+
+        s.file(self.write("file", "abc"))
+        s.use("broken", name="fail", inputs={"d": "file"})
+        s.run("fail")
+        (self.root / "file").unlink()
+        self.assertEqual(self.state("file"), "missing")
+        self.assertNotIn("failures", s.check("fail"))
+        self.write("file", "abc")
+        visible("file", "current")
 
     def test_removing_and_recreating_an_operation_does_not_transfer_a_failure(self):
         s = self.study

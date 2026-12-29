@@ -18,8 +18,6 @@ from .graph import (
     OUT_OF_DATE,
     REVIEW,
     TEMPLATE,
-    UNSUPPORTED,
-    WITHDRAWN,
     Graph,
     Links,
     change,
@@ -1163,7 +1161,7 @@ class Study(Graph):
                              op["inputs"], op["outputs"], runs]))
 
     def _last_failure(self, op, failure, links, report):
-        """Compare actual inputs within the walk the caller has already made."""
+        """Compare the bytes passed to the command, regardless of their support or freshness."""
         if not failure or op["kind"] != "execute" or failure["declaration"] != self._attempt_basis(op):
             return None
         if failure["inputs"].keys() != op["inputs"].keys():
@@ -1172,10 +1170,6 @@ class Study(Graph):
         own = self.own_names(op)
         try:
             for port, source in op["inputs"].items():
-                # Withdrawn evidence can still have been passed to a worker.
-                state = links.known.get(source)
-                if state and state["state"] not in FINE and state["state"] not in (WITHDRAWN, UNSUPPORTED):
-                    return None
                 if exact(links.digest(source), own.get(port)) != failure["inputs"][port]:
                     return None
         except (Error, OSError):
@@ -1313,14 +1307,9 @@ class Study(Graph):
                 "inputs": op["inputs"],
                 "outputs": op["outputs"],
             }
-            if entry := failures.latest(self.home, result).get(name):
-                links = Links(self)
-                try:
-                    self.states(op["outputs"].values(), links=links)
-                except (Error, OSError):
-                    return result
-                if failure := self._last_failure(op, entry, links, result):
-                    result["last_failure"] = {"results": list(op["outputs"].values()), **failure}
+            entry = failures.latest(self.home, result).get(name)
+            if failure := self._last_failure(op, entry, Links(self), result):
+                result["last_failure"] = {"results": list(op["outputs"].values()), **failure}
             return result
         op = self.producer(name)
         links = Links(self)

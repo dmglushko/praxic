@@ -375,8 +375,9 @@ def main(argv=None):
                 text.csv_table(result, sys.stdout)
                 sys.stdout.flush()
             else:
+                options = {"levels": args.levels} if args.command == "trace" else {}
                 print(json.dumps(result, indent=2, ensure_ascii=False) if args.json
-                      else text.render(args.command, result), flush=True)
+                      else text.render(args.command, result, **options), flush=True)
     if batches:
         batches.acknowledge()
     return code

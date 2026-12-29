@@ -175,6 +175,44 @@ theorem boundM : m < 100 := by have := m_eq; grind
 
 
 class Levels(AccessCase):
+    def test_affects_classifies_by_all_paths_even_beyond_the_display_limit(self):
+        s = self.study
+        s.value("x", 1)
+        s.judge("valid", "Positive", evidence=["x"], reasoning="Read it", who="A")
+        s.template("cp", "cp {d:path} {x}", outputs=["x"])
+        for name, source in (("prepare", "x"), ("solve", "prepare.x"), ("report", "solve.x"),
+                             ("last", "report.x"), ("other", 3)):
+            s.use("cp", name=name, inputs={"d": source})
+        for operation in ("report", "other"):
+            s.depend("d", operation=operation, because="valid", given={})
+        self.assertNotIn("report.x", s.affects("x", levels=1)["may_change"])
+        at_two = self.report("affects", "x", "--levels", "2")
+        self.assertIn("report.x", at_two["may_change"])
+        self.assertNotIn("last.x", at_two["may_change"])
+        self.assertEqual(at_two["loses_support"], ["other.x"])
+        full = s.affects("x")
+        for levels in (1, 2, 3, 4):
+            part = s.affects("x", levels=levels)
+            for key in ("may_change", "loses_support"):
+                self.assertLessEqual(set(part[key]), set(full[key]))
+
+    def test_limited_trace_qualifies_freshness_even_without_a_cut_off_step(self):
+        s = self.study
+        s.value("x", 1)
+        s.template("cp", "cp {d:path} {out}", outputs=["out"])
+        s.use("cp", name="first", inputs={"d": "x"})
+        s.use("cp", name="second", inputs={"d": "first"})
+        s.run()
+        s.value("x", 2)
+        self.assertIn("second.out is waiting.", self.cli("trace", "second"))
+        self.assertIn("current (checked up to 1 level)", self.cli("trace", "second", "--levels", "1"))
+        self.assertIn("waiting (checked up to 2 levels)", self.cli("trace", "second", "--levels", "2"))
+        self.assertEqual(self.report("trace", "second", "--levels", "1"), s.trace("second", levels=1))
+        self.assertNotIn("levels", s.trace("second", levels=1))
+        self.solver(threads=(4,))
+        text = self.cli("trace", "solve4", "--levels", "1")
+        self.assertEqual(text.count("checked up to 1 level"), 2)
+
     def test_forward_and_backward_limits_preserve_the_map(self):
         self.solver(threads=(4,))
         self.upper("solution4")

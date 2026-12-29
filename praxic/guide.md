@@ -170,7 +170,8 @@ Use explicit data names to drop bytes or withdraw or restore data.
   immediate inputs. Use `--levels 2` to see what made those inputs too.
   A limited trace checks freshness only to that depth.
 - `praxic affects NAME` shows what a change would touch. Walk one step forward
-  with `praxic affects rod --levels 1`. Omit the limit to follow the whole graph.
+  with `praxic affects rod --levels 1`. The limit selects which results to
+  show. A longer path can still explain why a result's value may change.
 - `praxic assumptions` lists all study assumptions. `praxic withdraw NAME "reason"`
   marks data invalid and `praxic restore NAME` undoes it. `praxic remove NAME`
   deletes an unused declaration. Use `remove --template NAME` to retire a
@@ -185,8 +186,8 @@ Use explicit data names to drop bytes or withdraw or restore data.
   retry clears the flag. Changed inputs or declarations hide it. A failed
   `--fresh` repeat can leave an earlier result current, so check the
   separate `failures` in JSON `check` or `last_failure` in `show`.
-  `check --levels` tests the match only to that depth. If a log is
-  missing, use the batch ID to look up its report.
+  The flag follows the bytes passed to the command even when an input
+  needs review. If a log is missing, use the batch ID to find its report.
 - `praxic list` lists names. `praxic view graph.html` exports an interactive graph.
 - Freeze any notes or predictions declared as inputs so later edits do not
   invalidate earlier runs.

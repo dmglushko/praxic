@@ -106,12 +106,15 @@ def status(r):
         yield from (f"  {line}" for line in r["next"])
 
 
-def trace(r):
+def trace(r, *, levels=None):
     if "results" in r:
         for result in r["results"]:
-            yield from trace(result)
+            yield from trace(result, levels=levels)
         return
-    yield f"{r['data']} is {r['state']}" + (
+    scope = ""
+    if levels is not None:
+        scope = f" (checked up to {levels} level{'s' if levels != 1 else ''})"
+    yield f"{r['data']} is {r['state']}{scope}" + (
         ": nothing supports it yet." if r["state"] == "assumed" else ".")
     prefix = "So far the trace reaches " if r.get("stopped_at") else "It rests on "
     yield prefix + _many(r["assumptions"], len(r["assumptions"]), "assumption")
@@ -382,5 +385,5 @@ FORMATS = {
 }
 
 
-def render(command, result):
-    return "\n".join(FORMATS.get(command, plain)(result))
+def render(command, result, **options):
+    return "\n".join(FORMATS.get(command, plain)(result, **options))
