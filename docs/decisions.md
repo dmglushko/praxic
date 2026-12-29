@@ -381,6 +381,10 @@ the rejection of module goals in R17 and R43.
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
+- **Slow scheduler polls** (2026-12-29). A slow queue reply held the study
+  lock until another client timed out. Moving the call would require
+  checking the selected batches and their job IDs again before acting on
+  the reply. Retry after the poll finishes. Revisit if the delay is common.
 - **Rerunning a collected operation** (2026-12-29). A researcher can inspect a
   result while its batch runs, but a change of input still cannot start a
   new run of the same operation. Keep its reservation until adding work to

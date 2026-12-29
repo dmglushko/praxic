@@ -103,12 +103,11 @@ limits on CPUs, memory and concurrent jobs per user.
   active jobs. Retry if the collector reports a stale listing.
 - **A collected operation stays reserved** until its batch ends. For an
   immediate rerun with changed inputs, use a separate operation and outputs.
-- **A damaged publication** can keep a batch open. Collect the intact results
-  and restore the damaged file from a trusted copy. Without one, wait for
-  all jobs to end, preserve the batch for inspection and move it outside
-  `.praxic/batches` before retrying the missing work.
-- **Interrupted local cleanup** can leave files in `.praxic/discard`. These
-  are safe to remove when no client is using the study.
+- **Slow scheduler polls** can hold the study lock for more than two
+  seconds. Another caller can then get `Busy` even for independent work.
+  Retry after the poll finishes. Queue inspection and job ID recovery
+  share the lock so nobody can archive or replace a batch while the
+  collector is deciding whether it has ended.
 - **Repeated CLI startup** can be slow on shared storage. Open a study
   once in Python to [collect, check and save](../praxic/guide.md#collect-check-and-save-in-one-process).
 - **Empty failure logs** can result from a script redirecting its own

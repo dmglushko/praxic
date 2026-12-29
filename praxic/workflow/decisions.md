@@ -159,3 +159,20 @@ Format 3 also moves unread notices out of the archives. Looking through
 directory costs under 1 ms in the same test. Only a marker with a matching
 archive counts, so either side of the final rename is recoverable. Finish
 older batches and deliver pending notices before switching versions.
+
+### Polling and recovery after the lifecycle review (2026-12-29)
+
+An absent job can stay active in accounting indefinitely. Keep the
+reservation by default, but let a researcher who verified the job ended
+override accounting with `--confirm-ended`. Never override a live queue
+entry. Waiting for accounting forever blocked every retry.
+
+Keep the study lock through queue inspection and recovery for now. Moving
+only the scheduler call outside it would let other clients finish a batch
+or change which job IDs it owns before the reply arrives. Revisit with
+a way to recheck the selected batches if slow polls cause frequent retries.
+
+Treat a damaged publication as a failure and keep its bytes in history.
+Requiring a repair before archival left a batch permanently reserved
+without a backup. Reconsider if workers gain a recovery source for damaged
+results.

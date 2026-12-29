@@ -323,7 +323,10 @@ batch ID, then `praxic --json collect BATCH` to import finished results.
 If `running` is true and the build is in `unfinished`, collect again later.
 Plan again after collecting the build.
 
-From a second terminal, use `praxic --json status` for local or Slurm work.
+From a second terminal, `praxic status` shows counts per batch and names
+failed operations. Use `praxic --json status` for individual operations on
+local or Slurm workers. If a batch appears under `unreadable`, check the
+reason and use the submitting version for older formats.
 Look up `operations[BATCH][OPERATION]` for `queued`, `running`, `finished`,
 `failed`, `blocked` or `unfinished`. Queued includes waiting for inputs.
 Running means a worker has claimed the command. Operations sharing that
@@ -531,7 +534,9 @@ ones share a job. Save the batch ID from `submit`. Use `praxic --json collect BA
 to import finished results and check that particular batch, even after another
 client collected it. Without a name, `collect` looks at active batches and
 failures archived before their report reached the caller. A named poll
-reports only that batch. Use `status` to find outstanding notices.
+reports only that batch. Named requests to run, submit, collect or cancel
+warn about unread failures in other batches. The warning leaves those
+reports unread. Use `collect` to see them.
 An empty answer says nothing about earlier jobs.
 
 - Exit 0 means all reported batches finished successfully. Exit 1 means a batch
@@ -563,10 +568,10 @@ An empty answer says nothing about earlier jobs.
   any of them. A failure and an uncertain submission can appear together.
   If printing the report is interrupted, the next unqualified `collect`,
   `run` or `submit` reports the archived failure again.
-- If a report says `damaged`, Praxic keeps the batch open. Other valid
-  results can still be imported. Restore the named result file from a
-  trusted copy and collect again. If a listing is stale, retry collection
-  once the filesystem shows the file.
+- A damaged result is reported as a failed operation. Praxic imports
+  intact results and keeps the damaged file in the final archive. After
+  collection you can rerun the failed operation. If the collector reports
+  a stale listing, retry collection once the filesystem shows the file.
 
 ### Collect, check and save in one process
 
@@ -613,7 +618,10 @@ the uncertainty is resolved. Check that exact name in `squeue --me -o "%i %T %j"
 and `sacct -X -S YYYY-MM-DD -o JobID,JobName%60,State` from the submission
 date. Accounting can lag. Retry collection first. Only if you have established
 that no job can still start or run, use `praxic collect BATCH --confirm-ended`.
-This releases the reservation and preserves any results and logs.
+This also overrides stale accounting that still says `RUNNING` after a
+job has ended. It cannot override a job in the queue, a submission still in
+progress or a live local worker. An accepted confirmation releases the
+reservation and preserves results and logs.
 If Slurm rejected a memory request, [revise it](#revising-a-memory-request)
 before resubmitting the same targets. Keep the operation and output names.
 

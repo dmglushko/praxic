@@ -10,6 +10,12 @@ first client a job ID. After a later reuse and another input edit, polling an
 older batch also restored the older result. Equal matches now keep the later
 graph record.
 
+An independent reviewer saw status fail when a launcher disappeared
+between listing and reading its file. The maintainer reproduced that
+ordering and verified that status now skips the vanished file. A delayed
+queue reply still held the study lock long enough to make unrelated work
+return `Busy` after two seconds. Retrying after the poll succeeded.
+
 ## GPU solver and electron tracing, 27 and 28 December 2026
 
 **Still open.** A parallel build can use much more memory than the figure in

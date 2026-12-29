@@ -88,7 +88,9 @@ The next slot is not started until that ID is saved.
 After a crash, a missing ID keeps the batch open. Collection takes one
 queue snapshot for all selected batches before moving any of them and
 consults accounting for unresolved names and known IDs missing from the
-queue. An active accounting record keeps its reservation.
+queue. Array elements and heterogeneous components share the parent ID.
+An active accounting record keeps its reservation unless the researcher
+confirms the job has ended. A visible queue entry always keeps it.
 After a definite refusal partway through a batch, `refused.json` keeps
 the request for the final report without reserving another job.
 
@@ -98,7 +100,10 @@ Before moving a failed or incomplete batch, create `.praxic/unreported/BATCH`.
 Only markers whose reports have arrived in history count. A collector
 can find them without opening every archive. Remove a marker when the
 Python call delivers its outcome or the CLI has flushed its report or error.
-Successful local runs move to `.praxic/discard` before recursive removal.
+If an interrupted archive is retried and all results have arrived, remove
+the obsolete marker before the rename. Successful local runs move to
+`.praxic/discard` before recursive removal. The same lock protects cleanup
+of earlier interrupted removals.
 Logs are separate from the graph, so cleaning unused runs does not erase
 archived logs.
 
@@ -107,7 +112,8 @@ exclusive directory creation at its exact path. This cannot replace a
 worker's file. A conflict with an unseen file stops archival for a later
 poll. Only the collector creates directories there, so it can also recognize
 and remove an empty probe left by an interrupted poll. A damaged result
-keeps the batch open for repair while other valid results can be imported.
+counts as a failed operation. Import intact results and archive the damaged
+file with the failure report when workers have ended.
 
 ## Lean
 
