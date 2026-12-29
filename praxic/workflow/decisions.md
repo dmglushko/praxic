@@ -209,3 +209,14 @@ commands sharing one slot. Group identical requests and skip a group when
 its first request cannot fit. Keep the disk flush for results and omit it
 for claims, which only coordinate live workers. Revisit if the cost of
 retaining idle workers or waiting behind small commands becomes significant.
+
+### Job signals and shared GPUs after review (2026-12-29)
+
+Commands trapping TERM can exit normally with an error or missing output.
+Once the worker is stopping, hand those back as interrupted. Still publish
+a complete success. Guessing from exit codes alone failed in both cases.
+Revisit if Slurm supplies an earlier reliable notice for every preemption.
+
+Waiting for a GPU after claiming work held a core and stopped independent
+CPU work. Try the reservation first, release partial sets and pass the
+sockets to the runner. Revisit if competing studies need a fair queue.

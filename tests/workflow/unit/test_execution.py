@@ -4,11 +4,13 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import threading
 import time
 from pathlib import Path
 from unittest import mock
 
+from praxic import Error
 from praxic.workflow import engine
 from tests.workflow.helpers import EngineCase, SlurmCase
 
@@ -95,7 +97,7 @@ class Audit(EngineCase):
         def poll(name):
             observed.set()
             return abandoned(name)
-        with mock.patch.object(engine, "IDLE", 0, create=True), mock.patch.object(spare, "_abandoned", poll):
+        with mock.patch.object(spare, "_abandoned", poll):
             thread = threading.Thread(target=spare.work)
             thread.start()
             try:
@@ -201,13 +203,11 @@ class Scheduling(EngineCase):
         self.assertEqual(list(report["failed"]), ["w2"])
 
     def test_local_workers_sharing_one_device_do_not_run_on_it_together(self):
-        # Both commands wait for their claims, then do enough work to see overlap
-        # through a nonblocking file lock. No physical GPU is needed.
+        # A nonblocking file lock detects overlap without a physical GPU.
         script = self.root / "probe"
         self.commands(f"sh {script} > {{o}}", 2, gpus=1)
         batches = [self.study._batch(self.study._plan(f"o{i}")) for i in range(2)]
         script.write_text(
-            f"while [ ! -e {batches[0]}/claims/0.0 ] || [ ! -e {batches[1]}/claims/0.0 ]; do :; done\n"
             f"exec 3>{self.root}/lock\n"
             "flock -n 3 || exit 9\n"
             "i=0; while [ $i -lt 100000 ]; do i=$((i + 1)); done\n"
@@ -268,9 +268,15 @@ class Recovery(EngineCase):
         return worker, batch, owner["runner"]["pid"], int(pid), Path(folder)
 
     def test_runner_kill(self):
-        worker, batch, runner, pid, _ = self._running()
+        error = self.root / "stderr"
+        original = subprocess.Popen
+        with error.open("w") as stream, mock.patch(
+            "subprocess.Popen", lambda *a, **kw: original(*a, stderr=stream, **kw)
+        ):
+            worker, batch, runner, pid, _ = self._running()
         os.kill(runner, signal.SIGKILL)
         worker.wait(5)
+        self.assertIn("runner", error.read_text().lower())
         self.assertEqual(engine.results(batch), {})
         limit = time.monotonic() + 3
         while True:
@@ -318,6 +324,11 @@ class Recovery(EngineCase):
             worker.wait(5)
             self.assertEqual(self.study.status()["operations"][batch.name]["w0"], "running")
             self.assertTrue(self.study.collect(batch.name)[batch.name]["running"])
+            for action in (lambda: self.study.collect(batch.name, confirm_ended=True), self.study.run):
+                with self.assertRaises(Error) as problem:
+                    action()
+                self.assertIn(str(runner), str(problem.exception))
+                self.assertIn(os.uname().nodename, str(problem.exception))
         finally:
             os.kill(runner, signal.SIGCONT)
 
@@ -344,3 +355,104 @@ class Recovery(EngineCase):
         self.study.use("probe", name="probe")
         self.study.run()
         self.assertEqual(self.study.read("probe.o"), b"value\n")
+
+
+class FinalReview(EngineCase):
+    def wait_for(self, condition):
+        limit = time.monotonic() + 8
+        while not condition():
+            self.assertLess(time.monotonic(), limit)
+            threading.Event().wait(0.005)
+
+    def start_worker(self, batch):
+        worker = self.worker(batch, "--cores", "1")
+        self.addCleanup(worker.wait, 5)
+        self.addCleanup(worker.kill)
+        return worker
+
+    def test_trapped_signal(self):
+        for trap in ("exit 1", "exit 0", "echo ok > {o}; exit 0"):
+            with self.subTest(trap=trap):
+                marker = self.root / "pid"
+                marker.unlink(missing_ok=True)
+                self.commands(f"trap '{trap}' TERM; echo $$ > {marker}; while :; do :; done", 1)
+                batch = self.batch()
+                worker = self.start_worker(batch)
+                self.wait_for(lambda: marker.exists() and marker.read_text())
+                pid = int(marker.read_text())
+                runner = json.loads((batch / "claims/0.0").read_text())["runner"]["pid"]
+                os.kill(runner, signal.SIGSTOP)
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                    self.wait_for(lambda: engine._process(pid)[0] == b"Z")
+                    worker.terminate()
+                finally:
+                    os.kill(runner, signal.SIGCONT)
+                worker.wait(5)
+                report = self.study.collect(batch.name)[batch.name]
+                self.assertFalse(report["failed"])
+                self.assertEqual(report["ran"], ["w0"] if "echo" in trap else [])
+
+    def test_locked_work_directory(self):
+        marker = self.root / "path"
+        self.commands(f"pwd > {marker}; mkdir locked; touch locked/f; chmod 000 locked; echo ok > {{o}}", 1)
+        self.study.run()
+        folder = Path(marker.read_text().strip())
+        self.assertFalse(folder.exists())
+
+    def test_gpu_wait_does_not_claim_or_hold_a_core(self):
+        gate, entered = self.root / "gate", self.root / "entered"
+        os.mkfifo(gate)
+        self.commands(f"if test {{n:value}} = 0; then touch {entered}; read x < {gate}; fi; echo ok > {{o}}", 2, gpus=1)
+        s = self.study
+        s.template("cpu", ["sh", "-c", "echo ok > {o}"], outputs=["o"])
+        s.use("cpu", name="zzcpu")
+        first = s._batch(s._plan("o0"))
+        second = s._batch(s._plan("o1", "zzcpu.o"))
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES=self.root.name):
+            holder = self.start_worker(first)
+            self.wait_for(entered.exists)
+            other = self.start_worker(second)
+            try:
+                self.wait_for(lambda: "zzcpu" in engine.results(second) or bool(list((second / "logs").glob("0-*"))))
+                self.assertEqual(s.status()["operations"][second.name]["w1"], "queued")
+                self.wait_for(lambda: "zzcpu" in engine.results(second))
+            finally:
+                gate.write_text("go\n")
+        self.assertEqual([w.wait(5) for w in (holder, other)], [0, 0])
+        self.assertEqual(engine.results(second)["w1"]["status"], "ran")
+
+    def test_runner_loss_stops_mpi_ranks(self):
+        if not shutil.which("mpiexec"):
+            self.skipTest("MPI unavailable")
+        marker = self.root / "pids"
+        self.commands(f"echo $$ >> {marker}; exec sleep 30", 1, ranks=2)
+        batch = self.batch()
+        worker = self.worker(batch, "--cores", "2")
+        self.addCleanup(worker.wait, 5)
+        self.addCleanup(worker.kill)
+        self.wait_for(lambda: marker.exists() and len(marker.read_text().split()) == 2)
+        runner = json.loads((batch / "claims/0.0").read_text())["runner"]["pid"]
+        os.kill(runner, signal.SIGKILL)
+        worker.wait(8)
+        alive = []
+        for pid in map(int, marker.read_text().split()):
+            try:
+                if engine._process(pid)[0] != b"Z":
+                    alive.append(pid)
+                    os.kill(pid, signal.SIGKILL)
+            except (FileNotFoundError, ProcessLookupError):
+                pass
+        self.assertFalse(alive)
+
+    def test_partial_gpu_reservation_is_released(self):
+        from contextlib import ExitStack
+        from praxic.workflow import runner
+
+        first, second = self.root.name + "a", self.root.name + "b"
+        with ExitStack() as holder:
+            self.assertEqual(runner.reserve([second], 1, False, holder)[0], [second])
+            with ExitStack() as waiting:
+                self.assertLess(len(runner.reserve([first, second], 2, False, waiting)[0]), 2)
+            with ExitStack() as other:
+                self.assertEqual(runner.reserve([second, first], 1, False, other)[0], [first])

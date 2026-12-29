@@ -1,5 +1,13 @@
 # What agents found using Praxic
 
+## Workflow review, 29 December 2026
+
+A reviewer found false failures when a command trapped a job signal and
+found CPU work waiting behind another study's GPU use. Local probes now
+hand back interrupted commands and let independent work start. Killing
+the runner alone also left two Open MPI ranks alive. Signalling the
+launcher first stopped them in the repeated probe.
+
 ## Workflow execution audit, 29 December 2026
 
 **Implementation agent, local probes.** A successful local run lost its logs.

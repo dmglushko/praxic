@@ -144,7 +144,9 @@ Things to know about commands:
   a local worker with `CUDA_VISIBLE_DEVICES=0 praxic run RESULT`. A local
   run with this variable unset has no GPUs. The variable limits visibility
   within a worker. Local runs by the same user coordinate matching GPU
-  identifiers across studies. Slurm controls devices inside its jobs.
+  identifiers across studies. While a GPU is busy the operation stays
+  queued and independent CPU work can run. Slurm controls devices inside
+  its jobs.
 - An input that ends in a slash is a **folder of files**. With `{parts/:path}` in the
   command, give `-i parts/a.csv=DATA -i parts/b.csv=OTHER`, any number of them. In
   Python that is `{"parts/": {"a.csv": "DATA", "b.csv": "OTHER"}}`. The command sees
@@ -557,7 +559,7 @@ An empty answer says nothing about earlier jobs.
   Command logs start with the task's zero-based index in the manifest.
   Local runs keep an archive on success and failure. In the JSON report,
   look up failed commands under `executions`. Successful runs keep details in
-  `show RESULT` and the archive’s numbered `results/` files. The `log_file` is relative to
+  `show RESULT` and the archive's numbered `results/` files. The `log_file` is relative to
   the archive. A negative `returncode` gives the signal number with a minus
   sign. A zero exit can still fail if an output is missing or cannot be saved.
   For failures and work left unfinished, `logs` maps operation names to

@@ -43,12 +43,12 @@ def _ticks(pid):
         return int(source.read().rsplit(b")", 1)[1].split()[19])
 
 
-def execute(control, **request):
+def execute(control, *, locks, **request):
     child = None
     try:
         client, server = socket.socketpair()
         with client, server:
-            socket.send_fds(control, [b"x"], [server.fileno()])
+            socket.send_fds(control, [b"x"], [server.fileno(), *(lock.fileno() for lock in locks)])
             server.close()
             client.sendall(json.dumps(request).encode())
             client.shutdown(socket.SHUT_WR)
@@ -64,8 +64,14 @@ def execute(control, **request):
         # only if the PID still belongs to the process it announced.
         if child:
             try:
-                if _ticks(child["pid"]) == child["ticks"]:
-                    os.killpg(child["pid"], signal.SIGKILL)
+                pid = child["pid"]
+                if request["launcher"] and _ticks(pid) == child["ticks"]:
+                    os.kill(pid, signal.SIGTERM)
+                    deadline = time.monotonic() + 3
+                    while time.monotonic() < deadline and _ticks(pid) == child["ticks"]:
+                        time.sleep(0.02)
+                if _ticks(pid) == child["ticks"]:
+                    os.killpg(pid, signal.SIGKILL)
             except OSError:
                 pass
         raise Lost from exc
@@ -123,30 +129,30 @@ def _wait(process, limit, stop_fd, launcher):
         process.wait()
 
 
-def _reserve(stop_fd, devices, held):
-    """Order GPU reservations consistently across this user's local batches."""
-    poll = select.poll()
-    poll.register(stop_fd, select.POLLIN)
-    for device in sorted(devices):
+def reserve(available, count, slurm, held):
+    """Try free devices without waiting. The caller closes partial reservations."""
+    if slurm or not count:
+        return available[:count], []
+    devices, locks = [], []
+    for device in available:
         lock = held.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM))
-        while True:
-            try:
-                lock.bind(f"\0praxic-{os.getuid()}-gpu-{device}")
-                break
-            except OSError as exc:
-                if exc.errno != errno.EADDRINUSE:
-                    raise
-                if poll.poll(50):
-                    return False
-    return True
+        try:
+            lock.bind(f"\0praxic-{os.getuid()}-gpu-{device}")
+        except OSError as exc:
+            if exc.errno != errno.EADDRINUSE:
+                raise
+            continue
+        devices.append(device)
+        locks.append(lock)
+        if len(devices) == count:
+            break
+    return devices, locks
 
 
-def _run(stop_fd, request, *, argv, folder, env, cpus, log, seconds, launcher, devices):
+def _run(stop_fd, request, *, argv, folder, env, cpus, log, seconds, launcher):
     # This thread and its child inherit the reservation.
     os.sched_setaffinity(0, cpus)
-    with ExitStack() as held, open(log, "wb") as sink:
-        if not _reserve(stop_fd, devices, held):
-            return {"stopped": True}
+    with open(log, "wb") as sink:
         started, start = time.time(), time.monotonic()
         # A runner killed between fork and registration closes stdin. The
         # gate exits on EOF without starting the command. No user argument
@@ -167,8 +173,11 @@ def _run(stop_fd, request, *, argv, folder, env, cpus, log, seconds, launcher, d
                     seconds=round(time.monotonic() - start, 3))
 
 
-def _serve(fd, stop_fd):
-    with socket.socket(fileno=fd) as request:
+def _serve(fds, stop_fd):
+    # Hold a copy until cleanup even if the worker dies during execution.
+    with socket.socket(fileno=fds[0]) as request, ExitStack() as held:
+        for fd in fds[1:]:
+            held.callback(os.close, fd)
         args = {}
         try:
             with request.makefile("rb") as source:
@@ -189,7 +198,7 @@ if __name__ == "__main__":
         signal.signal(number, lambda *_: None)
     with socket.socket(fileno=0) as control, ThreadPoolExecutor(int(sys.argv[2])) as pool:
         while True:
-            _, fds, _, _ = socket.recv_fds(control, 1, 1)
+            _, fds, _, _ = socket.recv_fds(control, 1, 253)
             if not fds:
                 break
-            pool.submit(_serve, fds[0], int(sys.argv[1]))
+            pool.submit(_serve, fds, int(sys.argv[1]))

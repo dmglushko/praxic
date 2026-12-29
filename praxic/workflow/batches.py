@@ -69,7 +69,7 @@ class Batches:
         for batch in self.active():
             if both := operations & set(engine.load(batch)["order"]):
                 raise Error(f"Batch {batch.name} is still working on {', '.join(sorted(both))}. "
-                            "Collect it later, or cancel it")
+                            f"Collect it later, or cancel it.{engine.runner_note(batch)}")
 
     @contextmanager
     def submission(self, batch):
@@ -215,7 +215,7 @@ class Batches:
             try:
                 running = batch in submitting or bool(live or pending) or engine.busy(batch, collecting=True)
                 if confirm_ended and running:
-                    raise Error(f"Batch {batch.name} still has active or unconfirmed jobs")
+                    raise Error(f"Batch {batch.name} still has active or unconfirmed jobs.{engine.runner_note(batch)}")
                 report = _report(batch, batches[batch], bring_in, running)
                 report.update(jobs=live, job_ids=slurm.jobs_of(batch), running=running)
                 if ended:

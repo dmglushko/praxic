@@ -252,20 +252,23 @@ def _pending(batch, known):
     return None
 
 
+def _sacct(option, value):
+    """Accounting may lag or be unavailable. Keep the full state for reports."""
+    try:
+        listing = _call("sacct", "-nP", "-X", option, value, "-o", "JobIDRaw,JobName,State")
+    except Error:
+        return
+    for line in listing.splitlines():
+        fields = line.split("|")
+        if len(fields) == 3 and fields[0].isdigit():
+            yield fields
+
+
 def _accounting(batch, name):
     """Try the accounting log for a job that already left the queue."""
     date = batch.name[:8]
-    try:
-        listing = _call("sacct", "-nP", "-X", "-S", f"{date[:4]}-{date[4:6]}-{date[6:]}",
-                        "-o", "JobIDRaw,JobName,State")
-    except Error:
-        return {}
-    found = {}
-    for line in listing.splitlines():
-        fields = line.split("|")
-        if len(fields) == 3 and fields[0].isdigit() and fields[1] == name:
-            found[fields[0]] = fields[2].partition(" ")[0]
-    return found
+    start = f"{date[:4]}-{date[4:6]}-{date[6:]}"
+    return {job: state.partition(" ")[0] for job, label, state in _sacct("-S", start) if label == name}
 
 
 def status(batches, *, confirm_ended=False):
@@ -329,14 +332,4 @@ def cancel(batch):
 
 
 def _outcomes(ids):
-    """Accounting may lag or be unavailable. Never let it hide a missing result."""
-    try:
-        listing = _call("sacct", "-nP", "-X", "-j", ",".join(ids), "-o", "JobIDRaw,JobName,State")
-    except Error:
-        return {}
-    states = {}
-    for line in listing.splitlines():
-        fields = line.split("|")
-        if len(fields) == 3 and fields[0] in ids:
-            states[fields[0]] = fields[2]
-    return states
+    return {job: state for job, _, state in _sacct("-j", ",".join(ids)) if job in ids}

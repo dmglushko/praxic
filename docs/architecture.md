@@ -77,9 +77,12 @@ separate words and never become shell source. An early runner death closes
 the pipe. A later one lets the worker identify and stop the process group.
 
 Linux abstract socket names keep one user's local workers from using the
-same GPU identifier at once. Slurm controls placement across its jobs.
-Ranks can run outside the
-launcher's process group, so termination goes to the launcher first.
+same GPU identifier at once. Before claiming a command the worker tries
+to reserve all its devices. If it cannot, it releases any partial reservation
+and checks other work. The runner receives copies of the sockets so the
+reservation survives worker death until cleanup. Slurm controls placement
+across its jobs. Ranks can run outside the launcher's process group, so
+termination goes to the launcher first even when its runner dies.
 
 `run` is one worker in the calling process. `submit` starts workers in Slurm jobs.
 `collect` imports results into the database. Importing twice is harmless, and a

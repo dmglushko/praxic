@@ -20,12 +20,14 @@ import secrets
 import select
 import shutil
 import signal
+import sys
 import tempfile
 import threading
 import time
 from collections import defaultdict, deque
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 
 from ..graph.records import exact
@@ -245,8 +247,20 @@ def _wait_for_cleanup(pid):
 
 
 def busy(batch, *, collecting=False):
+    return bool(_active(batch, collecting=collecting))
+
+
+def runner_note(batch):
+    owner = _active(batch)
+    if owner and "runner" in owner:
+        return f" Command runner PID {owner['runner']['pid']} on {owner['host']} is still active."
+    return ""
+
+
+def _active(batch, *, collecting=False):
     """Is a worker of this machine still active? Slurm knows about the others."""
     batch = Path(batch)
+    launcher = None
     for path in (batch / "workers").iterdir():
         if path.name.startswith("."):
             continue
@@ -257,19 +271,19 @@ def busy(batch, *, collecting=False):
         except ValueError:
             if path.name == "launcher":
                 raise
-            # A claim also records the worker and runner identities.
-            for claim in (batch / "claims").iterdir():
-                owner = _claim_owner(claim)
-                if owner.get("id") == path.name and "host" in owner and _alive_here(owner):
-                    return True
+            # Heartbeats are atomically replaced, so an incomplete file
+            # is crash debris, never a writer in the middle of an update.
             continue
         if _alive_here(worker):
+            if path.name == "launcher":
+                launcher = worker
+                continue
             if collecting and "runner" in worker and not _running(worker):
                 _wait_for_cleanup(worker["runner"]["pid"])
                 if not _alive_here(worker):
                     continue
-            return True
-    return False
+            return worker
+    return launcher
 
 
 def _alive_here(worker):
@@ -380,6 +394,7 @@ class Worker:
         need = self.reservations[name]
         key = (need["cores"], need["memory"], need["gpus"], need["nodes"])
         self.ready[key].append(name)
+        self._wake.set()  # A synchronous result can open a new queue during dispatch.
 
     # Shared state
 
@@ -480,6 +495,7 @@ class Worker:
     def work(self):
         beat, last_beat, last_poll = 0, 0.0, 0.0
         poll = min(POLL, LEASE / 4)
+        lost = False
         running = {}  # future -> (name, cpus, gpus, memory)
         cpus, gpus, memory = list(self.cpus), list(self.gpus), self.memory
         r_fd, w_fd = os.pipe()
@@ -518,6 +534,10 @@ class Worker:
                                 self._accept(name, future.result())
                             except runner.Lost:
                                 self.halt()
+                                if not lost:
+                                    lost = True
+                                    print(f"Lost command runner {pid} on {self.me['host']}. "
+                                          "Stopping worker and releasing unfinished work.", file=sys.stderr)
                             except _Stopped:
                                 pass  # Keep the attempt. The final heartbeat releases it.
                         if self.stop:
@@ -526,8 +546,6 @@ class Worker:
                         else:
                             cpus, gpus, memory = self._dispatch(pool, running, cpus, gpus, memory)
                         if not running:
-                            if self.ready:
-                                continue  # A synchronous result may have opened a new queue.
                             if len(self.results) + len(self.blocked) >= len(self.tasks):
                                 return
                         # A spare is the only recovery path if a long command loses
@@ -575,15 +593,25 @@ class Worker:
                     or (whole and running)
                 ):
                     break
-                queue.popleft()
-                if not self._claim(name):
-                    continue
-                count = len(cpus) if whole else need["cores"]
-                used, cpus = cpus[:count], cpus[count:]
-                devices, gpus = gpus[: need["gpus"]], gpus[need["gpus"] :]
-                memory -= need["memory"]
-                future = pool.submit(self._run, name, used, devices)
-                future.add_done_callback(lambda _: self._wake.set())
+                with ExitStack() as held:
+                    devices, locks = runner.reserve(gpus, need["gpus"], self.slurm, held)
+                    if len(devices) < need["gpus"]:
+                        # A cached result needs no device, even while all are busy.
+                        if match := self._match(name):
+                            queue.popleft()
+                            self._accept(name, self._finish(name, match))
+                            continue
+                        break
+                    queue.popleft()
+                    if not self._claim(name):
+                        continue
+                    count = len(cpus) if whole else need["cores"]
+                    used, cpus = cpus[:count], cpus[count:]
+                    gpus = [d for d in gpus if d not in devices]
+                    memory -= need["memory"]
+                    future = pool.submit(self._run, name, used, devices, locks)
+                    future.add_done_callback(lambda _, owned=held.pop_all(): owned.close())
+                    future.add_done_callback(lambda _: self._wake.set())
                 running[future] = name, used, devices, need["memory"]
             if not queue:
                 del self.ready[key]
@@ -618,26 +646,25 @@ class Worker:
             if known := self.reuse.get(key):
                 return {"status": "reused", **known}
 
-    def _run(self, name, cpus, devices):
+    def _run(self, name, cpus, devices, locks):
         task = self.tasks[name]
         if match := self._match(name):
             return self._finish(name, match)
         inputs = self._inputs(task)
         # Ranks on other nodes need the directory too.
         shared = self.batch / "work" if task["resources"]["nodes"] > 1 else None
-        folder = Path(tempfile.mkdtemp(prefix="praxic-", dir=shared))
         try:
-            return self._finish(name, self._execute(name, task, inputs, folder, cpus, devices))
+            with tempfile.TemporaryDirectory(prefix="praxic-", dir=shared, ignore_cleanup_errors=True) as folder:
+                result = self._execute(name, task, inputs, Path(folder), cpus, devices, locks)
+                return self._finish(name, result)
         except (OSError, Error) as exc:
             return self._finish(name, {"status": "failed", "error": f"{type(exc).__name__}: {exc}"})
-        finally:
-            shutil.rmtree(folder, ignore_errors=True)
 
     def _key(self, ref):
         """The digest of a stored copy, or of what another command made."""
         return ref.get("blob") or self.results[ref["task"]]["outputs"][ref["output"]]
 
-    def _execute(self, name, task, inputs, folder, cpus, devices):
+    def _execute(self, name, task, inputs, folder, cpus, devices, locks):
         for target, ref in task["stage"].items():
             key = self._key(ref)
             path = folder / target
@@ -685,10 +712,10 @@ class Worker:
         log = self.batch / "logs" / f"{self.index[name]}-{self.id}"
         outcome = runner.execute(
             self.control, argv=argv, folder=str(folder), env=environment,
-            devices=[] if self.slurm else devices,
+            locks=locks,
             cpus=cpus, log=str(log), seconds=need["seconds"], launcher=argv[0] != program,
         )
-        if outcome.get("stopped") or (self.stop and outcome["returncode"] < 0):
+        if outcome.get("stopped"):
             raise _Stopped
         code = outcome["returncode"]
         problem = None
@@ -705,6 +732,8 @@ class Worker:
                 if not (folder / target).is_file():
                     problem = f"Missing output {port!r}. Expected file {target!r}"
                     break
+        if problem and self.stop:
+            raise _Stopped
         facts = {
             **({"env": {k: environment[k] for k in task["env"]}} if task.get("env") else {}),
             "host": platform.node(),
