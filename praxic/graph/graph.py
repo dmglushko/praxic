@@ -15,7 +15,7 @@ from fnmatch import fnmatchcase
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 
-from ..store import Blobs, Digests, Error, digest, dumps
+from ..store import Blobs, Digests, Error, digest, dumps, report_read_errors
 from .links import Links
 from .records import TEMPLATE, Records, change, consistent, split
 
@@ -957,24 +957,30 @@ class Graph:
                 raise Error(f"{template!r} has no input {port!r}")
 
         def matches(op):
-            if spec and op["does"] != TEMPLATE + template:
+            if not wanted.keys() <= op["inputs"].keys():
                 return False
-            for port, value in wanted.items():
-                if port not in op["inputs"]:
-                    return False
+            rows = {p: self.data(op["inputs"][p]) for p in wanted}
+            # Try stored digests before filters that require opening files.
+            for port in sorted(rows, key=lambda p: bool(rows[p]["path"] or rows[p]["lean"])):
                 as_value = op["kind"] == "execute" and self.spec_of(op)["inputs"].get(port) == "value"
-                if not self._matches(self.data(op["inputs"][port]), value, as_value):
+                if not self._matches(rows[port], wanted[port], as_value):
                     return False
             return True
 
-        ops = [op for op in self.operations() if matches(op)]
-        made = {d for op in ops for d in op["outputs"].values()
-                if name is None or fnmatchcase(op["name"], name) or fnmatchcase(d, name)}
+        ops, made = [], set()
+        for op in self.operations():
+            if spec and op["does"] != TEMPLATE + template:
+                continue
+            outputs = op["outputs"].values()
+            if name is not None and not fnmatchcase(op["name"], name):
+                outputs = [d for d in outputs if fnmatchcase(d, name)]
+            if outputs and (not wanted or matches(op)):
+                ops.append(op)
+                made.update(outputs)
         names = [n for n in self.names() if n in made or (
             not (spec or wanted) and n not in self.records.makers and (name is None or fnmatchcase(n, name)))]
         if table:
-            owners = {self.records.makers[n][0] for n in names}
-            states = self.states([n for op in ops if op["name"] in owners for n in op["outputs"].values()])
+            states = self.states([n for op in ops for n in op["outputs"].values()])
         else:
             states = self.states(names) if state is not None else {}
         if state is not None:
@@ -998,6 +1004,7 @@ class Graph:
         return any(key == digest(data) for ending in (b"", b"\n", b"\r", b"\r\n")
                    if (data := value + ending).removesuffix(b"\n").removesuffix(b"\r") == value)
 
+    @report_read_errors
     def listing(self, *, template=None, state=None, inputs=None, name=None):
         """List declarations, optionally filtering by template, state, input contents and name glob."""
         templates = self.templates()

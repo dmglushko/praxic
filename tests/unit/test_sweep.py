@@ -156,6 +156,30 @@ class Selection(AccessCase):
         self.assertIn("without changing", self.cli(*args, "*", "--csv", code=2))
         self.assertEqual(s.table("cp", name="huge", fields=["x:/other"])["rows"][0]["x:/other"], 2)
 
+    def test_listing_checks_names_and_cheap_values_before_opening_files(self):
+        s = self.study
+        s.template("cp", "cp {d:path} {x}", inputs={"n": None}, outputs=["x"])
+        s.use("cp", name="ok", inputs={"d": 5, "n": 1})
+        s.file(self.write("private", "5"))
+        s.use("cp", name="other", inputs={"d": "private", "n": 2})
+        # A directory is unreadable as a file, also when tests run as root.
+        (self.root / "private").unlink()
+        (self.root / "private").mkdir()
+        args = ["list", "--template", "cp", "-i", "d=5"]
+        for filters in (["--name", "ok"], ["--name", "ok.*"], ["-i", "n=1"]):
+            with self.subTest(filters=filters):
+                self.assertEqual(self.report(*args, *filters)["data"][0]["name"], "ok.x")
+                self.assertEqual(self.report(*args, *filters, "--table")["rows"][0]["operation"], "ok")
+        for options in (args, ["list", "--state", "current"], ["list", "--template", "cp", "--csv"]):
+            with self.subTest(options=options):
+                error = self.cli(*options, code=2)
+                self.assertIn("private", error)
+                self.assertNotIn("Traceback", error)
+        with self.assertRaisesRegex(praxic.Error, "private"):
+            s.listing(inputs={"d": 5})
+        with self.assertRaisesRegex(praxic.Error, "private"):
+            s.table("cp")
+
     def test_queries_never_create_a_missing_cache_or_update_an_existing_one(self):
         self.solver(threads=(4,))
         self.study.run()

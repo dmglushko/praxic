@@ -7,6 +7,7 @@ import re
 import sqlite3
 import tempfile
 import time
+from functools import wraps
 from pathlib import Path
 
 _CHUNK = 1 << 20
@@ -15,6 +16,17 @@ _ARGUMENT = 128 * 1024 - 1  # the longest argument Linux accepts
 
 class Error(ValueError):
     """Something the caller can fix. The message says what."""
+
+
+def report_read_errors(query):
+    """Report which file prevented a listing or table from being read."""
+    @wraps(query)
+    def read(*args, **kwargs):
+        try:
+            return query(*args, **kwargs)
+        except OSError as exc:
+            raise Error(f"Cannot read study data: {exc}") from None
+    return read
 
 
 def dumps(value):

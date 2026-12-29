@@ -26,7 +26,7 @@ from .graph import (
     exact,
     split,
 )
-from .store import Error, argument, digest, dumps, hash_file
+from .store import Error, argument, digest, dumps, hash_file, report_read_errors
 from .workflow import engine, failures, slurm
 from .workflow.batches import Batches
 
@@ -1195,6 +1195,7 @@ class Study(Graph):
             report["failures"] = failed
         return {**self._check_report(shown), **report}
 
+    @report_read_errors
     def table(self, template, *, state=None, inputs=None, name=None, fields=()):
         """One row per matching operation. Extract JSON fields with OUTPUT:/pointer."""
         return sweep.table(self, template, state=state, inputs=inputs, name=name, fields=fields)
