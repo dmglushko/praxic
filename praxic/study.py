@@ -950,15 +950,17 @@ class Study(Graph):
             if old and old["id"] == run:
                 bound.append(out)
                 continue
-            if (
-                old is None
-                or not self.differences(out, op, new, links)
-                or self.differences(out, op, old, links)
-            ):
-                edges = links.edges(out)
-                now = {e.port: exact(links.digest(e.input), own.get(e.port)) for e in edges}
-                self.bind(out, run, self._excuses(edges, {e.port for e in edges if e.ignored}, now, new["inputs"]))
-                bound.append(out)
+            # Repeated polls of the same origin return its original run ID.
+            # When both fit equally well, keep the later recorded result.
+            if old:
+                new_fits = not self.differences(out, op, new, links)
+                old_fits = not self.differences(out, op, old, links)
+                if (old_fits, old["id"]) > (new_fits, run):
+                    continue
+            edges = links.edges(out)
+            now = {e.port: exact(links.digest(e.input), own.get(e.port)) for e in edges}
+            self.bind(out, run, self._excuses(edges, {e.port for e in edges if e.ignored}, now, new["inputs"]))
+            bound.append(out)
         return bound
 
     # Lean -------------------------------------------------------------------
