@@ -357,7 +357,8 @@ echo 1
         self.study.use("gpu", name="solve")
         pool = self.study.submit(workers=[CPU, dict(GPU, cores=2)])["pool"]
         worker = engine.Worker(self.study.home / "batches" / pool, slot=1, cores=2, gpus=1, memory=2048)
-        with patch.object(worker, "_claim", return_value=False) as claim:
+        with (patch.object(worker, "_claim", return_value=False) as claim,
+              patch.object(worker, "_present", return_value={0, 1})):
             worker._dispatch(None, {}, worker.cpus[:1], worker.gpus, 2048)
             claim.assert_not_called()
 
@@ -415,6 +416,8 @@ echo 1
         with patch.object(engine.time, "monotonic", return_value=1000) as clock:
             self.assertEqual(len(cpu._suppliers()), 2)
             clock.return_value += 4 * engine.LEASE
+            self.assertEqual(len(cpu._suppliers()), 2)
+            clock.return_value += 601
             self.assertEqual(len(cpu._suppliers()), 1)
             engine.save(beat, dict(id="remote", slot=1, host="remote", beat=2))
             self.assertEqual(len(cpu._suppliers()), 2)
@@ -507,11 +510,58 @@ echo 1
         self.commands("touch {o}", 1)
         self.study.template("gpu", "touch {out}", outputs=["out"], resources={"gpus": 1, "memory": 1024})
         self.study.use("gpu", name="solve")
-        pool = self.study.submit(nodes=2, memory=2048)["pool"]
+        pool = self.study.submit(workers=[dict(GPU, nodes=2), CPU])["pool"]
         root = self.study.home / "batches" / pool
         for nodes, free in ((1, 512), (2, 2048)):
             worker = engine.Worker(root, slot=0, cores=1, gpus=1, nodes=2, memory=2048)
             worker.reservations["solve"]["nodes"] = nodes
-            with patch.object(worker, "_claim", return_value=False) as claim:
+            with (patch.object(worker, "_claim", return_value=False) as claim,
+                  patch.object(worker, "_present", return_value={0, 1})):
                 worker._dispatch(None, {"busy": True}, worker.cpus, worker.gpus, free)
                 claim.assert_not_called()
+
+    def test_only_hold_cpu_work_a_live_other_kind_can_take(self):
+        self.commands("touch {o}", 1, memory=1024)
+        self.study.template("gpu", "touch {out}", outputs=["out"], resources={"gpus": 1, "cores": 2})
+        self.study.use("gpu", name="solve")
+        gpu = dict(GPU, cores=2)
+        for kinds, active in (([gpu], {0}), ([gpu, CPU], {0}), ([gpu, dict(CPU, memory=512)], {0, 1})):
+            with self.subTest(kinds=kinds, active=active):
+                pool = self.study.submit(workers=kinds)["pool"]
+                worker = engine.Worker(self.study.home / "batches" / pool, slot=0, cores=2, gpus=1, memory=2048)
+                with (patch.object(worker, "_claim", return_value=False) as claim,
+                      patch.object(worker, "_present", return_value=active)):
+                    worker._dispatch(None, {}, worker.cpus[:1], worker.gpus, 2048)
+                self.end(pool)
+                claim.assert_called_once_with("w0")
+
+    def test_reuse_before_holding(self):
+        self.commands("touch {o}", 1, gpus=1, cores=2)
+        pool = self.study.submit(workers=[CPU, dict(GPU, cores=2)])["pool"]
+        worker = engine.Worker(self.study.home / "batches" / pool, slot=1, cores=2, gpus=1, memory=2048)
+        match = {"status": "reused"}
+        with patch.object(worker, "_match", return_value=match), patch.object(worker, "_finish", return_value=match):
+            worker._dispatch(None, {}, worker.cpus[:1], worker.gpus, 2048)
+        self.assertIn("w0", worker.results)
+
+    def test_final_exits_and_stale_accounting_are_not_restarts(self):
+        self.commands("echo {n:value} > {o}", 2)
+        pool = self.study.submit("o0")["pool"]
+        beat = self.study.home / "batches" / pool / "workers/old"
+        self.script("sacct", "echo '1|job|RUNNING'")
+        for reason in ("finished", "walltime", "interrupted"):
+            with self.subTest(reason=reason):
+                engine.save(beat, dict(id="old", host="remote", slot=0, left=True, reason=reason))
+                (self.home / "queue").write_text("" if reason == "interrupted" else "1 RUNNING\n")
+                row = self.study.collect(pool)[pool]["workers"][0]
+                self.assertEqual(row["state"], reason)
+                with self.assertRaisesRegex(Error, "No live"):
+                    self.study.add(pool, "o1")
+
+    def test_summarize_lost_addition(self):
+        from praxic import text
+        self.commands("echo {n:value} > {o}", 174)
+        pool = self.study.submit("o0")["pool"]
+        self.study.add(pool, *(f"o{i}" for i in range(1, 174)))
+        report = self.end(pool)
+        self.assertLess(len(list(text.collect({pool: report}))), 35)
