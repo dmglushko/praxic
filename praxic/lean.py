@@ -94,20 +94,60 @@ def _result_source(study, source):
     return resolved
 
 
-def _pin_fields(study, spec, *, previous=False):
+def _pin_fields(study, spec, *, previous=None):
     """Record which names containing :/ are pointers, including an explicit empty choice."""
     if "fields" in spec or not any(":/" in source for source in spec["names"].values()):
         return
+    if previous:
+        project = _relative(study, previous.parent)
+        used = {port: key for run in _recorded(study, project).values() for port, key in run["inputs"].items()}
+        generated = previous.read_text()
     fields = []
     for alias, source in spec["names"].items():
         name, pointer = _split(source)
         if not pointer:
             continue
-        if not study._find(source):
+        if previous and study._find(source) and study._find(name):
+            field = _old_field(study, alias, spec["names"], generated, used)
+        else:
+            field = not study._find(source)
+        if field:
             fields.append(alias)
-        elif previous and study._find(name):
-            raise Error(f"Ambiguous source {source!r} in the old export. Export the intended data again")
     spec["fields"] = fields
+
+
+def _old_field(study, alias, names, generated, used):
+    """Match the generated declaration against the captured inputs before trying today's bytes."""
+    source = names[alias]
+    name, pointer = _split(source)
+
+    def matches(candidate, path, recorded):
+        row = study.data(candidate)
+        try:
+            if recorded:
+                data = study.blobs.read(used[candidate])
+                if row["kind"] == "claim" and row["lean"]:
+                    data = data.removesuffix(f"\n{row['lean']}".encode())
+            else:
+                data = study.read(candidate)
+            declaration = _declaration(alias, source, path, row, data)
+        except (Error, OSError):
+            return False
+        return "\n" + declaration + "\n" in generated
+
+    # A recorded literal took precedence in the old exporter. A different
+    # field in the same project may also have used the base name.
+    if source in used and matches(source, "", True):
+        return False
+    recorded = name in used and matches(name, pointer, True)
+    shared = any(other != source and _split(other)[0] == name for other in names.values())
+    if recorded and not shared:
+        return True
+    literal = matches(source, "", False)
+    field = recorded or matches(name, pointer, False)
+    if field == literal:
+        raise Error(f"Ambiguous source {source!r} in the old export. Export the intended data again")
+    return field
 
 
 def _selection(spec, alias):
@@ -126,27 +166,27 @@ def _render(study, spec):
     for alias, source in spec["names"].items():
         name, pointer = _selection(spec, alias)
         row = study.data(name)
-        note = f"/-- `{source}`"
-        if row["kind"] == "claim":
-            text = study.read(name).decode().replace("-/", "- /")
-            lines.append(f"{note}: {text} -/")
-            if row["lean"]:
-                lines.append(f"def {alias} : Prop := {row['lean']}")
-            else:
-                lines.append(f"opaque {alias} : Prop")
-            lines.append(f"axiom {alias}_holds : {alias}")
-            continue
-        state = study.states([name])[name]["state"]
-        if state != CURRENT:
-            raise Error(f"{name!r} is {state}. Bring it up to date before you use it in Lean")
-        number = _number(study.read(name), pointer, source)
-        top, bottom = number.numerator, number.denominator
-        if abs(top) == 1 and bottom > 1:
-            # Lean 4.37's grind cannot use a hypothesis like x = 1 / 1000.
-            top, bottom = 10 * top, 10 * bottom
-        literal = f"{top}" if bottom == 1 else f"{top} / {bottom}"
-        lines += [f"{note} -/", f"opaque {alias} : Rat", f"axiom {alias}_eq : {alias} = {literal}"]
+        if row["kind"] != "claim":
+            state = study.states([name])[name]["state"]
+            if state != CURRENT:
+                raise Error(f"{name!r} is {state}. Bring it up to date before you use it in Lean")
+        lines.append(_declaration(alias, source, pointer, row, study.read(name)))
     return "\n".join([*lines, f"end {MODULE}", ""])
+
+
+def _declaration(alias, source, pointer, row, data):
+    note = f"/-- `{source}`"
+    if row["kind"] == "claim":
+        text = data.decode().replace("-/", "- /")
+        definition = f"def {alias} : Prop := {row['lean']}" if row["lean"] else f"opaque {alias} : Prop"
+        return f"{note}: {text} -/\n{definition}\naxiom {alias}_holds : {alias}"
+    number = _number(data, pointer, source)
+    top, bottom = number.numerator, number.denominator
+    if abs(top) == 1 and bottom > 1:
+        # Lean 4.37's grind cannot use a hypothesis like x = 1 / 1000.
+        top, bottom = 10 * top, 10 * bottom
+    literal = f"{top}" if bottom == 1 else f"{top} / {bottom}"
+    return f"{note} -/\nopaque {alias} : Rat\naxiom {alias}_eq : {alias} = {literal}"
 
 
 def _number(data, pointer, source):
@@ -248,7 +288,7 @@ def check(study, folder, *, proves=None):
     spec = _header(generated) if generated.exists() else None
     names = {}
     if spec:
-        _pin_fields(study, spec, previous=True)
+        _pin_fields(study, spec, previous=generated)
         names = {alias: _selection(spec, alias)[0] for alias in spec["names"]}
         generated.write_text(_render(study, spec))
     sources = _sources(folder)

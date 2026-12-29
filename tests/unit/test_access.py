@@ -113,6 +113,78 @@ theorem boundM : m < 100 := by have := m_eq; grind
         with self.assertRaisesRegex(Error, "Ambiguous"):
             s.lean_check("proof")
 
+    def _old_header(self):
+        """Use the export format from before Praxic distinguished literals from fields."""
+        file = self.root / "proof/Praxic.lean"
+        header, body = file.read_text().split("\n", 1)
+        spec = json.loads(header.removeprefix("-- praxic export "))
+        del spec["fields"]
+        file.write_text("-- praxic export " + json.dumps(spec) + "\n" + body)
+
+    @unittest.skipUnless(HAVE_LEAN, "needs Lean")
+    def test_prior_proofs_pin_old_literals_and_fields_despite_coincidences_and_edits(self):
+        s = self.study
+        s.value("plain", 3)
+        s.value("plain:/n", 42)
+        s.value("literal", {"n": 42, "m": 10})
+        s.value("literal:/n", 42)
+        s.value("same", {"n": 42})
+        s.value("changed", {"n": 42})
+        names = {n: n + ":/n" for n in ("plain", "literal", "same", "changed")}
+        names["other"] = "literal:/m"  # the same project uses both literal and literal:/n
+        s.lean_export("proof", names)
+        self.write("proof/Main.lean", "import Praxic\nopen Praxic\n" + "".join(
+            f"theorem t_{n} : {n} < 100 := by have := {n}_eq; grind\n" for n in names))
+        first = s.lean_check("proof")
+        self._old_header()
+        s.value("same:/n", 42)
+        s.value("changed:/n", 42)
+        s.value("changed", {"n": 71})
+        self.assertEqual(self.report("prove", "proof"), first)
+        self.assertEqual(first["proved"]["t_plain"]["uses"], ["plain:/n"])
+        self.assertEqual(first["proved"]["t_literal"]["uses"], ["literal:/n"])
+        self.assertEqual(first["proved"]["t_other"]["uses"], ["literal"])
+        self.assertEqual(first["proved"]["t_same"]["uses"], ["same"])
+        self.assertEqual(first["proved"]["t_changed"]["uses"], ["changed"])
+        self.assertIn("axiom changed_eq : changed = 71", (self.root / "proof/Praxic.lean").read_text())
+        s.value("changed", {"n": 101})
+        self.assertFalse(s.check("t_changed")["current"])
+
+    @unittest.skipUnless(HAVE_LEAN, "needs Lean")
+    def test_old_export_without_a_proof_uses_the_generated_axiom_or_refuses_a_tie(self):
+        s = self.study
+        s.value("result", {"n": 0.1})
+        s.value("other", 3)
+        s.value("other:/n", 42)
+        s.lean_export("proof", {"n": "result:/n", "m": "other:/n"})
+        self._old_header()
+        self.write("proof/Main.lean", """import Praxic
+open Praxic
+theorem testN : n = 10 / 100 := n_eq
+theorem testM : m = 42 := m_eq
+""")
+        s.value("result:/n", 0.1)
+        original = (self.root / "proof/Praxic.lean").read_bytes()
+        with self.assertRaisesRegex(Error, "Ambiguous"):
+            s.lean_check("proof")
+        self.assertEqual((self.root / "proof/Praxic.lean").read_bytes(), original)
+        s.value("result:/n", 42)
+        proved = s.lean_check("proof")["proved"]
+        self.assertEqual(proved["testN"]["uses"], ["result"])
+        self.assertEqual(proved["testM"]["uses"], ["other:/n"])
+
+    @unittest.skipUnless(HAVE_LEAN, "needs Lean")
+    def test_proof_using_a_sibling_field_does_not_decide_an_unused_export(self):
+        s = self.study
+        s.value("result", {"n": 42, "m": 10})
+        s.value("result:/n", 42)
+        s.lean_export("proof", {"n": "result:/n", "m": "result:/m"})
+        self.write("proof/Main.lean", "import Praxic\nopen Praxic\ntheorem testM : m = 10 := m_eq\n")
+        s.lean_check("proof")
+        self._old_header()
+        with self.assertRaisesRegex(Error, "Ambiguous"):
+            s.lean_check("proof")
+
     def test_judgment_keeps_written_reasoning_and_evidence_named_reasoning(self):
         s = self.study
         s.template("copy", "cp {x:path} {out}", outputs=["out"])

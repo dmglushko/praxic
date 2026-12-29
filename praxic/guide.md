@@ -274,7 +274,10 @@ definitions. Unproved `axiom`s appear as assumptions, `sorry` theorems are
 skipped as `unfinished`, and `meaning:CLAIM` remains an explicit assumption for
 whether the Lean statement matches the prose. Export numbers instead of typing
 them by hand so their origin stays tracked. Exporting `convergence:/error`
-records which data and field to keep using on later checks.
+records which data and field to keep using on later checks. For an older
+export, Praxic checks the generated declaration and any recorded proof inputs.
+If they leave more than one possible source, give the data distinct names
+and export again.
 
 ## Slurm
 
