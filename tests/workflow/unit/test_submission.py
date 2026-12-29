@@ -283,8 +283,8 @@ exit 1""")
         batch, names = self.interrupt("echo 'socket timed out' >&2; exit 1")
         self.script("sacct", f"echo '92|{names[0]}|RUNNING'")
         self.assertTrue(self.study.collect()[batch.name]["running"])
-        with self.assertRaisesRegex(Error, "still has active"):
-            self.study.collect(batch.name, confirm_ended=True)
+        with self.assertRaisesRegex(Error, "uncertain"):
+            self.study.submit()
         self.script("squeue", f"echo '92 PENDING {names[0]}'")
         with self.assertRaisesRegex(Error, "still has active"):
             self.study.collect(batch.name, confirm_ended=True)

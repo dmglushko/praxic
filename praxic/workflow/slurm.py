@@ -274,45 +274,49 @@ def status(batches, *, confirm_ended=False):
     """One queue snapshot before any batch can be archived. Recover lost replies by name."""
     jobs = {b: jobs_of(b) for b in batches}
     pending = {b: _pending(b, ids) for b, ids in jobs.items()}
-    queue, names = {}, {}
+    queue, names, parents = {}, {}, {}
     if any(jobs.values()) or any(pending.values()):
         listed = _call("squeue", "--me", "--noheader", "--format=%i %T %j")
         for line in listed.splitlines():
             if line.strip():
                 fields = line.split(None, 2)
-                if len(fields) < 2 or not fields[0].partition("_")[0].isdigit():
+                # Array elements and heterogeneous components belong to
+                # their parent job. Preserve the full ID for scancel.
+                parent = re.split(r"[_+]", fields[0], maxsplit=1)[0]
+                if len(fields) < 2 or not parent.isdigit():
                     raise Error(f"Unexpected reply from squeue: {line!r}")
                 job, state, *name = fields
                 queue[job] = state
+                parents[job] = parent
                 if name:
                     names[job] = name[0]
-    visible = {j.partition("_")[0] for j in queue}
+    visible = set(parents.values())
     missing = {j for ids in jobs.values() for j in ids if j not in visible}
     accounting = _outcomes(missing) if missing else {}
     result = {}
     for batch, ids in jobs.items():
         name = pending[batch]
         if name:
-            active = {j.partition("_")[0]: queue[j] for j in names if names[j] == name}
+            active = {parents[j]: queue[j] for j in names if names[j] == name}
             found = active or _accounting(batch, name)
-            if len(found) == 1 and (active or next(iter(found.values())) in _ENDED):
+            if len(found) == 1 and (active or confirm_ended or next(iter(found.values())) in _ENDED):
                 if not active:
                     accounting.update(found)
                 ids.extend(found)
                 _save(batch / "jobs.json", ids)
                 name = None
-            elif confirm_ended and not active and all(state in _ENDED for state in found.values()):
+            elif confirm_ended and not active and visible.isdisjoint(found):
                 name = None
-        # SBATCH_ARRAY_INX can turn a job into an array behind our back. Its
-        # elements, listed like 41_0 or 41_[1-3], still own the batch.
-        live = {j: state for j, state in queue.items() if j.partition("_")[0] in ids}
+        live = {j: state for j, state in queue.items() if parents[j] in ids}
         ended = {}
         for job in ids:
             if job in accounting:
                 state = accounting[job]
                 if state.partition(" ")[0] in _ENDED:
                     ended[job] = state
-                else:
+                elif not confirm_ended:
+                    # Accounting can retain RUNNING long after a job left
+                    # the queue. Explicit confirmation never clears live IDs.
                     live[job] = state
         result[batch] = live, name, ended
     return result
