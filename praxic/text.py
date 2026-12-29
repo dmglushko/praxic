@@ -1,5 +1,7 @@
 """Short text for people and agents. ``--json`` prints everything instead."""
 
+from collections import Counter
+
 from .graph import text_of
 
 _LONG = 100
@@ -66,9 +68,18 @@ def check(r):
 
 def status(r):
     yield f"{r['study']}: " + ", ".join(f"{n} {k}" for k, n in r["size"].items())
-    if r["running"]:
-        yield f"Unfinished batches: {', '.join(r['running'])}"
-    yield from check(r["check"])
+    for batch, reason in r["unreadable"].items():
+        yield f"Batch {batch} is unreadable: {reason}"
+    for batch, states in r["operations"].items():
+        counts = Counter(states.values())
+        summary = ", ".join(f"{n} {state}" for state, n in sorted(counts.items()))
+        failed = [name for name, state in states.items() if state == "failed"]
+        yield f"Batch {batch}: {summary}" + (f". Failed: {', '.join(failed)}" if failed else "")
+    if len(r["check"]["problems"]) > _FEW:
+        yield from check({**r["check"], "problems": {}})
+        yield "Use praxic check for details."
+    else:
+        yield from check(r["check"])
     if r["unsupported_claims"]:
         yield "Claims that nothing supports yet:"
         yield from (f"  {data_line(c)}" for c in r["unsupported_claims"])
@@ -171,6 +182,10 @@ def run(r):
         yield f"Not run, because something above failed: {', '.join(r['blocked'])}"
     if r["unfinished"]:
         yield f"Unfinished: {', '.join(r['unfinished'])}"
+    if "stopped" in r:
+        yield r["stopped"]
+    for name, paths in r.get("logs", {}).items():
+        yield f"  {name}: " + (", ".join(paths) if paths else "No command log was created")
     if "archive" in r:
         yield f"Logs and report in {r['archive']}"
     if r["failed"] or r["blocked"] or r["unfinished"]:
@@ -179,6 +194,14 @@ def run(r):
     elif r["current"]:
         yield "Up to date." if r["ran"] or r["reused"] else "Nothing to do. Up to date."
     yield from _problems(r["problems"])
+
+
+def collect(reports):
+    for batch, report in reports.items():
+        if "logs" in report:
+            logs = {name: paths or "No command log was created" for name, paths in report["logs"].items()}
+            report = {**report, "logs": logs}
+        yield from plain({batch: report})
 
 
 def plan(r):
@@ -261,7 +284,7 @@ FORMATS = {
     "status": status, "check": check, "trace": trace, "affects": affects, "withdraw": affects,
     "assumptions": assumptions, "run": run, "plan": plan, "list": listing, "compare": compare,
     "verify": verify, "path": path, "save": save, "ignore": said, "depend": said, "map": map_,
-    "inherit": map_,
+    "inherit": map_, "collect": collect,
 }
 
 

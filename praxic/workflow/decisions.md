@@ -134,7 +134,50 @@ new operations. This is not built yet. How jobs learn of new operations,
 and how long an idle job waits for more, is open. A program that adds operations
 itself is a further step, because a trace must then show what chose them.
 
-## R46. Keep evidence and bound recovery across worker exits (2026-12-29)
+
+## R46. Poll while Slurm is answering (2026-12-29)
+
+Holding the study lock during submission blocked unrelated clients. Publish
+the reservation under that lock and hold a separate lock on the manifest
+until submission ends. This lets others import early results without trying
+to recover an ID that the submitter is still saving. Named commands limit
+automatic collection to their upstream work. An unrelated failure stays
+unread. Checking every batch on each command made one failure stop a study.
+Revisit locking if scheduler polls themselves cause long waits.
+
+## R47. Check missing results before releasing work (2026-12-29)
+
+A [cached directory lookup](https://man7.org/linux/man-pages/man5/nfs.5.html)
+can miss a remote publication. After the jobs end, probe missing names with
+exclusive directory creation. A worker file wins even if a listing missed it.
+Waiting a fixed interval cannot establish absence, and a departing worker's
+inventory would miss abrupt deaths. Revisit if many unfinished operations
+make final collection expensive. This has only been simulated locally.
+
+Format 3 also moves unread notices out of the archives. Looking through
+5,000 old directories cost about 22 ms per local poll. A separate marker
+directory costs under 1 ms in the same test. Only a marker with a matching
+archive counts, so either side of the final rename is recoverable. Finish
+older batches and deliver pending notices before switching versions.
+
+### Polling and recovery after the lifecycle review (2026-12-29)
+
+An absent job can stay active in accounting indefinitely. Keep the
+reservation by default, but let a researcher who verified the job ended
+override accounting with `--confirm-ended`. Never override a live queue
+entry. Waiting for accounting forever blocked every retry.
+
+Keep the study lock through queue inspection and recovery for now. Moving
+only the scheduler call outside it would let other clients finish a batch
+or change which job IDs it owns before the reply arrives. Revisit with
+a way to recheck the selected batches if slow polls cause frequent retries.
+
+Treat a damaged publication as a failure and keep its bytes in history.
+Requiring a repair before archival left a batch permanently reserved
+without a backup. Reconsider if workers gain a recovery source for damaged
+results.
+
+## R48. Keep evidence and bound recovery across worker exits (2026-12-29)
 
 Successful local batches used to discard logs. Keep the same archive locally
 as on Slurm and record return code, timing, log path and available usage for
@@ -152,6 +195,14 @@ first and give it up to three seconds to stop its ranks. Local workers reserve
 GPU identifiers per user with Linux abstract sockets across studies.
 CPU locks stalled unrelated workers when other cores were free. Leave CPU
 sharing to affinity and Slurm. Revisit if detached processes need isolation.
+
+A runner killed while announcing its command left a process behind in
+four of twenty probes. Hold execution until the worker can identify the
+group, and let either side clean up when its peer dies. A lost runner
+interrupts work. Publishing command failures in that case made one lost
+process fail every operation still waiting. Successful execution details
+stay in the graph and archive because repeating them on every poll made
+a thousand-command response hundreds of kilobytes long.
 
 Checking every ready command on each completion cost 1,275 checks for 50
 commands sharing one slot. Group identical requests and skip a group when

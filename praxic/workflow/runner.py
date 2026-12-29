@@ -148,15 +148,20 @@ def _run(stop_fd, request, *, argv, folder, env, cpus, log, seconds, launcher, d
         if not _reserve(stop_fd, devices, held):
             return {"stopped": True}
         started, start = time.time(), time.monotonic()
+        # A runner killed between fork and registration closes stdin. The
+        # gate exits on EOF without starting the command. No user argument
+        # is evaluated as shell text. exec preserves the registered PID.
         process = subprocess.Popen(
-            argv, cwd=folder, env=env, stdin=subprocess.DEVNULL,
+            ["/bin/sh", "-s", "--", *argv], cwd=folder, env=env, stdin=subprocess.PIPE,
             stdout=sink, stderr=subprocess.STDOUT, start_new_session=True,
         )
         try:
             child = {"pid": process.pid, "ticks": _ticks(process.pid)}
-            request.sendall(json.dumps(child).encode() + b"\n")
+            with process.stdin:
+                request.sendall(json.dumps(child).encode() + b"\n")
+                process.stdin.write(b'exec "$@" </dev/null\n')
         except OSError:
-            pass  # Still reap the command if its worker has gone.
+            process.stdin.close()  # Still reap the gate if the worker has gone.
         result = _wait(process, start + seconds, stop_fd, launcher)
         return dict(result, returncode=process.returncode, started=started,
                     seconds=round(time.monotonic() - start, 3))

@@ -2,11 +2,11 @@
 
 import json
 import os
-from pathlib import Path
 import shutil
 import signal
 import threading
 import time
+from pathlib import Path
 from unittest import mock
 
 from praxic.workflow import engine
@@ -31,7 +31,8 @@ class Audit(EngineCase):
         self.assertEqual(facts["host"], os.uname().nodename)
         self.assertGreater(facts["seconds"], 0)
         self.assertGreater(facts["max_process_rss_mib"], 0)
-        self.assertEqual((self.root / report["archive"] / facts["log_file"]).stat().st_size, 5005)
+        self.assertNotIn("log_file", facts)
+        self.assertEqual((self.root / report["archive"] / report["logs"]["w0"][0]).stat().st_size, 5005)
         self.assertTrue(report["failed"]["w0"]["log"].endswith("last\n"))
 
     def test_timeout_keeps_usage(self):
@@ -236,7 +237,7 @@ class Recovery(EngineCase):
         (batch / "workers/dead").touch()
         with mock.patch.object(engine, "LEASE", 0.1):
             engine.work(batch, walltime=5)
-        self.assertEqual(engine.results(batch)["w0"]["status"], "ran")
+        self.assertEqual(self.study.collect(batch.name)[batch.name]["ran"], ["w0"])
 
     def test_local_logical_cpu_ranks(self):
         ranks = len(os.sched_getaffinity(0))
@@ -271,7 +272,14 @@ class Recovery(EngineCase):
         os.kill(runner, signal.SIGKILL)
         worker.wait(5)
         self.assertEqual(engine.results(batch), {})
-        self.assertFalse(Path(f"/proc/{pid}").exists() and engine._process(pid)[0] != b"Z")
+        limit = time.monotonic() + 3
+        while True:
+            try:
+                if engine._process(pid)[0] == b"Z":
+                    break
+            except FileNotFoundError:
+                break
+            self.assertLess(time.monotonic(), limit)
 
     def test_job_term(self):
         worker, batch, runner, _, _ = self._running()
@@ -301,3 +309,38 @@ class Recovery(EngineCase):
             os.kill(runner, signal.SIGCONT)
         worker.wait(5)
         self.assertEqual(engine.results(batch), {})
+
+    def test_collection_waits_for_runner_after_worker_death(self):
+        worker, batch, runner, _, _ = self._running()
+        os.kill(runner, signal.SIGSTOP)
+        try:
+            worker.kill()
+            worker.wait(5)
+            self.assertEqual(self.study.status()["operations"][batch.name]["w0"], "running")
+            self.assertTrue(self.study.collect(batch.name)[batch.name]["running"])
+        finally:
+            os.kill(runner, signal.SIGCONT)
+
+    def test_empty_claim_in_status(self):
+        self.commands("echo ok > {o}", 1)
+        batch = self.batch()
+        engine.register_launcher(batch)
+        (batch / "claims/0.0").touch()
+        self.assertEqual(self.study.status()["operations"][batch.name]["w0"], "queued")
+
+    def test_bad_failure_facts_are_contained(self):
+        self.commands("exit 7", 1)
+        batch = self.batch()
+        engine.work(batch)
+        path = batch / "results/0"
+        result = json.loads(path.read_bytes())
+        result["facts"]["seconds"] = "unknown"
+        path.write_text(json.dumps(result))
+        self.assertIn("Damaged", self.study.collect()[batch.name]["failed"]["w0"]["error"])
+
+    def test_registration_preserves_declared_environment(self):
+        self.study.template("probe", ["sh", "-c", 'echo "$ready" > {o}'],
+                            outputs=["o"], env={"ready": "value"})
+        self.study.use("probe", name="probe")
+        self.study.run()
+        self.assertEqual(self.study.read("probe.o"), b"value\n")

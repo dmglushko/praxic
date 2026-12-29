@@ -12,10 +12,12 @@ disappears, another one takes its commands again.
 
 import argparse
 import json
+import math
 import os
 import platform
 import re
 import secrets
+import select
 import shutil
 import signal
 import tempfile
@@ -107,14 +109,76 @@ def load(batch):
     return {**manifest, "tasks": {t["name"]: t for t in tasks}}
 
 
-def results(batch):
+def _result(path, task, reusable):
+    """Treat a damaged publication as a problem with this operation only."""
+    try:
+        result = json.loads(path.read_bytes())
+        status = result["status"]
+        if "facts" in result:
+            facts = result["facts"]
+            if not (isinstance(facts, dict) and isinstance(facts["host"], str)
+                    and type(facts["returncode"]) is int
+                    and isinstance(facts["log_file"], str)
+                    and re.fullmatch(r"logs/[0-9]+-[0-9a-f]{16}", facts["log_file"])
+                    and all(type(facts[k]) in (int, float) and math.isfinite(facts[k])
+                            for k in ("started", "seconds"))
+                    and facts["seconds"] >= 0):
+                raise ValueError("invalid execution facts")
+        if status == "failed":
+            if isinstance(result["error"], str) and result["error"] and isinstance(result.get("log", ""), str):
+                return result
+            raise ValueError("invalid failure")
+        outputs = result["outputs"]
+        if not (isinstance(outputs, dict) and outputs.keys() == task["outputs"].keys()
+                and all(isinstance(d, str) and re.fullmatch("[0-9a-f]{64}", d) for d in outputs.values())):
+            raise ValueError("invalid outputs")
+        if status == "reused" and reusable.get(result["run"]) == outputs:
+            return result
+        if status == "ran":
+            inputs = result["inputs"]
+            if (isinstance(result["facts"], dict) and isinstance(result["finished"], (float, int))
+                    and isinstance(inputs, dict) and inputs.keys() == task["inputs"].keys()
+                    and all(isinstance(d, str) and re.fullmatch("[0-9a-f]{64}", d.partition("/")[0])
+                            for d in inputs.values())):
+                return result
+        raise ValueError("invalid result fields")
+    except (ValueError, KeyError, TypeError, OverflowError) as exc:
+        return {"status": "failed", "error": f"Damaged results/{path.name}: {exc}"}
+
+
+def _confirm_absent(path):
+    """Only after Slurm workers have ended. A cached negative lookup can lie.
+
+    Creating a directory at this name must reach the server and cannot
+    replace a publication. Only the collector ever creates directories
+    here. A previous collector may have died before removing its probe.
+    """
+    try:
+        path.mkdir()
+    except FileExistsError:
+        if not path.is_dir():
+            raise Error(f"Stale listing for results/{path.name}. Collect again when it is visible") from None
+    path.rmdir()
+
+
+def results(batch, manifest=None, *, final=False):
     """{task: result}. A command behind a failed one is reported as blocked."""
+    manifest = manifest or load(batch)
+    tasks = manifest["tasks"]
+    reusable = {r["run"]: r["outputs"] for r in manifest["reuse"].values()}
+    directory = Path(batch) / "results"
+    published = set(os.listdir(directory))
     found = {}
-    for index, (name, task) in enumerate(load(batch)["tasks"].items()):
-        path = Path(batch) / "results" / str(index)
-        if path.exists():
-            found[name] = json.loads(path.read_text())
-        elif any(found.get(p, {}).get("status") in ("failed", "blocked") for p in _parents(task)):
+    for index, (name, task) in enumerate(tasks.items()):
+        if str(index) in published:
+            try:
+                found[name] = _result(directory / str(index), task, reusable)
+                continue
+            except IsADirectoryError:
+                pass  # a collector's probe
+        if final:
+            _confirm_absent(directory / str(index))
+        if any(found.get(p, {}).get("status") in ("failed", "blocked") for p in _parents(task)):
             found[name] = {"status": "blocked"}
     return found
 
@@ -142,15 +206,79 @@ def register_launcher(batch):
     return path
 
 
-def busy(batch):
+def _claim_owner(path):
+    """Coordination files can be empty after a crash. Results are validated separately."""
+    try:
+        owner = json.loads(path.read_bytes())
+        if isinstance(owner, dict) and isinstance(owner.get("id"), str):
+            return owner
+    except (FileNotFoundError, ValueError):
+        pass
+    return {}
+
+
+def _heartbeat(batch, claim):
+    owner = _claim_owner(claim)
+    if owner:
+        try:
+            info = json.loads((batch / "workers" / owner["id"]).read_bytes())
+            if isinstance(info, dict) and "host" in info and ("beat" in info or "pid" in info):
+                return info
+        except (FileNotFoundError, ValueError):
+            pass
+    return {}
+
+
+def _wait_for_cleanup(pid):
+    # Usually the orphaned runner is already exiting. Give it a chance to
+    # finish during collection without waiting through a slow MPI shutdown.
+    try:
+        fd = os.pidfd_open(pid)
+    except (AttributeError, OSError):
+        return
+    try:
+        poll = select.poll()
+        poll.register(fd, select.POLLIN)
+        poll.poll(250)
+    finally:
+        os.close(fd)
+
+
+def busy(batch, *, collecting=False):
     """Is a worker of this machine still active? Slurm knows about the others."""
-    return any(_alive_here(json.loads(p.read_text()))
-               for p in (Path(batch) / "workers").iterdir() if not p.name.startswith("."))
+    batch = Path(batch)
+    for path in (batch / "workers").iterdir():
+        if path.name.startswith("."):
+            continue
+        try:
+            worker = json.loads(path.read_text())
+        except FileNotFoundError:
+            continue  # the launcher can leave during a read-only status poll
+        except ValueError:
+            if path.name == "launcher":
+                raise
+            # A claim also records the worker and runner identities.
+            for claim in (batch / "claims").iterdir():
+                owner = _claim_owner(claim)
+                if owner.get("id") == path.name and "host" in owner and _alive_here(owner):
+                    return True
+            continue
+        if _alive_here(worker):
+            if collecting and "runner" in worker and not _running(worker):
+                _wait_for_cleanup(worker["runner"]["pid"])
+                if not _alive_here(worker):
+                    continue
+            return True
+    return False
 
 
 def _alive_here(worker):
     if worker["host"] != platform.node() or worker.get("left"):
         return False
+    return _running(worker) or ("runner" in worker and _running(worker["runner"]))
+
+
+def _running(worker):
     try:
         state, started = _process(worker["pid"])
     except (FileNotFoundError, ProcessLookupError):
@@ -196,6 +324,7 @@ class Worker:
         self.blobs = Blobs(self.batch.parent.parent / "blobs")
         manifest = load(batch)
         self.reuse = manifest["reuse"]
+        self.reusable = {r["run"]: r["outputs"] for r in self.reuse.values()}
         self.path = manifest.get("path") or os.defpath
         self.names = list(manifest["tasks"])
         self.tasks = manifest["tasks"]
@@ -264,7 +393,8 @@ class Worker:
         """Take in results that other workers published."""
         for entry in os.scandir(self.batch / "results"):
             if entry.name.isdigit() and self.names[int(entry.name)] not in self.results:
-                result = json.loads(Path(entry.path).read_text())
+                task = self.tasks[self.names[int(entry.name)]]
+                result = _result(Path(entry.path), task, self.reusable)
                 self._accept(self.names[int(entry.name)], result)
 
     def _accept(self, name, result):
@@ -290,7 +420,7 @@ class Worker:
         path = self.batch / "results" / str(self.index[name])
         result = {**result, "finished": time.time()}
         if not _publish(path, result):
-            result = json.loads(path.read_text())
+            result = _result(path, self.tasks[name], self.reusable)
         return result
 
     def _claim(self, name):
@@ -307,7 +437,7 @@ class Worker:
             # Its owner may have published and left since our last scan.
             result = self.batch / "results" / str(number)
             if result.exists():
-                self._accept(name, json.loads(result.read_text()))
+                self._accept(name, _result(result, self.tasks[name], self.reusable))
                 return False
             lost = sum(not self._released(last.with_name(f"{number}.{i}")) for i in range(attempt))
             if lost >= ATTEMPTS:
@@ -320,26 +450,16 @@ class Worker:
         self.elsewhere[name] = path
         return False
 
-    def _owner(self, path):
-        try:
-            worker = json.loads(path.read_bytes())["id"]
-            info = json.loads((self.batch / "workers" / worker).read_bytes())
-            if isinstance(info, dict) and "host" in info and ("beat" in info or "pid" in info):
-                return info
-        except (FileNotFoundError, ValueError, KeyError, TypeError):
-            pass
-        return {}
-
     def _released(self, path):
-        return self._owner(path).get("left", False)
+        return _heartbeat(self.batch, path).get("left", False)
 
     def _claimed(self, path):
         """Give an unreadable claim or heartbeat a full lease to recover."""
-        info = self._owner(path)
+        info = _heartbeat(self.batch, path)
         if info.get("left"):
             return False
         if info.get("host") == platform.node():
-            return _alive_here(info) or ("runner" in info and _alive_here(info["runner"]))
+            return _alive_here(info)
         worker = info.get("id", path)
         beat, since = self.beats.get(worker, (None, None))
         if since is None or beat != info.get("beat"):

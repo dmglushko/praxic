@@ -70,19 +70,34 @@ blocks only its descendants.
 
 One runner process per worker starts commands in new sessions. It watches a
 pipe that closes if the worker dies, and ends command groups before exiting.
-A local takeover waits for that runner too. Linux abstract socket names keep
-one user’s local workers from using the same GPU identifier at once. Slurm controls placement across its jobs. Ranks can run outside the
+A local takeover waits for that runner too. The runner starts a shell that
+waits on a pipe. After sending its PID and start time to the worker, the
+runner writes a fixed exec instruction to the pipe. Arguments travel as
+separate words and never become shell source. An early runner death closes
+the pipe. A later one lets the worker identify and stop the process group.
+
+Linux abstract socket names keep one user's local workers from using the
+same GPU identifier at once. Slurm controls placement across its jobs.
+Ranks can run outside the
 launcher's process group, so termination goes to the launcher first.
 
 `run` is one worker in the calling process. `submit` starts workers in Slurm jobs.
 `collect` imports results into the database. Importing twice is harmless, and a
-late result does not replace one that fits the graph better.
+late result does not replace one that fits the graph better. A poll reads
+one manifest and one listing of results per selected batch. The graph binds
+them in one transaction. When two results fit equally well the later graph
+record wins, even on a repeated poll of an older batch. Status reads the
+same publications and worker claims without importing or querying Slurm.
 
 On the submitting host, a file lock in the study covers changes to the set of
-batches, including the interval before Slurm returns job IDs. A local launcher
+batches. A submitter locks its manifest before releasing the study lock.
+While it waits for Slurm, collectors may import results but cannot recover
+IDs or archive that batch. Process exit releases the manifest lock. A local launcher
 registers its PID and Linux process start time before releasing the lock
-and reacquires the lock to import. An exited worker or launcher no longer
-owns its batch, even if its parent has yet to reap it or its PID is reused.
+and reacquires the lock to import. A runner still cleaning up after a dead
+worker keeps the batch active. Collection checks again after up to 250 ms.
+An exited process no longer owns its batch, even before its parent reaps
+it or after the kernel reuses its PID.
 Workers never need this lock. Active batches own their operation names,
 including operations that share a command.
 
@@ -91,18 +106,31 @@ in the job ID list and the requested memory and cores per node.
 The next slot is not started until that ID is saved.
 After a crash, a missing ID keeps the batch open. Collection takes one
 queue snapshot for all selected batches before moving any of them and
-consults accounting for an unresolved name that has left the queue.
+consults accounting for unresolved names and known IDs missing from the
+queue. Array elements and heterogeneous components share the parent ID.
+An active accounting record keeps its reservation unless the researcher
+confirms the job has ended. A visible queue entry always keeps it.
 After a definite refusal partway through a batch, `refused.json` keeps
 the request for the final report without reserving another job.
 
 Collection writes the final report and renames an ended batch into
 `.praxic/history`. Looking up its ID reads that report without importing again.
-Before moving a failed or incomplete batch, create an `unreported` file
-inside it. The next collector also looks up marked archives.
-Remove a marker when the Python call delivers its outcome or the CLI has
-flushed its report or error. Local runs also keep their archives.
-Reports link each completed command to its log and include its execution
-details even on failure. Cleaning unused graph runs leaves the logs alone.
+Before moving a failed or incomplete batch, create `.praxic/unreported/BATCH`.
+Only markers whose reports have arrived in history count. A collector
+can find them without opening every archive. Remove a marker when the
+Python call delivers its outcome or the CLI has flushed its report or error.
+If an interrupted archive is retried and all results have arrived, remove
+the obsolete marker before the rename. Successful local runs also keep archives.
+Logs are separate from the graph, so cleaning unused runs does not erase
+archived logs.
+
+A final Slurm collection checks each apparently missing result with an
+exclusive directory creation at its exact path. This cannot replace a
+worker's file. A conflict with an unseen file stops archival for a later
+poll. Only the collector creates directories there, so it can also recognize
+and remove an empty probe left by an interrupted poll. A damaged result
+counts as a failed operation. Import intact results and archive the damaged
+file with the failure report when workers have ended.
 
 ## Lean
 

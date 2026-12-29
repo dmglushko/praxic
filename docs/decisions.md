@@ -6,7 +6,7 @@ before the redesign are in the Git history up to `d46973f`.
 A decision about one module is in the log of that module:
 [graph](../praxic/graph/decisions.md) (R2 to R5, R15, R16, R19, R39) and
 [workflow manager](../praxic/workflow/decisions.md) (R6, R20, R22, R31, R34 to R36,
-R40, R42 to R44, R46). Part of R8 is there too.
+R40, R42 to R44, R46 to R48). Part of R8 is there too.
 
 ## R1. Declare inputs and outputs, do not discover them (2026-12-24)
 
@@ -290,7 +290,8 @@ transaction. Revisit if we can roll back filesystem changes and queued jobs.
 Several agents can share a laptop. Discovering a GPU says nothing about who
 is using it, so a local worker only takes devices the caller offered through
 `CUDA_VISIBLE_DEVICES`. When none are available, give an example in the error.
-Revisit if local workers can coordinate device reservations across studies.
+Since R48, local workers coordinate matching device identifiers across studies
+for one user. Offering a device still requires checking with other users.
 
 ## R33. Read format 9 and write format 10 (2026-12-27)
 
@@ -388,6 +389,15 @@ Remove an entry when it is decided, and add a decision if it needs one.
   Revisit fairness with mixed pools. A hard loss of the runner or node can
   also leave incomplete execution evidence. Inspect the remaining logs and
   scheduler accounting until the need for separate attempt records is clear.
+- **Slow scheduler polls** (2026-12-29). A slow queue reply held the study
+  lock until another client timed out. Moving the call would require
+  checking the selected batches and their job IDs again before acting on
+  the reply. Retry after the poll finishes. Revisit if the delay is common.
+- **Rerunning a collected operation** (2026-12-29). A researcher can inspect a
+  result while its batch runs, but a change of input still cannot start a
+  new run of the same operation. Keep its reservation until adding work to
+  live batches has a way to distinguish successive attempts. For now give
+  the new operation and outputs separate names.
 - **Optional strict input isolation** (2026-12-29). The researcher does not
   want strict isolation (hiding undeclared files and environment variables) to
   be a mandatory default promise of the workflow manager, since Praxic is built
@@ -452,11 +462,6 @@ Remove an entry when it is decided, and add a decision if it needs one.
   hint on missing inputs to `use` and `clone`. The same lookup error can
   mean a typo elsewhere. Until we can target the hint, pass literal
   strings as `praxic.Text(value)`.
-- **Empty command logs** (2026-12-28). A script redirected its own
-  diagnostic and deleted it on failure. Consider pointing to the exact
-  log file and suggesting a check of redirects and traps. Many commands
-  fail silently for other reasons. Until then inspect `logs/` in the
-  reported archive and copy diagnostics to stderr before cleanup.
 - **Pending work in a plan** (2026-12-28). A solver agent saw a build in
   `plan` that a worker had already started. Consider showing
   which batch holds each operation. A reservation can outlast the job,

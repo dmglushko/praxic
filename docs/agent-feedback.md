@@ -11,6 +11,22 @@ offered the same device identifier ran together until local reservations
 were added. The probes used temporary studies, simulated device identifiers
 and a Slurm stand-in. Real cluster placement still needs checking.
 
+## Workflow audit, 29 December 2026
+
+A maintainer running simultaneous CLI clients in temporary studies saw a
+delayed submission block unrelated work. A second client could not tell
+which local commands were running. With the new locks and progress report,
+the second client collected a result while the Slurm stand-in still owed the
+first client a job ID. After a later reuse and another input edit, polling an
+older batch also restored the older result. Equal matches now keep the later
+graph record.
+
+An independent reviewer saw status fail when a launcher disappeared
+between listing and reading its file. The maintainer reproduced that
+ordering and verified that status now skips the vanished file. A delayed
+queue reply still held the study lock long enough to make unrelated work
+return `Busy` after two seconds. Retrying after the poll succeeded.
+
 ## GPU solver and electron tracing, 27 and 28 December 2026
 
 **Still open.** A parallel build can use much more memory than the figure in

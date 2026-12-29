@@ -93,6 +93,21 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## Running work
 
+- **Batch format 3** changes collection and failure notices. Finish active
+  batches and collect outstanding reports with the version that submitted
+  them before updating. Old notices inside archives are no longer scanned.
+- **Progress is a snapshot.** A remote claim can look live after a worker
+  disappears. Poll `collect BATCH` for scheduler state. The final check for
+  missing publications has been tested with simulated stale listings only.
+  It depends on atomic exclusive creation and a scheduler that reports
+  active jobs. Retry if the collector reports a stale listing.
+- **A collected operation stays reserved** until its batch ends. For an
+  immediate rerun with changed inputs, use a separate operation and outputs.
+- **Slow scheduler polls** can hold the study lock for more than two
+  seconds. Another caller can then get `Busy` even for independent work.
+  Retry after the poll finishes. Queue inspection and job ID recovery
+  share the lock so nobody can archive or replace a batch while the
+  collector is deciding whether it has ended.
 - **Repeated CLI startup** can be slow on shared storage. Open a study
   once in Python to [collect, check and save](../praxic/guide.md#collect-check-and-save-in-one-process).
 - **Empty failure logs** can result from a script redirecting its own
@@ -113,8 +128,8 @@ limits on CPUs, memory and concurrent jobs per user.
   Only matching GPU identifiers for the same local user are reserved. Give each a share with
   `--cores`, `--memory` and `CUDA_VISIBLE_DEVICES`, or use one run.
 - **Local worker cleanup** covers commands in their process group. If the
-  runner itself is killed during launch, or a program detaches, check for leftover processes
-  before retrying. MPI cleanup relies on the launcher forwarding termination.
+  worker and runner both die or a program detaches, check for leftover
+  processes before retrying. MPI cleanup relies on the launcher forwarding termination.
   If the command invokes `mpiexec` itself, ranks can survive its time limit.
   Use template `ranks` so Praxic can signal the launcher.
   A lost worker may leave a partial log without final usage or exit status.
