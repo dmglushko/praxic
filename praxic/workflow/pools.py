@@ -15,7 +15,7 @@ class Slot(NamedTuple):
     eligible: bool = False
 
 
-def _decide(*, here, queued, terminal, left, gone, confirmed, unknown, present, departed):
+def _decide(*, here, queued, terminal, left, gone, confirmed, unknown, present, departed, polled):
     """Live processes and queue entries veto even explicit confirmation.
 
     Finishing a command, closing admission and losing sight of a worker
@@ -43,6 +43,8 @@ def _decide(*, here, queued, terminal, left, gone, confirmed, unknown, present, 
         if left and terminal:
             detail += f" ({terminal})"
         return Slot("ended", "departed" if departed else detail)
+    if polled:
+        return Slot("unknown", "no confirmed job state")
     return Slot("unknown", "working" if present else "awaiting worker")
 
 
@@ -102,6 +104,9 @@ class Pool:
             for path, info in engine._registrations(batch):
                 if path.name == "launcher":
                     continue
+                if info.get("left") is True and (info.get("id") != path.name or not info.get("host")
+                                                 or not isinstance(info.get("reason", ""), str)):
+                    continue  # An unidentifiable exit proves nothing about this slot.
                 slot = info.get("slot", 0)
                 if type(slot) is not int or not 0 <= slot < (len(self.sizes or ()) or 1):
                     self.problem = "invalid worker slot"
@@ -217,6 +222,7 @@ class Pool:
                 queued, terminal, unknown = None, "launcher ended" if ended else None, None
             processes = self._processes(i, collecting)
             decision = _decide(**processes, queued=queued, terminal=terminal, confirmed=self.confirmed,
+                               polled=scheduler is not None,
                                unknown=self.problem or unknown, departed=i in self.departed)
             self.slots.append(decision)
             if job and decision.lifetime == "ended":

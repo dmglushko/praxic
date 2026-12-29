@@ -128,6 +128,7 @@ class PoolEnd(SlurmCase):
             ("slurm", "absent", "", "TIMEOUT", "ended"),
             ("slurm", "absent", "", "", "unknown"),
             ("slurm", "absent", "offline", "", "unknown"),
+            ("slurm", "incomplete", "", "", "unknown"),
             ("slurm", "left", "", "", "ended"),
             ("slurm", "left", "PENDING", "", "alive"),
             ("slurm", "here", "", "COMPLETED", "alive"),
@@ -164,6 +165,8 @@ class PoolEnd(SlurmCase):
                         identity["host"] = "elsewhere"
                     if not local:
                         identity.update(slot=slot, id="test", left=witness == "left")
+                    if witness == "incomplete":
+                        identity = {"left": True}
                     engine.save(batch / "workers" / ("launcher" if local else "test"), identity)
                 self.script("squeue", "exit 1" if queue == "offline" else f"echo '{job} {queue}'" if queue else "")
                 self.script("sacct", f"echo '{job}|name|{accounting}'" if accounting else "")
@@ -224,6 +227,7 @@ class PoolEnd(SlurmCase):
         report = s.collect(name)[name]
         self.assertTrue(report["running"])
         self.assertEqual(report["workers"][0]["lifetime"], "unknown")
+        self.assertIn("unknown", report["waiting"]["w0"])
         self.assertIn("--confirm-ended", str(report["warnings"]))
         for act in (lambda: s.run("o0"), lambda: s.submit("o0"), lambda: s.add(name, "o1"),
                     lambda: s.close_pool(name), lambda: s.cancel(name)):
