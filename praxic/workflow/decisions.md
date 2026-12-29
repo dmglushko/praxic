@@ -128,10 +128,9 @@ before updating that checkout.
 ## R44. Operations can be added while others run (2026-12-29)
 
 An agent looks at a result and decides what to compute next, such as refining
-a mesh until the error is small. Today each round is a new Slurm submission that
-waits in the queue again. The contract now promises that running jobs pick up
-new operations. This is not built yet. How jobs learn of new operations,
-and how long an idle job waits for more, is open. A program that adds operations
+a mesh until the error is small. Each round used to need a new Slurm submission
+that waited in the queue again. The contract now promises that running jobs pick up
+new operations. See R49 for the implementation. A program that adds operations
 itself is a further step, because a trace must then show what chose them.
 
 
@@ -227,3 +226,35 @@ signalling an MPI launcher that may exit before its children.
 Waiting for a GPU after claiming work held a core and stopped independent
 CPU work. Try the reservation first, release partial sets and pass the
 sockets to the runner. Revisit if competing studies need a fair queue.
+
+## R49. Share workers across immutable batches (2026-12-29)
+
+Give each addition a batch under the original one. A scheduling trial
+showed that the queues can share one worker's free resources, runner and
+heartbeat. Keep their directories together until the jobs end. Moving
+one out early would race workers still reading claims or writing logs.
+One rename now archives the whole pool. Each batch releases its names
+after its own complete import. Keeping the imported report lets an agent
+correct an input immediately without a later poll rebinding the old run.
+Editing one manifest in place would also mix command indices and reuse
+the same run origin for successive attempts.
+
+An addition and a voluntary exit compete for the same numbered hard link.
+A last look for new work could miss a concurrent writer or a cached file.
+All workers have the same size, so the first to see the pool done after
+its wait can close it for everyone. Revisit departure when sizes differ.
+A worker crash or time limit can still leave unfinished work. Keep the
+first published result and report every gap. Revisit attempt fencing if
+commands need protection against overlapping retries after a lost lease.
+
+The study lock orders clients. A staged manifest survives a lost reply.
+Use the planner and existing reservations to recognize a repeat. Request
+keys and receipts would add another lifetime to manage. A new measurement
+after collection needs an explicit fresh request or changed inputs. Collect
+a parent before adding a child to avoid a second planner for pending data.
+Revisit if workflows need to grow without a client.
+
+Default to zero idle seconds to avoid charging unattended studies for
+waiting. Anyone who can write the study can add work or close a pool.
+Revisit these defaults with the researcher after interactive use. Praxic
+has no separate user identities.

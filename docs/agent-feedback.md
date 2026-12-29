@@ -288,3 +288,11 @@ installed `7c4bc26`. Times below are approximate seconds since opening the guide
 | 28 Dec, maintainer, probe | Repeated the C example on the branch after the fresh reader test. After changing the square to a cube and rebuilding only the binary, the old result still read 49. | In `f1cd064`, the trace showed only the machine for a matching build and both digest prefixes for the mismatch. Running the result again gave 343 and cleared the mismatch. The prebuilt control and the shortened trace still showed the executable. |
 | 28 Dec, rollout judge and maintainer, probe | At `0fe22f2` swapping the work paths of two inputs in a template could hide an old executable digest or blame the spare program. The result still showed as out of date. | In `ea2ace7` the trace keeps the recorded path and digest when the recipe changes. Changing the spare no longer changes the account of the program that ran. |
 | 28 Dec, rollout judge and maintainer, probe | Replaced the prebuilt input of an existing result with a later build of identical bytes. On `8d7c543` the trace led to the later source, and the original run was still current. | Expected under [R16](../praxic/graph/decisions.md#r16-three-kinds-of-records-data-operations-and-rules-2026-12-27). The port and contents match. The [guide](../praxic/guide.md#check-the-build-later) now explains why identifying the original build requires keeping the original declarations. |
+
+### Adding work to a pool
+
+| Date and source | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 29 Dec, workflow implementer, probe | An early version refused to use a collected parent while unrelated work in its batch was running. | Partial collection now records the finished names. A second command used the parent before the unrelated command finished. |
+| 29 Dec, workflow implementer, probe | A simulated missing entry hid an addition at archival. A separate interrupted submission released its names after early import. | Collection now rejects a missing entry with a staged manifest. An unresolved submission keeps its reservation even after import. |
+| 29 Dec, workflow implementer, probe | Changed the input of the same operation between rounds in the guide example. | One local Slurm stand-in job produced 16 and 64. Real Slurm and network storage remain untested for additions. |

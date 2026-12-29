@@ -9,22 +9,16 @@ the lessons, and design the feature again for the graph.
 
 ## Most wanted
 
-### Adding operations while others run
-
-Running jobs do not pick up operations that you add later; it is listed as a
-planned promise in [workflow promises](../praxic/workflow/promises.md#planned).
-
-**For now**, submit the new operations separately. They get their own job.
-
 ### Operations created during a run
 
-All operations must exist before `praxic run`. A program cannot look at a result
+A worker cannot itself look at a result
 and decide what to compute next, such as refining a mesh until the error is small
 enough or continuing only the best branch of a search.
 
 **For now**, loop in a script: declare, run, read the result, declare the next
 step. This works, and the graph stays complete. The cost is that the script must
-keep running, and on Slurm each round is a new submission.
+keep running. It can [add work to an open pool](../praxic/guide.md#give-a-running-pool-more-work)
+to avoid a new Slurm submission each round.
 
 **Before**, a task could name a program with `expand(task, outputs)` that returned
 more tasks (`praxic_evidence/pool/planning.py` and `runtime.py`).
@@ -93,7 +87,7 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## Running work
 
-- **Batch format 3** changes collection and failure notices. Finish active
+- **Batch format 4** adds worker pools and numbered additions. Finish active
   batches and collect outstanding reports with the version that submitted
   them before updating. Old notices inside archives are no longer scanned.
 - **Progress is a snapshot.** A remote claim can look live after a worker
@@ -101,8 +95,14 @@ limits on CPUs, memory and concurrent jobs per user.
   missing publications has been tested with simulated stale listings only.
   It depends on atomic exclusive creation and a scheduler that reports
   active jobs. Retry if the collector reports a stale listing.
-- **A collected operation stays reserved** until its batch ends. For an
-  immediate rerun with changed inputs, use a separate operation and outputs.
+- **An addition cannot wait for an unfinished parent in another batch.**
+  Collect the parent first. To change it and rerun, finish and collect
+  the whole batch containing it. Put unrelated work in separate additions.
+- **Open pools can lose their workers.** After a crash or walltime expiry,
+  collect the pool and submit the unfinished targets again. Waiting costs
+  allocation. NFS can cache a missing file for 30 to 60 seconds. Allow
+  time for pickup. Additions have only run locally with Slurm stand-ins.
+  Try a small pool on your site before relying on its filesystem.
 - **Slow scheduler polls** can hold the study lock for more than two
   seconds. Another caller can then get `Busy` even for independent work.
   Retry after the poll finishes. Queue inspection and job ID recovery

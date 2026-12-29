@@ -43,3 +43,13 @@ When an agent finishes a change or a piece of research, another agent
 reviews the work. Even an honest agent can report everything correctly
 and still be wrong. The reviewer checks whether the work makes sense and
 what the first agent might have overlooked.
+
+## Use the same allocation for the next mesh (2026-12-29)
+
+An agent submits a coarse solve and asks the jobs to wait two minutes
+between rounds. It collects the solution while the jobs are still there,
+reads the error and decides to refine. It declares a finer mesh and adds
+the solve to the same pool. On inspecting that result it spots a solver
+bug. It fixes the source, adds the corrected solve under the same name,
+then closes the pool. Another agent can inspect both attempts, their logs
+and the inputs used for each.

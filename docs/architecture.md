@@ -51,12 +51,31 @@ results that may fit, and a worker reuses one instead of running a command.
 
 ## The workflow manager
 
-A batch is a directory under `.praxic/batches` with the commands, and one file
-per claim and result. Workers create these files with a hard link, which is
-atomic and also works on network filesystems. They never open the database.
+Each directory under `.praxic/batches` is a pool and its first batch.
+A batch holds the commands and one file per claim and result. Workers
+create these files with a hard link, which is atomic and also works on
+network filesystems. They never open the database.
 
 The manifest stores a batch format, separate from the study format. Raise it
 with any new setting, so that a worker which would ignore the setting stops.
+
+A pool's `entries/1`, `entries/2` and so on are write-once hard links.
+Each links either the manifest of `additions/POOL.N` or an empty JSON
+object that closes the pool. Clients stage a complete batch under the
+study lock. The manifest appears last. If the client dies, the next
+writer retries that link or discards the staging directory if close
+won. A directory without a manifest can be reused. Only the submitting
+host stages additions.
+A worker can close only the next slot after the prefix it processed.
+If it loses, it reads the winner, retrying cached misses. Explicit close
+ends admission but leaves the queues running. Cancel stops the workers.
+
+Each worker checks the next entry during its ordinary polls. It keeps
+a queue for each unfinished batch. The queues share its runner, heartbeat
+and free resources. They have separate dependency graphs, reuse tables,
+claims, results and logs. A spare waits for all queues to finish before
+starting its idle timer. A deadline or job stop can end that wait at any
+point. All directories stay in place until the pool ends.
 
 Workers group ready commands by resource request. A full worker skips the
 queue, and a request that cannot fit for now lets it skip that entire group.
@@ -101,8 +120,15 @@ and reacquires the lock to import. A runner still cleaning up after a dead
 worker keeps the batch active. Collection checks again after up to 250 ms.
 An exited process no longer owns its batch, even before its parent reaps
 it or after the kernel reuses its PID.
-Workers never need this lock. Active batches own their operation names,
-including operations that share a command.
+Workers never need this lock. Each batch owns its operation names,
+including operations that share a command. Partial collection notes
+which finished parents can supply inputs to later additions. Once all
+commands have outcomes and submission is settled, the collector commits
+the graph before publishing `imported.json` with the report. That releases
+the names. Future polls
+read the saved report. The batch directory name in each run origin
+distinguishes successive runs of the same operation. An interruption
+before publication can repeat the import safely.
 
 Before each `sbatch` call the submitter publishes the job name, its slot
 in the job ID list and the requested memory and cores per node.
@@ -116,8 +142,9 @@ confirms the job has ended. A visible queue entry always keeps it.
 After a definite refusal partway through a batch, `refused.json` keeps
 the request for the final report without reserving another job.
 
-Collection writes the final report and renames an ended batch into
-`.praxic/history`. Looking up its ID reads that report without importing again.
+Collection writes the final report, including each addition's own report,
+and renames an ended pool into `.praxic/history`. Looking up its ID reads
+that report without importing again.
 Before moving a failed or incomplete batch, create `.praxic/unreported/BATCH`.
 Only markers whose reports have arrived in history count. A collector
 can find them without opening every archive. Remove a marker when the

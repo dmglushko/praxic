@@ -6,7 +6,7 @@ before the redesign are in the Git history up to `d46973f`.
 A decision about one module is in the log of that module:
 [graph](../praxic/graph/decisions.md) (R2 to R5, R15, R16, R19, R39) and
 [workflow manager](../praxic/workflow/decisions.md) (R6, R20, R22, R31, R34 to R36,
-R40, R42 to R44, R46 to R48). Part of R8 is there too.
+R40, R42 to R44, R46 to R49). Part of R8 is there too.
 
 ## R1. Declare inputs and outputs, do not discover them (2026-12-24)
 
@@ -393,11 +393,6 @@ Remove an entry when it is decided, and add a decision if it needs one.
   lock until another client timed out. Moving the call would require
   checking the selected batches and their job IDs again before acting on
   the reply. Retry after the poll finishes. Revisit if the delay is common.
-- **Rerunning a collected operation** (2026-12-29). A researcher can inspect a
-  result while its batch runs, but a change of input still cannot start a
-  new run of the same operation. Keep its reservation until adding work to
-  live batches has a way to distinguish successive attempts. For now give
-  the new operation and outputs separate names.
 - **Optional strict input isolation** (2026-12-29). The researcher does not
   want strict isolation (hiding undeclared files and environment variables) to
   be a mandatory default promise of the workflow manager, since Praxic is built

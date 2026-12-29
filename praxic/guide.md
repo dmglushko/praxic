@@ -343,8 +343,8 @@ Use `praxic cancel BATCH` for a local run or Slurm submission. This requests
 a stop. Poll until the batch ends. A failed `scancel` leaves the stop
 request in place for workers. Retry cancellation after a submission reply
 or scheduler error. A result published during cancellation still counts.
-Even a collected operation stays reserved until the batch ends. Use a
-separate operation and output name for a new experiment in the meantime.
+Each batch releases its operation names once submission is settled and
+you collect all its outcomes. See [giving a pool more work](#give-a-running-pool-more-work).
 
 In the report from `study.run()` or `praxic --json run`, `ran` lists the
 operations executed successfully and `reused` lists the names of results
@@ -537,7 +537,7 @@ ones share a job. Save the batch ID from `submit`. Use `praxic --json collect BA
 to import finished results and check that particular batch, even after another
 client collected it. Without a name, `collect` looks at active batches and
 failures archived before their report reached the caller. A named poll
-reports only that batch. Named requests to run, submit, collect or cancel
+reports the whole pool, including any additions. Named requests to run, submit, collect or cancel
 warn about unread failures in other batches. The warning leaves those
 reports unread. Use `collect` to see them.
 An empty answer says nothing about earlier jobs.
@@ -585,6 +585,97 @@ An empty answer says nothing about earlier jobs.
   intact results and keeps the damaged file in the final archive. After
   collection you can rerun the failed operation. If the collector reports
   a stale listing, retry collection once the filesystem shows the file.
+
+### Give a running pool more work
+
+A pool is the local worker of one `run` or the jobs of one `submit`. Its ID
+is the first batch ID. Start it with work that needs running. If everything
+is current, no pool starts. For example, in a study with a declared
+`coarse` result, run `praxic submit coarse --cores 4 --idle-seconds 120`.
+Copy the ID into `POOL`. After inspecting the result and declaring the next
+step, use the same allocation.
+
+```bash
+praxic status
+praxic --json collect "$POOL"    # repeat until coarse is finished
+praxic read coarse
+# Declare fine here, or change the input of a collected operation.
+praxic add "$POOL" fine
+praxic close "$POOL"
+praxic --json collect "$POOL"    # repeat until running is false
+```
+
+With `praxic run coarse --idle-seconds 120`, leave that terminal running.
+Use `status` in another terminal for the ID and the same commands there.
+Any client with write access to this study on the submitting host can
+add work, close the pool or cancel it. Close stops further additions and
+ends idle waiting. Accepted work continues. Cancel also stops commands.
+
+- **By default workers leave as soon as the work runs out.** With zero
+  wait, add while work is still running or pending. A positive wait starts
+  when a worker sees all work finished. Waiting uses allocation, including
+  on spare workers. It cannot extend walltime. Workers poll shared files.
+  NFS can cache a missing entry for 30 to 60 seconds. Short waits leave
+  little time to inspect a result and can expire before you issue `add`.
+- Use `collect POOL` before adding a child of an earlier operation.
+  Unfinished parents cannot cross batches. A collected result can feed a
+  new command while unrelated commands run. To rerun the producer itself,
+  finish and collect its whole batch first. For quick corrections, put
+  independent experiments in separate additions. After a failure, correct
+  the producer and add it directly before asking for children.
+- `add` returns the pool, batch ID and state. Repeating the same pending
+  request says `already queued`. A conflicting request tells you what to
+  collect. A reusable result says `current` and needs no batch. Use
+  `--fresh` to repeat a measurement deliberately. After a lost reply,
+  collect before retrying, especially with `--fresh`.
+- Check `pools[POOL].batches` and `operations[BATCH]` in JSON status.
+  In `collect POOL`, the first batch is at the top level and each addition
+  has its own report in `additions[BATCH]`. Check each report, even after
+  a successful correction. The original failure stays visible. Addition
+  log paths start at its `directory` inside the pool or its archive.
+  `closed` means admission ended. Jobs can still be running.
+- A new batch must fit the original worker size. If the pool closed,
+  jobs ended, or time ran out, collect and submit any unfinished targets
+  again. An accepted addition can lose its workers before it starts.
+
+Here is a complete example for an empty study on Slurm. In a test with local
+stand-ins for the Slurm commands, one submission printed 16 and then 64.
+Both runs of `trial` stay in the record.
+
+```python
+import time
+import praxic
+
+with praxic.open_study(".", create=True) as study:
+    study.value("size", 4)
+    study.template("square", ["sh", "-c", "echo $(({n:value} * {n:value})) > {answer}"],
+                   outputs=["answer"])
+    study.use("square", name="trial", inputs={"n": "size"})
+    pool = study.submit("trial.answer", minutes=10, idle_seconds=120)["pool"]
+
+    def result(batch):
+        while True:
+            report = study.collect(pool)[pool]
+            part = report if batch == pool else report["additions"][batch]
+            if part["failed"] or part["blocked"] or (part["unfinished"] and not report["running"]):
+                raise RuntimeError(report)
+            if not part["unfinished"]:
+                return int(study.read("trial.answer"))
+            time.sleep(1)
+
+    try:
+        first = result(pool)
+        print(first)
+        if first < 50:
+            study.value("size", 8)
+            added = study.add(pool, "trial.answer")
+            print(result(added["batch"]))
+    finally:
+        if pool in study.status()["running"]:
+            study.close_pool(pool)
+    while study.collect(pool)[pool]["running"]:
+        time.sleep(1)
+```
 
 ### Collect, check and save in one process
 
@@ -802,7 +893,7 @@ already have stored identical bytes for another result.
 Praxic keeps no log of edits.
 
 In Python, finish `with study.edit():` before calling `run`, `submit`,
-`collect`, `cancel`, `clean` or `drop`. These methods change files or jobs
+`add`, `close_pool`, `collect`, `cancel`, `clean` or `drop`. These methods change files or jobs
 that a database rollback cannot restore.
 
 `praxic read NAME` prints a result. If the next command in a pipeline
