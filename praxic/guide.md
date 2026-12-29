@@ -185,6 +185,8 @@ Use explicit data names to drop bytes or withdraw or restore data.
   retry clears the flag. Changed inputs or declarations hide it. A failed
   `--fresh` repeat can leave an earlier result current, so check the
   separate `failures` in JSON `check` or `last_failure` in `show`.
+  `check --levels` tests the match only to that depth. If a log is
+  missing, use the batch ID to look up its report.
 - `praxic list` lists names. `praxic view graph.html` exports an interactive graph.
 - Freeze any notes or predictions declared as inputs so later edits do not
   invalidate earlier runs.

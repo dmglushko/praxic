@@ -1,11 +1,99 @@
 """Last failed attempts remain visible without changing freshness."""
 
+import json
+from unittest.mock import patch
+
 from praxic.workflow import engine
 from tests.unit.test_access import AccessCase
 from tests.workflow.helpers import SlurmCase
 
 
 class Attempts(AccessCase):
+    def test_shallow_check_does_not_visit_the_parent_inputs_for_a_failure(self):
+        s = self.study
+        s.file(self.write("seed", "a"))
+        self.upper("seed", "parent")
+        flag = self.root / "stop"
+        s.template("end", ["sh", "-c", f"test ! -f {flag} && cp {{p:path}} {{x}}"], outputs=["x"])
+        s.use("end", name="finish", inputs={"p": "parent"})
+        s.run()
+        flag.touch()
+        s.run("finish", fresh=True)
+        with patch.object(s, "_file_digest", side_effect=PermissionError("seed")):
+            check = s.check("finish", levels=1)
+        self.assertTrue(check["current"])
+        self.assertIn("finish", check["failures"])
+        self.write("seed", "b")
+        self.assertNotIn("failures", s.check("finish", levels=2))
+
+    def test_bad_failure_index_only_warns_and_does_not_hold_a_batch_open(self):
+        s = self.study
+        s.template("cp", "cp {d:path} {x}", outputs=["x"])
+        s.use("cp", name="one", inputs={"d": 123})
+        s.run()
+        index = s.home / "last-failures.json"
+        for damage in (b"{", b"[]", b'{"one":{}}', b'{"one":null}', b"\xff"):
+            index.write_bytes(damage)
+            for args in (["status"], ["check", "one"], ["show", "one.x"], ["show", "one"]):
+                with self.subTest(damage=damage, args=args):
+                    self.assertIn("Warning:", self.cli(*args))
+                    self.assertEqual(index.read_bytes(), damage)
+        self.assertIn("last-failures", self.cli("run", "one", "--fresh"))
+        self.assertEqual(s.read("one"), b"123")
+        self.assertFalse(list((s.home / "batches").iterdir()))
+        index.unlink(missing_ok=True)
+        index.mkdir()
+        batch = s._batch(s._plan("one", fresh=True))
+        engine.work(batch)
+        report = s.collect(batch.name)[batch.name]
+        self.assertEqual(report["ran"], ["one"])
+        self.assertIn("last-failures", str(report["warnings"]))
+        self.assertFalse(batch.exists())
+
+    def test_bad_entry_and_unwritable_index_do_not_change_run_results(self):
+        s = self.study
+        s.template("fail", "false {n:path} {out}", outputs=["out"])
+        s.use("fail", name="one", inputs={"n": 1})
+        s.run()
+        index = s.home / "last-failures.json"
+        saved = index.read_text()
+        for key, bad in (("logs", [None]), ("pool", "../bad"), ("inputs", {}), ("error", 42)):
+            entry = json.loads(saved)
+            entry["one"][key] = bad
+            index.write_text(json.dumps(entry))
+            with self.subTest(key=key):
+                self.assertIn("last-failures", self.cli("check", "one", code=1))
+        index.write_text(saved)
+        (s.home / ".last-failures.json").mkdir()
+        s.template("fail", "cp {n:path} {out}", outputs=["out"])
+        report = s.run()
+        self.assertIn("last-failures", str(report["warnings"]))
+        self.assertEqual(report["ran"], ["one"])
+        self.assertEqual(s.read("one"), b"1")
+        self.assertFalse(list((s.home / "batches").iterdir()))
+
+    def test_withdrawn_input_and_missing_log(self):
+        s = self.study
+        s.value("source", 1)
+        s.withdraw("source", "Unsure")
+        s.template("fail", "false {n:path} {x}", outputs=["x"])
+        s.use("fail", name="one", inputs={"n": "source"})
+        s.run()
+        check = self.report("check", "one", code=1)
+        self.assertEqual(check["counts"], {"unsupported": 1})
+        failure = check["failures"]["one"]
+        (self.root / failure["logs"][0]).unlink()
+        for remove_history in (False, True):
+            if remove_history:
+                (s.home / "history").rename(s.home / "moved")
+            self.assertEqual(s.show("one.x")["last_failure"]["logs"], [])
+            text = self.cli("check", "one", code=1)
+            self.assertIn(failure["batch"], text)
+            self.assertIn("log unavailable", text)
+            self.assertNotIn(".praxic/", text)
+        s.value("source", 2)
+        self.assertNotIn("failures", s.check())
+
     def test_failed_fresh_repeat_does_not_invalidate_a_good_result(self):
         s = self.study
         flag = self.root / "stop"

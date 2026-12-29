@@ -196,6 +196,10 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Old batches lack the declaration needed to match a failure to today's
   result.** Read their reports under `.praxic/history`. New batches show
   matching failures after collection, including automatic collection.
+- **A damaged or unwritable failure index** can leave flags missing or
+  stale. Praxic warns and continues. Check the batch reports in
+  `.praxic/history` and fix permissions or move aside
+  `.praxic/last-failures.json`. New failures populate it again.
 - **Earlier runs of a result cannot be listed.** They stay stored until `clean`,
   but only the present one has a name. Save a result before you change its inputs
   if you want to compare the contents.

@@ -62,7 +62,8 @@ def _warnings(r):
 
 
 def _failure(failure):
-    logs = ", ".join(failure["logs"]) or f"no command log in batch {failure['batch']}"
+    missing = "log unavailable" if failure.get("log_unavailable") else "no command log"
+    logs = ", ".join(failure["logs"]) or f"{missing} in batch {failure['batch']}"
     return f"last attempt failed ({_short(failure['error'])}). {logs}"
 
 
@@ -71,6 +72,7 @@ def check(r, *, limit=None):
     yield "All results are up to date." if r["current"] else "Not everything is up to date."
     yield counts or "The study is empty."
     yield from _problems(r["problems"])
+    yield from _warnings(r)
     failed = r.get("failures", {})
     for name in list(failed)[:limit]:
         failure = failed[name]
@@ -347,6 +349,9 @@ def plain(value, indent=""):
 
 
 def show(result):
+    if "warnings" in result:
+        yield from _warnings(result)
+        result = {k: v for k, v in result.items() if k != "warnings"}
     failure = result.get("last_failure")
     if failure:
         result = {k: v for k, v in result.items() if k != "last_failure"}

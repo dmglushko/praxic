@@ -914,14 +914,26 @@ class Graph:
         Without names, checks everything. ``levels=1`` compares a result with
         its own inputs only and takes those inputs as they are.
         """
+        return self._check_report({n: links.known[n] for n, links in self._checked(names, levels)})
+
+    def _checked(self, names, levels):
+        """Share the walk with observers. Each depth limit starts at its own target."""
         if levels is not None and levels < 1:
             raise Error("Check at least one level")
         names = self._targets(names) if names else self.names()
         if levels is None:
-            states = self.states(names)
+            links = Links(self)
+            self.states(names, links=links)
+            for name in names:
+                yield name, links
         else:
-            states = {n: self.states([n], levels=levels)[n] for n in names}
-        shown = {n: states[n] for n in names}
+            for name in names:
+                links = Links(self, shallow=True)
+                self.states([name], levels=levels, links=links)
+                yield name, links
+
+    @staticmethod
+    def _check_report(shown):
         counts = defaultdict(int)
         for entry in shown.values():
             counts[entry["state"]] += 1

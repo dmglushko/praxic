@@ -18,6 +18,8 @@ from .graph import (
     OUT_OF_DATE,
     REVIEW,
     TEMPLATE,
+    UNSUPPORTED,
+    WITHDRAWN,
     Graph,
     Links,
     change,
@@ -1157,31 +1159,44 @@ class Study(Graph):
         return digest(dumps([self.records.op_ids[op["name"]], op["does"], self.recipe(op), self.spec_of(op)["resources"],
                              op["inputs"], op["outputs"], runs]))
 
-    def _failures(self, names):
-        latest = failures.latest(self.home)
-        if not latest:
-            return {}
-        selected = set(names) if names else None
-        found, links = {}, Links(self)
-        for name, failure in latest.items():
-            op = self.records.ops.get(name)
-            if not op or op["kind"] != "execute":
-                continue
-            results = [n for n in op["outputs"].values() if selected is None or n in selected]
-            if not results or failure["declaration"] != self._attempt_basis(op):
-                continue
-            own = self.own_names(op)
-            if all(links.state(n) in FINE and exact(links.digest(n), own.get(p)) == failure["inputs"][p]
-                   for p, n in op["inputs"].items()):
-                found[name] = {"results": results, **failures.describe(self.home, failure)}
-        return found
+    def _last_failure(self, op, failure, links, report):
+        """Compare actual inputs within the walk the caller has already made."""
+        if not failure or op["kind"] != "execute" or failure["declaration"] != self._attempt_basis(op):
+            return None
+        if failure["inputs"].keys() != op["inputs"].keys():
+            failures.warn(report, f"wrong input ports for {op['name']!r}")
+            return None
+        own = self.own_names(op)
+        try:
+            for port, source in op["inputs"].items():
+                # Withdrawn evidence can still have been passed to a worker.
+                state = links.known.get(source)
+                if state and state["state"] not in FINE and state["state"] not in (WITHDRAWN, UNSUPPORTED):
+                    return None
+                if exact(links.digest(source), own.get(port)) != failure["inputs"][port]:
+                    return None
+        except (Error, OSError):
+            return None  # An optional mark must not make a check require more readable files.
+        return failures.describe(self.home, failure)
 
     def check(self, *names, levels=None):
         """Check freshness and report matching failed attempts separately."""
-        report = super().check(*names, levels=levels)
-        if failed := self._failures(self._targets(names)):
+        report, shown, failed = {}, {}, {}
+        latest = failures.latest(self.home, report)
+        for name, links in self._checked(names, levels):
+            shown[name] = links.known[name]
+            if not latest or name not in self.records.makers:
+                continue
+            operation, _ = self.records.makers[name]
+            if operation in latest and operation not in failed:
+                op = self.records.ops[operation]
+                if failure := self._last_failure(op, latest[operation], links, report):
+                    failed[operation] = {"results": [], **failure}
+            if operation in failed and name not in failed[operation]["results"]:
+                failed[operation]["results"].append(name)
+        if failed:
             report["failures"] = failed
-        return report
+        return {**self._check_report(shown), **report}
 
     def table(self, template, *, state=None, inputs=None, name=None, fields=()):
         """One row per matching operation. Extract JSON fields with OUTPUT:/pointer."""
@@ -1286,19 +1301,27 @@ class Study(Graph):
                 raise self._unknown_name(name)
             op = self._operation(name)
             run = self.run_of(op["outputs"]["claim"]) if op["kind"] == "judgment" else None
-            failure = self._failures(op["outputs"].values()).get(name)
-            return {
+            result = {
                 "operation": name,
                 "kind": op["kind"],
                 **({"template": self.template_spec(op["does"].removeprefix(TEMPLATE))}
                    if op["kind"] == "execute" else {}),
                 **({"who": run["facts"]["who"]} if run else {}),
-                **({"last_failure": failure} if failure else {}),
                 "inputs": op["inputs"],
                 "outputs": op["outputs"],
             }
+            if entry := failures.latest(self.home, result).get(name):
+                links = Links(self)
+                try:
+                    self.states(op["outputs"].values(), links=links)
+                except (Error, OSError):
+                    return result
+                if failure := self._last_failure(op, entry, links, result):
+                    result["last_failure"] = {"results": list(op["outputs"].values()), **failure}
+            return result
         op = self.producer(name)
-        result = {"data": name, "kind": row["kind"], **self.states([name])[name]}
+        links = Links(self)
+        result = {"data": name, "kind": row["kind"], **self.states([name], links=links)[name]}
         if row["content"]:
             result["contents"] = self.contents(row)
         for field in ("path", "lean", "about"):
@@ -1308,8 +1331,9 @@ class Study(Graph):
         result["used_by"] = sorted(self.records.users.get(name, ()))
         if op:
             result["from"] = op["name"]
-            if failure := self._failures([name]).get(op["name"]):
-                result["last_failure"] = failure
+            entry = failures.latest(self.home, result).get(op["name"])
+            if failure := self._last_failure(op, entry, links, result):
+                result["last_failure"] = {"results": [name], **failure}
             if run := self.run_of(name):
                 differs = self._ignored_differences(name, run)
                 result["run"] = {
