@@ -45,12 +45,17 @@ def cleanup(folder):
     pending = [folder]
     while pending:
         path = pending.pop()
-        with suppress(OSError, NotImplementedError):
+        with suppress(OSError):
             mode = os.lstat(path).st_mode
             if not stat.S_ISDIR(mode):
                 continue
             if mode & 0o700 != 0o700:
-                os.chmod(path, mode | 0o700, follow_symlinks=False)
+                # Older glibc cannot chmod with AT_SYMLINK_NOFOLLOW.
+                fd = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY)
+                try:
+                    os.chmod(f"/proc/self/fd/{fd}", os.fstat(fd).st_mode | 0o700)
+                finally:
+                    os.close(fd)
             with os.scandir(path) as entries:
                 pending.extend(e.path for e in entries if e.is_dir(follow_symlinks=False))
     with suppress(OSError, RecursionError):
@@ -92,7 +97,10 @@ def _stop_orphans(child, launcher):
     for member, original in members.items():
         with suppress(OSError):
             if _identity(member) == original:
-                os.kill(member, signal.SIGKILL)
+                # A surviving member identifies the group even if the
+                # launcher forked more children while handling TERM.
+                os.killpg(pid, signal.SIGKILL)
+                return
 
 
 def execute(control, *, locks, **request):

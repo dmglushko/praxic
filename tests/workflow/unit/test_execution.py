@@ -459,6 +459,22 @@ class FinalReview(EngineCase):
 
 
 class CleanupAndSignals(EngineCase):
+    def test_cleanup_without_chmod_nofollow(self):
+        folder = self.root / "private"
+        folder.mkdir()
+        (folder / "file").touch()
+        folder.chmod(0)
+        chmod = os.chmod
+
+        def older_glibc(path, mode, **kwargs):
+            if not kwargs.get("follow_symlinks", True):
+                raise NotImplementedError
+            chmod(path, mode)
+
+        with mock.patch.object(os, "chmod", older_glibc):
+            engine.runner.cleanup(folder)
+        self.assertFalse(folder.exists())
+
     def test_cleanup_never_changes_link_targets(self):
         target = self.root / "outside"
         target.write_text("original")
@@ -506,7 +522,7 @@ class CleanupAndSignals(EngineCase):
         marker = self.root / "child"
         launcher = self.root / "mpiexec"
         launcher.write_text(f"""#!/bin/sh
-trap 'exit 0' TERM
+trap 'sleep 30 & echo $! > {marker}.late; exit 0' TERM
 sh -c 'trap "" TERM; echo $$ > {marker}; exec sleep 30' &
 wait
 """)
@@ -524,9 +540,10 @@ wait
         runner = json.loads((batch / "claims/0.0").read_text())["runner"]["pid"]
         os.kill(runner, signal.SIGKILL)
         worker.wait(8)
-        try:
-            if engine._process(pid)[0] != b"Z":
-                os.kill(pid, signal.SIGKILL)
-                self.fail("launcher left its child running")
-        except (FileNotFoundError, ProcessLookupError):
-            pass
+        for child in (pid, int(marker.with_suffix(".late").read_text())):
+            try:
+                if engine._process(child)[0] != b"Z":
+                    os.kill(child, signal.SIGKILL)
+                    self.fail("launcher left its child running")
+            except (FileNotFoundError, ProcessLookupError):
+                pass
