@@ -7,6 +7,7 @@ import re
 import sqlite3
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 _CHUNK = 1 << 20
@@ -121,6 +122,15 @@ class Digests:
                 self.db.execute("CREATE TABLE IF NOT EXISTS seen (path TEXT PRIMARY KEY, stamp TEXT, digest TEXT)")
         except sqlite3.Error:  # nobody may write here
             self.db = None
+
+    @contextmanager
+    def without_writes(self):
+        """A preview may read the cache even in a writable study."""
+        previous, self.read_only = self.read_only, True
+        try:
+            yield
+        finally:
+            self.read_only = previous
 
     def of(self, path):
         """The digest of the present bytes, or None if there is no file."""

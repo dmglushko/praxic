@@ -193,9 +193,11 @@ def _parser():
         arg("--cores", type=int), arg("--memory", type=int, help="MiB"))
     add("submit", lambda s, a: s.submit(
             *a.names, jobs=a.jobs, minutes=a.minutes, cores=a.cores, memory=a.memory, gpus=a.gpus, fresh=a.fresh,
+            dry_run=a.dry_run,
             idle_seconds=a.idle_seconds, nodes=a.nodes, partition=a.partition, account=a.account, qos=a.qos,
             constraint=a.constraint, python=a.python, extra=a.extra or ()),
         "Bring results up to date on Slurm", names, idle,
+        arg("--dry-run", action="store_true", help="show the allocation and sbatch arguments without submitting"),
         arg("--fresh", action="store_true", help="run named results again, even if current"),
         arg("--jobs", type=int, default=1), arg("--minutes", type=int, default=60),
         *(arg(f"--{k}", type=int) for k in ("cores", "gpus", "nodes")),
@@ -302,7 +304,7 @@ def main(argv=None):
             return 0
     batches = None
     try:
-        read_only = args.command in ("status", "plan", "check")
+        read_only = args.command in ("status", "plan", "check") or (args.command == "submit" and args.dry_run)
         with open_study(args.root, create=args.command == "init", read_only=read_only) as study:
             batches, study.batches.defer = study.batches, True
             if args.command == "init":

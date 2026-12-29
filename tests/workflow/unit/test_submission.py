@@ -7,9 +7,80 @@ import subprocess
 import sys
 from unittest import mock
 
-from praxic import Error
+from praxic import Error, open_study, text
 from praxic.workflow import engine
 from tests.workflow.helpers import SOURCE, SlurmCase
+
+
+class Preview(SlurmCase):
+    def test_preview_matches_both_sbatch_calls_without_staging_or_submitting(self):
+        s = self.study
+        s.file(self.write("source", "data"))
+        s.template("solve", "cp {x:path} {o}", inputs={"threads": None}, outputs=["o"],
+                   resources={"cores": "threads", "ranks": 2, "nodes": 2, "gpus": 1, "memory": 301})
+        s.use("solve", inputs={"x": "source", "threads": 2}, name="one")
+        options = dict(jobs=2, minutes=5, partition="gpu", account="project",
+                       constraint="gpu|fast", qos="short", extra=["--exclusive"])
+        before = set(s.home.rglob("*"))
+        with open_study(self.root, read_only=True) as reader:
+            preview = reader.submit("one.o", dry_run=True, **options)
+        with mock.patch("praxic.store.time.time", return_value=10**10):
+            self.assertEqual(s.submit("one.o", dry_run=True, **options), preview)
+        self.assertEqual(s.digests.db.total_changes, 0)
+        cli = self.start("submit", "one.o", "--dry-run", "--jobs", "2", "--minutes", "5",
+                         "--partition", "gpu", "--account", "project", "--constraint", "gpu|fast",
+                         "--qos", "short", "--extra=--exclusive")
+        out, err = cli.communicate(timeout=10)
+        self.assertEqual(cli.returncode, 0, err)
+        self.assertEqual(json.loads(out), preview)
+        self.assertEqual(set(s.home.rglob("*")), before)
+        self.assertFalse((self.home / "1.args").exists())
+        self.assertTrue(preview["dry_run"])
+        self.assertEqual(len(preview["requests"]), 2)
+        self.assertIn("--mem-per-cpu=76M", text.render("submit", preview))
+        self.assertIn("--account=project", text.render("submit", preview))
+        self.script("sbatch", f"""
+id=1
+test ! -e {self.home}/1.args || id=2
+printf '%s\\n' "$@" > {self.home}/$id.args
+echo "$id"
+""")
+        sent = s.submit("one.o", **options)
+        for i, request in enumerate(preview["requests"], 1):
+            self.assertEqual(request["allocation"], dict(cores=4, nodes=2, memory=301, gpus=1, minutes=5))
+            actual = (self.home / f"{i}.args").read_text().splitlines()
+            self.assertEqual([arg.replace("<POOL>", sent["pool"]) for arg in request["sbatch"]],
+                             ["sbatch", *actual])
+            self.assertIn("--memory", request["worker"])
+
+    def test_preview_does_not_collect_or_bind_an_existing_result(self):
+        self.commands("echo {n:value} > {o}", 2)
+        s = self.study
+        s.run("o0")
+        s.value("w1.n", 0)
+        self.assertEqual(s.submit("o1", dry_run=True)["requests"], [])
+        self.upper("o1", "later")
+        child = s.submit("later", dry_run=True)
+        self.assertEqual(child["run"], ["make-later"])
+        self.assertEqual(child["reused"], ["o1"])
+        self.assertIsNone(s.run_of("o1"))
+        repeat = s.submit("o1", dry_run=True, fresh=True)["requests"]
+        self.assertIn("--mem-per-cpu=2048M", repeat[0]["sbatch"])
+        batch = s._batch(s._plan("o1", fresh=True))
+        engine.work(batch)
+        s.submit("o1", dry_run=True)
+        self.assertTrue(batch.exists())
+        self.assertIsNone(s.run_of("o1"))
+        self.assertFalse((batch / "imported.json").exists())
+
+    def test_preview_checks_the_same_limits(self):
+        self.commands("echo ok > {o}", 1, cores=2)
+        for options in (dict(cores=1), dict(extra=["--array=0-1"]), dict(minutes=1),
+                        dict(memory=1, extra=["--mem=3G"])):
+            with self.subTest(options=options), self.assertRaises(Error):
+                self.study.submit(dry_run=True, **options)
+        self.assertFalse(self.study.batches.active())
+        self.assertFalse((self.home / "1.args").exists())
 
 
 class LostReply(SlurmCase):

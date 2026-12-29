@@ -1,5 +1,6 @@
 """Short text for people and agents. ``--json`` prints everything instead."""
 
+import shlex
 from collections import Counter
 
 from .graph import NOT_RUN, text_of
@@ -256,6 +257,21 @@ def plan(r):
         yield f"Reuses {', '.join(r['reused'])}"
 
 
+def submit(r):
+    if not r.get("dry_run"):
+        yield from plain(r)
+        return
+    yield from plan(r)
+    if r["requests"]:
+        yield "Dry run. <POOL> stands for the ID assigned at submission."
+    for job in r["requests"]:
+        size = job["allocation"]
+        memory = f"{size['memory']} MiB" if size["memory"] is not None else "site memory option"
+        yield (f"{size['nodes']} {'node' if size['nodes'] == 1 else 'nodes'} for {size['minutes']} minutes. "
+               f"Per node, {size['cores']} cores, {memory}, {size['gpus']} GPUs.")
+        yield shlex.join(job["sbatch"])
+
+
 def listing(r):
     for item in r["data"]:
         yield (f"{item['name']} <- {item['from']}" if "from" in item else data_line(item))
@@ -329,7 +345,7 @@ FORMATS = {
     "status": status, "check": check, "trace": trace, "affects": affects, "withdraw": affects,
     "assumptions": assumptions, "run": run, "plan": plan, "list": listing, "compare": compare,
     "verify": verify, "path": path, "save": save, "ignore": said, "depend": said, "map": map_,
-    "inherit": map_, "collect": collect, "add": add,
+    "inherit": map_, "collect": collect, "add": add, "submit": submit,
 }
 
 

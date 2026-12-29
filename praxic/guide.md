@@ -217,14 +217,19 @@ them by hand so their origin stays tracked.
 ## Slurm
 
 ```bash
-praxic submit --jobs 4 --minutes 120 --partition compute
+praxic submit --dry-run --jobs 1 --cores 4 --memory 8192 --minutes 120 --partition compute
+# Check the request, then repeat without --dry-run to submit.
 praxic collect
 ```
 
-`submit` reserves operations on the login host before talking to Slurm so
-concurrent clients cannot duplicate work, and each worker job pulls operations
-until none remain (stopping one minute before the time limit). Save the batch
-ID and check it with `praxic --json collect BATCH`. Spare workers stay until
+`--dry-run` (`study.submit(..., dry_run=True)`) shows each allocation and
+`sbatch` command from collected results without reserving work or contacting
+Slurm. One worker fills free resources with ready operations. The job above
+can run four independent one-core operations using 2048 MiB each at once.
+
+`submit` reserves work before calling Slurm to prevent duplicates. Workers
+stop one minute before the time limit. Save the batch ID and check it
+with `praxic --json collect BATCH`. Spare workers stay until
 the batch ends so they can take over if another one dies. That uses
 allocation, so request fewer jobs for a long tail of work. An operation whose
 workers vanish three times is reported as failed. Clean stops do not count.

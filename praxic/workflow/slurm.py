@@ -127,17 +127,17 @@ def add_submission_details(batch, report):
                 report.setdefault("warnings", []).append(_revision_hint(request))
 
 
-def submit(
-    batch, *, jobs=1, minutes=60, cores=None, memory=None, gpus=None, nodes=None,
+def requests(
+    batch, tasks, *, jobs=1, minutes=60, cores=None, memory=None, gpus=None, nodes=None,
     partition=None, account=None, qos=None, constraint=None, python=None, extra=(),
 ):
-    """Queue ``jobs`` equal workers and return their Slurm IDs.
+    """Build the worker and sbatch arguments without touching the study or Slurm.
 
     ``memory`` is in MiB per node. By default a job is as large as the largest
     operation, with 2048 MiB per CPU if no memory was requested. ``extra``
     passes further sbatch options. ``python`` is the interpreter on the nodes.
     """
-    needs = [engine.per_node(t["resources"]) for t in engine.load(batch)["tasks"].values()]
+    needs = [engine.per_node(t["resources"]) for t in tasks]
     size = {}
     for key, given in (("cores", cores), ("memory", memory), ("gpus", gpus), ("nodes", nodes)):
         amounts = [n[key] for n in needs]
@@ -183,26 +183,40 @@ def submit(
     ):
         if value:
             options.append(f"--{key}={value}")
-    source = Path(__file__).resolve().parents[2]
+    allocation = {**size, "memory": budget, "minutes": minutes}
+    slots = []
+    for slot in range(jobs):
+        name = f"praxic-{batch.name}" + (f"-{slot + 1}" if slot else "")
+        command = ["sbatch", "--parsable", *options, *extra, f"--job-name={name}", str(batch / "job.sh")]
+        slots.append({"name": name, "allocation": allocation, "sbatch": command, "worker": worker})
+    return slots
+
+
+def submit(batch, **allocation):
+    """Queue workers and return their Slurm IDs."""
     batch = Path(batch)
+    slots = requests(batch, engine.load(batch)["tasks"].values(), **allocation)
+    source = Path(__file__).resolve().parents[2]
     known = jobs_of(batch)
-    engine._publish(batch / "capacity.json", {**size, "memory": budget or 0})
+    size = slots[0]["allocation"]
+    capacity = {key: size[key] or 0 for key in ("cores", "memory", "nodes", "gpus")}
+    engine._publish(batch / "capacity.json", capacity)
     _save(batch / "jobs.json", known)
     script = batch / "job.sh"
+    worker = slots[0]["worker"]
     script.write_text(
         f"#!/bin/sh\nexport PYTHONPATH={shlex.quote(str(source))}\nexec {shlex.join(worker)}\n"
     )
     pending = batch / "submitting.json"
-    for _ in range(jobs):
+    for job in slots:
         if (batch / "cancel").exists():
             raise Error(f"Batch {batch.name} was cancelled during submission")
-        name = f"praxic-{batch.name}" + (f"-{len(known) + 1}" if known else "")
         # Only one request can be in flight. Its slot distinguishes a lost
         # reply from an interruption just after the ID was saved.
-        request = {"name": name, "slot": len(known), "cores": size["cores"], "memory": budget}
+        request = {"name": job["name"], "slot": len(known), "cores": size["cores"], "memory": size["memory"]}
         _save(pending, request)
         try:
-            reply = _call("sbatch", "--parsable", *options, *extra, f"--job-name={name}", str(script))
+            reply = _call(*job["sbatch"])
             if not re.fullmatch(r"[0-9]+(?:;[^;\s]+)?", reply.strip()):
                 raise _UnconfirmedReply("Unexpected reply from sbatch", reply)
         except _NotInstalled:

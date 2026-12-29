@@ -562,6 +562,9 @@ class Study(Graph):
     def plan(self, *targets, fresh=False):
         """The operations that ``run`` would run and the results it would reuse. Changes nothing."""
         plan = self._plan(*targets, fresh=fresh)
+        return self._plan_report(plan)
+
+    def _plan_report(self, plan):
         report = {"run": [op["name"] for op in plan["run"]], "reused": sorted(plan["reused"])}
         if plan["run"]:
             report["work_files"] = {op["name"]: self._layout(op, self.spec_of(op))[0]
@@ -619,7 +622,7 @@ class Study(Graph):
             "run": list(needed.values()),
             "wanted": wanted,
             "reused": found,
-            "available": [k for k in order if settled.get(k)],
+            "available": {k: settled[k] for k in order if settled.get(k)},
             "unchanged": len(commands - changed - needed.keys()),
             "fresh": {self.producer(k)["name"] for k in goals if fresh and self.producer(k)},
         }
@@ -696,7 +699,7 @@ class Study(Graph):
                 place.setdefault(op["name"], i)
         return dict(sorted(needed.items(), key=lambda item: place[item[0]])), wanted
 
-    def _tasks(self, plan):
+    def _tasks(self, plan, *, dry_run=False):
         """Turn operations into commands on stored copies and on each other's outputs.
 
         Returns the commands, earlier results they may turn out to repeat, and
@@ -720,7 +723,12 @@ class Study(Graph):
                     maker = source["name"]
                     ref = {"task": same[maker]["of"] if maker in same else maker, "output": source["port"]}
                 else:
-                    ref = {"blob": self._keep(row)}
+                    # The plan already knows digests, including those of
+                    # reused results that a dry run must not bind or copy.
+                    key = plan["available"].get(row["name"]) if dry_run else self._keep(row)
+                    if key is None:
+                        raise Error(f"Missing input {row['name']!r}")
+                    ref = {"blob": key}
                     fixed[port] = exact(ref["blob"], own.get(port))
                 if port in files:
                     stage[files[port]] = ref
@@ -747,7 +755,7 @@ class Study(Graph):
                 "wanted": wanted, "fresh": op["name"] in plan["fresh"],
                 "recipe": recipe, "resources": resources, "env": spec.get("env", {}),
             })
-            if fixed.keys() != counted.keys():
+            if not dry_run and fixed.keys() != counted.keys():
                 # The bytes of some inputs appear only during the run. Take along
                 # earlier results that would fit, so unchanged bytes stop the rerun.
                 for run in self.records.runs(recipe):
@@ -869,14 +877,25 @@ class Study(Graph):
                           if (op := self.producer(key))}
         return self.batches.settle(self._import, operations)
 
-    def submit(self, *targets, jobs=1, fresh=False, partition=None, idle_seconds=0, **allocation):
+    def submit(self, *targets, jobs=1, fresh=False, partition=None, idle_seconds=0,
+               dry_run=False, **allocation):
         """Run on Slurm. The project must be on a filesystem the nodes share.
 
         Each job is a worker that takes operations until none are left. Call
-        ``collect`` for the results. See ``slurm.submit`` for the options.
+        ``collect`` for the results. With ``dry_run=True``, show the requests
+        based on collected results without reserving work or calling Slurm.
         """
         _check_idle(idle_seconds)
         slurm.check_extra(allocation.get("extra", ()))
+        if dry_run:
+            with self.digests.without_writes():
+                plan = self._plan(*targets, fresh=fresh)
+                report = {"dry_run": True, **self._plan_report(plan), "requests": []}
+                if plan["run"]:
+                    tasks, _, _ = self._tasks(plan, dry_run=True)
+                    report["requests"] = slurm.requests(self.home / "batches" / "<POOL>", tasks,
+                                                        jobs=jobs, partition=partition, **allocation)
+                return report
         with ExitStack() as submitting:
             with self._batch_lock():
                 warnings = self._settle_batches(targets)

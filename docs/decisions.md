@@ -62,6 +62,15 @@ judgment based on collected results. A name match alone cannot say
 whether a worker has the latest inputs. Revisit if we need to compare
 the submitted inputs with today's declarations before collection.
 
+### Preview a Slurm request without reserving work (2026-12-29)
+
+Two agents had to reconstruct the job request by hand. Build the same
+allocation and argument list for preview and submission, using a placeholder
+for the future pool ID. A dry run uses only collected results. Contacting
+Slurm for a test submission would prevent planning off cluster, and
+auto-collection could acknowledge a failure. Revisit if sites provide
+a reliable way to check their limits without submitting.
+
 ## R11. Field studies return with the same assignments (2026-12-25)
 
 The four field studies test whether a fresh agent can use Praxic and hand its
@@ -502,7 +511,8 @@ Remove an entry when it is decided, and add a decision if it needs one.
   request against a limit supplied for the partition before calling Slurm.
   Limits vary by site, and guessing from unfamiliar error messages risks
   releasing work that Slurm accepted. Until we have a reliable source for
-  the limit, [check the request and recover the batch](../praxic/guide.md#revising-a-memory-request)
+  the limit, inspect `submit --dry-run` before submitting and
+  [recover a refused batch](../praxic/guide.md#revising-a-memory-request)
   before retrying.
 - **Check the queue after a refusal** (2026-12-28). Three agents hit
   a memory limit. Could `submit` immediately look up the unique job name

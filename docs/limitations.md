@@ -167,7 +167,7 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Different job sizes** need separate submissions. Every job of one `submit`
   has the same size.
 - **Partition memory limits** are not checked before submission. Compare
-  the MiB per CPU in the error with the site limit. An unfamiliar refusal
+  `--mem-per-cpu` from `submit --dry-run` with the site limit. An unfamiliar refusal
   can leave the batch unconfirmed. [Resolve the batch and revise the
   request](../praxic/guide.md#revising-a-memory-request) before retrying.
 - **Copies of active studies** retain the original job IDs and absolute paths.
