@@ -56,8 +56,7 @@ class Batches:
         return pools
 
     @contextmanager
-    def lock(self, *, wait=False, confirmed=None):
-        """Protect the set of batches across planning, registration and collection."""
+    def _file_lock(self, *, wait):
         with (self.home / "batches.lock").open("a") as lock:
             deadline = time.monotonic() + LOCK_TIMEOUT
             while True:
@@ -68,6 +67,12 @@ class Batches:
                     if time.monotonic() >= deadline:
                         raise Error("Busy: another process is updating batches in this study. Try again") from None
                     time.sleep(0.01)
+            yield
+
+    @contextmanager
+    def lock(self, *, wait=False, confirmed=None):
+        """Protect the set of batches across planning, registration and collection."""
+        with self._file_lock(wait=wait):
             self._issues.clear()
             for pool in self.check_host(confirmed=confirmed):
                 try:
@@ -336,13 +341,13 @@ class Batches:
             return f"Unread failures in other batches: {', '.join(pending)}. Run praxic collect"
         return None
 
-    def finish_local(self, batch, launcher, bring_in):
+    def finish_local(self, batch, bring_in):
         """Import what a local worker did. Keep its logs with the report."""
         try:
             report = _pool_report(batch, _parts(batch), bring_in, False)
             self._archive(batch, report)
         except BaseException:
-            launcher.unlink(missing_ok=True)
+            (batch / "workers" / "launcher").unlink(missing_ok=True)
             raise
         return report
 
@@ -534,7 +539,9 @@ class Batches:
     def acknowledge(self):
         """CLI delivery can race further failures or the archive rename."""
         if self._delivered:
-            with self.lock(wait=True):
+            # Only mark reports we just delivered. Recovery of a different
+            # pool might require confirmation by its own host.
+            with self._file_lock(wait=True):
                 while self._delivered:
                     self._acknowledge(*self._delivered.pop())
 
@@ -696,7 +703,8 @@ def _report(pool, batch, manifest, bring_in, running, release):
     previous.pop("released", None)
     if len(done) == len(manifest["order"]):
         return previous
-    results = engine.results(batch, manifest, final=not running and (pool / "jobs.json").exists())
+    # A local run too can be recovered from another host on shared storage.
+    results = engine.results(batch, manifest, final=not running)
     # Twins and their command finish together. Never bind a released
     # operation again, even if a later edit makes the old run fit better.
     pending = [n for n in manifest["order"] if n not in done]

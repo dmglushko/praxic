@@ -814,8 +814,7 @@ class Study(Graph):
                 plan = self._plan_and_reuse(*targets, fresh=fresh)
             self._restore_inputs(targets)
             if plan["run"]:
-                batch = self._batch(plan, idle_seconds=idle_seconds)
-                launcher = engine.register_launcher(batch)
+                batch = self._batch(plan, idle_seconds=idle_seconds, local=True)
         report = {"ran": [], "reused": sorted(plan["reused"]), "failed": {}, "blocked": [], "unfinished": [],
                   "unchanged": plan["unchanged"], **({"warnings": warnings} if warnings else {})}
         if plan["run"]:
@@ -826,7 +825,7 @@ class Study(Graph):
                 report["at_once"] = _most_at_once(engine.results(batch).values())
             finally:
                 with self._batch_lock(wait=True):
-                    part = self.batches.finish_local(batch, launcher, self._import)
+                    part = self.batches.finish_local(batch, self._import)
             for key in ("ran", "reused"):
                 part[key] = [*report[key], *part[key]]
             report.update(part)
@@ -858,9 +857,9 @@ class Study(Graph):
                     if used and not self.blobs.has(used) and self.digest_of(row) == used:
                         self._keep(row)
 
-    def _batch(self, plan, *, partition=None, idle_seconds=0):
+    def _batch(self, plan, *, partition=None, idle_seconds=0, local=False):
         self.batches.refuse_overlap({op["name"] for op in plan["run"]})
-        return self._write_batch(plan, self._tasks(plan), partition, idle_seconds=idle_seconds)
+        return self._write_batch(plan, self._tasks(plan), partition, idle_seconds=idle_seconds, local=local)
 
     def _write_batch(self, plan, commands, partition, **options):
         tasks, reuse, twins = commands

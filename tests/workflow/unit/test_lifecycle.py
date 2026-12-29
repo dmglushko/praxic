@@ -62,6 +62,40 @@ class Lifecycle(SlurmCase):
         self.assertEqual(worker.returncode, 0, err)
         self.assertEqual(json.loads(out)["additions"][added]["ran"], ["w1"])
 
+    def test_local_owner_is_visible_as_soon_as_the_pool_is(self):
+        self.commands("echo ok > {o}", 1)
+        published = []
+        publish = engine._publish
+
+        def watch(path, *args, **kwargs):
+            result = publish(path, *args, **kwargs)
+            if path.name == "manifest.json":
+                with mock.patch.object(engine.platform, "node", return_value="second-host"):
+                    with open_study(self.root, read_only=True) as reader:
+                        published.append(reader.status()["pools"][path.parent.name].get("remote_host"))
+            return result
+
+        with mock.patch.object(engine, "_publish", watch):
+            self.study.run()
+        self.assertEqual(published, [engine.platform.node()])
+
+    def test_confirm_one_stranded_pool_without_touching_the_other(self):
+        self.commands("true > {o}", 2)
+        s = self.study
+        first, second = [s._batch(s._plan(name)) for name in ("o0", "o1")]
+        with mock.patch.object(engine.platform, "node", return_value="compute"):
+            for batch in (first, second):
+                engine.register_launcher(batch)
+        cli = self.start("collect", first.name, "--confirm-ended")
+        out, err = cli.communicate(timeout=10)
+        self.assertEqual(cli.returncode, 1)
+        self.assertEqual(err, "")
+        self.assertEqual(json.loads(out)[first.name]["unfinished"], ["w0"])
+        self.assertEqual(s.batches.unreported(), [])
+        self.assertEqual(s.batches.active(), [second])
+        with self.assertRaisesRegex(Error, "compute"):
+            s.collect(second.name)
+
     def test_only_explicit_confirmation_releases_an_unreachable_local_run(self):
         self.commands("echo ok > {o}", 1)
         s = self.study
@@ -74,6 +108,10 @@ class Lifecycle(SlurmCase):
             with self.assertRaisesRegex(Error, "confirm-ended"):
                 s.collect(batch.name)
             self.assertTrue(launcher.exists())
+            listing = os.listdir
+            with mock.patch.object(os, "listdir", lambda p: [] if p == batch / "results" else listing(p)):
+                with self.assertRaisesRegex(Error, "results/0"):
+                    s.collect(batch.name, confirm_ended=True)
             report = s.collect(batch.name, confirm_ended=True)[batch.name]
         self.assertTrue(report["confirmed_ended"])
         self.assertEqual(s.read("o0"), b"ok\n")

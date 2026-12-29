@@ -119,7 +119,7 @@ On the submitting host, a file lock in the study covers changes to the set of
 batches. A submitter locks its manifest before releasing the study lock.
 While it waits for Slurm, collectors may import results but cannot recover
 IDs or archive that batch. Process exit releases the manifest lock. A local launcher
-registers its PID and Linux process start time before releasing the lock
+registers its PID and Linux process start time before publishing the manifest
 and reacquires the lock to import. A runner still cleaning up after a dead
 worker keeps the batch active. Collection checks again after up to 250 ms.
 An exited process on this host no longer owns its batch, even before its

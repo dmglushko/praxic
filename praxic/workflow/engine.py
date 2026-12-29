@@ -85,7 +85,7 @@ def per_node(resources):
 # Batches ----------------------------------------------------------------------
 
 
-def create(home, tasks, reuse, *, folder=None, **extra):
+def create(home, tasks, reuse, *, folder=None, local=False, **extra):
     """Write a new batch. ``tasks`` are in an order that respects dependencies."""
     name = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
     if folder is None:
@@ -95,6 +95,10 @@ def create(home, tasks, reuse, *, folder=None, **extra):
         folder.mkdir(parents=True, exist_ok=True)
     for part in ("claims", "results", "workers", "logs", "work"):
         (folder / part).mkdir(exist_ok=True)
+    if local:
+        # A collector on another host may not see the study lock. Publish
+        # the owner before the manifest makes this pool visible to clients.
+        register_launcher(folder)
     # A list, because the order matters and JSON objects are written sorted.
     # Raise the format with any new setting, so a worker that would ignore it stops.
     manifest = {"format": BATCH_FORMAT, "commands": tasks, "reuse": reuse, **extra}
@@ -189,7 +193,7 @@ def _result(path, task, reusable):
 
 
 def _confirm_absent(path):
-    """Only after Slurm workers have ended. A cached negative lookup can lie.
+    """Only after workers have ended. A cached negative lookup can lie.
 
     Creating a directory at this name must reach the server and cannot
     replace a publication. Only the collector ever creates directories
