@@ -236,8 +236,13 @@ def _additions(report):
 def collect(reports):
     for batch, report in reports.items():
         if "logs" in report:
-            logs = {name: paths or "No command log was created" for name, paths in report["logs"].items()}
-            report = {**report, "logs": logs}
+            logs = report["logs"]
+            missing = sum(not paths for paths in logs.values())
+            if missing > _FEW:
+                report = {**report, "logs": {n: paths for n, paths in logs.items() if paths},
+                          "operations without command logs": missing}
+            else:
+                report = {**report, "logs": {n: paths or "No command log was created" for n, paths in logs.items()}}
         summary = {k: v for k, v in report.items() if k not in ("additions", "batches", "workers", "waiting")}
         if summary.get("pool") == batch:
             summary.pop("pool")

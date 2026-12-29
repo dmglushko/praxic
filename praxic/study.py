@@ -861,9 +861,9 @@ class Study(Graph):
         """
         _check_idle(idle_seconds)
         profiles = slurm.profiles(workers, **allocation)
-        partition = sorted(set(
-            p["partition"] for p in profiles if p.get("partition") and (workers is None or p.get("gpus"))
-        ))
+        gpu = [p for p in profiles if workers is None or p.get("gpus")]
+        partition = sorted({name for p in gpu for name in p["partition"].split(",")}) if all(
+            p.get("partition") for p in gpu) else []
         with ExitStack() as submitting:
             with self._batch_lock():
                 warnings = self._settle_batches(targets)

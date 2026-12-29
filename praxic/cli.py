@@ -40,7 +40,7 @@ def _json(text):
 
 
 def _worker(value):
-    example = "Use --worker cores=4,gpus=1 or a JSON object with quoted keys"
+    example = "Use --worker cores=4,gpus=1 or a JSON object with quoted keys. Values with commas need JSON"
     if value.lstrip().startswith("{"):
         try:
             return json.loads(value)
