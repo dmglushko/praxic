@@ -1,10 +1,12 @@
 """Private Slurm queue with manually started job scripts and pipe barriers."""
 
+import json
 import os
 import select
 import subprocess
 import sys
 import time
+from pathlib import Path
 from unittest.mock import patch
 
 from praxic import Error
@@ -58,7 +60,7 @@ def hold(path, value, **kw):
     return publish(path, value, **kw)
 engine._publish = hold
 engine.main()
-""", *open(args[-1]).read().split("praxic.workflow ")[1].split()]
+""", *Path(args[-1]).read_text().split("praxic.workflow ")[1].split()]
         p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              env={**os.environ, "PYTHONPATH": str(SOURCE), "SLURM_JOB_ID": str(n)})
         self.addCleanup(p.stdin.close)
@@ -181,3 +183,46 @@ echo 1
         self.assertEqual(self.study.add(root.name, "o1")["state"], "added")
         self.assertEqual(self.study.collect(root.name)[root.name]["workers"][1]["job"], "2")
         self.assertEqual(self.end(root.name)["unfinished"], ["w0"])
+
+    def test_cpu_reuses_unstarted_gpu_work(self):
+        self.commands("echo unchanged > {o}", 1)
+        s = self.study
+        s.template("gpu", "cp {x:path} {o}", outputs=["o"], resources={"gpus": 1})
+        s.use("gpu", inputs={"x": "o0"}, name="bench")
+        self.assertTrue(s.run()["current"])
+        s.value("w0.n", 2)
+        pool = s.submit(workers=[CPU, GPU])["pool"]
+        self.assertEqual(self.start(1).wait(10), 0)
+        self.assertEqual(self.end(pool)["reused"], ["bench.o"])
+
+    def test_cli_profiles_and_queued_only_add(self):
+        self.commands("touch {o}", 2, nodes=2, ranks=2, gpus=1)
+        profiles = [CPU, dict(GPU, cores=2, nodes=2, memory=4097, extra=["--exclusive"])]
+        def cli(*args):
+            return json.loads(subprocess.check_output(
+                [sys.executable, "-m", "praxic", "--json", *args], cwd=self.root, timeout=10,
+                env={**os.environ, "PYTHONPATH": str(SOURCE)}))
+        pool = cli("submit", "o0", "--worker", json.dumps(profiles[0]),
+                   "--worker", json.dumps(profiles[1]))["pool"]
+        for flag in ("--exclusive", "--nodes=2", "--cpus-per-task=2", "--mem-per-cpu=2049M"):
+            self.assertIn(flag, (self.home / "2.args").read_text())
+        self.assertEqual(self.start(1).wait(10), 0)
+        added = cli("add", pool, "o1")["batch"]
+        status = cli("status")["pools"][pool]
+        self.assertEqual(status["workers"][0]["state"], "departed")
+        self.assertIn("w1", status["waiting"])
+        poll = self.study.collect(pool)[pool]
+        self.assertIn("PENDING", poll["additions"][added]["waiting"]["w1"])
+        self.assertEqual(self.start(2).wait(10), 0)
+        self.assertEqual(self.end(pool)["additions"][added]["ran"], ["w1"])
+
+    def test_only_gpu_exits_after_claim(self):
+        self.commands(f"touch {self.home}/started; exec sleep 120 # {{o}}", 2, gpus=1)
+        pool = self.study.submit("o0", workers=[CPU, GPU])["pool"]
+        gpu = self.start(2)
+        self.wait_for(lambda: (self.home / "started").exists())
+        gpu.terminate()
+        self.assertEqual(gpu.wait(10), 0)
+        with self.assertRaisesRegex(Error, "gpus"):
+            self.study.add(pool, "o1")
+        self.assertIn("interrupted", self.end(pool)["waiting"]["w0"])
