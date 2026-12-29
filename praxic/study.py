@@ -1281,6 +1281,7 @@ class Study(Graph):
                 differs = self._ignored_differences(name, run)
                 result["run"] = {
                     "inputs": {p: self._show_digest(split(d)[0]) for p, d in run["inputs"].items()},
+                    **({"argv": None} if op["kind"] == "execute" else {}),
                     **run["facts"],
                     "finished": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(run["finished"])),
                     **({"reused_despite": differs} if differs else {}),

@@ -175,7 +175,9 @@ Use explicit data names to drop bytes or withdraw or restore data.
   marks data invalid and `praxic restore NAME` undoes it. `praxic remove NAME`
   deletes an unused declaration. Use `remove --template NAME` to retire a
   template for new operations.
-- `praxic show NAME` inspects metadata, digests and cluster job IDs.
+- `praxic show RESULT` includes the command that actually ran, digests and
+  cluster job IDs. JSON `run.argv` is null for older commands without that
+  record. `show OPERATION` describes the **current** declaration.
   `show converge` shows both the template and operation when names overlap.
   Use `show --operation converge` or `show --template converge` to pick one.
 - `praxic list` lists names. `praxic view graph.html` exports an interactive graph.

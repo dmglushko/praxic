@@ -198,6 +198,9 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Earlier runs of a result cannot be listed.** They stay stored until `clean`,
   but only the present one has a name. Save a result before you change its inputs
   if you want to compare the contents.
+- **Old runs lack the final argument list.** `show RESULT` says when it was
+  not recorded. Check the original study script and logs for clues. Today's
+  template can differ from the one used.
 - **Reusing an operation name** replaces the old operation without warning.
   Its previous results can lose their names. To keep them, use fresh output
   names and a new `--name` or omit `--name` and let Praxic choose one.

@@ -395,19 +395,26 @@ each output's state because reuse can supply only some outputs. Parse JSON
 only for fields the caller requests. Revisit if field studies need to filter
 on result contents.
 
+## R52. Keep the arguments the worker launched (2026-12-29)
+
+Save the argument list in the existing execution facts after expanding values,
+file paths and any MPI launcher. Reconstructing it from today's template can
+attribute a later command to an earlier result. Keep it out of recipe and
+input digests. Revisit if long arguments make opening studies expensive.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
-- **Easier access to what the graph knows** (2026-12-29). The researcher worries
-  that the API lacks many small conveniences. An audit on the rod example and a
-  study with 2410 data found that most of the information is stored but hard to
-  ask for. Candidates, most useful first: accept an operation name wherever a
-  result is accepted, filter `list` by template, state and input value, list the
-  earlier runs of a result with their contents, and limit `affects` by levels.
-  Nothing is lost by waiting. Until then use `trace NAME --levels N`,
-  and filter `praxic --json list` in a script.
+- **Earlier runs of a result** (2026-12-29). The researcher prefers to defer
+  history if it needs a complicated change. Several results can use one
+  recipe or even the same run. Archives miss reuse that never started a
+  batch, and a run has no record of every result name that pointed to it.
+  Inferring that from a recipe could report another measurement. Revisit
+  when we can record each binding and output port in the same transaction
+  as reuse, including imports, with clear retention rules for `clean` and
+  missing bytes after `drop`. Until then use `save` before rerunning.
 - **Worker placement and interruption** (2026-12-29). A small worker can
   reject a request a larger one could run. Large requests may also wait for
   many smaller ones to finish. Mixed worker sizes are planned and launch

@@ -1,6 +1,7 @@
 """Short text for people and agents. ``--json`` prints everything instead."""
 
 import csv
+import shlex
 from collections import Counter
 
 from .graph import text_of
@@ -334,11 +335,24 @@ def plain(value, indent=""):
         yield f"{indent}{text_of(value)}"
 
 
+def show(result):
+    if "argv" in result.get("run", {}):
+        run = dict(result["run"])
+        argv = run.pop("argv")
+        run["command"] = shlex.join(argv) if argv else "not recorded"
+        result = {**result, "run": run}
+    if isinstance(result.get("operation"), dict):
+        op = result["operation"]
+        if op.get("template") == result["template"]:
+            result = {**result, "operation": {**op, "template": result["template"]["name"]}}
+    yield from plain(result)
+
+
 FORMATS = {
     "status": status, "check": check, "trace": trace, "affects": affects, "withdraw": affects,
     "assumptions": assumptions, "run": run, "plan": plan, "list": listing, "compare": compare,
     "verify": verify, "path": path, "save": save, "ignore": said, "depend": said, "map": map_,
-    "inherit": map_, "collect": collect, "add": add,
+    "inherit": map_, "collect": collect, "add": add, "show": show,
 }
 
 

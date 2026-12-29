@@ -103,3 +103,33 @@ class Levels(AccessCase):
         self.assertNotIn("It rests on", short)
         self.assertEqual(self.report("trace", "figure", "--levels", "2")["stopped_at"], ["solution4"])
         self.assertIn("It rests on", self.cli("trace", "figure"))
+
+
+class Command(AccessCase):
+    def test_command_is_the_one_run_even_after_edits_and_reuse(self):
+        s = self.study
+        s.template("write", ["sh", "-c", 'echo "$1" > {out}', "sh", "{arg:value}"], outputs=["out"])
+        s.value("source", "two words")
+        s.use("write", name="first", inputs={"arg": "source"})
+        s.run()
+        s.clone("first", "copy")
+        self.assertIn("copy.out", s.run()["reused"])
+        s.value("source", "new")
+        s.template("write", ["echo", "{arg:value}", "{out}"], outputs=["out"])
+        for name in ("first.out", "copy.out"):
+            report = self.report("show", name)
+            argv = report["run"]["argv"]
+            self.assertTrue(Path(argv[0]).is_absolute())
+            self.assertEqual(argv[1:], ["-c", 'echo "$1" > out-out', "sh", "two words"])
+            self.assertIn("'two words'", self.cli("show", name))
+
+    def test_legacy_record_does_not_borrow_the_current_command(self):
+        self.solver(threads=(4,))
+        self.study.run()
+        db = self.study.records.db
+        key = self.study.run_of("solution4")["id"]
+        facts = json.loads(db.execute("SELECT happened FROM operation WHERE id=?", (key,)).fetchone()[0])
+        del facts["argv"]
+        db.execute("UPDATE operation SET happened=? WHERE id=?", (json.dumps(facts), key))
+        self.assertIsNone(self.report("show", "solution4")["run"]["argv"])
+        self.assertIn("command: not recorded", self.cli("show", "solution4"))
