@@ -289,8 +289,9 @@ minutes=5)])`.
   outside. Each command must fit a single job.
 - A GPU job can spend its entire allocation waiting for a mesh. To avoid
   that cost, finish and collect the mesh before submitting the solve.
-  Ready GPU commands get first use of free cores. GPU jobs can run CPU
-  work but leave once live CPU workers cover all remaining work.
+  A ready GPU command with free devices gets priority for cores, memory
+  and whole-job use unless another worker already has it. With zero idle
+  time GPU jobs can leave when CPU workers cover all remaining work.
 - Check `workers` and `waiting` in collection or under `pools[POOL]` in
   JSON status. Kinds follow request order. If submission stops halfway,
   collect the pool and resolve any uncertain reply before retrying.
@@ -316,10 +317,11 @@ terminal. In Python, use `study.submit(..., idle_seconds=120)["pool"]`,
 `study.add(pool, "fine")` and `study.close_pool(pool)`.
 
 - **By default workers leave when the work runs out**, so you can only add
-  while something is running or pending. `--idle-seconds` makes them wait,
-  which uses allocation and cannot extend the time limit. In mixed pools
-  each worker leaves separately. On network filesystems, workers
-  may see an addition only after 30 to 60 seconds, so avoid short waits.
+  while something is running or pending. A positive `--idle-seconds` keeps
+  every worker until all accepted work finishes, then starts the wait.
+  You pay for GPUs through CPU-only work and the wait. Use zero to allow
+  early departures. Walltime still applies. Network filesystems can delay
+  pickup by 30 to 60 seconds, so avoid short waits.
 - **Collect a parent before adding its child.** Once you have collected an
   operation, you can also correct its input and add it again while others run.
 - `add` answers `already queued` for a repeated request and `current` if

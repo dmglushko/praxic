@@ -71,7 +71,9 @@ hard links. If recovery fails, `names.json` still identifies the operations
 to reserve. Affected pools need attention. Other named work and local
 completion can continue.
 A worker can leave voluntarily only against the prefix it processed.
-In mixed pools it records its own departure while other jobs remain.
+In mixed pools with zero idle time it records its own departure while
+other jobs remain. A positive wait starts only once the accepted work
+finishes, so the first worker to exhaust that wait closes admission.
 The last job can close the pool. Each worker considers the unfinished
 commands it could run, including claimed work and descendants. A ready
 parent can stall if every capable worker disappears. In that
@@ -95,10 +97,11 @@ cancellation and lost claims. Results are flushed to disk before publication.
 Claims only need atomic publication. A clean exit releases a claim.
 Only workers that disappear count towards the three losses.
 Slurm GPU jobs check GPU requests across all batches before CPU work.
-If a ready command has devices available but needs more cores, let
-running commands finish without filling those cores with CPU work.
+If a ready GPU command has devices available but needs more cores,
+memory or the whole job, check for a live claim before holding back
+CPU work. A peer can already be running that command.
 Local workers still try CPU work during device contention. A GPU job
-can retire when only CPU work remains and registered CPU workers cover it.
+can retire early only at zero idle time when CPU workers cover all work.
 Before taking over, a worker checks again for a published result. A failure
 blocks only its descendants.
 
@@ -164,8 +167,8 @@ the request for the final report without reserving another job.
 For mixed pools the login host records ended or unattempted slots in
 `ended.json` during collection or admission. A missing reply keeps its
 slot possible for existing work but cannot supply capacity for additions.
-A requeue can give one slot several heartbeats. Prefer a live registration
-over a final heartbeat. Only an ordered departure permanently retires a
+A requeue can give one slot several heartbeats. Track changes per worker
+ID. Any advancing heartbeat keeps that slot present. Only an ordered departure permanently retires a
 slot. After three leases without submission progress, a worker waiting
 for a missing supplier can read `squeue` once per lease with a five-second
 timeout. Pending jobs stay possible. A remote heartbeat unchanged for

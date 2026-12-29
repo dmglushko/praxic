@@ -290,8 +290,8 @@ list. Format 6 keeps previous workers from interpreting a departure as a
 batch or failing commands for other jobs. Finish active older pools with
 the version that started them. Named archive reads still use saved reports.
 
-In mixed pools an idle job competes for the next entry to record its own
-departure. Closing for everyone lost a GPU-only addition while the GPU job
+With zero idle time a mixed pool records each job departure in the next
+entry. Closing for everyone lost a GPU-only addition while the GPU job
 was still pending. Checking once before leaving also races a simultaneous
 addition. If departure wins, reject the competing addition so its retry
 checks capacity again. Keep capable spares, even behind an unfinished
@@ -303,7 +303,7 @@ branch, check reuse and probe for a publication hidden by a stale listing.
 ### After independent review (2026-12-29)
 
 Keep GPU jobs for pending solves even if waiting costs the allocation.
-Yield them when registered CPU workers can finish all remaining work.
+At zero idle time yield them when CPU workers cover all remaining work.
 A lost CPU job can then require resubmission. Filling every free core
 with meshes starved ready solves. Give GPU requests first use of cores
 across batches. Leave local device contention alone so a different study
@@ -314,3 +314,11 @@ use occasional read-only queue checks after three leases without progress.
 A fixed start timeout would abandon jobs pending for hours. Asking the
 login client alone left allocations waiting until walltime after a crash.
 Revisit the polling interval and stale heartbeat cutoff with site data.
+
+### Keep requested idle time for the whole pool (2026-12-29)
+
+The researcher chose to keep the worker-pool promise. Timing each job
+separately could release GPUs during a long CPU step before the next
+addition. Keep all workers for a positive wait and start it after all
+accepted work finishes. Use zero to save GPU time. Revisit only if
+researchers need different waits by job kind.
