@@ -12,47 +12,6 @@ Using C, C++ or another compiled language?
 [Build the executable from source](#build-the-executable-from-source)
 in the study so a reviewer can trace a result back to the code.
 
-## Moving a study to this version
-
-This client reads formats 9 and 10, including copies. Inspection alone keeps
-format 9. The first graph change or new batch makes the study format 10.
-Stop old clients, including Python sessions, and activate the new environment
-everywhere before continuing. An old Python session that already has the
-study open can still write after the switch. If you see `This study uses format 10, but Praxic
-expects 9`, reactivate the new environment in that shell. Keep old installations
-in place until queued and running workers have finished. Use the new client to
-collect their batches on the original submitting host. Copies keep the
-original job IDs and absolute paths in their job scripts. Never cancel a job
-or run its script from a copy. Collecting there reads scheduler state and
-imports the results present in that copy. It cannot retrieve later writes
-to the original directory.
-
-**File names in new templates have changed.** `{driver:path}` now supplies
-`in-driver`, and `{result}` with `-o result` supplies `out-result`. This leaves
-`driver/` and `result/` free for the script. Read the file arguments passed to
-the program. A script that opens `driver` by convention needs
-`{driver:path=driver}`. For a fixed output use `-o result=result` or
-`outputs={"result": "result"}` in Python.
-
-An automatic file name cannot be the name of another input or output in
-the template. For example, with inputs `x` and `in-x`, a script opening
-`in-x` could silently read the bytes of `x`. Praxic refuses this declaration.
-Choose names explicitly, for example `{x:path=x}` and `{in-x:path=in-x}`.
-For outputs `y` and `out-y`, use `-o y=y -o out-y=out-y` to keep both names.
-Each file or directory name in a work path can take at most 255 bytes,
-including the prefix. Give a long port a shorter file name explicitly.
-
-The template stores the work file names. An older template keeps its bare
-names when you repeat the declaration or use it for a new target. For
-example, a new build can still receive `driver` and need a separate directory
-for unpacking. A new template in the same study gets the new defaults, as
-does a study recreated from scratch.
-
-Check `praxic plan` before submitting. It lists the work files
-for each planned command. A failure reports the names used in that attempt
-too (`work_files` in JSON). To change an existing template's names, set
-them explicitly. Changing what the program sees can require a new run.
-
 ## The idea
 
 - **Data** is a name with contents. The contents are a file of yours, a small file
@@ -86,11 +45,7 @@ Both `use` and `clone` accept this form. A clone gets its own copy of an
 inline value. A named input
 such as `-i device=model` stays shared. Praxic refuses to overwrite an unrelated
 source named `operation.device`. Choose another operation name or name the input
-explicitly. Format 9 did not record which inputs were inline. Cloning an old
-operation shares all its inputs unless you give the clone a value with `:=`.
-Repeating an old `use` with `-i n:=0` is refused even when the value is still
-zero. Use `-i n=OPERATION.n` to keep that input, change it with `value`, or
-declare a new operation with its own inline value.
+explicitly.
 
 An output is written as `{name}` and is always a file. For each input the template
 must say how the command gets it, as a **path** or as a **value**:
@@ -102,7 +57,9 @@ must say how the command gets it, as a **path** or as a **value**:
 | `{matrix:path:own}` | A file with its own name, here `matrix.txt` | Its contents and that name |
 | `{threads:value}` | The contents themselves, as text | The contents |
 
-Here it runs `python3 in-code in-matrix 4 out-solution`. Any data can be passed as a path
+Here it runs `python3 in-code in-matrix 4 out-solution`. The prefixes leave
+`matrix/` and `solution/` free for the script. `praxic plan` lists the work files
+of each planned command, and a failure reports them too. Any data can be passed as a path
 or as a value, also a result. Praxic does not look at what a value means.
 It drops one line break at the end, and refuses contents that are not text or
 are too large for a command line.
@@ -162,8 +119,12 @@ Things to know about commands:
   the program to write `report`. If an output is missing, the error gives
   its port and expected file name. Pack a directory into an archive.
 - Extract archives in a private subdirectory. A script can still overwrite
-  a work file, for instance if it unpacks `inputs/` over an older template's
-  `inputs`. You can also choose a file name with `{inputs:path=stacks.tgz}`.
+  a work file.
+- A script that opens a file by a fixed name needs that name in the template:
+  `{driver:path=driver}`, or `-o result=result` for an output. Praxic refuses
+  an automatic name like `in-x` if another input or output is called `in-x`.
+  Each file or directory name can take at most 255 bytes. A template that already
+  has bare names keeps them when you declare it again.
 - **A command does not see what your file is called**, so you can rename it and
   nothing runs again. If the program looks at the ending, choose a name that has
   it: `{mesh:path=mesh.json}`. For an output that is `-o plot=plot.png`.
@@ -194,8 +155,7 @@ second one is the same computation and Praxic reuses the first. Add
 Python that is `inputs={"repeat": None}` in the template and `{"repeat": 1}` in
 the operation. `praxic show RESULT` has the time and the cores.
 
-**Sizing host memory.** `show` now calls the old `peak_memory` field
-`max_process_rss_mib`, including for previous runs. This is the largest
+**Sizing host memory.** `max_process_rss_mib` in `praxic show RESULT` is the largest
 resident set of a single process reported by Linux
 [`wait4`](https://man7.org/linux/man-pages/man2/wait4.2.html), in MiB.
 Commands launched through `srun` omit it. Several compilers can be resident
@@ -611,9 +571,7 @@ with praxic.open_study(".") as study:
 If `submit` stops before printing a job ID, run `praxic status` and
 `praxic --json collect BATCH` on the same cluster. Praxic saves the job name
 before asking Slurm and tries to recover the ID from the queue or accounting
-records. A partial submission can still have running jobs. For older
-batches, collection also checks for live jobs with the original batch name
-even when some job IDs were saved.
+records. A partial submission can still have running jobs.
 
 If `sbatch` printed a number and then failed or printed extra lines,
 look for `sbatch_stdout` in the collection report. Use that number to help
@@ -674,7 +632,7 @@ error.
   operation, collect it later. Independent operations can run together.
   After a local launcher dies, use `collect` on the same host to recover
   completed work and release unfinished operations.
-- If older clients submitted the same operation twice, collection stops
+- If two login hosts submitted the same operation, collection stops
   before choosing a result. Wait for both jobs to end. Save a copy of the
   study, inspect the two named directories under `.praxic/batches`, and
   move the batch you want to set aside outside that directory. Collect the
@@ -754,16 +712,8 @@ Declare the toolchain version as an input if it affects the result.
 Praxic tracks the wrapper's contents, but cannot see which modules it loaded.
 
 Slurm jobs use the submitting Praxic installation even from a directory
-containing another checkout. Leave that installation in place. Workers record
-the settings they supplied in `praxic --json show RESULT` under `run.env`.
-For new batches, a missing or different record fails the command and blocks
-its dependents. Older queued batches can still finish. Older workers could
-ignore settings without recording what they used. When settings were
-requested but the run has no record of them, `check`, `verify`, `trace`,
-`show`, planning, reuse and collection warn and name the result. This also
-applies to older saved reports, which stay unchanged on disk. A matching
-recipe and intact bytes alone cannot confirm those settings. Repeat the
-named result with `--fresh` before relying on it.
+containing another checkout. Leave that installation in place. `run.env` in
+`praxic --json show RESULT` lists the captured settings a run received.
 
 ### Measuring GPU performance
 
@@ -846,7 +796,7 @@ The CLI exits 1 for missing or different files. The example also checks
 
 Collect all jobs before handing a study to someone else. Copy the study
 directory, including `.praxic` and the declared source files. At the destination
-run `praxic verify && praxic check`. The first checks stored copies and now
+run `praxic verify && praxic check`. The first checks stored copies and
 exits 1 for missing sources too (`missing_sources` in JSON). The `sources`
 map in JSON lists all declared source paths, even when present. The second
 checks whether the results match the current inputs. An edited source can

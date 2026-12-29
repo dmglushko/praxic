@@ -25,6 +25,9 @@ refer to distinct attempts, excluding repeated polls and forwarded messages.
 Fixes name the first relevant commit on the study branch. A failure in a probe alone
 does not show that a live study was affected.
 
+Entries describe Praxic as it was at the time. Afterwards we removed the
+support for earlier workers and batches. See [R33](decisions.md#r33-read-format-9-and-write-format-10-2026-12-27).
+
 ### Files in the work directory
 
 | Date and source | What the agent expected and what happened | Outcome |
@@ -160,6 +163,12 @@ does not show that a live study was affected.
 | 28 Dec, hexahedra solver, report | On `7c4bc26` a local H3 contact trial kept the diagnostic `invalid patch point`. With a repaired binary the same pair completed the GPU step, CPU audit and reduction. | `--json show` supplied the job record, partition and matching device identifier. The agent traced a summary difference to `sum()` on two Python versions and used explicit addition in the scorer. |
 | 28 Dec, rollout judge, probe | Rechecked the final code at `c2fc8ae` on four study copies, with simulated Slurm and with readers closing pipes. | All 121 bound outputs stayed current. All 42 genuine refusal cases released the batch. Mixed replies kept a single submission. All 144 pipe cases passed. The judge recommended the reviewed commit for installation. |
 | 28 Dec, maintainer, probe | Installed the reviewed `c2fc8ae` wheel alongside `7c4bc26`. Compared both versions on private copies of 47 local and 11 cluster studies with 1,252 bindings and one active batch. | All 58 pairs of `status` and `plan` reports matched. Both Python versions passed the 18 installed tests and all 19 package files matched the wheel. The checks used batch manifests without running copied scripts. |
+| 28 Dec, hexahedra samples, report | On `c2fc8ae` one grid of a submission was collected while the next still ran. The exported archive copied with `cp` kept its read-only mode. | Praxic marked just the second as unfinished, so the agent could check the first early. The agent's export now compares hashes before copying. |
+| 28 Dec, hexahedra samples, report | Wanted to pin the GPU model when combining cluster results on the laptop. | Works as intended. Passed the expected name as an argument and checked the model recorded in each archive. |
+| 28 Dec, hexahedra tracer, report | Slurm refused four CPUs per task on a partition that allows two. Praxic showed the error and how to recover, but its extra hint was about memory. | Open. Used `collect --confirm-ended` and another partition. A hint about CPUs would help. |
+| 28 Dec, hexahedra tracer, report | Continued a study made with `7c4bc26` on `c2fc8ae`. | Worked without migration. All 95 stored copies were intact. |
+| 28 Dec, coarse solver, report | Cancelled one pending build after a local compile found an error. | Worked as intended. Only that batch stopped and earlier results stayed. |
+| 28 Dec, coarse solver, report | The next submission after that cancellation stopped and asked to collect the cancelled batch first. | The hint was enough. Open request to mention `collect` in the reply to `cancel`. |
 
 ### Moving studies and checking evidence
 

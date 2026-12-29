@@ -6,7 +6,7 @@ before the redesign are in the Git history up to `d46973f`.
 A decision about one module is in the log of that module:
 [graph](../praxic/graph/decisions.md) (R2 to R5, R15, R16, R19, R39) and
 [workers](../praxic/workers/decisions.md) (R6, R20, R22, R31, R34 to R36,
-R40). Part of R8 is there too.
+R40, R42). Part of R8 is there too.
 
 ## R1. Declare inputs and outputs, do not discover them (2026-12-24)
 
@@ -264,7 +264,7 @@ keep a declared setup script.
 One parallel build reported 832 MiB while its batch step reached about 1851
 MiB. Linux [process accounting](https://man7.org/linux/man-pages/man2/getrusage.2.html)
 does not give the simultaneous total. Call the measurement
-`max_process_rss_mib` in new runs and when showing older ones. A sampled sum
+`max_process_rss_mib`. A sampled sum
 can miss peaks and count shared pages twice. A job-wide figure includes other
 work. Neither should be presented as one operation's peak.
 
@@ -294,12 +294,15 @@ Revisit if local workers can coordinate device reservations across studies.
 
 ## R33. Read format 9 and write format 10 (2026-12-27)
 
-A study can move between versions while jobs are queued. Opening a copy for
-review must leave it usable by its original client. Mark the first graph write
-or new batch as format 10 so an old client stops before it can ignore settings
-or discard logs. Record inline inputs explicitly. Guessing from a name like
+Format 10 records which inputs were given inline. Guessing from a name like
 `a.device` broke shared inputs and could replace another source on clone.
-Treat old names as shared. Revisit the reader once no studies need format 9.
+Reading leaves a format 9 study as it is, so a copy can be inspected. The first
+change marks it as format 10, and earlier versions then stop.
+
+Only the study is readable across formats. On 2026-12-29 we removed what kept
+the GPU study running while Praxic changed: collecting batches of earlier
+versions, and warnings about workers that ignored settings. None of the 101
+studies checked needed those warnings. Revisit the reader once no studies need format 9.
 
 ## R37. Leave bare names free for a program's directories (2026-12-28)
 
@@ -328,6 +331,11 @@ would invalidate measurements. A new study made from the same script uses
 the new defaults, so show the actual paths in plans and failure reports.
 Choose explicit names for scripts that rely on them. Revisit if the
 prefixes themselves conflict with common work directories.
+
+This makes a declaration depend on what the study already holds. We looked at
+removing it on 2026-12-29 and kept it: 204 templates in 55 finished studies
+have bare names, and repeating their scripts would run GPU work again. Remove it
+once nobody continues those studies.
 
 ## R38. Refuse unquoted shell operators in command strings (2026-12-28)
 

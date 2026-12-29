@@ -53,8 +53,7 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Programs that need a file name** are not detected. `{x:path}` hides the source name,
   so a program that looks at the ending, or reads something from the name, may
   fail or take a default. Use `{x:path=x.csv}` or `{x:path:own}`.
-- **A script can overwrite work files.** Check `plan` for the names,
-  including bare names in older templates. Extract in a separate directory.
+- **A script can overwrite work files.** Check `plan` for the names. Extract in a separate directory.
   A script that silently substitutes a default for a missing file can
   still succeed. Use the supplied file arguments and check the inputs.
   A whole path can exceed the filesystem limit even if each part fits.
@@ -118,9 +117,6 @@ limits on CPUs, memory and concurrent jobs per user.
   the MiB per CPU in the error with the site limit. An unfamiliar refusal
   can leave the batch unconfirmed. [Resolve the batch and revise the
   request](../praxic/guide.md#revising-a-memory-request) before retrying.
-- **Old workers** did not record which requested environment variables they
-  passed on. The warning on a format 9 run can persist even after collection.
-  Repeat the named result with `--fresh` before relying on the settings.
 - **Copies of active studies** retain the original job IDs and absolute paths.
   A copy made while a writer is active can also miss results. Wait for
   the writer to finish. Use active copies for inspection only. Cancel jobs
@@ -160,9 +156,6 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Successful local commands** leave no batch archive. Use `show RESULT`
   for digests, `show OPERATION` for the current template and keep the
   original command in the study script.
-- **Earlier failure reports** can lack the work file names. The collector
-  returns the archived report as saved. For an old attempt, inspect the
-  task's `names` in the archived manifest.
 - **No history of edits.** Runs identify inputs by their contents and
   ports. Linking an identical later build can change the source shown in
   a trace while the result stays current. Keep the study script in Git
@@ -170,10 +163,14 @@ limits on CPUs, memory and concurrent jobs per user.
 - **No self-contained export** of a result or study with its evidence.
   Copy the study and any external files listed in `praxic --json verify`.
   Preserve relative paths, including sibling directories.
-- **Format 9** did not distinguish inline values from shared inputs. Cloning an
-  old operation shares them. Set an independent value with `clone -i port:=JSON`.
-  Clients that expect format 9 cannot open a study after a format 10 write.
-  Reactivate the new environment, including in long-lived Python sessions.
+- **Studies in format 9** can be read. The first change makes them format 10,
+  which earlier versions refuse, so finish and collect their batches with the
+  version that submitted them. Format 9 did not mark inline values, so a clone
+  shares them, and repeating `use` with `-i n:=0` is refused. Use `-i n=OPERATION.n`
+  to keep the input.
+- **Automatic file names depend on the study.** A template declared before the
+  names `in-x` and `out-y` keeps `x` and `y` when you declare it again, but the same
+  script gives the new names in a new study. Look in `praxic plan`, or name the files.
 - **No migration** from studies of the old system before format 9.
 - **No protection against cheating.** Anyone who can write to the study can change
   its record.

@@ -57,20 +57,14 @@ queue alone cannot prove rejection. Keep uncertain batches until resolved
 and check the queue for all selected batches before archiving any. Revisit
 if Slurm provides a request identifier with a definitive outcome.
 
-Old batches gave all workers the same job name. The first saved ID cannot
-rule out a lost reply for a later job. Add all exact matches from the live
-queue to the recorded IDs before deciding whether an old batch has ended.
-
-## R34. Pin the worker and check its execution settings (2026-12-27)
+## R34. Pin the worker and its batch format (2026-12-27)
 
 A checkout in the submitting directory could take precedence over the
-requested worker and silently ignore template settings. Pin the installation,
-use Python's safe path option and require new results to record the worker
-format and the declared variables it supplied. Give new batches a separate
-format so an old worker cannot start them. Collect already queued old work
-with a warning when these settings are unknown. A previous client may already
-have collected such work. Repeat the warning on inspection and reuse, even
-on reading a saved report. Revisit when no unversioned runs remain in use.
+requested worker and silently ignore template settings. Pin the installation
+and use Python's safe path option. A worker refuses a batch format it does not
+know, so raise the format with every new setting. A second check of what each
+worker had supplied was removed on 2026-12-29, because the format already
+rules that out. Revisit if workers of several versions should share a batch.
 
 ## R35. Identify local workers by PID and start time (2026-12-27)
 
@@ -82,8 +76,8 @@ without procfs or with different PID namespaces for clients of one study.
 ## R36. Request workers as individual jobs (2026-12-27)
 
 Raw array flags could make a live task disappear from collection because
-the queue listed only its element ID. Reject those flags and keep old
-batches live for their elements. Use `--jobs` until a study needs enough
+the queue listed only its element ID. Reject those flags. `SBATCH_ARRAY_INX`
+can still create one, so elements keep a batch live. Use `--jobs` until a study needs enough
 workers to justify tracking individual array tasks through recovery.
 
 ## R40. Explain how to revise a refused request (2026-12-28)
@@ -103,3 +97,13 @@ a simulated retry queued the same work twice.
 Keep unexpected stdout for inspection even on exit zero and recover the
 ID by name as in R31. Revisit when Slurm can reliably identify other
 refusals. See [Deferred](../../docs/decisions.md#deferred).
+
+## R42. One owner for the life of a batch (2026-12-29)
+
+Reserving operations, recovering submissions, archiving and repeating unread
+failures had grown to about 200 lines inside `Study`, between planning and
+Lean. `batches.py` now owns them. It gets a function that imports one batch, so
+it needs no knowledge of the graph, and `Study` needs none of the batch
+directories. We rejected giving the workers access to the database (R8).
+Revisit the boundary when the contract of the workers covers submission and
+collection too, which it still leaves to the rest of Praxic.

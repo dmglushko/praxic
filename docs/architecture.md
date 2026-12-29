@@ -7,8 +7,9 @@ promise to the other modules is in their contracts.
 | --- | --- |
 | [`graph/`](../praxic/graph/architecture.md) | What was declared, what happened, and what depends on what |
 | `study.py` | Templates, judgments, planning, reuse and import of results |
-| `workers/engine.py` | The workflow manager: batches and workers |
-| `workers/slurm.py` | Starts workers with `sbatch` |
+| `workers/engine.py` | Workers, and the files of a batch |
+| `workers/batches.py` | The life of a batch: reservation, collection, archive and reports |
+| `workers/slurm.py` | Starts workers with `sbatch` and finds their jobs again |
 | `lean.py`, `Inspect.lean` | Results into Lean, theorems into the graph |
 | `store.py` | Copies of bytes, named by SHA-256 |
 | `view.py`, `view.html` | The graph as a page |
@@ -20,7 +21,8 @@ promise to the other modules is in their contracts.
 1. `study.py` puts what the researcher declares into the graph.
 2. `Study._plan` asks the graph what is up to date and finds what must run.
 3. `engine.py` runs these commands as a batch, here or through `slurm.py`.
-4. `study.py` imports the results into the graph, which then points to them.
+4. `batches.py` decides which batches to collect, and has `study.py` import the
+   results of each into the graph, which then points to them.
 5. `cli.py` and `view.py` show what the graph says. `lean.py` uses it in proofs, and
    puts the theorems into the graph.
 
@@ -51,11 +53,8 @@ A batch is a directory under `.praxic/batches` with the commands, and one file
 per claim and result. Workers create these files with a hard link, which is
 atomic and also works on network filesystems. They never open the database.
 
-The batch format is separate from the study format. A new manifest stores
-its version and an ordered `commands` list. A client can collect old
-unversioned `tasks` while a worker that knows only `tasks` cannot start on
-a new manifest. Workers and collectors check the execution format and
-declared environment in each new command's result before relying on it.
+The manifest stores a batch format, separate from the study format. Raise it
+with any new setting, so that a worker which would ignore the setting stops.
 
 A worker owns cores, memory and GPUs. It takes ready commands that fit, stages
 their inputs in a new directory, pins them to cores and saves the outputs. A
