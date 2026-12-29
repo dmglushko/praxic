@@ -66,10 +66,16 @@ themselves, and only what depends on them is blocked.
 
 `run` is one worker in the calling process. `submit` starts workers in Slurm jobs.
 `collect` imports results into the database. Importing twice is harmless, and a
-late result does not replace one that fits the graph better.
+late result does not replace one that fits the graph better. A poll reads
+one manifest and one listing of results per selected batch. The graph binds
+them in one transaction. When two results fit equally well the later graph
+record wins, even on a repeated poll of an older batch. Status reads the
+same publications and worker claims without importing or querying Slurm.
 
 On the submitting host, a file lock in the study covers changes to the set of
-batches, including the interval before Slurm returns job IDs. A local launcher
+batches. A submitter locks its manifest before releasing the study lock.
+While it waits for Slurm, collectors may import results but cannot recover
+IDs or archive that batch. Process exit releases the manifest lock. A local launcher
 registers its PID and Linux process start time before releasing the lock
 and reacquires the lock to import. An exited worker or launcher no longer
 owns its batch, even if its parent has yet to reap it or its PID is reused.
@@ -81,17 +87,27 @@ in the job ID list and the requested memory and cores per node.
 The next slot is not started until that ID is saved.
 After a crash, a missing ID keeps the batch open. Collection takes one
 queue snapshot for all selected batches before moving any of them and
-consults accounting for an unresolved name that has left the queue.
+consults accounting for unresolved names and known IDs missing from the
+queue. An active accounting record keeps its reservation.
 After a definite refusal partway through a batch, `refused.json` keeps
 the request for the final report without reserving another job.
 
 Collection writes the final report and renames an ended batch into
 `.praxic/history`. Looking up its ID reads that report without importing again.
-Before moving a failed or incomplete batch, create an `unreported` file
-inside it. The next collector also looks up marked archives.
-Remove a marker when the Python call delivers its outcome or the CLI has
-flushed its report or error. Successful local runs discard their batches. Logs are separate from the
-graph, so cleaning unused runs does not erase the logs.
+Before moving a failed or incomplete batch, create `.praxic/unreported/BATCH`.
+Only markers whose reports have arrived in history count. A collector
+can find them without opening every archive. Remove a marker when the
+Python call delivers its outcome or the CLI has flushed its report or error.
+Successful local runs move to `.praxic/discard` before recursive removal.
+Logs are separate from the graph, so cleaning unused runs does not erase
+archived logs.
+
+A final Slurm collection checks each apparently missing result with an
+exclusive directory creation at its exact path. This cannot replace a
+worker's file. A conflict with an unseen file stops archival for a later
+poll. Only the collector creates directories there, so it can also recognize
+and remove an empty probe left by an interrupted poll. A damaged result
+keeps the batch open for repair while other valid results can be imported.
 
 ## Lean
 

@@ -93,6 +93,22 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## Running work
 
+- **Batch format 3** changes collection and failure notices. Finish active
+  batches and collect outstanding reports with the version that submitted
+  them before updating. Old notices inside archives are no longer scanned.
+- **Progress is a snapshot.** A remote claim can look live after a worker
+  disappears. Poll `collect BATCH` for scheduler state. The final check for
+  missing publications has been tested with simulated stale listings only.
+  It depends on atomic exclusive creation and a scheduler that reports
+  active jobs. Retry if the collector reports a stale listing.
+- **A collected operation stays reserved** until its batch ends. For an
+  immediate rerun with changed inputs, use a separate operation and outputs.
+- **A damaged publication** can keep a batch open. Collect the intact results
+  and restore the damaged file from a trusted copy. Without one, wait for
+  all jobs to end, preserve the batch for inspection and move it outside
+  `.praxic/batches` before retrying the missing work.
+- **Interrupted local cleanup** can leave files in `.praxic/discard`. These
+  are safe to remove when no client is using the study.
 - **Repeated CLI startup** can be slow on shared storage. Open a study
   once in Python to [collect, check and save](../praxic/guide.md#collect-check-and-save-in-one-process).
 - **Empty failure logs** can result from a script redirecting its own

@@ -133,3 +133,29 @@ waits in the queue again. The contract now promises that running jobs pick up
 new operations. This is not built yet. How jobs learn of new operations,
 and how long an idle job waits for more, is open. A program that adds operations
 itself is a further step, because a trace must then show what chose them.
+
+
+## R46. Poll while Slurm is answering (2026-12-29)
+
+Holding the study lock during submission blocked unrelated clients. Publish
+the reservation under that lock and hold a separate lock on the manifest
+until submission ends. This lets others import early results without trying
+to recover an ID that the submitter is still saving. Named commands limit
+automatic collection to their upstream work. An unrelated failure stays
+unread. Checking every batch on each command made one failure stop a study.
+Revisit locking if scheduler polls themselves cause long waits.
+
+## R47. Check missing results before releasing work (2026-12-29)
+
+A [cached directory lookup](https://man7.org/linux/man-pages/man5/nfs.5.html)
+can miss a remote publication. After the jobs end, probe missing names with
+exclusive directory creation. A worker file wins even if a listing missed it.
+Waiting a fixed interval cannot establish absence, and a departing worker's
+inventory would miss abrupt deaths. Revisit if many unfinished operations
+make final collection expensive. This has only been simulated locally.
+
+Format 3 also moves unread notices out of the archives. Looking through
+5,000 old directories cost about 22 ms per local poll. A separate marker
+directory costs under 1 ms in the same test. Only a marker with a matching
+archive counts, so either side of the final rename is recoverable. Finish
+older batches and deliver pending notices before switching versions.

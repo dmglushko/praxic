@@ -6,7 +6,7 @@ before the redesign are in the Git history up to `d46973f`.
 A decision about one module is in the log of that module:
 [graph](../praxic/graph/decisions.md) (R2 to R5, R15, R16, R19, R39) and
 [workflow manager](../praxic/workflow/decisions.md) (R6, R20, R22, R31, R34 to R36,
-R40, R42 to R44). Part of R8 is there too.
+R40, R42 to R44, R46 and R47). Part of R8 is there too.
 
 ## R1. Declare inputs and outputs, do not discover them (2026-12-24)
 
@@ -381,6 +381,11 @@ the rejection of module goals in R17 and R43.
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
+- **Rerunning a collected operation** (2026-12-29). A researcher can inspect a
+  result while its batch runs, but a change of input still cannot start a
+  new run of the same operation. Keep its reservation until adding work to
+  live batches has a way to distinguish successive attempts. For now give
+  the new operation and outputs separate names.
 - **Optional strict input isolation** (2026-12-29). The researcher does not
   want strict isolation (hiding undeclared files and environment variables) to
   be a mandatory default promise of the workflow manager, since Praxic is built
@@ -445,11 +450,6 @@ Remove an entry when it is decided, and add a decision if it needs one.
   hint on missing inputs to `use` and `clone`. The same lookup error can
   mean a typo elsewhere. Until we can target the hint, pass literal
   strings as `praxic.Text(value)`.
-- **Empty command logs** (2026-12-28). A script redirected its own
-  diagnostic and deleted it on failure. Consider pointing to the exact
-  log file and suggesting a check of redirects and traps. Many commands
-  fail silently for other reasons. Until then inspect `logs/` in the
-  reported archive and copy diagnostics to stderr before cleanup.
 - **Pending work in a plan** (2026-12-28). A solver agent saw a build in
   `plan` that a worker had already started. Consider showing
   which batch holds each operation. A reservation can outlast the job,

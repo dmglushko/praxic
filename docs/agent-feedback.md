@@ -1,5 +1,15 @@
 # What agents found using Praxic
 
+## Workflow audit, 29 December 2026
+
+A maintainer running simultaneous CLI clients in temporary studies saw a
+delayed submission block unrelated work. A second client could not tell
+which local commands were running. With the new locks and progress report,
+the second client collected a result while the Slurm stand-in still owed the
+first client a job ID. After a later reuse and another input edit, polling an
+older batch also restored the older result. Equal matches now keep the later
+graph record.
+
 ## GPU solver and electron tracing, 27 and 28 December 2026
 
 **Still open.** A parallel build can use much more memory than the figure in
