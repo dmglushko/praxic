@@ -1,6 +1,6 @@
 """Observe actual starts with a single slot so process timing cannot reorder them."""
 
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from praxic.workflow import engine
 from tests.workflow.helpers import SlurmCase
@@ -32,7 +32,8 @@ class Order(SlurmCase):
         for i in range(31):
             self.add_case(i, memory=1700 if i < 28 else 2400)
         plan = self.study._plan(*(f"case{i}" for i in range(30, -1, -1)))
-        worker = engine.Worker(self.study._batch(plan), cores=8, memory=14600)
+        with patch("os.sched_getaffinity", return_value=set(range(8))):
+            worker = engine.Worker(self.study._batch(plan), cores=8, memory=14600)
         pool = Mock()
         worker._dispatch(pool, {}, worker.cpus, [], worker.memory)
         self.assertEqual([call.args[1] for call in pool.submit.call_args_list],
@@ -72,7 +73,8 @@ class Order(SlurmCase):
         self.add_case(1, seconds=120, memory=2)
         self.add_case(2, seconds=100, memory=2)
         self.add_case(3, seconds=60, memory=1)
-        worker = engine.Worker(self.batch(), cores=2, memory=3)
+        with patch("os.sched_getaffinity", return_value={0, 1}):
+            worker = engine.Worker(self.batch(), cores=2, memory=3)
         pool = Mock()
         worker._dispatch(pool, {}, worker.cpus, [], worker.memory)
         self.assertEqual([call.args[1] for call in pool.submit.call_args_list], ["case1", "case3"])

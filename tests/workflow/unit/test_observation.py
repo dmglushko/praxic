@@ -127,6 +127,38 @@ class Observation(SlurmCase):
         row, = s.table("work", state="pending", inputs={"n": 1})["rows"]
         self.assertEqual((row["operation"], row["pending"], row["state.o"]), ("w1", "queued", "current"))
 
+    def test_show_and_list_identify_a_running_addition_before_its_first_result(self):
+        gate, entered = self.root / "gate", self.root / "entered"
+        os.mkfifo(gate)
+        self.commands(f"if test {{n:value}} = 1; then touch {entered}; read x < {gate}; fi; echo ok > {{o}}", 2)
+        s = self.study
+        worker = self.start("run", "w0", "--cores", "1", "--idle-seconds", "55")
+        self.wait_for(lambda: any((p / "results/0").exists() for p in s.batches.active()))
+        pool, = s.status()["running"]
+        added = s.add(pool, "w1")["batch"]
+        s.close_pool(pool)
+        self.wait_for(entered.exists)
+        try:
+            shown = s.show("o1")
+            self.assertEqual(shown["pending"], {"operation": "w1", "batch": added, "state": "running"})
+            self.assertIn(f"w1 running in batch {added}", text.render("show", shown))
+            self.assertNotIn("not run", text.render("show", shown))
+            entry, = s.listing(state="running")["data"]
+            self.assertEqual(entry["pending"], shown["pending"])
+            poll = self.start("collect", pool)
+            out, err = poll.communicate(timeout=10)
+            self.assertEqual(poll.returncode, 1, err)
+            report = json.loads(out)[pool]
+            self.assertFalse(report["succeeded"])
+            self.assertEqual(report["unfinished"], [])
+            self.assertEqual(report["additions"][added]["unfinished"], ["w1"])
+        finally:
+            gate.write_text("go\n")
+            _, err = worker.communicate(timeout=10)
+        self.assertEqual(worker.returncode, 0, err)
+        self.assertTrue(s.collect(pool)[pool]["succeeded"])
+        self.assertNotIn("pending", s.show("o1"))
+
     def test_finished_work_and_failures_await_collection_only_once(self):
         self.commands("test {n:value} = 0 || exit 7; echo ok > {o}", 2)
         s = self.study
