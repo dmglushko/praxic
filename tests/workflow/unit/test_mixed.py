@@ -144,3 +144,40 @@ echo 1
         with self.assertRaisesRegex(Error, "gpus.*memory"):
             self.study.submit(workers=[CPU, GPU])
         self.assertFalse((self.home / "1.args").exists())
+
+    def test_expired_supplier_releases_downstream_worker(self):
+        self.chain()
+        pool = self.study.submit("post", workers=[CPU, GPU])["pool"]
+        cpu = self.start(1)
+        root = self.study.home / "batches" / pool
+        self.wait_for(lambda: (root / "results" / "0").exists())
+        (self.home / "queue").write_text("1 RUNNING\n")
+        self.script("sacct", "echo '2|gpu|TIMEOUT'")
+        report = self.study.collect(pool)[pool]
+        self.assertIn("TIMEOUT", report["waiting"]["do-solve"])
+        self.assertEqual(cpu.wait(5), 0)
+        final = self.end(pool)
+        self.assertEqual(final["unfinished"], ["do-solve", "do-post"])
+        self.assertIn("TIMEOUT", final["waiting"]["do-post"])
+
+    def test_uncertain_gpu_reply_recovers_slot_before_add(self):
+        self.commands("echo {n:value} > {o}", 2, gpus=1)
+        self.script("sbatch", f"""
+case "$*" in *--partition=gpu*)
+    for arg do case "$arg" in --job-name=*) echo "${{arg#*=}}" > {self.home}/name;; esac; done
+    echo lost; exit 1;;
+esac
+echo 1
+""")
+        (self.home / "queue").write_text("1 PENDING\n")
+        with self.assertRaisesRegex(Error, "uncertain"):
+            self.study.submit("o0", workers=[CPU, GPU])
+        root, = engine.batches(self.study.home)
+        with self.assertRaisesRegex(Error, "gpus"):
+            self.study.add(root.name, "o1")
+        self.assertIn("unconfirmed", self.study.collect(root.name)[root.name]["waiting"]["w0"])
+        name = (self.home / "name").read_text()
+        (self.home / "queue").write_text(f"1 PENDING\n2 PENDING {name}")
+        self.assertEqual(self.study.add(root.name, "o1")["state"], "added")
+        self.assertEqual(self.study.collect(root.name)[root.name]["workers"][1]["job"], "2")
+        self.assertEqual(self.end(root.name)["unfinished"], ["w0"])
