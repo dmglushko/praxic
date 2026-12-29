@@ -248,8 +248,8 @@ coordination across all writers.
 
 A delayed directory listing and launcher lookup let a reader report success
 and archive an idle worker's pool. Put the process identity in the manifest.
-Keep batch format 5 because workers need no new settings. For older pools
-refuse changes if neither scheduler nor process ownership is visible. An
+Include it with mixed workers in format 6 so studies only drain once.
+Refuse changes if neither scheduler nor process ownership is visible. An
 empty directory cannot prove death. Require complete option names because
 `--c` once authorized `--confirm-ended`. Keep the low-level graph out of
 active pool edits and stop read-only edits before storing bytes. Revisit
@@ -498,12 +498,19 @@ Remove an entry when it is decided, and add a decision if it needs one.
   when we can record each binding and output port in the same transaction
   as reuse, including imports, with clear retention rules for `clean` and
   missing bytes after `drop`. Until then use `save` before rerunning.
-- **Worker placement and interruption** (2026-12-29). A small worker can
-  reject a request a larger one could run. Large requests may also wait for
-  many smaller ones to finish. Mixed worker sizes are planned and launch
-  order is open. Use equal workers and separate time-sensitive large jobs.
-  Revisit fairness with mixed pools. A hard loss of the runner or node can
-  also leave incomplete execution evidence. Inspect the remaining logs and
+- **Requeued Slurm workers** (2026-12-30). Two rare cases remain when Slurm
+  restarts a job under the same ID. Praxic can read the older registration, so
+  a worker that ended shows as `working` or `restarting` and `add` accepts work
+  for it. A replacement that queued for more than ten minutes can also count as
+  lost until its first heartbeat, so a waiting CPU job may leave early. Neither
+  loses a finished result. Consider a start time in each registration, and
+  start the ten minutes when the job is running again. It can wait until we see
+  requeues on a real cluster. Until then collect and submit unfinished work again.
+- **Worker placement and interruption** (2026-12-29). Large requests can
+  still wait for many smaller ones to finish. Separate time-sensitive
+  large jobs. Revisit fairness if workflow R50's preference for GPU work falls short.
+  A hard loss of the runner or node can also leave incomplete execution
+  evidence. Inspect the remaining logs and
   scheduler accounting until the need for separate attempt records is clear.
 - **Slow scheduler polls** (2026-12-29). A slow queue reply held the study
   lock until another client timed out. Moving the call would require

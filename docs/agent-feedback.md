@@ -322,6 +322,19 @@ installed `7c4bc26`. Times below are approximate seconds since opening the guide
 | 29 Dec, independent workflow reviewer and implementer, probes | One large batch delayed additions. The text of a poll with 200 successful additions was too long to scan. | Rotating queues let the added command take the second slot on one core. The 200-addition report fit in fewer than 20 lines, with individual reports available by ID. |
 | 29 Dec, independent workflow reviewer and implementer, recheck | Collecting a parent changed how a retry described its input. Old archives interrupted collection and blocked children repeated a failure notice. | Retries compare the published bytes. Archives without a pool use their batch name. Each independent failure gets one notice. Queued additions now fit in a short summary. |
 
+### Different workers in one pool
+
+| Date and source | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 29 Dec, workflow implementer, probe | An idle CPU worker closed admission while a pending GPU job could still take an addition. A CPU worker waiting to post-process stayed after the GPU job timed out. | Jobs now retire individually. Collection shares terminal scheduler outcomes with waiting workers. Both controlled interleavings passed with Slurm stand-ins. |
+| 29 Dec, workflow implementer, guide example | The mesh, solve and post-processing commands recorded their visible devices. | One submission printed `-1`, `7`, `-1` for the steps with simulated device 7. No cluster or real GPU was used. |
+| 29 Dec, workflow implementer, stale listing probe | Hiding a departure at entry 1 hid the accepted addition at entry 2 from collection. | Collection checks for additions beyond a missing entry and stops before archival. A retry recovered the unfinished operation. |
+| 29 Dec, independent reviewer and implementer, probes | A requeued slot looked dead, an absence probe could turn success into failure, and short CPU work starved GPU solves. | Prefer live registrations, retry publication and let cores drain for ready GPU work. Controlled regressions passed. |
+| 29 Dec, workflow implementer, CLI probe | 200 pending commands repeated the same advice. | Text groups the cause once. JSON still explains each command. The shortened guide example printed `mesh` and `7` with Slurm stand-ins. |
+| 29 Dec, independent reviewer and implementer, recheck | A dead incarnation hid a requeued worker. A probe left behind crashed takeover. A peer's GPU claim kept spare cores idle. | Each worker ID now has its own lease. Takeover tolerates probe directories and only unclaimed GPU requests hold capacity. A retry after GPU timeout reused the finished mesh. |
+| 29 Dec, independent reviewer and implementer, timing probe | One GPU job held back 60 short commands behind a long one. At ten seconds 32 commands lacked results in the local reproduction. | With holds limited to CPU work another live kind can run, all results arrived in 8.49 seconds on one job, versus 8.45 seconds on main. |
+| 30 Dec, cluster operator | Wanted to know if a mixed worker could check the queue. | A compute job ran `squeue` in 6 ms. Testing a full mixed pool on the cluster remains open. |
+
 ## Poisson studies, 29 December 2026
 
 | Date and role | What the agent expected and what happened | Outcome |

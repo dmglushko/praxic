@@ -109,6 +109,15 @@ def _attempts(r, limit=None):
             yield f"  {_activity(name, pending[name])}"
 
 
+def _workers(info):
+    for row in info.get("workers", []):
+        yield (f"  Kind {row['kind']} ({row['partition'] or 'default'}), job {row['job'] or '?'} "
+               f"{row['state']}, {row['nodes']} nodes, {row['cores']} cores, "
+               f"{row['memory']} MiB, {row['gpus']} GPUs per node, {row['minutes']} minutes")
+    for why, count in Counter(info.get("waiting", {}).values()).items():
+        yield f"  {count} operations. {why}"
+
+
 def status(r):
     yield f"{r['study']}: " + ", ".join(f"{n} {k}" for k, n in r["size"].items())
     yield from _warnings(r)
@@ -117,6 +126,7 @@ def status(r):
     for pool, info in r["pools"].items():
         state = "cancelled" if info["cancelled"] else "closed" if info["closed"] else "open"
         yield f"Pool {pool} ({state}, idle wait {info['idle_seconds']} s): " + ", ".join(info["batches"])
+        yield from _workers(info)
     for batch, states in r["operations"].items():
         counts = Counter(states.values())
         summary = ", ".join(f"{n} {state}" for state, n in sorted(counts.items()))
@@ -273,19 +283,36 @@ def _additions(report):
     yield f"Pool {report['pool']} has {len(parts)} added batches ({summary})."
     for name, part in parts.items():
         if part["failed"] or part["blocked"] or "stopped" in part:
-            yield from plain({name: part})
+            yield from collect({name: part})
+        elif "waiting" in part:
+            yield from _workers(part)
 
 
 def collect(reports):
     for batch, report in reports.items():
         if "logs" in report:
-            logs = {name: paths or "No command log was created" for name, paths in report["logs"].items()}
-            report = {**report, "logs": logs}
-        summary = {k: v for k, v in report.items() if k not in ("additions", "batches")}
+            logs = report["logs"]
+            missing = sum(not paths for paths in logs.values())
+            if missing > _FEW:
+                report = {**report, "logs": {n: paths for n, paths in logs.items() if paths},
+                          "operations without command logs": missing}
+            else:
+                report = {**report, "logs": {n: paths or "No command log was created" for n, paths in logs.items()}}
+        summary = {k: v for k, v in report.items() if k not in ("additions", "batches", "workers", "waiting")}
+        if summary.get("pool") == batch:
+            summary.pop("pool")
+        if report.get("workers"):
+            summary.pop("job_ids", None)
+            listed = {row["job"]: row["state"] for row in report["workers"]}
+            if all(listed.get(job) == state for job, state in summary.get("jobs", {}).items()):
+                summary.pop("jobs", None)
         if len(report.get("operations", {})) > _FEW:
             summary.pop("ran", None)
+            if report.get("running"):
+                summary.pop("unfinished", None)
             summary["operations"] = dict(Counter(report["operations"].values()))
         yield from plain({batch: summary})
+        yield from _workers(report)
         yield from _additions(report)
 
 

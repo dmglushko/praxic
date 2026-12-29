@@ -96,13 +96,11 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## Running work
 
-- **Batch format 5** records individual imports and delivered failures. Earlier
-  format 5 batches still work. If the owner is invisible, retry after files
-  appear. Recover only after verifying termination. Drain older formats and
-  collect notices with their original version before switching.
-- **Progress is a snapshot.** A remote claim looks live for up to one
-  heartbeat lease after a worker disappears. Clock skew and delayed listings
-  can affect it. Poll `collect BATCH` on the submitting host for scheduler state. The final check for
+- **Batch format 6** records ownership, job sizes and departures. Finish active
+  batches and collect outstanding reports with the version that submitted
+  them before updating. Named archived reports remain readable with `collect ID`.
+- **Progress is a snapshot.** A remote claim can look live after a worker
+  disappears. Poll `collect BATCH` for scheduler state. The final check for
   missing publications has been tested with simulated stale listings only.
   It depends on atomic exclusive creation and a scheduler that reports
   active jobs. Retry if the collector reports a stale listing.
@@ -168,8 +166,14 @@ limits on CPUs, memory and concurrent jobs per user.
   node per command, a certain host, or the node that holds an earlier output.
 - **Slurm job arrays** cannot be submitted. Use `submit --jobs N` to run a
   batch with several workers.
-- **Different job sizes** need separate submissions. Every job of one `submit`
-  has the same size.
+- **Mixed pools can spend GPU time waiting for inputs.** Workers keep
+  capacity for downstream work and failover. They cannot predict queue
+  delays or preempt smaller commands. Split costly stages if necessary.
+  Without working `squeue` on compute nodes an unseen job can keep
+  dependents waiting until walltime. Poll `collect` from the login host.
+  A stale remote heartbeat can also cause a spare to leave before a
+  requeue becomes visible. Collect and resubmit unfinished targets.
+  Only Slurm stand-ins have tested mixed pools.
 - **Partition memory limits** are not checked before submission. Compare
   `--mem-per-cpu` from `submit --dry-run` with the site limit. An unfamiliar refusal
   can leave the batch unconfirmed. [Resolve the batch and revise the

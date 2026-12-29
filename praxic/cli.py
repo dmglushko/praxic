@@ -39,6 +39,24 @@ def _json(text):
         raise Error(f"{text!r} is not JSON. Quote texts twice, like '\"text\"'") from None
 
 
+def _worker(value):
+    example = "Use --worker cores=4,gpus=1 or a JSON object with quoted keys. Values with commas need JSON"
+    if value.lstrip().startswith("{"):
+        try:
+            return json.loads(value)
+        except ValueError:
+            raise Error(example) from None
+    options = {}
+    for pair in value.split(","):
+        key, mark, raw = pair.partition("=")
+        if not mark or not key or not raw or key in options:
+            raise Error(example)
+        if key in ("cores", "memory", "nodes", "gpus", "minutes", "jobs") and raw.isdecimal():
+            raw = int(raw)
+        options[key] = raw
+    return options
+
+
 def _files(items):
     """``a`` stands for ``a=a``, and ``a=`` for no file."""
     return {k: (v if mark else k) or None for k, mark, v in (i.partition("=") for i in items or ())}
@@ -196,11 +214,14 @@ def _parser():
             *a.names, jobs=a.jobs, minutes=a.minutes, cores=a.cores, memory=a.memory, gpus=a.gpus, fresh=a.fresh,
             dry_run=a.dry_run,
             idle_seconds=a.idle_seconds, nodes=a.nodes, partition=a.partition, account=a.account, qos=a.qos,
-            constraint=a.constraint, python=a.python, extra=a.extra or ()),
+            constraint=a.constraint, python=a.python, extra=a.extra,
+            workers=[_worker(w) for w in a.worker] if a.worker else None),
         "Bring results up to date on Slurm", names, idle,
         arg("--dry-run", action="store_true", help="preview allocation and sbatch arguments from collected results. Real submission collects first"),
         arg("--fresh", action="store_true", help="run named results again, even if current"),
-        arg("--jobs", type=int, default=1), arg("--minutes", type=int, default=60),
+        arg("--worker", action="append", metavar="OPTIONS",
+            help="repeat for different job sizes, e.g. --worker cores=4,gpus=1 or JSON"),
+        arg("--jobs", type=int), arg("--minutes", type=int),
         *(arg(f"--{k}", type=int) for k in ("cores", "gpus", "nodes")),
         arg("--memory", type=int, help="MiB per node (largest request, otherwise 2048 per CPU)"),
         *(arg(f"--{k}") for k in ("partition", "account", "qos", "constraint")),

@@ -290,8 +290,8 @@ can run four independent one-core operations using 2048 MiB each at once.
 
 `submit` reserves work before calling Slurm to prevent duplicates. Workers
 stop one minute before the time limit. Save the batch ID and check it
-with `praxic --json collect BATCH`. Spare workers stay until
-the batch ends so they can take over if another one dies. That uses
+with `praxic --json collect BATCH`. Spares stay for compatible
+work so they can take over if another worker dies. That uses
 allocation, so request fewer jobs for a long tail of work. An operation whose
 workers vanish three times is reported as failed. Clean stops do not count.
 
@@ -321,7 +321,7 @@ workers vanish three times is reported as failed. Clean stops do not count.
   `praxic.open_study(".", read_only=True)`. Remote progress can lag. If the
   owner is unknown, retry when files are visible. Only after verifying all
   work stopped, use `collect POOL --confirm-ended`. It can archive a live pool.
-- Each job requests one task per node with enough cores, GPUs, and host memory
+- By default each job requests one task per node with enough cores, GPUs, and host memory
   for the largest operation (default 2048 MiB/CPU). Pass `--cores`, `--memory`
   (MiB per node), or `--extra=--exclusive` to `submit`. Multi-rank/node
   templates launch via `srun` (`cores` is per rank, `ranks` per node).
@@ -330,6 +330,45 @@ workers vanish three times is reported as failed. Clean stops do not count.
   Declare hardware expectations as inputs and verify the actual device inside
   the benchmark; use `submit RESULT --fresh --partition QUEUE` for deliberate
   repeats.
+
+### Mix CPU and GPU jobs
+
+Repeat `--worker` for each kind. This empty-study example copies a mesh
+label and records the solver's visible GPU. Adjust the partitions first.
+
+```bash
+praxic init
+praxic template prepare "sh -c 'echo mesh > {o}'" -o o -r memory=3000
+praxic use prepare -o o=mesh
+praxic template solve "sh -c 'cat {x:path} > {o}; echo \$CUDA_VISIBLE_DEVICES >> {o}'" -o o -r gpus=1
+praxic use solve -i x=mesh -o o=solution
+praxic template inspect "cp {x:path} {o}" -o o -r memory=3000
+praxic use inspect -i x=solution -o o=post
+praxic submit post --worker cores=2,memory=4096,partition=cpu \
+                   --worker cores=1,memory=2048,gpus=1,partition=gpu,minutes=5
+praxic --json collect BATCH   # use the printed ID and repeat until running is false
+praxic read post
+```
+
+With local Slurm stand-ins and simulated device 7, this printed `mesh`
+and `7`. In Python use `study.submit("post", workers=[dict(cores=2,
+memory=4096, partition="cpu"), dict(memory=2048, gpus=1, partition="gpu",
+minutes=5)])`.
+
+- Each kind defaults to one job, one node, one core, 2048 MiB per core,
+  zero GPUs and 60 minutes. Put job options including `jobs`, `account`
+  and `qos` inside each kind. For lists like `extra` or values containing
+  commas, pass a JSON object instead. Keep `--fresh` and `--idle-seconds`
+  outside. Each command must fit a single job.
+- A GPU job can spend its entire allocation waiting for a mesh. To avoid
+  that cost, finish and collect the mesh before submitting the solve.
+  In mixed pools a ready GPU command can take priority for cores, memory
+  and whole-job use. This only defers CPU work another live kind can run.
+  With zero idle time GPU jobs can leave when CPU workers cover all remaining
+  work.
+- Check `workers` and `waiting` in collection or under `pools[POOL]` in
+  JSON status. Kinds follow request order. If submission stops halfway,
+  collect the pool and resolve any uncertain reply before retrying.
 
 ### Give a running pool more work
 
@@ -352,14 +391,16 @@ terminal. In Python, use `study.submit(..., idle_seconds=120)["pool"]`,
 `study.add(pool, "fine")` and `study.close_pool(pool)`.
 
 - **By default workers leave when the work runs out**, so you can only add
-  while something is running or pending. `--idle-seconds` makes them wait,
-  which uses allocation and cannot extend the time limit. The first worker
-  whose wait expires closes the pool for all. On network filesystems, workers
-  may see an addition only after 30 to 60 seconds, so avoid short waits.
+  while something is running or pending. A positive `--idle-seconds` keeps
+  every worker until all accepted work finishes, then starts the wait.
+  You pay for GPUs through CPU-only work and the wait. Use zero to allow
+  early departures. Walltime still applies. Network filesystems can delay
+  pickup by 30 to 60 seconds, so avoid short waits.
 - **Collect a parent before adding its child.** Once you have collected an
   operation, you can also correct its input and add it again while others run.
 - `add` answers `already queued` for a repeated request and `current` if
-  nothing needs running. An operation must fit the pool's worker size.
+  nothing needs running. Each operation must fit a live or pending job.
+  Retry if a worker left during admission.
 - In `collect POOL`, operation lists cover the initial batch. Each entry under
   `additions` has its own `running`, `succeeded` and lists, as in `collect POOL.1`.
   If workers stop early, resubmit the `unfinished` targets.

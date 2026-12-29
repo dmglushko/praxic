@@ -891,24 +891,27 @@ class Study(Graph):
                           if (op := self.producer(key))}
         return self.batches.settle(self._import, operations)
 
-    def submit(self, *targets, jobs=1, fresh=False, partition=None, idle_seconds=0,
-               dry_run=False, **allocation):
+    def submit(self, *targets, workers=None, fresh=False, idle_seconds=0, dry_run=False, **allocation):
         """Run on Slurm. The project must be on a filesystem the nodes share.
 
         Each job is a worker that takes operations until none are left. Call
-        ``collect`` for the results. With ``dry_run=True``, show the requests
-        based on collected results without reserving work or calling Slurm.
+        ``collect`` for the results. Pass job options directly for automatic
+        sizing or give explicit sizes, e.g. workers=[dict(cores=4), dict(gpus=1)].
+        Preview requests from collected results with dry_run=True.
         """
         _check_idle(idle_seconds)
-        slurm.check_extra(allocation.get("extra", ()))
+        profiles = slurm.profiles(workers, **allocation)
+        gpu = [p for p in profiles if workers is None or p.get("gpus")]
+        partition = sorted({name for p in gpu for name in p["partition"].split(",")}) if all(
+            p.get("partition") for p in gpu) else []
         if dry_run:
             plan = self._plan(*targets, fresh=fresh)
             report = {"dry_run": True, **self._plan_report(plan), "requests": [],
                       "basis": "Collected results only. Actual submission collects first and may skip or refuse work."}
             if plan["run"]:
                 tasks, _, _ = self._tasks(plan, dry_run=True)
-                report["requests"] = slurm.requests(self.home / "batches" / "<POOL>", tasks,
-                                                    jobs=jobs, partition=partition, **allocation)
+                report["requests"], _ = slurm.requests(
+                    self.home / "batches" / "<POOL>", tasks, profiles=profiles, automatic=workers is None)
             return report
         with ExitStack() as submitting:
             with self._batch_lock():
@@ -921,7 +924,7 @@ class Study(Graph):
                     return report
                 batch = self._batch(plan, partition=partition, idle_seconds=idle_seconds)
                 submitting.enter_context(self.batches.submission(batch))
-            ids = self.batches.submit(batch, jobs=jobs, partition=partition, **allocation)
+            ids = self.batches.submit(batch, profiles=profiles, automatic=workers is None)
         return {**report, "batch": batch.name, "pool": batch.name,
                 "operations": [op["name"] for op in plan["run"]], "jobs": ids}
 
@@ -954,13 +957,8 @@ class Study(Graph):
             self._restore_inputs(targets)
             if not names:
                 return {**report, "state": "current"}
-            for task in tasks:
-                need = engine.per_node(task["resources"])
-                for key, have in capacity.items():
-                    if need[key] > have:
-                        raise Error(f"{task['name']} needs {need[key]} {key}, but pool {pool} has {have}. "
-                                    "Use praxic submit with larger workers")
-        number = len(parts)
+            engine.check_fit(tasks, capacity)
+        number = parts.next_slot
         folder = engine.addition(root, number)
         self._write_batch(plan, commands, partition, folder=folder)
         self.batches.admit(root, folder, number)
@@ -970,17 +968,19 @@ class Study(Graph):
         """A queue choice cannot tell us whether two measurements are comparable."""
         if not partition:
             return
+        if isinstance(partition, str):
+            partition = [partition]
         other = {}
         for name in names:
             run = self.run_of(name)
             if run and run["facts"].get("gpus"):
                 where = run["facts"].get("partition")
-                if where != partition:
+                if where not in partition:
                     other.setdefault(where or "unknown", []).append(name)
         if other:
             report.setdefault("warnings", []).extend(
                 f"Using GPU results from partition {where} for {', '.join(outputs)}. "
-                f"Requesting {partition} only places new work. For timings, declare the GPU "
+                f"Requesting {', '.join(partition)} only places new work. For timings, declare the GPU "
                 "model, slice and repeat as inputs or submit a named result with --fresh."
                 for where, outputs in other.items()
             )

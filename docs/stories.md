@@ -68,3 +68,12 @@ adds a follow-up while the others run. A second agent inspects progress
 from another host. After the workers leave, the first agent checks whether
 the entire pool succeeded, including the follow-up. Only then does it check
 the named results and save them for review.
+
+## Prepare a mesh, solve and post-process in one pool (2026-12-29)
+
+I declare a mesh generator, a GPU solve and CPU post-processing once.
+I ask for CPU and GPU jobs in different partitions. The GPU job starts
+first. It waits for the mesh. The CPU job stays for post-processing while
+the solve runs. I collect the final result and check which job ran each
+step. If the GPU job ran out of time, I want to see that and submit the
+same target with more time, keeping the mesh.
