@@ -77,6 +77,14 @@ class _Command(argparse.ArgumentParser):
             self._nested = False
 
 
+def _announce(pool, seconds):
+    try:
+        print(f"Pool {pool} will wait {seconds} s for additions after work finishes.",
+              file=sys.stderr, flush=True)
+    except BrokenPipeError:
+        pass  # Keep the worker alive if the reader leaves.
+
+
 def _parser():
     parser = argparse.ArgumentParser(
         prog="praxic", description="One graph of data and operations for computational research."
@@ -177,15 +185,17 @@ def _parser():
     add("plan", lambda s, a: s.plan(*a.names, fresh=a.fresh),
         "Show what would run, without running it", names,
         arg("--fresh", action="store_true", help="as for run"))
-    add("run", lambda s, a: s.run(*a.names, fresh=a.fresh, cores=a.cores, memory=a.memory),
-        "Bring results up to date. Named ones also get deleted bytes back", names,
+    idle = arg("--idle-seconds", type=int, default=0, help="wait for additions after finishing work")
+    add("run", lambda s, a: s.run(*a.names, fresh=a.fresh, cores=a.cores, memory=a.memory,
+                                  idle_seconds=a.idle_seconds, _announce=_announce),
+        "Bring results up to date. Named ones also get deleted bytes back", names, idle,
         arg("--fresh", action="store_true", help="do not reuse a result for these"),
         arg("--cores", type=int), arg("--memory", type=int, help="MiB"))
     add("submit", lambda s, a: s.submit(
             *a.names, jobs=a.jobs, minutes=a.minutes, cores=a.cores, memory=a.memory, gpus=a.gpus, fresh=a.fresh,
-            nodes=a.nodes, partition=a.partition, account=a.account, qos=a.qos,
+            idle_seconds=a.idle_seconds, nodes=a.nodes, partition=a.partition, account=a.account, qos=a.qos,
             constraint=a.constraint, python=a.python, extra=a.extra or ()),
-        "Bring results up to date on Slurm", names,
+        "Bring results up to date on Slurm", names, idle,
         arg("--fresh", action="store_true", help="run named results again, even if current"),
         arg("--jobs", type=int, default=1), arg("--minutes", type=int, default=60),
         *(arg(f"--{k}", type=int) for k in ("cores", "gpus", "nodes")),
@@ -193,11 +203,15 @@ def _parser():
         *(arg(f"--{k}") for k in ("partition", "account", "qos", "constraint")),
         arg("--python", help="interpreter on the nodes"),
         arg("--extra", action="append", help="another sbatch option, like --extra=--exclusive"))
+    add("add", lambda s, a: s.add(a.pool, *a.names, fresh=a.fresh),
+        "Give an existing worker pool more work", arg("pool"), arg("names", nargs="+"),
+        arg("--fresh", action="store_true", help="repeat named results even if current"))
+    add("close", lambda s, a: s.close_pool(a.pool), "Finish accepted work and stop waiting", arg("pool"))
     add("collect", lambda s, a: s.collect(a.batch, confirm_ended=a.confirm_ended),
         "Import results. Exit 1 while work remains or if anything failed",
         arg("batch", nargs="?", help="one batch, including a previously collected one"),
         arg("--confirm-ended", action="store_true",
-            help="resolve a lost submission reply after checking that no job can still run"))
+            help="override stale accounting or a lost reply after checking that no job can still run"))
     add("cancel", lambda s, a: s.cancel(a.batch), "Stop submitted work", arg("batch"))
     add("check", lambda s, a: s.check(*a.names, levels=a.levels),
         "Say which results are up to date, and why not. Exits with 1 if any is not", names, levels)
@@ -269,11 +283,15 @@ def _view(study, a):
 
 def _unhappy(args, result):
     """Whether a script should stop here."""
+    def incomplete(report):
+        return any(r["failed"] or r["blocked"] or r["unfinished"]
+                   for r in (report, *report.get("additions", {}).values()))
+
     match args.command:
         case "run":
-            return bool(result["failed"] or result["blocked"] or result["unfinished"])
+            return incomplete(result)
         case "collect":
-            return any(r["failed"] or r["blocked"] or r["unfinished"] or r["running"]
+            return any(incomplete(r) or r["running"]
                        for r in result.values())
         case "check":
             return not result["current"]

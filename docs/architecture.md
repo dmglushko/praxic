@@ -10,6 +10,7 @@ promise to the other modules lives next to their code, along with their goals
 | `study.py` | Templates, judgments, planning, reuse and import of results |
 | `sweep.py` | Matching operations as rows with optional JSON fields |
 | `workflow/engine.py` | Workers, and the files of a batch |
+| `workflow/runner.py` | Launch commands and stop them if their worker dies |
 | `workflow/batches.py` | The life of a batch: reservation, collection, archive and reports |
 | `workflow/slurm.py` | Starts workers with `sbatch` and finds their jobs again |
 | `lean.py`, `Inspect.lean` | Results into Lean, theorems into the graph |
@@ -51,48 +52,123 @@ results that may fit, and a worker reuses one instead of running a command.
 
 ## The workflow manager
 
-A batch is a directory under `.praxic/batches` with the commands, and one file
-per claim and result. Workers create these files with a hard link, which is
-atomic and also works on network filesystems. They never open the database.
+Each directory under `.praxic/batches` is a pool and its first batch.
+A batch holds the commands and one file per claim and result. Workers
+create these files with a hard link, which is atomic and also works on
+network filesystems. They never open the database.
 
 The manifest stores a batch format, separate from the study format. Raise it
 with any new setting, so that a worker which would ignore the setting stops.
 
-A worker owns cores, memory and GPUs. It takes ready commands that fit, stages
-their inputs in a new directory, pins them to cores and saves the outputs. A
-heartbeat shows that it is alive. When it stops, others take over its commands.
-This is safe because a command only touches its own directory. After three lost
-workers a command counts as failed. Failed commands are not repeated by
-themselves, and only what depends on them is blocked.
+A pool's `entries/1`, `entries/2` and so on are write-once hard links.
+Each links either the manifest of `additions/POOL.N` or an empty JSON
+object that closes the pool. Clients stage a complete batch under the
+study lock. The manifest appears last. If the client dies, the next
+writer retries that link or discards the staging directory if close
+won. A directory without a manifest can be reused. Only the submitting
+host stages additions. Recovery accepts equal bytes after a copy loses
+hard links. If recovery fails, `names.json` still identifies the operations
+to reserve. Affected pools need attention. Other named work and local
+completion can continue.
+A worker can close only the next slot after the prefix it processed.
+If it loses, it reads the winner, retrying cached misses. Explicit close
+ends admission but leaves the queues running. Cancel stops the workers.
+
+Each worker checks the next entry during its ordinary polls. It keeps
+a queue for each unfinished batch. The queues share its runner, heartbeat
+and free resources. They have separate dependency graphs, reuse tables,
+claims, results and logs. A worker resumes after the last batch to
+receive resources on the previous pass. A spare waits for all queues to finish before
+starting its idle timer. A deadline or job stop can end that wait at any
+point. All directories stay in place until the pool ends.
+
+Workers group ready commands by resource request. A full worker skips the
+queue, and a request that cannot fit for now lets it skip that entire group.
+Completion wakes the scheduler. It polls shared files for other workers,
+cancellation and lost claims. Results are flushed to disk before publication.
+Claims only need atomic publication. A clean exit releases a claim.
+Only workers that disappear count towards the three losses.
+Spare workers wait for the remaining work or the end of their allocation.
+Before taking over, a worker checks again for a published result. A failure
+blocks only its descendants.
+
+One runner process per worker starts commands in new sessions. It watches a
+pipe that closes if the worker dies, and ends command groups before exiting.
+A local takeover waits for that runner too. The runner starts a shell that
+waits on a pipe. After sending its PID and start time to the worker, the
+runner writes a fixed exec instruction to the pipe. Arguments travel as
+separate words and never become shell source. An early runner death closes
+the pipe. A later one lets the worker identify and stop the process group.
+
+Linux abstract socket names keep one user's local workers from using the
+same GPU identifier at once. Before claiming a command the worker tries
+to reserve all its devices. If it cannot, it releases any partial reservation
+and checks other work. The runner receives copies of the sockets so the
+reservation survives worker death until cleanup. Slurm controls placement
+across its jobs. Ranks can run outside the launcher's process group, so
+termination goes to the launcher first even when its runner dies.
 
 `run` is one worker in the calling process. `submit` starts workers in Slurm jobs.
 `collect` imports results into the database. Importing twice is harmless, and a
-late result does not replace one that fits the graph better.
+late result does not replace one that fits the graph better. A poll reads
+one manifest and one listing of results per selected batch. The graph binds
+them in one transaction. When two results fit equally well the later graph
+record wins, even on a repeated poll of an older batch. Status reads the
+same publications and worker claims without importing or querying Slurm.
 
 On the submitting host, a file lock in the study covers changes to the set of
-batches, including the interval before Slurm returns job IDs. A local launcher
+batches. A submitter locks its manifest before releasing the study lock.
+While it waits for Slurm, collectors may import results but cannot recover
+IDs or archive that batch. Process exit releases the manifest lock. A local launcher
 registers its PID and Linux process start time before releasing the lock
-and reacquires the lock to import. An exited worker or launcher no longer
-owns its batch, even if its parent has yet to reap it or its PID is reused.
-Workers never need this lock. Active batches own their operation names,
-including operations that share a command.
+and reacquires the lock to import. A runner still cleaning up after a dead
+worker keeps the batch active. Collection checks again after up to 250 ms.
+An exited process no longer owns its batch, even before its parent reaps
+it or after the kernel reuses its PID.
+Workers never need this lock. Once submission is settled, the collector
+commits the graph before replacing each batch's `imported.json`. This
+snapshot contains the cumulative report and the operation names that
+can be used again. It includes twins with the command that supplied them.
+Later polls skip those names at import and merge their saved outcomes
+into the report. An interrupted update can repeat the import safely.
+The batch directory name in each run origin distinguishes successive
+runs of the same operation.
 
 Before each `sbatch` call the submitter publishes the job name, its slot
 in the job ID list and the requested memory and cores per node.
 The next slot is not started until that ID is saved.
 After a crash, a missing ID keeps the batch open. Collection takes one
 queue snapshot for all selected batches before moving any of them and
-consults accounting for an unresolved name that has left the queue.
+consults accounting for unresolved names and known IDs missing from the
+queue. Array elements and heterogeneous components share the parent ID.
+An active accounting record keeps its reservation unless the researcher
+confirms the job has ended. A visible queue entry always keeps it.
 After a definite refusal partway through a batch, `refused.json` keeps
 the request for the final report without reserving another job.
 
-Collection writes the final report and renames an ended batch into
-`.praxic/history`. Looking up its ID reads that report without importing again.
-Before moving a failed or incomplete batch, create an `unreported` file
-inside it. The next collector also looks up marked archives.
-Remove a marker when the Python call delivers its outcome or the CLI has
-flushed its report or error. Successful local runs discard their batches. Logs are separate from the
-graph, so cleaning unused runs does not erase the logs.
+Collection writes the final report, including each addition's own report,
+and renames an ended pool into `.praxic/history`. Looking up its ID reads
+that report without importing again.
+A pool's `delivered.json` records which batch, operation and failure
+state reached a caller. The CLI merges these keys under the study lock
+after flushing, even if another collector has since archived the pool.
+A named addition only acknowledges its own problems. Automatic collection
+checks undelivered outcomes. Explicit reports retain every failure.
+Before moving a pool with undelivered problems, create
+`.praxic/unreported/POOL`. Only markers with archived reports count.
+Remove the marker when all problems in that archive have been delivered.
+If an interrupted archive is retried and all results have arrived, remove
+the obsolete marker before the rename. Successful local runs also keep archives.
+Logs are separate from the graph, so cleaning unused runs does not erase
+archived logs.
+
+A final Slurm collection checks each apparently missing result with an
+exclusive directory creation at its exact path. This cannot replace a
+worker's file. A conflict with an unseen file stops archival for a later
+poll. Only the collector creates directories there, so it can also recognize
+and remove an empty probe left by an interrupted poll. A damaged result
+counts as a failed operation. Import intact results and archive the damaged
+file with the failure report when workers have ended.
 
 ## Lean
 

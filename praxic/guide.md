@@ -109,7 +109,11 @@ reruns unless the program actually cares about the name:
   a whole number from an input. Changing `cores`, `gpus`, `nodes`, or `ranks`
   invalidates results because the program can observe them; memory and time
   limits do not. Local runs only see GPUs explicitly offered via
-  `CUDA_VISIBLE_DEVICES`.
+  `CUDA_VISIBLE_DEVICES`. Your local runs share these devices across studies:
+  while one is busy, its operation stays queued and CPU work continues.
+- **MPI:** several ranks start through `srun` on Slurm. On one machine without
+  Slurm they need `mpiexec` and `taskset` on the search path. Let one rank
+  write each output.
 - **Memory sizing:** `max_process_rss_mib` in `praxic show` is the peak of a
   single process, not the simultaneous total of a parallel build. Size parallel
   builds from a standalone test run with headroom (e.g. via `sacct` on Slurm).
@@ -253,15 +257,30 @@ praxic collect
 `submit` reserves operations on the login host before talking to Slurm so
 concurrent clients cannot duplicate work, and each worker job pulls operations
 until none remain (stopping one minute before the time limit). Save the batch
-ID and check it with `praxic --json collect BATCH`.
+ID and check it with `praxic --json collect BATCH`. Spare workers stay until
+the batch ends so they can take over if another one dies. That uses
+allocation, so request fewer jobs for a long tail of work. An operation whose
+workers vanish three times is reported as failed. Clean stops do not count.
 
 - Exit codes: `0` = all reported batches succeeded; `1` = still running or has
   `failed`, `blocked`, or `unfinished` operations; `2` = command error.
   Always check `failed`, `blocked`, and `unfinished` even when Slurm reports
   `COMPLETED`.
-- Finished and failed batches archive logs and `report.json` under
-  `.praxic/history/BATCH`. `run` and `submit` auto-collect and stop if an
-  earlier batch ended with problems.
+- `praxic status`, also from another terminal, counts the work of local and
+  Slurm batches and names failed operations. `--json` lists each operation as
+  `queued`, `running`, `finished`, `failed`, `blocked` or `unfinished`. It only
+  reads files. `collect` also asks Slurm and imports finished results.
+- Finished and failed batches, also local ones, archive full logs and
+  `report.json` under `.praxic/history/BATCH`. For failures, `logs` names the
+  files and `executions` has the exit status, timing and host. For successful
+  runs, use `praxic show RESULT`.
+- `run` and `submit` auto-collect and stop once for a new failure or an
+  uncertain submission. With targets, only problems those targets depend on
+  stop them. Others give a warning until you `collect` them.
+- `praxic cancel BATCH` stops a local run or Slurm jobs. Poll until it ends.
+  Finished results are kept.
+- A damaged result file is reported as a failure and stays in the archive.
+  Close and collect the pool, then rerun that operation.
 - The study directory must be on shared storage visible at the same path on
   compute nodes. Use one login host per study.
 - Each job requests one task per node with enough cores, GPUs, and host memory
@@ -273,6 +292,39 @@ ID and check it with `praxic --json collect BATCH`.
   Declare hardware expectations as inputs and verify the actual device inside
   the benchmark; use `submit RESULT --fresh --partition QUEUE` for deliberate
   repeats.
+
+### Give a running pool more work
+
+A pool is the local worker of one `run` or the jobs of one `submit`, and its
+ID is the first batch ID. When a result tells you what to compute next, give
+that to the same jobs instead of waiting in the queue again:
+
+```bash
+praxic submit coarse --cores 4 --idle-seconds 120   # copy the ID into POOL
+praxic --json collect "$POOL"    # repeat until coarse is finished
+praxic read coarse
+# Declare fine here, or change the input of a collected operation.
+praxic add "$POOL" fine
+praxic close "$POOL"             # no more additions, accepted work continues
+praxic --json collect "$POOL"    # repeat until running is false
+```
+
+For `praxic run coarse --idle-seconds 120`, use the same commands in another
+terminal. In Python, use `study.submit(..., idle_seconds=120)["pool"]`,
+`study.add(pool, "fine")` and `study.close_pool(pool)`.
+
+- **By default workers leave when the work runs out**, so you can only add
+  while something is running or pending. `--idle-seconds` makes them wait,
+  which uses allocation and cannot extend the time limit. The first worker
+  whose wait expires closes the pool for all. On network filesystems, workers
+  may see an addition only after 30 to 60 seconds, so avoid short waits.
+- **Collect a parent before adding its child.** Once you have collected an
+  operation, you can also correct its input and add it again while others run.
+- `add` answers `already queued` for a repeated request and `current` if
+  nothing needs running. An operation must fit the pool's worker size.
+- In `collect POOL`, each addition has its own report under `additions`. Use
+  `collect POOL.1` for one of them. If the jobs end early, it lists what is
+  `unfinished`. Submit those targets again.
 
 ### Collect, check and save in one process
 
@@ -307,7 +359,8 @@ before submitting.
   ambiguous output, Praxic keeps the batch `unconfirmed` rather than guessing
   and risking duplicate cluster jobs. Check the job name in `squeue` / `sacct`,
   retry `collect`, and only once you are certain no job can still run, release
-  the reservation with `praxic collect BATCH --confirm-ended`.
+  the reservation with `praxic collect BATCH --confirm-ended`. This also
+  overrides accounting that still says `RUNNING` after a job has left the queue.
 
 ### Using modules
 
@@ -326,8 +379,8 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
 - `praxic drop NAME...` deletes result bytes while keeping their graph nodes;
   `praxic clean` removes unreferenced earlier runs. Finish collecting all
   batches before `drop` or `clean`.
-- In Python, finish `with study.edit():` before calling `run`, `submit`,
-  `collect`, `cancel`, `clean`, or `drop`, because a database rollback cannot
+- In Python, finish `with study.edit():` before calling `run`, `submit`, `add`,
+  `close_pool`, `collect`, `cancel`, `clean`, or `drop`, because a database rollback cannot
   undo filesystem changes or cluster jobs.
 - `praxic path NAME` prints the path to a checked copy (useful for sampling
   large files with `head`).

@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from praxic import Error, open_study
-from praxic.workflow import engine
+from praxic.workflow import engine, runner
 from tests.workflow.helpers import SOURCE, EngineCase, SlurmCase
 
 
@@ -94,7 +94,9 @@ class Workers(EngineCase):
             time.sleep(0.005)
         worker.send_signal(signal.SIGTERM)
         self.assertEqual(worker.wait(10), 0)
-        self.assertEqual(list((batch / "claims").iterdir()), [])
+        # A graceful preemption releases the claim but still counts as a start.
+        claim = json.loads((batch / "claims" / "0.0").read_text())
+        self.assertTrue(json.loads((batch / "workers" / claim["id"]).read_text())["left"])
         self.assertEqual(engine.results(batch), {})
 
     def test_no_second_run_while_a_batch_works_on_it(self):
@@ -132,7 +134,7 @@ class Workers(EngineCase):
     def test_a_dead_unreaped_launcher_cannot_reserve_a_batch(self):
         self.commands("echo ok > {o}", 1)
         batch = self.batch()
-        code = "import sys; from praxic.workflow import engine; engine.register_launcher(sys.argv[1])"
+        code = "import sys; from praxic.workflow import engine, runner; engine.register_launcher(sys.argv[1])"
         with subprocess.Popen([sys.executable, "-c", code, batch]) as child:
             exited = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
             self.assertEqual(exited.si_status, 0)
@@ -227,12 +229,14 @@ class Workers(EngineCase):
         self.assertEqual(engine.results(batch)["w0"]["status"], "ran")
 
     def test_wait_falls_back_without_pidfd_open(self):
-        self.commands("echo ok > {o}", 1)
-        with mock.patch.object(engine.os, "pidfd_open", side_effect=OSError("unsupported")):
-            report = self.study.run()
-        self.assertEqual(report["failed"], {})
-        self.assertEqual(self.study.read("o0"), b"ok\n")
-        self.assertGreater(self.study.show("o0")["run"]["max_process_rss_mib"], 0)
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, read_fd)
+        self.addCleanup(os.close, write_fd)
+        with mock.patch.object(runner.os, "pidfd_open", side_effect=OSError("unsupported")):
+            process = subprocess.Popen(["true"], start_new_session=True)
+            usage = runner._wait(process, time.monotonic() + 10, read_fd, False)
+        self.assertEqual(process.returncode, 0)
+        self.assertGreater(usage["peak"], 0)
 
 
 class Slurm(SlurmCase):
@@ -274,7 +278,8 @@ class Slurm(SlurmCase):
         def while_planning(plan):
             # The first client checked for live batches but has not published its own.
             other.append(subprocess.run(
-                [sys.executable, "-m", "praxic", "--root", str(self.root), "submit"],
+                [sys.executable, "-c", "from praxic.workflow import batches; batches.LOCK_TIMEOUT = 0.05; "
+                 "from praxic.cli import main; raise SystemExit(main())", "--root", str(self.root), "submit"],
                 env={**os.environ, "PYTHONPATH": str(SOURCE)}, capture_output=True,
                 text=True, timeout=10,
             ))

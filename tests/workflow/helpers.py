@@ -27,6 +27,22 @@ class EngineCase(StudyCase):
             env={**os.environ, "PYTHONPATH": str(SOURCE)},
         )
 
+    def start(self, *args):
+        """Run the CLI in another process."""
+        process = subprocess.Popen([sys.executable, "-m", "praxic", "--json", *args], cwd=self.root, text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   env={**os.environ, "PYTHONPATH": str(SOURCE)})
+        self.addCleanup(process.communicate)
+        self.addCleanup(process.kill)
+        return process
+
+    def wait_for(self, condition):
+        limit = time.monotonic() + 10
+        while not (value := condition()):
+            self.assertLess(time.monotonic(), limit)
+            time.sleep(0.005)
+        return value
+
 
 SBATCH = """#!{python}
 import pathlib, subprocess, sys
@@ -61,7 +77,8 @@ class SlurmCase(EngineCase):
         super().setUp()
         self.home = self.root / "slurm"
         self.home.mkdir()
-        for name, text in (("sbatch", SBATCH), ("squeue", SQUEUE), ("scancel", SCANCEL)):
+        for name, text in (("sbatch", SBATCH), ("squeue", SQUEUE), ("scancel", SCANCEL),
+                           ("sacct", "#!/bin/sh\n")):
             path = self.home / name
             path.write_text(text.format(home=str(self.home), python=sys.executable))
             path.chmod(0o755)
@@ -71,9 +88,14 @@ class SlurmCase(EngineCase):
         path.start()
         self.addCleanup(path.stop)
 
+    def script(self, name, body):
+        """Replace a Slurm command."""
+        (self.home / name).write_text("#!/bin/sh\nset -e\n" + body + "\n")
+        (self.home / name).chmod(0o755)
+
     def finish(self, batch):
         for _ in range(2000):
-            report = self.study.collect()[batch]
+            report = self.study.collect(batch)[batch]
             if not report["running"]:
                 return report
             time.sleep(0.01)

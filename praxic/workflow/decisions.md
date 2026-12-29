@@ -128,8 +128,147 @@ before updating that checkout.
 ## R44. Operations can be added while others run (2026-12-29)
 
 An agent looks at a result and decides what to compute next, such as refining
-a mesh until the error is small. Today each round is a new Slurm submission that
-waits in the queue again. The contract now promises that running jobs pick up
-new operations. This is not built yet. How jobs learn of new operations,
-and how long an idle job waits for more, is open. A program that adds operations
+a mesh until the error is small. Each round used to need a new Slurm submission
+that waited in the queue again. The contract now promises that running jobs pick up
+new operations. See R49 for the implementation. A program that adds operations
 itself is a further step, because a trace must then show what chose them.
+
+
+## R46. Poll while Slurm is answering (2026-12-29)
+
+Holding the study lock during submission blocked unrelated clients. Publish
+the reservation under that lock and hold a separate lock on the manifest
+until submission ends. This lets others import early results without trying
+to recover an ID that the submitter is still saving. Named commands limit
+automatic collection to their upstream work. An unrelated failure stays
+unread. Checking every batch on each command made one failure stop a study.
+Revisit locking if scheduler polls themselves cause long waits.
+
+## R47. Check missing results before releasing work (2026-12-29)
+
+A [cached directory lookup](https://man7.org/linux/man-pages/man5/nfs.5.html)
+can miss a remote publication. After the jobs end, probe missing names with
+exclusive directory creation. A worker file wins even if a listing missed it.
+Waiting a fixed interval cannot establish absence, and a departing worker's
+inventory would miss abrupt deaths. Revisit if many unfinished operations
+make final collection expensive. This has only been simulated locally.
+
+Format 3 also moves unread notices out of the archives. Looking through
+5,000 old directories cost about 22 ms per local poll. A separate marker
+directory costs under 1 ms in the same test. Only a marker with a matching
+archive counts, so either side of the final rename is recoverable. Finish
+older batches and deliver pending notices before switching versions.
+
+### Polling and recovery after the lifecycle review (2026-12-29)
+
+An absent job can stay active in accounting indefinitely. Keep the
+reservation by default, but let a researcher who verified the job ended
+override accounting with `--confirm-ended`. Never override a live queue
+entry. Waiting for accounting forever blocked every retry.
+
+Keep the study lock through queue inspection and recovery for now. Moving
+only the scheduler call outside it would let other clients finish a batch
+or change which job IDs it owns before the reply arrives. Revisit with
+a way to recheck the selected batches if slow polls cause frequent retries.
+
+Treat a damaged publication as a failure and keep its bytes in history.
+Requiring a repair before archival left a batch permanently reserved
+without a backup. Reconsider if workers gain a recovery source for damaged
+results.
+
+## R48. Keep evidence and bound recovery across worker exits (2026-12-29)
+
+Successful local batches used to discard logs. Keep the same archive locally
+as on Slurm and record return code, timing, log path and available usage for
+every command that returns, including one whose output cannot be saved.
+Finish and collect format 2 batches with the old version. Only vanished
+workers count towards the three losses. Ordinary walltime expiry and
+preemption release work cleanly and the number of submitted jobs bounds
+these retries. Wait a lease before replacing unreadable claims or heartbeats.
+
+A spare used to leave after two minutes, before a long command needed it.
+Keep spares until the batch or allocation ends. A separate runner watches
+for worker death so a local retry can wait for cleanup. Killing just the
+leader left shell children and MPI ranks running. Signal the MPI launcher
+first and give it up to three seconds to stop its ranks. Local workers reserve
+GPU identifiers per user with Linux abstract sockets across studies.
+CPU locks stalled unrelated workers when other cores were free. Leave CPU
+sharing to affinity and Slurm. Revisit if detached processes need isolation.
+
+A runner killed while announcing its command left a process behind in
+four of twenty probes. Hold execution until the worker can identify the
+group, and let either side clean up when its peer dies. A lost runner
+interrupts work. Publishing command failures in that case made one lost
+process fail every operation still waiting. Successful execution details
+stay in the graph and archive because repeating them on every poll made
+a thousand-command response hundreds of kilobytes long.
+
+Checking every ready command on each completion cost 1,275 checks for 50
+commands sharing one slot. Group identical requests and skip a group when
+its first request cannot fit. Keep the disk flush for results and omit it
+for claims, which only coordinate live workers. Revisit if the cost of
+retaining idle workers or waiting behind small commands becomes significant.
+
+### Job signals and shared GPUs after review (2026-12-29)
+
+Commands trapping TERM can exit normally with an error or missing output.
+Once the worker is stopping, hand those back as interrupted. Still publish
+a complete success. Guessing from exit codes alone failed in both cases.
+Under load the command sometimes exited before Python handled the signal.
+Give failures 100 ms in the scheduler so other work can use the resources.
+Revisit if Slurm supplies an earlier reliable notice for every preemption.
+
+Cleanup must preserve the outcome. Restore access only to real directories
+because temporary directory cleanup could change permissions on a hard link
+to an outside file. After runner loss, remember local group members before
+signalling an MPI launcher that may exit before its children.
+
+Waiting for a GPU after claiming work held a core and stopped independent
+CPU work. Try the reservation first, release partial sets and pass the
+sockets to the runner. Revisit if competing studies need a fair queue.
+
+## R49. Share workers across immutable batches (2026-12-29)
+
+Give each addition a batch under the original one. A scheduling trial
+showed that the queues can share one worker's free resources, runner and
+heartbeat. Keep their directories together until the jobs end. Moving
+one out early would race workers still reading claims or writing logs.
+One rename archives the whole pool. Waiting for the entire batch to
+finish blocked corrections to a single case behind the slowest sibling.
+Release each operation after its import and skip it on future polls.
+Keep the cumulative report so those polls cannot rebind the old run.
+Track failure delivery separately. An interrupted collector owes the next
+caller a notice, but an old reported failure must not block a correction.
+Use the planner after collection. A permanent failed-parent list rejected
+even a parent restored to known good inputs.
+
+Keep a second copy of the operation names so a damaged entry need not
+stop independent work. Compare bytes when a copied entry no longer
+shares an inode with its manifest. Revisit this extra file if filesystem
+cost becomes significant. Rotate the first queue served after dispatch.
+Always starting with the original batch delayed an addition behind 40
+commands. Revisit with mixed sizes if large requests still wait too long.
+
+Editing one manifest in place would also mix command indices and reuse
+the same run origin for successive attempts.
+
+An addition and a voluntary exit compete for the same numbered hard link.
+A last look for new work could miss a concurrent writer or a cached file.
+All workers have the same size, so the first to see the pool done after
+its wait can close it for everyone. Revisit departure when sizes differ.
+A worker crash or time limit can still leave unfinished work. Keep the
+first published result and report every gap. Revisit attempt fencing if
+commands need protection against overlapping retries after a lost lease.
+
+The study lock orders clients. A staged manifest survives a lost reply.
+Use the planner and existing reservations to recognize a repeat. Request
+keys and receipts would add another lifetime to manage. A new measurement
+after collection needs an explicit fresh request or changed inputs. Collect
+a parent before adding a child to avoid a second planner for pending data.
+Revisit if workflows need to grow without a client.
+
+Default to zero idle seconds to avoid charging unattended studies for
+waiting. Anyone who can write the study can add work or close a pool.
+Praxic has no separate user identities. The researcher confirmed these
+defaults on 2026-12-29 and chose to leave dynamic expansion and optional
+logs planned for now. Revisit after interactive use.

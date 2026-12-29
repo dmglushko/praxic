@@ -6,7 +6,7 @@ import re
 import shlex
 import shutil
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from functools import wraps
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
@@ -64,6 +64,11 @@ def _arguments(command):
                         """bash -c 'cat "$1" > "$2"' bash {src:path} {out}. """
                         f"For a literal argument quote '{word}' in the template or pass a list in Python")
         argv.append(word)
+
+
+def _check_idle(seconds):
+    if type(seconds) is not int or seconds < 0:
+        raise Error("idle_seconds must be a nonnegative whole number")
 
 
 def _check_amount(key, amount):
@@ -149,7 +154,8 @@ class Study(Graph):
     public_methods = (
         "edit", "close", "file", "value", "claim", "template", "use", "clone",
         "ignore", "depend", "inherit", "map", "judge", "confirm", "withdraw", "restore",
-        "remove", "remove_template", "plan", "run", "submit", "collect", "cancel",
+        "remove", "remove_template", "plan", "run", "submit", "add", "close_pool",
+        "collect", "cancel",
         "status", "check", "trace", "affects", "compare", "assumptions", "show",
         "listing", "table", "names", "operations", "templates", "template_spec", "read", "path",
         "save", "import_study", "verify", "drop", "clean", "lean_export", "lean_check",
@@ -700,7 +706,7 @@ class Study(Graph):
         """Turn operations into commands on stored copies and on each other's outputs.
 
         Returns the commands, earlier results they may turn out to repeat, and
-        ``{operation: other}`` for operations that need only what another makes.
+        the inputs and requested outputs of operations sharing a command.
         """
         running = {op["name"] for op in plan["run"]}
         tasks, reuse, same, twins, links = [], {}, {}, _Twins(), Links(self)
@@ -718,7 +724,7 @@ class Study(Graph):
                 source = links.maker(row["name"])
                 if source and source["name"] in running:
                     maker = source["name"]
-                    ref = {"task": same.get(maker, maker), "output": source["port"]}
+                    ref = {"task": same[maker]["of"] if maker in same else maker, "output": source["port"]}
                 else:
                     ref = {"blob": self._keep(row)}
                     fixed[port] = exact(ref["blob"], own.get(port))
@@ -729,7 +735,8 @@ class Study(Graph):
                 counted[port] = {**ref, "name": own.get(port)}
             recipe = self.recipe(op)
             if op["name"] not in plan["fresh"] and (twin := twins.find(recipe, counted, frozenset(ignored))):
-                same[op["name"]] = twin
+                same[op["name"]] = {"of": twin, "wanted": wanted, "inputs": counted,
+                                    "recipe": recipe, "ignored": sorted(ignored), "fresh": False}
                 continue
             twins.add(op["name"], recipe, counted)
             resources = {
@@ -785,7 +792,7 @@ class Study(Graph):
             raise Error(f"{op['name']!r} runs {name!r}, which is not installed")
         return path
 
-    def run(self, *targets, fresh=False, cores=None, memory=None):
+    def run(self, *targets, fresh=False, cores=None, memory=None, idle_seconds=0, _announce=None):
         """Bring results up to date on this machine. Runs only what is needed.
 
         ``fresh`` runs the operations behind the named targets even if an
@@ -795,8 +802,9 @@ class Study(Graph):
         ``ran`` lists operations and ``reused`` lists results. ``unchanged``
         counts the operations that already had what the graph asks for.
         """
+        _check_idle(idle_seconds)
         with self._batch_lock():
-            warnings = self.batches.settle(self._import)
+            warnings = self._settle_batches(targets)
         plan = self._plan_and_reuse(*targets, fresh=fresh)
         loads = self.records.loads
         with self._batch_lock():
@@ -804,14 +812,14 @@ class Study(Graph):
                 plan = self._plan_and_reuse(*targets, fresh=fresh)
             self._restore_inputs(targets)
             if plan["run"]:
-                batch = self._batch(plan)
+                batch = self._batch(plan, idle_seconds=idle_seconds)
                 launcher = engine.register_launcher(batch)
         report = {"ran": [], "reused": sorted(plan["reused"]), "failed": {}, "blocked": [], "unfinished": [],
                   "unchanged": plan["unchanged"], **({"warnings": warnings} if warnings else {})}
         if plan["run"]:
             try:
                 start = time.monotonic()
-                engine.work(batch, cores=cores, memory=memory)
+                engine.work(batch, cores=cores, memory=memory, announce=_announce)
                 report["seconds"] = round(time.monotonic() - start, 3)
                 report["at_once"] = _most_at_once(engine.results(batch).values())
             finally:
@@ -824,7 +832,7 @@ class Study(Graph):
         names = targets or [d for op in self.operations() for d in op["outputs"].values()]
         state = self.check(*names) if names else {"current": True, "problems": {}}
         if "archive" in report:
-            self.batches.deliver(batch.name)
+            self.batches.deliver_local(batch.name, report)
         return {**report, "current": state["current"], "problems": state["problems"]}
 
     @contextmanager
@@ -845,35 +853,89 @@ class Study(Graph):
                     if used and not self.blobs.has(used) and self.digest_of(row) == used:
                         self._keep(row)
 
-    def _batch(self, plan, *, partition=None):
+    def _batch(self, plan, *, partition=None, idle_seconds=0):
         self.batches.refuse_overlap({op["name"] for op in plan["run"]})
-        tasks, reuse, same = self._tasks(plan)
+        return self._write_batch(plan, self._tasks(plan), partition, idle_seconds=idle_seconds)
+
+    def _write_batch(self, plan, commands, partition, **options):
+        tasks, reuse, twins = commands
         self.digests.save()
-        twins = {name: {"of": twin, "wanted": plan["wanted"][name]} for name, twin in same.items()}
         self.records.require_current()
         return engine.create(
             self.home, tasks, reuse, twins=twins, order=[op["name"] for op in plan["run"]],
-            path=os.environ.get("PATH", os.defpath), partition=partition,
+            path=os.environ.get("PATH", os.defpath), partition=partition, **options,
         )
 
-    @_batch_change
-    def submit(self, *targets, jobs=1, fresh=False, partition=None, **allocation):
+    def _settle_batches(self, targets):
+        operations = None
+        if targets:
+            operations = {op["name"] for key in self._upstream(self._goals(targets))
+                          if (op := self.producer(key))}
+        return self.batches.settle(self._import, operations)
+
+    def submit(self, *targets, jobs=1, fresh=False, partition=None, idle_seconds=0, **allocation):
         """Run on Slurm. The project must be on a filesystem the nodes share.
 
         Each job is a worker that takes operations until none are left. Call
         ``collect`` for the results. See ``slurm.submit`` for the options.
         """
+        _check_idle(idle_seconds)
         slurm.check_extra(allocation.get("extra", ()))
-        warnings = self.batches.settle(self._import)
-        plan = self._plan_and_reuse(*targets, fresh=fresh)
-        report = {"batch": None, "reused": sorted(plan["reused"]), "jobs": [],
-                  "unchanged": plan["unchanged"], **({"warnings": warnings} if warnings else {})}
-        self._warn_gpu_reuse(report, partition, plan["available"])
-        if not plan["run"]:
-            return report
-        batch = self._batch(plan, partition=partition)
-        ids = self.batches.submit(batch, jobs=jobs, partition=partition, **allocation)
-        return {**report, "batch": batch.name, "operations": [op["name"] for op in plan["run"]], "jobs": ids}
+        with ExitStack() as submitting:
+            with self._batch_lock():
+                warnings = self._settle_batches(targets)
+                plan = self._plan_and_reuse(*targets, fresh=fresh)
+                report = {"batch": None, "pool": None, "reused": sorted(plan["reused"]), "jobs": [],
+                          "unchanged": plan["unchanged"], **({"warnings": warnings} if warnings else {})}
+                self._warn_gpu_reuse(report, partition, plan["available"])
+                if not plan["run"]:
+                    return report
+                batch = self._batch(plan, partition=partition, idle_seconds=idle_seconds)
+                submitting.enter_context(self.batches.submission(batch))
+            ids = self.batches.submit(batch, jobs=jobs, partition=partition, **allocation)
+        return {**report, "batch": batch.name, "pool": batch.name,
+                "operations": [op["name"] for op in plan["run"]], "jobs": ids}
+
+    @_batch_change
+    def close_pool(self, pool):
+        """End idle waiting and additions. Workers finish accepted batches."""
+        return self.batches.close_pool(pool)
+
+    @_batch_change
+    def add(self, pool, *targets, fresh=False):
+        """Plan another batch for an existing allocation. Never submits a job."""
+        if not targets:
+            raise Error("Name the results to add")
+        root, pools, capacity = self.batches.open_pool(pool)
+        parts = pools[root]
+        partition = parts[root].get("partition")
+        with self.edit():
+            goals = self._goals(targets)
+            upstream = {op["name"] for key in self._upstream(goals) if (op := self.producer(key))}
+            requested = {self.producer(key)["name"] for key in goals}
+            plan = self._plan_and_reuse(*targets, fresh=fresh)
+            commands = self._tasks(plan)
+            tasks, _, twins = commands
+            names = [op["name"] for op in plan["run"]]
+            report = {"pool": pool, "batch": None, "operations": names,
+                      "reused": sorted(plan["reused"]), "unchanged": plan["unchanged"]}
+            self._warn_gpu_reuse(report, partition, plan["available"])
+            if queued := self.batches.check_add(root, pools, upstream, requested, tasks, twins):
+                return {**report, "batch": queued, "state": "already queued"}
+            self._restore_inputs(targets)
+            if not names:
+                return {**report, "state": "current"}
+            for task in tasks:
+                need = engine.per_node(task["resources"])
+                for key, have in capacity.items():
+                    if need[key] > have:
+                        raise Error(f"{task['name']} needs {need[key]} {key}, but pool {pool} has {have}. "
+                                    "Use praxic submit with larger workers")
+        number = len(parts)
+        folder = engine.addition(root, number)
+        self._write_batch(plan, commands, partition, folder=folder)
+        self.batches.admit(root, folder, number)
+        return {**report, "batch": folder.name, "state": "added"}
 
     def _warn_gpu_reuse(self, report, partition, names):
         """A queue choice cannot tell us whether two measurements are comparable."""
@@ -901,13 +963,11 @@ class Study(Graph):
 
     @_batch_change
     def cancel(self, batch):
-        self.batches.cancel(batch)
-        return {"cancelled": batch}
+        return self.batches.cancel(batch)
 
-    def _import(self, batch):
+    @change
+    def _import(self, batch, manifest, results):
         """Bind the results of one batch. The graph's half of collection, safe to repeat."""
-        manifest = engine.load(batch)
-        results = engine.results(batch)
         report = {"ran": [], "reused": [], "failed": {}, "blocked": [], "unfinished": []}
         runs = {}
         # Inputs first, or a new result would be compared with an input that is still the old one.
@@ -915,12 +975,11 @@ class Study(Graph):
             if twin := manifest["twins"].get(name):
                 if twin["of"] in runs:
                     run, made = runs[twin["of"]]
-                    with self.edit():
-                        report["reused"] += self._bind_all(
-                            name, run, {p: made[p] for p in twin["wanted"]}
-                        )
+                    report["reused"] += self._bind_all(
+                        name, run, {p: made[p] for p in twin["wanted"]}
+                    )
                 else:
-                    kind = "unfinished" if twin["of"] in report["unfinished"] else "blocked"
+                    kind = "blocked" if twin["of"] in results else "unfinished"
                     report[kind].append(name)
                 continue
             task, result = manifest["tasks"][name], results.get(name)
@@ -929,24 +988,27 @@ class Study(Graph):
             elif result["status"] == "blocked":
                 report["blocked"].append(name)
             elif result["status"] == "failed":
+                if "facts" in result:
+                    report.setdefault("executions", {})[name] = {
+                        k: v for k, v in result["facts"].items() if k != "log_file"
+                    }
                 report["failed"][name] = {k: result[k] for k in ("error", "log") if result.get(k)}
                 report.setdefault("work_files", {})[name] = task["names"]
             else:
                 made = result["outputs"]
-                with self.edit():
-                    if result["status"] == "reused":
-                        run = result["run"]
-                        made = {p: d for p, d in made.items() if p in task["wanted"]}
-                    else:
-                        run = self.record(
-                            task["recipe"], result["inputs"], result["outputs"], result["facts"],
-                            origin=f"{batch.name}/{name}", finished=result["finished"],
-                        )
-                    bound = self._bind_all(name, run, made)
-                    if result["status"] == "ran":
-                        report["ran"].append(name)
-                    elif bound:
-                        report["reused"] += bound
+                if result["status"] == "reused":
+                    run = result["run"]
+                    made = {p: d for p, d in made.items() if p in task["wanted"]}
+                else:
+                    run = self.record(
+                        task["recipe"], result["inputs"], result["outputs"], result["facts"],
+                        origin=f"{batch.name}/{name}", finished=result["finished"],
+                    )
+                bound = self._bind_all(name, run, made)
+                if result["status"] == "ran":
+                    report["ran"].append(name)
+                elif bound:
+                    report["reused"] += bound
                 runs[name] = run, result["outputs"]
         self._warn_gpu_reuse(report, manifest.get("partition"), report["reused"])
         return report
@@ -970,15 +1032,17 @@ class Study(Graph):
             if old and old["id"] == run:
                 bound.append(out)
                 continue
-            if (
-                old is None
-                or not self.differences(out, op, new, links)
-                or self.differences(out, op, old, links)
-            ):
-                edges = links.edges(out)
-                now = {e.port: exact(links.digest(e.input), own.get(e.port)) for e in edges}
-                self.bind(out, run, self._excuses(edges, {e.port for e in edges if e.ignored}, now, new["inputs"]))
-                bound.append(out)
+            # Repeated polls of the same origin return its original run ID.
+            # When both fit equally well, keep the later recorded result.
+            if old:
+                new_fits = not self.differences(out, op, new, links)
+                old_fits = not self.differences(out, op, old, links)
+                if (old_fits, old["id"]) > (new_fits, run):
+                    continue
+            edges = links.edges(out)
+            now = {e.port: exact(links.digest(e.input), own.get(e.port)) for e in edges}
+            self.bind(out, run, self._excuses(edges, {e.port for e in edges if e.ignored}, now, new["inputs"]))
+            bound.append(out)
         return bound
 
     # Lean -------------------------------------------------------------------
@@ -1227,10 +1291,12 @@ class Study(Graph):
     def status(self):
         """Where the study stands, and what to do next."""
         check = self.check()
-        bare = [a for a in self.assumptions() if a["kind"] == "claim" and "withdrawn" not in a]
-        running = [b.name for b in self.batches.active()]
-        steps = []
-        if running:
+        bare = [self._brief(row) for name, row in sorted(self.records.data.items())
+                if row["kind"] == "claim" and not row["withdrawn"] and not self.producer(name)]
+        progress, unreadable, pools = self.batches.progress()
+        running = sorted([*pools, *unreadable])
+        steps = [f"praxic collect {name}" for name in self.batches.unreported()]
+        if running and not unreadable:
             steps.append("praxic collect")
         proofs = {}  # what a run cannot bring up to date
         for name, entry in check["problems"].items():
@@ -1262,7 +1328,8 @@ class Study(Graph):
             "study": str(self.root),
             "size": {"data": len(self.names()), "operations": len(self.operations()),
                      "templates": len(self.templates())},
-            "running": running, "check": check, "unsupported_claims": bare, "next": steps,
+            "running": running, "pools": pools, "operations": progress, "unreadable": unreadable,
+            "check": check, "unsupported_claims": bare, "next": steps,
         }
 
     def compare(self, a, b):

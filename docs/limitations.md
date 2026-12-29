@@ -9,22 +9,16 @@ the lessons, and design the feature again for the graph.
 
 ## Most wanted
 
-### Adding operations while others run
-
-Running jobs do not pick up operations that you add later; it is listed as a
-planned promise in [workflow promises](../praxic/workflow/promises.md#planned).
-
-**For now**, submit the new operations separately. They get their own job.
-
 ### Operations created during a run
 
-All operations must exist before `praxic run`. A program cannot look at a result
+A worker cannot itself look at a result
 and decide what to compute next, such as refining a mesh until the error is small
 enough or continuing only the best branch of a search.
 
 **For now**, loop in a script: declare, run, read the result, declare the next
 step. This works, and the graph stays complete. The cost is that the script must
-keep running, and on Slurm each round is a new submission.
+keep running. It can [add work to an open pool](../praxic/guide.md#give-a-running-pool-more-work)
+to avoid a new Slurm submission each round.
 
 **Before**, a task could name a program with `expand(task, outputs)` that returned
 more tasks (`praxic_evidence/pool/planning.py` and `runtime.py`).
@@ -93,6 +87,32 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## Running work
 
+- **Batch format 5** records individual imports and delivered failures. Finish active
+  batches and collect outstanding reports with the version that submitted
+  them before updating. Old notices inside archives are no longer scanned.
+- **Progress is a snapshot.** A remote claim can look live after a worker
+  disappears. Poll `collect BATCH` for scheduler state. The final check for
+  missing publications has been tested with simulated stale listings only.
+  It depends on atomic exclusive creation and a scheduler that reports
+  active jobs. Retry if the collector reports a stale listing.
+- **An addition cannot wait for an unfinished parent in another batch.**
+  Wait for the parent to finish, then collect it. Other operations in
+  that batch can keep running while you correct it or add a child.
+- **Damaged results** can still be repaired while workers are live.
+  Close the pool and collect after the workers leave to release the affected
+  names. A damaged admission record needs inspection. Keep a copy and
+  check both the numbered entry and its addition manifest. Work on
+  unrelated named targets while resolving the affected pool.
+- **Open pools can lose their workers.** After a crash or walltime expiry,
+  collect the pool and submit the unfinished targets again. Waiting costs
+  allocation. NFS can cache a missing file for 30 to 60 seconds. Allow
+  time for pickup. Additions have only run locally with Slurm stand-ins.
+  Try a small pool on your site before relying on its filesystem.
+- **Slow scheduler polls** can hold the study lock for more than two
+  seconds. Another caller can then get `Busy` even for independent work.
+  Retry after the poll finishes. Queue inspection and job ID recovery
+  share the lock so nobody can archive or replace a batch while the
+  collector is deciding whether it has ended.
 - **Repeated CLI startup** can be slow on shared storage. Open a study
   once in Python to [collect, check and save](../praxic/guide.md#collect-check-and-save-in-one-process).
 - **Empty failure logs** can result from a script redirecting its own
@@ -109,11 +129,28 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Memory** is reserved, not enforced. A command that uses more can take down
   others. It is not retried with more memory. Before:
   `praxic_evidence/pool/retry.py`.
-- **Several local runs at once** do not know about each other. Each assumes it has
-  all cores and memory of the machine, and the GPUs you offer it. Give each a share with
+- **Several local runs at once** share CPU and memory without coordination.
+  Only matching GPU identifiers for the same local user are reserved.
+  A busy GPU leaves the operation queued. Another study can repeatedly
+  take the device before the next poll. Give each study a share with
   `--cores`, `--memory` and `CUDA_VISIBLE_DEVICES`, or use one run.
-- **A local worker killed with SIGKILL** leaves its command running. A retry can
-  then compete with it for the machine. End the leftover process first. Results are not affected.
+- **Signals can arrive in different orders.** After a command fails, the
+  worker waits 100 ms for a job stop before publishing the failure. Status
+  can still show the command running during that time. A stop in that window
+  leaves even a genuine failure unfinished. A later stop can miss an
+  interruption. Compare the log with scheduler accounting before retrying.
+- **Local worker cleanup** covers commands in their process group. If the
+  worker and runner both die or a program detaches, check for leftover
+  processes before retrying. MPI cleanup relies on the launcher forwarding termination.
+  If the command invokes `mpiexec` itself, ranks can survive its time limit.
+  Use template `ranks` so Praxic can signal the launcher.
+  A lost worker may leave a partial log without final usage or exit status.
+- **Several workers of one local batch** must have the same capacity and use
+  consistent device identifiers. A smaller worker can reject a command for
+  the entire batch. Use equal workers and disjoint CPU and GPU sets to avoid
+  waiting for a shared device. Separate Slurm jobs rely on site placement.
+- **Large requests** can wait behind many small ones. Submit timing-sensitive
+  large commands separately if they might miss the job limit.
 - **Total memory of parallel commands** is unknown. `max_process_rss_mib` covers
   one process. For a build, measure an isolated job with the same parallelism,
   check the cluster's memory accounting and leave headroom.
@@ -135,7 +172,7 @@ limits on CPUs, memory and concurrent jobs per user.
   from the original study and never execute copied job scripts.
 - **Lost submission replies** can require intervention if Slurm has no
   unique matching job or accounting is unavailable. Follow the
-  [recovery steps](../praxic/guide.md#recovering-an-interrupted-submission)
+  [recovery steps](../praxic/guide.md#revising-a-memory-request)
   before retrying. Do not remove the batch directory.
 - **Measurements** of hardware and builds through hwloc, Spack, CUDA, ReFrame and
   Adiak are gone. Run such a tool as a command and keep its output as data.
@@ -170,13 +207,10 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Predictions and notes** declared as inputs count for reuse. Keep a
   frozen copy in each study. Adding later notes to a shared source can put
   every earlier result that used it out of date.
-- **Successful local commands** leave no batch archive. Use `show RESULT`
-  for digests, `show OPERATION` for the current template and keep the
-  original command in the study script.
 - **No history of edits.** Runs identify inputs by their contents and
   ports. Linking an identical later build can change the source shown in
   a trace while the result stays current. Keep the study script in Git
-  and [copy the study before changing it](../praxic/guide.md#check-the-build-later).
+  and [copy the study before changing it](../praxic/guide.md#build-the-executable-from-source).
 - **No self-contained export** of a result or study with its evidence.
   Copy the study and any external files listed in `praxic --json verify`.
   Preserve relative paths, including sibling directories.

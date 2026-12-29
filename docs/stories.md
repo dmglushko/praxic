@@ -49,3 +49,13 @@ what the first agent might have overlooked.
 I have an output and ask which operation made it. Then I ask for two layers: that
 operation, and the operations that made its inputs. I go further only where
 something looks interesting, without reading the whole trace.
+
+## Use the same allocation for the next mesh (2026-12-29)
+
+An agent submits a coarse solve and asks the jobs to wait two minutes
+between rounds. It collects the solution while the jobs are still there,
+reads the error and decides to refine. It declares a finer mesh and adds
+the solve to the same pool. On inspecting that result it spots a solver
+bug. It fixes the source, adds the corrected solve under the same name,
+then closes the pool. Another agent can inspect both attempts, their logs
+and the inputs used for each.

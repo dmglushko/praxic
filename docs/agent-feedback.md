@@ -1,5 +1,40 @@
 # What agents found using Praxic
 
+## Workflow review, 29 December 2026
+
+A reviewer found false failures when a command trapped a job signal and
+found CPU work waiting behind another study's GPU use. Local probes now
+hand back interrupted commands and let independent work start. Killing
+the runner alone also left two Open MPI ranks alive. Signalling the
+launcher first stopped them in the repeated probe.
+
+## Workflow execution audit, 29 December 2026
+
+**Implementation agent, local probes.** A successful local run lost its logs.
+A failed command lost its timing and usage. Both now keep execution details
+and full logs. Killing a worker left its command running during the retry.
+The new runner stops its process group. Local Open MPI needed a termination
+signal before a forced kill to stop ranks in separate groups. Two workers
+offered the same device identifier ran together until local reservations
+were added. The probes used temporary studies, simulated device identifiers
+and a Slurm stand-in. Real cluster placement still needs checking.
+
+## Workflow audit, 29 December 2026
+
+A maintainer running simultaneous CLI clients in temporary studies saw a
+delayed submission block unrelated work. A second client could not tell
+which local commands were running. With the new locks and progress report,
+the second client collected a result while the Slurm stand-in still owed the
+first client a job ID. After a later reuse and another input edit, polling an
+older batch also restored the older result. Equal matches now keep the later
+graph record.
+
+An independent reviewer saw status fail when a launcher disappeared
+between listing and reading its file. The maintainer reproduced that
+ordering and verified that status now skips the vanished file. A delayed
+queue reply still held the study lock long enough to make unrelated work
+return `Busy` after two seconds. Retrying after the poll succeeded.
+
 ## GPU solver and electron tracing, 27 and 28 December 2026
 
 **Still open.** A parallel build can use much more memory than the figure in
@@ -253,3 +288,15 @@ installed `7c4bc26`. Times below are approximate seconds since opening the guide
 | 28 Dec, maintainer, probe | Repeated the C example on the branch after the fresh reader test. After changing the square to a cube and rebuilding only the binary, the old result still read 49. | In `f1cd064`, the trace showed only the machine for a matching build and both digest prefixes for the mismatch. Running the result again gave 343 and cleared the mismatch. The prebuilt control and the shortened trace still showed the executable. |
 | 28 Dec, rollout judge and maintainer, probe | At `0fe22f2` swapping the work paths of two inputs in a template could hide an old executable digest or blame the spare program. The result still showed as out of date. | In `ea2ace7` the trace keeps the recorded path and digest when the recipe changes. Changing the spare no longer changes the account of the program that ran. |
 | 28 Dec, rollout judge and maintainer, probe | Replaced the prebuilt input of an existing result with a later build of identical bytes. On `8d7c543` the trace led to the later source, and the original run was still current. | Expected under [R16](../praxic/graph/decisions.md#r16-three-kinds-of-records-data-operations-and-rules-2026-12-27). The port and contents match. The [guide](../praxic/guide.md#check-the-build-later) now explains why identifying the original build requires keeping the original declarations. |
+
+### Adding work to a pool
+
+| Date and source | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 29 Dec, workflow implementer, probe | An early version refused to use a collected parent while unrelated work in its batch was running. | Partial collection now records the finished names. A second command used the parent before the unrelated command finished. |
+| 29 Dec, workflow implementer, probe | A simulated missing entry hid an addition at archival. A separate interrupted submission released its names after early import. | Collection now rejects a missing entry with a staged manifest. An unresolved submission keeps its reservation even after import. |
+| 29 Dec, workflow implementer, probe | Changed the input of the same operation between rounds in the guide example. | One local Slurm stand-in job produced 16 and 64. Real Slurm and network storage remain untested for additions. |
+| 29 Dec, independent workflow reviewer and implementer, probes | A reported failure kept blocking a corrected parent. A fast case could not be corrected until the slowest sibling finished. | Imported names now release individually. Reuse, a local rerun and replanning the corrected parent with its child all worked. Old failures stay in explicit reports. |
+| 29 Dec, independent workflow reviewer and implementer, probes | Copying an addition without preserving hard links blocked unrelated work in the same study. A broken entry could interrupt final collection of a local run. | Equal bytes recover after copying. Damaged admission records keep their reservations while unrelated named work and local collection continue. |
+| 29 Dec, independent workflow reviewer and implementer, probes | One large batch delayed additions. The text of a poll with 200 successful additions was too long to scan. | Rotating queues let the added command take the second slot on one core. The 200-addition report fit in fewer than 20 lines, with individual reports available by ID. |
+| 29 Dec, independent workflow reviewer and implementer, recheck | Collecting a parent changed how a retry described its input. Old archives interrupted collection and blocked children repeated a failure notice. | Retries compare the published bytes. Archives without a pool use their batch name. Each independent failure gets one notice. Queued additions now fit in a short summary. |
