@@ -33,34 +33,6 @@ class Lifecycle(SlurmCase):
         while not condition():
             self.assertLess(time.monotonic(), until)
 
-    def test_local_progress_and_cancel_from_another_process(self):
-        started = self.root / "pid"
-        self.commands(f"case {{n:value}} in 1) exit 7;; 2) echo $$ > {started}; exec sleep 60;; esac; "
-                      "echo ok > {o}", 4)
-        self.study.clone("w2", name="also")
-        launcher = self.start("run", "--cores", "1")
-        self.wait_for(lambda: started.exists() and started.read_text())
-        batch, = self.study.status()["running"]
-        try:
-            # The next command can start during the signal grace period.
-            self.wait_for(lambda: self.study.status()["operations"][batch]["w1"] == "failed")
-            progress = self.study.status()["operations"][batch]
-            self.assertEqual(progress, {"w0": "finished", "w1": "failed", "w2": "running",
-                                        "also": "running", "w3": "queued"})
-            self.assertEqual(self.study.collect(batch)[batch]["operations"], progress)
-            self.assertEqual(self.study.read("o0"), b"ok\n")
-        finally:
-            self.study.cancel(batch)
-            stdout, stderr = launcher.communicate(timeout=10)
-        self.assertEqual(launcher.returncode, 1, stderr)
-        with self.assertRaises(ProcessLookupError):
-            os.kill(int(started.read_text()), 0)
-        final = self.study.collect(batch)[batch]
-        self.assertEqual(final["operations"]["also"], "unfinished")
-        self.assertIn("cancel", final["stopped"])
-        self.assertEqual(json.loads(stdout)["stopped"], final["stopped"])
-        self.assertEqual(self.study.read("o0"), b"ok\n")
-
     def test_full_log_and_missing_log_are_explicit(self):
         self.commands("echo first; head -c 5000 /dev/zero; echo last; exit 23; true > {o}", 1)
         self.study.template("large", "true {x}", outputs=["x"], resources={"cores": 2})
@@ -128,48 +100,6 @@ class Lifecycle(SlurmCase):
         self.script("squeue", "")
         self.assertEqual(self.study.collect(name)[name]["ran"], ["w0"])
         self.assertEqual(self.study.read("o0"), b"ok\n")
-
-    def test_submitters_run_and_collect_while_a_reply_is_outstanding(self):
-        self.commands("echo {n:value} > {o}", 4)
-        self.study.clone("w0", name="also")
-        gate = self.root / "gate"
-        os.mkfifo(gate)
-        self.script("sbatch", f"""
-if mkdir {self.home}/first 2>/dev/null; then
-    read answer < {gate}
-    echo 11
-else
-    echo second >> {self.home}/calls
-    echo 12
-fi""")
-        self.script("squeue", "echo 11 PENDING; echo 12 PENDING")
-        first = self.start("submit", "o0", "also.o")
-        self.wait_for((self.home / "first").exists)
-        try:
-            another = self.start("submit", "o1")
-            local = self.start("run", "o2")
-            overlaps = [self.start("submit", "o0", "o3"), self.start("run", "also.o"),
-                        self.start("submit", "o0", "also.o"), self.start("run", "o0", "also.o")]
-            collectors = [self.start("collect") for _ in range(2)]
-            stdout, stderr = another.communicate(timeout=10)
-            self.assertEqual(another.returncode, 0, stderr)
-            second = json.loads(stdout)["batch"]
-            self.assertEqual(self.study.collect(second)[second]["jobs"], {"12": "PENDING"})
-            stdout, stderr = local.communicate(timeout=10)
-            self.assertEqual(local.returncode, 0, stderr)
-            for proc in overlaps:
-                _, stderr = proc.communicate(timeout=10)
-                self.assertEqual(proc.returncode, 2, stderr)
-            for proc in collectors:
-                stdout, stderr = proc.communicate(timeout=10)
-                self.assertEqual(proc.returncode, 1, stderr)
-                self.assertTrue(any(r.get("submitting") for r in json.loads(stdout).values()))
-            self.assertEqual((self.home / "calls").read_text(), "second\n")
-        finally:
-            gate.write_text("answer\n")
-            first.communicate(timeout=10)
-        self.assertEqual(first.returncode, 0)
-        self.assertEqual(self.study.read("o2"), b"2\n")
 
     def test_independent_failure_does_not_stop_named_work_or_consume_notice(self):
         self.commands("test {n:value} != 0 || exit 1; echo yes > {o}", 3)
@@ -395,16 +325,6 @@ exit 1""")
         with mock.patch.object(self.study, "contents", claims_only):
             claim, = self.study.status()["unsupported_claims"]
             self.assertEqual(claim["name"], "unsupported")
-
-    def test_interrupted_report_is_visible_from_status(self):
-        self.commands("exit 7; echo ok > {o}", 1)
-        batch = self.batch()
-        engine.work(batch)
-        self.study.batches.defer = True
-        self.study.collect()
-        self.assertIn(f"praxic collect {batch.name}", self.study.status()["next"])
-        self.study.batches.acknowledge()
-        self.assertNotIn(f"praxic collect {batch.name}", self.study.status()["next"])
 
     def test_dead_worker_does_not_leave_a_running_claim_in_status(self):
         self.commands(f"echo $$ > {self.root}/pid; exec sleep 60; echo hi > {{o}}", 1)

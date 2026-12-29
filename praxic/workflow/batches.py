@@ -209,7 +209,7 @@ class Batches:
             self._discard(folder)
             if recovering:
                 return
-            raise Error(f"Pool {pool.name} closed during add. Use praxic submit for new work")
+            raise Error(f"Pool {pool.name} closed during add. Use praxic submit for new work") from None
 
     @contextmanager
     def submission(self, batch):

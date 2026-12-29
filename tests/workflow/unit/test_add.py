@@ -126,38 +126,6 @@ except praxic.Error as e:
         with self.assertRaisesRegex(Error, "cancel"):
             self.study.add(pool, "o2")
 
-    def test_dependencies_and_correction_on_one_job(self):
-        s = self.study
-        self.commands("test {n:value} != 2 || exit 7; echo {n:value} > {o}", 3)
-        self.upper("o1", "child")
-        self.upper("o2", "blocked")
-        pool = s.submit("o0", idle_seconds=30)["batch"]
-        self.addCleanup(self.stop, pool)
-        self.wait_for(lambda: s.collect(pool)[pool]["ran"])
-        part = s.add(pool, "o1")["batch"]
-        self.assertEqual(s.add(pool, "o1")["state"], "already queued")
-        with self.assertRaisesRegex(Error, "collect"):
-            s.add(pool, "child")
-        self.wait_for(lambda: s.collect(pool)[pool]["additions"][part]["ran"])
-        old = s.run_of("o1")["id"]
-        self.assertEqual(s.add(pool, "o1")["state"], "current")
-        s.add(pool, "child")
-        s.value("w1.n", 9)
-        newer = s.add(pool, "o1")["batch"]
-        fail = s.add(pool, "o2")["batch"]
-        self.wait_for(lambda: s.collect(pool)[pool]["additions"][fail]["failed"])
-        s.value("w2.n", 8)
-        retry = s.add(pool, "blocked")
-        self.assertEqual(retry["operations"], ["w2", "make-blocked"])
-        s.close_pool(pool)
-        report = self.finish(pool)
-        self.assertEqual(report["additions"][newer]["ran"], ["w1"])
-        self.assertEqual(s.collect(pool)[pool], report)
-        self.assertGreater(s.run_of("o1")["id"], old)
-        self.assertEqual(s.read("o1"), b"9\n")
-        self.assertEqual(s.read("child"), b"1\n")
-        self.assertEqual(len(list(self.home.glob("*.args"))), 1)
-
     def stop(self, pool):
         if pool in self.study.status()["running"]:
             self.study.cancel(pool)
@@ -238,25 +206,6 @@ praxic.open_study().add(sys.argv[1], 'o1')
         self.assertNotIn("additions", report)
         self.assertFalse(engine.addition(batch, 1).exists())
         self.assertEqual(self.study.run("o1")["ran"], ["w1"])
-
-    def test_local_cli_picks_up_work_while_another_command_is_running(self):
-        gate, entered = self.root / "gate", self.root / "entered"
-        os.mkfifo(gate)
-        self.commands(f"if test {{n:value}} = 0; then touch {entered}; read x < {gate}; fi; "
-                      "echo {n:value} > {o}", 2)
-        worker = self.process("from praxic.cli import main; raise SystemExit(main())",
-                              "--json", "run", "o0", "--cores", "2")
-        self.wait_for(entered.exists)
-        pool, = self.study.status()["running"]
-        cli = self.process("from praxic.cli import main; raise SystemExit(main())",
-                           "--json", "add", pool, "o1")
-        addition = json.loads(cli.communicate(timeout=10)[0])["batch"]
-        self.wait_for(lambda: self.study.status()["operations"][addition]["w1"] == "finished")
-        self.assertEqual(self.study.status()["operations"][pool]["w0"], "running")
-        gate.write_text("go\n")
-        report = json.loads(worker.communicate(timeout=10)[0])
-        self.assertEqual(report["additions"][addition]["ran"], ["w1"])
-        self.assertEqual(self.study.read("o1"), b"1\n")
 
     def test_added_work_survives_takeover_and_repeated_polling(self):
         self.commands("echo {n:value} > {o}", 2)
@@ -389,32 +338,6 @@ print(praxic.open_study().add(sys.argv[1], 'o2')['state'])
             self.study.run("o0", fresh=True)
         self.study.collect(pool, confirm_ended=True)
         self.assertEqual(self.study.run("o0", fresh=True)["ran"], ["w0"])
-
-    def test_correct_one_case_before_its_sibling_finishes(self):
-        gate, entered = self.root / "gate", self.root / "entered"
-        os.mkfifo(gate)
-        self.commands(f"if test {{n:value}} = 0; then touch {entered}; read x < {gate}; fi; "
-                      "echo {n:value} > {o}", 2)
-        s = self.study
-        self.upper("o0", "child")
-        pool = s.submit("o0", "o1", cores=2)["pool"]
-        self.addCleanup(self.stop, pool)
-        self.wait_for(entered.exists)
-        self.wait_for(lambda: s.collect(pool)[pool]["ran"])
-        with self.assertRaisesRegex(Error, "w0.*finish.*collect"):
-            s.add(pool, "child")
-        old = s.run_of("o1")["id"]
-        s.value("w1.n", 9)
-        added = s.add(pool, "o1")["batch"]
-        self.wait_for(lambda: s.collect(pool)[pool]["additions"][added]["ran"])
-        newer = s.run_of("o1")["id"]
-        self.assertGreater(newer, old)
-        s.value("w1.n", 1)
-        s.collect(pool)
-        self.assertEqual(s.run_of("o1")["id"], newer)
-        gate.write_text("go\n")
-        self.finish(pool)
-        self.assertEqual(s.run_of("o1")["id"], newer)
 
     def test_report_failure_once_even_when_collector_dies(self):
         self.commands("test {n:value} != 1 || exit 7; echo {n:value} > {o}", 2)

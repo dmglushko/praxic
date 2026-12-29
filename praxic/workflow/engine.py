@@ -577,7 +577,8 @@ class _Queue:
                     gpus = [d for d in gpus if d not in devices]
                     memory -= need["memory"]
                     future = pool.submit(self._run, name, used, devices, locks)
-                    future.add_done_callback(lambda _, owned=held.pop_all(): owned.close())
+                    owned = held.pop_all()
+                    future.add_done_callback(lambda _, owned=owned: owned.close())
                     future.add_done_callback(lambda _: self.worker._wake.set())
                 running[future] = self, name, used, devices, need["memory"]
             if not queue:
