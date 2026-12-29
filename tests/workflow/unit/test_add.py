@@ -163,25 +163,29 @@ except praxic.Error as e:
             self.study.cancel(pool)
             self.finish(pool)
 
+    def pause_worker(self, batch, operation):
+        worker = self.process("""
+import sys
+from praxic.workflow import engine
+run = engine._Queue._run
+def pause(self, name, *args):
+    if name == sys.argv[2]:
+        print('claimed', flush=True)
+        input()
+    return run(self, name, *args)
+engine._Queue._run = pause
+engine.work(sys.argv[1], cores=1)
+""", batch, operation)
+        self.assertEqual(worker.stdout.readline().strip(), "claimed")
+        return worker
+
     def test_worker_loss_and_walltime(self):
         self.commands("echo {n:value} > {o}", 3)
         pool = self.pending()
         s = self.study
         part = s.add(pool, "o1")["batch"]
         batch = s.home / "batches" / pool
-        worker = self.process("""
-import sys
-from praxic.workflow import engine
-run = engine._Queue._run
-def pause(self, name, *args):
-    if name == 'w1':
-        print('claimed', flush=True)
-        input()
-    return run(self, name, *args)
-engine._Queue._run = pause
-engine.work(sys.argv[1], cores=1)
-""", batch)
-        self.assertEqual(worker.stdout.readline().strip(), "claimed")
+        worker = self.pause_worker(batch, "w1")
         worker.kill()
         worker.wait(10)
         stranded = s.add(pool, "o2")["batch"]
@@ -569,8 +573,9 @@ praxic.open_study().collect(sys.argv[1])
         self.wait_for(path.exists)
         path.write_bytes(b"{")
         self.assertIn("w1", s.collect(pool)[pool]["additions"][added]["failed"])
-        with self.assertRaisesRegex(Error, f"close {pool}"):
-            s.add(pool, "o1")
+        for action in (lambda: s.add(pool, "o1"), lambda: s.run("o1"), lambda: s.submit("o1")):
+            with self.subTest(action=action), self.assertRaisesRegex(Error, f"close {pool}"):
+                action()
 
     def test_unread_sibling_survives_named_part_delivery(self):
         self.commands("exit 7", 2)
@@ -579,7 +584,9 @@ praxic.open_study().collect(sys.argv[1])
         added = s.add(pool, "o1")["batch"]
         engine.work(s.home / "batches" / pool)
         (self.home / "squeue").write_text("#!/bin/sh\n")
-        self.assertIn("w1", s.collect(added)[added]["failed"])
+        report = s.collect(added)[added]
+        self.assertIn("w1", report["failed"])
+        self.assertIn(pool, report["warnings"][0])
         self.assertEqual(s.batches.unreported(), [pool])
         with self.assertRaisesRegex(Error, pool):
             s.run("o0")
@@ -590,7 +597,64 @@ praxic.open_study().collect(sys.argv[1])
         s = self.study
         pool = self.pending()
         s.add(pool, "o1")
-        engine.entry(s.home / "batches" / pool, 1).write_bytes(b"{")
+        root = s.home / "batches" / pool
+        engine.entry(root, 1).write_bytes(b"{")
+        (root / "names.json").write_text("null")
+        with self.assertRaisesRegex(Error, pool):
+            s.close_pool(pool)
         self.assertEqual(s.run("o2")["ran"], ["w2"])
         with self.assertRaisesRegex(Error, pool):
             s.run("o1")
+
+    def test_pre_pool_archive_and_unread_notice(self):
+        s = self.study
+        old = s.batches.history / "old"
+        old.mkdir(parents=True)
+        report = {"running": False, "archive": "history/old", "failed": {"w": {"error": "failed"}},
+                  "blocked": [], "unfinished": []}
+        (old / "report.json").write_text(json.dumps(report))
+        s.batches.notices.mkdir()
+        (s.batches.notices / "old").touch()
+        self.assertEqual(s.collect(), {"old": report})
+        self.assertEqual(s.collect("old"), {"old": report})
+        self.assertEqual(s.collect(), {})
+
+    def test_retry_after_collecting_parent_uses_published_bytes(self):
+        self.commands("echo {n:value} > {o}", 2)
+        s = self.study
+        self.upper("o1", "child")
+        pool = self.pending()
+        added = s.add(pool, "child")["batch"]
+        worker = self.pause_worker(s.home / "batches" / pool, "make-child")
+        self.assertEqual(s.collect(added)[added]["ran"], ["w1"])
+        self.assertEqual(s.add(pool, "child")["state"], "already queued")
+        s.value("w1.n", 4)
+        s.run("o1")
+        with self.assertRaisesRegex(Error, "different"):
+            s.add(pool, "child")
+        worker.stdin.write("go\n")
+        worker.stdin.flush()
+        self.assertEqual(worker.wait(10), 0)
+
+    def test_one_notice_for_failure_and_blocked_descendants(self):
+        self.commands("exit 7", 2)
+        self.upper("o0", "child")
+        self.upper("child", "grandchild")
+        s = self.study
+        batch = self.batch()
+        engine.work(batch)
+        with self.assertRaisesRegex(Error, "Earlier work failed"):
+            s.run("o0")
+        s.template("work", ["sh", "-c", "echo {n:value} > {o}"], outputs=["o"])
+        self.assertEqual(s.run("grandchild")["ran"], ["w0", "make-child", "make-grandchild"])
+        with self.assertRaisesRegex(Error, "Earlier work failed"):
+            s.run("o1")
+
+    def test_queued_additions_are_summarized(self):
+        from praxic import text
+
+        part = {"operations": {"w": "queued"}, "unfinished": ["w"], "failed": {}, "blocked": []}
+        report = {"pool": "p", "running": True, "additions": {str(i): part for i in range(59)}}
+        summary = text.render("collect", {"p": report})
+        self.assertIn("59 queued", summary)
+        self.assertLess(len(summary.splitlines()), 10)

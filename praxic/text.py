@@ -217,7 +217,7 @@ def _additions(report):
     summary = ", ".join(f"{n} {state}" for state, n in sorted(states.items()))
     yield f"Pool {report['pool']} has {len(parts)} added batches ({summary})."
     for name, part in parts.items():
-        if part["failed"] or part["blocked"] or part["unfinished"]:
+        if part["failed"] or part["blocked"] or "stopped" in part:
             yield from plain({name: part})
 
 

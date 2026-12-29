@@ -106,6 +106,8 @@ class Batches:
         for pool, parts in self._distinct().items():
             for batch, manifest in parts.items():
                 if both := operations.intersection(_reserved(batch, manifest)):
+                    self._check_pool(pool)
+                    _check_publications(pool, batch, manifest)
                     raise Error(f"Batch {batch.name} is still working on {', '.join(sorted(both))}. "
                                 f"Collect {pool.name} later, or cancel it.{engine.runner_note(pool)}")
 
@@ -144,13 +146,10 @@ class Batches:
                 if not (both := upstream.intersection(_reserved(batch, manifest))):
                     continue
                 self._check_pool(pool)
-                results = engine.results(batch, manifest)
-                if any(r.get("error", "").startswith("Damaged results/") for r in results.values()):
-                    raise Error(f"Damaged publication in {batch.name}. Run praxic close {pool.name}, "
-                                f"then collect {pool.name} after the workers leave")
+                results = _check_publications(pool, batch, manifest)
                 if pool == root and both == proposed.keys() and requested <= both:
                     queued = {**manifest["tasks"], **manifest["twins"]}
-                    if all(_same_request(queued[n], proposed[n]) for n in both):
+                    if all(_same_request(queued[n], proposed[n], results) for n in both):
                         return batch.name
                     reason = "a different recipe, input or request"
                 else:
@@ -166,8 +165,12 @@ class Batches:
     def close_pool(self, name):
         pool = self.pool(name)
         self._check_pool(pool)
-        number = len(_parts(pool))
-        if not engine.close_slot(pool, number) and engine.read_slot(pool, number) != {}:
+        try:
+            number = len(_parts(pool))
+            closed = engine.close_slot(pool, number) or engine.read_slot(pool, number) == {}
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise Error(f"Pool {name} needs attention: {exc}") from None
+        if not closed:
             raise Error(f"Cannot confirm closure of {name}. Retry praxic close {name}")
         return {"closed": name}
 
@@ -262,12 +265,15 @@ class Batches:
                                   "job_ids": full["job_ids"], "jobs": full["jobs"]}}
                 if "archive" in full:
                     reports[name]["archive"] = full["archive"]
+                if any(batch != name for batch, _, _ in self._outstanding(parent, full)):
+                    reports[name].setdefault("warnings", []).append(
+                        f"Unread failures in other batches of this pool. Run praxic collect {parent}")
             else:
                 reports = self._collect_one(bring_in, name, confirm_ended)
-            if warning := self._unread_warning({reports[name]["pool"]}):
+            if warning := self._unread_warning({reports[name].get("pool", name)}):
                 reports[name].setdefault("warnings", []).append(warning)
         for key, report in reports.items():
-            self.deliver(report["pool"], _problems(key, report))
+            self.deliver(report.get("pool", key), _problems(key, report))
         return reports
 
     def settle(self, bring_in, operations=None):
@@ -343,8 +349,14 @@ class Batches:
                 for folder in folders:
                     try:
                         order = json.loads((folder / "names.json").read_bytes())
+                        if not isinstance(order, list) or not order or not all(isinstance(n, str) for n in order):
+                            raise ValueError("Invalid operation names")
                     except (OSError, ValueError):
-                        order = engine.load(folder)["order"]
+                        try:
+                            order = engine.load(folder)["order"]
+                        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                            raise Error(f"Cannot determine reservations for {folder.name}. "
+                                        "Restore its names.json or manifest.json before queuing work") from None
                     batches[pool][folder] = {"order": order}
         owners = {}
         for batch, manifest in (item for group in batches.values() for item in group.items()):
@@ -496,6 +508,10 @@ def _problems(name, report):
     keys = set()
     for batch, part in [(name, report), *report.get("additions", {}).items()]:
         for state in ("failed", "blocked", "unfinished"):
+            # Each failed command carries the notice for its descendants.
+            # Independent failures still have their own keys.
+            if state == "blocked" and part["failed"]:
+                continue
             if state != "unfinished" or not report.get("running"):
                 keys.update((batch, op, state) for op in part[state])
     return keys
@@ -545,10 +561,24 @@ def _operations(batch, manifest, results, active, pool):
     return states
 
 
-def _same_request(old, new):
+def _check_publications(pool, batch, manifest):
+    results = engine.results(batch, manifest)
+    if any(r.get("error", "").startswith("Damaged results/") for r in results.values()):
+        raise Error(f"Damaged publication in {batch.name}. Run praxic close {pool.name}, "
+                    f"then collect {pool.name} after the workers leave")
+    return results
+
+
+def _same_request(old, new, results):
     # A twin may now be requested on its own. Compare its original
     # inputs, including ignored ones, rather than its command's inputs.
-    return (all(old[key] == new[key] for key in ("recipe", "inputs", "ignored", "fresh"))
+    inputs = dict(old["inputs"])
+    for port, ref in inputs.items():
+        # A collected parent now appears as stored bytes in a fresh plan.
+        if "task" in ref and "blob" in new["inputs"].get(port, {}):
+            outputs = results.get(ref["task"], {}).get("outputs", {})
+            inputs[port] = {"blob": outputs.get(ref["output"]), "name": ref["name"]}
+    return (inputs == new["inputs"] and all(old[key] == new[key] for key in ("recipe", "ignored", "fresh"))
             and set(new["wanted"]) <= set(old["wanted"]))
 
 

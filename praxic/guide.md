@@ -636,7 +636,8 @@ ends idle waiting. Accepted work continues. Cancel also stops commands.
   collect before retrying, especially with `--fresh`.
 - Check `pools[POOL].batches` and `operations[BATCH]` in JSON status.
   In `collect POOL`, the first batch is at the top level and each addition
-  has its own report in `additions[BATCH]`. Text summarizes finished batches.
+  has its own report in `additions[BATCH]`. Text summarizes queued,
+  running and finished operations.
   Use `praxic --json collect POOL.1` or `study.collect("POOL.1")` with the
   actual addition ID to inspect one. Its `running` refers to that addition
   and `pool_running` to the jobs. Cancel takes the pool ID and affects

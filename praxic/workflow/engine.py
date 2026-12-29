@@ -142,6 +142,8 @@ def load(batch):
 
 
 def _manifest(batch, manifest):
+    if not isinstance(manifest, dict):
+        raise Error(f"Invalid manifest for {Path(batch).name}")
     if manifest.get("format") != BATCH_FORMAT:
         raise Error(f"Praxic reads batches of format {BATCH_FORMAT}, but {Path(batch).name} has "
                     f"{manifest.get('format', 'none')}. Collect it with the version that submitted it")
