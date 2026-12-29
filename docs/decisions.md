@@ -536,14 +536,18 @@ Remove an entry when it is decided, and add a decision if it needs one.
   when we can record each binding and output port in the same transaction
   as reuse, including imports, with clear retention rules for `clean` and
   missing bytes after `drop`. Until then use `save` before rerunning.
-- **Requeued Slurm workers** (2026-12-30). Two rare cases remain when Slurm
-  restarts a job under the same ID. Praxic can read the older registration, so
-  a worker that ended shows as `working` or `restarting` and `add` accepts work
-  for it. A replacement that queued for more than ten minutes can also count as
-  lost until its first heartbeat, so a waiting CPU job may leave early. Neither
-  loses a finished result. Consider a start time in each registration, and
-  start the ten minutes when the job is running again. It can wait until we see
-  requeues on a real cluster. Until then collect and submit unfinished work again.
+- **Requeued Slurm workers** (2026-12-30). Multiple registrations can
+  describe the same job ID. An older heartbeat can still mislead progress
+  and admission while the queue lists the job. Consider recording the start
+  of each incarnation when we see real requeues. Until then collect and
+  resubmit unfinished targets.
+- **Wide requests and small additions** (2026-12-30). A steady stream of
+  additions can starve a ready two-core command. Reserving idle cores also
+  delayed useful work in tests. Pause additions until the wide job starts.
+  Revisit how long to hold cores when comparing throughput and wait time.
+- **Failures in listings** (2026-12-30). A judge missed an earlier failure
+  in a table of current results. Use `check` alongside `list`. Revisit how
+  to expose the failure without changing the shape of exported tables.
 - **Worker interruption** (2026-12-29). A hard loss of the runner or node
   can leave incomplete execution evidence. Inspect the remaining logs and
   scheduler accounting until the need for separate attempt records is clear.

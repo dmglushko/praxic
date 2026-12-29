@@ -491,7 +491,8 @@ every study, including nested ones. Keep both versions installed separately.
    relative paths. Keep the backup and old executable.
 4. Compare old and new `status`, `check`, `verify`, `plan`, a sample `trace`
    and named archive reports. Test the new version on a separate copy before
-   switching. Old reports retain their original fields.
+   switching. Use `collect ID` for old failures. Upgrading does not rebuild
+   the failure history used by `check`.
 
 To build on another study, run `praxic import ../other-study prefix`. This
 copies it under `prefix/` so your conclusions depend on it and re-importing

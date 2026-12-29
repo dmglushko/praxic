@@ -88,7 +88,7 @@ per CPU, how to revise the same template and how to inspect its resources.
 Keep the submitted amounts with the job name so a later edit cannot change
 the advice in the final report. A recovered job ID rules out that advice.
 
-Accept the five known refusals only on a positive exit code with empty
+Accept known refusals only on a positive exit code with empty
 stdout. Ignore site notices and lines marked as warnings or information.
 Require at least one refusal. Every other `sbatch:` line must also be a
 known refusal or its accompanying detail. Looking only at `error:` lines
@@ -97,6 +97,14 @@ a simulated retry queued the same work twice.
 Keep unexpected stdout for inspection even on exit zero and recover the
 ID by name as in R31. Revisit when Slurm can reliably identify other
 refusals. See [Deferred](../../docs/decisions.md#deferred).
+
+### Keep the controller's reason (2026-12-30)
+
+A memory rejection required manual recovery and the archive lost the
+diagnostic. Recognize the recorded Slurm reasons for memory, partition
+and time limits. Keep the reply in the report even when acceptance is
+uncertain. The common submission failure prefix also covers lost connections.
+Extend the accepted reasons only with unambiguous examples.
 
 ## R42. One owner for the life of a batch (2026-12-29)
 
@@ -315,9 +323,21 @@ A final heartbeat can precede a requeue. Prefer live registrations and
 use occasional read-only queue checks after three leases without progress.
 A fixed start timeout would abandon jobs pending for hours. Asking the
 login client alone left allocations waiting until walltime after a crash.
-Allow ten minutes after the last remote heartbeat when Slurm still says
-RUNNING. The earlier three-minute cutoff could expire before Slurm
-detected node loss. Revisit with site data.
+
+### Require evidence for each planned worker (2026-12-30)
+
+A delayed job list let a collector archive a live pool and report success.
+Publish all capacities before the manifest, then judge each slot against
+that fixed list. Use the same decision for progress, admission, controls,
+waiting workers and final collection. A worker exit, verified process
+exit, terminal Slurm record, definite refusal or explicit confirmation
+can establish an end. A live queue entry or process takes precedence.
+Only archive when every slot ended. Missing records keep work reserved.
+
+Retire the ten-minute cutoff. A replacement can queue longer under the
+same job ID. Silence can trigger a scheduler poll but cannot prove death.
+Keep named confirmation for lost records. Revisit if Slurm supplies an
+identity for each restart that workers and collectors can both verify.
 
 ### Keep requested idle time for the whole pool (2026-12-29)
 

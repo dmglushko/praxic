@@ -12,6 +12,7 @@ promise to the other modules lives next to their code, along with their goals
 | `workflow/engine.py` | Workers, and the files of a batch |
 | `workflow/runner.py` | Launch commands and stop them if their worker dies |
 | `workflow/batches.py` | The life of a batch: reservation, collection, archive and reports |
+| `workflow/pools.py` | Decides whether each planned worker is alive, ended or unknown |
 | `workflow/failures.py` | Last collected failures and where their logs are |
 | `workflow/slurm.py` | Starts workers with `sbatch` and finds their jobs again |
 | `lean.py`, `Inspect.lean` | Results into Lean, theorems into the graph |
@@ -138,8 +139,8 @@ batches. A submitter locks its manifest before releasing the study lock.
 While it waits for Slurm, collectors may import results but cannot recover
 IDs or archive that batch. Process exit releases the manifest lock. A local launcher
 publishes its host, PID and Linux process start time in the manifest
-and reacquires the lock to import. If import fails, an `ended` marker lets
-the same process collect again. A runner still cleaning up after a dead
+and reacquires the lock to mark the run `ended` and import. If import
+fails, the same process can collect again. A runner still cleaning up after a dead
 worker keeps the batch active. Collection checks again after up to 250 ms.
 An exited process on this host no longer owns its batch, even before its
 parent reaps it or after the kernel reuses its PID. For a local pool on
@@ -160,7 +161,8 @@ into the report. An interrupted update can repeat the import safely.
 The batch directory name in each run origin distinguishes successive
 runs of the same operation.
 
-For Slurm, format 6 records a capacity per planned job in `capacity.json`.
+For Slurm, format 6 publishes a capacity per planned job in `capacity.json`
+before the manifest. This fixes the slot count even if `jobs.json` lags.
 Each job script selects a slot by index. The heartbeat carries that slot,
 so a job can start before its ID arrives. A fit uses cores times ranks,
 memory and GPUs per node, plus the node count. Submission, additions
@@ -173,23 +175,23 @@ After a crash, a missing ID keeps the batch open. Collection takes one
 queue snapshot for all selected batches before moving any of them and
 consults accounting for unresolved names and known IDs missing from the
 queue. Array elements and heterogeneous components share the parent ID.
-An active accounting record keeps its reservation unless the researcher
-confirms the job has ended. A visible queue entry always keeps it.
-After a definite refusal partway through a batch, `refused.json` keeps
-the request for the final report without reserving another job.
-For mixed pools the login host records ended or unattempted slots in
-`ended.json` during collection or admission. A missing reply keeps its
-slot possible for existing work but cannot supply capacity for additions.
-A requeue can give one slot several heartbeats. Track changes per worker
-ID. Any advancing heartbeat keeps that slot present. A finished or
-timed-out job cannot supply additions. After interruption only a live
-queue entry can establish a restart. Accounting alone cannot. After three
-leases without submission progress, a worker waiting
-for a missing supplier can read `squeue` once per lease with a five-second
-timeout. Pending jobs stay possible. If Slurm still says RUNNING, allow
-ten minutes of silence for node loss detection and requeue before
-discounting a previously observed slot. Only login clients register
-job IDs, resolve lost replies and archive results.
+A definite refusal records its request and diagnostic in `refused.json`,
+ending that slot and those never attempted. Earlier jobs keep their IDs.
+
+Status, controls, collection and waiting workers use the same test for
+each slot. An identified worker exit, a verified local process exit, a
+terminal job state or explicit confirmation can end it. An active queue
+entry or local process wins even after a previous worker signed off.
+Missing IDs, failed polls and silence leave the outcome unknown. A slot
+with unknown status keeps its reservation and may still supply existing
+work. Only known available capacity accepts additions. Status reads files
+only. Collection checks the queue before it can archive all slots together.
+
+In mixed pools the login client remembers terminal Slurm states in
+`ended.json`. Waiting workers check the scheduler after three leases
+without submission progress or on seeing an exit, at most once per lease
+with a five-second timeout per call. A long wait cannot rule out a requeue.
+Only login clients register job IDs, resolve lost replies and archive results.
 
 Collection writes the final report, including each addition's own report,
 and renames an ended pool into `.praxic/history`. Looking up its ID reads

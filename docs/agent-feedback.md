@@ -546,3 +546,26 @@ installed `7c4bc26`. Times below are approximate seconds since opening the guide
 | 30 Dec, speed code judge | Needed full input hashes. Short prefixes required a separate audit of five archives and 32 files. | `show` now exposes saved input digests by port in JSON and Python. |
 | 30 Dec, speed design judge | Comparison isolated the repeat but job and device required additional lookups. | Use `show` and the archived pool report to distinguish processes from jobs. Deferred combined comparisons. |
 | 30 Dec, refinement code judge | Needed a portable audit with executable assumptions and the full mesh dependency. | Verified 334 current names and 195 copies. Used the trace and checked files for a separate count. |
+
+### Evidence that a pool ended, 30 December 2026
+
+| Date and role | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 30 Dec, workflow judge | A delayed empty job list let collection archive a live mixed pool and exit successfully. | Count every planned slot. The original probe now keeps the pool and reports both missing IDs. |
+| 30 Dec, workflow judge | Two equal jobs had the same bug. The hidden local launcher was already protected. | Tested equal jobs, partial registration and the local probe. A live job found by name also blocks forced collection. |
+| 30 Dec, workflow judge | A CPU and GPU chain completed on a cluster. A failure in an addition blocked its child despite scheduler success. | Confirmed exit 1 and preserved logs. Separate cancellation retained completed results. |
+| 30 Dec, workflow judge | An old live pool elicited advice to retry. Old failures were absent from the current failure index. | Status directs collection with the submitting version. Save pool IDs and read old reports by name. |
+| 30 Dec, workflow judge | A finished retry still showed “last attempt failed”. Neither list view showed the earlier failure. | Label the last collected attempt. Use `check` alongside `list`. |
+| 30 Dec, workflow judge | A tied child followed a ready peer. Smaller additions kept a wide command waiting. | Clarified readiness and GPU priority. Pause additions to free enough cores. |
+| 30 Dec, workflow judge | The guide example worked but gave little help during an upgrade. | Added checks for draining, backup and comparison on a copy. |
+| 29 Dec, refinement researcher | Remote status on the installed version suggested collecting a live local run. | Current status identifies the host. The delayed listing test protects the same case. |
+| 30 Dec, refinement worker | Finished operations looked unrun until the launcher collected them. | Use pending activity alongside collected state. |
+| 29 Dec, refinement researcher | A definite memory refusal required manual confirmation. | Recognize the controller's reason. Keep ambiguous replies reserved. |
+| 30 Dec, workflow maintainer | The archived rejection lacked the original explanation. | Preserve the diagnostic in `submission_error`. Tested recorded memory, partition and time refusals. |
+| 29 Dec, refinement researcher | A worker interpreter died before registration. The operation failure map was empty. | Check `unfinished`, `stopped` and `job_outcomes`. Tested a failed job with no command attempt and a named archive read. |
+| 29 Dec, refinement researcher | The default interpreter used instructions unavailable on a compute node. | The researcher selected a compatible interpreter through `--python`. |
+| 29 Dec, landings worker | An operation looked unrun in the installed version while collection reported it running. | Use pending activity in the current `show`. |
+| 30 Dec, speed researcher | An earlier Python example missed a failed addition even though collection exited 1. | The guide now checks `succeeded` for the whole pool. Inspect each addition for details. |
+| 30 Dec, speed researcher | A timed-out test appeared unrun after a separate successful retry. | Consult collected failures and read the earlier archive by name. |
+| 30 Dec, simulation worker | Two failed comparisons looked unrun in status on the installed version. | Current status and check identify collected failures separately from result freshness. |
+| 30 Dec, simulation worker | After an independent diagnostic, the failed comparisons still lacked results. | Named checks and failure logs distinguished the expected rejections. |
