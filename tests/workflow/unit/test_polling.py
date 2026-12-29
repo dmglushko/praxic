@@ -115,19 +115,6 @@ class Polling(SlurmCase):
         self.assertEqual(report["job_ids"], ["92"])
         self.assertNotIn("unconfirmed", report)
 
-    def test_damaged_result_is_archived_after_workers_finish(self):
-        self.commands("echo {n:value} > {o}", 2)
-        batch = self.batch()
-        engine.work(batch)
-        bad = batch / "results" / "0"
-        bad.write_bytes(b'{"status":')
-        report = self.study.collect(batch.name)[batch.name]
-        self.assertIn("results/0", report["failed"]["w0"]["error"])
-        self.assertEqual((self.root / report["archive"] / "results" / "0").read_bytes(), b'{"status":')
-        self.assertEqual(self.study.read("o1"), b"1\n")
-        self.assertEqual(self.study.run()["ran"], ["w0"])
-        self.assertEqual(self.study.collect(batch.name)[batch.name], report)
-
     def test_named_work_warns_once_per_call_without_acknowledging_other_failures(self):
         self.commands("test {n:value} -gt 1 || exit 1; echo ok > {o}", 4)
         bad = [self.study._batch(self.study._plan(t)) for t in ("o0", "o1")]

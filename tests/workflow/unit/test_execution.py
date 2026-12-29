@@ -25,18 +25,6 @@ class Audit(EngineCase):
                          b"hello\ngoodbye\n")
         self.assertEqual(facts["returncode"], 0)
 
-    def test_failures_have_usage_and_preserve_full_logs(self):
-        self.commands("head -c 5000 /dev/zero; echo last >&2; exit 7", 1)
-        report = self.study.run()
-        facts = report["executions"]["w0"]
-        self.assertEqual(facts["returncode"], 7)
-        self.assertEqual(facts["host"], os.uname().nodename)
-        self.assertGreater(facts["seconds"], 0)
-        self.assertGreater(facts["max_process_rss_mib"], 0)
-        self.assertNotIn("log_file", facts)
-        self.assertEqual((self.root / report["archive"] / report["logs"]["w0"][0]).stat().st_size, 5005)
-        self.assertTrue(report["failed"]["w0"]["log"].endswith("last\n"))
-
     def test_timeout_keeps_usage(self):
         self.commands("exec sleep 30", 1, seconds=1)
         facts = self.study.run()["executions"]["w0"]
@@ -149,25 +137,6 @@ class Placement(SlurmCase):
 
 
 class Scheduling(EngineCase):
-    def test_preemptions_do_not_exhaust_attempt_limit(self):
-        starts = self.root / "starts"
-        self.commands(f"echo start >> {starts}; test -e {self.root}/finish || exec sleep 30; true > {{o}}", 1)
-        batch = self.batch()
-        for attempt in range(engine.ATTEMPTS):
-            worker = self.worker(batch)
-            try:
-                limit = time.monotonic() + 10
-                while not starts.exists() or len(starts.read_text().split()) <= attempt:
-                    self.assertLess(time.monotonic(), limit)
-                worker.send_signal(signal.SIGUSR1)
-                self.assertEqual(worker.wait(10), 0)
-            finally:
-                worker.kill()
-                worker.wait(10)
-        (self.root / "finish").touch()
-        engine.work(batch, walltime=5)
-        self.assertEqual(engine.results(batch)["w0"]["status"], "ran")
-
     def test_failed_output_storage_keeps_execution_and_log(self):
         self.commands("echo diagnostic; echo good > {o}", 1)
         batch = self.batch()
@@ -186,21 +155,6 @@ class Scheduling(EngineCase):
             worker.work()
         self.assertEqual(len(worker.results), 50)
         self.assertLessEqual(check.call_count, 150)
-
-    def test_two_workers_join_both_inputs_and_isolate_a_failed_branch(self):
-        self.commands("echo {n:value} > {o}; test {n:value} != 2", 3)
-        s = self.study
-        s.template("join", ["sh", "-c", "cat {a:path} {b:path} > {z}"], outputs=["z"])
-        s.use("join", name="pair", inputs={"a": "o0", "b": "o1"})
-        s.use("join", name="blocked", inputs={"a": "o1", "b": "o2"})
-        self.upper("blocked.z", "descendant")
-        batch = self.batch()
-        workers = [self.worker(batch, "--cores", "1") for _ in range(2)]
-        self.assertEqual([w.wait(10) for w in workers], [0, 0])
-        report = s.collect(batch.name)[batch.name]
-        self.assertEqual(s.read("pair.z"), b"0\n1\n")
-        self.assertCountEqual(report["blocked"], ["blocked", "make-descendant"])
-        self.assertEqual(list(report["failed"]), ["w2"])
 
     def test_local_workers_sharing_one_device_do_not_run_on_it_together(self):
         # A nonblocking file lock detects overlap without a physical GPU.
@@ -370,29 +324,6 @@ class FinalReview(EngineCase):
         self.addCleanup(worker.kill)
         return worker
 
-    def test_trapped_signal(self):
-        for trap in ("exit 1", "exit 0", "echo ok > {o}; exit 0"):
-            with self.subTest(trap=trap):
-                marker = self.root / "pid"
-                marker.unlink(missing_ok=True)
-                self.commands(f"trap '{trap}' TERM; echo $$ > {marker}; while :; do :; done", 1)
-                batch = self.batch()
-                worker = self.start_worker(batch)
-                self.wait_for(lambda: marker.exists() and marker.read_text())
-                pid = int(marker.read_text())
-                runner = json.loads((batch / "claims/0.0").read_text())["runner"]["pid"]
-                os.kill(runner, signal.SIGSTOP)
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                    self.wait_for(lambda: engine._process(pid)[0] == b"Z")
-                    worker.terminate()
-                finally:
-                    os.kill(runner, signal.SIGCONT)
-                worker.wait(5)
-                report = self.study.collect(batch.name)[batch.name]
-                self.assertFalse(report["failed"])
-                self.assertEqual(report["ran"], ["w0"] if "echo" in trap else [])
-
     def test_locked_work_directory(self):
         marker = self.root / "path"
         self.commands(f"pwd > {marker}; mkdir locked; touch locked/f; chmod 000 locked; echo ok > {{o}}", 1)
@@ -447,6 +378,7 @@ class FinalReview(EngineCase):
 
     def test_partial_gpu_reservation_is_released(self):
         from contextlib import ExitStack
+
         from praxic.workflow import runner
 
         first, second = self.root.name + "a", self.root.name + "b"

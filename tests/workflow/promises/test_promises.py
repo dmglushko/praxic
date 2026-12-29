@@ -2,10 +2,12 @@
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from praxic import Error, Text
@@ -100,7 +102,7 @@ class MidBatchReuse(StudyCase):
         self.assertEqual(s.run("plot", fresh=True)["ran"], ["make-plot"])
 
 
-class RunLogs(StudyCase):
+class RunLogs(EngineCase):
     """run-logs"""
 
     def test_successful_run_records_execution_details(self):
@@ -111,6 +113,18 @@ class RunLogs(StudyCase):
         run = s.show("out")["run"]
         for key in ("host", "cores", "seconds", "max_process_rss_mib"):
             self.assertIn(key, run)
+
+    def test_failures_have_usage_and_preserve_full_logs(self):
+        self.commands("head -c 5000 /dev/zero; echo last >&2; exit 7", 1)
+        report = self.study.run()
+        facts = report["executions"]["w0"]
+        self.assertEqual(facts["returncode"], 7)
+        self.assertEqual(facts["host"], os.uname().nodename)
+        self.assertGreater(facts["seconds"], 0)
+        self.assertGreater(facts["max_process_rss_mib"], 0)
+        self.assertNotIn("log_file", facts)
+        self.assertEqual((self.root / report["archive"] / report["logs"]["w0"][0]).stat().st_size, 5005)
+        self.assertTrue(report["failed"]["w0"]["log"].endswith("last\n"))
 
 
 class ResultsStatusAndCancel(SlurmCase):
@@ -148,6 +162,34 @@ class ResultsStatusAndCancel(SlurmCase):
         self.assertEqual(engine.batches(self.study.home), [])
         subprocess.run(["pkill", "-f", "test 1 = 0 .. sleep 30; true > o"])
 
+    def test_local_progress_and_cancel_from_another_process(self):
+        started = self.root / "pid"
+        self.commands(f"case {{n:value}} in 1) exit 7;; 2) echo $$ > {started}; exec sleep 60;; esac; "
+                      "echo ok > {o}", 4)
+        self.study.clone("w2", name="also")
+        launcher = self.start("run", "--cores", "1")
+        self.wait_for(lambda: started.exists() and started.read_text())
+        batch, = self.study.status()["running"]
+        try:
+            # The next command can start during the signal grace period.
+            self.wait_for(lambda: self.study.status()["operations"][batch]["w1"] == "failed")
+            progress = self.study.status()["operations"][batch]
+            self.assertEqual(progress, {"w0": "finished", "w1": "failed", "w2": "running",
+                                        "also": "running", "w3": "queued"})
+            self.assertEqual(self.study.collect(batch)[batch]["operations"], progress)
+            self.assertEqual(self.study.read("o0"), b"ok\n")
+        finally:
+            self.study.cancel(batch)
+            stdout, stderr = launcher.communicate(timeout=10)
+        self.assertEqual(launcher.returncode, 1, stderr)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(started.read_text()), 0)
+        final = self.study.collect(batch)[batch]
+        self.assertEqual(final["operations"]["also"], "unfinished")
+        self.assertIn("cancel", final["stopped"])
+        self.assertEqual(json.loads(stdout)["stopped"], final["stopped"])
+        self.assertEqual(self.study.read("o0"), b"ok\n")
+
 
 class WorkerFailover(EngineCase):
     """worker-failover"""
@@ -169,6 +211,58 @@ class WorkerFailover(EngineCase):
         self.assertLess(time.monotonic() - start, 4)
         self.assertEqual(self.study.collect()[batch.name]["ran"], ["w"])
 
+    def test_preemptions_do_not_exhaust_attempt_limit(self):
+        starts = self.root / "starts"
+        self.commands(f"echo start >> {starts}; test -e {self.root}/finish || exec sleep 30; true > {{o}}", 1)
+        batch = self.batch()
+        for attempt in range(engine.ATTEMPTS):
+            worker = self.worker(batch)
+            try:
+                limit = time.monotonic() + 10
+                while not starts.exists() or len(starts.read_text().split()) <= attempt:
+                    self.assertLess(time.monotonic(), limit)
+                worker.send_signal(signal.SIGUSR1)
+                self.assertEqual(worker.wait(10), 0)
+            finally:
+                worker.kill()
+                worker.wait(10)
+        (self.root / "finish").touch()
+        engine.work(batch, walltime=5)
+        self.assertEqual(engine.results(batch)["w0"]["status"], "ran")
+
+    def test_trapped_signal(self):
+        for trap in ("exit 1", "exit 0", "echo ok > {o}; exit 0"):
+            with self.subTest(trap=trap):
+                self._trap(trap)
+
+    def _trap(self, trap):
+        """The command reacts to a signal for the whole job before its worker gets it."""
+        marker = self.root / "pid"
+        marker.unlink(missing_ok=True)
+        self.commands(f"trap '{trap}' TERM; echo $$ > {marker}; while :; do :; done", 1)
+        batch = self.batch()
+        worker = self.worker(batch, "--cores", "1")
+        self.addCleanup(worker.wait, 5)
+        self.addCleanup(worker.kill)
+        self.wait_for(lambda: marker.exists() and marker.read_text())
+        pid = int(marker.read_text())
+        runner = json.loads((batch / "claims/0.0").read_text())["runner"]["pid"]
+        os.kill(runner, signal.SIGSTOP)
+        try:
+            # Until every thread has stopped, one of them can still reap the command.
+            tasks = Path(f"/proc/{runner}/task")
+            self.wait_for(lambda: all((t / "stat").read_text().rsplit(")", 1)[1].split()[0] == "T"
+                                      for t in tasks.iterdir()))
+            os.kill(pid, signal.SIGTERM)
+            self.wait_for(lambda: engine._process(pid)[0] == b"Z")
+            worker.terminate()
+        finally:
+            os.kill(runner, signal.SIGCONT)
+        worker.wait(5)
+        report = self.study.collect(batch.name)[batch.name]
+        self.assertFalse(report["failed"])
+        self.assertEqual(report["ran"], ["w0"] if "echo" in trap else [])
+
 
 class QueuedOnce(SlurmCase):
     """queued-once"""
@@ -185,6 +279,48 @@ class QueuedOnce(SlurmCase):
                 self.study.submit()
         self.assertEqual((self.home / "calls").read_text(), "call\n")
 
+    def test_submitters_run_and_collect_while_a_reply_is_outstanding(self):
+        self.commands("echo {n:value} > {o}", 4)
+        self.study.clone("w0", name="also")
+        gate = self.root / "gate"
+        os.mkfifo(gate)
+        self.script("sbatch", f"""
+if mkdir {self.home}/first 2>/dev/null; then
+    read answer < {gate}
+    echo 11
+else
+    echo second >> {self.home}/calls
+    echo 12
+fi""")
+        self.script("squeue", "echo 11 PENDING; echo 12 PENDING")
+        first = self.start("submit", "o0", "also.o")
+        self.wait_for((self.home / "first").exists)
+        try:
+            another = self.start("submit", "o1")
+            local = self.start("run", "o2")
+            overlaps = [self.start("submit", "o0", "o3"), self.start("run", "also.o"),
+                        self.start("submit", "o0", "also.o"), self.start("run", "o0", "also.o")]
+            collectors = [self.start("collect") for _ in range(2)]
+            stdout, stderr = another.communicate(timeout=10)
+            self.assertEqual(another.returncode, 0, stderr)
+            second = json.loads(stdout)["batch"]
+            self.assertEqual(self.study.collect(second)[second]["jobs"], {"12": "PENDING"})
+            stdout, stderr = local.communicate(timeout=10)
+            self.assertEqual(local.returncode, 0, stderr)
+            for proc in overlaps:
+                _, stderr = proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, 2, stderr)
+            for proc in collectors:
+                stdout, stderr = proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, 1, stderr)
+                self.assertTrue(any(r.get("submitting") for r in json.loads(stdout).values()))
+            self.assertEqual((self.home / "calls").read_text(), "second\n")
+        finally:
+            gate.write_text("answer\n")
+            first.communicate(timeout=10)
+        self.assertEqual(first.returncode, 0)
+        self.assertEqual(self.study.read("o2"), b"2\n")
+
 
 class ConcurrentBatches(SlurmCase):
     """concurrent-batches"""
@@ -200,7 +336,7 @@ class ConcurrentBatches(SlurmCase):
         self.assertEqual(self.study.read("o1"), b"1\n")
 
 
-class ContainedAndReportedFailure(StudyCase):
+class ContainedAndReportedFailure(EngineCase):
     """contained-failure and no-silent-failure"""
 
     def test_failure_blocks_only_what_needs_it_and_persists_report(self):
@@ -217,6 +353,139 @@ class ContainedAndReportedFailure(StudyCase):
         self.assertEqual(s.collect(batch)[batch]["failed"], report["failed"])
         self.assertEqual(self.state("fine"), "current")
         self.assertEqual(self.state("broken"), "not run")
+
+    def test_two_workers_join_both_inputs_and_isolate_a_failed_branch(self):
+        self.commands("echo {n:value} > {o}; test {n:value} != 2", 3)
+        s = self.study
+        s.template("join", ["sh", "-c", "cat {a:path} {b:path} > {z}"], outputs=["z"])
+        s.use("join", name="pair", inputs={"a": "o0", "b": "o1"})
+        s.use("join", name="blocked", inputs={"a": "o1", "b": "o2"})
+        self.upper("blocked.z", "descendant")
+        batch = self.batch()
+        workers = [self.worker(batch, "--cores", "1") for _ in range(2)]
+        self.assertEqual([w.wait(10) for w in workers], [0, 0])
+        report = s.collect(batch.name)[batch.name]
+        self.assertEqual(s.read("pair.z"), b"0\n1\n")
+        self.assertCountEqual(report["blocked"], ["blocked", "make-descendant"])
+        self.assertEqual(list(report["failed"]), ["w2"])
+
+    def test_damaged_result_is_archived_after_workers_finish(self):
+        self.commands("echo {n:value} > {o}", 2)
+        batch = self.batch()
+        engine.work(batch)
+        bad = batch / "results" / "0"
+        bad.write_bytes(b'{"status":')
+        report = self.study.collect(batch.name)[batch.name]
+        self.assertIn("results/0", report["failed"]["w0"]["error"])
+        self.assertEqual((self.root / report["archive"] / "results" / "0").read_bytes(), b'{"status":')
+        self.assertEqual(self.study.read("o1"), b"1\n")
+        self.assertEqual(self.study.run()["ran"], ["w0"])
+        self.assertEqual(self.study.collect(batch.name)[batch.name], report)
+
+    def test_interrupted_report_is_visible_from_status(self):
+        self.commands("exit 7; echo ok > {o}", 1)
+        batch = self.batch()
+        engine.work(batch)
+        self.study.batches.defer = True
+        self.study.collect()
+        self.assertIn(f"praxic collect {batch.name}", self.study.status()["next"])
+        self.study.batches.acknowledge()
+        self.assertNotIn(f"praxic collect {batch.name}", self.study.status()["next"])
+
+
+class AddWhileRunning(SlurmCase):
+    """add-while-running, and the idle time and closing of worker-pool"""
+
+    def stop(self, pool):
+        if pool in self.study.status()["running"]:
+            self.study.cancel(pool)
+            self.finish(pool)
+
+    def test_dependencies_and_correction_on_one_job(self):
+        s = self.study
+        self.commands("test {n:value} != 2 || exit 7; echo {n:value} > {o}", 3)
+        self.upper("o1", "child")
+        self.upper("o2", "blocked")
+        pool = s.submit("o0", idle_seconds=30)["batch"]
+        self.addCleanup(self.stop, pool)
+        self.wait_for(lambda: s.collect(pool)[pool]["ran"])
+        part = s.add(pool, "o1")["batch"]
+        self.assertEqual(s.add(pool, "o1")["state"], "already queued")
+        with self.assertRaisesRegex(Error, "collect"):
+            s.add(pool, "child")
+        self.wait_for(lambda: s.collect(pool)[pool]["additions"][part]["ran"])
+        old = s.run_of("o1")["id"]
+        self.assertEqual(s.add(pool, "o1")["state"], "current")
+        s.add(pool, "child")
+        s.value("w1.n", 9)
+        newer = s.add(pool, "o1")["batch"]
+        fail = s.add(pool, "o2")["batch"]
+        self.wait_for(lambda: s.collect(pool)[pool]["additions"][fail]["failed"])
+        s.value("w2.n", 8)
+        retry = s.add(pool, "blocked")
+        self.assertEqual(retry["operations"], ["w2", "make-blocked"])
+        s.close_pool(pool)
+        report = self.finish(pool)
+        self.assertEqual(report["additions"][newer]["ran"], ["w1"])
+        self.assertEqual(s.collect(pool)[pool], report)
+        self.assertGreater(s.run_of("o1")["id"], old)
+        self.assertEqual(s.read("o1"), b"9\n")
+        self.assertEqual(s.read("child"), b"1\n")
+        self.assertEqual(len(list(self.home.glob("*.args"))), 1)
+
+    def test_correct_one_case_before_its_sibling_finishes(self):
+        gate, entered = self.root / "gate", self.root / "entered"
+        os.mkfifo(gate)
+        self.commands(f"if test {{n:value}} = 0; then touch {entered}; read x < {gate}; fi; "
+                      "echo {n:value} > {o}", 2)
+        s = self.study
+        self.upper("o0", "child")
+        pool = s.submit("o0", "o1", cores=2)["pool"]
+        self.addCleanup(self.stop, pool)
+        self.wait_for(entered.exists)
+        self.wait_for(lambda: s.collect(pool)[pool]["ran"])
+        with self.assertRaisesRegex(Error, "w0.*finish.*collect"):
+            s.add(pool, "child")
+        old = s.run_of("o1")["id"]
+        s.value("w1.n", 9)
+        added = s.add(pool, "o1")["batch"]
+        self.wait_for(lambda: s.collect(pool)[pool]["additions"][added]["ran"])
+        newer = s.run_of("o1")["id"]
+        self.assertGreater(newer, old)
+        s.value("w1.n", 1)
+        s.collect(pool)
+        self.assertEqual(s.run_of("o1")["id"], newer)
+        gate.write_text("go\n")
+        self.finish(pool)
+        self.assertEqual(s.run_of("o1")["id"], newer)
+
+    def test_local_cli_picks_up_work_while_another_command_is_running(self):
+        gate, entered = self.root / "gate", self.root / "entered"
+        os.mkfifo(gate)
+        self.commands(f"if test {{n:value}} = 0; then touch {entered}; read x < {gate}; fi; "
+                      "echo {n:value} > {o}", 2)
+        worker = self.start("run", "o0", "--cores", "2")
+        self.wait_for(entered.exists)
+        pool, = self.study.status()["running"]
+        cli = self.start("add", pool, "o1")
+        addition = json.loads(cli.communicate(timeout=10)[0])["batch"]
+        self.wait_for(lambda: self.study.status()["operations"][addition]["w1"] == "finished")
+        self.assertEqual(self.study.status()["operations"][pool]["w0"], "running")
+        gate.write_text("go\n")
+        report = json.loads(worker.communicate(timeout=10)[0])
+        self.assertEqual(report["additions"][addition]["ran"], ["w1"])
+        self.assertEqual(self.study.read("o1"), b"1\n")
+
+    def test_collection_names_accepted_work_that_did_not_finish(self):
+        self.commands("echo {n:value} > {o}", 2)
+        self.script("sbatch", "echo 42")
+        self.script("squeue", "echo 42 PENDING")
+        pool = self.study.submit("o0")["pool"]
+        added = self.study.add(pool, "o1")["batch"]
+        self.script("squeue", "")  # the job is gone before it could run anything
+        report = self.study.collect(pool)[pool]
+        self.assertEqual(report["unfinished"], ["w0"])
+        self.assertEqual(report["additions"][added]["unfinished"], ["w1"])
 
 
 if __name__ == "__main__":

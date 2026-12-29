@@ -269,5 +269,6 @@ Revisit if workflows need to grow without a client.
 
 Default to zero idle seconds to avoid charging unattended studies for
 waiting. Anyone who can write the study can add work or close a pool.
-Revisit these defaults with the researcher after interactive use. Praxic
-has no separate user identities.
+Praxic has no separate user identities. The researcher confirmed these
+defaults on 2026-12-29 and chose to leave dynamic expansion and optional
+logs planned for now. Revisit after interactive use.
