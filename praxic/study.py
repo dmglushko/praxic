@@ -28,7 +28,7 @@ from .graph import (
 )
 from .graph.graph import _suggest
 from .store import Error, argument, digest, dumps, hash_file
-from .workflow import engine, slurm
+from .workflow import engine, failures, slurm
 from .workflow.batches import Batches
 
 _HOLE = engine.HOLE
@@ -748,6 +748,7 @@ class Study(Graph):
                 program = self._program(op, program)
             tasks.append({
                 "name": op["name"], "program": program, "argv": spec["argv"],
+                "declaration": self._attempt_basis(op),
                 "names": names, "values": values, "stage": stage,
                 "outputs": spec["outputs"], "inputs": counted, "ignored": sorted(ignored),
                 "wanted": wanted, "fresh": op["name"] in plan["fresh"],
@@ -1148,6 +1149,42 @@ class Study(Graph):
 
     # Looking at results --------------------------------------------------------
 
+    def _attempt_basis(self, op):
+        """A failure applies to this declaration, even for an attempted fresh repeat.
+
+        Include resource limits and the results then in place. These affect
+        reporting only. A successful reuse can replace a result without a batch.
+        """
+        runs = {n: self.data(n)["run"] for n in op["outputs"].values()}
+        return digest(dumps([self.records.op_ids[op["name"]], op["does"], self.recipe(op), self.spec_of(op)["resources"],
+                             op["inputs"], op["outputs"], runs]))
+
+    def _failures(self, names):
+        latest = failures.latest(self.home)
+        if not latest:
+            return {}
+        selected = set(names) if names else None
+        found, links = {}, Links(self)
+        for name, failure in latest.items():
+            op = self.records.ops.get(name)
+            if not op or op["kind"] != "execute":
+                continue
+            results = [n for n in op["outputs"].values() if selected is None or n in selected]
+            if not results or failure["declaration"] != self._attempt_basis(op):
+                continue
+            own = self.own_names(op)
+            if all(links.state(n) in FINE and exact(links.digest(n), own.get(p)) == failure["inputs"][p]
+                   for p, n in op["inputs"].items()):
+                found[name] = {"results": results, **failures.describe(self.home, failure)}
+        return found
+
+    def check(self, *names, levels=None):
+        """Check freshness and report matching failed attempts separately."""
+        report = super().check(*names, levels=levels)
+        if failed := self._failures(self._targets(names)):
+            report["failures"] = failed
+        return report
+
     def table(self, template, *, state=None, inputs=None, name=None, fields=()):
         """One row per matching operation. Extract JSON fields with OUTPUT:/pointer."""
         return sweep.table(self, template, state=state, inputs=inputs, name=name, fields=fields)
@@ -1257,12 +1294,14 @@ class Study(Graph):
                             + _suggest(name, set(candidates)))
             op = self._operation(name)
             run = self.run_of(op["outputs"]["claim"]) if op["kind"] == "judgment" else None
+            failure = self._failures(op["outputs"].values()).get(name)
             return {
                 "operation": name,
                 "kind": op["kind"],
                 **({"template": self.template_spec(op["does"].removeprefix(TEMPLATE))}
                    if op["kind"] == "execute" else {}),
                 **({"who": run["facts"]["who"]} if run else {}),
+                **({"last_failure": failure} if failure else {}),
                 "inputs": op["inputs"],
                 "outputs": op["outputs"],
             }
@@ -1277,6 +1316,8 @@ class Study(Graph):
         result["used_by"] = sorted(self.records.users.get(name, ()))
         if op:
             result["from"] = op["name"]
+            if failure := self._failures([name]).get(op["name"]):
+                result["last_failure"] = failure
             if run := self.run_of(name):
                 differs = self._ignored_differences(name, run)
                 result["run"] = {

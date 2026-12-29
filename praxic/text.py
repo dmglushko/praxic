@@ -61,11 +61,22 @@ def _warnings(r):
         yield f"Warning: {warning}"
 
 
-def check(r):
+def _failure(failure):
+    logs = ", ".join(failure["logs"]) or f"no command log in batch {failure['batch']}"
+    return f"last attempt failed ({_short(failure['error'])}). {logs}"
+
+
+def check(r, *, limit=None):
     counts = ", ".join(f"{n} {state}" for state, n in sorted(r["counts"].items()))
     yield "All results are up to date." if r["current"] else "Not everything is up to date."
     yield counts or "The study is empty."
     yield from _problems(r["problems"])
+    failed = r.get("failures", {})
+    for name in list(failed)[:limit]:
+        failure = failed[name]
+        yield f"  {name} ({', '.join(failure['results'])}): {_failure(failure)}"
+    if limit is not None and len(failed) > limit:
+        yield f"  {len(failed) - limit} more failed attempts. Use praxic check for details."
 
 
 def status(r):
@@ -81,10 +92,10 @@ def status(r):
         failed = [name for name, state in states.items() if state == "failed"]
         yield f"Batch {batch}: {summary}" + (f". Failed: {', '.join(failed)}" if failed else "")
     if len(r["check"]["problems"]) > _FEW:
-        yield from check({**r["check"], "problems": {}})
+        yield from check({**r["check"], "problems": {}}, limit=_FEW)
         yield "Use praxic check for details."
     else:
-        yield from check(r["check"])
+        yield from check(r["check"], limit=_FEW)
     if r["unsupported_claims"]:
         yield "Claims that nothing supports yet:"
         yield from (f"  {data_line(c)}" for c in r["unsupported_claims"])
@@ -336,6 +347,9 @@ def plain(value, indent=""):
 
 
 def show(result):
+    failure = result.get("last_failure")
+    if failure:
+        result = {k: v for k, v in result.items() if k != "last_failure"}
     if "argv" in result.get("run", {}):
         run = dict(result["run"])
         argv = run.pop("argv")
@@ -346,6 +360,8 @@ def show(result):
         if op.get("template") == result["template"]:
             result = {**result, "operation": {**op, "template": result["template"]["name"]}}
     yield from plain(result)
+    if failure:
+        yield _failure(failure)
 
 
 FORMATS = {

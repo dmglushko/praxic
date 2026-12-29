@@ -180,6 +180,11 @@ Use explicit data names to drop bytes or withdraw or restore data.
   record. `show OPERATION` describes the **current** declaration.
   `show converge` shows both the template and operation when names overlap.
   Use `show --operation converge` or `show --template converge` to pick one.
+- After local work or Slurm collection, `status`, `check` and `show` flag a
+  failed last attempt and point to its log when one exists. A successful
+  retry clears the flag. Changed inputs or declarations hide it. A failed
+  `--fresh` repeat can leave an earlier result current, so check the
+  separate `failures` in JSON `check` or `last_failure` in `show`.
 - `praxic list` lists names. `praxic view graph.html` exports an interactive graph.
 - Freeze any notes or predictions declared as inputs so later edits do not
   invalidate earlier runs.

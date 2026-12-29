@@ -193,8 +193,9 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## The record
 
-- **A failed run leaves no mark on its result.** `status`, `check` and `show` say
-  `not run` or `out of date`. Look in the reported archive under `.praxic/history`.
+- **Old batches lack the declaration needed to match a failure to today's
+  result.** Read their reports under `.praxic/history`. New batches show
+  matching failures after collection, including automatic collection.
 - **Earlier runs of a result cannot be listed.** They stay stored until `clean`,
   but only the present one has a name. Save a result before you change its inputs
   if you want to compare the contents.

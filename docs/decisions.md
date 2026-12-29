@@ -402,6 +402,15 @@ file paths and any MPI launcher. Reconstructing it from today's template can
 attribute a later command to an earlier result. Keep it out of recipe and
 input digests. Revisit if long arguments make opening studies expensive.
 
+## R53. Keep failures separate from freshness (2026-12-29)
+
+A failed repeat can leave a perfectly usable earlier result. Keep the last
+collected failure per operation with its batch and logs. Check the original
+declaration, limits, inputs and result bindings before showing it. Updating
+a small index under the batch lock avoids scanning past archives on every
+read. Reusing an old notice as a mark would lose it as soon as someone
+acknowledged the notice. Revisit if we keep a searchable history of attempts.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
