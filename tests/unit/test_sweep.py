@@ -1,5 +1,7 @@
 import csv
 import io
+import json
+from decimal import Decimal
 from unittest import mock
 
 import praxic
@@ -134,27 +136,46 @@ class Selection(AccessCase):
                 self.assertIn("JSON", self.cli(*args, field, code=2))
         self.assertEqual(self.report(*args, "x:/00")["rows"][0]["x:/00"], 2)
 
-    def test_fields_never_silently_round_numbers_or_print_partial_tables(self):
+    def test_fields_preserve_the_written_number_in_all_formats(self):
         s = self.study
         s.template("cp", "cp {d:path} {x}", outputs=["x"])
-        large = "9" * 150
-        s.use("cp", name="whole", inputs={"d": praxic.Text('{"v":' + large + '}')})
-        cases = {"huge": "1e400", "tiny": "1e-500", "nan": "NaN", "inf": "-Infinity",
-                 "decimal": "0.123456789012345678901", "array": "[0,1e400]"}
-        for name, value in cases.items():
+        numbers = [f"{0.1:.17g}", f"{1 / 3:.17g}", "1.234567890123456789", "1.2300000", "-0", "-0.0",
+                   "1e400", "1e-500", "1.0E+021", "4.9406564584124654e-324", "9" * 150, "7" * 4500]
+        for i, number in enumerate(numbers):
+            s.use("cp", name=f"row{i}", inputs={"d": praxic.Text('{"v":' + number + '}')})
+        s.run()
+        args = ["list", "--template", "cp", "--field", "x:/v"]
+        self.assertEqual([line.split()[-1] for line in self.cli(*args).splitlines()[1:]], numbers)
+        rows = csv.DictReader(io.StringIO(self.cli(*args, "--csv")))
+        self.assertEqual([row["x:/v"] for row in rows], numbers)
+        # Capture numeric tokens as written, without letting the test round them.
+        parsed = json.loads(self.cli("--json", *args), parse_int=lambda x: (x,), parse_float=lambda x: (x,))
+        self.assertEqual([row["x:/v"] for row in parsed["rows"]], [(n,) for n in numbers])
+        table = s.table("cp", fields=["x:/v"])
+        values = [row["x:/v"] for row in table["rows"]]
+        self.assertEqual(values, [Decimal(n) for n in numbers])
+        self.assertEqual(list(map(str, values)), numbers)
+
+    def test_nested_numbers_and_nonfinite_cells_leave_other_rows_usable(self):
+        s = self.study
+        s.template("cp", "cp {d:path} {x}", outputs=["x"])
+        nested = '{"values":[0.10000000000000001,1e-500,"1.0",true,null]}'
+        for name, value in (("normal", nested), ("bad1", "NaN"), ("bad2", "Infinity"), ("bad3", "-Infinity")):
             s.use("cp", name=name, inputs={"d": praxic.Text('{"v":' + value + ',"other":2}')})
         s.run()
-        args = ["list", "--template", "cp", "--field", "x:/v", "--name"]
-        self.assertEqual(self.report(*args, "whole")["rows"][0]["x:/v"], int(large))
-        for mode in ([], ["--csv"]):
-            self.assertIn(large, self.cli(*args, "whole", *mode))
-        for name in cases:
-            for cmd in ([*args, name], [*args, name, "--csv"], ["--json", *args, name]):
-                with self.subTest(cmd=cmd):
-                    self.assertIn(name + ".x", self.cli(*cmd, code=2))
-        # Even when a good row precedes a bad one, no header or partial rows escape.
-        self.assertIn("without changing", self.cli(*args, "*", "--csv", code=2))
-        self.assertEqual(s.table("cp", name="huge", fields=["x:/other"])["rows"][0]["x:/other"], 2)
+        args = ["list", "--template", "cp", "--field", "x:/v", "--field", "x:/other"]
+        plain = self.cli(*args)
+        self.assertIn(nested, plain)
+        report = self.report(*args)
+        rows = list(csv.DictReader(io.StringIO(self.cli(*args, "--csv"))))
+        self.assertEqual(rows[0]["x:/v"], nested)
+        self.assertEqual([r["x:/v"] for r in rows[1:]], ["", "", ""])
+        self.assertEqual([r["x:/v"] for r in report["rows"][1:]], [None, None, None])
+        self.assertEqual([r["x:/other"] for r in report["rows"]], [2] * 4)
+        for warnings in (plain, str(report["warnings"]), self.stderr):
+            for i, token in enumerate(("NaN", "Infinity", "-Infinity"), start=1):
+                self.assertIn(f"bad{i}.x", warnings)
+                self.assertIn(token, warnings)
 
     def test_listing_checks_names_and_cheap_values_before_opening_files(self):
         s = self.study

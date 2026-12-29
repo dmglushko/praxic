@@ -4,6 +4,7 @@ import csv
 import shlex
 from collections import Counter
 
+from . import sweep
 from .graph import text_of
 
 _LONG = 100
@@ -268,14 +269,17 @@ def plan(r):
         yield f"Reuses {', '.join(r['reused'])}"
 
 
-def _cell(value):
+def _cell(value, *, csv=False):
     if value is None:
-        return "-"
-    return text_of(value) if isinstance(value, int) else _short(value)
+        return "" if csv else "-"
+    if isinstance(value, str):
+        return value if csv else _short(value)
+    return sweep.json_text(value)
 
 
 def listing(r):
     if "rows" in r:
+        yield from _warnings(r)
         lines = [r["columns"], *[[_cell(v) for v in row.values()] for row in r["rows"]]]
         widths = [max(map(len, column)) for column in zip(*lines)]
         for line in lines:
@@ -292,7 +296,7 @@ def csv_table(r, stream):
     writer = csv.writer(stream)
     writer.writerow(r["columns"])
     for row in r["rows"]:
-        writer.writerow("" if v is None else text_of(v) for v in row.values())
+        writer.writerow(_cell(v, csv=True) for v in row.values())
 
 
 def compare(r):

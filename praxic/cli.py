@@ -9,7 +9,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import __version__, text
+from . import __version__, sweep, text
 from .store import Error
 from .study import Text, open_study
 
@@ -372,8 +372,12 @@ def main(argv=None):
             if args.command == "read":
                 sys.stdout.buffer.write(result)
             elif args.command == "list" and args.csv:
+                for warning in result.get("warnings", []):
+                    print(f"Warning: {warning}", file=sys.stderr)
                 text.csv_table(result, sys.stdout)
                 sys.stdout.flush()
+            elif args.command == "list" and args.json and args.field:
+                print(sweep.json_text(result), flush=True)
             else:
                 options = {"levels": args.levels} if args.command == "trace" else {}
                 print(json.dumps(result, indent=2, ensure_ascii=False) if args.json

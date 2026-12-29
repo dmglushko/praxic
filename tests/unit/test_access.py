@@ -18,6 +18,7 @@ class AccessCase(StudyCase):
         with redirect_stdout(out), redirect_stderr(err):
             self.assertEqual(main(["--root", str(self.root), *args]), code, err.getvalue())
         out.flush()
+        self.stderr = err.getvalue()
         if code == 2:
             self.assertEqual(out.buffer.getvalue(), b"")
             return err.getvalue()

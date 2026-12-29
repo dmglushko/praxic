@@ -15,7 +15,11 @@ A reviewer reproduced a shallow check reading a distant file, a damaged
 failure index blocking collection and a repeated Lean check switching
 inputs. The implementation agent repeated the probes. The checks now
 respect their depth and keep the exported source, and collection continues
-with a warning. A sweep that printed `1e-500` as zero now refuses that field.
+with a warning. Refusing numbers that would round to a different value
+also rejected ordinary 17-digit measurements. A second review caught this
+and a shortcut through a judgment hiding a longer computational path.
+Tables now keep the original digits and limited forward walks classify
+changes using every path.
 
 ## Workflow review, 29 December 2026
 

@@ -196,8 +196,10 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## The record
 
-- **Sweep tables refuse decimals that would round or overflow on output.**
-  Use `praxic read RESULT` and a decimal reader for these numbers.
+- **Nonfinite numbers in a sweep** cannot be JSON numbers. Praxic warns
+  and shows them as missing. Use `praxic read RESULT` for the original
+  data. To retain all digits when reading JSON in Python, use
+  `json.loads(text, parse_float=Decimal)` with `Decimal` from `decimal`.
 - **Old batches lack the declaration needed to match a failure to today's
   result.** Read their reports under `.praxic/history`. New batches show
   matching failures after collection, including automatic collection.

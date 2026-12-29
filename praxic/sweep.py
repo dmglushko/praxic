@@ -52,22 +52,34 @@ def _field(doc, pointer, name):
         raise Error(f"No JSON field {pointer!r} in {name!r}") from None
 
 
-def _invalid_constant(token):
-    raise ValueError(f"{token} is not a JSON number")
+class _Number(Decimal):
+    """Keep the original JSON spelling, including trailing zeros and exponent notation."""
 
-
-def _numbers(value, name):
-    """Allow a float only if printing it preserves the decimal in the result."""
-    if isinstance(value, Decimal):
-        number = float(value)
-        if Decimal(str(number)) != value:
-            raise Error(f"Cannot show {value} from {name!r} without changing it. Read the result directly")
+    def __new__(cls, token):
+        number = super().__new__(cls, token)
+        number.token = token
         return number
+
+    def __str__(self):
+        return self.token
+
+
+def _integer(token):
+    try:
+        return int(token) if token != "-0" else _Number(token)
+    except ValueError:  # Python's limit on decimal digits in an int
+        return _Number(token)
+
+
+def json_text(value):
+    """Write only numbers validated by the JSON parser verbatim. Escape strings as usual."""
+    if isinstance(value, _Number):
+        return value.token
     if isinstance(value, list):
-        return [_numbers(item, name) for item in value]
+        return "[" + ",".join(map(json_text, value)) + "]"
     if isinstance(value, dict):
-        return {key: _numbers(item, name) for key, item in value.items()}
-    return value
+        return "{" + ",".join(json.dumps(k) + ":" + json_text(v) for k, v in value.items()) + "}"
+    return json.dumps(value, allow_nan=False)
 
 
 def table(study, template, *, state, inputs, name, fields):
@@ -87,7 +99,7 @@ def table(study, template, *, state, inputs, name, fields):
     columns = ["operation", *("in." + p for p in ports)]
     for p in spec["outputs"]:
         columns.extend(["out." + p, "state." + p, *pointers.get(p, {})])
-    rows = []
+    rows, warnings = [], []
     for op in ops:
         row = dict.fromkeys(columns)
         row["operation"] = op["name"]
@@ -103,13 +115,16 @@ def table(study, template, *, state, inputs, name, fields):
                 continue
             row["out." + p] = "@" + result
             data = study.read(result)
+            invalid = set()
             try:
-                doc = json.loads(data, parse_float=Decimal, parse_constant=_invalid_constant)
-                for field, pointer in pointers[p].items():
-                    row[field] = _numbers(_field(doc, pointer, result), result)
-            except Error:
-                raise
+                # set.add returns None, leaving other fields of the same result available.
+                doc = json.loads(data, parse_int=_integer, parse_float=_Number, parse_constant=invalid.add)
             except (ValueError, InvalidOperation, RecursionError) as exc:
                 raise Error(f"{result!r} is not JSON Praxic can read: {exc}") from None
+            if invalid:
+                tokens = ", ".join(sorted(invalid))
+                warnings.append(f"{result!r} contains non-JSON numbers ({tokens}). Shown as null or empty.")
+            for field, pointer in pointers[p].items():
+                row[field] = _field(doc, pointer, result)
         rows.append(row)
-    return {"columns": columns, "rows": rows}
+    return {"columns": columns, "rows": rows, **({"warnings": warnings} if warnings else {})}

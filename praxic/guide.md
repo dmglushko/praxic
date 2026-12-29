@@ -214,8 +214,10 @@ result's **last stored** value and state. Check the state before using a value.
 `@name` points to a file or long value. Absent bytes leave an empty CSV cell
 or JSON null. Repeat `--field OUTPUT:/pointer` to read specific JSON fields.
 Use `~1` for a slash, `~0` for a tilde and `0` for the first array item.
-If formatting a number would change it, the table stops before printing.
-Use `praxic read RESULT` to get the original bytes.
+Numbers keep their original spelling in text, JSON and CSV. Python returns
+integers and `Decimal` values. Praxic shows `NaN` and infinities as missing
+and names the result in a warning (JSON `warnings`, standard error for CSV).
+Other fields and rows remain available.
 
 ## Claims, reuse rules, and judgments
 
