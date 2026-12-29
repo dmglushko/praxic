@@ -80,7 +80,7 @@ def _warnings(r):
 def _failure(failure):
     missing = "log unavailable" if failure.get("log_unavailable") else "no command log"
     logs = ", ".join(failure["logs"]) or f"{missing} in batch {failure['batch']}"
-    return f"last attempt failed ({_short(failure['error'])}). {logs}"
+    return f"last collected attempt failed ({_short(failure['error'])}). {logs}"
 
 
 def check(r, *, limit=None):

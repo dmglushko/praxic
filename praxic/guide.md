@@ -108,9 +108,11 @@ reruns unless the program actually cares about the name:
   `ranks=` (per node), and `seconds=` (default 3600). `-r cores=threads` reads
   a whole number from an input. Changing `cores`, `gpus`, `nodes`, or `ranks`
   invalidates results because the program can observe them; memory and time
-  limits do not. Within a batch workers try ready work with longer limits
-  first, then larger requests. Name targets in order to break ties. Smaller
-  work can still fill gaps. Local runs share GPUs offered through
+  limits do not. Among ready operations workers prefer longer limits, then
+  larger requests. Ties follow readiness, then target order. In mixed pools
+  GPU work takes priority over CPU work another kind can run. Small additions
+  can delay a wide request indefinitely. Pause additions to let cores free up.
+  Local runs share GPUs offered through
   `CUDA_VISIBLE_DEVICES` across studies. CPU work continues when GPUs are busy.
 - **MPI:** several ranks start through `srun` on Slurm. On one machine without
   Slurm they need `mpiexec` and `taskset` on the search path. Let one rank
@@ -162,7 +164,8 @@ Use explicit data names to drop bytes or withdraw or restore data.
 - `status`, `check`, `plan` and `show` report work queued, running or awaiting
   collection (`pending`) and the last collected failure with its log (`failures`,
   `last_failure` in `show`). A result can be current while a failed repeat
-  is being retried. A successful retry clears the failure. Changed inputs
+  is being retried. “Last collected attempt failed” can still appear after
+  a successful retry until you collect it. Changed inputs
   or declarations hide it. Work in progress matches by name, so check again
   after collection if inputs changed.
 - `praxic show RESULT` gives job details and the command that ran (JSON
@@ -177,7 +180,8 @@ Use explicit data names to drop bytes or withdraw or restore data.
 - `assumptions` lists assumptions. `withdraw NAME "reason"` invalidates data
   until `restore NAME`. Use `remove NAME` for unused declarations and
   `remove --template NAME` to retire a template for new operations.
-- `praxic list` lists names. `praxic view graph.html` exports an interactive graph.
+- `praxic list` omits earlier failures. Use `check` to see them.
+  `praxic view graph.html` exports an interactive graph.
 - Freeze any notes or predictions declared as inputs so later edits do not
   invalidate earlier runs.
 
@@ -302,7 +306,9 @@ workers fail an operation. Clean stops do not count.
   command error. While running, `unfinished` includes queued and running steps.
 - `praxic --json status` reads files only. It reports each local or Slurm
   operation as `queued`, `running`, `finished`, `failed`, `blocked` or `unfinished`.
-  `collect` also asks Slurm and imports finished results.
+  `collect` also asks Slurm and imports finished results. If a job failed
+  before a command started, check `job_outcomes` and `unfinished` even when
+  `failed` is empty.
 - Finished and failed batches, also local ones, archive full logs and
   `report.json` under `.praxic/history/BATCH`. For failures, `logs` names the
   files and `executions` has the exit status, timing and host. For successful
@@ -317,9 +323,12 @@ workers fail an operation. Clean stops do not count.
 - Compute nodes need the same shared path. **Change a study from one host at
   a time.** Locks may be local. Manage a `run` on the host that started it,
   even inside an allocation. Elsewhere use `status` or
-  `praxic.open_study(".", read_only=True)`. Remote progress can lag. If the
-  owner is unknown, retry when files are visible. Only after verifying all
-  work stopped, use `collect POOL --confirm-ended`. It can archive a live pool.
+  `praxic.open_study(".", read_only=True)`. Remote progress can lag.
+- `running: true` includes workers whose end is unknown. Check `warnings`
+  and Slurm `workers[].lifetime`. Retry after delayed files appear. An empty
+  queue alone cannot establish that a job ended. Only after independently
+  verifying **every** worker stopped, use `collect POOL --confirm-ended`.
+  It can archive a live pool if its workers are invisible.
 - By default each job requests one task per node with enough cores, GPUs, and host memory
   for the largest operation (default 2048 MiB/CPU). Pass `--cores`, `--memory`
   (MiB per node), or `--extra=--exclusive` to `submit`. Multi-rank/node
@@ -434,12 +443,12 @@ before submitting.
   **same name** and updated `-r memory` (existing operations inherit it; no
   need to repeat `use`). Check with `praxic show OPERATION` (or
   `study.template_spec("name")["resources"]` in Python).
-- **Uncertain submissions:** if `submit` was interrupted or `sbatch` printed
-  ambiguous output, Praxic keeps the batch `unconfirmed` rather than guessing
-  and risking duplicate cluster jobs. Check the job name in `squeue` / `sacct`,
-  retry `collect`, and only once you are certain no job can still run, release
-  the reservation with `praxic collect BATCH --confirm-ended`. This also
-  overrides accounting that still says `RUNNING` after a job has left the queue.
+- A definite refusal ends that request. `collect POOL` keeps Slurm's reply
+  in `submission_error`. Earlier accepted jobs can still be active.
+- After an interruption or ambiguous reply, look up the `unconfirmed` name
+  in `squeue` and `sacct`, then retry `collect`. If no job can still run,
+  `praxic collect POOL --confirm-ended` overrides missing or stale accounting.
+  A live queue entry or local process still blocks it.
 
 ### Using modules
 
@@ -469,16 +478,20 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
 
 ## Hand over and combine
 
-Finish active pools and collect outstanding reports before copying or
-upgrading to batch format 6. Use the version that submitted them. Copy
-`.praxic/` and all declared sources at relative paths, then check the copy.
+Before copying or upgrading to batch format 6, stop new work and edits in
+every study, including nested ones. Keep both versions installed separately.
 
-```bash
-praxic verify && praxic check
-```
-
-Both work read-only: `verify` checks stored bytes and flags missing sources,
-while `check` verifies that results still match current inputs.
+1. On the original host, use the submitting version. Save `--json status`
+   and job receipts. Close open pools and wait. Verify each ID with `squeue`
+   and `sacct`, or check local launcher and runner exits. Avoid `--confirm-ended` just to upgrade.
+2. Save `--json collect POOL` for each pool. Review failed, blocked and
+   unfinished work in the base and **each addition**. Run `--json collect`
+   for notices. Check `status` for active, unreadable or unresolved pools.
+3. Once clear, back up the entire study including `.praxic/` and sources at
+   relative paths. Keep the backup and old executable.
+4. Compare old and new `status`, `check`, `verify`, `plan`, a sample `trace`
+   and named archive reports. Test the new version on a separate copy before
+   switching. Old reports retain their original fields.
 
 To build on another study, run `praxic import ../other-study prefix`. This
 copies it under `prefix/` so your conclusions depend on it and re-importing

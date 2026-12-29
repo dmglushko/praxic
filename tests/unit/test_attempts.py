@@ -118,14 +118,14 @@ class Attempts(AccessCase):
         self.assertEqual((self.root / log).read_text(), "oops\n")
         for args in (["status"], ["check", "one"], ["show", "one.out"]):
             text = self.cli(*args)
-            self.assertIn("last attempt failed", text)
+            self.assertIn("last collected attempt failed", text)
             self.assertIn(log, text)
         self.assertEqual(s.read("one"), b"ok\n")
         flag.unlink()
         self.cli("run", "one", "--fresh")
         self.assertNotIn("failures", s.check())
         self.assertNotIn("last_failure", s.show("one.out"))
-        self.assertNotIn("last attempt failed", self.cli("status"))
+        self.assertNotIn("last collected attempt failed", self.cli("status"))
 
     def test_failure_follows_exact_inputs_and_declaration_only(self):
         s = self.study
@@ -246,7 +246,7 @@ class Attempts(AccessCase):
         s.run()
         self.write("solver.py", "raise SystemExit(4)")
         s.run("solve4")
-        self.assertIn("last attempt failed", self.cli("check", "solution4", code=1))
+        self.assertIn("last collected attempt failed", self.cli("check", "solution4", code=1))
         self.assertEqual(s.show("solution4")["state"], "out of date")
         s.template("big", "touch {out}", outputs=["out"], resources={"cores": 2})
         s.use("big", name="too-big")
@@ -262,7 +262,7 @@ class Collected(AccessCase, SlurmCase):
         report = self.finish(s.submit("w0")["batch"])
         failure = self.report("check", "o0", code=1)["failures"]["w0"]
         self.assertEqual(failure["logs"], [report["archive"] + "/" + report["logs"]["w0"][0]])
-        self.assertIn("last attempt failed", self.cli("status"))
+        self.assertIn("last collected attempt failed", self.cli("status"))
         self.assertEqual(s.show("o0")["last_failure"], failure)
         s.template("work", "touch {o}", inputs={"n": None}, outputs=["o"])
         self.assertNotIn("failures", s.check())

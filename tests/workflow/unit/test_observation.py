@@ -74,7 +74,7 @@ class Observation(SlurmCase):
                 self.assertFalse(err)
                 message = text.render(args[0], json.loads(out))
                 self.assertIn(f"w0 running in batch {pool}", message)
-                self.assertEqual(message.count("last attempt failed"), 1)
+                self.assertEqual(message.count("last collected attempt failed"), 1)
                 self.assertIn(failure["logs"][0], message)
                 self.assertNotIn("Nothing to run", message)
         finally:
@@ -99,7 +99,7 @@ class Observation(SlurmCase):
                 for cmd, report in (("status", status), ("check", reader.check("o0")),
                                     ("plan", reader.plan("w0")), ("show", reader.show("o0"))):
                     msg = text.render(cmd, report)
-                    self.assertIn("last attempt failed", msg)
+                    self.assertIn("last collected attempt failed", msg)
                     self.assertIn("w0 queued", msg)
                     self.assertNotIn("not run", msg)
                     self.assertNotIn("Collect and plan", msg)
