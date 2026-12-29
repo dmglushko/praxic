@@ -172,7 +172,7 @@ limits on CPUs, memory and concurrent jobs per user.
   from the original study and never execute copied job scripts.
 - **Lost submission replies** can require intervention if Slurm has no
   unique matching job or accounting is unavailable. Follow the
-  [recovery steps](../praxic/guide.md#recovering-an-interrupted-submission)
+  [recovery steps](../praxic/guide.md#revising-a-memory-request)
   before retrying. Do not remove the batch directory.
 - **Measurements** of hardware and builds through hwloc, Spack, CUDA, ReFrame and
   Adiak are gone. Run such a tool as a command and keep its output as data.
@@ -205,7 +205,7 @@ limits on CPUs, memory and concurrent jobs per user.
 - **No history of edits.** Runs identify inputs by their contents and
   ports. Linking an identical later build can change the source shown in
   a trace while the result stays current. Keep the study script in Git
-  and [copy the study before changing it](../praxic/guide.md#check-the-build-later).
+  and [copy the study before changing it](../praxic/guide.md#build-the-executable-from-source).
 - **No self-contained export** of a result or study with its evidence.
   Copy the study and any external files listed in `praxic --json verify`.
   Preserve relative paths, including sibling directories.
