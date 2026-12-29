@@ -77,6 +77,14 @@ class _Command(argparse.ArgumentParser):
             self._nested = False
 
 
+def _announce(pool, seconds):
+    try:
+        print(f"Pool {pool} will wait {seconds} s for additions after work finishes.",
+              file=sys.stderr, flush=True)
+    except BrokenPipeError:
+        pass  # Keep the worker alive if the reader leaves.
+
+
 def _parser():
     parser = argparse.ArgumentParser(
         prog="praxic", description="One graph of data and operations for computational research."
@@ -178,7 +186,8 @@ def _parser():
         "Show what would run, without running it", names,
         arg("--fresh", action="store_true", help="as for run"))
     idle = arg("--idle-seconds", type=int, default=0, help="wait for additions after finishing work")
-    add("run", lambda s, a: s.run(*a.names, fresh=a.fresh, cores=a.cores, memory=a.memory, idle_seconds=a.idle_seconds),
+    add("run", lambda s, a: s.run(*a.names, fresh=a.fresh, cores=a.cores, memory=a.memory,
+                                  idle_seconds=a.idle_seconds, _announce=_announce),
         "Bring results up to date. Named ones also get deleted bytes back", names, idle,
         arg("--fresh", action="store_true", help="do not reuse a result for these"),
         arg("--cores", type=int), arg("--memory", type=int, help="MiB"))

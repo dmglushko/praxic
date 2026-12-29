@@ -170,8 +170,6 @@ def _work_files(r):
 
 def run(r):
     yield from _warnings(r)
-    if "additions" in r:
-        yield from plain({"additions": r["additions"]})
     if r["ran"]:
         yield f"Ran {', '.join(r['ran'])}" + (
             f" ({r['seconds']} s, at most {r['at_once']} at once)" if len(r["ran"]) > 1 else "")
@@ -191,6 +189,7 @@ def run(r):
         yield r["stopped"]
     for name, paths in r.get("logs", {}).items():
         yield f"  {name}: " + (", ".join(paths) if paths else "No command log was created")
+    yield from _additions(r)
     if "archive" in r:
         yield f"Logs and report in {r['archive']}"
     if any(part["failed"] or part["blocked"] or part["unfinished"]
@@ -202,12 +201,37 @@ def run(r):
     yield from _problems(r["problems"])
 
 
+def add(report):
+    if report["state"] == "current":
+        yield f"Already current. Nothing was queued in pool {report['pool']}."
+        yield from _warnings(report)
+    else:
+        yield from plain(report)
+
+
+def _additions(report):
+    parts = report.get("additions", {})
+    if not parts:
+        return
+    states = Counter(state for part in parts.values() for state in part["operations"].values())
+    summary = ", ".join(f"{n} {state}" for state, n in sorted(states.items()))
+    yield f"Pool {report['pool']} has {len(parts)} added batches ({summary})."
+    for name, part in parts.items():
+        if part["failed"] or part["blocked"] or part["unfinished"]:
+            yield from plain({name: part})
+
+
 def collect(reports):
     for batch, report in reports.items():
         if "logs" in report:
             logs = {name: paths or "No command log was created" for name, paths in report["logs"].items()}
             report = {**report, "logs": logs}
-        yield from plain({batch: report})
+        summary = {k: v for k, v in report.items() if k not in ("additions", "batches")}
+        if len(report.get("operations", {})) > _FEW:
+            summary.pop("ran", None)
+            summary["operations"] = dict(Counter(report["operations"].values()))
+        yield from plain({batch: summary})
+        yield from _additions(report)
 
 
 def plan(r):
@@ -290,7 +314,7 @@ FORMATS = {
     "status": status, "check": check, "trace": trace, "affects": affects, "withdraw": affects,
     "assumptions": assumptions, "run": run, "plan": plan, "list": listing, "compare": compare,
     "verify": verify, "path": path, "save": save, "ignore": said, "depend": said, "map": map_,
-    "inherit": map_, "collect": collect,
+    "inherit": map_, "collect": collect, "add": add,
 }
 
 

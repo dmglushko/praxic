@@ -772,7 +772,7 @@ class Study(Graph):
             raise Error(f"{op['name']!r} runs {name!r}, which is not installed")
         return path
 
-    def run(self, *targets, fresh=False, cores=None, memory=None, idle_seconds=0):
+    def run(self, *targets, fresh=False, cores=None, memory=None, idle_seconds=0, _announce=None):
         """Bring results up to date on this machine. Runs only what is needed.
 
         ``fresh`` runs the operations behind the named targets even if an
@@ -799,7 +799,7 @@ class Study(Graph):
         if plan["run"]:
             try:
                 start = time.monotonic()
-                engine.work(batch, cores=cores, memory=memory)
+                engine.work(batch, cores=cores, memory=memory, announce=_announce)
                 report["seconds"] = round(time.monotonic() - start, 3)
                 report["at_once"] = _most_at_once(engine.results(batch).values())
             finally:
@@ -812,7 +812,7 @@ class Study(Graph):
         names = targets or [d for op in self.operations() for d in op["outputs"].values()]
         state = self.check(*names) if names else {"current": True, "problems": {}}
         if "archive" in report:
-            self.batches.deliver(batch.name)
+            self.batches.deliver_local(batch.name, report)
         return {**report, "current": state["current"], "problems": state["problems"]}
 
     @contextmanager

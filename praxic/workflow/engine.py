@@ -35,7 +35,7 @@ from ..store import Blobs, Error, argument, digest, dumps, hash_file
 from . import runner
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
-BATCH_FORMAT = 4
+BATCH_FORMAT = 5
 LEASE = 60  # seconds without a heartbeat before others take over
 POLL = 0.5  # seconds between checks for other workers' results and claims
 ATTEMPTS = 3  # starts of one command before a vanishing worker counts as a failure
@@ -98,6 +98,9 @@ def create(home, tasks, reuse, *, folder=None, **extra):
     # A list, because the order matters and JSON objects are written sorted.
     # Raise the format with any new setting, so a worker that would ignore it stops.
     manifest = {"format": BATCH_FORMAT, "commands": tasks, "reuse": reuse, **extra}
+    # Keep names readable even if damage to the manifest affects both
+    # hard links. Only a published manifest can reserve these names.
+    (folder / "names.json").write_text(dumps(extra["order"]))
     if not _publish(folder / "manifest.json", manifest):
         raise Error(f"Batch {folder.name} already exists. Collect it before retrying")
     return folder
@@ -339,6 +342,15 @@ def _running(worker):
 
 def _parents(task):
     return {ref["task"] for ref in task["inputs"].values() if "task" in ref}
+
+
+def save(path, value):
+    temp = path.with_name("." + path.name)
+    with temp.open("w") as target:
+        target.write(dumps(value))
+        target.flush()
+        os.fsync(target.fileno())
+    os.replace(temp, path)
 
 
 def _publish(path, value, *, durable=True):
@@ -846,10 +858,18 @@ class Worker(_Queue):
                             if not running:
                                 return
                         else:
-                            for queue in self.queues:
-                                cpus, gpus, memory = queue._dispatch(pool, running, cpus, gpus, memory)
+                            # Rotate after the last batch to take resources,
+                            # including when memory or GPUs fill before CPUs.
+                            turn = 0
+                            for i, queue in enumerate(self.queues):
                                 if not cpus:
                                     break
+                                before = len(running)
+                                cpus, gpus, memory = queue._dispatch(pool, running, cpus, gpus, memory)
+                                if len(running) > before:
+                                    turn = i + 1
+                            if 0 < turn < len(self.queues):
+                                self.queues = self.queues[turn:] + self.queues[:turn]
                             self.queues = [q for q in self.queues
                                            if len(q.results) + len(q.blocked) < len(q.tasks)]
                             if running or self.queues or failures:
@@ -922,10 +942,12 @@ def _physical_memory():
     return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") >> 20
 
 
-def work(batch, **options):
+def work(batch, *, announce=None, **options):
     worker = Worker(batch, **options)
     if not (worker.batch / "jobs.json").exists():
         _publish(worker.batch / "capacity.json", {**worker.total, "nodes": worker.nodes})
+    if worker.idle_seconds and announce:
+        announce(worker.batch.name, worker.idle_seconds)
     worker.work()
 
 

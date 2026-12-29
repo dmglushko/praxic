@@ -8,8 +8,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from ..store import Error, dumps
+from ..store import Error
 from . import engine
+from .engine import save as _save
 
 _MARGIN = 60  # seconds to hand back unfinished commands before Slurm ends the job
 _DEFAULT_MIB_PER_CPU = 2048
@@ -228,15 +229,6 @@ def submit(
             cancel(batch)
             raise Error(f"Batch {batch.name} was cancelled during submission")
     return known
-
-
-def _save(path, value):
-    temp = path.with_name("." + path.name)
-    with temp.open("w") as target:
-        target.write(dumps(value))
-        target.flush()
-        os.fsync(target.fileno())
-    os.replace(temp, path)
 
 
 def jobs_of(batch):

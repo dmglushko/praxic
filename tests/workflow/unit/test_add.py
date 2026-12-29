@@ -146,8 +146,9 @@ except praxic.Error as e:
         newer = s.add(pool, "o1")["batch"]
         fail = s.add(pool, "o2")["batch"]
         self.wait_for(lambda: s.collect(pool)[pool]["additions"][fail]["failed"])
-        with self.assertRaisesRegex(Error, "failed"):
-            s.add(pool, "blocked")
+        s.value("w2.n", 8)
+        retry = s.add(pool, "blocked")
+        self.assertEqual(retry["operations"], ["w2", "make-blocked"])
         s.close_pool(pool)
         report = self.finish(pool)
         self.assertEqual(report["additions"][newer]["ran"], ["w1"])
@@ -384,3 +385,212 @@ print(praxic.open_study().add(sys.argv[1], 'o2')['state'])
             self.study.run("o0", fresh=True)
         self.study.collect(pool, confirm_ended=True)
         self.assertEqual(self.study.run("o0", fresh=True)["ran"], ["w0"])
+
+    def test_correct_one_case_before_its_sibling_finishes(self):
+        gate, entered = self.root / "gate", self.root / "entered"
+        os.mkfifo(gate)
+        self.commands(f"if test {{n:value}} = 0; then touch {entered}; read x < {gate}; fi; "
+                      "echo {n:value} > {o}", 2)
+        s = self.study
+        self.upper("o0", "child")
+        pool = s.submit("o0", "o1", cores=2)["pool"]
+        self.addCleanup(self.stop, pool)
+        self.wait_for(entered.exists)
+        self.wait_for(lambda: s.collect(pool)[pool]["ran"])
+        with self.assertRaisesRegex(Error, "w0.*finish.*collect"):
+            s.add(pool, "child")
+        old = s.run_of("o1")["id"]
+        s.value("w1.n", 9)
+        added = s.add(pool, "o1")["batch"]
+        self.wait_for(lambda: s.collect(pool)[pool]["additions"][added]["ran"])
+        newer = s.run_of("o1")["id"]
+        self.assertGreater(newer, old)
+        s.value("w1.n", 1)
+        s.collect(pool)
+        self.assertEqual(s.run_of("o1")["id"], newer)
+        gate.write_text("go\n")
+        self.finish(pool)
+        self.assertEqual(s.run_of("o1")["id"], newer)
+
+    def test_report_failure_once_even_when_collector_dies(self):
+        self.commands("test {n:value} != 1 || exit 7; echo {n:value} > {o}", 2)
+        s = self.study
+        pool = self.pending()
+        added = s.add(pool, "o1")["batch"]
+        engine.work(s.home / "batches" / pool)
+        child = self.process("""
+import praxic, sys, os
+s = praxic.open_study()
+s.batches.defer = True
+s.collect(sys.argv[1])
+os._exit(22)
+""", pool)
+        self.assertEqual(child.wait(10), 22)
+        s.value("w1.n", 5)
+        with self.assertRaisesRegex(Error, "Earlier work failed"):
+            s.run("o1")
+        self.assertEqual(s.run("o1")["ran"], ["w1"])
+        self.assertEqual(s.run()["ran"], [])
+        (self.home / "squeue").write_text("#!/bin/sh\n")
+        self.assertEqual(s.run()["ran"], [])
+        self.assertIn("w1", s.collect(pool)[pool]["additions"][added]["failed"])
+        self.assertEqual(s.collect(), {})
+
+    def test_failed_parent_corrected_by_reuse_and_local_run(self):
+        self.commands("test {n:value} != 1 || exit 7; echo {n:value} > {o}", 3)
+        s = self.study
+        self.upper("o1", "child")
+        self.upper("o2", "other")
+        pool = s.submit("o0", idle_seconds=30)["pool"]
+        self.addCleanup(self.stop, pool)
+        self.wait_for(lambda: s.collect(pool)[pool]["ran"])
+        s.value("w2.n", 1)
+        part = s.add(pool, "o1", "o2")["batch"]
+        self.wait_for(lambda: s.collect(pool)[pool]["additions"][part]["failed"])
+        s.value("w1.n", 0)
+        self.assertEqual(s.add(pool, "o1")["state"], "current")
+        self.assertEqual(s.add(pool, "child")["state"], "added")
+        s.value("w2.n", 9)
+        self.assertEqual(s.run("o2")["ran"], ["w2"])
+        self.assertEqual(s.add(pool, "other")["state"], "added")
+        s.close_pool(pool)
+        self.finish(pool)
+        self.assertEqual(s.run("o1", "o2")["ran"], [])
+
+    def test_copied_manifest_and_part_lookup(self):
+        self.commands("echo {n:value} > {o}", 2)
+        pool = self.pending()
+        s = self.study
+        part = s.add(pool, "o1")["batch"]
+        batch = s.home / "batches" / pool
+        entry = engine.entry(batch, 1)
+        data = entry.read_bytes()
+        entry.unlink()
+        entry.write_bytes(data)
+        self.assertEqual(s.collect(pool)[pool]["additions"][part]["unfinished"], ["w1"])
+        self.assertEqual(s.collect(part)[part]["pool"], pool)
+        with self.assertRaisesRegex(Error, f"cancel {pool}"):
+            s.cancel(part)
+        engine.work(batch)
+        (self.home / "squeue").write_text("#!/bin/sh\n")
+        self.assertEqual(s.collect(part)[part]["ran"], ["w1"])
+        self.assertEqual(s.collect(part)[part]["ran"], ["w1"])
+
+    def test_bad_pool_does_not_prevent_local_finish_or_unrelated_work(self):
+        from unittest import mock
+
+        self.commands("echo {n:value} > {o}", 4)
+        s = self.study
+        pool = self.pending()
+        s.add(pool, "o1")
+        batch = s.home / "batches" / pool
+        work = engine.work
+
+        def corrupt(*args, **kwargs):
+            work(*args, **kwargs)
+            entry = engine.entry(batch, 1)
+            entry.unlink()
+            entry.write_text("invalid")
+
+        with mock.patch.object(engine, "work", corrupt):
+            self.assertEqual(s.run("o2")["ran"], ["w2"])
+        self.assertIn(pool, s.status()["unreadable"])
+        self.assertEqual(s.run("o3")["ran"], ["w3"])
+        for target in ("o0", "o1"):
+            with self.assertRaisesRegex(Error, pool):
+                s.run(target)
+        with self.assertRaisesRegex(Error, pool):
+            s.collect(pool)
+        self.assertEqual(s.cancel(pool)["cancelled"], pool)
+
+    def test_round_robin_between_batches(self):
+        starts = self.root / "starts"
+        self.commands(f"echo {{n:value}} >> {starts}; true > {{o}}", 12)
+        s = self.study
+        (self.home / "sbatch").write_text("#!/bin/sh\necho 42\n")
+        (self.home / "squeue").write_text("#!/bin/sh\necho 42 RUNNING\n")
+        pool = s.submit(*(f"o{i}" for i in range(11)))["pool"]
+        s.add(pool, "o11")
+        engine.work(s.home / "batches" / pool, cores=1)
+        self.assertIn("11", starts.read_text().split()[:2])
+
+    def test_idle_announcement_and_short_output(self):
+        from praxic import text
+
+        self.commands("echo {n:value} > {o}", 2)
+        with subprocess.Popen([sys.executable, "-m", "praxic", "run", "o0", "--idle-seconds", "12"],
+                              cwd=self.root, env={**os.environ, "PYTHONPATH": str(SOURCE)},
+                              stderr=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as cli:
+            try:
+                line = cli.stderr.readline()
+                pool, = self.study.status()["running"]
+                self.assertIn(pool, line)
+                self.assertIn("wait", line)
+                self.wait_for(lambda: self.study.collect(pool)[pool]["ran"])
+                current = self.study.add(pool, "o0")
+                self.assertIn("nothing was queued", text.render("add", current).lower())
+                self.study.add(pool, "o1")
+                self.study.close_pool(pool)
+                output, _ = cli.communicate(timeout=10)
+                self.assertNotIn("additions:", output)
+                report = self.study.collect(pool)[pool]
+                part, = report["additions"].values()
+                report["additions"] = {f"{pool}.{i}": part for i in range(200)}
+                summary = text.render("collect", {pool: report})
+                self.assertLess(len(summary.splitlines()), 20)
+                self.assertIn("200", summary)
+            finally:
+                cli.kill()
+
+    def test_partial_import_crash_and_damaged_result_advice(self):
+        self.commands("echo {n:value} > {o}", 2)
+        s = self.study
+        pool = s.submit("o0", idle_seconds=30)["pool"]
+        self.addCleanup(self.stop, pool)
+        root = s.home / "batches" / pool
+        self.wait_for(lambda: (root / "results/0").exists())
+        child = self.process("""
+import praxic, sys, os
+replace = os.replace
+def stop(src, dst):
+    if dst.name == 'imported.json':
+        os._exit(22)
+    replace(src, dst)
+os.replace = stop
+praxic.open_study().collect(sys.argv[1])
+""", pool)
+        self.assertEqual(child.wait(10), 22)
+        s.records.refresh(now=True)
+        old = s.run_of("o0")["id"]
+        s.collect(pool)
+        self.assertEqual(s.run_of("o0")["id"], old)
+        added = s.add(pool, "o1")["batch"]
+        path = root / "additions" / added / "results/0"
+        self.wait_for(path.exists)
+        path.write_bytes(b"{")
+        self.assertIn("w1", s.collect(pool)[pool]["additions"][added]["failed"])
+        with self.assertRaisesRegex(Error, f"close {pool}"):
+            s.add(pool, "o1")
+
+    def test_unread_sibling_survives_named_part_delivery(self):
+        self.commands("exit 7", 2)
+        pool = self.pending()
+        s = self.study
+        added = s.add(pool, "o1")["batch"]
+        engine.work(s.home / "batches" / pool)
+        (self.home / "squeue").write_text("#!/bin/sh\n")
+        self.assertIn("w1", s.collect(added)[added]["failed"])
+        self.assertEqual(s.batches.unreported(), [pool])
+        with self.assertRaisesRegex(Error, pool):
+            s.run("o0")
+        self.assertEqual(s.batches.unreported(), [])
+
+    def test_corrupted_hard_link_does_not_block_independent_work(self):
+        self.commands("echo {n:value} > {o}", 3)
+        s = self.study
+        pool = self.pending()
+        s.add(pool, "o1")
+        engine.entry(s.home / "batches" / pool, 1).write_bytes(b"{")
+        self.assertEqual(s.run("o2")["ran"], ["w2"])
+        with self.assertRaisesRegex(Error, pool):
+            s.run("o1")
