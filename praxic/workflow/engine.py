@@ -36,6 +36,7 @@ from . import runner
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
 BATCH_FORMAT = 6
+RUNNING_GRACE = 600  # allow Slurm to detect node loss and start a replacement
 LEASE = 60  # seconds without a heartbeat before others take over
 POLL = 0.5  # seconds between checks for other workers' results and claims
 ATTEMPTS = 3  # starts of one command before a vanishing worker counts as a failure
@@ -586,12 +587,10 @@ class _Queue:
     def _dispatch(self, pool, running, cpus, gpus, memory, *, gpu_pass=None):
         """Start ready work and return the resources still free on this worker."""
         groups = list(self.ready.items())
-        if self.worker.slot is not None and gpus:
+        if self.worker.mixed and gpus:
             groups.sort(key=lambda group: -group[0][2])
         for key, queue in groups:
             if gpu_pass is not None and bool(key[2]) != gpu_pass:
-                continue
-            if not key[2] and self.worker.hold_cores:
                 continue
             if not cpus or self.worker.stop:
                 break
@@ -611,6 +610,8 @@ class _Queue:
                     self._accept(name, self._finish(name, result))
                     queue.popleft()
                     continue
+                if not need["gpus"] and any(not missing(need, peer) for peer in self.worker.cpu_alternatives):
+                    break
                 whole = need["nodes"] > 1
                 if (
                     need["cores"] > len(cpus)
@@ -618,11 +619,19 @@ class _Queue:
                     or need["memory"] > memory
                     or (whole and running)
                 ):
-                    if self.worker.slot is not None and 0 < need["gpus"] <= len(gpus):
+                    if self.worker.mixed and 0 < need["gpus"] <= len(gpus):
+                        if match := self._match(name):
+                            queue.popleft()
+                            self._accept(name, self._finish(name, match))
+                            continue
                         if self._attempt(name) is None:
                             queue.popleft()
                             continue
-                        self.worker.hold_cores = True
+                        # Drain only CPU work another live kind can take.
+                        self.worker.cpu_alternatives = [
+                            self.worker.capacities[i] for i in self.worker._present()
+                            if self.worker.capacities[i]["kind"] != self.worker.capacity["kind"]
+                        ]
                     break
                 with ExitStack() as held:
                     devices, locks = runner.reserve(gpus, need["gpus"], self.worker.slurm, held)
@@ -860,7 +869,7 @@ class Worker(_Queue):
         self.observed = {}
         self.next_query = 0
         self.queued = None
-        self.hold_cores = False
+        self.cpu_alternatives = ()
         self.slot = slot
         if slot is not None:
             self.capacities = json.loads((self.batch / "capacity.json").read_bytes())
@@ -948,8 +957,10 @@ class Worker(_Queue):
                     pass  # never infer loss of a pending job from a failed poll
             if self.queued is not None:
                 missing_slots.intersection_update(self.queued)
-                missing_slots.difference_update(i for i in self.observed
-                                                if self.queued.get(i) == "RUNNING")
+                for slot, workers in self.observed.items():
+                    if self.queued.get(slot) == "RUNNING" and all(
+                            now - since >= RUNNING_GRACE for _, since in workers.values()):
+                        missing_slots.discard(slot)
             else:
                 # No scheduler access. Only discount previously observed
                 # workers that have gone silent, never an unseen queued job.
@@ -1095,11 +1106,11 @@ class Worker(_Queue):
                             # Rotate after the last batch to take resources,
                             # including when memory or GPUs fill before CPUs.
                             turn = 0
-                            self.hold_cores = False
+                            self.cpu_alternatives = ()
                             covered = self._cpu_covered()
-                            passes = (True, False) if self.slot is not None and gpus else (None,)
+                            passes = (True, False) if self.mixed and gpus else (None,)
                             for gpu_pass in passes:
-                                if covered or self.hold_cores:
+                                if covered:
                                     break
                                 for i, queue in enumerate(self.queues):
                                     if not cpus:

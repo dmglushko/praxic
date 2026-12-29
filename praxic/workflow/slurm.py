@@ -379,11 +379,11 @@ def status(batches, *, confirm_ended=False):
                     # Accounting can retain RUNNING long after a job left
                     # the queue. Explicit confirmation never clears live IDs.
                     live[job] = state
-        result[batch] = live, name, ended
+        result[batch] = live, name, ended, visible.intersection(ids)
     return result
 
 
-def workers(batch, departed, *, live=None, ended=None, submitting=False, pending=None):
+def workers(batch, departed, *, live=None, ended=None, submitting=False, pending=None, queued=()):
     """Combine the last queue observation and worker registrations by submission slot."""
     if not (batch / "jobs.json").exists() or not (batch / "capacity.json").exists():
         return []
@@ -426,7 +426,11 @@ def workers(batch, departed, *, live=None, ended=None, submitting=False, pending
             info["host"] != platform.node() or engine._alive_here(info))
         if i in departed:
             state = "departed"
-        elif info and not engine._alive_here(info) and (
+        elif info.get("left") and info.get("reason") in ("finished", "walltime"):
+            state = info["reason"]
+            if str(i) in lost:
+                state += f" ({lost[str(i)]})"
+        elif job in queued and info and not engine._alive_here(info) and (
                 states.get(job) in ("PENDING", "REQUEUED", "REQUEUE_HOLD", "CONFIGURING")
                 or (states.get(job) == "RUNNING" and not present)):
             state = f"restarting ({states[job]})"
@@ -464,8 +468,8 @@ def workers(batch, departed, *, live=None, ended=None, submitting=False, pending
 
 
 def available(batch, departed):
-    live, pending, ended = status([batch])[batch]
-    rows = workers(batch, departed, live=live, pending=pending, ended=ended)
+    live, pending, ended, queued = status([batch])[batch]
+    rows = workers(batch, departed, live=live, pending=pending, ended=ended, queued=queued)
     active = {re.split(r"[_+]", j)[0]: state for j, state in live.items()
               if state.partition(" ")[0] not in ENDED}
     for row in rows:
@@ -508,7 +512,7 @@ def waiting(manifest, operations, rows):
 
 
 def cancel(batch):
-    known, pending, _ = status([batch])[batch]
+    known, pending, _, _ = status([batch])[batch]
     if known:
         _call("scancel", *known)
     if pending:

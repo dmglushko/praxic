@@ -401,10 +401,10 @@ class Batches:
         try:
             # One look at the queue before anything is archived.
             statuses = slurm.status([b for b in batches if b not in submitting], confirm_ended=confirm_ended)
-            statuses.update({b: ({}, None, {}) for b in submitting})
+            statuses.update({b: ({}, None, {}, ()) for b in submitting})
         except Error as exc:
             raise self._interrupted(reports, exc) from None
-        for batch, (live, pending, ended) in statuses.items():
+        for batch, (live, pending, ended, queued) in statuses.items():
             try:
                 running = batch in submitting or bool(live or pending) or engine.busy(batch, collecting=True)
                 if confirm_ended and running:
@@ -413,7 +413,7 @@ class Batches:
                                       release=batch not in submitting and not pending)
                 report.update(jobs=live, job_ids=slurm.jobs_of(batch), running=running)
                 parts = batches[batch]
-                rows = slurm.workers(batch, parts.departed, live=live, ended=ended,
+                rows = slurm.workers(batch, parts.departed, live=live, ended=ended, queued=queued,
                                      submitting=batch in submitting, pending=pending)
                 if rows:
                     report["workers"] = rows

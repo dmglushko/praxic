@@ -462,10 +462,10 @@ echo 1
         self.commands("touch {o}", 1)
         self.study.template("gpu", "touch {out}", outputs=["out"], resources={"gpus": 1, "cores": 2})
         self.study.use("gpu", name="solve")
-        pool = self.study.submit(jobs=2, memory=2048)["pool"]
+        pool = self.study.submit(workers=[dict(GPU, cores=2, partition="other"), dict(GPU, cores=2)])["pool"]
         root = self.study.home / "batches" / pool
         worker = engine.Worker(root, slot=1, cores=2, gpus=1, memory=2048)
-        engine.save(root / "workers/peer", dict(engine._identity(), id="peer", beat=1))
+        engine.save(root / "workers/peer", dict(engine._identity(), id="peer", slot=0, beat=1))
         engine.save(root / "claims" / f"{worker.index['solve']}.0", {"id": "peer"})
         with patch.object(worker, "_claim", return_value=False) as claim:
             worker._dispatch(None, {}, worker.cpus[:1], worker.gpus, 2048)
