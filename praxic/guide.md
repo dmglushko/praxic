@@ -85,8 +85,8 @@ reruns unless the program actually cares about the name:
   bind members with `-i parts/a.csv=DATA` (in Python: `{"parts/": {"a.csv": "DATA"}}`).
   Member names are visible to the program and count for reuse.
 - **Repeated measurements:** Praxic reuses identical runs. To keep repeats
-  distinct, add an unused input `-i repeat=` to the template and pass
-  `repeat:=1`, `repeat:=2`, etc.
+  distinct, put `-i repeat=` (Python `inputs={"repeat": None}`) on the template.
+  Bind `repeat:=1`, `repeat:=2`, etc. The command never sees it.
 
 ## How commands run
 
@@ -158,7 +158,7 @@ Use explicit data names to drop bytes or withdraw or restore data.
   needs review or has no collected result yet (JSON `not run`).
 - `praxic plan [NAMES...]` previews commands and work files. `run` reuses
   earlier results and skips downstream work if reruns give identical bytes.
-  Use `run NAME --fresh` to force a repeat.
+  `run NAME --fresh` repeats the command for **all** its outputs.
 - `status`, `check`, `plan` and `show` report work queued, running or awaiting
   collection (`pending`) and the last collected failure with its log (`failures`,
   `last_failure` in `show`). A result can be current while a failed repeat
@@ -465,8 +465,8 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
 - In Python, finish `with study.edit():` before calling `run`, `submit`, `add`,
   `close_pool`, `collect`, `cancel`, `clean`, or `drop`, because a database rollback cannot
   undo filesystem changes or cluster jobs.
-- `praxic path NAME` prints the path to a checked copy (useful for sampling
-  large files with `head`).
+- `praxic path NAME` prints a checked file path. Python returns a string.
+  Use `open(study.path(name))` or `pathlib.Path(study.path(name))`.
 - `praxic save DIR NAMES...` exports results next to a report (`plot=fig.png`
   renames on export). Relative folders start at the study directory. `--check`
   (or `check=True` in Python) only verifies existing files and writes nothing.

@@ -191,7 +191,7 @@ class Study(Graph):
         An automatic ``{result}`` is called ``out-result``. An output the command
         does not mention keeps its literal name. Templates that already have bare
         names keep them when declared again. See ``plan()`` for the actual files.
-        ``inputs`` lists what the command needs without naming it, as
+        ``inputs`` maps extra input names to files, as
         ``{input: file name}``. Give None instead of a file name for an input
         that only tells runs apart, like a repetition. The command never sees it.
 
@@ -207,7 +207,10 @@ class Study(Graph):
             raise Error("An operation needs at least one output")
         previous = self.records.data.get(TEMPLATE + name)
         ports, files, automatic = self._parameters(argv, outputs, self._spec(previous) if previous else {})
-        for port, file in (inputs or {}).items():
+        example = 'inputs={"versions": None, "helper": "helper.py"}'
+        for port, file in self._input_mapping(inputs, example).items():
+            if file is not None and not isinstance(file, str):
+                raise Error(f"Template input {port!r} needs a file name or None, for example {example}")
             if port in ports:
                 raise Error(f"The command already names {port!r}, so leave it out here. To choose what its "
                             f"file is called, write {{{port}:path=NAME}} in the command")
@@ -316,7 +319,7 @@ class Study(Graph):
         Any input can be marked with ``irrelevant``.
         """
         spec, marks = self.template_spec(template), {}
-        inputs = _unmark(self._unfold(spec, _unmark(inputs or {}, marks)), marks)
+        inputs = _unmark(self._unfold(spec, _unmark(self._input_mapping(inputs), marks)), marks)
         outputs = dict(outputs or {})
         if name is None:
             if not outputs:
@@ -417,7 +420,7 @@ class Study(Graph):
         op = self._operation(operation)
         if op["kind"] != "execute":
             raise Error(f"{operation!r} is a {op['kind']}. Only commands can be cloned")
-        given = dict(inputs or {})
+        given = dict(self._input_mapping(inputs))
         for port, row in self.inputs(op).items():
             if port not in given and _slot(given, port) == port:
                 given[port] = row["name"]
@@ -1292,7 +1295,7 @@ class Study(Graph):
         return self.blobs.read(key)
 
     def path(self, name):
-        """A file with the bytes of a result, checked, to open or map without loading it.
+        """The checked file path as a string, to open or map without loading the bytes.
 
         Do not change it. For a declared file this is the file itself.
         """

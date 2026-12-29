@@ -10,6 +10,20 @@ from tests.workflow.helpers import SlurmCase
 
 
 class Observation(SlurmCase):
+    def test_show_labels_assigned_cpu_ids_without_changing_json(self):
+        self.commands("touch {o}", 1)
+        self.study.run("o0", cores=1)
+        report = self.study.show("o0")
+        report["run"]["cpus"] = [0]
+        self.assertIn("CPU IDs: 0", text.render("show", report))
+        self.assertEqual(report["run"]["cpus"], [0])
+
+    def test_fresh_help_explains_siblings_and_downstream_work(self):
+        for command in ("run", "plan", "submit", "add"):
+            out, err = self.start(command, "--help").communicate(timeout=10)
+            self.assertIn("all outputs", " ".join(out.split()), err)
+            self.assertIn("downstream", out)
+
     def test_running_retry_with_an_earlier_current_result_and_failure(self):
         stop, gate, entered = (self.root / name for name in ("stop", "gate", "entered"))
         self.commands(f"test ! -f {stop} || exit 7; if test -p {gate}; then touch {entered}; "

@@ -201,14 +201,15 @@ def _parser():
         arg("--template", action="store_true",
             help="a template. Operations that use it keep it, but it gets no new ones"),
         arg("--cascade", action="store_true", help="also everything that needs it"))
+    fresh = arg("--fresh", action="store_true", help=(
+        "rerun named results even if current. Each command refreshes all outputs, "
+        "which can trigger downstream work in this plan"))
     add("plan", lambda s, a: s.plan(*a.names, fresh=a.fresh),
-        "Show what would run, without running it", names,
-        arg("--fresh", action="store_true", help="as for run"))
+        "Show what would run, without running it", names, fresh)
     idle = arg("--idle-seconds", type=int, default=0, help="wait for additions after finishing work")
     add("run", lambda s, a: s.run(*a.names, fresh=a.fresh, cores=a.cores, memory=a.memory,
                                   idle_seconds=a.idle_seconds, _announce=_announce),
-        "Bring results up to date. Named ones also get deleted bytes back", names, idle,
-        arg("--fresh", action="store_true", help="do not reuse a result for these"),
+        "Bring results up to date. Named ones also get deleted bytes back", names, idle, fresh,
         arg("--cores", type=int), arg("--memory", type=int, help="MiB"))
     add("submit", lambda s, a: s.submit(
             *a.names, jobs=a.jobs, minutes=a.minutes, cores=a.cores, memory=a.memory, gpus=a.gpus, fresh=a.fresh,
@@ -218,7 +219,7 @@ def _parser():
             workers=[_worker(w) for w in a.worker] if a.worker else None),
         "Bring results up to date on Slurm", names, idle,
         arg("--dry-run", action="store_true", help="preview allocation and sbatch arguments from collected results. Real submission collects first"),
-        arg("--fresh", action="store_true", help="run named results again, even if current"),
+        fresh,
         arg("--worker", action="append", metavar="OPTIONS",
             help="repeat for different job sizes, e.g. --worker cores=4,gpus=1 or JSON"),
         arg("--jobs", type=int), arg("--minutes", type=int),
@@ -228,8 +229,7 @@ def _parser():
         arg("--python", help="interpreter on the nodes"),
         arg("--extra", action="append", help="another sbatch option, like --extra=--exclusive"))
     add("add", lambda s, a: s.add(a.pool, *a.names, fresh=a.fresh),
-        "Give an existing worker pool more work", arg("pool"), arg("names", nargs="+"),
-        arg("--fresh", action="store_true", help="repeat named results even if current"))
+        "Give an existing worker pool more work", arg("pool"), arg("names", nargs="+"), fresh)
     add("close", lambda s, a: s.close_pool(a.pool), "Finish accepted work and stop waiting", arg("pool"))
     add("collect", lambda s, a: s.collect(a.batch, confirm_ended=a.confirm_ended),
         "Import results. Exit 1 while work remains or if anything failed",

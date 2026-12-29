@@ -10,6 +10,7 @@ import os
 import re
 import time
 from collections import defaultdict
+from collections.abc import Mapping
 from contextlib import contextmanager
 from difflib import get_close_matches
 from fnmatch import fnmatchcase
@@ -963,12 +964,20 @@ class Graph:
             "problems": {k: v for k, v in shown.items() if v["state"] not in FINE},
         }
 
+    @staticmethod
+    def _input_mapping(inputs, example='inputs={"threads": 4}'):
+        if inputs is None:
+            return {}
+        if not isinstance(inputs, Mapping) or not all(isinstance(k, str) for k in inputs):
+            raise Error(f"Expected inputs to be a mapping from input names, for example {example}")
+        return inputs
+
     def _select(self, template, state, inputs, name, *, table=False, only=None):
         """Filter declarations first. Compute freshness once, and only if needed."""
         spec = self.template_spec(template) if template is not None else None
         if state is not None and state not in _STATES:
             raise Error(f"Unknown state {state!r}. Choose from " + ", ".join(_STATES))
-        wanted = {p: text_of(v).encode() for p, v in (inputs or {}).items()}
+        wanted = {p: text_of(v).encode() for p, v in self._input_mapping(inputs).items()}
         for port in wanted:
             if spec and port not in spec["inputs"] and port.partition("/")[0] + "/" not in spec["inputs"]:
                 raise Error(f"{template!r} has no input {port!r}")

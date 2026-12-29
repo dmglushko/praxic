@@ -454,7 +454,7 @@ def show(result):
     if result.get("reasons"):
         result["reasons"] = list(map(reason_line, result["reasons"]))
     if "argv" in result.get("run", {}):
-        run = dict(result["run"])
+        run = {"CPU IDs" if key == "cpus" else key: value for key, value in result["run"].items()}
         argv = run.pop("argv")
         run["command"] = shlex.join(argv) if argv else "not recorded"
         result = {**result, "run": run}
