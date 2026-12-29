@@ -23,7 +23,7 @@ class EngineCase(StudyCase):
 
     def worker(self, batch, *options):
         return subprocess.Popen(
-            [sys.executable, "-m", "praxic.workers", str(batch), *options],
+            [sys.executable, "-m", "praxic.workflow", str(batch), *options],
             env={**os.environ, "PYTHONPATH": str(SOURCE)},
         )
 

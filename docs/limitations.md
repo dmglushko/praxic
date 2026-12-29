@@ -9,6 +9,13 @@ the lessons, and design the feature again for the graph.
 
 ## Most wanted
 
+### Adding operations while others run
+
+Running jobs do not pick up operations that you add later, although the
+[contract](../praxic/workflow/CONTRACT.md) promises it.
+
+**For now**, submit the new operations separately. They get their own job.
+
 ### Operations created during a run
 
 All operations must exist before `praxic run`. A program cannot look at a result
@@ -102,6 +109,11 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Memory** is reserved, not enforced. A command that uses more can take down
   others. It is not retried with more memory. Before:
   `praxic_evidence/pool/retry.py`.
+- **Several local runs at once** do not know about each other. Each assumes it has
+  all cores and memory of the machine, and the GPUs you offer it. Give each a share with
+  `--cores`, `--memory` and `CUDA_VISIBLE_DEVICES`, or use one run.
+- **A local worker killed with SIGKILL** leaves its command running. A retry can
+  then compete with it for the machine. End the leftover process first. Results are not affected.
 - **Total memory of parallel commands** is unknown. `max_process_rss_mib` covers
   one process. For a build, measure an isolated job with the same parallelism,
   check the cluster's memory accounting and leave headroom.

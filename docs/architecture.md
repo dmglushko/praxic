@@ -1,15 +1,15 @@
 # Architecture
 
-What the [graph](../praxic/graph/CONTRACT.md) and the [workers](../praxic/workers/CONTRACT.md)
+What the [graph](../praxic/graph/CONTRACT.md) and the [workflow manager](../praxic/workflow/CONTRACT.md)
 promise to the other modules is in their contracts.
 
 | Module | Role |
 | --- | --- |
 | [`graph/`](../praxic/graph/architecture.md) | What was declared, what happened, and what depends on what |
 | `study.py` | Templates, judgments, planning, reuse and import of results |
-| `workers/engine.py` | Workers, and the files of a batch |
-| `workers/batches.py` | The life of a batch: reservation, collection, archive and reports |
-| `workers/slurm.py` | Starts workers with `sbatch` and finds their jobs again |
+| `workflow/engine.py` | Workers, and the files of a batch |
+| `workflow/batches.py` | The life of a batch: reservation, collection, archive and reports |
+| `workflow/slurm.py` | Starts workers with `sbatch` and finds their jobs again |
 | `lean.py`, `Inspect.lean` | Results into Lean, theorems into the graph |
 | `store.py` | Copies of bytes, named by SHA-256 |
 | `view.py`, `view.html` | The graph as a page |

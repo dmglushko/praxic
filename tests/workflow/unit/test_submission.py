@@ -8,8 +8,8 @@ import sys
 from unittest import mock
 
 from praxic import Error
-from praxic.workers import engine
-from tests.workers.helpers import SOURCE, SlurmCase
+from praxic.workflow import engine
+from tests.workflow.helpers import SOURCE, SlurmCase
 
 
 class LostReply(SlurmCase):

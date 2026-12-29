@@ -11,8 +11,8 @@ from pathlib import Path
 from unittest import mock
 
 from praxic import Error, open_study
-from praxic.workers import engine
-from tests.workers.helpers import SOURCE, EngineCase, SlurmCase
+from praxic.workflow import engine
+from tests.workflow.helpers import SOURCE, EngineCase, SlurmCase
 
 
 class Workers(EngineCase):
@@ -132,7 +132,7 @@ class Workers(EngineCase):
     def test_a_dead_unreaped_launcher_cannot_reserve_a_batch(self):
         self.commands("echo ok > {o}", 1)
         batch = self.batch()
-        code = "import sys; from praxic.workers import engine; engine.register_launcher(sys.argv[1])"
+        code = "import sys; from praxic.workflow import engine; engine.register_launcher(sys.argv[1])"
         with subprocess.Popen([sys.executable, "-c", code, batch]) as child:
             exited = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
             self.assertEqual(exited.si_status, 0)

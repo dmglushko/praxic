@@ -13,7 +13,7 @@ from unittest import mock
 
 from praxic import open_study
 from praxic.cli import main
-from praxic.workers import engine
+from praxic.workflow import engine
 from tests.helpers import StudyCase
 
 

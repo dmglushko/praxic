@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.helpers import StudyCase
-from tests.workers.helpers import SlurmCase
+from tests.workflow.helpers import SlurmCase
 
 ROD = Path(__file__).resolve().parents[2] / "examples" / "rod"
 

@@ -27,8 +27,8 @@ from .graph import (
     split,
 )
 from .store import Error, argument, digest, dumps, hash_file
-from .workers import engine, slurm
-from .workers.batches import Batches
+from .workflow import engine, slurm
+from .workflow.batches import Batches
 
 _HOLE = engine.HOLE
 _PLAIN = re.compile(r"[\w.+@%=,:][\w.+@%=,:-]*")

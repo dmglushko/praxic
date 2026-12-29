@@ -117,7 +117,7 @@ def _has_module_fixture(module_name):
 
 def _priority(unit_name):
     """Start the slowest groups first so they do not trail at the end."""
-    if unit_name.startswith("tests.workers."):
+    if unit_name.startswith("tests.workflow."):
         return 0
     if unit_name.startswith("tests.scenarios."):
         return 1

@@ -152,7 +152,7 @@ def submit(
     executable = Path(sys.executable)
     interpreter = python or str(executable.parent.resolve() / executable.name)
     worker = [
-        interpreter, "-P", "-m", "praxic.workers", str(batch),
+        interpreter, "-P", "-m", "praxic.workflow", str(batch),
         "--cores", str(size["cores"]), "--nodes", str(size["nodes"]),
         "--walltime", str(minutes * 60 - _MARGIN),
     ]

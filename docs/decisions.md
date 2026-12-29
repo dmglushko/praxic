@@ -5,8 +5,8 @@ before the redesign are in the Git history up to `d46973f`.
 
 A decision about one module is in the log of that module:
 [graph](../praxic/graph/decisions.md) (R2 to R5, R15, R16, R19, R39) and
-[workers](../praxic/workers/decisions.md) (R6, R20, R22, R31, R34 to R36,
-R40, R42). Part of R8 is there too.
+[workflow manager](../praxic/workflow/decisions.md) (R6, R20, R22, R31, R34 to R36,
+R40, R42 to R44). Part of R8 is there too.
 
 ## R1. Declare inputs and outputs, do not discover them (2026-12-24)
 
@@ -176,7 +176,7 @@ fanning out independent test methods. It defaults to at most 4 workers per run
 (overridable with `-j`), because several agents often run the suite on the same
 machine at the same time. Related graph and worker speedups are recorded in
 [graph](../praxic/graph/decisions.md) (R19) and
-[workers](../praxic/workers/decisions.md) (R20).
+[workflow manager](../praxic/workflow/decisions.md) (R20).
 
 We rejected requiring `pytest-xdist`, because Praxic keeps zero runtime or test
 dependencies beyond Python 3.11+. Plain `unittest discover` and `pytest` stay
@@ -208,7 +208,7 @@ Other clients get a retryable error. A local launcher registers before letting
 go so a collector cannot remove its batch before the first heartbeat.
 
 An uncertain submission holds its reservation until Slurm or the researcher
-confirms the outcome, as described in the workers' R31. Refuse overlapping
+confirms the outcome, as described in the workflow manager's R31. Refuse overlapping
 batches before importing either. Picking the latest result
 would still hide a repeat. Reconsider if we need concurrent submissions to a
 single study from several login hosts.
@@ -364,6 +364,14 @@ CLI starts streaming progress while the study is changing.
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
+- **Discovering outputs** (2026-12-29). The researcher wants to give a command
+  and its inputs, and have Praxic find the files it makes. New files in the
+  operation's directory are easy to list after a run. Files written elsewhere may
+  need a container or another isolated system that shows every write. A study
+  could test how much this finds. The open question is scheduling: outputs are
+  known only after a run, but later operations need their names before. A
+  separate run just to discover them would be waste. Until then declare
+  outputs, as in [R1](#r1-declare-inputs-and-outputs-do-not-discover-them-2026-12-24).
 - **Replacing an operation with results** (2026-12-28). Should Praxic warn
   when a declaration replaces an operation that has results? Reusing
   `--name` with a different template and outputs removed the old output

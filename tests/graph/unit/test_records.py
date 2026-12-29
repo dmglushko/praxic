@@ -6,7 +6,7 @@ from unittest import mock
 
 import praxic
 from praxic import Error
-from praxic.workers import engine
+from praxic.workflow import engine
 from tests.helpers import StudyCase
 
 

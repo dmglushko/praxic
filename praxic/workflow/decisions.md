@@ -1,6 +1,6 @@
-# Decisions about the workers
+# Decisions about the workflow manager
 
-Decisions that affect more than the workers are in the
+Decisions that affect more than the workflow manager are in the
 [project log](../../docs/decisions.md). The numbers are shared.
 
 ## R6. A new, smaller workflow manager (2026-12-25)
@@ -105,5 +105,31 @@ failures had grown to about 200 lines inside `Study`, between planning and
 Lean. `batches.py` now owns them. It gets a function that imports one batch, so
 it needs no knowledge of the graph, and `Study` needs none of the batch
 directories. We rejected giving the workers access to the database (R8).
-Revisit the boundary when the contract of the workers covers submission and
-collection too, which it still leaves to the rest of Praxic.
+The contract covers submission and collection too since R43.
+
+## R43. The contract is about the workflow manager (2026-12-29)
+
+The module and its contract were called workers, after one part inside. The
+contract said how that part behaves and not what the module lets you do. The
+researcher expected to read where work runs, what goes in and what is possible.
+The module is now `praxic.workflow`. Its contract starts with the supported
+systems, then the input and the abilities, and covers a batch from submission
+to report. A worker stays the name of the process that takes operations.
+
+The contract states only what to expect. What has been tested where and what is
+missing is in [what does not work yet](../../docs/limitations.md).
+So it can promise something before we build it.
+
+We rejected keeping two contracts, one for workers and one for batches, because
+no other module uses a worker alone. An import of `praxic.workers` no longer
+works. Jobs already queued from a checkout still ask for it, so let them finish
+before updating that checkout.
+
+## R44. Operations can be added while others run (2026-12-29)
+
+An agent looks at a result and decides what to compute next, such as refining
+a mesh until the error is small. Today each round is a new Slurm submission that
+waits in the queue again. The contract now promises that running jobs pick up
+new operations. This is not built yet. How jobs learn of new operations,
+and how long an idle job waits for more, is open. A program that adds operations
+itself is a further step, because a trace must then show what chose them.
