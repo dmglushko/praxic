@@ -60,7 +60,9 @@ def export(study, folder, names, *, imports=()):
     path = folder / f"{MODULE}.lean"
     if path.exists() and _header(path) is None:
         raise Error(f"{path} was not written by Praxic")
-    path.write_text(_render(study, {"names": names, "imports": list(imports)}))
+    spec = {"names": names, "imports": list(imports)}
+    _pin_fields(study, spec)
+    path.write_text(_render(study, spec))
     return {"file": str(path), "names": names}
 
 
@@ -92,6 +94,27 @@ def _result_source(study, source):
     return resolved
 
 
+def _pin_fields(study, spec, *, previous=False):
+    """Record which names containing :/ are pointers, including an explicit empty choice."""
+    if "fields" in spec or not any(":/" in source for source in spec["names"].values()):
+        return
+    fields = []
+    for alias, source in spec["names"].items():
+        name, pointer = _split(source)
+        if not pointer:
+            continue
+        if not study._find(source):
+            fields.append(alias)
+        elif previous and study._find(name):
+            raise Error(f"Ambiguous source {source!r} in the old export. Export the intended data again")
+    spec["fields"] = fields
+
+
+def _selection(spec, alias):
+    source = spec["names"][alias]
+    return _split(source) if alias in spec.get("fields", ()) else (source, "")
+
+
 def _render(study, spec):
     lines = [
         # The order matters to Lean, so this is a list of pairs.
@@ -101,9 +124,7 @@ def _render(study, spec):
         f"namespace {MODULE}",
     ]
     for alias, source in spec["names"].items():
-        name, pointer = _split(source)
-        if study._find(source) is not None:
-            name, pointer = source, ""
+        name, pointer = _selection(spec, alias)
         row = study.data(name)
         note = f"/-- `{source}`"
         if row["kind"] == "claim":
@@ -225,8 +246,10 @@ def check(study, folder, *, proves=None):
     lean = toolchain()
     generated = folder / f"{MODULE}.lean"
     spec = _header(generated) if generated.exists() else None
-    names = spec["names"] if spec else {}
+    names = {}
     if spec:
+        _pin_fields(study, spec, previous=True)
+        names = {alias: _selection(spec, alias)[0] for alias in spec["names"]}
         generated.write_text(_render(study, spec))
     sources = _sources(folder)
     texts = {m: p.read_bytes() for m, p in sources.items()}
@@ -316,8 +339,7 @@ class _Recorder:
             alias = name.removeprefix(f"{MODULE}.")
             for ending in ("_eq", "_holds"):
                 if alias.endswith(ending) and (source := self.names.get(alias.removesuffix(ending))):
-                    known = self.study._find(source)
-                    return source if known else _split(source)[0]
+                    return source
             return None
         if name not in self.claims:  # an axiom the author added
             old = self.study._find(name)

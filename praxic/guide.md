@@ -228,7 +228,8 @@ praxic map solution-8
 - `ignore` allows reuse across values of that input; traces show the claim in
   its place. Withdrawing the claim puts reliant results out of date. Add
   `--preview` to `ignore` or `depend` to see which results a rule reaches
-  without changing anything.
+  without changing anything. Both `--because` and the data in `--given`
+  accept an operation with one result.
 - `depend --operation OP` overrides a template rule for one operation;
   `depend --because CLAIM` vouches for an input that still triggers reruns when
   changed; `praxic inherit` restores the template rule.
@@ -265,7 +266,8 @@ for others, pass `--proves THEOREM=CLAIM` to `praxic prove`. Use
 definitions. Unproved `axiom`s appear as assumptions, `sorry` theorems are
 skipped as `unfinished`, and `meaning:CLAIM` remains an explicit assumption for
 whether the Lean statement matches the prose. Export numbers instead of typing
-them by hand so their origin stays tracked.
+them by hand so their origin stays tracked. Exporting `convergence:/error`
+records which data and field to keep using on later checks.
 
 ## Slurm
 

@@ -471,7 +471,10 @@ class Study(Graph):
             old = self.producer(claim)
             prev = self.records.ops.get(name)
             before = old and self.run_of(claim)
-            inputs = {"reasoning": why, **{e: e for e in self._targets(evidence)}}
+            inputs = {"reasoning": why}
+            for item in self._targets(evidence):
+                # A leading colon cannot occur in a data name.
+                inputs[":evidence" if item == "reasoning" else item] = item
             outputs = {"claim": claim}
             op = self._connect(name, "judgment", inputs, outputs)
             if prev is None or prev["inputs"] != inputs or prev["outputs"] != outputs:

@@ -339,13 +339,14 @@ class Graph:
             with self.edit(pretend=True):
                 return {"preview": True, **self._say(
                     depends, input, because, given, template, operation, outputs)}
-        outputs = self._write(depends, input, because, given, template, operation, outputs)
+        outputs, because = self._write(depends, input, because, given, template, operation, outputs)
         return {"depends": bool(depends), **self._effect(input, because, template, operation, outputs)}
 
     def _write(self, depends, input, because, given, template, operation, outputs, *, marked=False):
         """Write a rule for each output, with what the claim is made for as it is now."""
         with self.edit():
             spec, op, outputs = self._place(input, template, operation, outputs)
+            because = because and self._result(because)
             claim = because and self.data(because)
             if claim and claim["kind"] != "claim":
                 raise Error(f"{because!r} is a {claim['kind']}. Only a claim can be the reason")
@@ -368,7 +369,7 @@ class Graph:
                 elif claim or op:
                     self.records.put_rule(owner=owner, output=output, input=input, **rule, marked=int(marked),
                                           pinned=self._pins(owner, given) if claim else {})
-        return outputs
+        return outputs, because
 
     def _pins(self, owner, given):
         """What a claim is made for, as it is now: the command as '', and the given inputs."""
@@ -391,7 +392,7 @@ class Graph:
                 raise Error(f"{port!r} cannot be ignored and also be what the claim was made for")
             if source is None and not op:
                 raise Error(f"Say for which {port} the claim was made, like {port}=DATA")
-            row = self.data(source if source is not None else known[port])
+            row = self.data(self._result(source) if source is not None else known[port])
             if self.digest_of(row) is None:
                 raise Error(f"{row['name']!r} has no contents yet, so no claim can be made for it")
             found[port] = row["name"]

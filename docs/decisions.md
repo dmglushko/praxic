@@ -414,6 +414,14 @@ the index fails and continue collecting. An archive scan cannot reliably
 rebuild collection order across overlapping pools. Revisit if we keep a
 searchable history of attempts.
 
+## R54. Keep the chosen proof inputs (2026-12-29)
+
+Record in the generated Lean header which exports select JSON fields. Use
+the same selection for the axiom and its dependency. Looking up the full
+name again could silently switch a proof to newly declared data with a
+name like `solution:/n`. Refuse ambiguous old headers. Revisit if the
+export syntax separates names and pointers.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.

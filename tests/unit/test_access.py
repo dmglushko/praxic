@@ -2,12 +2,14 @@
 
 import io
 import json
+import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from praxic import Error
 from praxic.cli import main
 from tests.helpers import StudyCase
+from tests.unit.test_lean import HAVE_LEAN
 
 
 class AccessCase(StudyCase):
@@ -79,6 +81,79 @@ class Names(AccessCase):
         s.value("solution:/n", 42)
         self.assertIn("Ambiguous", self.cli("export", "proof", "n=solve:/n", code=2))
         self.assertEqual(self.report("export", "proof", "n=solution:/n")["names"], names)
+
+    @unittest.skipUnless(HAVE_LEAN, "needs Lean")
+    def test_prove_keeps_exported_fields_when_the_literal_name_appears(self):
+        s = self.study
+        s.template("copy", "cp {x:path} {out}", outputs=["out"])
+        s.use("copy", name="solve", inputs={"x": {"n": 5}}, outputs={"out": "solution"})
+        s.run()
+        s.lean_export("proof", {"n": "solve:/n", "m": "solution:/n"})
+        self.write("proof/Main.lean", """import Praxic
+open Praxic
+theorem bound : n < 100 := by have := n_eq; grind
+theorem boundM : m < 100 := by have := m_eq; grind
+""")
+        first = s.lean_check("proof")
+        s.value("solution:/n", 42)
+        again = s.lean_check("proof")
+        self.assertEqual(first, again)
+        for proof in ("bound", "boundM"):
+            self.assertEqual(again["proved"][proof]["uses"], ["solution"])
+        s.value("solve.x", {"n": 120})
+        s.run("solve")
+        self.assertFalse(s.check("bound")["current"])
+        self.assertFalse(s.check("boundM")["current"])
+        # A previous export without a record of the choice must not guess.
+        self.write("proof/Praxic.lean", '-- praxic export {"names":[["n","solution:/n"]],"imports":[]}\n')
+        with self.assertRaisesRegex(Error, "Ambiguous"):
+            s.lean_check("proof")
+
+    def test_judgment_keeps_written_reasoning_and_evidence_named_reasoning(self):
+        s = self.study
+        s.template("copy", "cp {x:path} {out}", outputs=["out"])
+        s.use("copy", name="group", inputs={"x": 7}, outputs={"out": "reasoning"})
+        s.run()
+        for claim, evidence in (("safe", "group"), ("fine", "reasoning")):
+            s.judge(claim, "Safe", evidence=[evidence], reasoning="Read it", who="A")
+            inputs = s.show("judge:" + claim)["inputs"]
+            self.assertEqual(inputs["reasoning"], claim + ".reasoning")
+            self.assertIn("reasoning", inputs.values())
+            self.assertTrue(s.check(claim)["current"])
+            s.value(claim + ".reasoning", "Changed my mind")
+            self.assertEqual(self.state(claim), "needs review")
+            s.confirm(claim, who="A")
+        s.value("group.x", 8)
+        s.run("group")
+        self.assertEqual(self.state("safe"), "needs review")
+        self.assertEqual(self.state("fine"), "needs review")
+
+    def test_rules_resolve_operation_names_in_reasons_and_scope(self):
+        s = self.study
+        s.template("copy", "cp {d:path} {x}", outputs=["x"])
+        s.use("copy", name="build", inputs={"d": 7})
+        s.run()
+        s.template("calc", "cp {code:path} {out}", inputs={"threads": None}, outputs=["out"])
+        s.use("calc", name="calc", inputs={"code": "build", "threads": 2})
+        s.judge("ok", "OK", evidence=["build"], reasoning="Read it", who="A")
+        for cmd in ("ignore", "depend"):
+            args = [cmd, "threads", "--template", "calc"]
+            expected = self.report(*args, "--because", "ok", "--given", "code=build.x", "--preview")
+            names = ["--because", "judge:ok", "--given", "code=build"]
+            self.assertEqual(self.report(*args, *names, "--preview"), expected)
+            self.assertEqual(self.report(*args, *names)["counts_for"], ["calc.out"])
+            s.value("build.d", 8)
+            s.run("build")
+            self.assertIn("another code", self.cli("map", "calc.out"))
+            s.value("build.d", 7)
+            s.run("build")
+        s.template("pair", "false {x} {y}", outputs=["x", "y"])
+        s.use("pair", name="two")
+        for claim, source in (("two", "build"), ("ok", "two")):
+            error = self.cli("ignore", "threads", "--template", "calc", "--because", claim,
+                             "--given", "code=" + source, code=2)
+            self.assertIn("two.x", error)
+            self.assertIn("two.y", error)
 
     def test_suggestions_and_public_methods(self):
         self.solver()
