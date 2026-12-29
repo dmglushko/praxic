@@ -108,9 +108,10 @@ reruns unless the program actually cares about the name:
   `ranks=` (per node), and `seconds=` (default 3600). `-r cores=threads` reads
   a whole number from an input. Changing `cores`, `gpus`, `nodes`, or `ranks`
   invalidates results because the program can observe them; memory and time
-  limits do not. Local runs only see GPUs explicitly offered via
-  `CUDA_VISIBLE_DEVICES`. Your local runs share these devices across studies:
-  while one is busy, its operation stays queued and CPU work continues.
+  limits do not. Within a batch workers try ready work with longer limits
+  first, then larger requests. Name targets in order to break ties. Smaller
+  work can still fill gaps. Local runs share GPUs offered through
+  `CUDA_VISIBLE_DEVICES` across studies. CPU work continues when GPUs are busy.
 - **MPI:** several ranks start through `srun` on Slurm. On one machine without
   Slurm they need `mpiexec` and `taskset` on the search path. Let one rank
   write each output.

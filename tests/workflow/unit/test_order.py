@@ -1,0 +1,78 @@
+"""Observe actual starts with a single slot so process timing cannot reorder them."""
+
+from unittest.mock import Mock
+
+from praxic.workflow import engine
+from tests.workflow.helpers import SlurmCase
+
+
+class Order(SlurmCase):
+    def setUp(self):
+        super().setUp()
+        self.starts = self.root / "starts"
+        self.study.template("measure", ["sh", "-c", f"echo {{case:value}} >> {self.starts}; touch {{out}}"],
+                            inputs={"budget": None, "size": None}, outputs=["out"],
+                            resources={"seconds": "budget", "memory": "size"})
+
+    def add_case(self, n, seconds=60, memory=1):
+        self.study.use("measure", name=f"case{n}", inputs={"case": n, "budget": seconds, "size": memory})
+
+    def test_long_then_large_then_named_order_including_equal_requests(self):
+        for i in range(5):
+            self.add_case(i)
+        self.add_case(5, memory=2)
+        self.add_case(6, seconds=120)
+        self.add_case(7, seconds=90)
+        self.add_case(8, memory=2)
+        self.assertTrue(self.study.run("case0", "case8.out", "case5", "case4", "case3", "case2",
+                                       "case1", "case6", "case7", cores=1)["succeeded"])
+        self.assertEqual(self.starts.read_text().split(), list("678504321"))
+
+    def test_wide_controls_start_in_the_first_wave(self):
+        for i in range(31):
+            self.add_case(i, memory=1700 if i < 28 else 2400)
+        plan = self.study._plan(*(f"case{i}" for i in range(30, -1, -1)))
+        worker = engine.Worker(self.study._batch(plan), cores=8, memory=14600)
+        pool = Mock()
+        worker._dispatch(pool, {}, worker.cpus, [], worker.memory)
+        self.assertEqual([call.args[1] for call in pool.submit.call_args_list],
+                         [f"case{i}" for i in range(30, 23, -1)])
+
+    def test_target_order_applies_to_tied_prerequisites(self):
+        for i in (1, 2):
+            self.add_case(i)
+            self.upper(f"case{i}.out", f"report{i}")
+        self.study.run("report2", "report1", cores=1)
+        self.assertEqual(self.starts.read_text().split(), ["2", "1"])
+
+    def test_declared_order_breaks_ties_without_targets(self):
+        for i in (3, 1, 2):
+            self.add_case(i)
+        self.study.run(cores=1)
+        self.assertEqual(self.starts.read_text().split(), list("312"))
+
+    def test_newly_ready_long_child_precedes_the_rest_and_additions_use_the_same_rule(self):
+        self.add_case(1, seconds=120)
+        self.add_case(2)
+        self.add_case(3, seconds=100)
+        self.add_case(4, seconds=100)
+        s = self.study
+        s.template("child", ["sh", "-c", f"echo child >> {self.starts}; cp {{x:path}} {{o}}"],
+                   outputs=["o"], resources={"seconds": 200})
+        s.use("child", inputs={"x": "case1"}, name="follow")
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "echo 11 PENDING")
+        pool = s.submit("follow", cores=1)["pool"]
+        s.add(pool, "case2", "case4", "case3")
+        batch, = s.batches.active()
+        engine.work(batch, cores=1)
+        self.assertEqual(self.starts.read_text().split(), ["1", "4", "child", "3", "2"])
+
+    def test_high_priority_request_that_does_not_fit_leaves_room_for_smaller_work(self):
+        self.add_case(1, seconds=120, memory=2)
+        self.add_case(2, seconds=100, memory=2)
+        self.add_case(3, seconds=60, memory=1)
+        worker = engine.Worker(self.batch(), cores=2, memory=3)
+        pool = Mock()
+        worker._dispatch(pool, {}, worker.cpus, [], worker.memory)
+        self.assertEqual([call.args[1] for call in pool.submit.call_args_list], ["case1", "case3"])

@@ -532,7 +532,7 @@ class _Queue:
     def _enqueue(self, name):
         # If one request cannot fit now, neither can the rest of its queue.
         need = self.reservations[name]
-        key = (need["cores"], need["memory"], need["gpus"], need["nodes"])
+        key = (need["seconds"], need["nodes"], need["gpus"], need["cores"], need["memory"])
         self.ready[key].append(name)
         self.worker._wake.set()  # A synchronous result can open a new queue during dispatch.
 
@@ -645,7 +645,8 @@ class _Queue:
 
     def _dispatch(self, pool, running, cpus, gpus, memory, *, gpu_pass=None):
         """Start ready work and return the resources still free on this worker."""
-        groups = list(self.ready.items())
+        # Try long and large requests first. Never hold a free slot for them.
+        groups = sorted(self.ready.items(), reverse=True)
         if self.worker.mixed and gpus:
             groups.sort(key=lambda group: -group[0][2])
         for key, queue in groups:

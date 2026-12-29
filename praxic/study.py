@@ -633,6 +633,7 @@ class Study(Graph):
         return {
             "run": list(needed.values()),
             "inspected": order,
+            "goals": goals,
             "wanted": wanted,
             "reused": found,
             "available": {k: settled[k] for k in order if settled.get(k)},
@@ -782,6 +783,17 @@ class Study(Graph):
                     ):
                         key = engine.reuse_key(recipe, used, ignored)
                         reuse[key] = {"run": run["id"], "outputs": made}
+        # Keep reuse and import decisions independent of dispatch order.
+        # Ties go to the first requested target, including its prerequisites.
+        priority = {}
+        for rank, result in enumerate(plan["goals"]):
+            name = self.records.makers[result][0]
+            priority.setdefault(same[name]["of"] if name in same else name, rank)
+        for task in reversed(tasks):
+            rank = priority.setdefault(task["name"], len(plan["goals"]))
+            for parent in engine._parents(task):
+                priority[parent] = min(rank, priority.get(parent, rank))
+        tasks.sort(key=lambda t: priority[t["name"]])
         return tasks, reuse, same
 
     def _amount(self, op, port):

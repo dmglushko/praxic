@@ -506,11 +506,8 @@ Remove an entry when it is decided, and add a decision if it needs one.
   loses a finished result. Consider a start time in each registration, and
   start the ten minutes when the job is running again. It can wait until we see
   requeues on a real cluster. Until then collect and submit unfinished work again.
-- **Worker placement and interruption** (2026-12-29). Large requests can
-  still wait for many smaller ones to finish. Separate time-sensitive
-  large jobs. Revisit fairness if workflow R50's preference for GPU work falls short.
-  A hard loss of the runner or node can also leave incomplete execution
-  evidence. Inspect the remaining logs and
+- **Worker interruption** (2026-12-29). A hard loss of the runner or node
+  can leave incomplete execution evidence. Inspect the remaining logs and
   scheduler accounting until the need for separate attempt records is clear.
 - **Slow scheduler polls** (2026-12-29). A slow queue reply held the study
   lock until another client timed out. Moving the call would require

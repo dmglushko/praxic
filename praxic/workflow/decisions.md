@@ -308,7 +308,7 @@ A lost CPU job can then require resubmission. Filling every free core
 with meshes starved ready solves. In mixed pools give GPU requests
 priority only over CPU work another live kind can take. Holding back
 short commands on a lone worker left cores idle behind an eight-second
-command. Keep the original order in uniform pools and local runs.
+command. Keep this GPU preference specific to mixed pools.
 Revisit if small GPU requests starve larger ones.
 
 A final heartbeat can precede a requeue. Prefer live registrations and
@@ -326,3 +326,14 @@ separately could release GPUs during a long CPU step before the next
 addition. Keep all workers for a positive wait and start it after all
 accepted work finishes. Use zero to save GPU time. Revisit only if
 researchers need different waits by job kind.
+
+### Give long operations an early start (2026-12-30)
+
+Three large controls named first waited behind smaller commands in the
+first resource group declared. Within each pass try ready groups by
+decreasing time limit, nodes, GPUs, cores and memory. Break ties by the
+earliest requested target that needs the command. Keep batch rotation
+and fill gaps with smaller work. No new priority setting or wait for
+space. In an eight-core replay all three started in the first wave
+instead of the fourth. Limits are only estimates. Revisit if loose
+defaults delay measured long work or additions starve.

@@ -92,7 +92,10 @@ receive resources on the previous pass. A spare starts its idle timer when no qu
 still needs it. A deadline or job stop can end that wait at any
 point. All directories stay in place until the pool ends.
 
-Workers group ready commands by resource request. A full worker skips the
+After choosing reusable commands, pass each named target's position back to
+its prerequisites. Stable ordering by earliest target keeps parents before
+children. Workers group ready commands by resource request and try longer
+limits and larger reservations first within each pass. A full worker skips the
 queue, and a request that cannot fit for now lets it skip that entire group.
 Completion wakes the scheduler. It polls shared files for other workers,
 cancellation and lost claims. Results are flushed to disk before publication.
