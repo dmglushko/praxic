@@ -861,7 +861,7 @@ class Study(Graph):
         """
         _check_idle(idle_seconds)
         profiles = slurm.profiles(workers, **allocation)
-        partition = ", ".join(dict.fromkeys(
+        partition = sorted(set(
             p["partition"] for p in profiles if p.get("partition") and (workers is None or p.get("gpus"))
         ))
         with ExitStack() as submitting:
@@ -919,17 +919,19 @@ class Study(Graph):
         """A queue choice cannot tell us whether two measurements are comparable."""
         if not partition:
             return
+        if isinstance(partition, str):
+            partition = [partition]
         other = {}
         for name in names:
             run = self.run_of(name)
             if run and run["facts"].get("gpus"):
                 where = run["facts"].get("partition")
-                if where != partition:
+                if where not in partition:
                     other.setdefault(where or "unknown", []).append(name)
         if other:
             report.setdefault("warnings", []).extend(
                 f"Using GPU results from partition {where} for {', '.join(outputs)}. "
-                f"Requesting {partition} only places new work. For timings, declare the GPU "
+                f"Requesting {', '.join(partition)} only places new work. For timings, declare the GPU "
                 "model, slice and repeat as inputs or submit a named result with --fresh."
                 for where, outputs in other.items()
             )
