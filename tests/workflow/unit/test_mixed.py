@@ -78,6 +78,12 @@ engine.main()
 
     def end(self, pool):
         (self.home / "queue").write_text("")
+        # Jobs that never reached a worker still need a terminal state.
+        self.script("sacct", f"""
+for f in {self.home}/*.args; do
+    id=${{f##*/}}
+    echo "${{id%.args}}|job|COMPLETED"
+done""")
         return self.study.collect(pool)[pool]
 
     def test_reverse_start_and_close_keep_both_descendants(self):
@@ -109,7 +115,9 @@ echo 1
         (self.home / "queue").write_text("1 PENDING\n")
         with self.assertRaisesRegex(Error, "still working"):
             self.study.submit()
-        report = self.end(root.name)
+        self.script("sacct", "echo '1|cpu|COMPLETED'")
+        (self.home / "queue").write_text("")
+        report = self.study.collect(root.name)[root.name]
         self.assertIn("refused", report["waiting"]["w0"])
         self.assertEqual(report["unfinished"], ["w0"])
         self.assertEqual(self.study.collect(root.name)[root.name], report)
@@ -161,7 +169,10 @@ echo 1
         report = self.study.collect(pool)[pool]
         self.assertIn("TIMEOUT", report["waiting"]["do-solve"])
         self.assertEqual(cpu.wait(5), 0)
-        final = self.end(pool)
+        (self.home / "queue").write_text("")
+        self.script("sacct", "")  # The collector already saw the GPU job time out.
+        final = self.study.collect(pool)[pool]
+        self.assertFalse(final["running"])
         self.assertEqual(final["unfinished"], ["do-solve", "do-post"])
         self.assertIn("TIMEOUT", final["waiting"]["do-post"])
         mesh = self.study.run_of("mesh")["id"]
@@ -187,7 +198,7 @@ echo 1
         with self.assertRaisesRegex(Error, "uncertain"):
             self.study.submit("o0", workers=[CPU, GPU])
         root, = engine.batches(self.study.home)
-        with self.assertRaisesRegex(Error, "gpus"):
+        with self.assertRaisesRegex(Error, "unknown.*unconfirmed"):
             self.study.add(root.name, "o1")
         self.assertIn("unconfirmed", self.study.collect(root.name)[root.name]["waiting"]["w0"])
         name = (self.home / "name").read_text()
@@ -316,16 +327,20 @@ echo 1
             (self.home / "queue").write_text("1 RUNNING\n2 PENDING\n")
             self.assertEqual(len(cpu._suppliers()), 2)
 
-    def test_never_started_without_collector(self):
+    def test_unknown_supplier_without_collector_waits_for_terminal_evidence(self):
         self.chain()
         pool = self.study.submit("post", workers=[CPU, GPU])["pool"]
         root = self.study.home / "batches" / pool
         cpu = engine.Worker(root, slot=0, cores=1, memory=4096)
         (self.home / "queue").write_text("1 RUNNING\n")
         with patch.object(engine, "LEASE", 0):
+            self.assertEqual(len(cpu._suppliers()), 2)
+            self.script("sacct", "echo '2|gpu|TIMEOUT'")
             self.assertEqual(len(cpu._suppliers()), 1)
             engine.save(root / "jobs.json", ["1"])
-            self.assertEqual(len(cpu._suppliers()), 1)
+            self.assertEqual(len(cpu._suppliers()), 2)
+            self.script("squeue", "exit 1")
+            self.assertEqual(len(cpu._suppliers()), 2)
 
     def test_success_wins_over_absence_probe(self):
         self.commands("echo ok > {o}", 1)
@@ -460,10 +475,12 @@ echo 1
         (self.home / "queue").write_text("1 RUNNING\n2 RUNNING\n")
         with patch.object(engine.time, "monotonic", return_value=1000) as clock:
             self.assertEqual(len(cpu._suppliers()), 2)
+            (self.home / "queue").write_text("1 RUNNING\n2 PENDING\n")
             clock.return_value += 4 * engine.LEASE
             self.assertEqual(len(cpu._suppliers()), 2)
             clock.return_value += 601
-            self.assertEqual(len(cpu._suppliers()), 1)
+            (self.home / "queue").write_text("1 RUNNING\n2 RUNNING\n")
+            self.assertEqual(len(cpu._suppliers()), 2)
             engine.save(beat, dict(id="remote", slot=1, host="remote", beat=2))
             self.assertEqual(len(cpu._suppliers()), 2)
 
@@ -600,7 +617,7 @@ echo 1
                 (self.home / "queue").write_text("" if reason == "interrupted" else "1 RUNNING\n")
                 row = self.study.collect(pool)[pool]["workers"][0]
                 self.assertEqual(row["state"], reason)
-                with self.assertRaisesRegex(Error, "No live"):
+                with self.assertRaisesRegex(Error, "No active" if reason == "interrupted" else "No live"):
                     self.study.add(pool, "o1")
 
     def test_summarize_lost_addition(self):

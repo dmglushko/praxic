@@ -36,7 +36,6 @@ from . import runner
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
 BATCH_FORMAT = 6
-RUNNING_GRACE = 600  # allow Slurm to detect node loss and start a replacement
 LEASE = 60  # seconds without a heartbeat before others take over
 POLL = 0.5  # seconds between checks for other workers' results and claims
 ATTEMPTS = 3  # starts of one command before a vanishing worker counts as a failure
@@ -352,17 +351,6 @@ def _wait_for_cleanup(pid):
         os.close(fd)
 
 
-def busy(batch, **options):
-    return bool(_active(batch, **options))
-
-
-def runner_note(batch):
-    owner = _active(batch)
-    if owner and "runner" in owner:
-        return f" Command runner PID {owner['runner']['pid']} on {owner['host']} is still active."
-    return ""
-
-
 def _registrations(batch):
     for path in (batch / "workers").iterdir():
         if path.name.startswith("."):
@@ -375,7 +363,8 @@ def _registrations(batch):
             # Heartbeats are atomically replaced, so an incomplete file
             # is crash debris, never a writer in the middle of an update.
             continue
-        yield path, worker
+        if isinstance(worker, dict):
+            yield path, worker
 
 
 class UnknownOwner(Error):
@@ -391,6 +380,11 @@ def _owner(batch, manifest=None):
     elif (batch / "jobs.json").exists() or (batch / "submitting.json").exists():
         return None
     else:
+        try:
+            if isinstance(json.loads((batch / "capacity.json").read_bytes()), list):
+                return None
+        except (FileNotFoundError, ValueError):
+            pass
         # A launcher may also have registered separately.
         try:
             owner = json.loads((batch / "workers" / "launcher").read_bytes())
@@ -401,12 +395,13 @@ def _owner(batch, manifest=None):
             and type(owner.get("start_ticks")) is int):
         return owner
     # A worker can still be visible when the launcher entry is delayed.
-    workers = [worker for path, worker in _registrations(batch) if path.name != "launcher"]
+    workers = [worker for path, worker in _registrations(batch)
+               if path.name != "launcher" and "slot" not in worker]
     for worker in workers:
-        if not worker.get("left") and worker["host"] != platform.node():
+        if not worker.get("left") and worker.get("host") and worker["host"] != platform.node():
             return worker
     for worker in workers:
-        if worker["host"] == platform.node() and "pid" in worker and "start_ticks" in worker:
+        if worker.get("host") == platform.node() and "pid" in worker and "start_ticks" in worker:
             return worker
     raise UnknownOwner(f"Cannot verify the owner of pool {batch.name}. Retry when its files are visible. "
                        f"Only after verifying all work has stopped, use praxic collect {batch.name} --confirm-ended")
@@ -420,41 +415,10 @@ def remote_host(batch, manifest=None):
     return None
 
 
-def _active(batch, *, collecting=False, confirmed=False, manifest=None):
-    """Check the launcher directly, and also wait for any runner still cleaning up."""
-    try:
-        owner = _owner(batch, manifest)
-    except UnknownOwner:
-        if not confirmed:
-            raise
-        owner = None
-    launcher = owner if (owner and owner["host"] == platform.node() and not owner.get("left")
-                         and _running(owner) and not (batch / "ended").exists()) else None
-    for path, worker in _registrations(Path(batch)):
-        if path.name != "launcher" and _alive_here(worker):
-            if collecting and "runner" in worker and not _running(worker):
-                _wait_for_cleanup(worker["runner"]["pid"])
-                if not _alive_here(worker):
-                    continue
-            return worker
-    return launcher
-
-
-def registrations(batch):
-    """A requeued slot may have heartbeats from several incarnations."""
-    for path in (batch / "workers").iterdir():
-        if path.name.startswith("."):
-            continue
-        info = _claim_owner(path)
-        if "slot" not in info or "host" not in info:
-            continue
-        yield info["slot"], info
-
-
 def _alive_here(worker):
     if worker["host"] != platform.node() or worker.get("left"):
         return False
-    return _running(worker) or ("runner" in worker and _running(worker["runner"]))
+    return _running(worker) is not False or ("runner" in worker and _running(worker["runner"]) is not False)
 
 
 def _running(worker):
@@ -463,7 +427,7 @@ def _running(worker):
     except (FileNotFoundError, ProcessLookupError):
         return False
     except PermissionError:
-        return True
+        return None
     return state not in (b"Z", b"X") and started == worker["start_ticks"]
 
 
@@ -981,8 +945,9 @@ class Worker(_Queue):
     def _present(self):
         now = time.monotonic()
         active = set()
-        for slot, info in registrations(self.batch):
-            if info.get("left") or slot in self.gone:
+        for _, info in _registrations(self.batch):
+            slot = info.get("slot")
+            if slot is None or info.get("left") or slot in self.gone:
                 continue
             if info["host"] == platform.node():
                 if _alive_here(info):
@@ -997,43 +962,22 @@ class Worker(_Queue):
         return active
 
     def _suppliers(self):
-        """Check missing peers occasionally. A queued job has no start deadline."""
-        from . import slurm
+        """A missing supplier can still start. Silence only triggers a read-only poll."""
+        from . import pools, slurm
 
-        active = self._present()
-        missing_slots = set(range(len(self.capacities))) - active - self.gone
-        for filename in ("ended.json", "refused.json"):
-            try:
-                record = json.loads((self.batch / filename).read_bytes())
-            except FileNotFoundError:
-                continue
-            if filename == "refused.json":
-                missing_slots.difference_update(range(record["slot"], len(self.capacities)))
-            else:
-                missing_slots.difference_update(map(int, record))
+        view = pools.Pool(self.batch, None, self.gone, capacities=self.capacities)
         now = time.monotonic()
-        ids = slurm.jobs_of(self.batch)
-        if ids != self.last_ids:
-            self.last_ids, self.last_progress = ids, now
+        if view.ids != self.last_ids:
+            self.last_ids, self.last_progress = view.ids, now
             self.queued = None
-        if missing_slots and now - self.last_progress >= 3 * LEASE:
-            if now >= self.next_query:
-                self.next_query = now + LEASE
-                try:
-                    self.queued = slurm.queued_slots(self.batch, ids)
-                except (Error, OSError):
-                    pass  # never infer loss of a pending job from a failed poll
-            if self.queued is not None:
-                missing_slots.intersection_update(self.queued)
-                for slot, workers in self.observed.items():
-                    if self.queued.get(slot) == "RUNNING" and all(
-                            now - since >= RUNNING_GRACE for _, since in workers.values()):
-                        missing_slots.discard(slot)
-            else:
-                # No scheduler access. Only discount previously observed
-                # workers that have gone silent, never an unseen queued job.
-                missing_slots.difference_update(self.observed)
-        return [self.capacities[i] for i in active | missing_slots]
+        # A previous incarnation may have signed off just before a requeue.
+        # Check that exit before giving up, even inside the initial grace.
+        if now >= self.next_query and (now - self.last_progress >= 3 * LEASE or view.exits):
+            self.next_query = now + LEASE
+            self.queued = slurm.Scheduler(view.ids, timeout=5)
+        view.resolve(self.queued)
+        return [self.capacities[i] for i, slot in enumerate(view.slots)
+                if i not in self.gone and slot.lifetime != "ended"]
 
     def _cpu_covered(self):
         """Yield an expensive GPU job only to registered CPU workers."""

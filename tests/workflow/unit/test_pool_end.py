@@ -155,3 +155,47 @@ class PoolEnd(SlurmCase):
                     self.script("squeue", "")
                     final = s.collect(batch.name, confirm_ended=True)[batch.name]
                     self.assertTrue(final["succeeded"])
+
+    def test_requeued_id_overrides_a_previous_exit_even_after_a_long_wait(self):
+        self.commands("echo ok > {o}", 1)
+        s = self.study
+        with patch.object(slurm, "_call", side_effect=["11", "12"]):
+            name = s.submit(workers=[{}, {"gpus": 1}])["pool"]
+        batch, = s.batches.active()
+        engine.work(batch, slot=0, cores=1)
+        engine.save(batch / "workers/first", dict(id="first", host="remote", slot=1,
+                                                  left=True, reason="interrupted"))
+        cpu = engine.Worker(batch, slot=0, cores=1)
+        with patch.object(engine.time, "monotonic", return_value=1000) as clock:
+            for state in ("PENDING", "RUNNING"):
+                self.script("squeue", f"echo 12 {state}")
+                self.assertIn(cpu.capacities[1], cpu._suppliers())
+                poll = s.collect(name)[name]
+                self.assertEqual(poll["workers"][1]["lifetime"], "alive")
+                self.assertFalse(poll["succeeded"])
+                with self.assertRaisesRegex(Error, "still has active"):
+                    s.collect(name, confirm_ended=True)
+                clock.return_value += 1200
+        self.script("squeue", "")
+        self.script("sacct", "echo '12|worker|COMPLETED'")
+        self.assertTrue(s.collect(name)[name]["succeeded"])
+
+    def test_unseen_job_keeps_work_reserved_until_named_confirmation(self):
+        self.commands("echo ok > {o}", 2)
+        s = self.study
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "")
+        name = s.submit("o0")["pool"]
+        batch, = s.batches.active()
+        report = s.collect(name)[name]
+        self.assertTrue(report["running"])
+        self.assertEqual(report["workers"][0]["lifetime"], "unknown")
+        self.assertIn("--confirm-ended", str(report["warnings"]))
+        for act in (lambda: s.run("o0"), lambda: s.submit("o0"), lambda: s.add(name, "o1"),
+                    lambda: s.close_pool(name), lambda: s.cancel(name)):
+            with self.assertRaisesRegex(Error, "unknown.*11.*confirm-ended"):
+                act()
+        for path in ("ended.json", "cancel", "imported.json", "entries/1"):
+            self.assertFalse((batch / path).exists())
+        self.assertEqual(s.collect(name, confirm_ended=True)[name]["unfinished"], ["w0"])
+        self.assertTrue(s.run("o0")["succeeded"])

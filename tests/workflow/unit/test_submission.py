@@ -156,6 +156,7 @@ echo 41""")
             "--jobs", "2",
         )
         self.assertNotEqual(*names)
+        self.script("sacct", "echo '11|job|COMPLETED'")
         self.script("squeue", f"echo '12 PENDING {names[1]}'\necho '27 RUNNING unrelated'")
         report = self.study.collect()[batch.name]
         self.assertEqual(report["jobs"], {"12": "PENDING"})
@@ -337,6 +338,7 @@ exit 1""")
         active = self.study.collect(batch.name)[batch.name]
         self.assertEqual(active["jobs"], {"92": "PENDING"})
         self.script("squeue", "")
+        self.script("sacct", "echo '92|job|TIMEOUT'")
         ended = self.study.collect(batch.name)[batch.name]
         self.assertEqual(ended["unfinished"], ["w0"])
         self.assertNotIn("warnings", ended)
@@ -367,8 +369,9 @@ exit 1""")
             with self.assertRaisesRegex(Error, "--jobs"):
                 self.study.submit(extra=[option])
         self.assertEqual(engine.batches(self.study.home), [])
-        batch = self.batch()
-        (batch / "jobs.json").write_text('["41"]')
+        self.script("sbatch", "echo 41")
+        self.study.submit()
+        batch, = self.study.batches.active()
         self.script("squeue", "echo '41_0 RUNNING'\necho '41_[1-2] PENDING'\necho '410 RUNNING'")
         self.script("scancel", f'echo "$@" > {self.home}/cancelled')
         report = self.study.collect()[batch.name]
@@ -393,6 +396,7 @@ echo 61""")
         self.assertNotIn("unconfirmed", active)
         self.assertNotIn("warnings", active)
         self.script("squeue", "")
+        self.script("sacct", "echo '61|job|CANCELLED'")
         ended = self.study.collect()[batch.name]
         self.assertIn("2048 MiB / 1 CPU", " ".join(ended["warnings"]))
         self.assertEqual(ended["job_ids"], ["61"])
@@ -408,6 +412,8 @@ echo 61""")
             engine.work(batch)
         uncertain = [s._batch(s._plan(t)) for t in ("o0", "more.o")]
         for batch in uncertain:
+            engine.save(batch / "capacity.json", [dict(kind=1, cores=1, nodes=1, gpus=0, memory=2048,
+                                                        minutes=60, partition=None)])
             (batch / "submitting.json").write_text(json.dumps(
                 {"name": f"praxic-{batch.name}", "slot": 0, "cores": 1, "memory": 2048}))
         self.script("sbatch", f"touch {self.home}/started; echo 43")
@@ -425,6 +431,8 @@ echo 61""")
         batches = [self.study._batch(self.study._plan(target)) for target in ("o0", "bad1.o")]
         for i, batch in enumerate(batches):
             engine.work(batch)
+            engine.save(batch / "capacity.json", [dict(kind=1, cores=1, nodes=1, gpus=0, memory=2048,
+                                                        minutes=60, partition=None)])
             (batch / "jobs.json").write_text(json.dumps([str(i + 1)]))
         self.script("squeue", "echo 'offline' >&2; exit 1")
         with self.assertRaisesRegex(Error, "offline"):

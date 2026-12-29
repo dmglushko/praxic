@@ -124,7 +124,10 @@ class Lifecycle(SlurmCase):
             self.study.collect(batch.name)
         self.assertEqual(self.study.status()["operations"][batch.name], {"w0": "queued"})
         (batch / "jobs.json").write_text("[\"11\"]")
+        engine.save(batch / "capacity.json", [dict(kind=1, cores=1, nodes=1, gpus=0, memory=2048,
+                                                    minutes=60, partition=None)])
         self.script("squeue", "")
+        self.script("sacct", "echo '11|work|COMPLETED'")
         self.assertEqual(self.study.collect(batch.name)[batch.name]["unfinished"], ["w0"])
 
     def test_remote_status_uses_recent_claims_but_never_expires_the_pool(self):
@@ -361,13 +364,16 @@ praxic.open_study().submit()
                 batch, = engine.batches(self.study.home)
                 if point in ("reply", "saved", "cleared"):
                     self.script("squeue", f"echo 23 PENDING praxic-{batch.name}")
-                report = self.study.collect()[batch.name]
-                if point != "registered":
-                    self.assertTrue(report["running"])
-                    with self.assertRaises(Error):
-                        self.study.submit()
-                    self.script("squeue", "")
-                    self.study.collect(batch.name, confirm_ended=True)
+                if point == "registered":
+                    # The initial empty list looks the same as a delayed view.
+                    with self.assertRaisesRegex(Error, "unknown.*confirm-ended"):
+                        self.study.collect()
+                else:
+                    self.assertTrue(self.study.collect()[batch.name]["running"])
+                with self.assertRaises(Error):
+                    self.study.submit()
+                self.script("squeue", "")
+                self.study.collect(batch.name, confirm_ended=True)
         self.assertEqual((self.home / "calls").read_text().splitlines(), ["call"] * 3)
 
     def test_worker_finishes_before_submit_returns(self):
@@ -421,6 +427,7 @@ echo 21""")
             gate.write_text("answer\n")
             first.communicate(timeout=10)
         self.assertEqual((self.home / "calls").read_text(), "call\n")
+        self.script("sacct", "echo '21|job|CANCELLED'")
         self.assertIn("cancel", self.study.collect()[batch]["stopped"])
 
     def test_worker_publication_outweighs_apparent_refusal(self):
@@ -542,6 +549,7 @@ exit 1""")
         name = self.study.submit()["batch"]
         batch, = engine.batches(self.study.home)
         path = batch / "results" / "0"
+        self.script("sacct", "echo '11|job|TIMEOUT'")
         with mock.patch.object(Path, "rmdir", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             self.study.collect()
         self.assertTrue(path.is_dir())

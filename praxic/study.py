@@ -1445,7 +1445,9 @@ class Study(Graph):
             steps = [f"manage local pool {name} on {host}. Process status cannot be verified here"
                      for name, host in remote.items()]
         elif unreadable:
-            steps = ["Retry status when all pool files are visible"]
+            steps = [f"Collect {name} with the version that submitted it" for name in progress.incompatible]
+            if len(unreadable) > len(steps):
+                steps.append("Retry status when all pool files are visible")
         elif running:
             steps.append("praxic collect")
         proofs = {}  # what a run cannot bring up to date

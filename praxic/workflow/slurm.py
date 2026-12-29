@@ -1,8 +1,6 @@
 """Start workers through Slurm. Everything else is the same as on one machine."""
 
-import json
 import os
-import platform
 import re
 import shlex
 import subprocess
@@ -120,16 +118,13 @@ def _revision_hint(request):
             "See 'Revising a memory request' in praxic guide")
 
 
-def add_submission_details(batch, report):
+def add_submission_details(request, report):
     """Keep the original reply separate from IDs confirmed by the scheduler."""
-    for path in (batch / "submitting.json", batch / "refused.json"):
-        if path.exists():
-            request = json.loads(path.read_text())
-            if "stdout" in request:
-                report["sbatch_stdout"] = request["stdout"]
-            if (not report["running"] and report["unfinished"] and len(report["job_ids"]) <= request["slot"]
-                    and request.get("reason") != "cancelled before submission"):
-                report.setdefault("warnings", []).append(_revision_hint(request))
+    if "stdout" in request:
+        report["sbatch_stdout"] = request["stdout"]
+    if (not report["running"] and report["unfinished"] and len(report["job_ids"]) <= request["slot"]
+            and request.get("reason") != "cancelled before submission"):
+        report.setdefault("warnings", []).append(_revision_hint(request))
 
 
 def profiles(workers, **allocation):
@@ -294,26 +289,11 @@ def submit(batch, slots, known):
     return known
 
 
-def jobs_of(batch):
-    path = Path(batch) / "jobs.json"
-    return json.loads(path.read_text()) if path.exists() else []
-
-
-def _pending(batch, known):
-    path = batch / "submitting.json"
-    try:
-        intent = json.loads(path.read_text())
-    except FileNotFoundError:
-        return None
-    if len(known) <= intent["slot"]:
-        return intent["name"]
-
-
-def _sacct(option, value):
+def _sacct(option, value, timeout=60):
     """Accounting may lag or be unavailable. Keep the full state for reports."""
     try:
-        listing = _call("sacct", "-nP", "-X", option, value, "-o", "JobIDRaw,JobName,State")
-    except Error:
+        listing = _call("sacct", "-nP", "-X", option, value, "-o", "JobIDRaw,JobName,State", timeout=timeout)
+    except (Error, OSError):
         return
     for line in listing.splitlines():
         fields = line.split("|")
@@ -347,152 +327,41 @@ def _queue(timeout=60):
     return queue, names, parents
 
 
-def queued_slots(batch, ids):
-    """Read only. A compute node must never register IDs or resolve a lost reply."""
-    pending = _pending(batch, ids)
-    queue, names, parents = _queue(timeout=5)
-    states = {parents[j]: state for j, state in queue.items() if state not in ENDED}
-    slots = {i: states[j] for i, j in enumerate(ids) if j in states}
-    if pending:
-        for j, name in names.items():
-            if name == pending:
-                slots[len(ids)] = queue[j]
-    return slots
+class Scheduler:
+    """One queue snapshot for all selected pools, including array components."""
 
+    def __init__(self, ids, *, timeout=60):
+        self.live, self.outcomes, self.names = {}, {}, {}
+        self.error = None
+        try:
+            queue, names, parents = _queue(timeout=timeout)
+        except (Error, OSError) as exc:
+            self.error = str(exc)
+            return
+        for job, state in queue.items():
+            parent = parents[job]
+            if job in names:
+                self.names.setdefault(names[job], set()).add(parent)
+            if state not in ENDED:
+                self.live.setdefault(parent, {})[job] = state
+            elif job == parent:
+                self.outcomes[parent] = state
+        missing = set(ids) - set(parents.values())
+        if missing:
+            self.outcomes.update({job: state for job, _, state in _sacct("-j", ",".join(sorted(missing)), timeout)
+                                  if job in missing})
 
-def status(batches, *, confirm_ended=False):
-    """One queue snapshot before any batch can be archived. Recover lost replies by name."""
-    jobs = {b: jobs_of(b) for b in batches}
-    pending = {b: _pending(b, ids) for b, ids in jobs.items()}
-    if any(jobs.values()) or any(pending.values()):
-        queue, names, parents = _queue()
-    else:
-        queue, names, parents = {}, {}, {}
-    visible = set(parents.values())
-    missing = {j for ids in jobs.values() for j in ids if j not in visible}
-    accounting = _outcomes(missing) if missing else {}
-    result = {}
-    for batch, ids in jobs.items():
-        name = pending[batch]
-        if name:
-            active = {parents[j]: queue[j] for j in names if names[j] == name}
-            found = active or _accounting(batch, name)
-            if len(found) == 1 and (active or confirm_ended or next(iter(found.values())) in ENDED):
-                if not active:
-                    accounting.update(found)
-                ids.extend(found)
-                _save(batch / "jobs.json", ids)
-                name = None
-            elif confirm_ended and not active and visible.isdisjoint(found):
-                name = None
-        live = {j: state for j, state in queue.items() if parents[j] in ids}
-        ended = {}
-        for job in ids:
-            if job in accounting:
-                state = accounting[job]
-                if state.partition(" ")[0] in ENDED:
-                    ended[job] = state
-                elif not confirm_ended:
-                    # Accounting can retain RUNNING long after a job left
-                    # the queue. Explicit confirmation never clears live IDs.
-                    live[job] = state
-        result[batch] = live, name, ended, visible.intersection(ids)
-    return result
-
-
-def workers(batch, departed, *, live=None, ended=None, submitting=False, pending=None, queued=()):
-    """Combine the last queue observation and worker registrations by submission slot."""
-    if not (batch / "jobs.json").exists() or not (batch / "capacity.json").exists():
-        return []
-    capacities = json.loads((batch / "capacity.json").read_bytes())
-    if isinstance(capacities, dict):
-        return []  # Local run
-    ids = jobs_of(batch)
-    beats = {}
-    for slot, info in engine.registrations(batch):
-        if slot not in beats or (not info.get("left") and (
-                info["host"] != platform.node() or engine._alive_here(info))):
-            beats[slot] = info
-    refused = batch / "refused.json"
-    refusal = json.loads(refused.read_bytes()) if refused.exists() else {}
-    if live is None:
-        pending = _pending(batch, ids)
-    states = {re.split(r"[_+]", j)[0]: state for j, state in (live or {}).items()}
-    try:
-        lost = json.loads((batch / "ended.json").read_bytes())
-    except FileNotFoundError:
-        lost = {}
-    if live is not None and not submitting:
-        # Remember terminal accounting even when a later poll forgets it.
-        updates = {k: v for k, v in lost.items() if int(k) >= len(ids)}
-        for i, job in enumerate(ids):
-            info = beats.get(i)
-            if job not in states and not (info and engine._alive_here(info)):
-                updates[str(i)] = ended.get(job, lost.get(str(i), "ended"))
-        start = len(ids) + bool(pending)
-        updates.update({str(i): "not submitted" for i in range(start, len(capacities))
-                        if i != refusal.get("slot")})
-        if updates != lost and capacities[-1]["kind"] > 1:
-            lost = updates
-            _save(batch / "ended.json", lost)
-    rows = []
-    for i, size in enumerate(capacities):
-        job = ids[i] if i < len(ids) else None
-        info = beats.get(i, {})
-        present = info and not info.get("left") and (
-            info["host"] != platform.node() or engine._alive_here(info))
-        if i in departed:
-            state = "departed"
-        elif info.get("left") and info.get("reason") in ("finished", "walltime"):
-            state = info["reason"]
-            if str(i) in lost:
-                state += f" ({lost[str(i)]})"
-        elif job in queued and info and not engine._alive_here(info) and (
-                states.get(job) in ("PENDING", "REQUEUED", "REQUEUE_HOLD", "CONFIGURING")
-                or (states.get(job) == "RUNNING" and not present)):
-            state = f"restarting ({states[job]})"
-        elif present and (live is None or job in states or submitting or engine._alive_here(info)):
-            state = "working"
-        elif info.get("left") and info.get("reason", "finished") != "finished":
-            state = info["reason"]
-            if str(i) in lost:
-                state += f" ({lost[str(i)]})"
-        elif str(i) in lost:
-            state = lost[str(i)]
-        elif info.get("left"):
-            state = info.get("reason", "ended")
-        elif job and ended and job in ended:
-            state = ended[job]
-        elif (job and live is not None and job not in states and not submitting
-              and not (present and info["host"] == platform.node())):
-            state = "ended"
-        elif present:
-            state = "working"
-        elif info:
-            state = "worker disappeared"
-        elif job:
-            state = states.get(job, "awaiting worker")
-        elif i == refusal.get("slot"):
-            state = "refused " + refusal.get("reason", "")
-        elif submitting:
-            state = "submitting"
-        elif pending and i == len(ids):
-            state = "unconfirmed"
-        else:
-            state = "not submitted"
-        rows.append(dict(size, job=job, state=state))
-    return rows
-
-
-def available(batch, departed):
-    live, pending, ended, queued = status([batch])[batch]
-    rows = workers(batch, departed, live=live, pending=pending, ended=ended, queued=queued)
-    active = {re.split(r"[_+]", j)[0]: state for j, state in live.items()
-              if state.partition(" ")[0] not in ENDED}
-    for row in rows:
-        row["eligible"] = row["job"] in active and (
-            row["state"] in ("working", active[row["job"]]) or row["state"].startswith("restarting"))
-    return rows if any(row["eligible"] for row in rows) else []
+    def recover(self, batch, name, *, confirm):
+        """Recover exactly one interrupted submission, never guess an ID from its position."""
+        if self.error:
+            return None
+        matches = self.names.get(name)
+        if matches:
+            return next(iter(matches)) if len(matches) == 1 else None
+        found = _accounting(batch, name)
+        if len(found) == 1 and (confirm or next(iter(found.values())) in ENDED):
+            self.outcomes.update(found)
+            return next(iter(found))
 
 
 def waiting(manifest, operations, rows):
@@ -519,6 +388,8 @@ def waiting(manifest, operations, rows):
             waiting[name] = f"Waiting for kind {kinds} to start ({states})"
         elif any(r["state"] == "unconfirmed" for r in fits):
             waiting[name] = "Submission unconfirmed. Resolve the job before retrying"
+        elif any(r["lifetime"] == "unknown" for r in fits):
+            waiting[name] = "Worker status unknown. Check Slurm and retry collection"
         else:
             details = ", ".join(dict.fromkeys(f"kind {r['kind']} {r['state']}" for r in fits))
             waiting[name] = f"No present worker fits. {details}. Submit unfinished targets after the pool ends"
@@ -526,15 +397,3 @@ def waiting(manifest, operations, rows):
         if twin["of"] in waiting:
             waiting[name] = waiting[twin["of"]]
     return waiting
-
-
-def cancel(batch):
-    known, pending, _, _ = status([batch])[batch]
-    if known:
-        _call("scancel", *known)
-    if pending:
-        raise Error(f"Cancellation marked, but Slurm has not confirmed {pending}. Collect again later")
-
-
-def _outcomes(ids):
-    return {job: state for job, _, state in _sacct("-j", ",".join(ids)) if job in ids}

@@ -95,6 +95,7 @@ class Polling(SlurmCase):
         status = self.study.status()
         self.assertIn(old.name, status["running"])
         self.assertIn("version that submitted", status["unreadable"][old.name])
+        self.assertEqual(status["next"], [f"Collect {old.name} with the version that submitted it"])
         self.assertIn("w1", status["operations"][current.name])
         self.assertIn("unreadable", self.status_text().lower())
         with self.assertRaisesRegex(Error, "format"):

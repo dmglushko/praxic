@@ -110,6 +110,8 @@ def _attempts(r, limit=None):
 
 
 def _workers(info):
+    if issue := info.get("unknown"):
+        yield f"  {issue}"
     for row in info.get("workers", []):
         yield (f"  Kind {row['kind']} ({row['partition'] or 'default'}), job {row['job'] or '?'} "
                f"{row['state']}, {row['nodes']} nodes, {row['cores']} cores, "

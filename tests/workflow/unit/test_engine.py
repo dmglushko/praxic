@@ -470,6 +470,8 @@ class Slurm(SlurmCase):
         self.commands("sleep 30; true > {o}", 1)
         sent = self.study.submit()
         self.study.cancel(sent["batch"])
+        # Cancellation may precede the very first worker heartbeat.
+        self.script("sacct", "echo '1|job|CANCELLED'")
         report = self.finish(sent["batch"])
         self.assertEqual(report["unfinished"], ["w0"])
         self.assertEqual(self.study.plan()["run"], ["w0"])
