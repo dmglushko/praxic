@@ -134,7 +134,7 @@ def _result(path, task, reusable):
                 return result
         raise ValueError("invalid result fields")
     except (ValueError, KeyError, TypeError) as exc:
-        return {"status": "failed", "error": f"Damaged results/{path.name}: {exc}", "damaged": True}
+        return {"status": "failed", "error": f"Damaged results/{path.name}: {exc}"}
 
 
 def _confirm_absent(path):
@@ -199,8 +199,16 @@ def register_launcher(batch):
 
 def busy(batch):
     """Is a worker of this machine still active? Slurm knows about the others."""
-    return any(_alive_here(json.loads(p.read_text()))
-               for p in (Path(batch) / "workers").iterdir() if not p.name.startswith("."))
+    for path in (Path(batch) / "workers").iterdir():
+        if path.name.startswith("."):
+            continue
+        try:
+            worker = json.loads(path.read_text())
+        except FileNotFoundError:
+            continue  # the launcher can leave during a read-only status poll
+        if _alive_here(worker):
+            return True
+    return False
 
 
 def _alive_here(worker):

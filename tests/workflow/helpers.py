@@ -74,7 +74,7 @@ class SlurmCase(EngineCase):
 
     def finish(self, batch):
         for _ in range(2000):
-            report = self.study.collect()[batch]
+            report = self.study.collect(batch)[batch]
             if not report["running"]:
                 return report
             time.sleep(0.01)

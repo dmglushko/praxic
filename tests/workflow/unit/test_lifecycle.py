@@ -83,11 +83,12 @@ class Lifecycle(SlurmCase):
         self.assertIn("logs/slurm-45", report["worker_logs"])
         self.assertEqual(self.study.collect(name)[name], report)
 
-    def test_bad_result_keeps_its_batch_and_imports_other_results(self):
+    def test_bad_result_during_a_live_batch_still_imports_other_results(self):
         self.commands("echo {n:value} > {o}", 2)
         batch = self.batch()
         engine.work(batch)
         path = batch / "results" / "0"
+        launcher = engine.register_launcher(batch)
         original = path.read_bytes()
         result = json.loads(original)
         bad_input = json.dumps({**result, "inputs": {"n": 123}}).encode()
@@ -100,6 +101,7 @@ class Lifecycle(SlurmCase):
                 self.assertNotIn("archive", report)
                 self.assertEqual(self.study.read("o1"), b"1\n")
         path.write_bytes(original)
+        launcher.unlink()
         self.assertEqual(self.study.collect(batch.name)[batch.name]["ran"], ["w0", "w1"])
 
     def test_failed_cancel_keeps_reservation_and_late_result(self):

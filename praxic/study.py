@@ -890,8 +890,7 @@ class Study(Graph):
 
     @_batch_change
     def cancel(self, batch):
-        self.batches.cancel(batch)
-        return {"cancelled": batch}
+        return self.batches.cancel(batch)
 
     @change
     def _import(self, batch, manifest, results):
@@ -1194,10 +1193,10 @@ class Study(Graph):
         check = self.check()
         bare = [self._brief(row) for name, row in sorted(self.records.data.items())
                 if row["kind"] == "claim" and not row["withdrawn"] and not self.producer(name)]
-        progress = self.batches.progress()
-        running = list(progress)
+        progress, unreadable = self.batches.progress()
+        running = sorted([*progress, *unreadable])
         steps = [f"praxic collect {name}" for name in self.batches.unreported()]
-        if running:
+        if running and not unreadable:
             steps.append("praxic collect")
         proofs = {}  # what a run cannot bring up to date
         for name, entry in check["problems"].items():
@@ -1229,7 +1228,8 @@ class Study(Graph):
             "study": str(self.root),
             "size": {"data": len(self.names()), "operations": len(self.operations()),
                      "templates": len(self.templates())},
-            "running": running, "operations": progress, "check": check, "unsupported_claims": bare, "next": steps,
+            "running": running, "operations": progress, "unreadable": unreadable,
+            "check": check, "unsupported_claims": bare, "next": steps,
         }
 
     def compare(self, a, b):

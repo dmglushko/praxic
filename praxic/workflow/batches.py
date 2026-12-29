@@ -48,7 +48,7 @@ class Batches:
 
     def progress(self):
         """Read published files only. A launcher may archive its batch as we look."""
-        progress = {}
+        progress, unreadable = {}, {}
         for batch in self.active():
             try:
                 manifest = engine.load(batch)
@@ -58,7 +58,9 @@ class Batches:
             except FileNotFoundError:
                 if (batch / "manifest.json").exists():
                     raise
-        return progress
+            except (Error, json.JSONDecodeError) as exc:
+                unreadable[batch.name] = str(exc)
+        return progress, unreadable
 
     # Start ------------------------------------------------------------------
 
@@ -109,6 +111,10 @@ class Batches:
         if self._submitting(batch):
             raise Error(f"Cancellation marked. Submission in progress, retry praxic cancel {name} after the reply")
         slurm.cancel(batch)
+        report = {"cancelled": name}
+        if warning := self._unread_warning({name}):
+            report["warnings"] = [warning]
+        return report
 
     # Collect ----------------------------------------------------------------
 
@@ -120,6 +126,8 @@ class Batches:
             reports = {**self._unread(), **self._collect(bring_in, self._distinct())}
         else:
             reports = self._collect_one(bring_in, name, confirm_ended)
+            if warning := self._unread_warning(reports):
+                reports[name].setdefault("warnings", []).append(warning)
         for key, report in reports.items():
             if "archive" in report and _incomplete(report):
                 self.deliver(key)
@@ -138,15 +146,22 @@ class Batches:
                 if "archive" in report and _problem(report):
                     self.deliver(name)
             raise Error(". ".join([*notices, "No new work started"]))
-        return [f"Batch {name}: {warning}" for name, r in reports.items() for warning in r.get("warnings", [])]
+        warnings = [f"Batch {name}: {warning}" for name, r in reports.items() for warning in r.get("warnings", [])]
+        if operations is not None and (warning := self._unread_warning(reports)):
+            warnings.append(warning)
+        return warnings
+
+    def _unread_warning(self, selected):
+        pending = [name for name in self.unreported() if name not in selected]
+        if pending:
+            return f"Unread failures in other batches: {', '.join(pending)}. Run praxic collect"
+        return None
 
     def finish_local(self, batch, launcher, bring_in):
         """Import what a local worker did. Only problems leave an archive."""
         launcher.unlink()
         manifest = engine.load(batch)
         report = _report(batch, manifest, bring_in, False)
-        if report.get("damaged"):
-            return report
         if _incomplete(report) or (batch / "cancel").exists():
             self._archive(batch, report)
         else:
@@ -158,7 +173,9 @@ class Batches:
         retired = self.home / "discard" / batch.name
         retired.parent.mkdir(exist_ok=True)
         batch.rename(retired)
-        shutil.rmtree(retired)
+        # The study lock also covers earlier, interrupted removals.
+        for folder in retired.parent.iterdir():
+            shutil.rmtree(folder)
 
     def _collect_one(self, bring_in, name, confirm_ended):
         if not name or Path(name).name != name or name == "..":
@@ -222,15 +239,11 @@ class Batches:
                     f"Only after ruling out live jobs, use praxic collect {batch.name} --confirm-ended"
                 )
             reports[batch.name] = report
-        # A damaged result can still be repaired. Keep the whole automatic
-        # poll repeatable until the caller can inspect individual batches.
-        if automatic and any(r.get("damaged") for r in reports.values()):
-            return reports
         # Archive last, so that an error in a later batch cannot hide an
         # earlier failure on retry. Importing again is harmless.
         for batch in batches:
             report = reports[batch.name]
-            if not report["running"] and not report.get("damaged"):
+            if not report["running"]:
                 if confirm_ended:
                     report["confirmed_ended"] = True
                 try:
@@ -258,6 +271,9 @@ class Batches:
             # one after it leaves a report for the next collector.
             self.notices.mkdir(exist_ok=True)
             (self.notices / batch.name).touch()
+        else:
+            # A previous collector could have died just before the rename.
+            (self.notices / batch.name).unlink(missing_ok=True)
         batch.rename(destination)
 
     def unreported(self):
@@ -342,10 +358,6 @@ def _report(batch, manifest, bring_in, running):
     results = engine.results(batch, manifest, final=not running and (batch / "jobs.json").exists())
     report = bring_in(batch, manifest, results)
     report["operations"] = _operations(batch, manifest, results, running)
-    if any(r.get("damaged") for r in results.values()):
-        report["damaged"] = True
-        report.setdefault("warnings", []).append(
-            f"Batch {batch.name} kept for repair. Restore damaged result files and collect again")
     if report["failed"] or (not running and report["unfinished"]):
         logs = {}
         for file in sorted(os.listdir(batch / "logs")):

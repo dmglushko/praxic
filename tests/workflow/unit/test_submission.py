@@ -376,14 +376,17 @@ echo 61""")
         # Directory order is random within a second. Whichever command came
         # first, make its failure visible before the second import breaks.
         (failed / "results" / "0").write_text('{"status":"failed","error":"test failure"}')
-        path = other / "results" / "0"
-        original = path.read_bytes()
-        path.write_text("invalid")
-        with self.assertRaisesRegex(Error, failed.name) as issue:
+        bring_in = s._import
+
+        def interrupted(batch, *args):
+            if batch == other:
+                raise Error("cannot import")
+            return bring_in(batch, *args)
+
+        with mock.patch.object(s, "_import", interrupted), self.assertRaisesRegex(Error, failed.name) as issue:
             s.submit()
         self.assertIn(other.name, str(issue.exception))
         self.assertTrue(failed.exists())
-        path.write_bytes(original)
         with self.assertRaisesRegex(Error, "Earlier work failed"):
             s.submit()
         self.assertTrue(s.collect(failed.name)[failed.name]["failed"])
