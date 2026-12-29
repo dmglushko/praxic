@@ -79,6 +79,40 @@ class PoolEnd(SlurmCase):
         self.script("sacct", "echo '72|job2|CANCELLED'")
         self.assertTrue(s.collect(pool)[pool]["succeeded"])
 
+    def test_ended_prefix_does_not_cover_a_missing_identical_job(self):
+        self.commands("echo ok > {o}", 1)
+        s = self.study
+        with patch.object(slurm, "_call", side_effect=["71", "72"]):
+            name = s.submit(jobs=2)["pool"]
+        batch, = s.batches.active()
+        engine.work(batch, slot=0, cores=1)
+        self.script("sacct", "echo '71|first|COMPLETED'")
+        self.script("squeue", f"echo 72 PENDING {slurm.job_name(batch, 1)}")
+        for prefix in (["71"], []):
+            engine.save(batch / "jobs.json", prefix)
+            with self.assertRaisesRegex(Error, "unknown.*jobs.json"):
+                s.collect(name)
+            with self.assertRaisesRegex(Error, "still has active"):
+                s.collect(name, confirm_ended=True)
+            self.assertTrue(batch.exists())
+            self.assertFalse((batch / "imported.json").exists())
+        self.script("squeue", "")
+        self.assertTrue(s.collect(name, confirm_ended=True)[name]["succeeded"])
+
+    def test_job_failure_before_registration_is_visible_in_history(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "")
+        self.script("sacct", "echo '11|worker|FAILED'")
+        name = self.study.submit()["pool"]
+        for _ in range(2):
+            report = self.study.collect(name)[name]
+            self.assertEqual(report["job_outcomes"], {"11": "FAILED"})
+            self.assertIn("11 FAILED", report["stopped"])
+            self.assertEqual(report["unfinished"], ["w0"])
+            self.assertFalse(report["failed"])
+            self.assertFalse(report["succeeded"])
+
     def test_pool_ends_only_when_every_slot_has_positive_evidence(self):
         self.commands("echo ok > {o}", 1)
         s = self.study
