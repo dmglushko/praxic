@@ -491,10 +491,8 @@ class Slurm(SlurmCase):
             self.study.submit(cores=2)
         self.assertEqual(engine.batches(self.study.home), [])
 
-    def test_a_refused_job_leaves_nothing_behind(self):
-        # These five controller replies refuse the request before accepting a
-        # job. A mistyped partition should not require manual recovery. Other
-        # errors, including site memory messages, keep the reservation.
+    def test_a_refused_job_leaves_no_reservation(self):
+        # A mistyped partition should not require manual recovery.
         self.commands("true > {o}", 1)
         for reply in (
             "sbatch: error: No such partition",

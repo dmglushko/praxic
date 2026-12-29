@@ -279,11 +279,26 @@ class Batches:
             raise Error(f"Pool {pool.name} closed during add. Use praxic submit for new work") from None
 
     @contextmanager
-    def submission(self, batch):
+    def submission(self, batch, bring_in):
         """Take this under the study lock. A crash releases it for recovery."""
         with (batch / "manifest.json").open("r+") as manifest:
             fcntl.flock(manifest, fcntl.LOCK_EX)
-            yield
+            known = []
+            try:
+                yield lambda slots: slurm.submit(batch, slots, known)
+            except Error as exc:
+                if known:
+                    raise Error(f"{exc}. Already submitted {', '.join(known)}. "
+                                f"Run praxic collect {batch.name}") from None
+                if not isinstance(exc, slurm._Rejected):
+                    raise
+                # A definite refusal of the first request ends the entire
+                # allocation. Keep the report and deliver the error now.
+                with self.lock(wait=True):
+                    fcntl.flock(manifest, fcntl.LOCK_UN)
+                    report = self._collect(bring_in, {batch: _parts(batch)})[batch.name]
+                    self._acknowledge(batch.name, _problems(batch.name, report))
+                raise Error(f"{exc}. See praxic collect {batch.name}") from None
 
     @staticmethod
     def _submitting(batch):
@@ -295,22 +310,6 @@ class Batches:
             except BlockingIOError:
                 return True
             return False
-
-    def submit(self, batch, slots):
-        """The submitter knows what it sent even if registration files lag."""
-        known = []
-        try:
-            return slurm.submit(batch, slots, known)
-        except BaseException as exc:
-            if known and isinstance(exc, Error):
-                raise Error(f"{exc}. Already submitted {', '.join(known)}. "
-                            f"Run praxic collect {batch.name}") from None
-            if not known and isinstance(exc, (slurm._NotInstalled, slurm._Rejected)):
-                # This submitter still holds the manifest lock and knows
-                # that its request failed before a job could start.
-                with self.lock(wait=True, confirmed=batch.name):
-                    self._discard(batch)
-            raise
 
     def cancel(self, name):
         batch = self.home / "batches" / name

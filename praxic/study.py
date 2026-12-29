@@ -943,8 +943,8 @@ class Study(Graph):
                 slots, capacities = slurm.requests(batch, commands[0], profiles=profiles, automatic=workers is None)
                 self._write_batch(plan, commands, partition, idle_seconds=idle_seconds,
                                   folder=batch, capacities=capacities)
-                submitting.enter_context(self.batches.submission(batch))
-            ids = self.batches.submit(batch, slots)
+                submit = submitting.enter_context(self.batches.submission(batch, self._import))
+            ids = submit(slots)
         return {**report, "batch": batch.name, "pool": batch.name,
                 "operations": [op["name"] for op in plan["run"]], "jobs": ids}
 

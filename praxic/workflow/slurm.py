@@ -17,7 +17,10 @@ ENDED = {"BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "NODE_FAIL
           "OUT_OF_MEMORY", "PREEMPTED", "REVOKED", "TIMEOUT"}
 _PARTITION_REFUSAL = "sbatch: error: Batch job submission failed: Invalid partition name specified"
 _SIZE_REFUSAL = "sbatch: error: Batch job submission failed: Job size specification needs to be provided"
+_MEMORY_REFUSAL = "sbatch: error: Batch job submission failed: Memory required by task is not available"
 _REFUSALS = {
+    _MEMORY_REFUSAL,
+    "sbatch: error: Batch job submission failed: Requested time limit is invalid (missing or exceeds some limit)",
     "sbatch: error: No such partition", "sbatch: error: no such partition",
     "sbatch: error: invalid partition", _PARTITION_REFUSAL, _SIZE_REFUSAL,
     "sbatch: error: Batch job submission failed: Invalid account or account/partition combination specified",
@@ -55,7 +58,16 @@ def _refused(stderr):
     if _SIZE_REFUSAL in messages:
         messages -= _SIZE_DETAILS
     if _PARTITION_REFUSAL in messages:
-        detail = r"sbatch: error: invalid partition specified: \S+"
+        detail = (r"sbatch: error: (invalid partition specified: \S+|"
+                  r"This job submission specifies an invalid partition: '[^']+'\. For a list of partitions, "
+                  r"run 'sinfo --summarize'\.)")
+        messages = {line for line in messages if not re.fullmatch(detail, line)}
+    if _MEMORY_REFUSAL in messages:
+        detail = (r"sbatch: error: This job submission requests the '[^']+' partition, but the requested memory "
+                  r"per CPU \(\d+ MB\) exceeds the available memory per CPU \(\d+ MB\) for this partition\."
+                  r"( Either request a partition that matches the requested memory per CPU, or request at most "
+                  r"\d+ MB memory per CPU \(and when needed, increase the requested number of CPUs to increase "
+                  r"the total memory\)\.)?")
         messages = {line for line in messages if not re.fullmatch(detail, line)}
     return bool(messages) and all(
         line in _REFUSALS or re.fullmatch(r"sbatch: unrecognized option '--[^'\s]+'", line)
@@ -120,6 +132,8 @@ def _revision_hint(request):
 
 def add_submission_details(request, report):
     """Keep the original reply separate from IDs confirmed by the scheduler."""
+    if "reason" in request:
+        report["submission_error"] = request["reason"]
     if "stdout" in request:
         report["sbatch_stdout"] = request["stdout"]
     if (not report["running"] and report["unfinished"] and len(report["job_ids"]) <= request["slot"]
@@ -256,26 +270,24 @@ def submit(batch, slots, known):
             reply = _call(*job["sbatch"])
             if not re.fullmatch(r"[0-9]+(?:;[^;\s]+)?", reply.strip()):
                 raise _UnconfirmedReply("Unexpected reply from sbatch", reply)
-        except _NotInstalled:
-            pending.unlink()
-            raise
-        except _Rejected as exc:
+        except (_Rejected, _NotInstalled) as exc:
             reached = any(engine._claim_owner(path).get("slot") == slot
                           for path in (batch / "workers").iterdir())
+            request["reason"] = str(exc)
+            _save(pending, request)
             if reached or (not known and any(os.listdir(batch / d)
                                              for d in ("workers", "results", "claims", "logs"))):
                 raise Error(f"{exc}. A worker reached the batch. Submission uncertain. "
                             f"Run praxic collect {batch.name}") from None
             # Earlier workers may still finish. Keep the original allocation
             # for their final report without leaving a pending submission.
-            request["reason"] = str(exc)
-            _save(pending, request)
             pending.rename(batch / "refused.json")
             raise _Rejected(f"{exc}. {_revision_hint(request)}") from None
         except Error as exc:
+            request["reason"] = str(exc)
             if isinstance(exc, _UnconfirmedReply) and exc.stdout:
                 request["stdout"] = exc.stdout
-                _save(pending, request)
+            _save(pending, request)
             raise Error(f"{exc}. Submission uncertain. Run praxic collect {batch.name}. "
                         f"Resolve the batch before retrying. {_revision_hint(request)}") from None
         known.append(reply.strip().partition(";")[0])
