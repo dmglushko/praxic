@@ -7,7 +7,7 @@ import re
 import sqlite3
 import tempfile
 import time
-from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
 
 _CHUNK = 1 << 20
@@ -16,6 +16,17 @@ _ARGUMENT = 128 * 1024 - 1  # the longest argument Linux accepts
 
 class Error(ValueError):
     """Something the caller can fix. The message says what."""
+
+
+def report_read_errors(query):
+    """Report which file prevented a listing or table from being read."""
+    @wraps(query)
+    def read(*args, **kwargs):
+        try:
+            return query(*args, **kwargs)
+        except OSError as exc:
+            raise Error(f"Cannot read study data: {exc}") from None
+    return read
 
 
 def dumps(value):
@@ -111,26 +122,18 @@ class Blobs:
 class Digests:
     """Remembers the digests of files that did not change since. Only a cache, safe to delete."""
 
-    def __init__(self, path, *, read_only=False):
+    def __init__(self, path, *, create=True, read_only=False):
         self.memory = {}
-        self.read_only = read_only
+        self.pending = {}
+        self.db = None
         try:
-            if read_only:
-                path = path.as_uri() + "?mode=ro"
-            self.db = sqlite3.connect(path, uri=read_only, timeout=1, isolation_level=None)
-            if not read_only:
+            mode = "ro" if read_only else "rwc" if create else "rw"
+            self.db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=" + mode,
+                                      uri=True, timeout=1, isolation_level=None)
+            if create:
                 self.db.execute("CREATE TABLE IF NOT EXISTS seen (path TEXT PRIMARY KEY, stamp TEXT, digest TEXT)")
         except sqlite3.Error:  # nobody may write here
             self.db = None
-
-    @contextmanager
-    def without_writes(self):
-        """A preview may read the cache even in a writable study."""
-        previous, self.read_only = self.read_only, True
-        try:
-            yield
-        finally:
-            self.read_only = previous
 
     def of(self, path):
         """The digest of the present bytes, or None if there is no file."""
@@ -149,9 +152,14 @@ class Digests:
         # A second edit within the clock's resolution would keep the same stamp.
         if now - stat.st_mtime > 2 and now - stat.st_ctime > 2:
             self.memory[key] = stamp, value
-            if not self.read_only:
-                self._ask("INSERT OR REPLACE INTO seen VALUES (?, ?, ?)", key, stamp, value)
+            self.pending[key] = stamp, value
         return value
+
+    def save(self):
+        """Only batch creation writes the cache, even on a writable copy of a study."""
+        for key, (stamp, value) in self.pending.items():
+            self._ask("INSERT OR REPLACE INTO seen VALUES (?, ?, ?)", key, stamp, value)
+        self.pending.clear()
 
     def _ask(self, sql, *args):
         try:

@@ -1,8 +1,10 @@
 """Short text for people and agents. ``--json`` prints everything instead."""
 
+import csv
 import shlex
 from collections import Counter
 
+from . import sweep
 from .graph import NOT_RUN, text_of
 
 _LONG = 100
@@ -59,6 +61,8 @@ def _problems(problems):
         if pending := entry.get("pending"):
             activity = _activity(pending["operation"], pending)
             state = activity if state == NOT_RUN else f"{state}. {activity}"
+        elif state == NOT_RUN:
+            state = "no collected result"
         why = "; ".join(map(reason_line, entry["reasons"][:4]))
         more = len(entry["reasons"]) - 4
         yield f"  {name}: {state}" + (f". {why}" if why else "") + (
@@ -70,12 +74,36 @@ def _warnings(r):
         yield f"Warning: {warning}"
 
 
-def check(r):
+def _failure(failure):
+    missing = "log unavailable" if failure.get("log_unavailable") else "no command log"
+    logs = ", ".join(failure["logs"]) or f"{missing} in batch {failure['batch']}"
+    return f"last attempt failed ({_short(failure['error'])}). {logs}"
+
+
+def check(r, *, limit=None):
     counts = ", ".join(f"{n} {state if state != NOT_RUN else 'without a collected result'}"
                        for state, n in sorted(r["counts"].items()))
     yield "All results are up to date." if r["current"] else "Not everything is up to date."
     yield counts or "The study is empty."
     yield from _problems(r["problems"])
+    yield from _attempts(r, limit)
+
+
+def _attempts(r, limit=None):
+    yield from _warnings(r)
+    shown = {p["pending"]["operation"] for p in r.get("problems", {}).values() if "pending" in p}
+    pending, failed = r.get("pending", {}), r.get("failures", {})
+    # Show each log once, even for an operation with several outputs.
+    for name in list(failed)[:limit]:
+        failure = failed[name]
+        activity = _activity(name, pending[name]) if name in pending and name not in shown else name
+        yield f"  {activity} ({', '.join(failure['results'])}): {_failure(failure)}"
+    if limit is not None and len(failed) > limit:
+        yield f"  {len(failed) - limit} more failed attempts. Use praxic check for details."
+    remaining = [name for name in pending if name not in shown and name not in failed]
+    if limit is None or len(remaining) <= limit:
+        for name in remaining:
+            yield f"  {_activity(name, pending[name])}"
 
 
 def status(r):
@@ -91,10 +119,10 @@ def status(r):
         failed = [name for name, state in states.items() if state == "failed"]
         yield f"Batch {batch}: {summary}" + (f". Failed: {', '.join(failed)}" if failed else "")
     if len(r["check"]["problems"]) > _FEW:
-        yield from check({**r["check"], "problems": {}})
+        yield from check({**r["check"], "problems": {}}, limit=_FEW)
         yield "Use praxic check for details."
     else:
-        yield from check(r["check"])
+        yield from check(r["check"], limit=_FEW)
     if r["unsupported_claims"]:
         yield "Claims that nothing supports yet:"
         yield from (f"  {data_line(c)}" for c in r["unsupported_claims"])
@@ -103,10 +131,18 @@ def status(r):
         yield from (f"  {line}" for line in r["next"])
 
 
-def trace(r):
-    yield f"{r['data']} is {r['state']}" + (
+def trace(r, *, levels=None):
+    if "results" in r:
+        for result in r["results"]:
+            yield from trace(result, levels=levels)
+        return
+    scope = ""
+    if levels is not None:
+        scope = f" (checked up to {levels} level{'s' if levels != 1 else ''})"
+    yield f"{r['data']} is {r['state']}{scope}" + (
         ": nothing supports it yet." if r["state"] == "assumed" else ".")
-    yield "It rests on " + _many(r["assumptions"], len(r["assumptions"]), "assumption")
+    prefix = "So far the trace reaches " if r.get("stopped_at") else "It rests on "
+    yield prefix + _many(r["assumptions"], len(r["assumptions"]), "assumption")
     yield from (f"  {data_line(a)}" for a in r["assumptions"])
     if r.get("stopped_at"):
         yield f"Not followed further: {', '.join(r['stopped_at'])}"
@@ -125,6 +161,10 @@ def trace(r):
 
 
 def affects(r):
+    if "results" in r:
+        for result in r["results"]:
+            yield from affects(result)
+        return
     if not (r["may_change"] or r["loses_support"]):
         yield f"Nothing rests on {r['data']}."
     if r["may_change"]:
@@ -246,12 +286,13 @@ def collect(reports):
 
 
 def plan(r):
-    if pending := r.get("pending"):
-        yield f"Plan based on collected results: {', '.join(r['run'])}"
-        yield from (_activity(name, work) for name, work in pending.items())
-        yield "Collect and plan again. Inputs may have changed since submission."
+    if r.get("pending"):
+        todo = ", ".join(r["run"]) or "no additional work"
+        yield f"Plan based on collected results: {todo}"
+        yield "Inputs may have changed since submission. Plan again after collection."
     else:
         yield f"Would run {', '.join(r['run'])}" if r["run"] else "Nothing to run."
+    yield from _attempts(r)
     yield from _work_files(r)
     if r["reused"]:
         yield f"Reuses {', '.join(r['reused'])}"
@@ -272,12 +313,40 @@ def submit(r):
         yield shlex.join(job["sbatch"])
 
 
+def _cell(value, *, csv=False):
+    if value is None:
+        return "" if csv else "-"
+    if isinstance(value, str):
+        return value if csv else _short(value)
+    return sweep.json_text(value)
+
+
 def listing(r):
+    if "rows" in r:
+        yield from _warnings(r)
+        lines = [r["columns"]]
+        for row in r["rows"]:
+            lines.append(["no collected result" if k.startswith("state.") and v == NOT_RUN and row.get("pending")
+                          else _cell(v) for k, v in row.items()])
+        widths = [max(map(len, column)) for column in zip(*lines)]
+        for line in lines:
+            yield "  ".join(v.ljust(w) for v, w in zip(line, widths)).rstrip()
+        return
     for item in r["data"]:
-        yield (f"{item['name']} <- {item['from']}" if "from" in item else data_line(item))
+        if pending := item.get("pending"):
+            yield f"{item['name']} <- {_activity(item['from'], pending)}"
+        else:
+            yield (f"{item['name']} <- {item['from']}" if "from" in item else data_line(item))
     for spec in r["templates"]:
         yield f"template {spec['name']}: {_short(' '.join(spec['argv']))}" + (
             "  REMOVED, kept for its operations" if spec.get("deleted") else "")
+
+
+def csv_table(r, stream):
+    writer = csv.writer(stream)
+    writer.writerow(r["columns"])
+    for row in r["rows"]:
+        writer.writerow(_cell(v, csv=True) for v in row.values())
 
 
 def compare(r):
@@ -341,13 +410,41 @@ def plain(value, indent=""):
         yield f"{indent}{text_of(value)}"
 
 
+def show(result):
+    yield from _warnings(result)
+    result = dict(result)
+    result.pop("warnings", None)
+    failure = result.pop("last_failure", None)
+    if pending := result.pop("pending", None):
+        result["pending"] = _activity(pending["operation"], pending)
+    if result.get("state") == NOT_RUN:
+        result["state"] = "no collected result"
+    if result.get("reasons"):
+        result["reasons"] = list(map(reason_line, result["reasons"]))
+    if "argv" in result.get("run", {}):
+        run = dict(result["run"])
+        argv = run.pop("argv")
+        run["command"] = shlex.join(argv) if argv else "not recorded"
+        result = {**result, "run": run}
+    if isinstance(result.get("operation"), dict):
+        op = result.pop("operation")
+        if op.get("template") == result["template"]:
+            op = {**op, "template": result["template"]["name"]}
+        yield from plain(result)
+        yield from show(op)
+        return
+    yield from plain(result)
+    if failure:
+        yield _failure(failure)
+
+
 FORMATS = {
     "status": status, "check": check, "trace": trace, "affects": affects, "withdraw": affects,
     "assumptions": assumptions, "run": run, "plan": plan, "list": listing, "compare": compare,
     "verify": verify, "path": path, "save": save, "ignore": said, "depend": said, "map": map_,
-    "inherit": map_, "collect": collect, "add": add, "submit": submit,
+    "inherit": map_, "collect": collect, "add": add, "submit": submit, "show": show,
 }
 
 
-def render(command, result):
-    return "\n".join(FORMATS.get(command, plain)(result))
+def render(command, result, **options):
+    return "\n".join(FORMATS.get(command, plain)(result, **options))

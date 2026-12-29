@@ -727,7 +727,8 @@ class _Queue:
                 source.seek(max(0, log.stat().st_size - LOG_TAIL))
                 tail = source.read().decode(errors="replace")
             return {"status": "failed", "error": problem, "log": tail, "facts": facts}
-        return {"status": "ran", "inputs": inputs, "outputs": made, "facts": facts}
+        # Record the final arguments, including staged paths, values and any MPI launcher.
+        return {"status": "ran", "inputs": inputs, "outputs": made, "facts": {**facts, "argv": argv}}
 
     def _path(self, program):
         """The search path of whoever started the batch, so ``sh`` finds the same programs."""

@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ..store import Error, dumps
-from . import engine, slurm
+from . import engine, failures, slurm
 
 LOCK_TIMEOUT = 2
 
@@ -736,6 +736,7 @@ def _report(pool, batch, manifest, bring_in, running, release):
             report["stopped"] = "A cancellation was requested before all results arrived"
         else:
             report["stopped"] = "No workers remain. No result was published for the unfinished operations"
+    failures.update(pool, batch, manifest, pending, results, report)
     # Commit the graph first. Only then can another batch reuse the
     # names, and a later poll must never rebind these old results.
     if running and release and _released(report) - done:

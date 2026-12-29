@@ -1,0 +1,97 @@
+"""Collected results, work in progress and the last collected attempt can differ."""
+
+import json
+import os
+from unittest.mock import patch
+
+from praxic import open_study, text
+from praxic.workflow import engine
+from tests.workflow.helpers import SlurmCase
+
+
+class Observation(SlurmCase):
+    def test_running_retry_with_an_earlier_current_result_and_failure(self):
+        stop, gate, entered = (self.root / name for name in ("stop", "gate", "entered"))
+        self.commands(f"test ! -f {stop} || exit 7; if test -p {gate}; then touch {entered}; "
+                      f"read x < {gate}; fi; echo ok > {{o}}", 1)
+        s = self.study
+        s.run("w0")
+        stop.touch()
+        failed = s.run("w0", fresh=True)
+        self.assertIn("w0", failed["failed"])
+        stop.unlink()
+        os.mkfifo(gate)
+        worker = self.start("run", "w0", "--fresh")
+        self.wait_for(entered.exists)
+        try:
+            status = s.status()
+            pool, = status["running"]
+            check, plan = s.check("w0", levels=1), s.plan("o0")
+            self.assertTrue(check["current"])
+            self.assertFalse(plan["run"])
+            pending = {"state": "running", "batch": pool}
+            failure = s.show("o0")["last_failure"]
+            for report in (status["check"], check, plan):
+                self.assertEqual(report["pending"], {"w0": pending})
+                self.assertEqual(report["failures"], {"w0": failure})
+            for name in ("w0", "o0"):
+                shown = s.show(name)
+                self.assertEqual(shown["pending"], {"operation": "w0", **pending})
+                self.assertEqual(shown["last_failure"], failure)
+            for args in (("check", "w0"), ("status",), ("plan", "o0"), ("show", "w0"), ("show", "o0")):
+                out, err = self.start(*args).communicate(timeout=10)
+                self.assertFalse(err)
+                message = text.render(args[0], json.loads(out))
+                self.assertIn(f"w0 running in batch {pool}", message)
+                self.assertEqual(message.count("last attempt failed"), 1)
+                self.assertIn(failure["logs"][0], message)
+                self.assertNotIn("Nothing to run", message)
+        finally:
+            gate.write_text("go\n")
+            worker.communicate(timeout=10)
+        self.assertEqual(worker.returncode, 0)
+        self.assertNotIn("pending", s.check())
+        self.assertNotIn("failures", s.plan())
+
+    def test_remote_retry_does_not_hide_the_failure_or_invite_collection(self):
+        self.commands("exit 7; echo ok > {o}", 1)
+        s = self.study
+        self.assertIn("w0", s.run()["failed"])
+        host = engine.platform.node()
+        batch = s._batch(s._plan(), local=True)
+        with patch.object(engine.platform, "node", return_value="login-node"):
+            with open_study(self.root, read_only=True) as reader:
+                status = reader.status()
+                self.assertEqual(status["check"], reader.check())
+                self.assertEqual(status["pools"][batch.name]["remote_host"], host)
+                self.assertNotIn("praxic collect", str(status["next"]))
+                for cmd, report in (("status", status), ("check", reader.check("o0")),
+                                    ("plan", reader.plan("w0")), ("show", reader.show("o0"))):
+                    msg = text.render(cmd, report)
+                    self.assertIn("last attempt failed", msg)
+                    self.assertIn("w0 queued", msg)
+                    self.assertNotIn("not run", msg)
+                    self.assertNotIn("Collect and plan", msg)
+
+    def test_filters_keep_collected_state_and_pick_the_added_batch(self):
+        self.commands("echo {n:value} > {o}", 3)
+        s = self.study
+        s.run("w1")
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "echo 11 PENDING")
+        pool = s.submit("w0")["pool"]
+        added = s.add(pool, "w1", fresh=True)["batch"]
+        for state in ("queued", "pending"):
+            out, err = self.start("list", "--state", state).communicate(timeout=10)
+            self.assertFalse(err)
+            first, second = json.loads(out)["data"]
+            self.assertEqual((first["name"], first["state"], first["pending"]["batch"]), ("o0", "not run", pool))
+            self.assertEqual((second["name"], second["state"], second["pending"]["batch"]), ("o1", "current", added))
+        self.assertFalse(s.listing(state="running")["data"])
+        self.assertEqual(s.listing(template="work", state="current")["data"], [second])
+        self.assertEqual(s.show("o1")["pending"], second["pending"])
+        self.assertEqual(s.show("w1")["pending"], second["pending"])
+        self.assertIn("w0 queued", text.render("show", s.show("o0")))
+        self.assertNotIn("not run", text.render("show", s.show("o0")))
+        row, = s.table("work", state="pending", inputs={"n": 1})["rows"]
+        self.assertEqual((row["operation"], row["pending"], row["state.o"]), ("w1", "queued", "current"))

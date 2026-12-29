@@ -11,7 +11,7 @@ from functools import wraps
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from . import lean
+from . import lean, sweep
 from .graph import (
     FINE,
     NOT_RUN,
@@ -26,8 +26,8 @@ from .graph import (
     exact,
     split,
 )
-from .store import Error, argument, digest, dumps, hash_file
-from .workflow import engine, slurm
+from .store import Error, argument, digest, dumps, hash_file, report_read_errors
+from .workflow import engine, failures, slurm
 from .workflow.batches import Batches, summarize
 
 _HOLE = engine.HOLE
@@ -144,6 +144,22 @@ def _batch_change(method):
 
 @consistent
 class Study(Graph):
+    """The Python interface. See Study.public_methods for the supported calls.
+
+    Other attributes, including records, bind and producer, are implementation
+    details shared with the graph and workflow code.
+    """
+
+    public_methods = (
+        "edit", "close", "file", "value", "claim", "template", "use", "clone",
+        "ignore", "depend", "inherit", "map", "judge", "confirm", "withdraw", "restore",
+        "remove", "remove_template", "plan", "run", "submit", "add", "close_pool",
+        "collect", "cancel",
+        "status", "check", "trace", "affects", "compare", "assumptions", "show",
+        "listing", "table", "names", "operations", "templates", "template_spec", "read", "path",
+        "save", "import_study", "verify", "drop", "clean", "lean_export", "lean_check",
+    )
+
     def __init__(self, root, *, create=False, read_only=False):
         super().__init__(root, create=create, read_only=read_only)
         self.read_only = read_only
@@ -325,7 +341,9 @@ class Study(Graph):
             prev = self.records.ops.get(name)
             inline = []
             for port, source in inputs.items():
-                if not isinstance(source, str):
+                if isinstance(source, str):
+                    inputs[port] = self._result(source)
+                else:
                     contents = source.contents if isinstance(source, Text) else source
                     key = f"{name}.{port}"
                     row = self._find(key)
@@ -462,7 +480,10 @@ class Study(Graph):
             old = self.producer(claim)
             prev = self.records.ops.get(name)
             before = old and self.run_of(claim)
-            inputs = {"reasoning": why, **{e: e for e in evidence}}
+            inputs = {"reasoning": why}
+            for item in self._targets(evidence):
+                # A leading colon cannot occur in a data name.
+                inputs[":evidence" if item == "reasoning" else item] = item
             outputs = {"claim": claim}
             op = self._connect(name, "judgment", inputs, outputs)
             if prev is None or prev["inputs"] != inputs or prev["outputs"] != outputs:
@@ -569,15 +590,13 @@ class Study(Graph):
         if plan["run"]:
             report["work_files"] = {op["name"]: self._layout(op, self.spec_of(op))[0]
                                     for op in plan["run"]}
-            pending = _pending(self.batches.progress()[0])
-            if active := {name: pending[name] for name in report["run"] if name in pending}:
-                report["pending"] = active
+        self._observe(report, plan["inspected"])
         return report
 
     def _goals(self, targets, links=None):
         """The named results. For a claim, the results that its evidence consists of."""
         links = links or Links(self)
-        goals, seen, todo = [], set(), [self.data(t)["name"] for t in reversed(targets)]
+        goals, seen, todo = [], set(), self._targets(targets)[::-1]
         while todo:
             if (key := todo.pop()) in seen:
                 continue
@@ -620,6 +639,7 @@ class Study(Graph):
         }
         return {
             "run": list(needed.values()),
+            "inspected": order,
             "wanted": wanted,
             "reused": found,
             "available": {k: settled[k] for k in order if settled.get(k)},
@@ -750,6 +770,7 @@ class Study(Graph):
                 program = self._program(op, program)
             tasks.append({
                 "name": op["name"], "program": program, "argv": spec["argv"],
+                "declaration": self._attempt_basis(op),
                 "names": names, "values": values, "stage": stage,
                 "outputs": spec["outputs"], "inputs": counted, "ignored": sorted(ignored),
                 "wanted": wanted, "fresh": op["name"] in plan["fresh"],
@@ -863,6 +884,7 @@ class Study(Graph):
 
     def _write_batch(self, plan, commands, partition, **options):
         tasks, reuse, twins = commands
+        self.digests.save()
         self.records.require_current()
         return engine.create(
             self.home, tasks, reuse, twins=twins, order=[op["name"] for op in plan["run"]],
@@ -887,14 +909,13 @@ class Study(Graph):
         _check_idle(idle_seconds)
         slurm.check_extra(allocation.get("extra", ()))
         if dry_run:
-            with self.digests.without_writes():
-                plan = self._plan(*targets, fresh=fresh)
-                report = {"dry_run": True, **self._plan_report(plan), "requests": []}
-                if plan["run"]:
-                    tasks, _, _ = self._tasks(plan, dry_run=True)
-                    report["requests"] = slurm.requests(self.home / "batches" / "<POOL>", tasks,
-                                                        jobs=jobs, partition=partition, **allocation)
-                return report
+            plan = self._plan(*targets, fresh=fresh)
+            report = {"dry_run": True, **self._plan_report(plan), "requests": []}
+            if plan["run"]:
+                tasks, _, _ = self._tasks(plan, dry_run=True)
+                report["requests"] = slurm.requests(self.home / "batches" / "<POOL>", tasks,
+                                                    jobs=jobs, partition=partition, **allocation)
+            return report
         with ExitStack() as submitting:
             with self._batch_lock():
                 warnings = self._settle_batches(targets)
@@ -1063,9 +1084,9 @@ class Study(Graph):
 
     # Lean -------------------------------------------------------------------
 
-    def lean_export(self, folder, names, *, imports=()):
+    def lean_export(self, folder, names, *, imports=(), fields=()):
         """Write results and claims as a Lean module. See ``lean.export``."""
-        return lean.export(self, folder, names, imports=imports)
+        return lean.export(self, folder, names, imports=imports, fields=fields)
 
     def lean_check(self, folder, *, proves=None):
         """Check a Lean project and record its theorems. See ``lean.check``."""
@@ -1167,8 +1188,91 @@ class Study(Graph):
 
     # Looking at results --------------------------------------------------------
 
+    def _attempt_basis(self, op):
+        """A failure applies to this declaration, even for an attempted fresh repeat.
+
+        Include resource limits and the results then in place. These affect
+        reporting only. A successful reuse can replace a result without a batch.
+        """
+        runs = {n: self.data(n)["run"] for n in op["outputs"].values()}
+        return digest(dumps([self.records.op_ids[op["name"]], op["does"], self.recipe(op), self.spec_of(op)["resources"],
+                             op["inputs"], op["outputs"], runs]))
+
+    def _last_failure(self, op, failure, links, report):
+        """Compare the bytes passed to the command, regardless of their support or freshness."""
+        if not failure or op["kind"] != "execute" or failure["declaration"] != self._attempt_basis(op):
+            return None
+        if failure["inputs"].keys() != op["inputs"].keys():
+            failures.warn(report, f"wrong input ports for {op['name']!r}")
+            return None
+        own = self.own_names(op)
+        try:
+            for port, source in op["inputs"].items():
+                if exact(links.digest(source), own.get(port)) != failure["inputs"][port]:
+                    return None
+        except (Error, OSError):
+            return None  # An optional mark must not make a check require more readable files.
+        return failures.describe(self.home, failure)
+
+    def _observe(self, report, names, *, progress=None, links=None):
+        """Overlay one progress snapshot and matching collected failures on selected results."""
+        if progress is None:
+            progress = self.batches.progress()[0]
+        pending = _pending(progress)
+        latest = failures.latest(self.home, report)
+        if not (pending or latest):
+            return
+        links = links or Links(self)
+        selected = {}
+        for name in names:
+            if maker := self.records.makers.get(name):
+                selected.setdefault(maker[0], []).append(name)
+        for operation, results in selected.items():
+            # A matching name alone cannot establish what inputs are in use.
+            if operation in pending:
+                report.setdefault("pending", {})[operation] = pending[operation]
+                for name in results:
+                    if problem := report.get("problems", {}).get(name):
+                        problem["pending"] = {"operation": operation, **pending[operation]}
+            if operation in latest:
+                op = self.records.ops[operation]
+                if failure := self._last_failure(op, latest[operation], links, report):
+                    report.setdefault("failures", {})[operation] = {"results": results, **failure}
+
+    def check(self, *names, levels=None):
+        """Check collected results independently of work in progress or failed attempts."""
+        return self._check(names, levels)
+
+    def _check(self, names, levels, *, progress=None):
+        shown = {n: links.known[n] for n, links in self._checked(names, levels)}
+        report = self._check_report(shown)
+        self._observe(report, shown, progress=progress)
+        return report
+
+    def _select(self, template, state, inputs, name, *, table=False):
+        if state is None and not table:
+            return super()._select(template, state, inputs, name)
+        pending = _pending(self.batches.progress()[0])
+        only = None
+        if state in ("pending", "queued", "running"):
+            only = {op for op, work in pending.items() if state in ("pending", work["state"])}
+            state = None
+        names, ops, states = super()._select(template, state, inputs, name, table=table, only=only)
+        for op in ops:
+            if op["name"] in pending:
+                for result in op["outputs"].values():
+                    if result in states:
+                        states[result]["pending"] = {"operation": op["name"], **pending[op["name"]]}
+        return names, ops, states
+
+    @report_read_errors
+    def table(self, template, *, state=None, inputs=None, name=None, fields=()):
+        """One row per matching operation. Extract JSON fields with OUTPUT:/pointer."""
+        return sweep.table(self, template, state=state, inputs=inputs, name=name, fields=fields)
+
     def read(self, name):
         """The bytes of any data."""
+        name = self._result(name)
         row = self.data(name)
         key = self.digest_of(row)
         if key is None:
@@ -1186,6 +1290,7 @@ class Study(Graph):
 
         Do not change it. For a declared file this is the file itself.
         """
+        name = self._result(name)
         row = self.data(name)
         if row["kind"] != "file":
             raise Error(f"{name!r} is a {row['kind']}, not a file. Use read")
@@ -1213,7 +1318,9 @@ class Study(Graph):
         report = {"folder": str(folder), "files": {}, "differ": [], "missing": [], "not_current": []}
         sources = {(self.root / r["path"]).resolve() for r in self.records.data.values() if r["path"]}
         todo = {}
-        for name, file in names.items():
+        expanded = {n: file for name, file in names.items()
+                    for n in (self._results(name) if file is None else [self._result(name)])}
+        for name, file in expanded.items():
             row = self.data(name)
             if file is None:
                 file = _with_suffix(name, PurePosixPath(self.own_file_name(row) or "").suffix)
@@ -1245,15 +1352,24 @@ class Study(Graph):
                     target.write_bytes(self.read(name))
         return report
 
-    def show(self, name):
+    def show(self, name, *, kind=None):
         """Everything recorded about one piece of data, operation or template."""
+        if kind == "template":
+            return {"template": self.template_spec(name)}
+        if kind not in (None, "operation"):
+            raise Error("Choose operation or template")
         row = self._find(name)
-        if row is None:
-            if TEMPLATE + name in self.records.data:
-                return {"template": self.template_spec(name)}
+        if kind == "operation" or row is None:
+            if kind is None and TEMPLATE + name in self.records.data:
+                result = {"template": self.template_spec(name)}
+                if name in self.records.ops:
+                    result["operation"] = self.show(name, kind="operation")
+                return result
+            if kind is None and name not in self.records.ops:
+                raise self._unknown_name(name)
             op = self._operation(name)
             run = self.run_of(op["outputs"]["claim"]) if op["kind"] == "judgment" else None
-            return {
+            result = {
                 "operation": name,
                 "kind": op["kind"],
                 **({"template": self.template_spec(op["does"].removeprefix(TEMPLATE))}
@@ -1262,8 +1378,11 @@ class Study(Graph):
                 "inputs": op["inputs"],
                 "outputs": op["outputs"],
             }
+            self._show_work(result, op, op["outputs"].values())
+            return result
         op = self.producer(name)
-        result = {"data": name, "kind": row["kind"], **self.states([name])[name]}
+        links = Links(self)
+        result = {"data": name, "kind": row["kind"], **self.states([name], links=links)[name]}
         if row["content"]:
             result["contents"] = self.contents(row)
         for field in ("path", "lean", "about"):
@@ -1273,10 +1392,12 @@ class Study(Graph):
         result["used_by"] = sorted(self.records.users.get(name, ()))
         if op:
             result["from"] = op["name"]
+            self._show_work(result, op, [name], links)
             if run := self.run_of(name):
                 differs = self._ignored_differences(name, run)
                 result["run"] = {
                     "inputs": {p: self._show_digest(split(d)[0]) for p, d in run["inputs"].items()},
+                    **({"argv": None} if op["kind"] == "execute" else {}),
                     **run["facts"],
                     "finished": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(run["finished"])),
                     **({"reused_despite": differs} if differs else {}),
@@ -1284,29 +1405,19 @@ class Study(Graph):
                 result["bytes_available"] = self.blobs.has(run["digest"])
         return result
 
-    def check(self, *names, levels=None):
-        """Check recorded results and show any work underway under the same operation names."""
-        check = super().check(*names, levels=levels)
-        if check["problems"]:
-            self._mark_pending(check, self.batches.progress()[0])
-        return check
-
-    def _mark_pending(self, check, progress):
-        # A declaration may have changed since submission. Progress cannot
-        # establish freshness or tell us whether the new inputs are in use.
-        pending = _pending(progress)
-        if pending:
-            for name, entry in check["problems"].items():
-                if (op := self.producer(name)) and op["name"] in pending:
-                    entry["pending"] = {"operation": op["name"], **pending[op["name"]]}
+    def _show_work(self, result, op, names, links=None):
+        self._observe(result, names, links=links)
+        if pending := result.pop("pending", None):
+            result["pending"] = {"operation": op["name"], **pending[op["name"]]}
+        if failed := result.pop("failures", None):
+            result["last_failure"] = failed[op["name"]]
 
     def status(self):
         """Where the study stands, and what to do next."""
-        check = super().check()
         bare = [self._brief(row) for name, row in sorted(self.records.data.items())
                 if row["kind"] == "claim" and not row["withdrawn"] and not self.producer(name)]
         progress, unreadable, pools = self.batches.progress()
-        self._mark_pending(check, progress)
+        check = self._check((), None, progress=progress)
         running = sorted([*pools, *unreadable])
         steps = [f"praxic collect {name}" for name in self.batches.unreported()]
         remote = {name: info["remote_host"] for name, info in pools.items() if "remote_host" in info}
@@ -1351,6 +1462,7 @@ class Study(Graph):
 
     def compare(self, a, b):
         """Where two results come from different steps or inputs. Follows real inputs."""
+        a, b = self._result(a), self._result(b)
         first, second = self.data(a), self.data(b)
         found, seen, todo = [], set(), [(a, b, "")]
         while todo:

@@ -3,6 +3,8 @@
 `praxic guide` prints this page and `praxic COMMAND --help` lists options.
 Commands print short text, or complete JSON with `praxic --json COMMAND`.
 Python mirrors the CLI via `praxic.open_study(directory)`.
+Inspect `praxic.Study.public_methods` for the supported Python calls. Other
+attributes such as `records`, `bind` and `producer` are internal.
 New to a study? Start with `praxic status`.
 
 ## Why Praxic works this way
@@ -145,26 +147,66 @@ preserve the exact build graph.
 
 ## Check, trace, and compare
 
-- `praxic check [NAMES...]` compares results against current inputs without
-  running anything (exits 1 if anything is not `current`). States: `current`,
-  `assumed` (unsupported claim), `not run`, `out of date`, `waiting` (upstream
-  not current), `needs review` (judgment evidence changed), `withdrawn` /
-  `unsupported`, `missing`. A `not run` result has no collected run yet.
-- `plan`, `check` and `status` flag queued or running operations as `pending`
-  in JSON. Inputs may have changed since submission. Collect and plan again.
-- `praxic run [NAMES...]` updates what is needed, reusing matching earlier
-  runs. If a rerun produces identical bytes, downstream steps are skipped. Use
-  `--fresh` to force a repeat.
-- `praxic clone OP -i ... -o ...` duplicates an operation with changed inputs
-  (inline values are copied; named inputs stay shared). `praxic compare A B`
-  shows which inputs differ.
-- `praxic trace NAME` traces back to assumptions; `praxic affects NAME` shows
-  what a change would touch; `praxic assumptions` lists all study assumptions;
-  `praxic withdraw NAME "reason"` marks data invalid; `praxic show NAME`
-  inspects metadata, digests, and cluster job IDs; `praxic list` lists names;
-  `praxic view graph.html` exports an interactive graph.
+An operation name selects all its outputs. For a single file or one side of a
+comparison, choose one if there are several. Data names take precedence.
+Use explicit data names to drop bytes or withdraw or restore data.
+
+- `praxic check [NAMES...]` checks collected results. Exit 0 means all are
+  `current` or `assumed` (a claim without support). Exit 1 means at least
+  one is missing, withdrawn, unsupported, waiting on inputs, out of date,
+  needs review or has no collected result yet (JSON `not run`).
+- `praxic plan [NAMES...]` previews commands and work files. `run` reuses
+  earlier results and skips downstream work if reruns give identical bytes.
+  Use `run NAME --fresh` to force a repeat.
+- `status`, `check`, `plan` and `show` also report queued or running work
+  (`pending`) and the last collected failure with its log (`failures`,
+  `last_failure` in `show`). A result can be current while a failed repeat
+  is being retried. A successful retry clears the failure. Changed inputs
+  or declarations hide it. Work in progress matches by name, so check again
+  after collection if inputs changed.
+- `praxic show RESULT` gives digests, job IDs and the command that ran
+  (JSON `run.argv`, null if unrecorded). `show OPERATION` gives today's
+  declaration. Use `--operation` or `--template` to disambiguate.
+- `praxic clone OP -i ... -o ...` copies inline values and shares named inputs.
+  `praxic compare A B` shows which inputs differ.
+- `trace NAME` follows inputs back to assumptions. Limit `trace` or `check`
+  to immediate inputs with `--levels 1`, including for freshness. For
+  `affects NAME`, the limit only controls which downstream results appear.
+- `assumptions` lists assumptions. `withdraw NAME "reason"` invalidates data
+  until `restore NAME`. Use `remove NAME` for unused declarations and
+  `remove --template NAME` to retire a template for new operations.
+- `praxic list` lists names. `praxic view graph.html` exports an interactive graph.
 - Freeze any notes or predictions declared as inputs so later edits do not
   invalidate earlier runs.
+
+### Find results and compare a sweep
+
+```bash
+praxic list --state pending     # queued or running, regardless of freshness
+praxic list --state 'out of date'
+praxic list --template solve --input panels=160 --name 'solution-*'
+praxic list --template solve --table --field solution:/rise/1
+praxic --json list --template solve --table
+praxic list --template solve --csv --field timing:/seconds
+```
+
+Filters combine. Use `--state` for freshness, `queued`, `running` or `pending`.
+`--name` matches a data or operation name using shell patterns.
+Use `--input PORT=TEXT` once per port. It compares current input contents,
+including a claim's Lean statement, removing a final line ending for value
+arguments. In Python use
+`study.listing(template="solve", inputs={"panels": 160})`.
+
+`--table` or `study.table("solve", fields=["timing:/seconds"])` gives one row
+per operation with a matching output. It pairs today's inputs with each
+result's **last stored** value and state. Check the state before using a value.
+`@name` points to a file or long value. Absent bytes leave an empty CSV cell
+or JSON null. Repeat `--field OUTPUT:/pointer` to read specific JSON fields.
+Use `~1` for a slash, `~0` for a tilde and `0` for the first array item.
+Numbers keep their original spelling in text, JSON and CSV. Python returns
+integers and `Decimal` values. Praxic shows `NaN` and infinities as missing
+and names the result in a warning (JSON `warnings`, standard error for CSV).
+Other fields and rows remain available.
 
 ## Claims, reuse rules, and judgments
 
@@ -180,10 +222,15 @@ praxic map solution-8
 ```
 
 - `ignore` allows reuse across values of that input; traces show the claim in
-  its place. Withdrawing the claim puts reliant results out of date.
+  its place. Withdrawing the claim puts reliant results out of date. Add
+  `--preview` to `ignore` or `depend` to see which results a rule reaches
+  without changing anything. Both `--because` and the data in `--given`
+  accept an operation with one result.
 - `depend --operation OP` overrides a template rule for one operation;
   `depend --because CLAIM` vouches for an input that still triggers reruns when
   changed; `praxic inherit` restores the template rule.
+- In Python, `praxic.irrelevant(8, because="threads-irrelevant", given={"code": "solver.py"})`
+  marks a value irrelevant once so you can pass it into many `study.use()` calls.
 - **Scope (`--given` vs `--always`):** `--given code=solver.py` ties the claim
   to that program so changing `solver.py` suspends reuse until you re-check and
   run `praxic confirm CLAIM`. Use `--always` only when the claim holds for any
@@ -209,10 +256,24 @@ praxic prove proof
 ```
 
 Every theorem becomes an operation linked to the exact results, lemmas, and
-axioms it used. Unproved `axiom`s appear as assumptions, `sorry` theorems are
+axioms it used. A theorem whose type is an exported claim proves that claim;
+for others, pass `--proves THEOREM=CLAIM` to `praxic prove`. Use
+`--import MODULE` on `praxic export` when `Praxic.lean` needs your own
+definitions. Unproved `axiom`s appear as assumptions, `sorry` theorems are
 skipped as `unfinished`, and `meaning:CLAIM` remains an explicit assumption for
 whether the Lean statement matches the prose. Export numbers instead of typing
-them by hand so their origin stays tracked.
+them by hand so their origin stays tracked. Exporting `convergence:/error`
+records which data and field to keep using on later checks.
+
+If `result:/n` is also a data name, `praxic export proof n=result:/n` uses
+that name. Use `praxic export proof n=result:/n --field n` for field `/n`
+of `result` (in Python, `fields=["n"]`). The export reports `literal` or
+`field` under `selection` and records the choice in `Praxic.lean`.
+
+For an old export, `prove` uses the full name if declared, otherwise the
+field. Missing or stale contents give an error without switching sources.
+If both can be exported, `prove` stops before rewriting the file and prints
+both commands. Export once with your choice, then run `prove` again.
 
 ## Slurm
 
@@ -249,7 +310,7 @@ workers vanish three times is reported as failed. Clean stops do not count.
 - `run` and `submit` auto-collect and stop once for a new failure or an
   uncertain submission. With targets, only problems those targets depend on
   stop them. Others give a warning until you `collect` them.
-- `praxic cancel BATCH` stops a local run or Slurm jobs. Poll until it ends.
+- `praxic cancel BATCH` stops local or Slurm work. Poll until the batch ends.
   Finished results are kept.
 - A damaged result file is reported as a failure and stays in the archive.
   Close and collect the pool, then rerun that operation.
@@ -330,7 +391,8 @@ before submitting.
 - If the job size needs changing, adjust `submit --cores` or `--memory`.
 - If a command's `-r memory` was wrong, redeclare `praxic template` with the
   **same name** and updated `-r memory` (existing operations inherit it; no
-  need to repeat `use`). Check with `praxic show OPERATION`.
+  need to repeat `use`). Check with `praxic show OPERATION` (or
+  `study.template_spec("name")["resources"]` in Python).
 - **Uncertain submissions:** if `submit` was interrupted or `sbatch` printed
   ambiguous output, Praxic keeps the batch `unconfirmed` rather than guessing
   and risking duplicate cluster jobs. Check the job name in `squeue` / `sacct`,

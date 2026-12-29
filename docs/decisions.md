@@ -55,12 +55,12 @@ server or a separate agent protocol, since every agent can run a command.
 
 ### Show pending work beside freshness (2026-12-29)
 
-Status recommended running a compiler that was already running. Attach
-the batch and progress of a queued or running operation to plans and
-to checks of its missing or stale results. Keep the plan and freshness
-judgment based on collected results. A name match alone cannot say
-whether a worker has the latest inputs. Revisit if we need to compare
-the submitted inputs with today's declarations before collection.
+Status recommended running a compiler that was already running. Show
+queued or running work alongside collected results and failures in
+`status`, `check`, `plan` and `show`. Let `list` select either freshness
+or progress. Replacing a freshness state with “running” would hide a
+current result during a retry. A name match alone cannot say which
+inputs a worker has. Revisit if we need that comparison before collection.
 
 ### Preview a Slurm request without reserving work (2026-12-29)
 
@@ -414,6 +414,57 @@ change without approval goes in `goal.md` or `promises.md`; changeable shapes
 go in `decisions.md`. This supersedes the single-file `CONTRACT.md` layout and
 the rejection of module goals in R17 and R43.
 
+## R50. Ask for the outputs of an operation by name (2026-12-29)
+
+The researcher wants easier access without breaking scripts or existing studies.
+Resolve an operation to its results when asking for data. Keep data names
+first and require an explicit choice when a single value is needed. Picking
+the first would make the answer depend on port order. Never expand a drop or
+withdrawal. Keep both meanings visible in `show` when a template shares an
+operation's name. Revisit if we add groups of results.
+
+## R51. Filter declarations before reading results (2026-12-29)
+
+A study with 2,410 data items took 2,445 lines to list. Match names, template,
+state and input contents directly so agents need no naming convention or
+query language. A table groups the same selection by operation and shows
+each output's state because reuse can supply only some outputs. Parse JSON
+only for fields the caller requests and keep each number as written. A
+float could turn a small measurement into zero. Refusing extra digits
+also rejected common scientific output. Revisit if field studies need
+filters on result contents.
+
+## R52. Keep the arguments the worker launched (2026-12-29)
+
+Save the argument list in the existing execution facts after expanding values,
+file paths and any MPI launcher. Reconstructing it from today's template can
+attribute a later command to an earlier result. Keep it out of recipe and
+input digests. Revisit if long arguments make opening studies expensive.
+
+## R53. Keep failures separate from freshness (2026-12-29)
+
+A failed repeat can leave a perfectly usable earlier result. Keep the last
+collected failure per operation with its batch and logs. Check the original
+declaration, limits, inputs and result bindings before showing it. Updating
+a small index under the batch lock avoids scanning past archives on every
+read. Reusing an old notice as a mark would lose it as soon as someone
+acknowledged the notice. Compare actual input contents. An input may already
+have needed review when the command ran. Warn if the index fails and
+continue collecting. An archive scan cannot reliably
+rebuild collection order across overlapping pools. Revisit if we keep a
+searchable history of attempts.
+
+## R54. Keep the chosen proof inputs (2026-12-29)
+
+Only `export` records the choice of JSON fields in the Lean header. Use
+the same source for the axiom and its dependency. For old exports keep
+the original rule. A declared name like `solution:/n` wins, even if its
+bytes are unavailable. Otherwise use the field. If both can be exported,
+require a new export before checking. This narrow compatibility break
+protects provenance. Neither equal numbers, earlier proofs nor missing
+files tell us which input the author intended. Revisit if exports record
+source identities separately from names.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
@@ -425,6 +476,14 @@ Remove an entry when it is decided, and add a decision if it needs one.
   anything. Complete protection needs ownership before SQLite opens,
   recovery after host loss and a way to move copies. Until then make
   all changes from one host, including submission and collection.
+- **Earlier runs of a result** (2026-12-29). The researcher prefers to defer
+  history if it needs a complicated change. Several results can use one
+  recipe or even the same run. Archives miss reuse that never started a
+  batch, and a run has no record of every result name that pointed to it.
+  Inferring that from a recipe could report another measurement. Revisit
+  when we can record each binding and output port in the same transaction
+  as reuse, including imports, with clear retention rules for `clean` and
+  missing bytes after `drop`. Until then use `save` before rerunning.
 - **Worker placement and interruption** (2026-12-29). A small worker can
   reject a request a larger one could run. Large requests may also wait for
   many smaller ones to finish. Mixed worker sizes are planned and launch

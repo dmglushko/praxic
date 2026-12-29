@@ -190,6 +190,10 @@ limits on CPUs, memory and concurrent jobs per user.
 - **No independent check.** Praxic trusts the axioms that Lean reports. It does
   not replay a proof with a second checker.
 - **No drafts.** An unfinished theorem is listed but not kept in the graph.
+- **Old Lean exports** use the full data name if declared. Restore missing
+  contents or run the operation again. If both the name and the JSON field
+  can be exported, `prove` prints two commands. Export again with
+  `--field LEAN_NAME` for each alias that should select a field.
 - **Only numbers** go from results into Lean, one at a time. Decimals
   become the exact fraction that is written in the result.
 - **Meaning** is not checked. Whether a Lean statement says what the text says
@@ -197,6 +201,23 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## The record
 
+- **Nonfinite numbers in a sweep** cannot be JSON numbers. Praxic warns
+  and shows them as missing. Use `praxic read RESULT` for the original
+  data. To retain all digits when reading JSON in Python, use
+  `json.loads(text, parse_float=Decimal)` with `Decimal` from `decimal`.
+- **Old batches lack the declaration needed to match a failure to today's
+  result.** Read their reports under `.praxic/history`. New batches show
+  matching failures after collection, including automatic collection.
+- **A damaged or unwritable failure index** can leave flags missing or
+  stale. Praxic warns and continues. Check the batch reports in
+  `.praxic/history` and fix permissions or move aside
+  `.praxic/last-failures.json`. New failures populate it again.
+- **Earlier runs of a result cannot be listed.** They stay stored until `clean`,
+  but only the present one has a name. Save a result before you change its inputs
+  if you want to compare the contents.
+- **Old runs lack the final argument list.** `show RESULT` says when it was
+  not recorded. Check the original study script and logs for clues. Today's
+  template can differ from the one used.
 - **Reusing an operation name** replaces the old operation without warning.
   Its previous results can lose their names. To keep them, use fresh output
   names and a new `--name` or omit `--name` and let Praxic choose one.

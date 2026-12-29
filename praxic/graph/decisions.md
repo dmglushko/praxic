@@ -148,3 +148,11 @@ Review on 2026-12-28 found that a changed template could give the program's
 old path to a different input. Use the template's file names only when the
 run's recipe matches. Otherwise show the recorded path and digest. A repeated
 line costs less than attributing the run to the wrong build.
+
+## R55. Classify effects across all paths (2026-12-29)
+
+Use the shortest path to decide which results to show at a given depth.
+Check all paths through actual inputs to decide which values can change.
+Looking only within the limit can mistake a shortcut through a judgment
+for the only path. Revisit if the full forward walk makes short queries
+expensive.
