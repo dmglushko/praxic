@@ -271,7 +271,14 @@ class Recovery(EngineCase):
         os.kill(runner, signal.SIGKILL)
         worker.wait(5)
         self.assertEqual(engine.results(batch), {})
-        self.assertFalse(Path(f"/proc/{pid}").exists() and engine._process(pid)[0] != b"Z")
+        limit = time.monotonic() + 3
+        while True:
+            try:
+                if engine._process(pid)[0] == b"Z":
+                    break
+            except FileNotFoundError:
+                break
+            self.assertLess(time.monotonic(), limit)
 
     def test_job_term(self):
         worker, batch, runner, _, _ = self._running()
@@ -301,3 +308,10 @@ class Recovery(EngineCase):
             os.kill(runner, signal.SIGCONT)
         worker.wait(5)
         self.assertEqual(engine.results(batch), {})
+
+    def test_registration_preserves_declared_environment(self):
+        self.study.template("probe", ["sh", "-c", 'echo "$ready" > {o}'],
+                            outputs=["o"], env={"ready": "value"})
+        self.study.use("probe", name="probe")
+        self.study.run()
+        self.assertEqual(self.study.read("probe.o"), b"value\n")
