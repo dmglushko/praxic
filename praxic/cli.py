@@ -302,7 +302,8 @@ def main(argv=None):
             return 0
     batches = None
     try:
-        with open_study(args.root, create=args.command == "init", read_only=args.command == "status") as study:
+        read_only = args.command in ("status", "plan", "check")
+        with open_study(args.root, create=args.command == "init", read_only=read_only) as study:
             batches, study.batches.defer = study.batches, True
             if args.command == "init":
                 result = {"study": str(study.root)}

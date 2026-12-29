@@ -53,6 +53,15 @@ small example took over 300 lines of JSON and now takes about 40 lines of text.
 package, because an agent often has only the installed command. We rejected a
 server or a separate agent protocol, since every agent can run a command.
 
+### Show pending work beside freshness (2026-12-29)
+
+Status recommended running a compiler that was already running. Attach
+the batch and progress of a queued or running operation to plans and
+to checks of its missing or stale results. Keep the plan and freshness
+judgment based on collected results. A name match alone cannot say
+whether a worker has the latest inputs. Revisit if we need to compare
+the submitted inputs with today's declarations before collection.
+
 ## R11. Field studies return with the same assignments (2026-12-25)
 
 The four field studies test whether a fresh agent can use Praxic and hand its
@@ -482,13 +491,6 @@ Remove an entry when it is decided, and add a decision if it needs one.
   hint on missing inputs to `use` and `clone`. The same lookup error can
   mean a typo elsewhere. Until we can target the hint, pass literal
   strings as `praxic.Text(value)`.
-- **Pending work in a plan** (2026-12-28). A solver agent saw a build in
-  `plan` that a worker had already started. Consider showing
-  which batch holds each operation. A reservation can outlast the job,
-  and inputs may have changed since submission. Decide how to distinguish
-  these cases before labelling work as running. Praxic already refuses a
-  second submission of a reserved operation. For now use `status`, collect
-  the batch and plan again.
 - **Checking saved files** (2026-12-28). The tracer and solver agents both
   expected `save(check=True)` to write and verify in one call. They suggested
   `verify_saved`, `check_only` or `dry_run`. Prefer `check_only` if we keep

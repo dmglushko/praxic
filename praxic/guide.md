@@ -149,7 +149,9 @@ preserve the exact build graph.
   running anything (exits 1 if anything is not `current`). States: `current`,
   `assumed` (unsupported claim), `not run`, `out of date`, `waiting` (upstream
   not current), `needs review` (judgment evidence changed), `withdrawn` /
-  `unsupported`, `missing`.
+  `unsupported`, `missing`. A `not run` result has no collected run yet.
+- `plan`, `check` and `status` flag queued or running operations as `pending`
+  in JSON. Inputs may have changed since submission. Collect and plan again.
 - `praxic run [NAMES...]` updates what is needed, reusing matching earlier
   runs. If a rerun produces identical bytes, downstream steps are skipped. Use
   `--fresh` to force a repeat.

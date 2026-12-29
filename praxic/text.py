@@ -2,7 +2,7 @@
 
 from collections import Counter
 
-from .graph import text_of
+from .graph import NOT_RUN, text_of
 
 _LONG = 100
 _FEW = 20
@@ -40,17 +40,27 @@ def reason_line(reason):
     if "lost" in reason:
         return "its stored contents were deleted. Declare it again"
     if "rests_on" in reason:
+        if reason["which_is"] == NOT_RUN:
+            return f"no collected result for {reason['rests_on']}"
         return f"rests on {reason['rests_on']}, which is {reason['which_is']}"
     if "used" in reason:
         return f"{reason['changed']} was {reason['used']}, now {reason['now']}"
     return f"{reason['changed']} changed" + (f": {reason['now']}" if "now" in reason else "")
 
 
+def _activity(name, pending):
+    return f"{name} {pending['state']} in batch {pending['batch']}"
+
+
 def _problems(problems):
     for name, entry in problems.items():
+        state = entry["state"]
+        if pending := entry.get("pending"):
+            activity = _activity(pending["operation"], pending)
+            state = activity if state == NOT_RUN else f"{state}. {activity}"
         why = "; ".join(map(reason_line, entry["reasons"][:4]))
         more = len(entry["reasons"]) - 4
-        yield f"  {name}: {entry['state']}" + (f". {why}" if why else "") + (
+        yield f"  {name}: {state}" + (f". {why}" if why else "") + (
             f"; and {more} more" if more > 0 else "")
 
 
@@ -60,7 +70,8 @@ def _warnings(r):
 
 
 def check(r):
-    counts = ", ".join(f"{n} {state}" for state, n in sorted(r["counts"].items()))
+    counts = ", ".join(f"{n} {state if state != NOT_RUN else 'without a collected result'}"
+                       for state, n in sorted(r["counts"].items()))
     yield "All results are up to date." if r["current"] else "Not everything is up to date."
     yield counts or "The study is empty."
     yield from _problems(r["problems"])
@@ -234,7 +245,12 @@ def collect(reports):
 
 
 def plan(r):
-    yield f"Would run {', '.join(r['run'])}" if r["run"] else "Nothing to run."
+    if pending := r.get("pending"):
+        yield f"Plan based on collected results: {', '.join(r['run'])}"
+        yield from (_activity(name, work) for name, work in pending.items())
+        yield "Collect and plan again. Inputs may have changed since submission."
+    else:
+        yield f"Would run {', '.join(r['run'])}" if r["run"] else "Nothing to run."
     yield from _work_files(r)
     if r["reused"]:
         yield f"Reuses {', '.join(r['reused'])}"

@@ -566,6 +566,9 @@ class Study(Graph):
         if plan["run"]:
             report["work_files"] = {op["name"]: self._layout(op, self.spec_of(op))[0]
                                     for op in plan["run"]}
+            pending = _pending(self.batches.progress()[0])
+            if active := {name: pending[name] for name in report["run"] if name in pending}:
+                report["pending"] = active
         return report
 
     def _goals(self, targets, links=None):
@@ -1263,12 +1266,29 @@ class Study(Graph):
                 result["bytes_available"] = self.blobs.has(run["digest"])
         return result
 
+    def check(self, *names, levels=None):
+        """Check recorded results and show any work underway under the same operation names."""
+        check = super().check(*names, levels=levels)
+        if check["problems"]:
+            self._mark_pending(check, self.batches.progress()[0])
+        return check
+
+    def _mark_pending(self, check, progress):
+        # A declaration may have changed since submission. Progress cannot
+        # establish freshness or tell us whether the new inputs are in use.
+        pending = _pending(progress)
+        if pending:
+            for name, entry in check["problems"].items():
+                if (op := self.producer(name)) and op["name"] in pending:
+                    entry["pending"] = {"operation": op["name"], **pending[op["name"]]}
+
     def status(self):
         """Where the study stands, and what to do next."""
-        check = self.check()
+        check = super().check()
         bare = [self._brief(row) for name, row in sorted(self.records.data.items())
                 if row["kind"] == "claim" and not row["withdrawn"] and not self.producer(name)]
         progress, unreadable, pools = self.batches.progress()
+        self._mark_pending(check, progress)
         running = sorted([*pools, *unreadable])
         steps = [f"praxic collect {name}" for name in self.batches.unreported()]
         remote = {name: info["remote_host"] for name, info in pools.items() if "remote_host" in info}
@@ -1282,8 +1302,8 @@ class Study(Graph):
             op = self.producer(name)
             if op and op["kind"] == "lean" and entry["state"] == OUT_OF_DATE:
                 proofs[name] = self.run_of(name)["facts"]
-        if any(entry["state"] in (OUT_OF_DATE, NOT_RUN) and name not in proofs
-               for name, entry in check["problems"].items()):
+        if not running and any(entry["state"] in (OUT_OF_DATE, NOT_RUN) and name not in proofs
+                               for name, entry in check["problems"].items()):
             steps.append("praxic plan, then praxic run")
         for facts in {f["project"]: f for f in proofs.values()}.values():
             if source := facts.get("imported"):
@@ -1436,6 +1456,12 @@ class Study(Graph):
                     freed += path.stat().st_size
                     path.unlink()
         return {"runs": runs, "bytes": freed}
+
+
+def _pending(progress):
+    return {name: {"batch": batch, "state": state}
+            for batch, operations in progress.items() for name, state in operations.items()
+            if state in ("queued", "running")}
 
 
 def _being_written(path):
