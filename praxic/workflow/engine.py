@@ -216,7 +216,7 @@ class Worker:
             if not device or device == "-1" or device in visible:
                 break
             visible.append(device)
-        self.slurm = (self.batch / "job.sh").exists()
+        self.slurm = (self.batch / "job.sh").exists() or "SLURM_JOB_ID" in os.environ
         self.local_gpus = gpus is None
         if gpus is not None and "CUDA_VISIBLE_DEVICES" not in os.environ:
             visible = [str(i) for i in range(gpus)]
@@ -231,7 +231,7 @@ class Worker:
         self._stop_pipe = None
         self.results = {}
         self.blocked = set()
-        self.ready = deque()
+        self.ready = defaultdict(deque)
         self.elsewhere = {}  # task -> claim file held by another worker
         self.beats = {}  # other worker -> (heartbeat, when we first saw it)
         self.children = defaultdict(list)
@@ -242,9 +242,15 @@ class Worker:
             for parent in parents:
                 self.children[parent].append(name)
             if not parents:
-                self.ready.append(name)
+                self._enqueue(name)
         self.digests = {}
         self.lock = threading.Lock()
+
+    def _enqueue(self, name):
+        # If one request cannot fit now, neither can the rest of its queue.
+        need = self.reservations[name]
+        key = (need["cores"], need["memory"], need["gpus"], need["nodes"])
+        self.ready[key].append(name)
 
     # Shared state
 
@@ -277,7 +283,7 @@ class Worker:
         for child in self.children[name]:
             self.open_parents[child] -= 1
             if not self.open_parents[child] and child not in self.blocked:
-                self.ready.append(child)
+                self._enqueue(child)
 
     def _finish(self, name, result):
         """The first result of a command counts, whoever ran it."""
@@ -295,11 +301,7 @@ class Worker:
             attempt += 1
         if attempt:
             last = self.batch / "claims" / f"{number}.{attempt - 1}"
-            try:
-                owner = json.loads(last.read_text())["id"]
-            except FileNotFoundError:
-                self.elsewhere[name] = last
-                return False  # just released, look again
+            owner = json.loads(last.read_text())["id"]
             if self._is_alive(owner):
                 self.elsewhere[name] = last
                 return False
@@ -314,7 +316,7 @@ class Worker:
                 return False
         # A claim is transient like the heartbeat. Results still get fsync.
         if _publish(path, self.me, durable=False):
-            return path
+            return True
         self.elsewhere[name] = path
         return False
 
@@ -347,7 +349,7 @@ class Worker:
     def work(self):
         beat, last_beat, last_poll = 0, 0.0, 0.0
         poll = min(POLL, LEASE / 4)
-        running = {}  # future -> (name, claim, cpus, gpus, memory)
+        running = {}  # future -> (name, cpus, gpus, memory)
         cpus, gpus, memory = list(self.cpus), list(self.gpus), self.memory
         r_fd, w_fd = os.pipe()
         os.set_blocking(r_fd, False)
@@ -375,56 +377,26 @@ class Worker:
                             self._refresh()
                             for name in [n for n in self.elsewhere if self._abandoned(n)]:
                                 del self.elsewhere[name]
-                                self.ready.append(name)
+                                self._enqueue(name)
                         for future in [f for f in running if f.done()]:
-                            name, claim, used, devices, amount = running.pop(future)
+                            name, used, devices, amount = running.pop(future)
                             cpus = sorted(cpus + used, key=self._cpu_order.__getitem__)
                             gpus = gpus + devices
                             memory += amount
                             try:
                                 self._accept(name, future.result())
                             except _Stopped:
-                                claim.unlink(missing_ok=True)
+                                pass  # Keep the attempt. The final heartbeat releases it.
                         if self.stop:
                             if not running:
                                 return
                         else:
-                            for _ in range(len(self.ready)):
-                                if not cpus or self.stop:
-                                    break
-                                name = self.ready.popleft()
-                                if name in self.results:
-                                    continue
-                                need = self.reservations[name]
-                                if problem := self._unfit(need):
-                                    # A match consumes no execution resources.
-                                    match = self._match(name)
-                                    result = match or {"status": "failed", "error": problem}
-                                    self._accept(name, self._finish(name, result))
-                                    continue
-                                whole = need["nodes"] > 1
-                                if (
-                                    need["cores"] > len(cpus)
-                                    or need["gpus"] > len(gpus)
-                                    or need["memory"] > memory
-                                    or (whole and running)
-                                ):
-                                    self.ready.append(name)
-                                    continue
-                                claim = self._claim(name)
-                                if not claim:
-                                    continue
-                                count = len(cpus) if whole else need["cores"]
-                                used, cpus = cpus[:count], cpus[count:]
-                                devices, gpus = gpus[: need["gpus"]], gpus[need["gpus"] :]
-                                memory -= need["memory"]
-                                future = pool.submit(self._run, name, used, devices)
-                                future.add_done_callback(lambda _: self._wake.set())
-                                running[future] = name, claim, used, devices, need["memory"]
+                            cpus, gpus, memory = self._dispatch(pool, running, cpus, gpus, memory)
                         if not running:
-                            if not self.ready and not self.elsewhere:
-                                if len(self.results) + len(self.blocked) >= len(self.tasks):
-                                    return
+                            if self.ready:
+                                continue  # A synchronous result may have opened a new queue.
+                            if len(self.results) + len(self.blocked) >= len(self.tasks):
+                                return
                         # A spare is the only recovery path if a long command loses
                         # its worker. Stay until completion, cancellation or walltime.
                         delay = last_poll + poll - time.monotonic()
@@ -436,20 +408,56 @@ class Worker:
                     self.halt()
                     raise
                 finally:
-                    for future, entry in running.items():
-                        if isinstance(future.exception(), _Stopped):
-                            entry[1].unlink(missing_ok=True)
+                    for future in running:
+                        future.exception()  # Never release a claim before its command stops.
                     self._beat(beat + 1, left=True)
         finally:
             self._stop_pipe = None
             os.close(r_fd)
             os.close(w_fd)
 
+    def _dispatch(self, pool, running, cpus, gpus, memory):
+        """Start ready work and return the resources still free on this worker."""
+        for key, queue in list(self.ready.items()):
+            if not cpus or self.stop:
+                break
+            while queue and cpus and not self.stop:
+                name = queue[0]
+                if name in self.results:
+                    queue.popleft()
+                    continue
+                need = self.reservations[name]
+                if problem := self._unfit(need):
+                    # A match consumes no execution resources.
+                    match = self._match(name)
+                    result = match or {"status": "failed", "error": problem}
+                    self._accept(name, self._finish(name, result))
+                    queue.popleft()
+                    continue
+                whole = need["nodes"] > 1
+                if (
+                    need["cores"] > len(cpus)
+                    or need["gpus"] > len(gpus)
+                    or need["memory"] > memory
+                    or (whole and running)
+                ):
+                    break
+                queue.popleft()
+                if not self._claim(name):
+                    continue
+                count = len(cpus) if whole else need["cores"]
+                used, cpus = cpus[:count], cpus[count:]
+                devices, gpus = gpus[: need["gpus"]], gpus[need["gpus"] :]
+                memory -= need["memory"]
+                future = pool.submit(self._run, name, used, devices)
+                future.add_done_callback(lambda _: self._wake.set())
+                running[future] = name, used, devices, need["memory"]
+            if not queue:
+                del self.ready[key]
+        return cpus, gpus, memory
+
     def _abandoned(self, name):
-        try:
-            return not self._is_alive(json.loads(self.elsewhere[name].read_text())["id"])
-        except FileNotFoundError:
-            return True
+        return not self._is_alive(json.loads(self.elsewhere[name].read_text())["id"])
 
     def _unfit(self, need):
         if need["nodes"] > self.nodes:
@@ -527,7 +535,7 @@ class Worker:
             "CUDA_VISIBLE_DEVICES": ",".join(devices) or "-1",
             **dict.fromkeys(THREAD_VARIABLES, str(cores)),
         }
-        if need["ranks"] > 1 and not self.slurm and self.nodes == 1 and "SLURM_JOB_ID" not in os.environ:
+        if need["ranks"] > 1 and not self.slurm and self.nodes == 1:
             # MPI launchers can reset affinity. Reapply the reservation inside each rank.
             argv = ["mpiexec", "-n", str(need["ranks"]), "taskset", "-c",
                     ",".join(map(str, cpus)), *argv]
@@ -572,19 +580,23 @@ class Worker:
             "started": outcome["started"],
             "seconds": outcome["seconds"],
             "cpus": cpus,
-            # srun starts ranks elsewhere, so their memory is unknown here.
+            # A launcher cannot report the peak memory of all ranks.
             **({"max_process_rss_mib": outcome["peak"]} if argv[0] == program else {}),
             **({"gpus": devices} if devices else {}),
             **({"partition": os.environ["SLURM_JOB_PARTITION"]} if "SLURM_JOB_PARTITION" in os.environ else {}),
             **({"job_id": os.environ["SLURM_JOB_ID"]} if "SLURM_JOB_ID" in os.environ else {}),
             **({"nodes": need["nodes"]} if need["nodes"] > 1 else {}),
         }
+        if not problem:
+            try:
+                made = {p: self.blobs.put_file(folder / f) for p, f in task["outputs"].items()}
+            except (OSError, Error) as exc:
+                problem = f"{type(exc).__name__}: {exc}"
         if problem:
             with log.open("rb") as source:
                 source.seek(max(0, log.stat().st_size - LOG_TAIL))
                 tail = source.read().decode(errors="replace")
             return {"status": "failed", "error": problem, "log": tail, "facts": facts}
-        made = {port: self.blobs.put_file(folder / f) for port, f in task["outputs"].items()}
         return {"status": "ran", "inputs": inputs, "outputs": made, "facts": facts}
 
     def _path(self, program):

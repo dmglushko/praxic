@@ -140,3 +140,58 @@ class Placement(SlurmCase):
             except (FileNotFoundError, ProcessLookupError):
                 pass
         self.assertFalse(alive)
+
+
+class Scheduling(EngineCase):
+    def test_preemptions_count_towards_attempt_limit(self):
+        starts = self.root / "starts"
+        self.commands(f"echo start >> {starts}; exec sleep 30", 1)
+        batch = self.batch()
+        for attempt in range(engine.ATTEMPTS):
+            worker = self.worker(batch)
+            try:
+                limit = time.monotonic() + 10
+                while not starts.exists() or len(starts.read_text().split()) <= attempt:
+                    self.assertLess(time.monotonic(), limit)
+                worker.send_signal(signal.SIGUSR1)
+                self.assertEqual(worker.wait(10), 0)
+            finally:
+                worker.kill()
+                worker.wait(10)
+        engine.work(batch, walltime=1)
+        self.assertEqual(len(starts.read_text().split()), engine.ATTEMPTS)
+        self.assertIn("disappeared", engine.results(batch)["w0"]["error"])
+
+    def test_failed_output_storage_keeps_execution_and_log(self):
+        self.commands("echo diagnostic; echo good > {o}", 1)
+        batch = self.batch()
+        worker = engine.Worker(batch)
+        with mock.patch.object(worker.blobs, "put_file", side_effect=OSError("cannot store")):
+            worker.work()
+        result = engine.results(batch)["w0"]
+        self.assertIn("cannot store", result["error"])
+        self.assertEqual(result["facts"]["returncode"], 0)
+        self.assertEqual(result["log"], "diagnostic\n")
+
+    def test_frontier_checks_do_not_grow_quadratically_when_memory_is_full(self):
+        self.commands("echo {n:value} > {o}", 50, memory=10)
+        worker = engine.Worker(self.batch(), cores=2, memory=10)
+        with mock.patch.object(worker, "_unfit", wraps=worker._unfit) as check:
+            worker.work()
+        self.assertEqual(len(worker.results), 50)
+        self.assertLessEqual(check.call_count, 150)
+
+    def test_two_workers_join_both_inputs_and_isolate_a_failed_branch(self):
+        self.commands("echo {n:value} > {o}; test {n:value} != 2", 3)
+        s = self.study
+        s.template("join", ["sh", "-c", "cat {a:path} {b:path} > {z}"], outputs=["z"])
+        s.use("join", name="pair", inputs={"a": "o0", "b": "o1"})
+        s.use("join", name="blocked", inputs={"a": "o1", "b": "o2"})
+        self.upper("blocked.z", "descendant")
+        batch = self.batch()
+        workers = [self.worker(batch, "--cores", "1") for _ in range(2)]
+        self.assertEqual([w.wait(10) for w in workers], [0, 0])
+        report = s.collect(batch.name)[batch.name]
+        self.assertEqual(s.read("pair.z"), b"0\n1\n")
+        self.assertCountEqual(report["blocked"], ["blocked", "make-descendant"])
+        self.assertEqual(list(report["failed"]), ["w2"])

@@ -94,7 +94,9 @@ class Workers(EngineCase):
             time.sleep(0.005)
         worker.send_signal(signal.SIGTERM)
         self.assertEqual(worker.wait(10), 0)
-        self.assertEqual(list((batch / "claims").iterdir()), [])
+        # A graceful preemption releases the claim but still counts as a start.
+        claim = json.loads((batch / "claims" / "0.0").read_text())
+        self.assertTrue(json.loads((batch / "workers" / claim["id"]).read_text())["left"])
         self.assertEqual(engine.results(batch), {})
 
     def test_no_second_run_while_a_batch_works_on_it(self):
