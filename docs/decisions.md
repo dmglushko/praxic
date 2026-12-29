@@ -494,11 +494,34 @@ protects provenance. Neither equal numbers, earlier proofs nor missing
 files tell us which input the author intended. Revisit if exports record
 source identities separately from names.
 
+### Require named inputs in Python (2026-12-30)
+
+A list caused an attribute error in a template, an empty list silently
+passed, and clones accepted some lists of pairs. Require mappings for templates,
+uses, clones and filters. A list alone cannot distinguish a hidden input
+from an extra file. Show a working example on error. Revisit if Python
+gets a separate way to name hidden inputs.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
+- **Following pending parents** (2026-12-30). Agents wanted to add probes
+  or a score before collecting the build or references. A pending dependency
+  must identify one attempt across edits, worker loss and retries, changing
+  the workflow promise. Submit known chains together or use an idle wait
+  and collect before adding. Revisit if pools repeatedly close too early.
+- **Diagnostics from failed files** (2026-12-30). Compiler redirects and
+  partial solver traces disappear on failure. Keeping arbitrary files needs
+  limits and separate ownership and cleanup rules. Mirror logs to stderr
+  or archive the raw trace and check its status in a separate command.
+  Revisit if specific diagnostics routinely cannot be reproduced.
+- **Comparing job and device records** (2026-12-30). A reviewer wanted
+  job and slice details with input differences. Which measurements belong
+  together when either result was reused needs a clear rule. Use `show`
+  for both results and `collect ID` for the job history. Revisit when
+  repeated timing audits need this comparison in bulk.
 - **Concurrent writers on different hosts** (2026-12-29). A cluster
   granted the same file locks on two nodes. A visible foreign local run
   now blocks edits, but other writers can still overlap before publishing

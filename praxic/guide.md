@@ -286,26 +286,23 @@ praxic collect
 ```
 
 `--dry-run` (Python `dry_run=True`) shows allocations and `sbatch` commands
-from collected results without reserving work or contacting Slurm. Real
-submission collects first and may skip or refuse work. The example worker
-can run four independent one-core operations using 2048 MiB each at once.
+from collected results without reserving work or contacting Slurm. This
+job fits four independent one-core operations of 2048 MiB each.
 
-`submit` reserves work before calling Slurm to prevent duplicates. Workers
-stop one minute before the time limit. Save the batch ID and check it
-with `praxic --json collect BATCH`. Spares stay for compatible
-work so they can take over if another worker dies. That uses
-allocation, so request fewer jobs for a long tail of work. An operation whose
-workers vanish three times is reported as failed. Clean stops do not count.
+Real submission collects first and may skip or refuse work. It reserves
+operations before calling Slurm. Save the ID for `praxic --json collect POOL`.
+Workers stop one minute before walltime. Spares stay for compatible work
+in case another worker dies, at the cost of the allocation. Three vanished
+workers fail an operation. Clean stops do not count.
 
 - `collect POOL` reports `succeeded: true` only once workers have stopped and
   **all operations, including additions**, succeeded. Slurm's `COMPLETED`
   alone is insufficient. Exit codes are `0` for success across all reports,
   `1` while running or for failed, blocked or unfinished work and `2` for a
   command error. While running, `unfinished` includes queued and running steps.
-- `praxic status`, also from another terminal, counts the work of local and
-  Slurm batches and names failed operations. `--json` lists each operation as
-  `queued`, `running`, `finished`, `failed`, `blocked` or `unfinished`. It only
-  reads files. `collect` also asks Slurm and imports finished results.
+- `praxic --json status` reads files only. It reports each local or Slurm
+  operation as `queued`, `running`, `finished`, `failed`, `blocked` or `unfinished`.
+  `collect` also asks Slurm and imports finished results.
 - Finished and failed batches, also local ones, archive full logs and
   `report.json` under `.praxic/history/BATCH`. For failures, `logs` names the
   files and `executions` has the exit status, timing and host. For successful
@@ -327,12 +324,10 @@ workers vanish three times is reported as failed. Clean stops do not count.
   for the largest operation (default 2048 MiB/CPU). Pass `--cores`, `--memory`
   (MiB per node), or `--extra=--exclusive` to `submit`. Multi-rank/node
   templates launch via `srun` (`cores` is per rank, `ranks` per node).
-- **GPU comparisons:** pass `--partition` directly to `submit` (never in
-  `--extra`). Praxic checks the requested GPU results and worker reuse,
-  skipping earlier GPU inputs to CPU steps.
-  Declare hardware expectations as inputs and verify the actual device inside
-  the benchmark; use `submit RESULT --fresh --partition QUEUE` for deliberate
-  repeats.
+- **GPU comparisons.** Pass `--partition` directly so Praxic can check requested
+  GPU results and worker reuse. CPU readers skip warnings for earlier inputs.
+  Declare the expected device, verify it inside the benchmark and repeat with
+  `submit RESULT --fresh --partition QUEUE`.
 
 ### Mix CPU and GPU jobs
 
@@ -474,9 +469,9 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
 
 ## Hand over and combine
 
-Collect all jobs first, then copy the study directory (`.praxic/` plus all
-declared source files; keep external sources at relative paths so they travel
-together). At the destination, run:
+Finish active pools and collect outstanding reports before copying or
+upgrading to batch format 6. Use the version that submitted them. Copy
+`.praxic/` and all declared sources at relative paths, then check the copy.
 
 ```bash
 praxic verify && praxic check

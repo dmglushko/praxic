@@ -37,12 +37,16 @@ input, for every value it may get, or vouch for an input without allowing reuse.
 ### Slurm on a real cluster
 
 Single-node submission and collection have run on DelftBlue with CPU commands
-and a CUDA build and kernel on an A100 slice. Cancellation also ran there.
+and a CUDA build and kernel on an A100 slice. Cancellation worked there
+and `squeue` answered inside a job in 6 ms.
 Several nodes still need real cluster tests. Try a small study first and check the partition's
 limits on CPUs, memory and concurrent jobs per user.
 
 ## Describing work
 
+- **Python `inputs`** requires a mapping, including for filters and clones.
+  Use `inputs={"repeat": None}` on a template for an input the command
+  never sees. Bind its value with `inputs={"repeat": 1}` on the operation.
 - **Python strings in `use` and `clone`** name data. Even for a
   `{port:value}` argument, a missing name gives a lookup error. Use
   `praxic.Text(value)` for literal text.
@@ -72,6 +76,7 @@ limits on CPUs, memory and concurrent jobs per user.
   or device model and slice. Praxic checks requested GPU results and worker reuse for
   partition changes or unknown origins. Two jobs in one partition
   can still see different hardware. Check the device inside the command.
+  `compare` covers inputs. Use `show RESULT` for job and device details.
 - **Directories** cannot be outputs, and as inputs only file by file. Use an
   archive.
 - **Large inputs** are always copied. There is no way to store only a hash.
@@ -99,8 +104,10 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Batch format 6** records ownership, job sizes and departures. Finish active
   batches and collect outstanding reports with the version that submitted
   them before updating. Named archived reports remain readable with `collect ID`.
-- **Progress is a snapshot.** A remote claim can look live after a worker
-  disappears. Poll `collect BATCH` for scheduler state. The final check for
+- **Progress can change during a poll.** A remote claim can look live after a
+  worker disappears. Starts and finishes during a scan can make the running
+  count exceed the available cores. Use execution logs or scheduler accounting
+  for utilization. Poll `collect BATCH` for scheduler state. The final check for
   missing publications has been tested with simulated stale listings only.
   It depends on atomic exclusive creation and a scheduler that reports
   active jobs. Retry if the collector reports a stale listing.
@@ -125,8 +132,10 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Repeated CLI startup** can be slow on shared storage. Open a study
   once in Python to [collect, check and save](../praxic/guide.md#collect-check-and-save-in-one-process).
 - **Empty failure logs** can result from a script redirecting its own
-  diagnostics. Look under `logs/` in the reported archive and check
-  redirects and cleanup traps. Praxic cannot recover a deleted log.
+  diagnostics. Look under `logs/` in the reported batch archive. Failed
+  commands lose their output files, including partial traces. Mirror
+  diagnostics to stderr or capture a raw recording and check its status
+  in a separate operation.
 - **Physical cores** can be shared by logical CPUs. For timing, restrict
   affinity to distinct cores and check each rank's actual placement.
 - **NUMA placement**: workers pin commands to cores, but do not look at which
@@ -155,8 +164,10 @@ limits on CPUs, memory and concurrent jobs per user.
   consistent device identifiers. A smaller worker can reject a command for
   the entire batch. Use equal workers and disjoint CPU and GPU sets to avoid
   waiting for a shared device. Separate Slurm jobs rely on site placement.
-- **Large requests** can wait behind many small ones. Submit timing-sensitive
-  large commands separately if they might miss the job limit.
+- **Large requests** get an early turn when ready, but cannot preempt
+  smaller jobs. A free core may lack enough free memory. Status does not
+  measure spare memory per worker. Leave headroom or submit time-sensitive
+  commands separately if they might miss the job limit.
 - **Total memory of parallel commands** is unknown. `max_process_rss_mib` covers
   one process. For a build, measure an isolated job with the same parallelism,
   check the cluster's memory accounting and leave headroom.

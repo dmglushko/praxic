@@ -388,3 +388,161 @@ installed `7c4bc26`. Times below are approximate seconds since opening the guide
 | 29 Dec, speed design judge | Wanted to distinguish jobs from devices on a copy. | Job, host and slice records remained visible. |
 | 29 Dec, simulation judge | Changed one population file for a fresh replay. | Only that replay ran and the prior field stayed stable. |
 | 29 Dec, workflow judge | A preview proposed a job that auto-collection skipped. Settled requests matched both actual calls. | Plans and inspections identify finished work awaiting collection. Preview explains why actual submission can differ. |
+
+## Poisson studies, second round, 29 and 30 December 2026
+
+### Landings
+
+| Date and role | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 29 Dec, controls worker | A CPU addition used collected GPU fields but warned about the partition. | Kept the device records. CPU readers now skip that warning. |
+| 29 Dec, controls worker | Four GPU parents finished. An accepted follow-up still showed as unrun and could not be read. | `show` now names the pending batch. Reading still requires collection. |
+| 29 Dec, controls worker | Wanted to separate scoring from new fields. | Added just 11 scores and submitted two GPU banks separately. |
+| 29 Dec, controls worker | Three 2400 MiB controls named first waited behind 1700 MiB cases. An extension was accepted. | Longer and larger ready requests go first. All three started in the first wave in a replay. |
+| 29 Dec, controls worker | Four separate score additions kept workers busy but repeated the same GPU warning. | Kept admission and removed the repeated warning for earlier inputs. |
+| 29 Dec, controls worker | Wanted more time for two controls after the diagnostic trial. | Collected its inputs and submitted just those two commands. |
+| 29 Dec, controls worker | Named one diagnostic and expected the full branch. | One addition accepted preparation, two controls, a trial and scoring. |
+| 29 Dec, controls worker | Expected one archive for the original work and nine additions. | All appeared. A second pool took only the final score. |
+| 29 Dec, controls worker | The pool closed before the last score could be added. | Submitted it with another escalation. Proposed waiting across additions. |
+| 29 Dec, controls worker | Wanted to queue a follow-up despite two busy cores. | Seven operations joined the existing pool. |
+| 29 Dec, controls worker | Two additions looked unrun despite measured CPU use. Timing and memory appeared after collection. | Linked pending additions to `show` without changing the last recorded run. |
+| 29 Dec, controls worker | Expected an added scorer failure to matter even when Slurm completed. | Exit 1 and the nested log identified the bad key. Other work survived. |
+| 29 Dec, build worker | Wanted an archive and compiler manifest to determine a clean build. | Checked staged names in the plan and saved job and pool identifiers together. |
+| 29 Dec, controls worker | A helper with incompatible arguments interrupted an edit. | No stray work remained. Correcting the helper scheduled only the comparison. |
+| 29 Dec, build worker | Polled during a compiler run and saw unfinished work. | The next poll archived the build and verification found five intact copies. |
+| 29 Dec, controls worker | Wanted to check source and header locations before adding a build and census. | The plan named both paths. Nine new operations used 126 earlier ones. |
+| 29 Dec, census worker | Expected two independent commands at once on two CPUs. | Fourteen operations shared one job. Four census results were readable. |
+| 29 Dec, replay worker | CPU replay kept the GPU fields and warned about the earlier partition. | Kept reuse and limited partition warnings to measurements and worker reuse. |
+| 29 Dec, controls worker | A geometry check needed only CPU summaries but warned about distant GPU ancestors. | Four small operations sufficed. Earlier inputs alone no longer trigger warnings. |
+| 29 Dec, controls worker | Wanted to use a new executable on spare cores. The earlier plan included linking. | Collecting the build first left only data preparation and measurements. |
+| 29 Dec, controls worker | A request for controls listed a preparation step named after its trial output. | The plan confirmed shared preparation and no GPU work. |
+| 29 Dec, census worker | Collected a parent and added scoring while four sites were pending. The old example missed additions. | The guide checks success across the whole pool. |
+| 29 Dec, controls worker | Needed to share only closed cases during other runs. | Saved and checked 145 files, about 150 MiB in six seconds. |
+| 29 Dec, reach worker | Found staging and addition advice, but the Python poll checked only the original batch. | Used exit status. The example now covers additions. |
+| 29 Dec, controls worker | Wanted wide checks first after four fresh parents. | Submitted them separately and added short work later. Workers now prefer larger equal-time requests. |
+| 30 Dec, census worker | Expected hundreds of declarations to be slow on shared storage. | Grouped edits for 388 and 192 targets took about 2.6 and 2 seconds and retained pilot results. |
+| 29 Dec, controls worker | Wanted to share older census files while a pool ran. | Saved and checked 14 files in a separate directory. |
+| 29 Dec, controls worker | Expected build evidence alongside an exported binary. The saved file lacked execute permission. | Kept source digests and logs and used a private executable copy. |
+| 29 Dec, controls worker | Wanted a negative control without a GPU rerun. | Added seven operations using an earlier score and protocol as evidence. |
+| 29 Dec, reach worker | Imported 145 files and supporting inputs in one transaction. | A staged folder and three local checks worked independently of the live study. |
+| 29 Dec, controls worker | Needed a recount while unrelated controls ran. | Added 40 panel operations without rescheduling any fields. |
+| 29 Dec, reach worker | Wanted the same selection in two isolated studies. | Read both plans and submitted the two parents in one job. |
+| 29 Dec, controls worker | Wanted to decide each comparison after inspecting earlier results. | Three successive additions shared the live allocation. |
+| 29 Dec, controls worker | A preparation name reflected a different output of the same command. | The plan confirmed the correct input and only the missing control ran. |
+| 30 Dec, census worker | An addition waited over 80 seconds despite a free core. There was too little memory. | Allow memory headroom. Status does not measure free memory per worker. |
+| 29 Dec, reach worker | Expected the earlier queue report to turn into a complete parent report. | Both parents finished, all four files verified and hyphenated output names worked. |
+| 29 Dec, controls worker | Wanted one more marginal comparison near walltime. | Checked the plan, added six operations and reused 17. |
+| 29 Dec, reach worker | Expected a tracked mesh exporter to run as the program itself. | It ran without a permission change. The script, compiler and archive remained visible. |
+| 29 Dec, reach worker | Wanted to inspect a few cases before adding the rest. | Reused the mesh and read small CSV results directly. |
+| 30 Dec, census worker | Status briefly counted 15 running on 14 cores. Collection then counted 14. | Polls span changes. Use execution logs and accounting to measure concurrency. |
+| 30 Dec, census worker | Expected wider commands to start as lighter tasks freed memory. | Collection showed the smaller of the two wide requests running first. |
+
+### Refinement
+
+| Date and role | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 29 Dec, reference worker | Needed separate memory figures for compilation and solving. | `show` gave executable digests and peaks of 602.6 and 69.8 MiB. |
+| 29 Dec, reference worker | One core and `cpus: 0` looked inconsistent. | Text now says `CPU IDs: 0`. JSON keeps the assigned list. |
+| 29 Dec, reference worker | Expected relative sources and CSV archives to move with the graph. | All 44 copies verified and 53 names were current without edits. |
+| 29 Dec, reference worker | Wanted to transfer results after an interrupted pool. | Verified 55 copies and 72 current names after transfer and kept the reports. |
+| 29 Dec, reference worker | Nineteen separate declarations on shared storage took about 50 seconds. | Switched to the guide's grouped transaction. |
+| 29 Dec, reference worker | Expected grouping to save startup time. | Fourteen declarations in one edit took 1.74 seconds. |
+| 29 Dec, reference worker | Changed the mesh and expected to retain builds and classification. | Fourteen solves, integrations and comparisons ran without rebuilding. |
+| 29 Dec, replay researcher | Wanted a portable build with tracked compiler inputs. | Initialized a separate study and froze sources using the guide. |
+| 29 Dec, build worker | Wanted library compilation independent of later driver edits. | A preview confirmed the separate core build. |
+| 29 Dec, build worker | A live remote compiler appeared unfinished with advice to collect. | Avoided remote collection. Status now names the owner and warns of delayed progress. |
+| 29 Dec, reference worker | Called `read_text` on the string from `study.path`. | Documented `open` and wrapping the string in `pathlib.Path`. |
+| 29 Dec, replay researcher | Wanted local inputs without the cluster compiler. | Eight operations finished in six seconds with executable and memory evidence. |
+| 29 Dec, build worker | Compiler diagnostics went to a failed output and the command log was empty. | Mirror diagnostics to stderr. Proposed retaining selected failed files. |
+| 29 Dec, reference worker | Needed a portable pair of fields and their inputs under nested paths. | A dictionary of export names worked for all 27 files, including results and sources. |
+| 29 Dec, reference worker | Added one local recount after a CPU allocation. | Only that command ran. Verified 334 current names and 195 stored copies. |
+| 29 Dec, replay researcher | A healthy remote GPU build looked unfinished and invited collection. | Used accounting instead. Remote progress now identifies the original host. |
+| 29 Dec, reference worker | A fresh extraction also refreshed sibling outputs needed by expensive work. | Split the plans. All four commands now explain sibling outputs and downstream work in help. |
+| 29 Dec, replay researcher | Expected an archived build to survive transfer and run again with a GPU. | Reused the binary and recorded the device. Initially looked outside Praxic for job details. |
+| 29 Dec, replay researcher | Checked whether the stripped environment also hid allocation details. | Confirmed job and partition in the execution record. |
+| 29 Dec, replay researcher | One trace failed. Eleven independent commands survived and the aborted output was unavailable. | Used the log and added per-case diagnostics. Proposed retaining selected failed files. |
+| 29 Dec, reference worker | Expected a separate supplementary replay to leave frozen evidence intact. | All 334 names and 195 copies still checked without original paths. |
+| 29 Dec, build worker | Fixed a failed link and expected earlier steps to survive. | Only compilation and the solve ran. All 35 names were current. |
+
+### Simulation
+
+| Date and role | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 29 Dec, numerical worker | Wanted an independent build example. The guide covered compiler inputs and wrapped programs. | Pinned the toolchain and used relative sources. |
+| 29 Dec, numerical worker | Initialization kept handover files. A list of template inputs caused an attribute error. | Validate input mappings and show an example with a hidden input. |
+| 29 Dec, numerical worker | Expected the failed edit to roll back. A corrected mapping worked and five build outputs looked unrun. | Confirmed rollback. Reports now identify the pending build. |
+| 29 Dec, numerical worker | Wanted to stage more work during compilation. | One edit added eight replays, with all nine operations visible and folders staged separately. |
+| 29 Dec, numerical worker | Expected three operations and a particular C++ file suffix. | The plan confirmed both. Finished the CPU build before starting GPU work. |
+| 29 Dec, numerical worker | Expected one pool to respect memory limits. | Twelve operations finished two at a time, all 71 names were current and compiler warnings survived. |
+| 29 Dec, numerical worker | Needed a header with a fixed file name outside the command arguments. | The build and replay worked, both exports verified and warnings stayed separate from output. |
+| 29 Dec, numerical worker | Wanted a folder reduction with three outputs and negative controls. | Saw expected control failures separately from command success. |
+| 29 Dec, numerical worker | Checked three renamed exports and their origins. | All matched. Reports distinguished 81 names from 77 copies and recorded the interpreter. |
+| 29 Dec, numerical worker | Changed the interpretation of a control after exporting. | The plan selected only the reduction. |
+| 29 Dec, numerical worker | Wanted earlier data preserved after rescoring. | Only scoring ran and the compressed pairs matched the earlier export byte for byte. |
+| 29 Dec, reference worker | Needed an isolated graph in an existing subdirectory. | Confirmed an empty study and followed guidance on portable source files. |
+| 29 Dec, candidate worker | Wanted an independent graph with build evidence. | Confirmed zero data and operations and planned changes from one host. |
+| 29 Dec, numerical worker | Rebuilt a 16-operation plan and moved only sources, inputs and stored data. | Verified 77 copies, 81 current names and three identical exports. |
+| 29 Dec, reference worker | Moved the empty study before declaring its build. | Relative files resolved and one JSON report identified the pool, batch and job. |
+| 29 Dec, candidate worker | Used the plan to preview a transferred library build. | Checked four file inputs and two outputs before submitting one job. |
+| 29 Dec, reference worker | Expected CPU build collection to match job accounting. | Exit 0, the archive and job outcome agreed. No GPU was requested. |
+| 29 Dec, candidate worker | A finished build still looked unrun before import. Expected a report after automatic collection. | Named collection recovered it. Reports now identify work awaiting collection. |
+| 30 Dec, reference worker | Wanted fixed CSV and log names alongside a separate library. | Confirmed the planned paths and reuse of the library. |
+| 30 Dec, reference worker | A link failed even though the scheduler reported completion. | Exit 1, logs and a blocked child identified the missing library. The fix reused the earlier build. |
+| 30 Dec, reference worker | Wanted to inspect two finished operations while a worker remained available. | Read their results and added two commands reusing two others with no new job. |
+| 30 Dec, candidate worker | Changed five driver files while keeping expensive libraries. | Folder bindings isolated the change and only linking was submitted. |
+| 30 Dec, reference worker | Closed admission after adding a three-step chain. A finished operation still looked unrun. | Accepted work continued and collection made the output readable. Pending state now explains the gap. |
+| 30 Dec, scoring worker | Needed a Python reduction with many inputs and a frozen prediction. | The guide covered folders, stable paths and unused dependencies. Used a separate study. |
+| 30 Dec, candidate worker | Expected running and final polls to differ and the build trace to identify all sources. | Exit 1 became 0. Logs explained setup time and a separate status file preserved solver failures. |
+| 30 Dec, reference worker | Expected a complete report after two additions. | All problem lists were empty, the pool ended and the selection remained readable. |
+| 30 Dec, candidate worker | Wanted one recording before its sibling finished. | Read it early and later exported eight files, with 42 names current and 39 copies intact. |
+| 30 Dec, candidate worker | Changed a forecast program while retaining a shared header and earlier pilots. | The folder binding reused libraries and submitted only two operations. |
+| 30 Dec, candidate worker | Wanted to account for low CPU use in a short two-step job. | The saved link log attributed most of the time to configuration. No GPU was allocated. |
+| 30 Dec, reference worker | Wanted a deliberate rejection retained while dropping a never-run unpack. | Read status during execution. The removal warning named eight outputs and the raw evidence survived. |
+| 30 Dec, reference worker | Tried to add probes before their executable was collected. | The error named the parent. Submitted independent probes first and proposed waiting across additions. |
+
+### Speed
+
+| Date and role | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 29 Dec, timing worker | Checked optional API arguments after reading the guide. | Declared a build in one edit. |
+| 29 Dec, timing worker | Needed an unused toolchain dependency in the build. | The plan showed it and submission returned job and pool identifiers together. |
+| 29 Dec, timing worker | A live build appeared in status while its two outputs looked unrun. | Pending metadata links progress to collected freshness. |
+| 29 Dec, timing worker | Added children during compilation. Plans still included the active build. | Checked repeat differences and the executable edge before execution. Plans now distinguish pending work. |
+| 29 Dec, timing worker | Saw all ten consumers of an uncollected program but checked the queue to learn if it was running. | `show` now includes the pending operation and batch. |
+| 29 Dec, timing worker | A running build was also unfinished. | Used operation state to avoid resubmission. The guide explains the overlap. |
+| 29 Dec, timing worker | Expected the compiled digest to match and the next plan to omit the build. | Both held. Distinguished process memory from job accounting. |
+| 29 Dec, timing worker | Wanted one GPU measurement with a shared executable. | Only that command entered the queue. |
+| 29 Dec, timing worker | Checked a live GPU job with a 90-second wait for additions. | The job matched the queue and the unfinished result stayed uncollected. |
+| 29 Dec, timing worker | Wanted one host for remote changes and reliable checks for additions. | Added a host guard. Use the pool's success flag or final exit status. |
+| 29 Dec, timing worker | Collection returned 1 for an idle open pool despite ten readable rows. | Added a profile, closed admission and planned only the CPU consumer. Exit 0 requires the pool to end. |
+| 29 Dec, timing worker | A CPU coefficient replay warned about the original GPU partition. | Kept the GPU timing warning and removed it for ordinary readers. |
+| 29 Dec, timing worker | Collection returned 1 with no unfinished original work. Only an addition was pending. | The pool success flag covers additions and the text summarizes them. |
+| 29 Dec, timing worker | Expected the added profile to share the original job. Polling large archives took seconds. | Confirmed the job and final success. Use a single Python process for repeated calls. |
+| 29 Dec, timing worker | Wanted two small archives while leaving large fields on the cluster. Log paths were relative. | Exported just those files and resolved logs inside their own batch directories. |
+| 29 Dec, timing worker | Added a CPU replay to an existing export and saw a count of one. | Kept separate reports because counts cover the latest save. |
+| 29 Dec, timing worker | A status call took about three seconds on shared storage. | It correctly separated a running measurement and queued profile. Used accounting for resources. |
+| 29 Dec, timing worker | Wanted independent submissions in the same second. | Received distinct pool identifiers. The earlier warning identified all three shared inputs. |
+| 29 Dec, timing worker | Wanted one finished audit while two others waited or ran. | Partial collection imported it, distinguished both states and returned 1. |
+| 29 Dec, timing worker | Expected a later poll to avoid repeating the imported audit. | All three finished exactly once and collection returned 0. |
+| 29 Dec, timing worker | A three-minute job was accepted despite a 250-second command limit. | Checked that the plan contained only the CPU audit. A limit is a ceiling. |
+| 29 Dec, timing worker | Wanted to know whether that smaller allocation would start. | The next poll showed the audit running with exit 1. |
+| 29 Dec, timing worker | Expected the audit to finish in time. | It finished in 54 seconds. Verified 29 copies and 53 current names. |
+| 29 Dec, timing worker | Moved the closed study to another host. | The same 29 copies and 53 names checked without path edits. |
+| 29 Dec, timing worker | Wanted original job records and a fixed helper name after transfer. | Retrieved both and confirmed only three local reductions in the plan. |
+| 29 Dec, timing worker | Expected staged helpers and profile databases to work locally. | The chart ran immediately and checks found 45 copies and 69 current names. |
+| 29 Dec, timing worker | Checked ten renamed archives and traced numerical gates. | All ten matched. Successful execution stayed distinct from failed scientific checks. |
+| 29 Dec, timing worker | Edited only chart formatting and wanted to verify the export safely. | The plan selected just the chart and help explained read-only checking. |
+| 29 Dec, timing worker | Regenerated the chart and retained the earlier version. | Export verification, 45 copies and 69 current names all checked. |
+| 29 Dec, timing worker | Expected the recorded device to distinguish a GPU slice from its parent. | Identified the same slice across all five jobs despite the program reporting the parent. |
+| 29 Dec, timing worker | Wanted to isolate the repeat input and verify the source behind a chart. | Comparison, trace and result details identified the changed input, 41 assumptions and chart digest. |
+| 29 Dec, timing worker | Wanted a streaming check without exporting another gigabyte. | Found the one-result `path` method. |
+| 29 Dec, timing worker | Streamed five result triples directly from a copy. | All 32 distinct hashes agreed with both sets of records and grid lengths matched. |
+| 30 Dec, replay researcher | Needed independent repeats with a tracked build. | Used the guide's hidden inputs, toolchain and environment advice in a new graph. |
+
+### Independent checks
+
+| Date and role | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 30 Dec, speed code judge | Needed full input hashes. Short prefixes required a separate audit of five archives and 32 files. | `show` now exposes saved input digests by port in JSON and Python. |
+| 30 Dec, speed design judge | Comparison isolated the repeat but job and device required additional lookups. | Use `show` and the archived pool report to distinguish processes from jobs. Deferred combined comparisons. |
+| 30 Dec, refinement code judge | Needed a portable audit with executable assumptions and the full mesh dependency. | Verified 334 current names and 195 copies. Used the trace and checked files for a separate count. |
