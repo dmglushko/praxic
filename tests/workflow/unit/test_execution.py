@@ -3,6 +3,8 @@
 import os
 import shutil
 import signal
+import threading
+import time
 from unittest import mock
 
 from praxic.workflow import engine
@@ -65,6 +67,45 @@ class Audit(EngineCase):
             delayed.work()
         self.assertEqual(starts.read_text(), "start\n")
 
+    def test_takeover_after_idle_deadline_stops_the_old_group(self):
+        marker = self.root / "pid"
+        self.commands(f'if test ! -f {marker}; then echo $$ > {marker}; exec sleep 60; fi; '
+                      f'ps -o stat= -p $(cat {marker}) > {{o}} || true', 1)
+        batch = self.batch()
+        first = self.worker(batch)
+        self.addCleanup(first.wait, 10)
+        self.addCleanup(first.kill)
+        limit = time.monotonic() + 10
+        while not marker.exists() or not marker.read_text():
+            self.assertLess(time.monotonic(), limit)
+        pid = int(marker.read_text())
+        def cleanup():
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        self.addCleanup(cleanup)
+        spare = engine.Worker(batch)
+        observed = threading.Event()
+        abandoned = spare._abandoned
+        def poll(name):
+            observed.set()
+            return abandoned(name)
+        with mock.patch.object(engine, "IDLE", 0, create=True), mock.patch.object(spare, "_abandoned", poll):
+            thread = threading.Thread(target=spare.work)
+            thread.start()
+            try:
+                self.assertTrue(observed.wait(3))
+                first.kill()
+                first.wait(5)
+                thread.join(10)
+                self.assertFalse(thread.is_alive())
+            finally:
+                spare.halt()
+                thread.join(5)
+        self.study.collect()
+        self.assertIn(self.study.read("o0")[:1], (b"", b"Z"))
+
 
 class Placement(SlurmCase):
     def test_smaller_multi_node_step_fits_larger_allocation(self):
@@ -81,3 +122,21 @@ class Placement(SlurmCase):
         report = self.study.run(cores=2)
         self.assertFalse(report["failed"])
         self.assertEqual(len(set(self.study.read("o0").splitlines())), 2)
+
+    @mock.patch.dict(os.environ, PATH=os.defpath)
+    def test_timeout_stops_local_mpi_ranks_in_their_own_process_groups(self):
+        if not shutil.which("mpiexec"):
+            self.skipTest("local MPI unavailable")
+        pids = self.root / "pids"
+        self.commands(f"echo $$ >> {pids}; exec sleep 30", 1, seconds=2, ranks=2)
+        report = self.study.run(cores=2)
+        self.assertIn("limit", report["failed"]["w0"]["error"])
+        alive = []
+        for pid in map(int, pids.read_text().split()):
+            try:
+                if engine._process(pid)[0] != b"Z":
+                    alive.append(pid)
+                    os.kill(pid, signal.SIGKILL)
+            except (FileNotFoundError, ProcessLookupError):
+                pass
+        self.assertFalse(alive)

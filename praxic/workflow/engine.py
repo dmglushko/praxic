@@ -12,15 +12,12 @@ disappears, another one takes its commands again.
 
 import argparse
 import json
-import math
 import os
 import platform
 import re
 import secrets
-import select
 import shutil
 import signal
-import subprocess
 import tempfile
 import threading
 import time
@@ -31,6 +28,7 @@ from pathlib import Path
 
 from ..graph.records import exact
 from ..store import Blobs, Error, argument, digest, dumps, hash_file
+from . import runner
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
 BATCH_FORMAT = 3
@@ -329,7 +327,7 @@ class Worker:
         if info.get("left"):
             return False
         if info["host"] == platform.node():
-            return _alive_here(info)
+            return _alive_here(info) or ("runner" in info and _alive_here(info["runner"]))
         beat, since = self.beats.get(worker, (None, None))
         if since is None or beat != info["beat"]:
             self.beats[worker] = info["beat"], time.monotonic()
@@ -361,7 +359,9 @@ class Worker:
             except OSError:
                 pass
         try:
-            with ThreadPoolExecutor(max_workers=len(self.cpus)) as pool:
+            with (runner.start(r_fd, len(cpus)) as (self.control, pid),
+                  ThreadPoolExecutor(max_workers=len(cpus)) as pool):
+                self.me["runner"] = {"host": platform.node(), "pid": pid, "start_ticks": _process(pid)[1]}
                 try:
                     while True:
                         now = time.monotonic()
@@ -538,25 +538,22 @@ class Worker:
                 f"--ntasks-per-node={need['ranks']}", f"--cpus-per-task={cores}", *argv,
             ]
         log = self.batch / "logs" / f"{self.index[name]}-{self.id}"
-        # Affinity belongs to this thread, and the command inherits it.
-        os.sched_setaffinity(0, cpus)
-        started, start = time.time(), time.monotonic()
-        with log.open("wb") as sink:
-            process = subprocess.Popen(
-                argv, cwd=folder, env=environment, stdin=subprocess.DEVNULL,
-                stdout=sink, stderr=subprocess.STDOUT, start_new_session=True,
-            )
-            late, peak = self._wait(process, start + need["seconds"])
-        seconds = time.monotonic() - start
+        outcome = runner.execute(
+            self.control, argv=argv, folder=str(folder), env=environment,
+            cpus=cpus, log=str(log), seconds=need["seconds"], launcher=argv[0] != program,
+        )
+        if outcome.get("stopped"):
+            raise _Stopped
+        code = outcome["returncode"]
         problem = None
-        if late:
+        if outcome.get("late"):
             problem = f"Still running after its limit of {need['seconds']} seconds"
-        elif process.returncode < 0:
-            problem = f"Killed by signal {-process.returncode}"
-            if process.returncode == -signal.SIGKILL:
+        elif code < 0:
+            problem = f"Killed by signal {-code}"
+            if code == -signal.SIGKILL:
                 problem += ", often for lack of memory"
-        elif process.returncode:
-            problem = f"Exit status {process.returncode}"
+        elif code:
+            problem = f"Exit status {code}"
         else:
             for port, target in task["outputs"].items():
                 if not (folder / target).is_file():
@@ -565,18 +562,18 @@ class Worker:
         facts = {
             **({"env": {k: environment[k] for k in task["env"]}} if task.get("env") else {}),
             "host": platform.node(),
-            "returncode": process.returncode,
+            "returncode": code,
             "log_file": str(log.relative_to(self.batch)),
             "ranks": need["ranks"],
             "cpu": _cpu_model(),
             "cores": cores,
             "program": {"path": task["program"], "digest": checksum},
             "system": f"{platform.system()} {platform.release()}",
-            "started": started,
-            "seconds": seconds,
+            "started": outcome["started"],
+            "seconds": outcome["seconds"],
             "cpus": cpus,
             # srun starts ranks elsewhere, so their memory is unknown here.
-            **({"max_process_rss_mib": peak} if argv[0] == program else {}),
+            **({"max_process_rss_mib": outcome["peak"]} if argv[0] == program else {}),
             **({"gpus": devices} if devices else {}),
             **({"partition": os.environ["SLURM_JOB_PARTITION"]} if "SLURM_JOB_PARTITION" in os.environ else {}),
             **({"job_id": os.environ["SLURM_JOB_ID"]} if "SLURM_JOB_ID" in os.environ else {}),
@@ -594,60 +591,6 @@ class Worker:
         """The search path of whoever started the batch, so ``sh`` finds the same programs."""
         folder = os.path.dirname(program)
         return self.path if folder in self.path.split(":") else f"{folder}:{self.path}"
-
-    def _wait(self, process, limit):
-        """Whether it took too long, and the most memory one of its processes used, in MiB."""
-        pidfd = None
-        if hasattr(os, "pidfd_open"):
-            try:
-                pidfd = os.pidfd_open(process.pid)
-            except OSError:
-                pidfd = None
-        pause = 0.0005
-        try:
-            if pidfd is not None:
-                stop_fd = self._stop_pipe[0] if self._stop_pipe is not None else None
-                poller = select.poll()
-                poller.register(pidfd, select.POLLIN)
-                if stop_fd is not None:
-                    poller.register(stop_fd, select.POLLIN)
-                while True:
-                    if self.stop:
-                        raise _Stopped
-                    left = limit - time.monotonic()
-                    if left <= 0:
-                        return True, _kill_and_measure(process)
-                    wait = min(left, 0.05 if stop_fd is None else 3600)
-                    ready = {fd for fd, _ in poller.poll(max(1, math.ceil(wait * 1000)))}
-                    if pidfd in ready:
-                        done, status, usage = os.wait4(process.pid, os.WNOHANG)
-                        if done:
-                            process.returncode = os.waitstatus_to_exitcode(status)
-                            return False, round(usage.ru_maxrss / 1024, 1)
-                    if self.stop:
-                        raise _Stopped
-                    if time.monotonic() >= limit:
-                        return True, _kill_and_measure(process)
-            while True:
-                done, status, usage = os.wait4(process.pid, os.WNOHANG)
-                if done:
-                    process.returncode = os.waitstatus_to_exitcode(status)
-                    return False, round(usage.ru_maxrss / 1024, 1)
-                if self.stop:
-                    raise _Stopped
-                if time.monotonic() > limit:
-                    return True, _kill_and_measure(process)
-                time.sleep(pause)
-                pause = min(2 * pause, 0.05)
-        finally:
-            if pidfd is not None:
-                os.close(pidfd)
-            # Also ends whatever the command left behind.
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.wait()
 
     def _program_digest(self, path):
         real = os.path.realpath(path)
@@ -674,16 +617,6 @@ class Worker:
         with self.lock:
             self.digests[real] = value
         return value
-
-
-def _kill_and_measure(process):
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    _, status, usage = os.wait4(process.pid, 0)
-    process.returncode = os.waitstatus_to_exitcode(status)
-    return round(usage.ru_maxrss / 1024, 1)
 
 
 def _cpu_model():
