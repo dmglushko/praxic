@@ -278,7 +278,8 @@ class Slurm(SlurmCase):
         def while_planning(plan):
             # The first client checked for live batches but has not published its own.
             other.append(subprocess.run(
-                [sys.executable, "-m", "praxic", "--root", str(self.root), "submit"],
+                [sys.executable, "-c", "from praxic.workflow import batches; batches.LOCK_TIMEOUT = 0.05; "
+                 "from praxic.cli import main; raise SystemExit(main())", "--root", str(self.root), "submit"],
                 env={**os.environ, "PYTHONPATH": str(SOURCE)}, capture_output=True,
                 text=True, timeout=10,
             ))

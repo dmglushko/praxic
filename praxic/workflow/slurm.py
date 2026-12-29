@@ -13,7 +13,7 @@ from . import engine
 
 _MARGIN = 60  # seconds to hand back unfinished commands before Slurm ends the job
 _DEFAULT_MIB_PER_CPU = 2048
-_ENDED = {"BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "NODE_FAIL",
+ENDED = {"BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "NODE_FAIL",
           "OUT_OF_MEMORY", "PREEMPTED", "REVOKED", "TIMEOUT"}
 _PARTITION_REFUSAL = "sbatch: error: Batch job submission failed: Invalid partition name specified"
 _SIZE_REFUSAL = "sbatch: error: Batch job submission failed: Job size specification needs to be provided"
@@ -185,6 +185,7 @@ def submit(
     source = Path(__file__).resolve().parents[2]
     batch = Path(batch)
     known = jobs_of(batch)
+    engine._publish(batch / "capacity.json", {**size, "memory": budget or 0})
     _save(batch / "jobs.json", known)
     script = batch / "job.sh"
     script.write_text(
@@ -300,7 +301,7 @@ def status(batches, *, confirm_ended=False):
         if name:
             active = {parents[j]: queue[j] for j in names if names[j] == name}
             found = active or _accounting(batch, name)
-            if len(found) == 1 and (active or confirm_ended or next(iter(found.values())) in _ENDED):
+            if len(found) == 1 and (active or confirm_ended or next(iter(found.values())) in ENDED):
                 if not active:
                     accounting.update(found)
                 ids.extend(found)
@@ -313,7 +314,7 @@ def status(batches, *, confirm_ended=False):
         for job in ids:
             if job in accounting:
                 state = accounting[job]
-                if state.partition(" ")[0] in _ENDED:
+                if state.partition(" ")[0] in ENDED:
                     ended[job] = state
                 elif not confirm_ended:
                     # Accounting can retain RUNNING long after a job left

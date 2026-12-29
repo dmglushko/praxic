@@ -459,7 +459,7 @@ exit 1""")
         self.assertEqual(self.study.collect()[name]["ran"], ["w0"])
         self.assertEqual(self.study.read("o0"), b"saved\n")
 
-    def test_changed_input_stays_reserved_and_an_older_poll_cannot_undo_newer_reuse(self):
+    def test_import_releases_names_and_an_older_poll_cannot_undo_newer_reuse(self):
         self.commands("echo {n:value} > {o}", 2)
         self.script("sbatch", "echo 11")
         self.script("squeue", "echo 11 RUNNING")
@@ -467,13 +467,13 @@ exit 1""")
         batch, = engine.batches(self.study.home)
         engine.work(batch)
         self.study.collect(name)
+        self.study.value("w0.n", 3)
+        self.assertEqual(self.study.run("o0")["ran"], ["w0"])
         self.study.value("w0.n", 1)
-        with self.assertRaisesRegex(Error, "still working"):
-            self.study.run("o0")
         self.study.run("o1")
         self.assertEqual(self.study.run("o0")["reused"], ["o0"])
         newer = self.study.run_of("o0")["id"]
-        self.study.value("w0.n", 2)
+        self.study.value("w0.n", 0)
         self.study.collect(name)
         self.assertEqual(self.study.run_of("o0")["id"], newer)
 

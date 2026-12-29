@@ -1,4 +1,4 @@
-"""The workflow manager: workers that share one batch directory.
+"""The workflow manager: workers that share a pool of batches.
 
 A batch is a graph of commands. Any number of workers, started here or by
 Slurm on other machines, take commands whose inputs are ready and that fit
@@ -35,7 +35,7 @@ from ..store import Blobs, Error, argument, digest, dumps, hash_file
 from . import runner
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
-BATCH_FORMAT = 3
+BATCH_FORMAT = 4
 LEASE = 60  # seconds without a heartbeat before others take over
 POLL = 0.5  # seconds between checks for other workers' results and claims
 ATTEMPTS = 3  # starts of one command before a vanishing worker counts as a failure
@@ -85,17 +85,48 @@ def per_node(resources):
 # Batches ----------------------------------------------------------------------
 
 
-def create(home, tasks, reuse, **extra):
+def create(home, tasks, reuse, *, folder=None, **extra):
     """Write a new batch. ``tasks`` are in an order that respects dependencies."""
     name = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
-    folder = Path(home) / "batches" / name
+    if folder is None:
+        folder = Path(home) / "batches" / name
+        (folder / "entries").mkdir(parents=True)
+    else:
+        folder.mkdir(parents=True, exist_ok=True)
     for part in ("claims", "results", "workers", "logs", "work"):
-        (folder / part).mkdir(parents=True)
+        (folder / part).mkdir(exist_ok=True)
     # A list, because the order matters and JSON objects are written sorted.
     # Raise the format with any new setting, so a worker that would ignore it stops.
     manifest = {"format": BATCH_FORMAT, "commands": tasks, "reuse": reuse, **extra}
-    _publish(folder / "manifest.json", manifest)
+    if not _publish(folder / "manifest.json", manifest):
+        raise Error(f"Batch {folder.name} already exists. Collect it before retrying")
     return folder
+
+
+def addition(pool, number):
+    return pool / "additions" / f"{pool.name}.{number}"
+
+
+def entry(pool, number):
+    return pool / "entries" / str(number)
+
+
+def close_slot(pool, number):
+    """Compete with an addition at exactly the position we saw empty."""
+    try:
+        return _publish(entry(pool, number), {})
+    except FileNotFoundError:
+        # A conflicting link can be visible on the server while samefile
+        # still sees a cached negative lookup. Never leave on that reply.
+        return False
+
+
+def read_slot(pool, number):
+    """An empty object closes admission. None means the slot is still open."""
+    try:
+        return json.loads(entry(pool, number).read_bytes())
+    except FileNotFoundError:
+        return None
 
 
 def batches(home):
@@ -104,6 +135,10 @@ def batches(home):
 
 def load(batch):
     manifest = json.loads((Path(batch) / "manifest.json").read_text())
+    return _manifest(batch, manifest)
+
+
+def _manifest(batch, manifest):
     if manifest.get("format") != BATCH_FORMAT:
         raise Error(f"Praxic reads batches of format {BATCH_FORMAT}, but {Path(batch).name} has "
                     f"{manifest.get('format', 'none')}. Collect it with the version that submitted it")
@@ -332,11 +367,12 @@ class _Stopped(Exception):
     """The worker has to end, which says nothing about the command."""
 
 
-class Worker:
-    def __init__(self, batch, *, cores=None, memory=None, gpus=None, nodes=1, walltime=None):
-        self.batch = Path(batch)
-        self.blobs = Blobs(self.batch.parent.parent / "blobs")
-        manifest = load(batch)
+class _Queue:
+    """One immutable plan, with its own dependency and claim namespace."""
+
+    def __init__(self, worker, batch, manifest):
+        self.worker = worker
+        self.batch = batch
         self.reuse = manifest["reuse"]
         self.reusable = {r["run"]: r["outputs"] for r in self.reuse.values()}
         self.path = manifest.get("path") or os.defpath
@@ -344,34 +380,6 @@ class Worker:
         self.tasks = manifest["tasks"]
         self.reservations = {name: per_node(task["resources"]) for name, task in self.tasks.items()}
         self.index = {n: i for i, n in enumerate(self.names)}
-        allowed = sorted(os.sched_getaffinity(0))
-        if cores is not None and not 1 <= cores <= len(allowed):
-            raise Error(f"Asked for {cores} cores, but only {len(allowed)} are available")
-        step = cores or 1
-        shift = (os.getpid() * step) % len(allowed)
-        ordered = allowed[shift:] + allowed[:shift]
-        self.cpus = ordered[:cores]
-        self._cpu_order = {c: i for i, c in enumerate(self.cpus)}
-        self.memory = memory or _physical_memory()
-        visible = []
-        for device in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(","):
-            device = device.strip()
-            if not device or device == "-1" or device in visible:
-                break
-            visible.append(device)
-        self.slurm = (self.batch / "job.sh").exists() or "SLURM_JOB_ID" in os.environ
-        self.local_gpus = gpus is None
-        if gpus is not None and "CUDA_VISIBLE_DEVICES" not in os.environ:
-            visible = [str(i) for i in range(gpus)]
-        self.gpus = visible[:gpus]
-        self.nodes = nodes
-        self.total = {"cores": len(self.cpus), "memory": self.memory, "gpus": len(self.gpus)}
-        self.deadline = None if walltime is None else time.monotonic() + walltime
-        self.id = secrets.token_hex(8)
-        self.me = {"id": self.id, **_identity()}
-        self.stop = False
-        self._wake = threading.Event()
-        self._stop_pipe = None
         self.results = {}
         self.blocked = set()
         self.ready = defaultdict(deque)
@@ -394,15 +402,9 @@ class Worker:
         need = self.reservations[name]
         key = (need["cores"], need["memory"], need["gpus"], need["nodes"])
         self.ready[key].append(name)
-        self._wake.set()  # A synchronous result can open a new queue during dispatch.
+        self.worker._wake.set()  # A synchronous result can open a new queue during dispatch.
 
     # Shared state
-
-    def _beat(self, count, **extra):
-        path = self.batch / "workers" / self.id
-        temp = path.with_name(f".{self.id}")
-        temp.write_text(dumps({**self.me, "beat": count, **extra}))
-        os.replace(temp, path)
 
     def _refresh(self):
         """Take in results that other workers published."""
@@ -460,17 +462,17 @@ class Worker:
                 self._accept(name, self._finish(name, {"status": "failed", "error": error}))
                 return False
         # A claim is transient like the heartbeat. Results still get fsync.
-        if _publish(path, self.me, durable=False):
+        if _publish(path, self.worker.me, durable=False):
             return True
         self.elsewhere[name] = path
         return False
 
     def _released(self, path):
-        return _heartbeat(self.batch, path).get("left", False)
+        return _heartbeat(self.worker.batch, path).get("left", False)
 
     def _claimed(self, path):
         """Give an unreadable claim or heartbeat a full lease to recover."""
-        info = _heartbeat(self.batch, path)
+        info = _heartbeat(self.worker.batch, path)
         if info.get("left"):
             return False
         if info.get("host") == platform.node():
@@ -482,115 +484,18 @@ class Worker:
             return True
         return time.monotonic() - since < LEASE
 
-    # The main loop
-
-    def halt(self):
-        self.stop = True
-        if pipe := self._stop_pipe:
-            try:
-                os.write(pipe[1], b"x")
-            except OSError:
-                pass
-
-    def work(self):
-        beat, last_beat, last_poll = 0, 0.0, 0.0
-        poll = min(POLL, LEASE / 4)
-        lost = False
-        failures = deque()
-        running = {}  # future -> (name, cpus, gpus, memory)
-        cpus, gpus, memory = list(self.cpus), list(self.gpus), self.memory
-        r_fd, w_fd = os.pipe()
-        os.set_blocking(r_fd, False)
-        os.set_blocking(w_fd, False)
-        self._stop_pipe = (r_fd, w_fd)
-        if self.stop:
-            try:
-                os.write(w_fd, b"x")
-            except OSError:
-                pass
-        try:
-            with (runner.start(r_fd, len(cpus)) as (self.control, pid),
-                  ThreadPoolExecutor(max_workers=len(cpus)) as pool):
-                self.me["runner"] = {"host": platform.node(), "pid": pid, "start_ticks": _process(pid)[1]}
-                try:
-                    while True:
-                        now = time.monotonic()
-                        if now - last_beat > LEASE / 4 or not beat:
-                            beat, last_beat = beat + 1, now
-                            self._beat(beat)
-                        if self.deadline and now > self.deadline or (self.batch / "cancel").exists():
-                            self.halt()
-                        if now - last_poll > poll:
-                            last_poll = now
-                            self._refresh()
-                            for name in [n for n in self.elsewhere if self._abandoned(n)]:
-                                del self.elsewhere[name]
-                                self._enqueue(name)
-                        for future in [f for f in running if f.done()]:
-                            name, used, devices, amount = running.pop(future)
-                            cpus = sorted(cpus + used, key=self._cpu_order.__getitem__)
-                            gpus = gpus + devices
-                            memory += amount
-                            try:
-                                result = future.result()
-                                if "finished" in result:
-                                    self._accept(name, result)
-                                else:
-                                    # A job signal may reach the command before Python
-                                    # handles it here. Release resources while waiting.
-                                    failures.append((time.monotonic() + 0.1, name, result))
-                            except runner.Lost:
-                                self.halt()
-                                if not lost:
-                                    lost = True
-                                    print(f"Lost command runner {pid} on {self.me['host']}. "
-                                          "Stopping worker and releasing unfinished work.", file=sys.stderr)
-                            except _Stopped:
-                                pass  # Keep the attempt. The final heartbeat releases it.
-                        while failures and failures[0][0] <= time.monotonic() and not self.stop:
-                            _, name, result = failures.popleft()
-                            self._accept(name, self._finish(name, result))
-                        if self.stop:
-                            if not running:
-                                return
-                        else:
-                            cpus, gpus, memory = self._dispatch(pool, running, cpus, gpus, memory)
-                        if not running:
-                            if len(self.results) + len(self.blocked) >= len(self.tasks):
-                                return
-                        # A spare is the only recovery path if a long command loses
-                        # its worker. Stay until completion, cancellation or walltime.
-                        delay = last_poll + poll - time.monotonic()
-                        if failures and not self.stop:
-                            delay = min(delay, failures[0][0] - time.monotonic())
-                        if self.deadline and not self.stop:
-                            delay = min(delay, self.deadline - time.monotonic())
-                        self._wake.wait(max(0, delay))
-                        self._wake.clear()
-                except BaseException:
-                    self.halt()
-                    raise
-                finally:
-                    for future in running:
-                        future.exception()  # Never release a claim before its command stops.
-                    self._beat(beat + 1, left=True)
-        finally:
-            self._stop_pipe = None
-            os.close(r_fd)
-            os.close(w_fd)
-
     def _dispatch(self, pool, running, cpus, gpus, memory):
         """Start ready work and return the resources still free on this worker."""
         for key, queue in list(self.ready.items()):
-            if not cpus or self.stop:
+            if not cpus or self.worker.stop:
                 break
-            while queue and cpus and not self.stop:
+            while queue and cpus and not self.worker.stop:
                 name = queue[0]
                 if name in self.results:
                     queue.popleft()
                     continue
                 need = self.reservations[name]
-                if problem := self._unfit(need):
+                if problem := self.worker._unfit(need):
                     # A match consumes no execution resources.
                     match = self._match(name)
                     result = match or {"status": "failed", "error": problem}
@@ -606,7 +511,7 @@ class Worker:
                 ):
                     break
                 with ExitStack() as held:
-                    devices, locks = runner.reserve(gpus, need["gpus"], self.slurm, held)
+                    devices, locks = runner.reserve(gpus, need["gpus"], self.worker.slurm, held)
                     if len(devices) < need["gpus"]:
                         # A cached result needs no device, even while all are busy.
                         if match := self._match(name):
@@ -623,26 +528,14 @@ class Worker:
                     memory -= need["memory"]
                     future = pool.submit(self._run, name, used, devices, locks)
                     future.add_done_callback(lambda _, owned=held.pop_all(): owned.close())
-                    future.add_done_callback(lambda _: self._wake.set())
-                running[future] = name, used, devices, need["memory"]
+                    future.add_done_callback(lambda _: self.worker._wake.set())
+                running[future] = self, name, used, devices, need["memory"]
             if not queue:
                 del self.ready[key]
         return cpus, gpus, memory
 
     def _abandoned(self, name):
         return not self._claimed(self.elsewhere[name])
-
-    def _unfit(self, need):
-        if need["nodes"] > self.nodes:
-            return f"Needs {need['nodes']} nodes, but the worker has {self.nodes}. Submit it to Slurm"
-        for key, have in self.total.items():
-            if need[key] > have:
-                if key == "gpus" and self.local_gpus:
-                    return (f"Needs {need[key]} GPU(s), but the worker has {have}. "
-                            "Offer available devices with CUDA_VISIBLE_DEVICES, for example "
-                            "CUDA_VISIBLE_DEVICES=0 praxic run RESULT")
-                return f"Needs {need[key]} {key}, but the worker has {have}"
-        return None
 
     # One command
 
@@ -687,13 +580,13 @@ class Worker:
             key = self._key(ref)
             path = folder / target
             path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(self.blobs.path(key), path)
+            shutil.copyfile(self.worker.blobs.path(key), path)
             if hash_file(path) != key:
                 raise Error(f"The stored copy of {target} is damaged")
         for target in task["outputs"].values():
             (folder / target).parent.mkdir(parents=True, exist_ok=True)
         # Only now are all values known. Some are the results of other commands.
-        words = {p: argument(self.blobs.read(self._key(ref)), ref["name"])
+        words = {p: argument(self.worker.blobs.read(self._key(ref)), ref["name"])
                  for p, ref in task["values"].items()}
         program = task["program"]
         argv = [fill(part, {**task["names"], **words}) for part in task["argv"]]
@@ -713,7 +606,7 @@ class Worker:
             "CUDA_VISIBLE_DEVICES": ",".join(devices) or "-1",
             **dict.fromkeys(THREAD_VARIABLES, str(cores)),
         }
-        if need["ranks"] > 1 and not self.slurm and self.nodes == 1:
+        if need["ranks"] > 1 and not self.worker.slurm and self.worker.nodes == 1:
             # MPI launchers can reset affinity. Reapply the reservation inside each rank.
             # Open MPI counts physical cores by default, even when the
             # operation can use more logical CPUs inside its reservation.
@@ -727,9 +620,9 @@ class Worker:
                 shutil.which("srun") or "srun", f"--nodes={need['nodes']}", f"--ntasks={need['nodes'] * need['ranks']}",
                 f"--ntasks-per-node={need['ranks']}", f"--cpus-per-task={cores}", *argv,
             ]
-        log = self.batch / "logs" / f"{self.index[name]}-{self.id}"
+        log = self.batch / "logs" / f"{self.index[name]}-{self.worker.id}"
         outcome = runner.execute(
-            self.control, argv=argv, folder=str(folder), env=environment,
+            self.worker.control, argv=argv, folder=str(folder), env=environment,
             locks=locks,
             cpus=cpus, log=str(log), seconds=need["seconds"], launcher=argv[0] != program,
         )
@@ -750,7 +643,7 @@ class Worker:
                 if not (folder / target).is_file():
                     problem = f"Missing output {port!r}. Expected file {target!r}"
                     break
-        if problem and self.stop:
+        if problem and self.worker.stop:
             raise _Stopped
         facts = {
             **({"env": {k: environment[k] for k in task["env"]}} if task.get("env") else {}),
@@ -774,7 +667,7 @@ class Worker:
         }
         if not problem:
             try:
-                made = {p: self.blobs.put_file(folder / f) for p, f in task["outputs"].items()}
+                made = {p: self.worker.blobs.put_file(folder / f) for p, f in task["outputs"].items()}
             except (OSError, Error) as exc:
                 problem = f"{type(exc).__name__}: {exc}"
         if problem:
@@ -816,6 +709,203 @@ class Worker:
         return value
 
 
+class Worker(_Queue):
+    def __init__(self, batch, *, cores=None, memory=None, gpus=None, nodes=1, walltime=None):
+        self.batch = Path(batch)
+        self.blobs = Blobs(self.batch.parent.parent / "blobs")
+        manifest = load(batch)
+        allowed = sorted(os.sched_getaffinity(0))
+        if cores is not None and not 1 <= cores <= len(allowed):
+            raise Error(f"Asked for {cores} cores, but only {len(allowed)} are available")
+        step = cores or 1
+        shift = (os.getpid() * step) % len(allowed)
+        ordered = allowed[shift:] + allowed[:shift]
+        self.cpus = ordered[:cores]
+        self._cpu_order = {c: i for i, c in enumerate(self.cpus)}
+        self.memory = memory or _physical_memory()
+        visible = []
+        for device in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(","):
+            device = device.strip()
+            if not device or device == "-1" or device in visible:
+                break
+            visible.append(device)
+        self.slurm = (self.batch / "job.sh").exists() or "SLURM_JOB_ID" in os.environ
+        self.local_gpus = gpus is None
+        if gpus is not None and "CUDA_VISIBLE_DEVICES" not in os.environ:
+            visible = [str(i) for i in range(gpus)]
+        self.gpus = visible[:gpus]
+        self.nodes = nodes
+        self.total = {"cores": len(self.cpus), "memory": self.memory, "gpus": len(self.gpus)}
+        self.deadline = None if walltime is None else time.monotonic() + walltime
+        self.id = secrets.token_hex(8)
+        self.me = {"id": self.id, **_identity()}
+        self.stop = False
+        self._wake = threading.Event()
+        self._stop_pipe = None
+        super().__init__(self, self.batch, manifest)
+        self.idle_seconds = manifest.get("idle_seconds", 0)
+        self.closed = False
+        self.next_slot = 1
+        self.queues = [self]
+
+    def _receive(self):
+        while not self.closed:
+            record = read_slot(self.batch, self.next_slot)
+            if record is None:
+                return
+            if not record:
+                self.closed = True
+                return
+            folder = addition(self.batch, self.next_slot)
+            # A network client may see the link before the directory.
+            if not (folder / "results").is_dir():
+                return
+            self.queues.append(_Queue(self, folder, _manifest(folder, record)))
+            self.next_slot += 1
+
+    def _beat(self, count, **extra):
+        path = self.batch / "workers" / self.id
+        temp = path.with_name(f".{self.id}")
+        temp.write_text(dumps({**self.me, "beat": count, **extra}))
+        os.replace(temp, path)
+
+    # The main loop
+
+    def halt(self):
+        self.stop = True
+        if pipe := self._stop_pipe:
+            try:
+                os.write(pipe[1], b"x")
+            except OSError:
+                pass
+
+    def work(self):
+        beat, last_beat, last_poll = 0, 0.0, 0.0
+        poll = min(POLL, LEASE / 4)
+        idle_until = None
+        lost = False
+        failures = deque()
+        running = {}  # future -> (queue, name, cpus, gpus, memory)
+        cpus, gpus, memory = list(self.cpus), list(self.gpus), self.memory
+        r_fd, w_fd = os.pipe()
+        os.set_blocking(r_fd, False)
+        os.set_blocking(w_fd, False)
+        self._stop_pipe = (r_fd, w_fd)
+        if self.stop:
+            try:
+                os.write(w_fd, b"x")
+            except OSError:
+                pass
+        try:
+            with (runner.start(r_fd, len(cpus)) as (self.control, pid),
+                  ThreadPoolExecutor(max_workers=len(cpus)) as pool):
+                self.me["runner"] = {"host": platform.node(), "pid": pid, "start_ticks": _process(pid)[1]}
+                try:
+                    while True:
+                        now = time.monotonic()
+                        if now - last_beat > LEASE / 4 or not beat:
+                            beat, last_beat = beat + 1, now
+                            self._beat(beat)
+                        if self.deadline and now > self.deadline or (self.batch / "cancel").exists():
+                            self.halt()
+                        if now - last_poll > poll:
+                            last_poll = now
+                            self._receive()
+                            if self.queues:
+                                idle_until = None
+                            for queue in self.queues:
+                                queue._refresh()
+                                for name in [n for n in queue.elsewhere if queue._abandoned(n)]:
+                                    del queue.elsewhere[name]
+                                    queue._enqueue(name)
+                        for future in [f for f in running if f.done()]:
+                            queue, name, used, devices, amount = running.pop(future)
+                            cpus = sorted(cpus + used, key=self._cpu_order.__getitem__)
+                            gpus = gpus + devices
+                            memory += amount
+                            try:
+                                result = future.result()
+                                if "finished" in result:
+                                    queue._accept(name, result)
+                                else:
+                                    # A job signal may reach the command before Python
+                                    # handles it here. Release resources while waiting.
+                                    failures.append((time.monotonic() + 0.1, queue, name, result))
+                            except runner.Lost:
+                                self.halt()
+                                if not lost:
+                                    lost = True
+                                    print(f"Lost command runner {pid} on {self.me['host']}. "
+                                          "Stopping worker and releasing unfinished work.", file=sys.stderr)
+                            except _Stopped:
+                                pass  # Keep the attempt. The final heartbeat releases it.
+                        while failures and failures[0][0] <= time.monotonic() and not self.stop:
+                            _, queue, name, result = failures.popleft()
+                            queue._accept(name, queue._finish(name, result))
+                        if self.stop:
+                            if not running:
+                                return
+                        else:
+                            for queue in self.queues:
+                                cpus, gpus, memory = queue._dispatch(pool, running, cpus, gpus, memory)
+                                if not cpus:
+                                    break
+                            self.queues = [q for q in self.queues
+                                           if len(q.results) + len(q.blocked) < len(q.tasks)]
+                            if running or self.queues or failures:
+                                idle_until = None
+                            elif self.closed:
+                                return
+                            else:
+                                if idle_until is None:
+                                    idle_until = time.monotonic() + self.idle_seconds
+                                if time.monotonic() >= idle_until:
+                                    if close_slot(self.batch, self.next_slot):
+                                        return
+                                    # An addition or close won. Poll again even
+                                    # if our client still caches a missing entry.
+                                    self._receive()
+                                    if self.closed and not self.queues:
+                                        return
+                                    if self.queues:
+                                        idle_until = None
+                                        last_poll = 0
+                        # A spare is the only recovery path if a long command loses
+                        # its worker. Stay until completion, cancellation or walltime.
+                        delay = last_poll + poll - time.monotonic()
+                        if idle_until is not None and idle_until > time.monotonic():
+                            delay = min(delay, idle_until - time.monotonic())
+                        if failures and not self.stop:
+                            delay = min(delay, failures[0][0] - time.monotonic())
+                        if self.deadline and not self.stop:
+                            delay = min(delay, self.deadline - time.monotonic())
+                        self._wake.wait(max(0, delay))
+                        self._wake.clear()
+                except BaseException:
+                    self.halt()
+                    raise
+                finally:
+                    for future in running:
+                        future.exception()  # Never release a claim before its command stops.
+                    self._beat(beat + 1, left=True)
+        finally:
+            self._stop_pipe = None
+            os.close(r_fd)
+            os.close(w_fd)
+
+    def _unfit(self, need):
+        if need["nodes"] > self.nodes:
+            return f"Needs {need['nodes']} nodes, but the worker has {self.nodes}. Submit it to Slurm"
+        for key, have in self.total.items():
+            if need[key] > have:
+                if key == "gpus" and self.local_gpus:
+                    return (f"Needs {need[key]} GPU(s), but the worker has {have}. "
+                            "Offer available devices with CUDA_VISIBLE_DEVICES, for example "
+                            "CUDA_VISIBLE_DEVICES=0 praxic run RESULT")
+                return f"Needs {need[key]} {key}, but the worker has {have}"
+        return None
+
+
 def _cpu_model():
     try:
         with open("/proc/cpuinfo") as source:
@@ -833,7 +923,10 @@ def _physical_memory():
 
 
 def work(batch, **options):
-    Worker(batch, **options).work()
+    worker = Worker(batch, **options)
+    if not (worker.batch / "jobs.json").exists():
+        _publish(worker.batch / "capacity.json", {**worker.total, "nodes": worker.nodes})
+    worker.work()
 
 
 def main():

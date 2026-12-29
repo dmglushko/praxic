@@ -70,6 +70,9 @@ def status(r):
     yield f"{r['study']}: " + ", ".join(f"{n} {k}" for k, n in r["size"].items())
     for batch, reason in r["unreadable"].items():
         yield f"Batch {batch} is unreadable: {reason}"
+    for pool, info in r["pools"].items():
+        state = "cancelled" if info["cancelled"] else "closed" if info["closed"] else "open"
+        yield f"Pool {pool} ({state}, idle wait {info['idle_seconds']} s): " + ", ".join(info["batches"])
     for batch, states in r["operations"].items():
         counts = Counter(states.values())
         summary = ", ".join(f"{n} {state}" for state, n in sorted(counts.items()))
@@ -167,6 +170,8 @@ def _work_files(r):
 
 def run(r):
     yield from _warnings(r)
+    if "additions" in r:
+        yield from plain({"additions": r["additions"]})
     if r["ran"]:
         yield f"Ran {', '.join(r['ran'])}" + (
             f" ({r['seconds']} s, at most {r['at_once']} at once)" if len(r["ran"]) > 1 else "")
@@ -188,7 +193,8 @@ def run(r):
         yield f"  {name}: " + (", ".join(paths) if paths else "No command log was created")
     if "archive" in r:
         yield f"Logs and report in {r['archive']}"
-    if r["failed"] or r["blocked"] or r["unfinished"]:
+    if any(part["failed"] or part["blocked"] or part["unfinished"]
+           for part in (r, *r.get("additions", {}).values())):
         if r["current"]:
             yield "The earlier results are still there and up to date."
     elif r["current"]:
