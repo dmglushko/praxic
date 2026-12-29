@@ -5,6 +5,7 @@ byte, a crash closes the pipe. Both wake every command waiter. Each request
 has its own socket so that slow commands never hold up replies to others.
 """
 
+import errno
 import json
 import math
 import os
@@ -15,7 +16,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 
 @contextmanager
@@ -59,10 +60,13 @@ def _wait(process, limit, stop_fd, launcher):
     if pidfd is not None:
         poll.register(pidfd, select.POLLIN)
     outcome = {}
+    pause = 3600 if pidfd is not None else 0.001
     try:
         while True:
             left = limit - time.monotonic()
-            wait = min(max(left, 0), 3600 if pidfd is not None else 0.05)
+            wait = min(max(left, 0), pause)
+            if pidfd is None:
+                pause = min(2 * pause, 0.05)
             ready = dict(poll.poll(math.ceil(wait * 1000)))
             if pidfd is None or pidfd in ready:
                 done, status, usage = os.wait4(process.pid, os.WNOHANG)
@@ -95,10 +99,38 @@ def _wait(process, limit, stop_fd, launcher):
         process.wait()
 
 
-def _run(stop_fd, *, argv, folder, env, cpus, log, seconds, launcher):
+def _reserve(stop_fd, batch, cpus, devices, held):
+    """Linux abstract socket names are machine-local and vanish on exit.
+
+    Local workers sharing a batch can be offered overlapping sets. Take
+    resources in the same order everywhere so there is no circular wait.
+    Slurm allocates devices separately and may renumber them inside a job.
+    """
+    if not batch:
+        return True
+    poll = select.poll()
+    poll.register(stop_fd, select.POLLIN)
+    resources = [f"cpu-{cpu}" for cpu in sorted(cpus)] + [f"gpu-{d}" for d in sorted(devices)]
+    for resource in resources:
+        lock = held.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM))
+        while True:
+            try:
+                lock.bind(f"\0praxic-{batch}-{resource}")
+                break
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE:
+                    raise
+                if poll.poll(50):
+                    return False
+    return True
+
+
+def _run(stop_fd, *, argv, folder, env, cpus, log, seconds, launcher, batch, devices):
     # This thread and its child inherit the reservation.
     os.sched_setaffinity(0, cpus)
-    with open(log, "wb") as sink:
+    with ExitStack() as held, open(log, "wb") as sink:
+        if not _reserve(stop_fd, batch, cpus, devices, held):
+            return {"stopped": True}
         started, start = time.time(), time.monotonic()
         process = subprocess.Popen(
             argv, cwd=folder, env=env, stdin=subprocess.DEVNULL,

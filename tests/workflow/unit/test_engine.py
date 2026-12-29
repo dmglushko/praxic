@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from praxic import Error, open_study
-from praxic.workflow import engine
+from praxic.workflow import engine, runner
 from tests.workflow.helpers import SOURCE, EngineCase, SlurmCase
 
 
@@ -134,7 +134,7 @@ class Workers(EngineCase):
     def test_a_dead_unreaped_launcher_cannot_reserve_a_batch(self):
         self.commands("echo ok > {o}", 1)
         batch = self.batch()
-        code = "import sys; from praxic.workflow import engine; engine.register_launcher(sys.argv[1])"
+        code = "import sys; from praxic.workflow import engine, runner; engine.register_launcher(sys.argv[1])"
         with subprocess.Popen([sys.executable, "-c", code, batch]) as child:
             exited = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
             self.assertEqual(exited.si_status, 0)
@@ -229,12 +229,14 @@ class Workers(EngineCase):
         self.assertEqual(engine.results(batch)["w0"]["status"], "ran")
 
     def test_wait_falls_back_without_pidfd_open(self):
-        self.commands("echo ok > {o}", 1)
-        with mock.patch.object(engine.os, "pidfd_open", side_effect=OSError("unsupported")):
-            report = self.study.run()
-        self.assertEqual(report["failed"], {})
-        self.assertEqual(self.study.read("o0"), b"ok\n")
-        self.assertGreater(self.study.show("o0")["run"]["max_process_rss_mib"], 0)
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, read_fd)
+        self.addCleanup(os.close, write_fd)
+        with mock.patch.object(runner.os, "pidfd_open", side_effect=OSError("unsupported")):
+            process = subprocess.Popen(["true"], start_new_session=True)
+            usage = runner._wait(process, time.monotonic() + 10, read_fd, False)
+        self.assertEqual(process.returncode, 0)
+        self.assertGreater(usage["peak"], 0)
 
 
 class Slurm(SlurmCase):

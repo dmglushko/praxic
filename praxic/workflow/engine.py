@@ -548,6 +548,7 @@ class Worker:
         log = self.batch / "logs" / f"{self.index[name]}-{self.id}"
         outcome = runner.execute(
             self.control, argv=argv, folder=str(folder), env=environment,
+            batch=None if self.slurm else self.batch.name, devices=devices,
             cpus=cpus, log=str(log), seconds=need["seconds"], launcher=argv[0] != program,
         )
         if outcome.get("stopped"):

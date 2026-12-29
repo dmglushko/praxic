@@ -195,3 +195,24 @@ class Scheduling(EngineCase):
         self.assertEqual(s.read("pair.z"), b"0\n1\n")
         self.assertCountEqual(report["blocked"], ["blocked", "make-descendant"])
         self.assertEqual(list(report["failed"]), ["w2"])
+
+    def test_local_workers_sharing_one_device_do_not_run_on_it_together(self):
+        # Both commands wait for their claims, then do enough work to see overlap
+        # through a nonblocking file lock. No physical GPU is needed.
+        script = self.root / "probe"
+        self.commands(f"sh {script} > {{o}}", 2, gpus=1)
+        batch = self.batch()
+        script.write_text(
+            f"while [ ! -e {batch}/claims/1.0 ]; do :; done\n"
+            f"exec 3>{self.root}/lock\n"
+            "flock -n 3 || exit 9\n"
+            "i=0; while [ $i -lt 100000 ]; do i=$((i + 1)); done\n"
+            "echo $CUDA_VISIBLE_DEVICES\n"
+        )
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="0"):
+            workers = [self.worker(batch, "--cores", "1") for _ in range(2)]
+        for worker in workers:
+            self.addCleanup(worker.wait, 10)
+            self.addCleanup(worker.kill)
+        self.assertEqual([w.wait(10) for w in workers], [0, 0])
+        self.assertEqual(self.study.collect(batch.name)[batch.name]["failed"], {})
