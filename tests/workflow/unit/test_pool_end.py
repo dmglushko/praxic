@@ -1,0 +1,157 @@
+"""A collector's view may lag behind a worker on another host."""
+
+import io
+import json
+import subprocess
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from praxic import Error
+from praxic.cli import main
+from praxic.workflow import engine, slurm
+from tests.workflow.helpers import SlurmCase
+from tests.workflow.unit.test_ownership import hidden_workers
+
+
+class PoolEnd(SlurmCase):
+    def collect_cli(self, batch):
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            code = main(["--json", "--root", str(self.root), "collect", batch.name])
+        return code, json.loads(out.getvalue())
+
+    def test_idle_local_cli_with_both_owner_lookups_delayed(self):
+        self.commands("echo ok > {o}", 1)
+        worker = self.start("run", "--idle-seconds", "55", "--cores", "1")
+        self.wait_for(lambda: any((b / "results/0").exists() for b in self.study.batches.active()))
+        batch, = self.study.batches.active()
+        with patch.object(engine.platform, "node", return_value="login"):
+            self.assertEqual(self.collect_cli(batch)[0], 2)
+            with hidden_workers(batch):
+                code, report = self.collect_cli(batch)
+                self.assertEqual(code, 2)
+                self.assertIn("--confirm-ended", report["error"])
+        self.assertIsNone(worker.poll())
+        self.assertTrue(batch.exists())
+        self.study.close_pool(batch.name)
+        self.assertEqual(worker.wait(10), 0)
+
+    def test_idle_slurm_cli_with_delayed_initial_or_partial_job_list(self):
+        self.commands("echo ok > {o}", 2)
+        s = self.study
+        with patch.object(slurm, "_call", side_effect=["71\n", "72\n"]):
+            pool = s.submit("o0", workers=[dict(cores=1), dict(gpus=1)], idle_seconds=100)["pool"]
+        batch, = s.batches.active()
+        worker = subprocess.Popen(["sh", batch / "job.sh"], cwd=self.root)
+        self.addCleanup(worker.wait, 10)
+        self.addCleanup(worker.terminate)
+        self.wait_for(lambda: (batch / "results/0").exists())
+
+        def scheduler(*args, **kwargs):
+            self.assertEqual(args[0], "squeue")
+            return "71 RUNNING job1\n72 PENDING job2\n"
+
+        read = Path.read_text
+        with (patch.object(engine.platform, "node", return_value="login"),
+              patch.object(slurm, "_call", side_effect=scheduler)):
+            self.assertEqual(self.collect_cli(batch)[0], 1)
+            for view in ("[]", '["71"]', "{", "null"):
+                def delayed(path, *args, view=view, **kwargs):
+                    return view if path == batch / "jobs.json" else read(path, *args, **kwargs)
+
+                with self.subTest(view=view), patch.object(Path, "read_text", delayed):
+                    code, report = self.collect_cli(batch)
+                    self.assertNotEqual(code, 0)
+                    self.assertIn("--confirm-ended", str(report))
+                    self.assertTrue(batch.exists())
+                    self.assertIsNone(worker.poll())
+                    self.assertIn("unknown", str(s.status()["pools"][pool]).lower())
+                    for action in (lambda: s.add(pool, "o1"), lambda: s.close_pool(pool),
+                                   lambda: s.cancel(pool), lambda: s.run("o0")):
+                        with self.assertRaisesRegex(Error, "unknown|Unknown"):
+                            action()
+                    for path in ("cancel", "ended.json", "entries/1", "report.json"):
+                        self.assertFalse((batch / path).exists(), path)
+            s.close_pool(pool)
+        self.assertEqual(worker.wait(10), 0)
+        self.script("squeue", "")
+        self.script("sacct", "echo '72|job2|CANCELLED'")
+        self.assertTrue(s.collect(pool)[pool]["succeeded"])
+
+    def test_pool_ends_only_when_every_slot_has_positive_evidence(self):
+        self.commands("echo ok > {o}", 1)
+        s = self.study
+        # The same operation has already finished in each case. Only the
+        # evidence for the workers varies. A live queue entry wins a conflict.
+        cases = [
+            ("local", "here", "", "", "alive"),
+            ("local", "gone", "", "", "ended"),
+            ("local", "remote", "", "", "unknown"),
+            ("local", "absent", "", "", "unknown"),
+            ("slurm", "absent", "PENDING", "", "alive"),
+            ("slurm", "absent", "COMPLETED", "", "ended"),
+            ("slurm", "absent", "", "TIMEOUT", "ended"),
+            ("slurm", "absent", "", "", "unknown"),
+            ("slurm", "absent", "offline", "", "unknown"),
+            ("slurm", "left", "", "", "ended"),
+            ("slurm", "left", "PENDING", "", "alive"),
+            ("slurm", "here", "", "COMPLETED", "alive"),
+            ("mixed", "absent", "", "", "unknown"),
+            ("mixed", "remote", "", "", "unknown"),
+            ("mixed", "absent", "PENDING", "", "alive"),
+            ("mixed", "left", "", "", "ended"),
+            ("mixed", "absent", "", "CANCELLED", "ended"),
+        ]
+        for kind, witness, queue, accounting, expected in cases:
+            with self.subTest(kind=kind, witness=witness, queue=queue, accounting=accounting):
+                local = kind == "local"
+                if local:
+                    batch = s._batch(s._plan("o0", fresh=True))
+                    engine.work(batch)
+                    for path in (batch / "workers").iterdir():
+                        path.unlink()
+                else:
+                    kinds = [{}] if kind == "slurm" else [{}, {"gpus": 1}]
+                    with patch.object(slurm, "_call", side_effect=["11", "12"]):
+                        s.submit("o0", workers=kinds, fresh=True)
+                    batch, = s.batches.active()
+                    engine.work(batch, slot=0, cores=1)
+                    if kind == "slurm":
+                        for path in (batch / "workers").iterdir():
+                            path.unlink()
+                slot = int(kind == "mixed")
+                job = str(11 + slot)
+                if witness != "absent":
+                    identity = engine._identity()
+                    if witness == "gone":
+                        identity["start_ticks"] -= 1
+                    if witness == "remote":
+                        identity["host"] = "elsewhere"
+                    if not local:
+                        identity.update(slot=slot, id="test", left=witness == "left")
+                    engine.save(batch / "workers" / ("launcher" if local else "test"), identity)
+                self.script("squeue", "exit 1" if queue == "offline" else f"echo '{job} {queue}'" if queue else "")
+                self.script("sacct", f"echo '{job}|name|{accounting}'" if accounting else "")
+                if not local:
+                    self.assertEqual(len(s.status()["pools"][batch.name]["workers"]), slot + 1)
+                try:
+                    report = s.collect(batch.name)[batch.name]
+                except Error as exc:
+                    self.assertEqual(expected, "unknown", str(exc))
+                    self.assertIn("--confirm-ended", str(exc))
+                else:
+                    self.assertEqual(report["succeeded"], expected == "ended")
+                    self.assertEqual(report["running"], expected != "ended")
+                    if expected == "unknown":
+                        self.assertIn("--confirm-ended", str(report["warnings"]))
+                self.assertEqual(batch.exists(), expected != "ended")
+                if expected == "alive":
+                    with self.assertRaisesRegex(Error, "still has active"):
+                        s.collect(batch.name, confirm_ended=True)
+                    if witness == "here":
+                        (batch / "workers" / ("launcher" if local else "test")).unlink()
+                if batch.exists():
+                    self.script("squeue", "")
+                    final = s.collect(batch.name, confirm_ended=True)[batch.name]
+                    self.assertTrue(final["succeeded"])
