@@ -36,7 +36,6 @@ HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, .
 BATCH_FORMAT = 3
 LEASE = 60  # seconds without a heartbeat before others take over
 POLL = 0.5  # seconds between checks for other workers' results and claims
-IDLE = 120  # seconds a spare worker waits for commands that others may release
 ATTEMPTS = 3  # starts of one command before a vanishing worker counts as a failure
 LOG_TAIL = 4000
 _DIGESTS = {}  # realpath -> ((ino, size, mtime_ns, ctime_ns), digest)
@@ -167,14 +166,15 @@ def _parents(task):
     return {ref["task"] for ref in task["inputs"].values() if "task" in ref}
 
 
-def _publish(path, value):
+def _publish(path, value, *, durable=True):
     """Create a complete file, or return False if somebody else already did."""
     temp = path.parent / f".{secrets.token_hex(8)}"
     try:
         with temp.open("w") as target:
             target.write(dumps(value))
-            target.flush()
-            os.fsync(target.fileno())
+            if durable:
+                target.flush()
+                os.fsync(target.fileno())
         try:
             os.link(temp, path)
         except FileExistsError:
@@ -218,6 +218,7 @@ class Worker:
             if not device or device == "-1" or device in visible:
                 break
             visible.append(device)
+        self.slurm = (self.batch / "job.sh").exists()
         self.local_gpus = gpus is None
         if gpus is not None and "CUDA_VISIBLE_DEVICES" not in os.environ:
             visible = [str(i) for i in range(gpus)]
@@ -299,15 +300,22 @@ class Worker:
             try:
                 owner = json.loads(last.read_text())["id"]
             except FileNotFoundError:
+                self.elsewhere[name] = last
                 return False  # just released, look again
             if self._is_alive(owner):
                 self.elsewhere[name] = last
+                return False
+            # Its owner may have published and left since our last scan.
+            result = self.batch / "results" / str(number)
+            if result.exists():
+                self._accept(name, json.loads(result.read_text()))
                 return False
             if attempt >= ATTEMPTS:
                 error = f"Its worker disappeared {attempt} times, perhaps for lack of memory"
                 self._accept(name, self._finish(name, {"status": "failed", "error": error}))
                 return False
-        if _publish(path, self.me):
+        # A claim is transient like the heartbeat. Results still get fsync.
+        if _publish(path, self.me, durable=False):
             return path
         self.elsewhere[name] = path
         return False
@@ -339,7 +347,7 @@ class Worker:
                 pass
 
     def work(self):
-        beat, last_beat, last_poll, last_work = 0, 0.0, 0.0, time.monotonic()
+        beat, last_beat, last_poll = 0, 0.0, 0.0
         poll = min(POLL, LEASE / 4)
         running = {}  # future -> (name, claim, cpus, gpus, memory)
         cpus, gpus, memory = list(self.cpus), list(self.gpus), self.memory
@@ -373,7 +381,6 @@ class Worker:
                             cpus = sorted(cpus + used, key=self._cpu_order.__getitem__)
                             gpus = gpus + devices
                             memory += amount
-                            last_work = now
                             try:
                                 self._accept(name, future.result())
                             except _Stopped:
@@ -383,13 +390,17 @@ class Worker:
                                 return
                         else:
                             for _ in range(len(self.ready)):
+                                if not cpus or self.stop:
+                                    break
                                 name = self.ready.popleft()
                                 if name in self.results:
                                     continue
                                 need = self.reservations[name]
                                 if problem := self._unfit(need):
-                                    failed = {"status": "failed", "error": problem}
-                                    self._accept(name, self._finish(name, failed))
+                                    # A match consumes no execution resources.
+                                    match = self._match(name)
+                                    result = match or {"status": "failed", "error": problem}
+                                    self._accept(name, self._finish(name, result))
                                     continue
                                 whole = need["nodes"] > 1
                                 if (
@@ -414,9 +425,12 @@ class Worker:
                             if not self.ready and not self.elsewhere:
                                 if len(self.results) + len(self.blocked) >= len(self.tasks):
                                     return
-                            if self.elsewhere and now - last_work > IDLE:
-                                return
-                        self._wake.wait(min(0.05, poll))
+                        # A spare is the only recovery path if a long command loses
+                        # its worker. Stay until completion, cancellation or walltime.
+                        delay = last_poll + poll - time.monotonic()
+                        if self.deadline and not self.stop:
+                            delay = min(delay, self.deadline - time.monotonic())
+                        self._wake.wait(max(0, delay))
                         self._wake.clear()
                 except BaseException:
                     self.halt()
@@ -438,7 +452,7 @@ class Worker:
             return True
 
     def _unfit(self, need):
-        if need["nodes"] != self.nodes and (need["nodes"] > 1 or self.nodes > 1):
+        if need["nodes"] > self.nodes:
             return f"Needs {need['nodes']} nodes, but the worker has {self.nodes}. Submit it to Slurm"
         for key, have in self.total.items():
             if need[key] > have:
@@ -451,14 +465,23 @@ class Worker:
 
     # One command
 
-    def _run(self, name, cpus, devices):
-        task = self.tasks[name]
-        inputs = {
+    def _inputs(self, task):
+        return {
             port: exact(self._key(ref), ref["name"]) for port, ref in task["inputs"].items()
         }
-        known = self.reuse.get(reuse_key(task["recipe"], inputs, task["ignored"]))
-        if known and not task["fresh"]:
-            return self._finish(name, {"status": "reused", **known})
+
+    def _match(self, name):
+        task = self.tasks[name]
+        if self.reuse and not task["fresh"]:
+            key = reuse_key(task["recipe"], self._inputs(task), task["ignored"])
+            if known := self.reuse.get(key):
+                return {"status": "reused", **known}
+
+    def _run(self, name, cpus, devices):
+        task = self.tasks[name]
+        if match := self._match(name):
+            return self._finish(name, match)
+        inputs = self._inputs(task)
         # Ranks on other nodes need the directory too.
         shared = self.batch / "work" if task["resources"]["nodes"] > 1 else None
         folder = Path(tempfile.mkdtemp(prefix="praxic-", dir=shared))
@@ -504,7 +527,11 @@ class Worker:
             "CUDA_VISIBLE_DEVICES": ",".join(devices) or "-1",
             **dict.fromkeys(THREAD_VARIABLES, str(cores)),
         }
-        if need["nodes"] > 1 or need["ranks"] > 1:
+        if need["ranks"] > 1 and not self.slurm and self.nodes == 1 and "SLURM_JOB_ID" not in os.environ:
+            # MPI launchers can reset affinity. Reapply the reservation inside each rank.
+            argv = ["mpiexec", "-n", str(need["ranks"]), "taskset", "-c",
+                    ",".join(map(str, cpus)), *argv]
+        elif need["nodes"] > 1 or need["ranks"] > 1:
             environment |= {k: v for k, v in os.environ.items() if k.startswith("SLURM_")}
             argv = [
                 shutil.which("srun") or "srun", f"--nodes={need['nodes']}", f"--ntasks={need['nodes'] * need['ranks']}",
@@ -590,7 +617,7 @@ class Worker:
                     left = limit - time.monotonic()
                     if left <= 0:
                         return True, _kill_and_measure(process)
-                    wait = min(left, 0.05 if stop_fd is None else 0.2)
+                    wait = min(left, 0.05 if stop_fd is None else 3600)
                     ready = {fd for fd, _ in poller.poll(max(1, math.ceil(wait * 1000)))}
                     if pidfd in ready:
                         done, status, usage = os.wait4(process.pid, os.WNOHANG)
