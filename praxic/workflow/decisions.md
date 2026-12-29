@@ -133,3 +133,27 @@ waits in the queue again. The contract now promises that running jobs pick up
 new operations. This is not built yet. How jobs learn of new operations,
 and how long an idle job waits for more, is open. A program that adds operations
 itself is a further step, because a trace must then show what chose them.
+
+## R46. Keep evidence and bound recovery across worker exits (2026-12-29)
+
+Successful local batches used to discard logs. Keep the same archive locally
+as on Slurm and record return code, timing, log path and available usage for
+every command that returns, including one whose output cannot be saved.
+Finish and collect format 2 batches with the old version. Format 3 counts
+each claim towards the retry limit, including graceful preemption. Deleting
+a claim on handoff allowed unlimited restarts.
+
+A spare used to leave after two minutes, before a long command needed it.
+Keep spares until the batch or allocation ends. A separate runner watches
+for worker death so a local retry can wait for cleanup. Killing just the
+leader left shell children and MPI ranks running. Signal the MPI launcher
+first and give it up to three seconds to stop its ranks. Local workers in a
+batch reserve CPU and GPU identifiers with Linux abstract sockets. These
+disappear on exit and need no shared filesystem lock. Revisit if we need
+isolation of detached processes or coordination across separate batches.
+
+Checking every ready command on each completion cost 1,275 checks for 50
+commands sharing one slot. Group identical requests and skip a group when
+its first request cannot fit. Keep the disk flush for results and omit it
+for claims, which only coordinate live workers. Revisit if the cost of
+retaining idle workers or waiting behind small commands becomes significant.

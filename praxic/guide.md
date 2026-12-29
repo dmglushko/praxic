@@ -524,11 +524,17 @@ An empty answer says nothing about earlier jobs.
   `job_ids` lists all jobs. The report includes earlier polls' completed work.
   When jobs end, check `failed`, `blocked` and `unfinished` even if Slurm says
   `COMPLETED`. Workers stop a minute before the job limit. Allow time for
-  the longest command, then submit again to finish the rest.
+  the longest command, then submit again to finish the rest. Spares wait
+  for unfinished work until the batch ends or their allocation runs out.
+  After three interrupted attempts a surviving worker reports a failure.
 - The final report names its `archive` at `.praxic/history/BATCH`. It holds
   `report.json`, the manifest, worker results and full logs in `logs/`.
   Command logs start with the task's zero-based index in the manifest.
-  Failed local runs also keep an archive. If a log is empty, check whether
+  Local runs keep an archive on success and failure. In the JSON report,
+  look up the operation under `executions`. Its `log_file` is relative to
+  the archive. A negative `returncode` gives the signal number with a minus
+  sign. A zero exit can still fail if an output is missing or cannot be saved.
+  If a log is empty, check whether
   the script redirected its errors to a temporary file. A shell trap may
   have deleted it. Send diagnostics to stderr before removing the file.
   `clean` leaves archives alone. Move them elsewhere when space is tight.
@@ -649,7 +655,10 @@ error.
   Leave job names to Praxic and do not pass an array with `--extra`.
 - Check the partition's limit on running jobs per user. If it is one, share
   one worker among many short operations.
-- A command with several ranks or nodes starts through `srun`. Template
+- A command with several ranks or nodes starts through `srun` on Slurm.
+  Outside Slurm, multiple ranks on one machine require `mpiexec` and
+  `taskset` on the search path. All ranks share the operation's reserved
+  CPUs and GPUs. Arrange for one rank to write each output. Template
   `cores` are per rank, `ranks` per node. A template with `-r cores=2 -r ranks=3`
   reserves six CPUs per node, with two threads per rank. Job `--cores`, host
   memory and GPU counts are per node.

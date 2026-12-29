@@ -6,7 +6,7 @@ before the redesign are in the Git history up to `d46973f`.
 A decision about one module is in the log of that module:
 [graph](../praxic/graph/decisions.md) (R2 to R5, R15, R16, R19, R39) and
 [workflow manager](../praxic/workflow/decisions.md) (R6, R20, R22, R31, R34 to R36,
-R40, R42 to R44). Part of R8 is there too.
+R40, R42 to R44, R46). Part of R8 is there too.
 
 ## R1. Declare inputs and outputs, do not discover them (2026-12-24)
 
@@ -381,6 +381,13 @@ the rejection of module goals in R17 and R43.
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
+- **Worker placement and interruption** (2026-12-29). A small worker can
+  reject a request a larger one could run. Large requests may also wait for
+  many smaller ones to finish. Mixed worker sizes are planned and launch
+  order is open. Use equal workers and separate time-sensitive large jobs.
+  Revisit fairness with mixed pools. A hard loss of the runner or node can
+  also leave incomplete execution evidence. Inspect the remaining logs and
+  scheduler accounting until the need for separate attempt records is clear.
 - **Optional strict input isolation** (2026-12-29). The researcher does not
   want strict isolation (hiding undeclared files and environment variables) to
   be a mandatory default promise of the workflow manager, since Praxic is built

@@ -9,6 +9,7 @@ promise to the other modules lives next to their code, along with their goals
 | [`graph/`](../praxic/graph/architecture.md) | What was declared, what happened, and what depends on what |
 | `study.py` | Templates, judgments, planning, reuse and import of results |
 | `workflow/engine.py` | Workers, and the files of a batch |
+| `workflow/runner.py` | Launch commands and stop them if their worker dies |
 | `workflow/batches.py` | The life of a batch: reservation, collection, archive and reports |
 | `workflow/slurm.py` | Starts workers with `sbatch` and finds their jobs again |
 | `lean.py`, `Inspect.lean` | Results into Lean, theorems into the graph |
@@ -57,12 +58,22 @@ atomic and also works on network filesystems. They never open the database.
 The manifest stores a batch format, separate from the study format. Raise it
 with any new setting, so that a worker which would ignore the setting stops.
 
-A worker owns cores, memory and GPUs. It takes ready commands that fit, stages
-their inputs in a new directory, pins them to cores and saves the outputs. A
-heartbeat shows that it is alive. When it stops, others take over its commands.
-This is safe because a command only touches its own directory. After three lost
-workers a command counts as failed. Failed commands are not repeated by
-themselves, and only what depends on them is blocked.
+Workers group ready commands by resource request. A full worker skips the
+queue, and a request that cannot fit for now lets it skip that entire group.
+Completion wakes the scheduler. It polls shared files for other workers,
+cancellation and lost claims. Results are flushed to disk before publication.
+Claims only need atomic publication. The last owner's heartbeat releases a
+claim, so preemption and a crash both count towards the three attempts.
+Spare workers wait for the remaining work or the end of their allocation.
+Before taking over, a worker checks again for a published result. A failure
+blocks only its descendants.
+
+One runner process per worker starts commands in new sessions. It watches a
+pipe that closes if the worker dies, and ends command groups before exiting.
+A local takeover waits for that runner too. Linux abstract socket names keep
+local workers of one batch from using the same logical CPU or GPU identifier
+at once. Slurm controls placement across its jobs. Ranks can run outside the
+launcher's process group, so termination goes to the launcher first.
 
 `run` is one worker in the calling process. `submit` starts workers in Slurm jobs.
 `collect` imports results into the database. Importing twice is harmless, and a
@@ -90,8 +101,9 @@ Collection writes the final report and renames an ended batch into
 Before moving a failed or incomplete batch, create an `unreported` file
 inside it. The next collector also looks up marked archives.
 Remove a marker when the Python call delivers its outcome or the CLI has
-flushed its report or error. Successful local runs discard their batches. Logs are separate from the
-graph, so cleaning unused runs does not erase the logs.
+flushed its report or error. Local runs also keep their archives.
+Reports link each completed command to its log and include its execution
+details even on failure. Cleaning unused graph runs leaves the logs alone.
 
 ## Lean
 

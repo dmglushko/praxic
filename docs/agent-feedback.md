@@ -1,5 +1,16 @@
 # What agents found using Praxic
 
+## Workflow execution audit, 29 December 2026
+
+**Implementation agent, local probes.** A successful local run lost its logs.
+A failed command lost its timing and usage. Both now keep execution details
+and full logs. Killing a worker left its command running during the retry.
+The new runner stops its process group. Local Open MPI needed a termination
+signal before a forced kill to stop ranks in separate groups. Two workers
+offered the same device identifier ran together until local reservations
+were added. The probes used temporary studies, simulated device identifiers
+and a Slurm stand-in. Real cluster placement still needs checking.
+
 ## GPU solver and electron tracing, 27 and 28 December 2026
 
 **Still open.** A parallel build can use much more memory than the figure in

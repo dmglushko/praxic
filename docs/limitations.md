@@ -112,8 +112,16 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Several local runs at once** do not know about each other. Each assumes it has
   all cores and memory of the machine, and the GPUs you offer it. Give each a share with
   `--cores`, `--memory` and `CUDA_VISIBLE_DEVICES`, or use one run.
-- **A local worker killed with SIGKILL** leaves its command running. A retry can
-  then compete with it for the machine. End the leftover process first. Results are not affected.
+- **Local worker cleanup** covers commands in their process group. If the
+  runner itself is killed, or a program detaches, check for leftover processes
+  before retrying. MPI cleanup relies on the launcher forwarding termination.
+  A lost worker may leave a partial log without final usage or exit status.
+- **Several workers of one local batch** must have the same capacity and use
+  consistent device identifiers. A smaller worker can reject a command for
+  the entire batch. Use equal workers and disjoint CPU and GPU sets to avoid
+  waiting for a shared device. Separate Slurm jobs rely on site placement.
+- **Large requests** can wait behind many small ones. Submit timing-sensitive
+  large commands separately if they might miss the job limit.
 - **Total memory of parallel commands** is unknown. `max_process_rss_mib` covers
   one process. For a build, measure an isolated job with the same parallelism,
   check the cluster's memory accounting and leave headroom.
@@ -165,9 +173,6 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Predictions and notes** declared as inputs count for reuse. Keep a
   frozen copy in each study. Adding later notes to a shared source can put
   every earlier result that used it out of date.
-- **Successful local commands** leave no batch archive. Use `show RESULT`
-  for digests, `show OPERATION` for the current template and keep the
-  original command in the study script.
 - **No history of edits.** Runs identify inputs by their contents and
   ports. Linking an identical later build can change the source shown in
   a trace while the result stays current. Keep the study script in Git
