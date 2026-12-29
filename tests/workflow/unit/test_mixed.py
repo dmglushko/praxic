@@ -143,9 +143,11 @@ echo 1
         self.assertEqual(self.end(pool)["ran"], ["w0"])
 
     def test_needs_one_fit(self):
-        self.commands("touch {o}", 1, gpus=1, memory=3000)
-        with self.assertRaisesRegex(Error, "gpus.*memory"):
+        self.commands("touch {o}", 1, cores=2, nodes=2, gpus=1, memory=3000)
+        with self.assertRaises(Error) as error:
             self.study.submit(workers=[CPU, GPU])
+        for shortage in ("2 cores", "2 nodes", "1 gpus", "3000 MiB"):
+            self.assertIn(shortage, str(error.exception))
         self.assertFalse((self.home / "1.args").exists())
 
     def test_expired_supplier_releases_downstream_worker(self):
@@ -162,6 +164,15 @@ echo 1
         final = self.end(pool)
         self.assertEqual(final["unfinished"], ["do-solve", "do-post"])
         self.assertIn("TIMEOUT", final["waiting"]["do-post"])
+        mesh = self.study.run_of("mesh")["id"]
+        retry = self.study.submit("post", workers=[CPU, GPU])
+        self.assertEqual(retry["operations"], ["do-solve", "do-post"])
+        cpu, gpu = self.start(3), self.start(4)
+        for job in (cpu, gpu):
+            self.assertEqual(job.wait(10), 0)
+        self.assertEqual(self.end(retry["pool"])["ran"], ["do-solve", "do-post"])
+        self.assertEqual(self.study.run_of("mesh")["id"], mesh)
+        self.assertEqual(self.study.read("post"), b"mesh\n-1\n7\n-1\n")
 
     def test_uncertain_gpu_reply_recovers_slot_before_add(self):
         self.commands("echo {n:value} > {o}", 2, gpus=1)
@@ -370,7 +381,9 @@ echo 1
         self.commands("touch {o}", 1, gpus=1)
         with patch.dict(os.environ, SLURM_JOB_PARTITION="gpu"):
             self.study.run()
-        self.assertFalse(self.study.submit(workers=[GPU, dict(GPU, partition="other")]).get("warnings"))
+        for kinds in ([GPU, dict(GPU, partition="other")], [dict(GPU, partition="other,gpu")],
+                      [dict(gpus=1), dict(GPU, partition="other")]):
+            self.assertFalse(self.study.submit(workers=kinds).get("warnings"))
 
     def test_old_pool_without_names(self):
         self.commands("touch {o}", 1)
@@ -383,6 +396,8 @@ echo 1
     def test_short_worker_options(self):
         from praxic import cli
         self.assertEqual(cli._worker("cores=4,gpus=1,partition=gpu"), dict(cores=4, gpus=1, partition="gpu"))
+        with self.assertRaisesRegex(Error, "commas.*JSON"):
+            cli._worker("cores=4,partition=a,b")
         with self.assertRaisesRegex(Error, "cores=4"):
             cli._worker("{cores:4}")
         for spec, why in [({"cpu": 1}, "cores"), ({"memory": "4G"}, "MiB")]:
@@ -412,3 +427,91 @@ echo 1
         with patch.object(worker, "_claim", return_value=False) as claim:
             worker._dispatch(None, {}, worker.cpus[:1], worker.gpus, 2048)
             claim.assert_called_once_with("w0")
+
+    def test_remote_restart_keeps_downstream_capacity_in_either_order(self):
+        self.chain()
+        pool = self.study.submit("post", workers=[CPU, GPU])["pool"]
+        root = self.study.home / "batches" / pool
+        cpu = engine.Worker(root, slot=0, cores=1, memory=4096)
+        folder = root / "workers"
+        for name in ("live", "dead"):
+            engine.save(folder / name, dict(id=name, host=name, slot=1, beat=1))
+        (self.home / "queue").write_text("1 RUNNING\n2 RUNNING\n")
+        original = Path.iterdir
+        with (patch.object(Path, "iterdir", lambda p: iter([p/"live", p/"dead"]) if p == folder else original(p)),
+              patch.object(engine.time, "monotonic", return_value=1000) as clock):
+            cpu._suppliers()
+            clock.return_value += 4 * engine.LEASE
+            engine.save(folder / "live", dict(id="live", host="live", slot=1, beat=2))
+            self.assertIn(1, cpu._present())
+            self.assertEqual(len(cpu._suppliers()), 2)
+
+    def test_takeover_with_orphaned_probe(self):
+        self.commands("echo ok > {o}", 1)
+        batch = self.batch()
+        engine.save(batch / "claims/0.0", {"id": "old"})
+        engine.save(batch / "workers/old", dict(engine._identity(), id="old", left=True))
+        (batch / "results/0").mkdir()
+        engine.work(batch)
+        self.assertEqual(engine.results(batch)["w0"]["status"], "ran")
+
+    def test_claimed_solve_does_not_hold_spare_cores(self):
+        self.commands("touch {o}", 1)
+        self.study.template("gpu", "touch {out}", outputs=["out"], resources={"gpus": 1, "cores": 2})
+        self.study.use("gpu", name="solve")
+        pool = self.study.submit(jobs=2, memory=2048)["pool"]
+        root = self.study.home / "batches" / pool
+        worker = engine.Worker(root, slot=1, cores=2, gpus=1, memory=2048)
+        engine.save(root / "workers/peer", dict(engine._identity(), id="peer", beat=1))
+        engine.save(root / "claims" / f"{worker.index['solve']}.0", {"id": "peer"})
+        with patch.object(worker, "_claim", return_value=False) as claim:
+            worker._dispatch(None, {}, worker.cpus[:1], worker.gpus, 2048)
+            claim.assert_called_once_with("w0")
+
+    def test_positive_idle_keeps_incompatible_worker(self):
+        self.commands("touch {o}", 1, memory=3000)
+        pool = self.study.submit(workers=[CPU, GPU], idle_seconds=1)["pool"]
+        worker = engine.Worker(self.study.home / "batches" / pool, slot=1, cores=1, memory=2048, gpus=1)
+        worker._dispatch(None, {}, worker.cpus, worker.gpus, 2048)
+        self.assertTrue(worker._needed())
+
+    def test_gpu_departure_explained(self):
+        self.commands("touch {o}", 1, memory=3000)
+        self.study.template("gpu", "touch {out}", outputs=["out"], resources={"gpus": 1})
+        self.study.use("gpu", name="solve")
+        pool = self.study.submit("o0", workers=[CPU, GPU])["pool"]
+        self.assertEqual(self.start(2).wait(5), 0)
+        with self.assertRaisesRegex(Error, "GPU job 2 has left"):
+            self.study.add(pool, "solve.out")
+
+    def test_restarting_job_can_take_additions(self):
+        self.commands("touch {o}", 3, gpus=1)
+        pool = self.study.submit("o0", workers=[CPU, GPU])["pool"]
+        beat = self.study.home / "batches" / pool / "workers/old"
+        for n, state in enumerate(("REQUEUE_HOLD", "RUNNING"), 1):
+            engine.save(beat, dict(id="old", host="remote", slot=1, beat=1, left=n == 2, reason="interrupted"))
+            (self.home / "queue").write_text(f"1 RUNNING\n2 {state}\n")
+            report = self.study.collect(pool)[pool]
+            self.assertIn("restart", report["waiting"]["w0"])
+            self.assertEqual(self.study.add(pool, f"o{n}")["state"], "added")
+
+    def test_lost_logs_are_summarized(self):
+        from praxic import text
+        self.commands("echo {n:value} > {o}", 173)
+        pool = self.study.submit()["pool"]
+        report = self.end(pool)
+        self.assertEqual(len(report["logs"]), 173)
+        self.assertLess(len(list(text.collect({pool: report}))), 24)
+
+    def test_drain_memory_or_whole_worker_for_gpu(self):
+        self.commands("touch {o}", 1)
+        self.study.template("gpu", "touch {out}", outputs=["out"], resources={"gpus": 1, "memory": 1024})
+        self.study.use("gpu", name="solve")
+        pool = self.study.submit(nodes=2, memory=2048)["pool"]
+        root = self.study.home / "batches" / pool
+        for nodes, free in ((1, 512), (2, 2048)):
+            worker = engine.Worker(root, slot=0, cores=1, gpus=1, nodes=2, memory=2048)
+            worker.reservations["solve"]["nodes"] = nodes
+            with patch.object(worker, "_claim", return_value=False) as claim:
+                worker._dispatch(None, {"busy": True}, worker.cpus, worker.gpus, free)
+                claim.assert_not_called()
