@@ -52,7 +52,10 @@ def reason_line(reason):
 
 
 def _activity(name, pending):
-    return f"{name} {pending['state']} in batch {pending['batch']}"
+    activity = f"{name} {pending['state']} in batch {pending['batch']}"
+    if pending["state"] in ("finished", "failed", "blocked"):
+        activity += ", awaiting collection"
+    return activity
 
 
 def _problems(problems):
@@ -303,9 +306,10 @@ def submit(r):
     if not r.get("dry_run"):
         yield from plain(r)
         return
+    yield f"Dry run. {r['basis']}"
     yield from plan(r)
     if r["requests"]:
-        yield "Dry run. <POOL> stands for the ID assigned at submission."
+        yield "<POOL> stands for the ID assigned at submission."
     for job in r["requests"]:
         size = job["allocation"]
         memory = f"{size['memory']} MiB" if size["memory"] is not None else "site memory option"

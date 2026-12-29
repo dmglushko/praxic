@@ -158,8 +158,8 @@ Use explicit data names to drop bytes or withdraw or restore data.
 - `praxic plan [NAMES...]` previews commands and work files. `run` reuses
   earlier results and skips downstream work if reruns give identical bytes.
   Use `run NAME --fresh` to force a repeat.
-- `status`, `check`, `plan` and `show` also report queued or running work
-  (`pending`) and the last collected failure with its log (`failures`,
+- `status`, `check`, `plan` and `show` report work queued, running or awaiting
+  collection (`pending`) and the last collected failure with its log (`failures`,
   `last_failure` in `show`). A result can be current while a failed repeat
   is being retried. A successful retry clears the failure. Changed inputs
   or declarations hide it. Work in progress matches by name, so check again
@@ -182,7 +182,7 @@ Use explicit data names to drop bytes or withdraw or restore data.
 ### Find results and compare a sweep
 
 ```bash
-praxic list --state pending     # queued or running, regardless of freshness
+praxic list --state pending     # includes finished work awaiting collection
 praxic list --state 'out of date'
 praxic list --template solve --input panels=160 --name 'solution-*'
 praxic list --template solve --table --field solution:/rise/1
@@ -283,9 +283,9 @@ praxic submit --dry-run --jobs 1 --cores 4 --memory 8192 --minutes 120 --partiti
 praxic collect
 ```
 
-`--dry-run` (`study.submit(..., dry_run=True)`) shows each allocation and
-`sbatch` command from collected results without reserving work or contacting
-Slurm. One worker fills free resources with ready operations. The job above
+`--dry-run` (Python `dry_run=True`) shows allocations and `sbatch` commands
+from collected results without reserving work or contacting Slurm. Real
+submission collects first and may skip or refuse work. The example worker
 can run four independent one-core operations using 2048 MiB each at once.
 
 `submit` reserves work before calling Slurm to prevent duplicates. Workers
@@ -298,7 +298,8 @@ workers vanish three times is reported as failed. Clean stops do not count.
 - `collect POOL` reports `succeeded: true` only once workers have stopped and
   **all operations, including additions**, succeeded. Slurm's `COMPLETED`
   alone is insufficient. Exit codes are `0` for success across all reports,
-  `1` for running, failed, blocked or unfinished work and `2` for a command error.
+  `1` while running or for failed, blocked or unfinished work and `2` for a
+  command error. While running, `unfinished` includes queued and running steps.
 - `praxic status`, also from another terminal, counts the work of local and
   Slurm batches and names failed operations. `--json` lists each operation as
   `queued`, `running`, `finished`, `failed`, `blocked` or `unfinished`. It only

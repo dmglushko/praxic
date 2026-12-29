@@ -198,7 +198,7 @@ def _parser():
             idle_seconds=a.idle_seconds, nodes=a.nodes, partition=a.partition, account=a.account, qos=a.qos,
             constraint=a.constraint, python=a.python, extra=a.extra or ()),
         "Bring results up to date on Slurm", names, idle,
-        arg("--dry-run", action="store_true", help="show the allocation and sbatch arguments without submitting"),
+        arg("--dry-run", action="store_true", help="preview allocation and sbatch arguments from collected results. Real submission collects first"),
         arg("--fresh", action="store_true", help="run named results again, even if current"),
         arg("--jobs", type=int, default=1), arg("--minutes", type=int, default=60),
         *(arg(f"--{k}", type=int) for k in ("cores", "gpus", "nodes")),

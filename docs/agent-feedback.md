@@ -374,3 +374,4 @@ installed `7c4bc26`. Times below are approximate seconds since opening the guide
 | 29 Dec, workflow judge | Locks worked only on one host. Editing during execution kept a successful result stale. Verification created an absent cache. | Retained one-host guidance and separate freshness checks. Verified that inspection leaves the cache absent. |
 | 29 Dec, speed design judge | Wanted to distinguish jobs from devices on a copy. | Job, host and slice records remained visible. |
 | 29 Dec, simulation judge | Changed one population file for a fresh replay. | Only that replay ran and the prior field stayed stable. |
+| 29 Dec, workflow judge | A preview proposed a job that auto-collection skipped. Settled requests matched both actual calls. | Plans and inspections identify finished work awaiting collection. Preview explains why actual submission can differ. |

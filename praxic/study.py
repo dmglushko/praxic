@@ -903,7 +903,8 @@ class Study(Graph):
         slurm.check_extra(allocation.get("extra", ()))
         if dry_run:
             plan = self._plan(*targets, fresh=fresh)
-            report = {"dry_run": True, **self._plan_report(plan), "requests": []}
+            report = {"dry_run": True, **self._plan_report(plan), "requests": [],
+                      "basis": "Collected results only. Actual submission collects first and may skip or refuse work."}
             if plan["run"]:
                 tasks, _, _ = self._tasks(plan, dry_run=True)
                 report["requests"] = slurm.requests(self.home / "batches" / "<POOL>", tasks,
@@ -1210,8 +1211,8 @@ class Study(Graph):
     def _observe(self, report, names, *, progress=None, links=None):
         """Overlay one progress snapshot and matching collected failures on selected results."""
         if progress is None:
-            progress = self.batches.progress()[0]
-        pending = _pending(progress)
+            progress = self.batches.progress()
+        pending = progress.pending
         latest = failures.latest(self.home, report)
         if not (pending or latest):
             return
@@ -1245,7 +1246,7 @@ class Study(Graph):
     def _select(self, template, state, inputs, name, *, table=False):
         if state is None and not table:
             return super()._select(template, state, inputs, name)
-        pending = _pending(self.batches.progress()[0])
+        pending = self.batches.progress().pending
         only = None
         if state in ("pending", "queued", "running"):
             only = {op for op, work in pending.items() if state in ("pending", work["state"])}
@@ -1409,7 +1410,8 @@ class Study(Graph):
         """Where the study stands, and what to do next."""
         bare = [self._brief(row) for name, row in sorted(self.records.data.items())
                 if row["kind"] == "claim" and not row["withdrawn"] and not self.producer(name)]
-        progress, unreadable, pools = self.batches.progress()
+        progress = self.batches.progress()
+        unreadable, pools = progress.unreadable, progress.pools
         check = self._check((), None, progress=progress)
         running = sorted([*pools, *unreadable])
         steps = [f"praxic collect {name}" for name in self.batches.unreported()]
@@ -1454,7 +1456,7 @@ class Study(Graph):
             "study": str(self.root),
             "size": {"data": len(self.names()), "operations": len(self.operations()),
                      "templates": len(self.templates())},
-            "running": running, "pools": pools, "operations": progress, "unreadable": unreadable,
+            "running": running, "pools": pools, "operations": progress.operations, "unreadable": unreadable,
             "check": check, "unsupported_claims": bare, "next": steps,
             **({"warnings": warnings} if warnings else {}),
         }
@@ -1585,12 +1587,6 @@ class Study(Graph):
                     freed += path.stat().st_size
                     path.unlink()
         return {"runs": runs, "bytes": freed}
-
-
-def _pending(progress):
-    return {name: {"batch": batch, "state": state}
-            for batch, operations in progress.items() for name, state in operations.items()
-            if state in ("queued", "running")}
 
 
 def _being_written(path):

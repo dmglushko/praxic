@@ -14,11 +14,19 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from typing import NamedTuple
 
 from ..store import Error, dumps
 from . import engine, failures, slurm
 
 LOCK_TIMEOUT = 2
+
+
+class Progress(NamedTuple):
+    operations: dict
+    unreadable: dict
+    pools: dict
+    pending: dict
 
 
 class Batches:
@@ -116,7 +124,7 @@ class Batches:
 
     def progress(self):
         """Read published files only. A launcher may archive its batch as we look."""
-        progress, unreadable, pools = {}, {}, {}
+        progress, unreadable, pools, pending = {}, {}, {}, {}
         for batch in self.active():
             try:
                 parts = _parts(batch, snapshot=True)
@@ -127,13 +135,20 @@ class Batches:
                     pools[batch.name]["remote_host"] = remote
                 for folder, manifest in parts.items():
                     results = engine.results(folder, manifest)
-                    progress[folder.name] = _operations(folder, manifest, results, active, batch)
+                    states = _operations(folder, manifest, results, active, batch)
+                    progress[folder.name] = states
+                    # A published result can still await import. Once released
+                    # the same name can already be in progress in a later batch.
+                    released = _released(_imported(folder))
+                    for name, state in states.items():
+                        if name not in released and state != "unfinished":
+                            pending[name] = {"batch": folder.name, "state": state}
             except FileNotFoundError:
                 if (batch / "manifest.json").exists():
                     raise
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 unreadable[batch.name] = str(exc)
-        return progress, unreadable, pools
+        return Progress(progress, unreadable, pools, pending)
 
     # Start ------------------------------------------------------------------
 

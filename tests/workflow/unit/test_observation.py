@@ -95,3 +95,33 @@ class Observation(SlurmCase):
         self.assertNotIn("not run", text.render("show", s.show("o0")))
         row, = s.table("work", state="pending", inputs={"n": 1})["rows"]
         self.assertEqual((row["operation"], row["pending"], row["state.o"]), ("w1", "queued", "current"))
+
+    def test_finished_work_and_failures_await_collection_only_once(self):
+        self.commands("test {n:value} = 0 || exit 7; echo ok > {o}", 2)
+        s = self.study
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "echo 11 RUNNING")
+        pool = s.submit("w0")["pool"]
+        added = s.add(pool, "w1")["batch"]
+        batch, = s.batches.active()
+        engine.work(batch)
+        before = set(s.home.rglob("*"))
+        preview = s.submit("o0", dry_run=True)
+        for cmd, report in (("plan", s.plan("o0")), ("submit", preview), ("check", s.check("o0")),
+                            ("status", s.status()), ("show", s.show("o0"))):
+            message = text.render(cmd, report)
+            self.assertIn("awaiting collection", message)
+            self.assertNotIn("Would run", message)
+        self.assertIn("collects first", text.render("submit", preview))
+        self.assertIn("collects first", preview["basis"])
+        self.assertEqual(preview["pending"]["w0"]["state"], "finished")
+        self.assertEqual(s.show("o1")["pending"]["batch"], added)
+        self.assertEqual(s.show("w1")["pending"]["state"], "failed")
+        self.assertEqual(set(s.home.rglob("*")), before)
+        self.assertIsNone(s.run_of("o0"))
+        self.assertFalse(s.collect(pool)[pool]["succeeded"])
+        self.assertNotIn("pending", s.plan())
+        self.assertNotIn("pending", s.show("o0"))
+        self.assertIn("last_failure", s.show("o1"))
+        self.assertTrue(s.check("w0")["current"])
+        self.assertEqual(s.submit("o0", dry_run=True)["requests"], [])

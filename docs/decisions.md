@@ -68,8 +68,11 @@ Two agents had to reconstruct the job request by hand. Build the same
 allocation and argument list for preview and submission, using a placeholder
 for the future pool ID. A dry run uses only collected results. Contacting
 Slurm for a test submission would prevent planning off cluster, and
-auto-collection could acknowledge a failure. Revisit if sites provide
-a reliable way to check their limits without submitting.
+auto-collection could acknowledge a failure. A judge saw a finished
+command in a preview that real submission collected and skipped. Identify
+publications still awaiting collection and state the preview's basis in
+both formats. Revisit if sites provide a reliable way to check limits
+without submitting.
 
 ## R11. Field studies return with the same assignments (2026-12-25)
 
