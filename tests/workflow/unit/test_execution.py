@@ -383,6 +383,11 @@ class FinalReview(EngineCase):
                 runner = json.loads((batch / "claims/0.0").read_text())["runner"]["pid"]
                 os.kill(runner, signal.SIGSTOP)
                 try:
+                    # SIGSTOP can return before the runner thread that waits
+                    # for this command has stopped. It could reap the zombie.
+                    threads = Path(f"/proc/{runner}/task")
+                    self.wait_for(lambda: all(engine._process(t.name)[0] == b"T"
+                                              for t in threads.iterdir()))
                     os.kill(pid, signal.SIGTERM)
                     self.wait_for(lambda: engine._process(pid)[0] == b"Z")
                     worker.terminate()
