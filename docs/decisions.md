@@ -241,6 +241,17 @@ prove that a process has stopped. Open both databases read-only for
 `status` so even the digest cache stays untouched. Revisit with host
 coordination across all writers.
 
+### Publish ownership with the work (2026-12-30)
+
+A delayed directory listing and launcher lookup let a reader report success
+and archive an idle worker's pool. Put the process identity in the manifest.
+Keep batch format 5 because workers need no new settings. For older pools
+refuse changes if neither scheduler nor process ownership is visible. An
+empty directory cannot prove death. Require complete option names because
+`--c` once authorized `--confirm-ended`. Keep the low-level graph out of
+active pool edits and stop read-only edits before storing bytes. Revisit
+when host coordination also covers separate process namespaces.
+
 ## R24. A batch has a lasting outcome (2026-12-27)
 
 Slurm reported success after a command failed and after a worker stopped

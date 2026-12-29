@@ -87,7 +87,7 @@ def _announce(pool, seconds):
 
 def _parser():
     parser = argparse.ArgumentParser(
-        prog="praxic", description="One graph of data and operations for computational research."
+        prog="praxic", allow_abbrev=False, description="One graph of data and operations for computational research."
     )
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--root", default=".", help="directory of the study")
@@ -96,7 +96,7 @@ def _parser():
                                      parser_class=_Command)
 
     def add(name, call, help, *arguments):
-        sub = commands.add_parser(name, help=help, description=help)
+        sub = commands.add_parser(name, allow_abbrev=False, help=help, description=help)
         for flags, options in arguments:
             sub.add_argument(*flags, **options)
         sub.set_defaults(call=call)
@@ -214,7 +214,7 @@ def _parser():
         "Import results. Exit 1 while work remains or if anything failed",
         arg("batch", nargs="?", help="one batch, including a previously collected one"),
         arg("--confirm-ended", action="store_true",
-            help="resolve stale accounting, a lost reply or an unreachable local run only after verifying it ended"))
+            help="only after verifying all work stopped. Can archive a live pool and interrupt its workers"))
     add("cancel", lambda s, a: s.cancel(a.batch), "Stop submitted work", arg("batch"))
     add("check", lambda s, a: s.check(*a.names, levels=a.levels),
         "Say which results are up to date, and why not. Exits with 1 if any is not", names, levels)
@@ -347,7 +347,7 @@ def main(argv=None):
             return 0
     batches = None
     try:
-        read_only = args.command in ("status", "plan", "check", "list", "show") or (
+        read_only = args.command in ("status", "plan", "check", "list", "show", "verify") or (
             args.command == "submit" and args.dry_run)
         with open_study(args.root, create=args.command == "init", read_only=read_only) as study:
             batches, study.batches.defer = study.batches, True

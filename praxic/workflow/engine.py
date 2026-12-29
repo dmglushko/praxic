@@ -96,9 +96,9 @@ def create(home, tasks, reuse, *, folder=None, local=False, **extra):
     for part in ("claims", "results", "workers", "logs", "work"):
         (folder / part).mkdir(exist_ok=True)
     if local:
-        # A collector on another host may not see the study lock. Publish
-        # the owner before the manifest makes this pool visible to clients.
-        register_launcher(folder)
+        # Readers can see the manifest before any entry under workers/.
+        extra["owner"] = _identity()
+        register_launcher(folder)  # also visible to earlier format 5 readers
     # A list, because the order matters and JSON objects are written sorted.
     # Raise the format with any new setting, so a worker that would ignore it stops.
     manifest = {"format": BATCH_FORMAT, "commands": tasks, "reuse": reuse, **extra}
@@ -297,8 +297,8 @@ def _wait_for_cleanup(pid):
         os.close(fd)
 
 
-def busy(batch, *, collecting=False):
-    return bool(_active(batch, collecting=collecting))
+def busy(batch, **options):
+    return bool(_active(batch, **options))
 
 
 def runner_note(batch):
@@ -317,44 +317,66 @@ def _registrations(batch):
         except FileNotFoundError:
             continue  # the launcher can leave during a read-only status poll
         except ValueError:
-            if path.name == "launcher":
-                raise
             # Heartbeats are atomically replaced, so an incomplete file
             # is crash debris, never a writer in the middle of an update.
             continue
         yield path, worker
 
 
-def remote_host(batch):
-    """A local run on another host cannot be checked in our /proc or through Slurm."""
-    if (batch / "jobs.json").exists():
+class UnknownOwner(Error):
+    """The visible files cannot establish who owns this pool."""
+
+
+def _owner(batch, manifest=None):
+    """A local owner, or None for a Slurm pool. Never infer death from a missing file."""
+    if manifest is None:
+        manifest = load(batch)
+    if "owner" in manifest:
+        owner = manifest["owner"]
+    elif (batch / "jobs.json").exists() or (batch / "submitting.json").exists():
         return None
-    try:
-        # A cached directory listing can miss an existing launcher.
-        launcher = json.loads((batch / "workers" / "launcher").read_bytes())
-    except FileNotFoundError:
-        pass
     else:
-        if launcher["host"] != platform.node():
-            return launcher["host"]
-    try:
-        for _, worker in _registrations(batch):
-            if not worker.get("left") and worker["host"] != platform.node():
-                return worker["host"]
-    except FileNotFoundError:
-        if (batch / "manifest.json").exists():
-            raise
+        # Earlier format 5 pools stored ownership separately.
+        try:
+            owner = json.loads((batch / "workers" / "launcher").read_bytes())
+        except (FileNotFoundError, ValueError):
+            owner = None
+    if (isinstance(owner, dict) and isinstance(owner.get("host"), str) and owner["host"]
+            and type(owner.get("pid")) is int and owner["pid"] > 0
+            and type(owner.get("start_ticks")) is int):
+        return owner
+    # A worker can still be visible when the launcher entry is delayed.
+    workers = [worker for path, worker in _registrations(batch) if path.name != "launcher"]
+    for worker in workers:
+        if not worker.get("left") and worker["host"] != platform.node():
+            return worker
+    for worker in workers:
+        if worker["host"] == platform.node() and "pid" in worker and "start_ticks" in worker:
+            return worker
+    raise UnknownOwner(f"Cannot verify the owner of pool {batch.name}. Retry when its files are visible. "
+                       f"Only after verifying all work has stopped, use praxic collect {batch.name} --confirm-ended")
+
+
+def remote_host(batch, manifest=None):
+    """A local run on another host cannot be checked in our /proc or through Slurm."""
+    owner = _owner(batch, manifest)
+    if owner and owner["host"] != platform.node():
+        return owner["host"]
     return None
 
 
-def _active(batch, *, collecting=False):
-    """Look for a live process here, after the caller has checked for other hosts."""
-    launcher = None
+def _active(batch, *, collecting=False, confirmed=False, manifest=None):
+    """Check the launcher directly, and also wait for any runner still cleaning up."""
+    try:
+        owner = _owner(batch, manifest)
+    except UnknownOwner:
+        if not confirmed:
+            raise
+        owner = None
+    launcher = owner if (owner and owner["host"] == platform.node() and not owner.get("left")
+                         and _running(owner) and not (batch / "ended").exists()) else None
     for path, worker in _registrations(Path(batch)):
-        if _alive_here(worker):
-            if path.name == "launcher":
-                launcher = worker
-                continue
+        if path.name != "launcher" and _alive_here(worker):
             if collecting and "runner" in worker and not _running(worker):
                 _wait_for_cleanup(worker["runner"]["pid"])
                 if not _alive_here(worker):
@@ -993,7 +1015,7 @@ def work(batch, *, announce=None, **options):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Work on a batch until nothing is left.")
+    parser = argparse.ArgumentParser(allow_abbrev=False, description="Work on a batch until nothing is left.")
     parser.add_argument("batch", type=Path)
     for name in ("cores", "memory", "gpus", "nodes", "walltime"):
         parser.add_argument(f"--{name}", type=int, default=1 if name == "nodes" else None)

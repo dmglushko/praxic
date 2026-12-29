@@ -108,6 +108,7 @@ def _attempts(r, limit=None):
 
 def status(r):
     yield f"{r['study']}: " + ", ".join(f"{n} {k}" for k, n in r["size"].items())
+    yield from _warnings(r)
     for batch, reason in r["unreadable"].items():
         yield f"Batch {batch} is unreadable: {reason}"
     for pool, info in r["pools"].items():

@@ -10,6 +10,7 @@ import os
 import re
 import time
 from collections import defaultdict
+from contextlib import contextmanager
 from difflib import get_close_matches
 from fnmatch import fnmatchcase
 from graphlib import CycleError, TopologicalSorter
@@ -70,9 +71,23 @@ class Graph:
             raise Error(f"No study in {self.root}. Create one with: praxic init")
         self.blobs = Blobs(self.home / "blobs")
         self.records = Records(path, read_only=read_only)
-        self.edit, self.looking = self.records.edit, self.records.looking
+        self.read_only = read_only
+        self.looking = self.records.looking
         self.digests = Digests(self.home / "digests.db", create=create, read_only=read_only)
         self._specs = {}  # {command: the same, parsed}
+
+    @contextmanager
+    def edit(self, *, pretend=False):
+        if self.read_only:
+            raise Error("This study was opened read-only")
+        if not self.records.db.in_transaction:
+            self._check_edit()
+        with self.records.edit(pretend=pretend):
+            yield
+
+    def _check_edit(self):
+        if any((self.home / "batches").glob("*/manifest.json")):
+            raise Error("This study has active pools. Use open_study to coordinate edits with workers")
 
     def close(self):
         self.records.db.close()

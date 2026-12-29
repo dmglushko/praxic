@@ -358,7 +358,8 @@ class CommandLine(StudyCase):
         self.assertTrue(live["running"])
         self.assertNotIn("archive", live)
         owner.unlink()
-        ended = self.call("collect", code=1)[batch.name]
+        self.assertIn("owner", self.call("collect", code=2)["error"])
+        ended = self.call("collect", batch.name, "--confirm-ended", code=1)[batch.name]
         self.assertFalse(ended["running"])
         self.assertEqual(ended["unfinished"], ["solve4"])
         self.assertEqual(self.call("run")["ran"], ["solve4"])

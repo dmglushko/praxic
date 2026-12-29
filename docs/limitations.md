@@ -87,15 +87,19 @@ limits on CPUs, memory and concurrent jobs per user.
   Praxic refuses edits and batch changes when it sees a local run on another
   host, but two writers can start before either sees the other. This also
   applies to two login nodes. Use `status` or open with `read_only=True`
-  elsewhere. Retry after a write if the read fails. Manage a local pool on
-  its original host. If that host is gone, verify that its processes have
+  elsewhere. Retry after a write if the read fails. Use `open_study` for
+  edits during a run. Manage local pools on the original host and in the
+  same process namespace. Identical host names with different views of
+  running processes can make a live process appear to have exited. If the host is
+  gone, verify that its processes have
   stopped before using `collect POOL --confirm-ended`.
 
 ## Running work
 
-- **Batch format 5** records individual imports and delivered failures. Finish active
-  batches and collect outstanding reports with the version that submitted
-  them before updating. Old notices inside archives are no longer scanned.
+- **Batch format 5** records individual imports and delivered failures. Earlier
+  format 5 batches still work. If the owner is invisible, retry after files
+  appear. Recover only after verifying termination. Drain older formats and
+  collect notices with their original version before switching.
 - **Progress is a snapshot.** A remote claim looks live for up to one
   heartbeat lease after a worker disappears. Clock skew and delayed listings
   can affect it. Poll `collect BATCH` on the submitting host for scheduler state. The final check for

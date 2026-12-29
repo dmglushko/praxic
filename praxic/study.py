@@ -162,18 +162,11 @@ class Study(Graph):
 
     def __init__(self, root, *, create=False, read_only=False):
         super().__init__(root, create=create, read_only=read_only)
-        self.read_only = read_only
         self.batches = Batches(self.home)
-        self.edit = self._edit
 
-    @contextmanager
-    def _edit(self, *, pretend=False):
-        if self.read_only:
-            raise Error("This study was opened read-only")
-        if not self.records.db.in_transaction and not self.batches.locked:
+    def _check_edit(self):
+        if not self.batches.locked:
             self.batches.check_host()
-        with self.records.edit(pretend=pretend):
-            yield
 
     # Execute ----------------------------------------------------------------
 
@@ -1421,10 +1414,15 @@ class Study(Graph):
         running = sorted([*pools, *unreadable])
         steps = [f"praxic collect {name}" for name in self.batches.unreported()]
         remote = {name: info["remote_host"] for name, info in pools.items() if "remote_host" in info}
+        warnings = []
         if remote:
+            warnings.append("Remote progress may lag. Delayed files or a recent worker exit can make "
+                            "queued and running counts inaccurate. Verify on the host running the pool.")
             steps = [f"manage local pool {name} on {host}. Process status cannot be verified here"
                      for name, host in remote.items()]
-        elif running and not unreadable:
+        elif unreadable:
+            steps = ["Retry status when all pool files are visible"]
+        elif running:
             steps.append("praxic collect")
         proofs = {}  # what a run cannot bring up to date
         for name, entry in check["problems"].items():
@@ -1458,6 +1456,7 @@ class Study(Graph):
                      "templates": len(self.templates())},
             "running": running, "pools": pools, "operations": progress, "unreadable": unreadable,
             "check": check, "unsupported_claims": bare, "next": steps,
+            **({"warnings": warnings} if warnings else {}),
         }
 
     def compare(self, a, b):

@@ -82,12 +82,14 @@ class Polling(SlurmCase):
                 yield entry
 
         with mock.patch.object(Path, "iterdir", leaving):
-            self.assertEqual(self.study.status()["operations"][batch.name], {"w0": "unfinished"})
+            self.assertEqual(self.study.status()["operations"][batch.name], {"w0": "queued"})
+        self.assertIn("owner", self.study.status()["unreadable"][batch.name])
         self.assertFalse(launcher.exists())
 
     def test_status_lists_old_format_alongside_readable_batch(self):
         self.commands("echo ok > {o}", 2)
         old, current = [self.study._batch(self.study._plan(t)) for t in ("o0", "o1")]
+        engine.register_launcher(current)
         path = old / "manifest.json"
         path.write_text(json.dumps({**json.loads(path.read_text()), "format": engine.BATCH_FORMAT - 1}))
         status = self.study.status()
@@ -188,7 +190,7 @@ class Polling(SlurmCase):
         self.commands("echo hi > {o}", 1)
         batch = self.batch()
         with mock.patch.object(Path, "rename", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-            self.study.collect()
+            self.study.collect(batch.name, confirm_ended=True)
         engine.work(batch)
         self.assertEqual(self.study.collect()[batch.name]["ran"], ["w0"])
         self.assertEqual(self.study.collect(), {})

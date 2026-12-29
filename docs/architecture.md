@@ -121,14 +121,17 @@ On the submitting host, a file lock in the study covers changes to the set of
 batches. A submitter locks its manifest before releasing the study lock.
 While it waits for Slurm, collectors may import results but cannot recover
 IDs or archive that batch. Process exit releases the manifest lock. A local launcher
-registers its PID and Linux process start time before publishing the manifest
-and reacquires the lock to import. A runner still cleaning up after a dead
+publishes its host, PID and Linux process start time in the manifest
+and reacquires the lock to import. If import fails, an `ended` marker lets
+the same process collect again. A runner still cleaning up after a dead
 worker keeps the batch active. Collection checks again after up to 250 ms.
 An exited process on this host no longer owns its batch, even before its
 parent reaps it or after the kernel reuses its PID. For a local pool on
 another host, the launcher stays visible through the final archive rename.
-An observed foreign launcher or worker blocks study edits and batch changes
-until the owner finishes or a caller explicitly confirms the pool ended.
+A foreign or unknown owner blocks edits and batch changes until the owner
+finishes or a caller explicitly confirms the pool ended. For earlier
+format 5 pools, look for Slurm registration, a launcher or worker identity.
+An empty listing cannot establish that a local pool ended.
 The modification time of a remote heartbeat informs progress only. It
 cannot justify archiving a pool. This check cannot serialize writers on
 different hosts that have yet to publish their presence.

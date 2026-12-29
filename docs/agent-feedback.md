@@ -357,3 +357,20 @@ installed `7c4bc26`. Times below are approximate seconds since opening the guide
 | 29 Dec, simulation merge worker | Looked for build provenance. The compiler example and explanation of current declarations showed why to retain old sources and name new replays separately. | Kept integration checks separate from the replay graph. |
 | 29 Dec, speed manager | Expected setup and cluster instructions. The guide also described distinct repeats, GPU provenance and preserving build evidence. | Passed these points to the worker. |
 | 29 Dec, speed worker | Looked for run and submit syntax. Learned how to handle wrapped binaries, copied graphs and additions. | Chose an archived source, a binary output and distinct repeat inputs. |
+
+### Independent checks and recovery
+
+| Date and role | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 29 Dec, simulation judge | Moved the study and traced three results back to the build. | All 81 names were current and the score trace matched byte for byte. |
+| 29 Dec, simulation judge | Checked renamed evidence without replacing files. | All 13 exports matched. |
+| 29 Dec, workflow judge | Compared a study and four archived reports across versions. | The answers matched and reads preserved the archives. |
+| 29 Dec, workflow judge | Observed a remote chain and recovered a killed pool despite delayed result listings. | Kept the finished result and reported both gaps. Remote status now warns that progress can lag. |
+| 29 Dec, workflow judge | A new addition failed under older workers despite scheduler success. | The pool reported failure, the child was blocked and independent work survived. |
+| 29 Dec, workflow judge | A shortened override archived a live copy. Direct graph edits bypassed study checks. | Require full option names and use `open_study` to edit during a run. Reject read-only changes before writing blobs. |
+| 29 Dec, simulation judge | Changed one folder member and intent for two fresh replays. | Both ran without recompiling. Earlier material stayed intact. |
+| 29 Dec, speed code judge | Reviewed a transferred study without cluster access. | All 20 exports matched and traces identified historical assumptions. |
+| 29 Dec, workflow judge | Delayed launcher and directory lookups let collection report success and archive a live pool. | Reproduced at startup and while idle. Publish ownership in the manifest and require positive evidence before recovery. |
+| 29 Dec, workflow judge | Locks worked only on one host. Editing during execution kept a successful result stale. Verification created an absent cache. | Retained one-host guidance and separate freshness checks. Verified that inspection leaves the cache absent. |
+| 29 Dec, speed design judge | Wanted to distinguish jobs from devices on a copy. | Job, host and slice records remained visible. |
+| 29 Dec, simulation judge | Changed one population file for a fresh replay. | Only that replay ran and the prior field stayed stable. |

@@ -1,7 +1,7 @@
 # Guide
 
 `praxic guide` prints this page and `praxic COMMAND --help` lists options.
-Commands print short text, or complete JSON with `praxic --json COMMAND`.
+Use full option names. Get complete JSON with `praxic --json COMMAND`.
 Python mirrors the CLI via `praxic.open_study(directory)`.
 Inspect `praxic.Study.public_methods` for the supported Python calls. Other
 attributes such as `records`, `bind` and `producer` are internal.
@@ -317,8 +317,9 @@ workers vanish three times is reported as failed. Clean stops do not count.
 - Compute nodes need the same shared path. **Change a study from one host at
   a time.** Locks may be local. Manage a `run` on the host that started it,
   even inside an allocation. Elsewhere use `status` or
-  `praxic.open_study(".", read_only=True)`. Only if that host is gone and
-  you verified the run stopped, use `collect POOL --confirm-ended`.
+  `praxic.open_study(".", read_only=True)`. Remote progress can lag. If the
+  owner is unknown, retry when files are visible. Only after verifying all
+  work stopped, use `collect POOL --confirm-ended`. It can archive a live pool.
 - Each job requests one task per node with enough cores, GPUs, and host memory
   for the largest operation (default 2048 MiB/CPU). Pass `--cores`, `--memory`
   (MiB per node), or `--extra=--exclusive` to `submit`. Multi-rank/node

@@ -37,22 +37,23 @@ class Batches:
         """Check before recovery or import. The study lock may be local to this host."""
         if pools is None:
             pools = self.active()
-        remote = {}
+        blocked = {}
         for pool in pools:
             try:
                 if host := engine.remote_host(pool):
-                    remote[pool.name] = host
+                    blocked[pool.name] = (
+                        f"Cannot check local pool {pool.name} from here. Manage it on {host}. "
+                        f"Use praxic status to inspect it. Only after verifying the run has "
+                        f"stopped on {host}, use praxic collect {pool.name} --confirm-ended")
+            except engine.UnknownOwner as exc:
+                blocked[pool.name] = str(exc)
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 raise Error(f"Cannot verify the workers of pool {pool.name}: {exc}") from None
-        if confirmed in remote:
-            # Recover only the named pool. Another stranded run may need
-            # separate confirmation, even if it was on the same host.
+        if confirmed in blocked:
+            # Confirmation only releases the named pool.
             return [pool for pool in pools if pool.name == confirmed]
-        if remote:
-            name, host = next(iter(remote.items()))
-            raise Error(f"Cannot check local pool {name} from here. Manage it on {host}. "
-                        f"Use praxic status to inspect it. Only after verifying the run has "
-                        f"stopped on {host}, use praxic collect {name} --confirm-ended")
+        if blocked:
+            raise Error(next(iter(blocked.values())))
         return pools
 
     @contextmanager
@@ -119,8 +120,8 @@ class Batches:
         for batch in self.active():
             try:
                 parts = _parts(batch, snapshot=True)
-                remote = engine.remote_host(batch)
-                active = bool(remote) or (batch / "jobs.json").exists() or engine.busy(batch)
+                remote = engine.remote_host(batch, parts[batch])
+                active = bool(remote) or (batch / "jobs.json").exists() or engine.busy(batch, manifest=parts[batch])
                 pools[batch.name] = _state(batch, parts)
                 if remote:
                     pools[batch.name]["remote_host"] = remote
@@ -257,7 +258,9 @@ class Batches:
                 raise Error(f"{exc}. Already submitted {', '.join(known)}. "
                             f"Run praxic collect {batch.name}") from None
             if not known and not (batch / "submitting.json").exists() and not (batch / "cancel").exists():
-                with self.lock(wait=True):
+                # This submitter still holds the manifest lock and knows
+                # that its request failed before a job could start.
+                with self.lock(wait=True, confirmed=batch.name):
                     self._discard(batch)
             raise
 
@@ -347,7 +350,9 @@ class Batches:
             report = _pool_report(batch, _parts(batch), bring_in, False)
             self._archive(batch, report)
         except BaseException:
-            (batch / "workers" / "launcher").unlink(missing_ok=True)
+            # A Python caller can outlive a failed import. Its worker has
+            # already stopped even though the recorded PID is still live.
+            (batch / "ended").touch()
             raise
         return report
 
@@ -425,7 +430,8 @@ class Batches:
             raise self._interrupted(reports, exc) from None
         for batch, (live, pending, ended) in statuses.items():
             try:
-                running = batch in submitting or bool(live or pending) or engine.busy(batch, collecting=True)
+                running = batch in submitting or bool(live or pending) or engine.busy(
+                    batch, collecting=True, confirmed=confirm_ended, manifest=batches[batch][batch])
                 if confirm_ended and running:
                     raise Error(f"Batch {batch.name} still has active or unconfirmed jobs.{engine.runner_note(batch)}")
                 report = _pool_report(batch, batches[batch], bring_in, running,
