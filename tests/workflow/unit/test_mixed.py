@@ -3,6 +3,7 @@
 import json
 import os
 import select
+import shlex
 import subprocess
 import sys
 import time
@@ -60,7 +61,7 @@ def hold(path, value, **kw):
     return publish(path, value, **kw)
 engine._publish = hold
 engine.main()
-""", *Path(args[-1]).read_text().split("praxic.workflow ")[1].split()]
+""", *shlex.split(Path(args[-1]).read_text().split("praxic.workflow ")[1])]
         p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              env={**os.environ, "PYTHONPATH": str(SOURCE), "SLURM_JOB_ID": str(n)})
         self.addCleanup(p.stdin.close)
@@ -84,7 +85,7 @@ engine.main()
         pool = self.study.submit("post", workers=[CPU, GPU], idle_seconds=60)["pool"]
         gpu = self.start(2)
         root = self.study.home / "batches" / pool
-        self.wait_for(lambda: any((root / "workers").glob("[^.]*")))
+        self.wait_for(lambda: any((root / "workers").glob("[!.]*")))
         self.study.close_pool(pool)
         cpu = self.start(1)
         for job in (cpu, gpu):
@@ -226,3 +227,44 @@ echo 1
         with self.assertRaisesRegex(Error, "gpus"):
             self.study.add(pool, "o1")
         self.assertIn("interrupted", self.end(pool)["waiting"]["w0"])
+
+    def test_departure_beats_staged_add_then_gpu_add_succeeds(self):
+        self.commands("echo {n:value} > {o}", 2, gpus=1)
+        self.study.template("cpu", "touch {out}", outputs=["out"], resources={"memory": 3000})
+        self.study.use("cpu", name="prepare")
+        pool = self.study.submit("o0", workers=[CPU, GPU])["pool"]
+        cpu = self.start(1, pause=True)
+        self.assertTrue(select.select([cpu.stdout], [], [], 10)[0])
+        self.assertEqual(cpu.stdout.readline(), b"leaving\n")
+        admit = self.study.batches.admit
+
+        def leave_first(*args, **kwargs):
+            cpu.stdin.write(b"go\n")
+            cpu.stdin.flush()
+            self.assertEqual(cpu.wait(10), 0)
+            return admit(*args, **kwargs)
+
+        with patch.object(self.study.batches, "admit", leave_first):
+            with self.assertRaisesRegex(Error, "left.*Retry"):
+                self.study.add(pool, "prepare.out")
+        added = self.study.add(pool, "o1")["batch"]
+        self.assertEqual(self.start(2).wait(10), 0)
+        self.assertEqual(list(self.end(pool)["additions"]), [added])
+
+    def test_undersized_job_reports_join_error(self):
+        self.commands("touch {o}", 1, gpus=1)
+        pool = self.study.submit(workers=[CPU, GPU])["pool"]
+        with patch.dict(os.environ, CUDA_VISIBLE_DEVICES="-1"):
+            self.assertNotEqual(self.start(2).wait(10), 0)
+        self.assertIn("Expected 1 GPUs", self.end(pool)["waiting"]["w0"])
+
+    def test_idle_cpu_does_not_close_pending_gpu_for_everyone(self):
+        self.commands("echo {n:value} > {o}", 1, memory=3000)
+        self.study.template("gpu", "touch {out}", outputs=["out"], resources={"gpus": 1})
+        self.study.use("gpu", name="solve")
+        pool = self.study.submit("o0", workers=[CPU, GPU])["pool"]
+        self.assertEqual(self.start(1).wait(10), 0)
+        added = self.study.add(pool, "solve.out")["batch"]
+        self.assertEqual(self.start(2).wait(10), 0)
+        self.assertTrue(self.study.status()["pools"][pool]["closed"])
+        self.assertEqual(self.end(pool)["additions"][added]["ran"], ["solve"])
