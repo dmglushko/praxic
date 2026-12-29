@@ -1,0 +1,146 @@
+"""Private Slurm queue with manually started job scripts and pipe barriers."""
+
+import os
+import select
+import subprocess
+import sys
+import time
+from unittest.mock import patch
+
+from praxic import Error
+from praxic.workflow import engine
+from tests.workflow.helpers import SOURCE, SlurmCase
+
+CPU = dict(cores=1, memory=4096, partition="cpu", extra=["--exclusive"])
+GPU = dict(cores=1, memory=2048, gpus=1, minutes=5, partition="gpu", account="lab")
+
+
+class Mixed(SlurmCase):
+    def setUp(self):
+        super().setUp()
+        self.script("sbatch", f"""
+cd {self.home}
+n=$(($(ls *.args 2>/dev/null | wc -l)+1))
+printf '%s\\n' "$@" > "$n.args"
+echo "$n PENDING" >> queue
+echo "$n"
+""")
+        self.script("squeue", f"cat {self.home}/queue")
+        env = patch.dict(os.environ, CUDA_VISIBLE_DEVICES="7")
+        env.start()
+        self.addCleanup(env.stop)
+
+    def script(self, name, body):
+        (self.home / name).write_text("#!/bin/sh\n" + body)
+
+    def chain(self):
+        for name, parent, resources in [
+            ("mesh", None, {"memory": 3000}), ("solve", "mesh", {"gpus": 1}),
+            ("post", "solve", {"memory": 3000}),
+        ]:
+            cmd = ("cat {src:path} > {out}" if parent else "echo mesh > {out}")
+            self.study.template(name, ["sh", "-c", cmd + "; echo $CUDA_VISIBLE_DEVICES >> {out}"],
+                                outputs=["out"], resources=resources)
+            self.study.use(name, name="do-" + name, inputs={"src": parent} if parent else {}, outputs={"out": name})
+
+    def start(self, n, *, pause=False):
+        args = (self.home / f"{n}.args").read_text().splitlines()
+        command = ["sh", args[-1]]
+        if pause:
+            command = [sys.executable, "-c", """
+import sys
+from praxic.workflow import engine
+publish = engine._publish
+def hold(path, value, **kw):
+    if path.parent.name == 'entries':
+        print('leaving', flush=True)
+        input()
+    return publish(path, value, **kw)
+engine._publish = hold
+engine.main()
+""", *open(args[-1]).read().split("praxic.workflow ")[1].split()]
+        p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             env={**os.environ, "PYTHONPATH": str(SOURCE), "SLURM_JOB_ID": str(n)})
+        self.addCleanup(p.stdin.close)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait, 10)
+        self.addCleanup(p.kill)
+        return p
+
+    def wait_for(self, condition):
+        until = time.monotonic() + 10
+        while not condition():
+            self.assertLess(time.monotonic(), until)
+            os.sched_yield()
+
+    def end(self, pool):
+        (self.home / "queue").write_text("")
+        return self.study.collect(pool)[pool]
+
+    def test_reverse_start_and_close_keep_both_descendants(self):
+        self.chain()
+        pool = self.study.submit("post", workers=[CPU, GPU], idle_seconds=60)["pool"]
+        gpu = self.start(2)
+        root = self.study.home / "batches" / pool
+        self.wait_for(lambda: any((root / "workers").glob("[^.]*")))
+        self.study.close_pool(pool)
+        cpu = self.start(1)
+        for job in (cpu, gpu):
+            self.assertEqual(job.wait(10), 0)
+        report = self.end(pool)
+        self.assertEqual(report["ran"], ["do-mesh", "do-solve", "do-post"])
+        self.assertEqual(self.study.read("post"), b"mesh\n-1\n7\n-1\n")
+        self.assertIn("--exclusive", (self.home / "1.args").read_text())
+        for flag in ("--account=lab", "--partition=gpu", "--time=5", "--gpus-per-node=1"):
+            self.assertIn(flag, (self.home / "2.args").read_text())
+
+    def test_never_started_and_partial_refusal(self):
+        self.commands("echo ok > {o}", 1, gpus=1)
+        self.script("sbatch", """
+case "$*" in *--partition=gpu*) echo 'sbatch: error: No such partition' >&2; exit 1;; esac
+echo 1
+""")
+        with self.assertRaisesRegex(Error, "Already submitted"):
+            self.study.submit(workers=[CPU, GPU])
+        root, = engine.batches(self.study.home)
+        (self.home / "queue").write_text("1 PENDING\n")
+        with self.assertRaisesRegex(Error, "still working"):
+            self.study.submit()
+        report = self.end(root.name)
+        self.assertIn("refused", report["waiting"]["w0"])
+        self.assertEqual(report["unfinished"], ["w0"])
+        self.assertEqual(self.study.collect(root.name)[root.name], report)
+
+    def test_add_wins_then_departure_wins(self):
+        self.commands("echo {n:value} > {o}", 2, memory=3000)
+        self.study.template("gpu", "touch {out}", outputs=["out"], resources={"gpus": 1})
+        self.study.use("gpu", name="solve")
+        pool = self.study.submit("solve.out", workers=[CPU, GPU])["pool"]
+        cpu = self.start(1, pause=True)
+        self.assertTrue(select.select([cpu.stdout], [], [], 10)[0])
+        self.assertEqual(cpu.stdout.readline(), b"leaving\n")
+        added = self.study.add(pool, "o0")["batch"]
+        cpu.stdin.write(b"go\ngo\n")
+        cpu.stdin.flush()
+        self.assertEqual(cpu.wait(10), 0)
+        with self.assertRaisesRegex(Error, "memory"):
+            self.study.add(pool, "o1")
+        self.assertIn("solve", self.study.status()["pools"][pool]["waiting"])
+        self.assertEqual(self.start(2).wait(10), 0)
+        self.assertEqual(self.end(pool)["additions"][added]["ran"], ["w0"])
+
+    def test_gpu_loss_while_claimed(self):
+        self.commands(f"if mkdir {self.home}/first; then sleep 120; fi; echo yes > {{o}}", 1, gpus=1)
+        pool = self.study.submit(workers=[CPU, dict(GPU, jobs=2)])["pool"]
+        first = self.start(2)
+        self.wait_for(lambda: (self.home / "first").exists())
+        first.kill()
+        first.wait(10)
+        self.assertEqual(self.start(3).wait(10), 0)
+        self.assertEqual(self.end(pool)["ran"], ["w0"])
+
+    def test_needs_one_fit(self):
+        self.commands("touch {o}", 1, gpus=1, memory=3000)
+        with self.assertRaisesRegex(Error, "gpus.*memory"):
+            self.study.submit(workers=[CPU, GPU])
+        self.assertFalse((self.home / "1.args").exists())
