@@ -33,7 +33,7 @@ from ..graph.records import exact
 from ..store import Blobs, Error, argument, digest, dumps, hash_file
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
-BATCH_FORMAT = 2
+BATCH_FORMAT = 3
 LEASE = 60  # seconds without a heartbeat before others take over
 POLL = 0.5  # seconds between checks for other workers' results and claims
 IDLE = 120  # seconds a spare worker waits for commands that others may release
@@ -520,7 +520,7 @@ class Worker:
                 stdout=sink, stderr=subprocess.STDOUT, start_new_session=True,
             )
             late, peak = self._wait(process, start + need["seconds"])
-        seconds = round(time.monotonic() - start, 3)
+        seconds = time.monotonic() - start
         problem = None
         if late:
             problem = f"Still running after its limit of {need['seconds']} seconds"
@@ -535,15 +535,12 @@ class Worker:
                 if not (folder / target).is_file():
                     problem = f"Missing output {port!r}. Expected file {target!r}"
                     break
-        if problem:
-            with log.open("rb") as source:
-                source.seek(max(0, log.stat().st_size - LOG_TAIL))
-                tail = source.read().decode(errors="replace")
-            return {"status": "failed", "error": problem, "log": tail}
-        made = {port: self.blobs.put_file(folder / f) for port, f in task["outputs"].items()}
         facts = {
             **({"env": {k: environment[k] for k in task["env"]}} if task.get("env") else {}),
             "host": platform.node(),
+            "returncode": process.returncode,
+            "log_file": str(log.relative_to(self.batch)),
+            "ranks": need["ranks"],
             "cpu": _cpu_model(),
             "cores": cores,
             "program": {"path": task["program"], "digest": checksum},
@@ -558,6 +555,12 @@ class Worker:
             **({"job_id": os.environ["SLURM_JOB_ID"]} if "SLURM_JOB_ID" in os.environ else {}),
             **({"nodes": need["nodes"]} if need["nodes"] > 1 else {}),
         }
+        if problem:
+            with log.open("rb") as source:
+                source.seek(max(0, log.stat().st_size - LOG_TAIL))
+                tail = source.read().decode(errors="replace")
+            return {"status": "failed", "error": problem, "log": tail, "facts": facts}
+        made = {port: self.blobs.put_file(folder / f) for port, f in task["outputs"].items()}
         return {"status": "ran", "inputs": inputs, "outputs": made, "facts": facts}
 
     def _path(self, program):
@@ -586,7 +589,7 @@ class Worker:
                         raise _Stopped
                     left = limit - time.monotonic()
                     if left <= 0:
-                        return True, None
+                        return True, _kill_and_measure(process)
                     wait = min(left, 0.05 if stop_fd is None else 0.2)
                     ready = {fd for fd, _ in poller.poll(max(1, math.ceil(wait * 1000)))}
                     if pidfd in ready:
@@ -597,7 +600,7 @@ class Worker:
                     if self.stop:
                         raise _Stopped
                     if time.monotonic() >= limit:
-                        return True, None
+                        return True, _kill_and_measure(process)
             while True:
                 done, status, usage = os.wait4(process.pid, os.WNOHANG)
                 if done:
@@ -606,7 +609,7 @@ class Worker:
                 if self.stop:
                     raise _Stopped
                 if time.monotonic() > limit:
-                    return True, None
+                    return True, _kill_and_measure(process)
                 time.sleep(pause)
                 pause = min(2 * pause, 0.05)
         finally:
@@ -644,6 +647,16 @@ class Worker:
         with self.lock:
             self.digests[real] = value
         return value
+
+
+def _kill_and_measure(process):
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    _, status, usage = os.wait4(process.pid, 0)
+    process.returncode = os.waitstatus_to_exitcode(status)
+    return round(usage.ru_maxrss / 1024, 1)
 
 
 def _cpu_model():

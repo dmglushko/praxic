@@ -904,6 +904,8 @@ class Study(Graph):
                     report[kind].append(name)
                 continue
             task, result = manifest["tasks"][name], results.get(name)
+            if result and "facts" in result:
+                report.setdefault("executions", {})[name] = result["facts"]
             if result is None:
                 report["unfinished"].append(name)
             elif result["status"] == "blocked":

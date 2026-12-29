@@ -93,13 +93,10 @@ class Batches:
         return [f"Batch {name}: {warning}" for name, r in reports.items() for warning in r.get("warnings", [])]
 
     def finish_local(self, batch, launcher, bring_in):
-        """Import what a local worker did. Only problems leave an archive."""
+        """Import what a local worker did. Keep its logs with the report."""
         launcher.unlink()
         report = bring_in(batch)
-        if report["failed"] or report["unfinished"]:
-            self._archive(batch, report)
-        else:
-            shutil.rmtree(batch)
+        self._archive(batch, report)
         return report
 
     def _collect_one(self, bring_in, name, confirm_ended):
