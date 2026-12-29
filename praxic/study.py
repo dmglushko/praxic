@@ -937,9 +937,14 @@ class Study(Graph):
                 self._warn_gpu_reuse(report, partition, (k for k in plan["goals"] if k in plan["available"]))
                 if not plan["run"]:
                     return report
-                batch = self._batch(plan, partition=partition, idle_seconds=idle_seconds)
+                self.batches.refuse_overlap({op["name"] for op in plan["run"]})
+                commands = self._tasks(plan)
+                batch = engine.new_pool(self.home)
+                slots, capacities = slurm.requests(batch, commands[0], profiles=profiles, automatic=workers is None)
+                self._write_batch(plan, commands, partition, idle_seconds=idle_seconds,
+                                  folder=batch, capacities=capacities)
                 submitting.enter_context(self.batches.submission(batch))
-            ids = self.batches.submit(batch, profiles=profiles, automatic=workers is None)
+            ids = self.batches.submit(batch, slots)
         return {**report, "batch": batch.name, "pool": batch.name,
                 "operations": [op["name"] for op in plan["run"]], "jobs": ids}
 

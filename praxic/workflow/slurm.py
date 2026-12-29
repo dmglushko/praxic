@@ -127,7 +127,8 @@ def add_submission_details(batch, report):
             request = json.loads(path.read_text())
             if "stdout" in request:
                 report["sbatch_stdout"] = request["stdout"]
-            if not report["running"] and report["unfinished"] and len(report["job_ids"]) <= request["slot"]:
+            if (not report["running"] and report["unfinished"] and len(report["job_ids"]) <= request["slot"]
+                    and request.get("reason") != "cancelled before submission"):
                 report.setdefault("warnings", []).append(_revision_hint(request))
 
 
@@ -208,6 +209,10 @@ def _job(batch, size, *, minutes=60, partition=None, account=None,
     return capacity, worker, [*options, *extra]
 
 
+def job_name(batch, slot):
+    return f"praxic-{batch.name}" + (f"-{slot + 1}" if slot else "")
+
+
 def requests(batch, tasks, *, profiles, automatic):
     """Size and validate every slot without reserving work or contacting Slurm."""
     defaults = dict(cores=1, nodes=1, gpus=0, memory=0)
@@ -222,7 +227,7 @@ def requests(batch, tasks, *, profiles, automatic):
         capacity, worker, flags = _job(batch, size, **options)
         for _ in range(jobs):
             slot = len(slots)
-            name = f"praxic-{batch.name}" + (f"-{slot + 1}" if slot else "")
+            name = job_name(batch, slot)
             script = batch / (f"job-{slot}.sh" if slot else "job.sh")
             command = ["sbatch", "--parsable", *flags, f"--job-name={name}", str(script)]
             capacities.append({**capacity, "kind": kind})
@@ -233,27 +238,24 @@ def requests(batch, tasks, *, profiles, automatic):
     return slots, capacities
 
 
-def submit(batch, *, profiles, automatic):
-    """Validate the entire plan before the first sbatch. IDs follow slot order."""
-    tasks = engine.load(batch)["tasks"].values()
-    slots, capacities = requests(batch, tasks, profiles=profiles, automatic=automatic)
+def submit(batch, slots, known):
+    """IDs follow the immutable capacity list in submission order."""
     source = Path(__file__).resolve().parents[2]
-    known = jobs_of(batch)
-    engine._publish(batch / "capacity.json", capacities)
     _save(batch / "jobs.json", known)
     pending = batch / "submitting.json"
     for slot, job in enumerate(slots):
-        capacity = capacities[slot]
+        capacity = job["allocation"]
         script = Path(job["sbatch"][-1])
         command = shlex.join(job["worker"])
         script.write_text(
             f"#!/bin/sh\nexport PYTHONPATH={shlex.quote(str(source))}\nexec {command}\n"
         )
-        if (batch / "cancel").exists():
-            raise Error(f"Batch {batch.name} was cancelled during submission")
         # Only one request can be in flight. Its slot distinguishes a lost
         # reply from an interruption just after the ID was saved.
         request = {"name": job["name"], "slot": slot, "cores": capacity["cores"], "memory": capacity["memory"] or None}
+        if (batch / "cancel").exists():
+            _save(batch / "refused.json", {**request, "reason": "cancelled before submission"})
+            raise Error(f"Batch {batch.name} was cancelled during submission")
         _save(pending, request)
         try:
             reply = _call(*job["sbatch"])
@@ -285,7 +287,9 @@ def submit(batch, *, profiles, automatic):
         _save(batch / "jobs.json", known)
         pending.unlink()
         if (batch / "cancel").exists():
-            cancel(batch)
+            if slot + 1 < len(slots):
+                _save(batch / "refused.json", {"slot": slot + 1, "reason": "cancelled before submission"})
+            _call("scancel", *known)
             raise Error(f"Batch {batch.name} was cancelled during submission")
     return known
 

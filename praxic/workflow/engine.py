@@ -121,16 +121,23 @@ def check_fit(tasks, capacities):
 # Batches ----------------------------------------------------------------------
 
 
-def create(home, tasks, reuse, *, folder=None, local=False, **extra):
-    """Write a new batch. ``tasks`` are in an order that respects dependencies."""
+def new_pool(home):
     name = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
-    if folder is None:
-        folder = Path(home) / "batches" / name
+    return Path(home) / "batches" / name
+
+
+def create(home, tasks, reuse, *, folder=None, local=False, capacities=None, **extra):
+    """Write a new batch. ``tasks`` are in an order that respects dependencies."""
+    if folder is None or capacities is not None:
+        folder = folder or new_pool(home)
         (folder / "entries").mkdir(parents=True)
     else:
         folder.mkdir(parents=True, exist_ok=True)
     for part in ("claims", "results", "workers", "logs", "work"):
         (folder / part).mkdir(exist_ok=True)
+    if capacities is not None:
+        # Publish the entire allocation before the pool becomes visible.
+        _publish(folder / "capacity.json", capacities)
     if local:
         # Readers can see the manifest before any entry under workers/.
         extra["owner"] = _identity()

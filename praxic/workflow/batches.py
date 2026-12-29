@@ -280,16 +280,16 @@ class Batches:
                 return True
             return False
 
-    def submit(self, batch, **allocation):
-        """Queue workers. Keep the batch if any of them might have reached Slurm."""
+    def submit(self, batch, slots):
+        """The submitter knows what it sent even if registration files lag."""
+        known = []
         try:
-            return slurm.submit(batch, **allocation)
+            return slurm.submit(batch, slots, known)
         except BaseException as exc:
-            known = slurm.jobs_of(batch)
             if known and isinstance(exc, Error):
                 raise Error(f"{exc}. Already submitted {', '.join(known)}. "
                             f"Run praxic collect {batch.name}") from None
-            if not known and not (batch / "submitting.json").exists() and not (batch / "cancel").exists():
+            if not known and isinstance(exc, (slurm._NotInstalled, slurm._Rejected)):
                 # This submitter still holds the manifest lock and knows
                 # that its request failed before a job could start.
                 with self.lock(wait=True, confirmed=batch.name):
