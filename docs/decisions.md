@@ -292,6 +292,14 @@ would repeat ordinary work on scarce GPUs and would still miss differences
 within a queue. The benchmark declares and checks its device. Revisit if
 Praxic gains a way to ask for a particular model and verify it directly.
 
+### Limit partition comparisons to requested results (2026-12-30)
+
+Repeated warnings on CPU diagnostics named old GPU ancestors several
+steps away. Compare requested measurements at submission and addition,
+including reuse with no new job. Keep warnings for actual reuse discovered
+on workers. A CPU reader alone says nothing about a new GPU measurement.
+Revisit if a study needs to enforce one device throughout its graph.
+
 ## R26. Check for missing sources on transfer (2026-12-27)
 
 Copying only `.praxic` passed verification but left a study without its

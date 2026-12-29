@@ -404,6 +404,25 @@ echo 1
             self.assertIn("waiting for kind 2 to start", " ".join(result).lower())
             self.assertNotIn("submit again", " ".join(result))
 
+    def test_gpu_partition_matters_for_named_measurements_and_not_cpu_readers(self):
+        self.commands("echo {n:value} > {o}", 2, gpus=1)
+        s = self.study
+        with patch.dict(os.environ, SLURM_JOB_PARTITION="original"):
+            self.assertTrue(s.run()["succeeded"])
+        self.upper("o0", "summary")
+        self.upper("o1", "summary2")
+        self.upper("summary2", "report")
+        sent = s.submit("summary", partition="cpu")
+        self.assertNotIn("warnings", sent)
+        self.assertNotIn("warnings", s.add(sent["pool"], "report"))
+        warning, = s.add(sent["pool"], "w1")["warnings"]
+        self.assertIn("original", warning)
+        self.assertIn("o1", warning)
+        self.assertNotIn("o0", warning)
+        self.assertNotIn("warnings", s.submit("o1", workers=[CPU, dict(GPU, partition="original")]))
+        warning, = s.submit("o1", workers=[CPU, GPU])["warnings"]
+        self.assertIn("original", warning)
+
     def test_partition_set(self):
         self.commands("touch {o}", 1, gpus=1)
         with patch.dict(os.environ, SLURM_JOB_PARTITION="gpu"):

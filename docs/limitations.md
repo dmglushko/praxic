@@ -69,8 +69,8 @@ limits on CPUs, memory and concurrent jobs per user.
   produced them. [Build from source in the study](../praxic/guide.md#build-the-executable-from-source)
   or import the study that built the executable.
 - **Hardware-sensitive measurements** need an explicit input for the machine
-  or device model and slice. Slurm warns about GPU reuse across a requested
-  partition change or an unknown previous partition. Two jobs in one partition
+  or device model and slice. Praxic checks requested GPU results and worker reuse for
+  partition changes or unknown origins. Two jobs in one partition
   can still see different hardware. Check the device inside the command.
 - **Directories** cannot be outputs, and as inputs only file by file. Use an
   archive.

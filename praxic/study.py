@@ -931,7 +931,7 @@ class Study(Graph):
                 plan = self._plan_and_reuse(*targets, fresh=fresh)
                 report = {"batch": None, "pool": None, "reused": sorted(plan["reused"]), "jobs": [],
                           "unchanged": plan["unchanged"], **({"warnings": warnings} if warnings else {})}
-                self._warn_gpu_reuse(report, partition, plan["available"])
+                self._warn_gpu_reuse(report, partition, (k for k in plan["goals"] if k in plan["available"]))
                 if not plan["run"]:
                     return report
                 batch = self._batch(plan, partition=partition, idle_seconds=idle_seconds)
@@ -963,7 +963,7 @@ class Study(Graph):
             names = [op["name"] for op in plan["run"]]
             report = {"pool": pool, "batch": None, "operations": names,
                       "reused": sorted(plan["reused"]), "unchanged": plan["unchanged"]}
-            self._warn_gpu_reuse(report, partition, plan["available"])
+            self._warn_gpu_reuse(report, partition, (k for k in plan["goals"] if k in plan["available"]))
             if queued := self.batches.check_add(root, pools, upstream, requested, tasks, twins):
                 return {**report, "batch": queued, "state": "already queued"}
             self._restore_inputs(targets)

@@ -327,7 +327,8 @@ workers vanish three times is reported as failed. Clean stops do not count.
   (MiB per node), or `--extra=--exclusive` to `submit`. Multi-rank/node
   templates launch via `srun` (`cores` is per rank, `ranks` per node).
 - **GPU comparisons:** pass `--partition` directly to `submit` (never in
-  `--extra`) so Praxic can warn if a reused result came from another partition.
+  `--extra`). Praxic checks the requested GPU results and worker reuse,
+  skipping earlier GPU inputs to CPU steps.
   Declare hardware expectations as inputs and verify the actual device inside
   the benchmark; use `submit RESULT --fresh --partition QUEUE` for deliberate
   repeats.
