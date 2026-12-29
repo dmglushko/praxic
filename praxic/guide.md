@@ -1,26 +1,23 @@
 # Guide
 
-`praxic guide` prints this page and `praxic COMMAND --help` lists the options of
-a command. Commands print short text, or everything as JSON with
-`praxic --json COMMAND`. Python has the same operations as methods of
-`praxic.open_study(directory)`, and returns what `--json` prints.
+`praxic guide` prints this page and `praxic COMMAND --help` lists options.
+Commands print short text, or complete JSON with `praxic --json COMMAND`.
+Python mirrors the CLI via `praxic.open_study(directory)`.
+New to a study? Start with `praxic status`.
 
-Lost, or new to a study someone else made? `praxic status` says where it stands
-and what to do next.
+## Why Praxic works this way
 
-Using C, C++ or another compiled language?
-[Build the executable from source](#build-the-executable-from-source)
-in the study so a reviewer can trace a result back to the code.
+Praxic builds one dependency graph for a study so that:
+1. **A skeptical reviewer can trace any conclusion** back to the exact inputs,
+   code, and assumptions it rests on.
+2. **Praxic can safely reuse results** whenever their inputs have not changed.
 
-## The idea
-
-- **Data** is a name with contents. The contents are a file of yours, a small file
-  that Praxic keeps, or the result of an operation. A **claim** is data that
-  makes a statement.
-- An **operation** turns data into other data. There are three kinds: a command,
-  a judgment by a person or an agent, and a Lean proof.
-- An **assumption** is data that no operation produces. Code, parameters and
-  unsupported claims are all assumptions.
+Three building blocks make up the graph:
+- **Data:** a named file, small stored value, result, or **claim** (a statement).
+- **Operation:** a step turning data into data: a command, a human/agent
+  judgment, or a Lean proof.
+- **Assumption:** data no operation produces (source code, parameters,
+  prebuilt binaries, unsupported claims).
 
 ## Describe a step and run it
 
@@ -34,53 +31,21 @@ praxic run
 praxic read solution-4
 ```
 
-A **template** says how to run something, as you would type it in a terminal.
-`praxic use` creates a real operation from it. `name=data` uses existing data and
-`name:=json` makes new data with these contents. For text, quote the JSON
-string inside the shell argument. For example, `-i 'device:="RTX 3050"'`
-gives the operation its own text. In Python a plain string names existing
-data, even for `{device:value}`. If you see `There is no data named` and
-meant literal text, write `inputs={"device": praxic.Text("RTX 3050")}`.
-Both `use` and `clone` accept this form. A clone gets its own copy of an
-inline value. A named input
-such as `-i device=model` stays shared. Praxic refuses to overwrite an unrelated
-source named `operation.device`. Choose another operation name or name the input
-explicitly.
+A **template** defines how to run a command; `praxic use` binds it to specific
+data to create an operation.
+- `name=data` references existing data.
+- `name:=json` creates inline data (quote strings for the shell, e.g.
+  `-i 'device:="RTX 3050"'`). In Python, plain strings name existing data; wrap
+  literal text in `praxic.Text("RTX 3050")`.
+- To share a setting across operations, name it once (`praxic value threads 4`
+  or `praxic file`) so changing it marks downstream results out of date.
+- Redeclaring a name replaces it, so a study script can be rerun. Praxic
+  refuses to add an input to a template already in use; give the new template
+  (and operation `--name`, if set) a fresh name instead of silently altering
+  existing operations.
 
-An output is written as `{name}` and is always a file. For each input the template
-must say how the command gets it, as a **path** or as a **value**:
-
-| In the command | The command gets | What counts |
-| --- | --- | --- |
-| `{matrix:path}` | A file called `in-matrix` | Its contents |
-| `{matrix:path=m.txt}` | A file called `m.txt` | Its contents |
-| `{matrix:path:own}` | A file with its own name, here `matrix.txt` | Its contents and that name |
-| `{threads:value}` | The contents themselves, as text | The contents |
-
-Here it runs `python3 in-code in-matrix 4 out-solution`. The prefixes leave
-`matrix/` and `solution/` free for the script. `praxic plan` lists the work files
-of each planned command, and a failure reports them too. Any data can be passed as a path
-or as a value, also a result. Praxic does not look at what a value means.
-It drops one line break at the end, and refuses contents that are not text or
-are too large for a command line.
-
-To share a setting, give it a name with `praxic value threads 4` and use
-`-i threads=threads`. After `praxic value threads 8`, everything that uses it is
-out of date. If you prefer to edit a file, `praxic file threads threads.txt`
-works the same.
-
-Several operations can share a template, and an operation can use results that do
-not exist yet. Declaring something again under the same name replaces it, so you
-can keep a study in a script and run the script repeatedly. Praxic refuses
-to add an input to a template already in use. If you need another input,
-such as a wrapper script, give the new template and its result fresh names.
-If you set `--name`, choose a new operation name too. In Python the same
-applies to `name=` in `study.use()`. Reusing an operation name replaces
-that operation and can remove the old result names.
-
-On shared storage, starting the CLI for every declaration can be slow.
-Open the study once and group the changes in one edit. Use `edit()` on the
-open study. Let errors leave the block so the whole edit rolls back.
+On shared storage, starting the CLI for every declaration can be slow. Group
+declarations in one Python transaction so they commit or roll back together:
 
 ```python
 import praxic
@@ -96,101 +61,64 @@ with praxic.open_study(".", create=True) as study:
     print(study.plan("solution-4"))
 ```
 
-Things to know about commands:
+### How inputs and outputs are passed
 
-- A command runs in an empty directory that contains only its inputs. **Declare
-  every file it reads**, also the ones it does not name:
-  `-i helper=helper.py` in the template puts that input there as `helper.py`.
-- No shell interprets the command. New declarations reject common bare
-  operators such as `&&`, `|`, `;`, `>`, `1>>` and `2>&1` as separate words. A word like
-  `a>b` stays one argument. To pass a literal operator, quote it inside
-  the template string (for example `"echo '>'"`) or use a Python argument
-  list. For actual redirection or pipelines, declare a script or pass the
-  inputs as positional arguments to a shell. For example,
-  `bash -c 'sort "$1" > "$2"' bash {data:path} {out}`.
-- Any `{word}` in braces is an input or output. Put code with braces in a file.
-- It sees your `PATH`, `HOME`, `CUDA_VISIBLE_DEVICES`, and thread limits such as
-  `OMP_NUM_THREADS`, which equal the `cores` it reserves (one by default).
-  To capture another variable, add `--env NAME` to the template.
-- Absolute paths and installed libraries are not checked. Traces list machines
-  and programs without a matching build under `environment_not_declared`.
-- Outputs are single files. An output the command never mentions keeps
-  the name you give it. For example, `-o report` without `{report}` expects
-  the program to write `report`. If an output is missing, the error gives
-  its port and expected file name. Pack a directory into an archive.
-- Extract archives in a private subdirectory. A script can still overwrite
-  a work file.
-- A script that opens a file by a fixed name needs that name in the template:
-  `{driver:path=driver}`, or `-o result=result` for an output. Praxic refuses
-  an automatic name like `in-x` if another input or output is called `in-x`.
-  Each file or directory name can take at most 255 bytes. A template that already
-  has bare names keeps them when you declare it again.
-- **A command does not see what your file is called**, so you can rename it and
-  nothing runs again. If the program looks at the ending, choose a name that has
-  it: `{mesh:path=mesh.json}`. For an output that is `-o plot=plot.png`.
-- If the program reads something from the name, like the station in
-  `station-042.csv`, write `{data:path:own}`. The name then counts like the
-  contents, but the folder never does. A result has the name that its template
-  gave it. What Praxic keeps, like `threads:=4`, has no name of its own.
-- Two files of one command cannot have the same name. With `:own` that can happen,
-  for example with two results of the same template.
-- `-r cores=4` reserves resources: `cores`, `memory` in MiB, `gpus`, `nodes`,
-  `ranks` per node, and `seconds` as the time limit (one hour by default).
-  `-r cores=threads` takes the amount from the input `threads`, which must then
-  contain a whole number and cannot be a result. Changing the
-  cores, GPUs, nodes or ranks of a template puts its results out of date, because
-  the command can notice them. More memory or time does not.
-- On a shared machine, agree which devices are free before offering one to
-  a local worker with `CUDA_VISIBLE_DEVICES=0 praxic run RESULT`. A local
-  run with this variable unset has no GPUs. The variable limits visibility
-  within a worker. It does not reserve a device against other agents.
-- An input that ends in a slash is a **folder of files**. With `{parts/:path}` in the
-  command, give `-i parts/a.csv=DATA -i parts/b.csv=OTHER`, any number of them. In
-  Python that is `{"parts/": {"a.csv": "DATA", "b.csv": "OTHER"}}`. The command sees
-  the names you give here, so they count. `{parts/:path=raw}` renames the folder.
+Outputs (`{name}`) are always files. Every input in a command must say whether
+the program gets a **path** or its **value** (its text contents). By default
+Praxic hides your file's original name so renaming a file does not trigger
+reruns unless the program actually cares about the name:
 
-**Repeated measurements** need an input that tells them apart. Otherwise the
-second one is the same computation and Praxic reuses the first. Add
-`-i repeat=` to the template and give each operation another `repeat:=1`. In
-Python that is `inputs={"repeat": None}` in the template and `{"repeat": 1}` in
-the operation. `praxic show RESULT` has the time and the cores.
+| In the template | Program sees | What counts for reuse |
+| --- | --- | --- |
+| `{x:path}` | `in-x` | Contents only |
+| `{x:path=m.txt}` | `m.txt` | Contents only (use when extension or fixed name matters) |
+| `{x:path:own}` | Original filename | Contents and filename (not folder) |
+| `{x:value}` | File contents as text | Contents |
 
-**Sizing host memory.** `max_process_rss_mib` in `praxic show RESULT` is the largest
-resident set of a single process reported by Linux
-[`wait4`](https://man7.org/linux/man-pages/man2/wait4.2.html), in MiB.
-Commands launched through `srun` omit it. Several compilers can be resident
-at once. **Do not size a parallel build from this number.**
+- Outputs mentioned in the command become `out-name` by default; unmentioned
+  outputs (`-o report`) keep their name. Use `-o plot=plot.png` when a program
+  checks the output extension. Prefixes (`in-`, `out-`) keep bare names free
+  for the program's own directories.
+- **Folders of inputs:** end the port name with `/` (`{parts/:path}`), then
+  bind members with `-i parts/a.csv=DATA` (in Python: `{"parts/": {"a.csv": "DATA"}}`).
+  Member names are visible to the program and count for reuse.
+- **Repeated measurements:** Praxic reuses identical runs. To keep repeats
+  distinct, add an unused input `-i repeat=` to the template and pass
+  `repeat:=1`, `repeat:=2`, etc.
 
-First run one representative operation alone with generous memory at the
-intended parallelism. Check the site's memory accounting, for example
-`sacct -j JOB -o JobID,AllocCPUS,MaxRSS,MaxRSSTask`. Slurm's
-[`MaxRSS`](https://slurm.schedmd.com/sacct.html) is a maximum for one
-task in a job step. The batch step can include the worker and other commands.
-Allow headroom for missed peaks and larger cases. Use `-r memory` for the
-command's combined demand per node and `--memory` for the job, allowing for
-all concurrent commands and the worker.
+## How commands run
+
+- **Empty work directory:** a command runs in a fresh directory holding only
+  its declared inputs, so forgotten files fail loudly instead of silently
+  using untracked state. Declare extra files a script reads (such as
+  `-i helper=helper.py` in the template). Pack directory outputs into an
+  archive, and extract input archives into a private subdirectory.
+- **No shell:** commands execute directly, and bare shell operators (`&&`, `|`,
+  `;`, `>`, `2>&1`) are rejected so hidden shell behavior does not bypass
+  tracking. Put shell logic or code containing `{braces}` in a declared script,
+  or invoke `bash -c 'sort "$1" > "$2"' bash {data:path} {out}`.
+- **Environment:** commands inherit `PATH`, `HOME`, `CUDA_VISIBLE_DEVICES`, and
+  thread limits (`OMP_NUM_THREADS` = reserved `cores`, default 1). Capture any
+  other needed variable with `--env NAME` (recorded in the template; **never
+  capture secrets**). Installed libraries and absolute paths are not tracked
+  and appear under `environment_not_declared` in traces.
+- **Resources:** reserve with `-r cores=`, `memory=` (MiB), `gpus=`, `nodes=`,
+  `ranks=` (per node), and `seconds=` (default 3600). `-r cores=threads` reads
+  a whole number from an input. Changing `cores`, `gpus`, `nodes`, or `ranks`
+  invalidates results because the program can observe them; memory and time
+  limits do not. Local runs only see GPUs explicitly offered via
+  `CUDA_VISIBLE_DEVICES`.
+- **Memory sizing:** `max_process_rss_mib` in `praxic show` is the peak of a
+  single process, not the simultaneous total of a parallel build. Size parallel
+  builds from a standalone test run with headroom (e.g. via `sacct` on Slurm).
 
 ## Build the executable from source
 
-If you declare a prebuilt binary with `praxic file`, its bytes are an
-assumption. A trace stops there even if you also declare the source file.
-Make compilation one operation and pass its output to the next as the program.
-
-Try this in an empty directory with a C compiler called `cc`.
+A prebuilt binary declared with `praxic file` is an opaque assumption where
+traces stop. Make compilation an operation and pass its output binary to the
+compute step so a reviewer can trace results all the way back to source:
 
 ```bash
-cat > square.c <<'EOF'
-#include <stdio.h>
-#include <stdlib.h>
-int main(int argc, char **argv) {
-    if (argc != 3) return 1;
-    int x = atoi(argv[1]);
-    FILE *out = fopen(argv[2], "w");
-    if (!out) return 1;
-    fprintf(out, "%d\n", x * x);
-    return fclose(out) != 0;
-}
-EOF
 cc --version > compiler.txt
 praxic init
 praxic file square.c
@@ -199,186 +127,44 @@ praxic template compile 'cc -O2 {source:path=square.c} -o {binary}' -i compiler=
 praxic use compile -i source=square.c -i compiler=compiler.txt -o binary=square
 praxic template compute '{program:path} {x:value} {answer}' -o answer
 praxic use compute -i program=square -i x:=7 -o answer=square-7
-praxic run square-7
-praxic read square-7
-praxic trace square-7
+praxic run square-7 && praxic trace square-7
 ```
 
-`read` prints 49. Under `Steps`, follow `square-7` to the binary `square`
-and then to `square.c` and `compiler.txt`. To start at the binary, run
-`praxic trace square`. Use the same `program=square` for more cases.
+`-i compiler=` makes the compiler version count for reuse without passing it to
+`cc`. Praxic sets execute permission automatically only when `{program:path}`
+is the first argument; if you wrap a binary in a shell script (e.g. to capture
+stdout), `chmod u+x "$1"` inside the wrapper.
 
-`-i compiler=` makes the version report count for reuse without passing it
-to the command. Refresh it when the compiler changes. The report alone
-cannot identify every installed header or library.
+Traces follow the **current** declarations, while `check` compares full digests
+against what actually ran. Copy the study before editing source if you want to
+preserve the exact build graph.
 
-### Check the build later
+## Check, trace, and compare
 
-After the run, before editing the source or changing any inputs,
-[copy the study and its inputs](#hand-over-and-combine).
-In the copy, check both results and inspect the two steps.
+- `praxic check [NAMES...]` compares results against current inputs without
+  running anything (exits 1 if anything is not `current`). States: `current`,
+  `assumed` (unsupported claim), `not run`, `out of date`, `waiting` (upstream
+  not current), `needs review` (judgment evidence changed), `withdrawn` /
+  `unsupported`, `missing`.
+- `praxic run [NAMES...]` updates what is needed, reusing matching earlier
+  runs. If a rerun produces identical bytes, downstream steps are skipped. Use
+  `--fresh` to force a repeat.
+- `praxic clone OP -i ... -o ...` duplicates an operation with changed inputs
+  (inline values are copied; named inputs stay shared). `praxic compare A B`
+  shows which inputs differ.
+- `praxic trace NAME` traces back to assumptions; `praxic affects NAME` shows
+  what a change would touch; `praxic assumptions` lists all study assumptions;
+  `praxic withdraw NAME "reason"` marks data invalid; `praxic show NAME`
+  inspects metadata, digests, and cluster job IDs; `praxic list` lists names;
+  `praxic view graph.html` exports an interactive graph.
+- Freeze any notes or predictions declared as inputs so later edits do not
+  invalidate earlier runs.
 
-```bash
-praxic verify && praxic check square square-7
-praxic trace square-7
-praxic show compile:square   # current compiler command and input names
-praxic show square.c         # current source path and digest
-praxic show square           # binary digest and inputs used to build it
-praxic show square-7         # result digest and program that ran
-```
+## Claims, reuse rules, and judgments
 
-In this example, `run.inputs.source` for `square` shows the first 12 characters
-of the source digest. `check` compares the full digests.
-The full digest of `square` matches `run.program.digest` for `square-7`.
-
-When the program matches a build visible under `Steps`, the trace lists
-only the machine for that run under `Recorded, but not declared as inputs`.
-The compiler still appears there. If the program input is currently a
-prebuilt file, its path and digest appear too. The same applies if you
-left the build out with `--levels 1`.
-If the command's recipe has changed, the trace keeps the recorded program
-path and digest. The new template may give that path to another input.
-
-**The trace follows the current declarations.** A run records the bytes
-used at each input. If you replace a prebuilt program with a later build
-that produces identical bytes, the result stays current and the trace now
-leads to that build. The digest alone cannot tell you which build supplied
-the program at the time. Keep the original declarations with the copy.
-
-If you change `x * x` to
-`x * x * x`, it still names `square.c`. The stored copies pass `verify`
-and `read` still prints 49. But `check square square-7` identifies the
-changed source and reports `square` as `out of date` and `square-7` as `waiting`.
-If you rebuild only `square`, the old result still comes from the earlier
-binary. The trace now shows `in-program`, the worker's copy of that binary,
-and says its digest differs from `square`. Run `praxic run square-7` to
-compute the new answer.
-
-### Capture stdout
-
-Suppose your C++ program takes no arguments and prints the answer. Start
-in a fresh directory with a copy of `energy.cpp`. Keep the `.cpp` extension
-in `{source:path=energy.cpp}` so the compiler sees it.
-
-In the C example, `{program:path}` comes first, so Praxic makes the working
-copy executable. Here Bash comes first. The wrapper must set execute
-permission itself to avoid `Permission denied`.
-
-```bash
-c++ --version > compiler.txt
-praxic init
-praxic file energy.cpp
-praxic file compiler.txt
-praxic template compile 'c++ -O2 {source:path=energy.cpp} -o {binary}' -i compiler= -o binary
-praxic use compile -i source=energy.cpp -i compiler=compiler.txt -o binary=energy
-
-cat > capture.sh <<'EOF'
-set -e
-chmod u+x "$1"
-exec "./$1" > "$2"
-EOF
-praxic file capture.sh
-praxic template capture 'bash {wrapper:path} {program:path} {out}' -o out
-praxic use capture -i wrapper=capture.sh -i program=energy -o out=energy-total
-praxic run energy-total
-praxic read energy-total
-praxic trace energy-total
-```
-
-In `praxic show energy-total`, `run.program` describes Bash. Follow `energy`
-in the trace to its build.
-
-For a local `#include "stats.hpp"`, declare `praxic file stats.hpp` before
-the build and add `-i header=stats.hpp` to both `template compile` and
-`use compile`. The first sets the name the compiler sees and the second
-supplies the file. For a larger project, declare the build script and a
-frozen source archive including the headers and build files.
-See [Using modules](#using-modules) for an example.
-
-## What is up to date?
-
-`praxic check` compares every result with the current inputs. It runs nothing,
-and exits with 1 if something is not up to date.
-
-| State | Meaning |
-| --- | --- |
-| `current` | Its run used exactly what the graph says now, and so did everything above it |
-| `assumed` | A claim that nothing supports. Fine to use, but not established |
-| `not run` | No result yet |
-| `out of date` | An input or the command changed. `reasons` says which |
-| `waiting` | Its own run fits, but something above it is not current |
-| `needs review` | The evidence of a judgment changed |
-| `withdrawn`, `unsupported` | You withdrew it, or something it rests on |
-| `missing` | The file is gone |
-
-`praxic run` brings results up to date, all of them or those you name. It reuses
-any earlier run with the same inputs, so undoing an edit costs nothing. If a
-rerun gives the same bytes as before, nothing after it runs again.
-`--levels 1` checks a result against its own inputs only.
-
-`praxic plan RESULT` uses the results collected so far. It changes nothing.
-A build can appear in the plan while a worker is already building it, or
-after it finishes but before collection. Use `praxic status` to find the
-batch ID, then `praxic --json collect BATCH` to import finished results.
-If `running` is true and the build is in `unfinished`, collect again later.
-Plan again after collecting the build.
-
-In the report from `study.run()` or `praxic --json run`, `ran` lists the
-operations executed successfully and `reused` lists the names of results
-taken from earlier runs.
-`unchanged` counts operations in the requested work and its dependencies
-whose results were already in place. Each operation counts once, however
-many files it produces. For example, if a new scoring step writes two CSVs
-from an archive made by one current operation, `ran` lists the scorer and
-`unchanged` is 1 for the archive producer. Repeat the same request without
-edits and `ran` is empty while `unchanged` is 2.
-
-If you declare predictions or notes as inputs, keep a frozen copy in each
-study. Appending later notes to a shared file can trigger expensive reruns.
-
-To compare two versions of a program, declare the new one as another file and
-clone the operation:
-
-```bash
-praxic file solver-v2.py
-praxic clone solve:solution-4 -i code=solver-v2.py -o solution=solution-v2
-praxic run
-praxic compare solution-4 solution-v2
-```
-
-`compare` lists where the two results come from different inputs.
-`praxic run NAME --fresh` repeats a run on purpose.
-
-## What does it rest on?
-
-Use `praxic list` to find the name to give `trace` or `read`. A file written
-by `save` can have a different name from the result in the study.
-
-```bash
-praxic trace solution-4       # back to its assumptions
-praxic affects matrix         # everything a change would touch
-praxic assumptions            # of the whole study
-praxic withdraw matrix "Wrong sample"
-praxic view graph.html        # the graph as a page
-```
-
-If `trace` lists the executable as an assumption, the study records which
-binary ran. To follow the trace to the source, [record the build](#build-the-executable-from-source).
-If another study already built it, [import that study](#hand-over-and-combine)
-and use its prefixed result name as the program input.
-If the trace reaches the source, [check the build](#check-the-build-later)
-to see whether the source still matches.
-
-To identify a Slurm job, follow the trace to the output of the cluster
-command. Run `praxic --json show RESULT` on that output. Look for
-`run.job_id`, `run.partition` and, for GPU work, `run.gpus`. A later
-score has its own run. On one node with one rank, the worker can record
-the job ID even though the [wrapper](#using-modules) receives no `SLURM_JOB_ID`.
-
-## Which input matters?
-
-By default every output of an operation depends on every input. If you know
-better, say so with a claim:
+By default, every output depends on every input. When you know an input does
+not affect an output, record that as an explicit claim so reuse stays
+traceable:
 
 ```bash
 praxic claim threads-irrelevant "The number of threads does not matter"
@@ -387,120 +173,40 @@ praxic ignore threads --template solve -o solution \
 praxic map solution-8
 ```
 
-```text
-Map of solve-8, from the template solve
-            code     matrix   threads
-  solution  depends  depends  no
-  timing    depends  depends  depends
-solution, threads: no, because of threads-irrelevant
-```
+- `ignore` allows reuse across values of that input; traces show the claim in
+  its place. Withdrawing the claim puts reliant results out of date.
+- `depend --operation OP` overrides a template rule for one operation;
+  `depend --because CLAIM` vouches for an input that still triggers reruns when
+  changed; `praxic inherit` restores the template rule.
+- **Scope (`--given` vs `--always`):** `--given code=solver.py` ties the claim
+  to that program so changing `solver.py` suspends reuse until you re-check and
+  run `praxic confirm CLAIM`. Use `--always` only when the claim holds for any
+  inputs.
+- **Judgments:** `praxic judge CLAIM -e EVIDENCE --who NAME --reasoning "..."`
+  turns a bare claim into one backed by evidence and written reasoning. If the
+  evidence changes, the claim becomes `needs review` (re-check, then `confirm`
+  or `judge` again). A claim never excuses its own evidence.
+- **Keep failed attempts** (or state how many you tried in the reasoning): the
+  best of twenty variants is weaker evidence than the only one tried.
 
-This **map** belongs to the operation. The template has a general one, and an
-operation follows it unless it says something else. The map is worked out from
-what you said, so it is always up to date.
+## Lean proofs
 
-- **`ignore`** says that an output does not depend on an input. Results from other
-  values of that input are then reused, and tracing shows the claim instead of the
-  input. Each result still remembers what was really used and which claim
-  allowed it. If you withdraw the claim, results that relied on it go out of
-  date and the others stay.
-- **`depend`** says that it does. With `--operation solve-8` this replaces what the
-  template says, for that input and the outputs you name. `praxic inherit`
-  takes it back, and the template counts again.
-- **`depend --because solver-correct`** vouches for an input that does matter, for
-  example "the solver is correct" for its code. Tracing goes to the claim, but
-  changing the code still causes a rerun. If you withdraw the claim, the results
-  become `unsupported`.
-
-`-o` limits a statement to some outputs. The number of threads matters for a
-timing. What you say about a template also counts for operations that exist
-already. `--preview` shows which results it reaches, without changing anything.
-
-**What was the claim made for?** `--given code=solver.py` says that it was made for
-this program. If the program or the command changes, the claim stops counting
-until you look at it again and call `praxic confirm threads-irrelevant`. Running
-your study script again is not enough. Use `--always` for a claim that
-holds whatever the other inputs are. Praxic cannot know which one is right, so
-you have to choose.
-
-Good to know:
-
-- One output and input can have several claims. One that counts is enough.
-- A claim that needs review, is withdrawn or rests on something out of date does
-  not allow reuse. `praxic trace` and `praxic map` say why a claim does not count.
-- If an operation has a statement of its own and its claim stops counting, the
-  output depends on the input. It does not fall back to the template.
-- An input that never matters can be marked once in Python and used in many
-  operations: `eight = praxic.irrelevant(8, because="threads-irrelevant",
-  given={"code": "solver.py"})`, then `inputs={"threads": eight, ...}`. This writes the
-  same statements for each operation, and drops them when you use another input.
-- `praxic remove --template solve` allows no new operations. Those that use the
-  template keep it, and it disappears with the last one.
-
-If one output can be reused and another is missing, the command runs and all
-outputs come from the new run. Name only the result you need to avoid that.
-
-## Judgments
-
-```bash
-praxic judge threads-irrelevant -e difference --who "Ada" \
-  --reasoning "The difference is far below the accuracy we need"
-```
-
-A judgment turns a bare claim into one with a reason and evidence. The written
-reasoning is an input that nothing produces, so traces show it as the
-assumption. When the evidence changes, the claim needs review. Look at it again,
-then use `praxic confirm CLAIM --who NAME` or judge with new reasoning.
-
-Keep failed attempts, or say in the reasoning how many there were. The best of twenty
-variants is weaker evidence than the only one you tried, and nobody else can see that.
-
-A claim cannot support itself. For the results that serve as its evidence it does
-not count, and they are listed under `evidence_kept_exact`. If such a result
-was reused thanks to the claim, using it as evidence puts it out of date. It has
-to run with its own inputs first, then you can judge again.
-
-## Lean
-
-Set `PRAXIC_LEAN` to a Lean release, the directory that contains `bin/lean`, or
-put `lean` on the `PATH`. Praxic is tested with Lean 4.37.0.
+Set `PRAXIC_LEAN` or put `lean` on `PATH` (tested with Lean 4.37.0). Export
+study numbers and claims into `Praxic.lean`, prove theorems against them, and
+register the proofs:
 
 ```bash
 praxic claim safe "The error is below one percent" --lean "error < 1 / 100"
 praxic export proof error=convergence:/error safe=safe
-```
-
-This writes `proof/Praxic.lean`. Each number becomes an exact rational `error`
-with the axiom `error_eq`. `data:/a/b` picks a number out of a JSON result. A
-claim becomes a proposition, here `safe`, with the axiom `safe_holds`. Write your
-own files next to it:
-
-```lean
-import Praxic
-open Praxic
-
-theorem error_is_small : safe := by
-  unfold safe
-  have := error_eq
-  grind
-```
-
-```bash
+# write theorem `error_is_small : safe` in proof/ importing Praxic
 praxic prove proof
 ```
 
-You declare nothing for a proof. Every theorem becomes an operation, linked to
-exactly the results, claims, lemmas and axioms it used.
-
-- A theorem whose type is an exported claim proves that claim. For other claims
-  use `--proves THEOREM=CLAIM`. Whether the Lean statement says what the text
-  means is an assumption of its own, called `meaning:CLAIM`.
-- An `axiom` in your files becomes a claim that nobody supports yet.
-- Theorems with `sorry` are listed as `unfinished` and not recorded.
-- A number you type by hand has no origin. Export it instead.
-- Praxic writes `Praxic.lean` again before each check, so new results reach the
-  proof. `--import MODULE` lets it use your definitions.
-- A directory with a Lake file is built with Lake.
+Every theorem becomes an operation linked to the exact results, lemmas, and
+axioms it used. Unproved `axiom`s appear as assumptions, `sorry` theorems are
+skipped as `unfinished`, and `meaning:CLAIM` remains an explicit assumption for
+whether the Lean statement matches the prose. Export numbers instead of typing
+them by hand so their origin stays tracked.
 
 ## Slurm
 
@@ -509,56 +215,42 @@ praxic submit --jobs 4 --minutes 120 --partition compute
 praxic collect
 ```
 
-Each job is a worker that takes operations until none are left, so many short
-ones share a job. Save the batch ID from `submit`. Use `praxic --json collect BATCH`
-to import finished results and check that particular batch, even after another
-client collected it. Without a name, `collect` looks at active batches.
-Either form also includes failures archived before their report reached
-the caller.
-An empty answer says nothing about earlier jobs.
+`submit` reserves operations on the login host before talking to Slurm so
+concurrent clients cannot duplicate work, and each worker job pulls operations
+until none remain (stopping one minute before the time limit). Save the batch
+ID and check it with `praxic --json collect BATCH`.
 
-- Exit 0 means all reported batches finished successfully. Exit 1 means a batch
-  is still running or has failed, blocked or unfinished operations. Exit 2
-  means the command itself failed.
-- While `running` is true, poll again later. `jobs` lists live jobs and
-  `job_ids` lists all jobs. The report includes earlier polls' completed work.
-  When jobs end, check `failed`, `blocked` and `unfinished` even if Slurm says
-  `COMPLETED`. Workers stop a minute before the job limit. Allow time for
-  the longest command, then submit again to finish the rest.
-- The final report names its `archive` at `.praxic/history/BATCH`. It holds
-  `report.json`, the manifest, worker results and full logs in `logs/`.
-  Command logs start with the task's zero-based index in the manifest.
-  Failed local runs also keep an archive. If a log is empty, check whether
-  the script redirected its errors to a temporary file. A shell trap may
-  have deleted it. Send diagnostics to stderr before removing the file.
-  `clean` leaves archives alone. Move them elsewhere when space is tight.
-- `run` and `submit` collect automatically. If that reveals an ended batch
-  with problems, the command stops before starting new work. Inspect it with
-  `praxic collect BATCH`, then retry. Check the current graph with
-  `praxic check RESULT...` after collection, especially if inputs changed.
-  If polling or import fails, check each saved batch ID and retry collection.
-  Praxic checks the queue and imports all selected batches before archiving
-  any of them. A failure and an uncertain submission can appear together.
-  If printing the report is interrupted, the next `collect`, `run` or
-  `submit` reports the archived failure again.
+- Exit codes: `0` = all reported batches succeeded; `1` = still running or has
+  `failed`, `blocked`, or `unfinished` operations; `2` = command error.
+  Always check `failed`, `blocked`, and `unfinished` even when Slurm reports
+  `COMPLETED`.
+- Finished and failed batches archive logs and `report.json` under
+  `.praxic/history/BATCH`. `run` and `submit` auto-collect and stop if an
+  earlier batch ended with problems.
+- The study directory must be on shared storage visible at the same path on
+  compute nodes. Use one login host per study.
+- Each job requests one task per node with enough cores, GPUs, and host memory
+  for the largest operation (default 2048 MiB/CPU). Pass `--cores`, `--memory`
+  (MiB per node), or `--extra=--exclusive` to `submit`. Multi-rank/node
+  templates launch via `srun` (`cores` is per rank, `ranks` per node).
+- **GPU comparisons:** pass `--partition` directly to `submit` (never in
+  `--extra`) so Praxic can warn if a reused result came from another partition.
+  Declare hardware expectations as inputs and verify the actual device inside
+  the benchmark; use `submit RESULT --fresh --partition QUEUE` for deliberate
+  repeats.
 
 ### Collect, check and save in one process
 
-On shared storage, you can avoid three CLI starts by opening the study
-once. Save this as `export.py` and run `python3 export.py BATCH` from the
-study directory with the batch ID from `submit`. Replace the result names
-with your own. The script stops before writing if work is outstanding,
-an earlier failure needs attention or a selected result is out of date.
+To avoid slow repeated CLI startups on shared storage, open the study once in
+Python:
 
 ```python
-import sys
-import praxic
+import sys, praxic
 
 with praxic.open_study(".") as study:
     reports = study.collect(sys.argv[1])
-    for batch in reports.values():
-        if batch["running"] or batch["failed"] or batch["blocked"] or batch["unfinished"]:
-            raise SystemExit(reports)
+    if any(b["running"] or b["failed"] or b["blocked"] or b["unfinished"] for b in reports.values()):
+        raise SystemExit(reports)
     names = ["summary.json", "plot"]
     check = study.check(*names)
     if not check["current"]:
@@ -566,252 +258,61 @@ with praxic.open_study(".") as study:
     print(study.save("results", names)["folder"])
 ```
 
-### Recovering an interrupted submission
-
-If `submit` stops before printing a job ID, run `praxic status` and
-`praxic --json collect BATCH` on the same cluster. Praxic saves the job name
-before asking Slurm and tries to recover the ID from the queue or accounting
-records. A partial submission can still have running jobs.
-
-If `sbatch` printed a number and then failed or printed extra lines,
-look for `sbatch_stdout` in the collection report. Use that number to help
-find the job. Praxic checks the job name before adding the ID to `job_ids`.
-A warning mentioning a bad option or account does not prove rejection.
-Even with a familiar refusal, conflicting or unknown `sbatch:` messages
-leave the submission uncertain. Praxic ignores lines marked `warning:`
-or `info:` and site notices without the `sbatch:` prefix.
-
-An `unconfirmed` name means the request might have reached Slurm. Praxic
-imports completed work, keeps the batch open and reports `running` until
-the uncertainty is resolved. Check that exact name in `squeue --me -o "%i %T %j"`
-and `sacct -X -S YYYY-MM-DD -o JobID,JobName%60,State` from the submission
-date. Accounting can lag. Retry collection first. Only if you have established
-that no job can still start or run, use `praxic collect BATCH --confirm-ended`.
-This releases the reservation and preserves any results and logs.
-If Slurm rejected a memory request, [revise it](#revising-a-memory-request)
-before resubmitting the same targets. Keep the operation and output names.
-
 ### Revising a memory request
 
-Before submitting, divide the job's MiB per node by its CPUs per node and
-round up. Compare that number with the partition's limit per CPU. For
-example, 19000 MiB on two CPUs needs 9500 MiB per CPU. If the limit is
-8000, three CPUs would fit the same budget at 6334 MiB per CPU.
+Praxic converts node memory to Slurm's per-CPU request by rounding up
+`memory / cores`. Check that figure against the partition's per-CPU limit
+before submitting.
 
-If `sbatch` fails, the message shows this division for the job Praxic
-requested. If you supplied a Slurm memory option in `--extra`, check that
-option directly. Praxic does not check the partition limit.
-
-If Praxic says `Submission uncertain`, follow the
-[recovery steps](#recovering-an-interrupted-submission) before retrying.
-When the batch ends with unfinished work and no job ID for the request,
-`collect` repeats the advice in `warnings`. The figures come from the
-original submission even if you have since changed the template.
-
-If only the job size needs changing, adjust `submit --cores` or `--memory`.
-Keep enough for the largest command and leave headroom for the worker.
-
-If the command's reservation was wrong, repeat the full `praxic template`
-command with the **same name** and a corrected `-r memory=AMOUNT`. In Python
-repeat `study.template()` with the corrected `resources`. This updates all
-operations using that template. Check the resources with `praxic show OPERATION`.
-Use the name you gave the operation or, by default, `TEMPLATE:FIRST_OUTPUT`.
-For example, after `praxic use solve -o result=solve`, run
-`praxic show solve:solve`. The shorter `praxic show solve` shows the output.
-In Python, check `study.template_spec("solve")["resources"]`. Then plan
-and submit the original targets. There is no need to repeat `use`.
-A new operation claiming the same output would get an `already produced by`
-error.
-
-### Job sizes and shared studies
-
-- The study directory must be on a filesystem that the nodes see at the same
-  path. Only the machine where you call `praxic` opens the database.
-- Use one login host per study. When another client is updating batches,
-  retry a busy command after it finishes. If a batch already owns the
-  operation, collect it later. Independent operations can run together.
-  After a local launcher dies, use `collect` on the same host to recover
-  completed work and release unfinished operations.
-- If two login hosts submitted the same operation, collection stops
-  before choosing a result. Wait for both jobs to end. Save a copy of the
-  study, inspect the two named directories under `.praxic/batches`, and
-  move the batch you want to set aside outside that directory. Collect the
-  remaining batch. Keep the copy for any other results from the first one.
-- Each job requests one task per node and enough cores, GPUs and host memory
-  for the largest request of each kind. With no memory request the default
-  is 2048 MiB per CPU. Use `submit --cores 2 --memory 8192` for 8192 MiB per
-  node. Slurm gets 4096 MiB per CPU (rounded up as needed). The worker
-  reserves each command's `-r memory` from the node budget. An undeclared
-  amount counts as zero. GPU memory is separate.
-- `--extra=--exclusive` passes another option to `sbatch`. To supply Slurm's
-  memory option yourself, omit both `--memory` and `-r memory`. In that case
-  the worker cannot account for memory. Use `--jobs N` for several workers.
-  Leave job names to Praxic and do not pass an array with `--extra`.
-- Check the partition's limit on running jobs per user. If it is one, share
-  one worker among many short operations.
-- A command with several ranks or nodes starts through `srun`. Template
-  `cores` are per rank, `ranks` per node. A template with `-r cores=2 -r ranks=3`
-  reserves six CPUs per node, with two threads per rank. Job `--cores`, host
-  memory and GPU counts are per node.
+- If the job size needs changing, adjust `submit --cores` or `--memory`.
+- If a command's `-r memory` was wrong, redeclare `praxic template` with the
+  **same name** and updated `-r memory` (existing operations inherit it; no
+  need to repeat `use`). Check with `praxic show OPERATION`.
+- **Uncertain submissions:** if `submit` was interrupted or `sbatch` printed
+  ambiguous output, Praxic keeps the batch `unconfirmed` rather than guessing
+  and risking duplicate cluster jobs. Check the job name in `squeue` / `sacct`,
+  retry `collect`, and only once you are certain no job can still run, release
+  the reservation with `praxic collect BATCH --confirm-ended`.
 
 ### Using modules
 
-Load the toolchain before declaring templates and submitting jobs.
-To give a command the module's search paths without loading the modules
-in every script, capture the variables it needs. For example, load a module
-that sets both paths below. Here `build.sh` takes the source archive as
-`$1` and writes the executable to `$2`.
+Load modules before declaring templates and capture needed search paths with
+`--env` (e.g. `--env LD_LIBRARY_PATH --env CMAKE_PREFIX_PATH`), plus a
+toolchain version input so library changes count.
 
-```bash
-praxic file build.sh
-praxic file source.tar
-praxic template build 'bash {script:path} {source:path} {binary}' -o binary \
-  --env LD_LIBRARY_PATH --env CMAKE_PREFIX_PATH
-praxic use build -i script=build.sh -i source=source.tar -o binary=solver
-```
-
-In Python use `env=["LD_LIBRARY_PATH", "CMAKE_PREFIX_PATH"]` or a dictionary
-of names and values. Missing variables are errors. Praxic records the actual
-values at declaration in the template. They travel with the study and are
-visible in `praxic show build` and batch files. **Never capture secrets.**
-Redeclare after changing modules. Changed values count for reuse. Files at
-those paths can change independently, so declare version information too.
-The submitting shell still supplies `PATH`, and the worker controls GPU
-visibility, thread limits, temporary storage and Slurm settings.
-
-On one node with one rank the command receives no `SLURM_*` variables,
-even inside an allocation. A missing `SLURM_JOB_ID` does not mean the run
-was local. For the actual job, inspect `run.job_id` and `run.partition` in
-`praxic --json show RESULT`. The worker passes Slurm variables to `srun`
-when launching several ranks or nodes. You cannot capture them with `--env`.
-
-For a wrapper shared between a laptop and a cluster, check for the
-module setup script before loading libraries. Testing `SLURM_JOB_ID` here
-can skip the load and leave a single-rank command without its libraries.
-Use `OMP_NUM_THREADS` for the cores reserved for this command per rank.
-The worker can have more cores.
-
-For example, declare `bash {wrapper:path} {exe:path} {result}` for a program
-that accepts `--threads` and writes to stdout. This wrapper assumes only
-the cluster has this setup script and the laptop already has the libraries.
-Adapt the path and module names to your installation.
-
-```bash
-set -e
-threads=$OMP_NUM_THREADS
-if [[ -r /etc/profile.d/modules.sh ]]; then
-    source /etc/profile.d/modules.sh
-    module load 2025 gcc/13.3.0 cuda/12.9
-fi
-export OMP_NUM_THREADS="$threads"
-chmod u+x "$1"
-exec "./$1" --threads "$threads" > "$2"
-```
-
-Declare the toolchain version as an input if it affects the result.
-Praxic tracks the wrapper's contents, but cannot see which modules it loaded.
-
-Slurm jobs use the submitting Praxic installation even from a directory
-containing another checkout. Leave that installation in place. `run.env` in
-`praxic --json show RESULT` lists the captured settings a run received.
-
-### Measuring GPU performance
-
-`--partition` only places new work. It does not change the inputs. If a
-GPU result came from a different or unknown partition, an explicit partition
-request gives a warning in `submit`, even when no job is needed. A worker
-may discover reuse only after an input is computed. In that case look for
-`warnings` in `collect` or the command that collected automatically. Pass
-`--partition` directly to `submit`. Praxic refuses it in `--extra` because
-the choice matters even if nothing is submitted.
-See `praxic show RESULT` for the host, assigned GPU
-IDs and, when Slurm provides them, the actual partition and job ID.
-
-For a comparison, make the model, slice profile, toolchain and repetition
-inputs. Check the actual hardware against those inputs inside the benchmark.
-A command with one rank on one node can run on a cluster without seeing
-`SLURM_JOB_ID`. If you only check the device when that variable is set,
-you can skip the check on a real GPU job.
-A partition can contain different devices, and a device ID can change between
-allocations. Name separate outputs for separate measurements. To test a
-repeat without keeping both names, use
-`praxic submit RESULT --fresh --partition QUEUE`. Each named operation runs
-even if another command in the batch has identical inputs. Success replaces
-the binding of the named result. Its inputs can still be reused.
+Single-rank, single-node jobs receive no `SLURM_*` variables so wrappers stay
+portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
+(check for `/etc/profile.d/modules.sh` instead, and inspect `run.job_id` and
+`run.partition` in `praxic --json show RESULT` for provenance).
 
 ## Storage
 
-`.praxic` holds the graph in `study.db` and copies of all inputs and outputs in
-`blobs`. `praxic drop NAME...` deletes the bytes of results and keeps their
-place. They are computed again when something needs them or when you name them in
-`praxic run`. `praxic clean` forgets earlier runs that no result comes from.
-Finish collecting all batches before using `drop` or `clean`. A worker may
-already have stored identical bytes for another result.
-Praxic keeps no log of edits.
-
-In Python, finish `with study.edit():` before calling `run`, `submit`,
-`collect`, `cancel`, `clean` or `drop`. These methods change files or jobs
-that a database rollback cannot restore.
-
-`praxic read NAME` prints a result. If the next command in a pipeline
-closes its input early, Praxic finishes any changes to the study and
-exits quietly with status 141 if it cannot finish writing its report.
-With `pipefail`, this can make the pipeline fail even if `head` got
-everything it needed. Check `praxic status` before repeating work.
-`praxic path NAME` locates a checked copy. To sample a large result, use
-`head -c 1600 "$(praxic path field)"`.
-
-Use `save` to put results next to a report.
-
-```bash
-praxic save results summary.json plot=figure.png
-praxic save results summary.json plot=figure.png --check   # do they still match?
-```
-
-**Relative folders start at the study directory.** If you open `trial` from
-its parent, `study.save("raw", names)` writes to `trial/raw`. To use `raw`
-in the Python process's working directory, import `Path` from `pathlib` and
-pass `Path("raw").resolve()` when writing and checking. Both calls return
-the directory Praxic used in `report["folder"]`.
-
-**Checking writes nothing.** If the destination is empty, `--check` or
-`check=True` reports every requested file as missing. To write and then
-verify the same two files in Python, make two calls.
-
-```python
-import praxic
-
-with praxic.open_study(".") as study:
-    names = {"summary.json": "summary.json", "plot": "figure.png"}
-    study.save("results", names)
-    report = study.save("results", names, check=True)
-    if report["missing"] or report["differ"] or report["not_current"]:
-        raise RuntimeError(report)
-```
-
-The CLI exits 1 for missing or different files. The example also checks
-`not_current` because saved files can still match an outdated result.
+`.praxic/` stores `study.db` and content-addressed `blobs/`.
+- `praxic drop NAME...` deletes result bytes while keeping their graph nodes;
+  `praxic clean` removes unreferenced earlier runs. Finish collecting all
+  batches before `drop` or `clean`.
+- In Python, finish `with study.edit():` before calling `run`, `submit`,
+  `collect`, `cancel`, `clean`, or `drop`, because a database rollback cannot
+  undo filesystem changes or cluster jobs.
+- `praxic path NAME` prints the path to a checked copy (useful for sampling
+  large files with `head`).
+- `praxic save DIR NAMES...` exports results next to a report (`plot=fig.png`
+  renames on export). Relative folders start at the study directory. `--check`
+  (or `check=True` in Python) only verifies existing files and writes nothing.
 
 ## Hand over and combine
 
-Collect all jobs before handing a study to someone else. Copy the study
-directory, including `.praxic` and the declared source files. At the destination
-run `praxic verify && praxic check`. The first checks stored copies and
-exits 1 for missing sources too (`missing_sources` in JSON). The `sources`
-map in JSON lists all declared source paths, even when present. The second
-checks whether the results match the current inputs. An edited source can
-pass verification and leave a result out of date. Both checks work read-only.
-Use `check TARGET` for one result and `trace TARGET` for its inputs.
-`verify` checks stored copies across the whole study and takes no target.
-
-Files outside the directory do not travel with it. Declare them with a relative
-path, like `../shared/data.csv`, and move both together, or say where a file is
-now with `praxic file NAME PATH`.
+Collect all jobs first, then copy the study directory (`.praxic/` plus all
+declared source files; keep external sources at relative paths so they travel
+together). At the destination, run:
 
 ```bash
-praxic import ../weather-study weather
+praxic verify && praxic check
 ```
 
-This copies another study into yours with `weather/` before every name. You can
-build on its results, and if you withdraw something in it, your conclusions lose
-their support too. Later changes there arrive when you import again.
+Both work read-only: `verify` checks stored bytes and flags missing sources,
+while `check` verifies that results still match current inputs.
+
+To build on another study, run `praxic import ../other-study prefix`. This
+copies it under `prefix/` so your conclusions depend on it and re-importing
+propagates updates and withdrawals.
