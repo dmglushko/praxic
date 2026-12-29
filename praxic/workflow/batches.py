@@ -31,9 +31,32 @@ class Batches:
         self.defer = False
         self._delivered = []
         self._issues = {}
+        self.locked = False
+
+    def check_host(self, *, confirmed=None, pools=None):
+        """Check before recovery or import. The study lock may be local to this host."""
+        if pools is None:
+            pools = self.active()
+        remote = {}
+        for pool in pools:
+            try:
+                if host := engine.remote_host(pool):
+                    remote[pool.name] = host
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                raise Error(f"Cannot verify the workers of pool {pool.name}: {exc}") from None
+        if confirmed in remote:
+            # Recover only the named pool. Another stranded run may need
+            # separate confirmation, even if it was on the same host.
+            return [pool for pool in pools if pool.name == confirmed]
+        if remote:
+            name, host = next(iter(remote.items()))
+            raise Error(f"Cannot check local pool {name} from here. Manage it on {host}. "
+                        f"Use praxic status to inspect it. Only after verifying the run has "
+                        f"stopped on {host}, use praxic collect {name} --confirm-ended")
+        return pools
 
     @contextmanager
-    def lock(self, *, wait=False):
+    def lock(self, *, wait=False, confirmed=None):
         """Protect the set of batches across planning, registration and collection."""
         with (self.home / "batches.lock").open("a") as lock:
             deadline = time.monotonic() + LOCK_TIMEOUT
@@ -46,12 +69,16 @@ class Batches:
                         raise Error("Busy: another process is updating batches in this study. Try again") from None
                     time.sleep(0.01)
             self._issues.clear()
-            for pool in self.active():
+            for pool in self.check_host(confirmed=confirmed):
                 try:
                     self._recover_add(pool)
                 except (OSError, ValueError, KeyError, TypeError) as exc:
                     self._issues[pool] = f"Pool {pool.name} needs attention: {exc}"
-            yield
+            self.locked = True
+            try:
+                yield
+            finally:
+                self.locked = False
 
     def _recover_add(self, pool):
         # The study lock admits at most one staging client. Its complete
@@ -87,8 +114,11 @@ class Batches:
         for batch in self.active():
             try:
                 parts = _parts(batch, snapshot=True)
-                active = (batch / "jobs.json").exists() or engine.busy(batch)
+                remote = engine.remote_host(batch)
+                active = bool(remote) or (batch / "jobs.json").exists() or engine.busy(batch)
                 pools[batch.name] = _state(batch, parts)
+                if remote:
+                    pools[batch.name]["remote_host"] = remote
                 for folder, manifest in parts.items():
                     results = engine.results(folder, manifest)
                     progress[folder.name] = _operations(folder, manifest, results, active, batch)
@@ -308,9 +338,12 @@ class Batches:
 
     def finish_local(self, batch, launcher, bring_in):
         """Import what a local worker did. Keep its logs with the report."""
-        launcher.unlink()
-        report = _pool_report(batch, _parts(batch), bring_in, False)
-        self._archive(batch, report)
+        try:
+            report = _pool_report(batch, _parts(batch), bring_in, False)
+            self._archive(batch, report)
+        except BaseException:
+            launcher.unlink(missing_ok=True)
+            raise
         return report
 
     def _discard(self, batch):
@@ -371,6 +404,8 @@ class Batches:
         return batches
 
     def _collect(self, bring_in, batches, *, confirm_ended=False, automatic=False):
+        if not confirm_ended:
+            self.check_host(pools=batches)  # A pool can appear after we took the local lock.
         for pool in batches:
             self._check_pool(pool)
         submitting = {b for b in batches if self._submitting(b)}
@@ -556,7 +591,7 @@ def _operations(batch, manifest, results, active, pool):
                 continue
             if int(index) in finished:
                 continue
-            worker = engine._heartbeat(pool, path)
+            worker = engine._heartbeat(pool, path, snapshot=True)
             if worker and not worker.get("left") and (
                 worker["host"] != platform.node() or engine._alive_here(worker)
             ):

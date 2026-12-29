@@ -110,11 +110,15 @@ class Blobs:
 class Digests:
     """Remembers the digests of files that did not change since. Only a cache, safe to delete."""
 
-    def __init__(self, path):
+    def __init__(self, path, *, read_only=False):
         self.memory = {}
+        self.read_only = read_only
         try:
-            self.db = sqlite3.connect(path, timeout=1, isolation_level=None)
-            self.db.execute("CREATE TABLE IF NOT EXISTS seen (path TEXT PRIMARY KEY, stamp TEXT, digest TEXT)")
+            if read_only:
+                path = path.as_uri() + "?mode=ro"
+            self.db = sqlite3.connect(path, uri=read_only, timeout=1, isolation_level=None)
+            if not read_only:
+                self.db.execute("CREATE TABLE IF NOT EXISTS seen (path TEXT PRIMARY KEY, stamp TEXT, digest TEXT)")
         except sqlite3.Error:  # nobody may write here
             self.db = None
 
@@ -135,7 +139,8 @@ class Digests:
         # A second edit within the clock's resolution would keep the same stamp.
         if now - stat.st_mtime > 2 and now - stat.st_ctime > 2:
             self.memory[key] = stamp, value
-            self._ask("INSERT OR REPLACE INTO seen VALUES (?, ?, ?)", key, stamp, value)
+            if not self.read_only:
+                self._ask("INSERT OR REPLACE INTO seen VALUES (?, ?, ?)", key, stamp, value)
         return value
 
     def _ask(self, sql, *args):

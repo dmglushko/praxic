@@ -82,16 +82,23 @@ limits on CPUs, memory and concurrent jobs per user.
   and it only takes present results, not the whole cache. What was removed
   there stays here and is listed.
 - **Imported proofs** can only be checked again in their own study.
-- **One database, one machine.** Nodes only see batch files. Do not edit a study
-  from several machines at the same time.
+- **Use one host for all changes.** Shared filesystems can grant the same
+  lock independently on two hosts. Concurrent writers can damage the study.
+  Praxic refuses edits and batch changes when it sees a local run on another
+  host, but two writers can start before either sees the other. This also
+  applies to two login nodes. Use `status` or open with `read_only=True`
+  elsewhere. Retry after a write if the read fails. Manage a local pool on
+  its original host. If that host is gone, verify that its processes have
+  stopped before using `collect POOL --confirm-ended`.
 
 ## Running work
 
 - **Batch format 5** records individual imports and delivered failures. Finish active
   batches and collect outstanding reports with the version that submitted
   them before updating. Old notices inside archives are no longer scanned.
-- **Progress is a snapshot.** A remote claim can look live after a worker
-  disappears. Poll `collect BATCH` for scheduler state. The final check for
+- **Progress is a snapshot.** A remote claim looks live for up to one
+  heartbeat lease after a worker disappears. Clock skew and delayed listings
+  can affect it. Poll `collect BATCH` on the submitting host for scheduler state. The final check for
   missing publications has been tested with simulated stale listings only.
   It depends on atomic exclusive creation and a scheduler that reports
   active jobs. Retry if the collector reports a stale listing.

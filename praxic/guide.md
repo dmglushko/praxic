@@ -246,8 +246,11 @@ workers vanish three times is reported as failed. Clean stops do not count.
   Finished results are kept.
 - A damaged result file is reported as a failure and stays in the archive.
   Close and collect the pool, then rerun that operation.
-- The study directory must be on shared storage visible at the same path on
-  compute nodes. Use one login host per study.
+- Compute nodes need the same shared path. **Change a study from one host at
+  a time.** Locks may be local. Manage a `run` on the host that started it,
+  even inside an allocation. Elsewhere use `status` or
+  `praxic.open_study(".", read_only=True)`. Only if that host is gone and
+  you verified the run stopped, use `collect POOL --confirm-ended`.
 - Each job requests one task per node with enough cores, GPUs, and host memory
   for the largest operation (default 2048 MiB/CPU). Pass `--cores`, `--memory`
   (MiB per node), or `--extra=--exclusive` to `submit`. Multi-rank/node

@@ -259,12 +259,19 @@ def _claim_owner(path):
     return {}
 
 
-def _heartbeat(batch, claim):
+def _heartbeat(batch, claim, *, snapshot=False):
     owner = _claim_owner(claim)
     if owner:
         try:
-            info = json.loads((batch / "workers" / owner["id"]).read_bytes())
+            path = batch / "workers" / owner["id"]
+            info = json.loads(path.read_bytes())
             if isinstance(info, dict) and "host" in info and ("beat" in info or "pid" in info):
+                # Only a progress hint. Neither failover nor archival can
+                # rely on another machine's clock or a cached timestamp.
+                if snapshot and info["host"] != platform.node() and (
+                    "beat" not in info or time.time() - path.stat().st_mtime >= LEASE
+                ):
+                    return {}
                 return info
         except (FileNotFoundError, ValueError):
             pass
@@ -297,10 +304,7 @@ def runner_note(batch):
     return ""
 
 
-def _active(batch, *, collecting=False):
-    """Is a worker of this machine still active? Slurm knows about the others."""
-    batch = Path(batch)
-    launcher = None
+def _registrations(batch):
     for path in (batch / "workers").iterdir():
         if path.name.startswith("."):
             continue
@@ -314,6 +318,35 @@ def _active(batch, *, collecting=False):
             # Heartbeats are atomically replaced, so an incomplete file
             # is crash debris, never a writer in the middle of an update.
             continue
+        yield path, worker
+
+
+def remote_host(batch):
+    """A local run on another host cannot be checked in our /proc or through Slurm."""
+    if (batch / "jobs.json").exists():
+        return None
+    try:
+        # A cached directory listing can miss an existing launcher.
+        launcher = json.loads((batch / "workers" / "launcher").read_bytes())
+    except FileNotFoundError:
+        pass
+    else:
+        if launcher["host"] != platform.node():
+            return launcher["host"]
+    try:
+        for _, worker in _registrations(batch):
+            if not worker.get("left") and worker["host"] != platform.node():
+                return worker["host"]
+    except FileNotFoundError:
+        if (batch / "manifest.json").exists():
+            raise
+    return None
+
+
+def _active(batch, *, collecting=False):
+    """Look for a live process here, after the caller has checked for other hosts."""
+    launcher = None
+    for path, worker in _registrations(Path(batch)):
         if _alive_here(worker):
             if path.name == "launcher":
                 launcher = worker

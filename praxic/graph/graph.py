@@ -50,18 +50,20 @@ def check_name(name):
 class Graph:
     FINE = FINE
 
-    def __init__(self, root, *, create=False):
+    def __init__(self, root, *, create=False, read_only=False):
         self.root = Path(root).resolve()
         self.home = self.root / ".praxic"
         path = self.home / "study.db"
+        if create and read_only:
+            raise Error("Cannot create a read-only study")
         if create:
             self.home.mkdir(parents=True, exist_ok=True)
         elif not path.exists():
             raise Error(f"No study in {self.root}. Create one with: praxic init")
         self.blobs = Blobs(self.home / "blobs")
-        self.records = Records(path)
+        self.records = Records(path, read_only=read_only)
         self.edit, self.looking = self.records.edit, self.records.looking
-        self.digests = Digests(self.home / "digests.db")
+        self.digests = Digests(self.home / "digests.db", read_only=read_only)
         self._specs = {}  # {command: the same, parsed}
 
     def close(self):

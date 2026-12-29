@@ -213,6 +213,16 @@ batches before importing either. Picking the latest result
 would still hide a repeat. Reconsider if we need concurrent submissions to a
 single study from several login hosts.
 
+### Manage a local run on the host that started it (2026-12-29)
+
+A login node archived an idle local pool on a compute node because it
+could not see the process. Stop before changing a study with a visible
+local run elsewhere. Name its host and allow recovery of one pool with
+`--confirm-ended`. Use a heartbeat for progress only. A timeout cannot
+prove that a process has stopped. Open both databases read-only for
+`status` so even the digest cache stays untouched. Revisit with host
+coordination across all writers.
+
 ## R24. A batch has a lasting outcome (2026-12-27)
 
 Slurm reported success after a command failed and after a worker stopped
@@ -391,6 +401,12 @@ the rejection of module goals in R17 and R43.
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
+- **Concurrent writers on different hosts** (2026-12-29). A cluster
+  granted the same file locks on two nodes. A visible foreign local run
+  now blocks edits, but other writers can still overlap before publishing
+  anything. Complete protection needs ownership before SQLite opens,
+  recovery after host loss and a way to move copies. Until then make
+  all changes from one host, including submission and collection.
 - **Worker placement and interruption** (2026-12-29). A small worker can
   reject a request a larger one could run. Large requests may also wait for
   many smaller ones to finish. Mixed worker sizes are planned and launch

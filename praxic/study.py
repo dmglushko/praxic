@@ -37,8 +37,8 @@ _SHELL_OPERATORS = {"&&", "||", ";", "|", "|&", "&", "&>", "&>>"}
 _REDIRECTION = re.compile(r"[0-9]*(?:>|>>|<|<<|<<<|<<-|<>|>\||[<>]&(?:[0-9]+|-)?)")
 
 
-def open_study(root=".", *, create=False):
-    return Study(root, create=create)
+def open_study(root=".", *, create=False, read_only=False):
+    return Study(root, create=create, read_only=read_only)
 
 
 def _arguments(command):
@@ -144,9 +144,20 @@ def _batch_change(method):
 
 @consistent
 class Study(Graph):
-    def __init__(self, root, *, create=False):
-        super().__init__(root, create=create)
+    def __init__(self, root, *, create=False, read_only=False):
+        super().__init__(root, create=create, read_only=read_only)
+        self.read_only = read_only
         self.batches = Batches(self.home)
+        self.edit = self._edit
+
+    @contextmanager
+    def _edit(self, *, pretend=False):
+        if self.read_only:
+            raise Error("This study was opened read-only")
+        if not self.records.db.in_transaction and not self.batches.locked:
+            self.batches.check_host()
+        with self.records.edit(pretend=pretend):
+            yield
 
     # Execute ----------------------------------------------------------------
 
@@ -817,10 +828,12 @@ class Study(Graph):
         return {**report, "current": state["current"], "problems": state["problems"]}
 
     @contextmanager
-    def _batch_lock(self, *, wait=False):
+    def _batch_lock(self, *, wait=False, confirmed=None):
+        if self.read_only:
+            raise Error("This study was opened read-only")
         if self.records.db.in_transaction:
             raise Error("Change batches and stored files outside study.edit(). Only graph edits roll back")
-        with self.batches.lock(wait=wait):
+        with self.batches.lock(wait=wait, confirmed=confirmed):
             self.records.refresh(now=True)
             yield
 
@@ -936,12 +949,12 @@ class Study(Graph):
                 for where, outputs in other.items()
             )
 
-    @_batch_change
     def collect(self, batch=None, *, confirm_ended=False):
         """Import active batches or read a named report. For a pool, ``succeeded``
         requires the workers to have ended and all work, including additions, to have succeeded.
         """
-        return self.batches.collect(self._import, batch, confirm_ended=confirm_ended)
+        with self._batch_lock(confirmed=batch if confirm_ended else None):
+            return self.batches.collect(self._import, batch, confirm_ended=confirm_ended)
 
     @_batch_change
     def cancel(self, batch):
@@ -1047,8 +1060,11 @@ class Study(Graph):
         Import again after the other study changed.
         """
         check_name(prefix)
+        if self.read_only:
+            raise Error("This study was opened read-only")
+        self.batches.check_host()
         source = Path(folder) if Path(folder).is_absolute() else self.root / folder
-        with Study(source) as other, other.looking():
+        with Study(source, read_only=True) as other, other.looking():
             if other.root == self.root:
                 raise Error("A study cannot import itself")
             if engine.batches(other.home):
@@ -1255,7 +1271,11 @@ class Study(Graph):
         progress, unreadable, pools = self.batches.progress()
         running = sorted([*pools, *unreadable])
         steps = [f"praxic collect {name}" for name in self.batches.unreported()]
-        if running and not unreadable:
+        remote = {name: info["remote_host"] for name, info in pools.items() if "remote_host" in info}
+        if remote:
+            steps = [f"manage local pool {name} on {host}. Process status cannot be verified here"
+                     for name, host in remote.items()]
+        elif running and not unreadable:
             steps.append("praxic collect")
         proofs = {}  # what a run cannot bring up to date
         for name, entry in check["problems"].items():

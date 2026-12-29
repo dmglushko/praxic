@@ -122,8 +122,14 @@ IDs or archive that batch. Process exit releases the manifest lock. A local laun
 registers its PID and Linux process start time before releasing the lock
 and reacquires the lock to import. A runner still cleaning up after a dead
 worker keeps the batch active. Collection checks again after up to 250 ms.
-An exited process no longer owns its batch, even before its parent reaps
-it or after the kernel reuses its PID.
+An exited process on this host no longer owns its batch, even before its
+parent reaps it or after the kernel reuses its PID. For a local pool on
+another host, the launcher stays visible through the final archive rename.
+An observed foreign launcher or worker blocks study edits and batch changes
+until the owner finishes or a caller explicitly confirms the pool ended.
+The modification time of a remote heartbeat informs progress only. It
+cannot justify archiving a pool. This check cannot serialize writers on
+different hosts that have yet to publish their presence.
 Workers never need this lock. Once submission is settled, the collector
 commits the graph before replacing each batch's `imported.json`. This
 snapshot contains the cumulative report and the operation names that

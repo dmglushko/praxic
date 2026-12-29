@@ -211,7 +211,7 @@ def _parser():
         "Import results. Exit 1 while work remains or if anything failed",
         arg("batch", nargs="?", help="one batch, including a previously collected one"),
         arg("--confirm-ended", action="store_true",
-            help="override stale accounting or a lost reply after checking that no job can still run"))
+            help="resolve stale accounting, a lost reply or an unreachable local run only after verifying it ended"))
     add("cancel", lambda s, a: s.cancel(a.batch), "Stop submitted work", arg("batch"))
     add("check", lambda s, a: s.check(*a.names, levels=a.levels),
         "Say which results are up to date, and why not. Exits with 1 if any is not", names, levels)
@@ -302,7 +302,7 @@ def main(argv=None):
             return 0
     batches = None
     try:
-        with open_study(args.root, create=args.command == "init") as study:
+        with open_study(args.root, create=args.command == "init", read_only=args.command == "status") as study:
             batches, study.batches.defer = study.batches, True
             if args.command == "init":
                 result = {"study": str(study.root)}

@@ -33,6 +33,93 @@ class Lifecycle(SlurmCase):
         while not condition():
             self.assertLess(time.monotonic(), until)
 
+    def test_another_host_cannot_archive_a_waiting_local_run(self):
+        self.commands("echo {n:value} > {o}", 2)
+        s = self.study
+        worker = self.start("run", "o0", "--idle-seconds", "60")
+        self.wait_for(lambda: any(p.get("w0") == "finished" for p in s.status()["operations"].values()))
+        batch, = s.batches.active()
+        pool = batch.name
+        host = engine.platform.node()
+        with mock.patch.object(engine.platform, "node", return_value="second-host"):
+            with self.assertRaisesRegex(Error, host):
+                s.collect(pool)
+            for action in (s.collect, s.run, s.submit, lambda: s.add(pool, "o1"),
+                           lambda: s.close_pool(pool), lambda: s.cancel(pool), lambda: s.value("v", 1)):
+                with self.subTest(action=action), self.assertRaisesRegex(Error, host):
+                    action()
+            status = s.status()
+            self.assertEqual(status["pools"][pool]["remote_host"], host)
+            self.assertIn(host, " ".join(status["next"]))
+            self.assertFalse(status["pools"][pool]["closed"])
+            self.assertIsNone(s.run_of("o0"))
+            self.assertTrue((batch / "workers/launcher").exists())
+            self.assertFalse((batch / "imported.json").exists())
+        self.assertTrue(s.collect(pool)[pool]["running"])
+        added = s.add(pool, "o1")["batch"]
+        s.close_pool(pool)
+        out, err = worker.communicate(timeout=10)
+        self.assertEqual(worker.returncode, 0, err)
+        self.assertEqual(json.loads(out)["additions"][added]["ran"], ["w1"])
+
+    def test_only_explicit_confirmation_releases_an_unreachable_local_run(self):
+        self.commands("echo ok > {o}", 1)
+        s = self.study
+        batch = self.batch()
+        engine.work(batch)
+        launcher = engine.register_launcher(batch)
+        with self.assertRaisesRegex(Error, "still has active"):
+            s.collect(batch.name, confirm_ended=True)
+        with mock.patch.object(engine.platform, "node", return_value="other-host"):
+            with self.assertRaisesRegex(Error, "confirm-ended"):
+                s.collect(batch.name)
+            self.assertTrue(launcher.exists())
+            report = s.collect(batch.name, confirm_ended=True)[batch.name]
+        self.assertTrue(report["confirmed_ended"])
+        self.assertEqual(s.read("o0"), b"ok\n")
+
+    def test_remote_worker_without_launcher_is_distinct_from_a_slurm_worker(self):
+        self.commands("echo ok > {o}", 1)
+        batch = self.batch()
+        (batch / "workers" / "worker").write_text(json.dumps({"host": "remote", "beat": 1}))
+        with self.assertRaisesRegex(Error, "remote"):
+            self.study.collect(batch.name)
+        self.assertEqual(self.study.status()["operations"][batch.name], {"w0": "queued"})
+        (batch / "jobs.json").write_text("[\"11\"]")
+        self.script("squeue", "")
+        self.assertEqual(self.study.collect(batch.name)[batch.name]["unfinished"], ["w0"])
+
+    def test_remote_status_uses_recent_claims_but_never_expires_the_pool(self):
+        self.commands("echo {n:value} > {o}", 3)
+        s = self.study
+        batch = self.batch()
+        engine.work(batch)
+        for index in ("1", "2"):
+            (batch / "results" / index).unlink()
+        worker = {"id": "remote-worker", "host": "compute", "beat": 1}
+        beat = batch / "workers" / worker["id"]
+        beat.write_text(json.dumps(worker))
+        (batch / "claims/1.1").write_text(json.dumps(worker))
+        s.digests.close()
+        (s.home / "digests.db").unlink()
+        cli = self.start("status")
+        out, err = cli.communicate(timeout=10)
+        self.assertEqual(cli.returncode, 0, err)
+        status = json.loads(out)
+        self.assertFalse((s.home / "digests.db").exists())
+        self.assertEqual(status["pools"][batch.name]["remote_host"], "compute")
+        self.assertEqual(status["operations"][batch.name],
+                         {"w0": "finished", "w1": "running", "w2": "queued"})
+        os.utime(beat, (1, 1))
+        with open_study(self.root, read_only=True) as reader:
+            self.assertEqual(reader.status()["operations"][batch.name]["w1"], "queued")
+            with self.assertRaisesRegex(Error, "read-only"):
+                reader.collect(batch.name, confirm_ended=True)
+            with self.assertRaisesRegex(Error, "read-only"):
+                reader.value("x", 1)
+        with self.assertRaisesRegex(Error, "compute"):
+            s.collect(batch.name)
+
     def test_full_log_and_missing_log_are_explicit(self):
         self.commands("echo first; head -c 5000 /dev/zero; echo last; exit 23; true > {o}", 1)
         self.study.template("large", "true {x}", outputs=["x"], resources={"cores": 2})
