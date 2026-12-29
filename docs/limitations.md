@@ -113,8 +113,8 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Open pools can lose their workers.** After a crash or walltime expiry,
   collect the pool and submit the unfinished targets again. Waiting costs
   allocation. NFS can cache a missing file for 30 to 60 seconds. Allow
-  time for pickup. Additions have only run locally with Slurm stand-ins.
-  Try a small pool on your site before relying on its filesystem.
+  time for pickup. Additions have worked on a real Slurm cluster. Try
+  a small pool on your site before relying on its filesystem.
 - **Slow scheduler polls** can hold the study lock for more than two
   seconds. Another caller can then get `Busy` even for independent work.
   Retry after the poll finishes. Queue inspection and job ID recovery
