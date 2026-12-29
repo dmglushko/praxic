@@ -253,9 +253,11 @@ def _parser():
         arg("names", nargs="+"))
     add("clean", lambda s, a: s.clean(), "Forget cached runs that no result comes from")
     add("export", lambda s, a: s.lean_export(
-            a.folder, _pairs(a.names, values=False), imports=a.imports or ()),
+            a.folder, _pairs(a.names, values=False), imports=a.imports or (), fields=a.field or ()),
         "Write results and claims as a Lean module", arg("folder"),
         arg("names", nargs="+", metavar="LEAN_NAME=DATA"),
+        arg("--field", action="append", metavar="LEAN_NAME",
+            help="read DATA:/pointer as a JSON field even if it is also a data name"),
         arg("--import", dest="imports", action="append", metavar="MODULE",
             help="a module that the Lean form of a claim uses"))
     add("prove", lambda s, a: s.lean_check(a.folder, proves=_pairs(a.proves, values=False)),

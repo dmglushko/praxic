@@ -2,6 +2,7 @@
 
 import io
 import json
+import shlex
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -85,6 +86,9 @@ class Names(AccessCase):
         s.value("solution:/n", 42)
         self.assertIn("Ambiguous", self.cli("export", "proof", "n=solve:/n", code=2))
         self.assertEqual(self.report("export", "proof", "n=solution:/n")["names"], names)
+        self.assertEqual(s.lean_export("proof", names, fields=["n"])["names"], names)
+        self.assertIn("axiom n_eq : n = 5", (self.root / "proof/Praxic.lean").read_text())
+        self.assertIn("--field", self.cli("export", "proof", "n=solution:/n", "--field", "typo", code=2))
 
     @unittest.skipUnless(HAVE_LEAN, "needs Lean")
     def test_prove_keeps_exported_fields_when_the_literal_name_appears(self):
@@ -122,68 +126,75 @@ theorem boundM : m < 100 := by have := m_eq; grind
         file.write_text("-- praxic export " + json.dumps(spec) + "\n" + body)
 
     @unittest.skipUnless(HAVE_LEAN, "needs Lean")
-    def test_prior_proofs_pin_old_literals_and_fields_despite_coincidences_and_edits(self):
+    def test_old_export_uses_the_only_valid_reading_and_keeps_it(self):
         s = self.study
         s.value("plain", 3)
         s.value("plain:/n", 42)
-        s.value("literal", {"n": 42, "m": 10})
-        s.value("literal:/n", 42)
-        s.value("same", {"n": 42})
-        s.value("changed", {"n": 42})
-        names = {n: n + ":/n" for n in ("plain", "literal", "same", "changed")}
-        names["other"] = "literal:/m"  # the same project uses both literal and literal:/n
-        s.lean_export("proof", names)
-        self.write("proof/Main.lean", "import Praxic\nopen Praxic\n" + "".join(
-            f"theorem t_{n} : {n} < 100 := by have := {n}_eq; grind\n" for n in names))
+        s.value("result", {"n": 10})
+        s.value("other", {"n": 7})
+        s.lean_export("proof", {"n": "plain:/n", "m": "result:/n", "p": "other:/n"})
+        self.write("proof/Main.lean", """import Praxic
+open Praxic
+theorem testN : n = 42 := n_eq
+theorem testM : m = 10 := m_eq
+theorem testP : p = 7 := p_eq
+""")
         first = s.lean_check("proof")
         self._old_header()
-        s.value("same:/n", 42)
-        s.value("changed:/n", 42)
-        s.value("changed", {"n": 71})
+        s.value("other:/n", "not a number")
         self.assertEqual(self.report("prove", "proof"), first)
-        self.assertEqual(first["proved"]["t_plain"]["uses"], ["plain:/n"])
-        self.assertEqual(first["proved"]["t_literal"]["uses"], ["literal:/n"])
-        self.assertEqual(first["proved"]["t_other"]["uses"], ["literal"])
-        self.assertEqual(first["proved"]["t_same"]["uses"], ["same"])
-        self.assertEqual(first["proved"]["t_changed"]["uses"], ["changed"])
-        self.assertIn("axiom changed_eq : changed = 71", (self.root / "proof/Praxic.lean").read_text())
-        s.value("changed", {"n": 101})
-        self.assertFalse(s.check("t_changed")["current"])
+        s.value("plain", {"n": 10})
+        s.value("result:/n", 42)
+        s.value("other:/n", 42)
+        self.assertEqual(self.report("prove", "proof"), first)
 
     @unittest.skipUnless(HAVE_LEAN, "needs Lean")
-    def test_old_export_without_a_proof_uses_the_generated_axiom_or_refuses_a_tie(self):
+    def test_old_export_does_not_follow_a_coincident_number(self):
         s = self.study
-        s.value("result", {"n": 0.1})
-        s.value("other", 3)
-        s.value("other:/n", 42)
-        s.lean_export("proof", {"n": "result:/n", "m": "other:/n"})
+        s.value("result", {"n": 42, "m": 6})
+        s.value("result:/n", 42)
+        s.lean_export("proof", {"n": "result:/n"})
         self._old_header()
         self.write("proof/Main.lean", """import Praxic
 open Praxic
-theorem testN : n = 10 / 100 := n_eq
-theorem testM : m = 42 := m_eq
+theorem bound : n < 100 := by have := n_eq; grind
 """)
-        s.value("result:/n", 0.1)
-        original = (self.root / "proof/Praxic.lean").read_bytes()
-        with self.assertRaisesRegex(Error, "Ambiguous"):
-            s.lean_check("proof")
-        self.assertEqual((self.root / "proof/Praxic.lean").read_bytes(), original)
-        s.value("result:/n", 42)
-        proved = s.lean_check("proof")["proved"]
-        self.assertEqual(proved["testN"]["uses"], ["result"])
-        self.assertEqual(proved["testM"]["uses"], ["other:/n"])
+        s.value("result:/n", 120)
+        self._ambiguous_export()
 
     @unittest.skipUnless(HAVE_LEAN, "needs Lean")
-    def test_proof_using_a_sibling_field_does_not_decide_an_unused_export(self):
+    def test_old_export_ignores_unrelated_proofs_and_offers_working_choices(self):
         s = self.study
-        s.value("result", {"n": 42, "m": 10})
+        s.value("result", {"n": 42, "m": 6})
         s.value("result:/n", 42)
-        s.lean_export("proof", {"n": "result:/n", "m": "result:/m"})
-        self.write("proof/Main.lean", "import Praxic\nopen Praxic\ntheorem testM : m = 10 := m_eq\n")
+        s.lean_export("proof", {"m": "result:/m"})
+        self.write("proof/Main.lean", "import Praxic\nopen Praxic\ntheorem other : m = 6 := m_eq\n")
         s.lean_check("proof")
+        s.value("result", {"n": 55, "m": 6})
+        s.value("stable", 6)
+        s.lean_export("proof", {"n": "result:/n", "m": "stable"}, imports=["Init"])
         self._old_header()
-        with self.assertRaisesRegex(Error, "Ambiguous"):
-            s.lean_check("proof")
+        self.write("proof/Main.lean", """import Praxic
+open Praxic
+theorem bound : n < 100 := by have := n_eq; grind
+theorem other : m = 6 := m_eq
+""")
+        literal, field = self._ambiguous_export()
+        for command, source in ((literal, "result:/n"), (field, "result")):
+            self.cli(*command)
+            self.assertIn("import Init", (self.root / "proof/Praxic.lean").read_text())
+            proved = self.report("prove", "proof")["proved"]
+            self.assertEqual(proved["bound"]["uses"], [source])
+            self.assertEqual(proved["other"]["uses"], ["stable"])
+
+    def _ambiguous_export(self):
+        path = self.root / "proof/Praxic.lean"
+        original = path.read_bytes()
+        error = self.report("prove", "proof", code=2)["error"]
+        self.assertEqual(path.read_bytes(), original)
+        for part in ("Ambiguous", "'result:/n'", "'result'", "'/n'"):
+            self.assertIn(part, error)
+        return [shlex.split(line)[1:] for line in error.splitlines() if line.strip().startswith("praxic export ")]
 
     def test_judgment_keeps_written_reasoning_and_evidence_named_reasoning(self):
         s = self.study

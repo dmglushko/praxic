@@ -274,10 +274,13 @@ definitions. Unproved `axiom`s appear as assumptions, `sorry` theorems are
 skipped as `unfinished`, and `meaning:CLAIM` remains an explicit assumption for
 whether the Lean statement matches the prose. Export numbers instead of typing
 them by hand so their origin stays tracked. Exporting `convergence:/error`
-records which data and field to keep using on later checks. For an older
-export, Praxic checks the generated declaration and any recorded proof inputs.
-If they leave more than one possible source, give the data distinct names
-and export again.
+records which data and field to keep using on later checks.
+
+If `result:/n` is also a data name, `praxic export proof n=result:/n` uses
+that name. Use `praxic export proof n=result:/n --field n` for field `/n`
+of `result` (in Python, `fields=["n"]`). For an old export where both
+readings work, `prove` stops before rewriting the file and prints both
+commands. Export once with your choice, then run `prove` again.
 
 ## Slurm
 

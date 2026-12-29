@@ -1049,9 +1049,9 @@ class Study(Graph):
 
     # Lean -------------------------------------------------------------------
 
-    def lean_export(self, folder, names, *, imports=()):
+    def lean_export(self, folder, names, *, imports=(), fields=()):
         """Write results and claims as a Lean module. See ``lean.export``."""
-        return lean.export(self, folder, names, imports=imports)
+        return lean.export(self, folder, names, imports=imports, fields=fields)
 
     def lean_check(self, folder, *, proves=None):
         """Check a Lean project and record its theorems. See ``lean.check``."""

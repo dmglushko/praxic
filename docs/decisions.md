@@ -422,10 +422,11 @@ searchable history of attempts.
 Record in the generated Lean header which exports select JSON fields. Use
 the same selection for the axiom and its dependency. Looking up the full
 name again could silently switch a proof to newly declared data with a
-name like `solution:/n`. For older exports, match the generated declaration
-against the proof's captured inputs first, then current data. A new value
-can coincide with one used earlier. Refuse an unresolved choice. Revisit
-if the export syntax separates names and pointers.
+name like `solution:/n`. Accept an old export when only one reading works.
+If both work, require an explicit new export before checking. This narrow
+compatibility break protects provenance. Equal numbers and earlier proofs
+cannot establish which input the author intended. Revisit if exports
+record source identities separately from names.
 
 ## Deferred
 

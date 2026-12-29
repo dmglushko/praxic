@@ -7,6 +7,7 @@ every theorem used, so each theorem becomes one operation with exactly those.
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -41,27 +42,31 @@ def toolchain():
 # Results into Lean --------------------------------------------------------------
 
 
-def export(study, folder, names, *, imports=()):
+def export(study, folder, names, *, imports=(), fields=()):
     """Write ``Praxic.lean``, which states chosen data as axioms.
 
     ``names`` maps a Lean name to data. A number ``err`` gives a rational and its value ``err_eq``. A
     claim ``fine`` gives the proposition ``fine`` and the axiom ``fine_holds``.
-    Pick one number from a JSON result with ``data:/path/inside``. The Lean
-    form of a claim can use names above it and names from modules in ``imports``.
+    Pick one number from a JSON result with ``data:/path/inside``. List its
+    Lean name in ``fields`` to select the field even if the whole source is
+    also a data name. Claims can use earlier names and modules in ``imports``.
     """
+    fields = set(fields)
+    if unknown := fields - names.keys():
+        raise Error(f"Unknown Lean name for --field: {', '.join(sorted(unknown))}")
     for alias in names:
         if not _ALIAS.fullmatch(alias):
             raise Error(f"{alias!r} is not a simple Lean name")
     # Keep the header and proof edges tied to the selected data even if the
     # operation later changes its output name.
-    names = {alias: _result_source(study, source) for alias, source in names.items()}
+    names = {alias: _result_source(study, source, alias in fields) for alias, source in names.items()}
     folder = _folder(study, folder)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{MODULE}.lean"
     if path.exists() and _header(path) is None:
         raise Error(f"{path} was not written by Praxic")
     spec = {"names": names, "imports": list(imports)}
-    _pin_fields(study, spec)
+    _pin_fields(study, spec, fields=fields)
     path.write_text(_render(study, spec))
     return {"file": str(path), "names": names}
 
@@ -79,75 +84,71 @@ def _split(source):
     return name, "/" + pointer if mark else ""
 
 
-def _result_source(study, source):
-    if study._find(source):
+def _result_source(study, source, field):
+    if not field and study._find(source):
         return source
     name, pointer = _split(source)
-    if not study._find(name) and source in study.records.ops:
+    if field and not pointer:
+        raise Error(f"Expected DATA:/pointer for --field, got {source!r}")
+    if not field and not study._find(name) and source in study.records.ops:
         return study._result(source)
     result = study._result(name)
     if not pointer:
         return result
     resolved = result + ":" + pointer
-    if ":/" in result or study._find(resolved):
+    if field and study.data(result)["kind"] == "claim":
+        raise Error(f"{result!r} is a claim. Choose a JSON result for --field")
+    if ":/" in result or (not field and study._find(resolved)):
         raise Error(f"Ambiguous JSON source {resolved!r}. Give the result a distinct name")
     return resolved
 
 
-def _pin_fields(study, spec, *, previous=None):
-    """Record which names containing :/ are pointers, including an explicit empty choice."""
+def _valid_source(study, name, pointer):
+    row = study._find(name)
+    if not row:
+        return False
+    if row["kind"] == "claim":
+        return not pointer
+    try:
+        _number(study.read(name), pointer, name)
+    except Error:
+        return False
+    except OSError as exc:
+        raise Error(f"Cannot check export source {name!r}: {exc}") from None
+    return True
+
+
+def _pin_fields(study, spec, *, fields=(), folder=None):
+    """Only legacy headers need disambiguation. Never infer intent from a number or a proof."""
     if "fields" in spec or not any(":/" in source for source in spec["names"].values()):
         return
-    if previous:
-        project = _relative(study, previous.parent)
-        used = {port: key for run in _recorded(study, project).values() for port, key in run["inputs"].items()}
-        generated = previous.read_text()
-    fields = []
+    selected, ambiguous = [], {}
     for alias, source in spec["names"].items():
         name, pointer = _split(source)
         if not pointer:
             continue
-        if previous and study._find(source) and study._find(name):
-            field = _old_field(study, alias, spec["names"], generated, used)
-        else:
-            field = not study._find(source)
-        if field:
-            fields.append(alias)
-    spec["fields"] = fields
-
-
-def _old_field(study, alias, names, generated, used):
-    """Match the generated declaration against the captured inputs before trying today's bytes."""
-    source = names[alias]
-    name, pointer = _split(source)
-
-    def matches(candidate, path, recorded):
-        row = study.data(candidate)
-        try:
-            if recorded:
-                data = study.blobs.read(used[candidate])
-                if row["kind"] == "claim" and row["lean"]:
-                    data = data.removesuffix(f"\n{row['lean']}".encode())
+        if alias in fields or not study._find(source):
+            selected.append(alias)
+        elif folder is not None and _valid_source(study, name, pointer):
+            if _valid_source(study, source, ""):
+                ambiguous[alias] = f"{alias} can mean data {source!r} or field {pointer!r} of {name!r}."
             else:
-                data = study.read(candidate)
-            declaration = _declaration(alias, source, path, row, data)
-        except (Error, OSError):
-            return False
-        return "\n" + declaration + "\n" in generated
-
-    # A recorded literal took precedence in the old exporter. A different
-    # field in the same project may also have used the base name.
-    if source in used and matches(source, "", True):
-        return False
-    recorded = name in used and matches(name, pointer, True)
-    shared = any(other != source and _split(other)[0] == name for other in names.values())
-    if recorded and not shared:
-        return True
-    literal = matches(source, "", False)
-    field = recorded or matches(name, pointer, False)
-    if field == literal:
-        raise Error(f"Ambiguous source {source!r} in the old export. Export the intended data again")
-    return field
+                selected.append(alias)
+    if ambiguous:
+        command = ["praxic", "export", _relative(study, folder)]
+        command.extend(f"{alias}={source}" for alias, source in spec["names"].items())
+        for module in spec["imports"]:
+            command.extend(["--import", module])
+        for alias in selected:
+            if study._find(spec["names"][alias]):
+                command.extend(["--field", alias])
+        literal = shlex.join(command)
+        for alias in ambiguous:
+            command.extend(["--field", alias])
+        raise Error("Ambiguous old export. " + " ".join(ambiguous.values())
+                    + f"\nFor the data names, run in the study directory\n  {literal}"
+                    + f"\nAdd --field for each field you want, as in\n  {shlex.join(command)}")
+    spec["fields"] = selected
 
 
 def _selection(spec, alias):
@@ -288,7 +289,7 @@ def check(study, folder, *, proves=None):
     spec = _header(generated) if generated.exists() else None
     names = {}
     if spec:
-        _pin_fields(study, spec, previous=generated)
+        _pin_fields(study, spec, folder=folder)
         names = {alias: _selection(spec, alias)[0] for alias in spec["names"]}
         generated.write_text(_render(study, spec))
     sources = _sources(folder)
