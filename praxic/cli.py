@@ -97,7 +97,7 @@ def _parser():
         return flags, options
 
     name = arg("name")
-    names = arg("names", nargs="*", help="data, by default everything")
+    names = arg("names", nargs="*", help="data or operations, by default everything")
     about = arg("--about", help="a note for readers")
     levels = arg("--levels", type=int, help="stop after this many operations")
 
@@ -203,11 +203,14 @@ def _parser():
         "Say which results are up to date, and why not. Exits with 1 if any is not", names, levels)
     add("trace", lambda s, a: s.trace(a.name, levels=a.levels),
         "Show what a result rests on", name, levels)
-    add("affects", lambda s, a: s.affects(a.name), "Show what a change would affect", name)
+    add("affects", lambda s, a: s.affects(a.name, levels=a.levels),
+        "Show what a change would affect", name, levels)
     add("compare", lambda s, a: s.compare(a.a, a.b),
         "Show where two results come from different inputs", arg("a"), arg("b"))
     add("assumptions", lambda s, a: s.assumptions(), "List all assumptions of the study")
-    add("show", lambda s, a: s.show(a.name), "Show data, an operation or a template", name)
+    add("show", lambda s, a: s.show(a.name, kind=a.kind), "Show data, an operation or a template", name,
+        arg("--operation", dest="kind", action="store_const", const="operation", help="only the operation"),
+        arg("--template", dest="kind", action="store_const", const="template", help="only the template"))
     add("list", lambda s, a: s.listing(), "List everything declared")
     add("read", lambda s, a: s.read(a.name), "Print the bytes of data", name)
     add("path", lambda s, a: {"path": s.path(a.name)},

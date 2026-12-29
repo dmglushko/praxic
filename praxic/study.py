@@ -26,6 +26,7 @@ from .graph import (
     exact,
     split,
 )
+from .graph.graph import _suggest
 from .store import Error, argument, digest, dumps, hash_file
 from .workflow import engine, slurm
 from .workflow.batches import Batches
@@ -139,6 +140,21 @@ def _batch_change(method):
 
 @consistent
 class Study(Graph):
+    """The Python interface. See Study.public_methods for the supported calls.
+
+    Other attributes, including records, bind and producer, are implementation
+    details shared with the graph and workflow code.
+    """
+
+    public_methods = (
+        "edit", "close", "file", "value", "claim", "template", "use", "clone",
+        "ignore", "depend", "inherit", "map", "judge", "confirm", "withdraw", "restore",
+        "remove", "remove_template", "plan", "run", "submit", "collect", "cancel",
+        "status", "check", "trace", "affects", "compare", "assumptions", "show",
+        "listing", "names", "operations", "templates", "template_spec", "read", "path",
+        "save", "import_study", "verify", "drop", "clean", "lean_export", "lean_check",
+    )
+
     def __init__(self, root, *, create=False):
         super().__init__(root, create=create)
         self.batches = Batches(self.home)
@@ -309,7 +325,9 @@ class Study(Graph):
             prev = self.records.ops.get(name)
             inline = []
             for port, source in inputs.items():
-                if not isinstance(source, str):
+                if isinstance(source, str):
+                    inputs[port] = self._result(source)
+                else:
                     contents = source.contents if isinstance(source, Text) else source
                     key = f"{name}.{port}"
                     row = self._find(key)
@@ -437,6 +455,7 @@ class Study(Graph):
         evidence = [evidence] if isinstance(evidence, str) else list(evidence)
         name = f"judge:{claim}"
         with self.edit():
+            evidence = self._targets(evidence)
             if text is not None or self._find(claim) is None:
                 self.claim(claim, text, lean=lean)
             row = self.data(claim)
@@ -555,7 +574,7 @@ class Study(Graph):
     def _goals(self, targets, links=None):
         """The named results. For a claim, the results that its evidence consists of."""
         links = links or Links(self)
-        goals, seen, todo = [], set(), [self.data(t)["name"] for t in reversed(targets)]
+        goals, seen, todo = [], set(), self._targets(targets)[::-1]
         while todo:
             if (key := todo.pop()) in seen:
                 continue
@@ -1066,6 +1085,7 @@ class Study(Graph):
 
     def read(self, name):
         """The bytes of any data."""
+        name = self._result(name)
         row = self.data(name)
         key = self.digest_of(row)
         if key is None:
@@ -1083,6 +1103,7 @@ class Study(Graph):
 
         Do not change it. For a declared file this is the file itself.
         """
+        name = self._result(name)
         row = self.data(name)
         if row["kind"] != "file":
             raise Error(f"{name!r} is a {row['kind']}, not a file. Use read")
@@ -1110,7 +1131,13 @@ class Study(Graph):
         report = {"folder": str(folder), "files": {}, "differ": [], "missing": [], "not_current": []}
         sources = {(self.root / r["path"]).resolve() for r in self.records.data.values() if r["path"]}
         todo = {}
+        expanded = []
         for name, file in names.items():
+            if self._find(name) is None and (file is None or file == name):
+                expanded.extend((out, out if file else None) for out in self._results(name))
+            else:
+                expanded.append((self._result(name), file))
+        for name, file in expanded:
             row = self.data(name)
             if file is None:
                 file = _with_suffix(name, PurePosixPath(self.own_file_name(row) or "").suffix)
@@ -1142,12 +1169,23 @@ class Study(Graph):
                     target.write_bytes(self.read(name))
         return report
 
-    def show(self, name):
+    def show(self, name, *, kind=None):
         """Everything recorded about one piece of data, operation or template."""
+        if kind == "template":
+            return {"template": self.template_spec(name)}
+        if kind not in (None, "operation"):
+            raise Error("Choose operation or template")
         row = self._find(name)
-        if row is None:
-            if TEMPLATE + name in self.records.data:
-                return {"template": self.template_spec(name)}
+        if kind == "operation" or row is None:
+            if kind is None and TEMPLATE + name in self.records.data:
+                result = {"template": self.template_spec(name)}
+                if name in self.records.ops:
+                    result["operation"] = self.show(name, kind="operation")
+                return result
+            if kind is None and name not in self.records.ops:
+                candidates = [*self.names(), *self.records.ops, *self.templates()]
+                raise Error(f"No data, operation or template named {name!r}"
+                            + _suggest(name, set(candidates)))
             op = self._operation(name)
             run = self.run_of(op["outputs"]["claim"]) if op["kind"] == "judgment" else None
             return {
@@ -1224,6 +1262,7 @@ class Study(Graph):
 
     def compare(self, a, b):
         """Where two results come from different steps or inputs. Follows real inputs."""
+        a, b = self._result(a), self._result(b)
         first, second = self.data(a), self.data(b)
         found, seen, todo = [], set(), [(a, b, "")]
         while todo:

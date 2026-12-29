@@ -1,0 +1,105 @@
+"""Questions a researcher can ask without first learning the result names."""
+
+import io
+import json
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+from praxic import Error
+from praxic.cli import main
+from tests.helpers import StudyCase
+
+
+class AccessCase(StudyCase):
+    def cli(self, *args, code=0):
+        out, err = io.TextIOWrapper(io.BytesIO()), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(main(["--root", str(self.root), *args]), code, err.getvalue())
+        out.flush()
+        return err.getvalue() if code == 2 else out.buffer.getvalue().decode()
+
+    def report(self, *args, code=0):
+        return json.loads(self.cli("--json", *args, code=code))
+
+
+class Names(AccessCase):
+    def test_one_result_and_a_template_with_the_same_name_as_the_operation(self):
+        s = self.study
+        s.template("count", "cp {x:path} {n}", outputs=["n"])
+        s.use("count", name="count", inputs={"x": 4}, outputs={"n": "total"})
+        self.upper("count")
+        self.assertEqual(s.show("make-plot")["inputs"]["x"], "total")
+        self.assertEqual(self.report("plan", "count"), s.plan("total"))
+        self.assertEqual(self.report("run", "count")["ran"], ["count"])
+        self.assertEqual(self.report("trace", "count"), s.trace("total"))
+        self.assertEqual(self.report("affects", "count"), s.affects("total"))
+        self.assertEqual(self.report("check", "count"), s.check("total"))
+        self.assertTrue(self.report("compare", "count", "total")["same_content"])
+        self.assertEqual(self.cli("read", "count"), "4")
+        self.assertEqual(Path(self.cli("path", "count").strip()).read_text(), "4")
+        self.assertEqual(self.report("save", "out", "count")["files"], {"total": "total"})
+        self.assertEqual(self.report("export", "proof", "n=count")["names"], {"n": "total"})
+        both = self.report("show", "count")
+        self.assertEqual(self.report("show", "count", "--operation"), both["operation"])
+        self.assertEqual(self.report("show", "--template", "count"), {"template": both["template"]})
+        self.assertEqual(both["operation"]["outputs"], {"n": "total"})
+        self.assertIn("operation", self.cli("show", "count"))
+        s.template("total", "false {r}", outputs=["r"])
+        self.assertEqual(s.show("total")["data"], "total")
+        self.assertEqual(s.show("total", kind="template")["template"]["name"], "total")
+
+    def test_outputs_are_separate_and_edits_remain_explicit(self):
+        self.solver(threads=(4,))
+        s = self.study
+        self.assertEqual(self.report("check", "solve4", code=1)["counts"], {"not run": 2})
+        for command in ("trace", "affects"):
+            results = self.report(command, "solve4")["results"]
+            self.assertEqual([r["data"] for r in results], ["solution4", "timing4"])
+            self.assertIn("timing4", self.cli(command, "solve4"))
+        self.assertEqual(s.run("solve4")["ran"], ["solve4"])
+        self.assertEqual(s.save("out", ["solve4"])["files"].keys(), {"solution4", "timing4"})
+        for args in (["drop", "solve4"], ["withdraw", "solve4", "wrong"], ["read", "solve4"],
+                     ["compare", "solution4", "solve4"], ["save", "out", "solve4=copy"]):
+            error = self.report(*args, code=2)["error"]
+            self.assertIn("solution4", error)
+            self.assertIn("timing4", error)
+        self.assertTrue(s.check()["current"])
+        self.assertEqual(s.read("solution4"), b"A by 4")
+
+    def test_suggestions_and_public_methods(self):
+        self.solver()
+        for args, expected in ((["show", "soluton4"], "solution4"),
+                               (["read", "slove4"], "solve4"),
+                               (["use", "slove"], "solve"), (["clone", "slve4"], "solve4")):
+            error = self.report(*args, code=2)["error"]
+            self.assertIn("Did you mean", error)
+            self.assertIn(expected, error)
+        public = set(self.study.public_methods)
+        self.assertTrue({"trace", "run", "edit"} <= public)
+        self.assertTrue(all(callable(getattr(self.study, n)) for n in public))
+        for name in ("bind", "records", "producer"):
+            self.assertTrue(hasattr(self.study, name))
+            self.assertNotIn(name, public)
+
+
+class Levels(AccessCase):
+    def test_forward_and_backward_limits_preserve_the_map(self):
+        self.solver(threads=(4,))
+        self.upper("solution4")
+        self.upper("plot", "figure")
+        self.threads_claim()
+        s = self.study
+        self.assertEqual(self.report("affects", "matrix", "--levels", "1")["may_change"],
+                         ["solution4", "timing4"])
+        self.assertEqual(s.affects("matrix", levels=2)["may_change"], ["solution4", "timing4", "plot"])
+        self.assertIn("figure", s.affects("matrix")["may_change"])
+        self.assertEqual(s.affects("no-threads", levels=2)["loses_support"], ["solution4", "plot"])
+        self.assertEqual(s.affects("solve4.threads", levels=1)["ignored_by"],
+                         [{"data": "solution4", "because": "no-threads"}])
+        with self.assertRaises(Error):
+            s.affects("matrix", levels=0)
+        short = self.cli("trace", "figure", "--levels", "1")
+        self.assertIn("Not followed further: plot", short)
+        self.assertNotIn("It rests on", short)
+        self.assertEqual(self.report("trace", "figure", "--levels", "2")["stopped_at"], ["solution4"])
+        self.assertIn("It rests on", self.cli("trace", "figure"))

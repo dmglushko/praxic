@@ -3,6 +3,8 @@
 `praxic guide` prints this page and `praxic COMMAND --help` lists options.
 Commands print short text, or complete JSON with `praxic --json COMMAND`.
 Python mirrors the CLI via `praxic.open_study(directory)`.
+Inspect `praxic.Study.public_methods` for the supported Python calls. Other
+attributes such as `records`, `bind` and `producer` are internal.
 New to a study? Start with `praxic status`.
 
 ## Why Praxic works this way
@@ -140,6 +142,18 @@ against what actually ran. Copy the study before editing source if you want to
 preserve the exact build graph.
 
 ## Check, trace, and compare
+
+You can name an operation wherever you ask for results. For example,
+`praxic trace converge --levels 1` shows what made `convergence` and its
+immediate inputs. Use `--levels 2` to see what made those inputs too.
+`praxic affects rod --levels 1` walks one step forward. Omit the limit to
+follow the whole graph. A limited trace checks freshness only to that depth.
+
+An operation selects all its outputs. For a single file or one side of a
+comparison, choose one if there are several. Data names take precedence.
+Use explicit data names to drop bytes or withdraw or restore data.
+`show converge` shows both the template and operation when names overlap.
+Use `show --operation converge` or `show --template converge` to pick one.
 
 - `praxic check [NAMES...]` compares results against current inputs without
   running anything (exits 1 if anything is not `current`). States: `current`,

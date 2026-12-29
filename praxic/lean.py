@@ -52,6 +52,9 @@ def export(study, folder, names, *, imports=()):
     for alias in names:
         if not _ALIAS.fullmatch(alias):
             raise Error(f"{alias!r} is not a simple Lean name")
+    # Keep the header and proof edges tied to the selected data even if the
+    # operation later changes its output name.
+    names = {alias: _result_source(study, source) for alias, source in names.items()}
     folder = _folder(study, folder)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{MODULE}.lean"
@@ -72,6 +75,15 @@ def _header(path):
 def _split(source):
     name, mark, pointer = source.partition(":/")
     return name, "/" + pointer if mark else ""
+
+
+def _result_source(study, source):
+    if study._find(source):
+        return source
+    name, pointer = _split(source)
+    if not study._find(name) and source in study.records.ops:
+        return study._result(source)
+    return study._result(name) + (":" + pointer if pointer else "")
 
 
 def _render(study, spec):

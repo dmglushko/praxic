@@ -10,6 +10,7 @@ import os
 import re
 import time
 from collections import defaultdict
+from difflib import get_close_matches
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 
@@ -44,6 +45,11 @@ def check_name(name):
     if not isinstance(name, str) or not _NAME.fullmatch(name):
         raise Error(f"Invalid name {name!r}. Leave out spaces, commas, '=' and braces")
     return name
+
+
+def _suggest(name, candidates):
+    matches = get_close_matches(name, candidates, n=3, cutoff=0.65)
+    return ". Did you mean " + ", ".join(map(repr, matches)) + "?" if matches else ""
 
 
 @consistent
@@ -83,8 +89,29 @@ class Graph:
     def data(self, name):
         row = self._find(name)
         if row is None:
-            raise Error(f"There is no data named {name!r}")
+            if op := self.records.ops.get(name):
+                raise Error(f"{name!r} is an operation. Name its data explicitly: "
+                            + ", ".join(op["outputs"].values()))
+            raise Error(f"There is no data named {name!r}" + _suggest(name, self.names()))
         return row
+
+    def _results(self, name):
+        """Expand only where the caller is asking for results, never on a destructive edit."""
+        if self._find(name):
+            return [name]
+        if op := self.records.ops.get(name):
+            return list(op["outputs"].values())
+        raise Error(f"There is no data named {name!r} or operation with that name"
+                    + _suggest(name, [*self.names(), *self.records.ops]))
+
+    def _result(self, name):
+        results = self._results(name)
+        if len(results) != 1:
+            raise Error(f"Choose one result of {name!r}: " + ", ".join(results))
+        return results[0]
+
+    def _targets(self, names):
+        return [result for name in names for result in self._results(name)]
 
     def names(self):
         """All data that a researcher named, in the order of declaration."""
@@ -163,6 +190,7 @@ class Graph:
         if not reason or not reason.strip():
             raise Error("Say why you withdraw it")
         with self.edit():
+            self.data(name)
             affected = self.affects(name)  # before the claims it carries stop counting
             self.records.put_data(name, withdrawn=reason)
         return affected
@@ -177,7 +205,7 @@ class Graph:
     def _operation(self, name):
         op = self.records.ops.get(name)
         if op is None:
-            raise Error(f"There is no operation named {name!r}")
+            raise Error(f"There is no operation named {name!r}" + _suggest(name, self.records.ops))
         return op
 
     def producer(self, data):
@@ -519,13 +547,13 @@ class Graph:
         return self._reach(names, (links or Links(self)).above)
 
     @staticmethod
-    def _reach(names, step):
-        found, todo = set(names), list(names)
-        while todo:
-            for key in step(todo.pop()):
-                if key not in found:
-                    found.add(key)
-                    todo.append(key)
+    def _reach(names, step, levels=None):
+        found, level = set(names), list(names)
+        while level and levels != 0:
+            level = {key for source in level for key in step(source) if key not in found}
+            found.update(level)
+            if levels is not None:
+                levels -= 1
         return found
 
     def _require_acyclic(self, names):
@@ -557,7 +585,10 @@ class Graph:
 
     def trace(self, name, *, levels=None):
         """What a result rests on. Goes to a claim where it speaks for an input."""
-        self.data(name)
+        results = self._results(name)
+        if len(results) > 1:
+            return {"operation": name, "results": [self.trace(n, levels=levels) for n in results]}
+        name = results[0]
         links = Links(self, shallow=levels is not None)
         states = self.states([name], levels=levels, links=links)
         level, seen, steps = [name], {name}, {}
@@ -648,9 +679,14 @@ class Graph:
         rows = [self.data(n) for n in sorted(names) if not self.producer(n)]
         return [self._brief(r) for r in rows if r["kind"] == "claim" or r["name"] in used]
 
-    def affects(self, name):
+    def affects(self, name, *, levels=None):
         """What to reconsider if this data changes or turns out to be wrong."""
-        self.data(name)
+        if levels is not None and levels < 1:
+            raise Error("Follow at least one level")
+        results = self._results(name)
+        if len(results) > 1:
+            return {"operation": name, "results": [self.affects(n, levels=levels) for n in results]}
+        name = results[0]
         links = Links(self)
 
         def changed(key):
@@ -659,9 +695,12 @@ class Graph:
         def touched(key):
             return [o for o, e in links.users(key) if e.follows == key or not e.ignored]
 
-        changes = self._reach([name], changed) - {name}
-        both = self._reach([name], touched) - {name}
-        order = [k for k in self._order(self._upstream(both, links), links) if k in both]
+        changes = self._reach([name], changed, levels) - {name}
+        both = self._reach([name], touched, levels) - {name}
+        if levels is None:
+            order = [k for k in self._order(self._upstream(both, links), links) if k in both]
+        else:
+            order = self._sorted({k: links.above(k) & both for k in both})
         return {
             "data": name,
             "may_change": [k for k in order if k in changes],
@@ -733,7 +772,7 @@ class Graph:
     def template_spec(self, name):
         row = self.records.data.get(TEMPLATE + name)
         if row is None:
-            raise Error(f"There is no template named {name!r}")
+            raise Error(f"There is no template named {name!r}" + _suggest(name, self.templates()))
         spec = self._spec(row)
         return {
             "name": name,
@@ -869,9 +908,7 @@ class Graph:
         """
         if levels is not None and levels < 1:
             raise Error("Check at least one level")
-        for name in names:
-            self.data(name)
-        names = names or self.names()
+        names = self._targets(names) if names else self.names()
         if levels is None:
             states = self.states(names)
         else:

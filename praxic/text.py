@@ -78,9 +78,14 @@ def status(r):
 
 
 def trace(r):
+    if "results" in r:
+        for result in r["results"]:
+            yield from trace(result)
+        return
     yield f"{r['data']} is {r['state']}" + (
         ": nothing supports it yet." if r["state"] == "assumed" else ".")
-    yield "It rests on " + _many(r["assumptions"], len(r["assumptions"]), "assumption")
+    prefix = "Found so far: " if r.get("stopped_at") else "It rests on "
+    yield prefix + _many(r["assumptions"], len(r["assumptions"]), "assumption")
     yield from (f"  {data_line(a)}" for a in r["assumptions"])
     if r.get("stopped_at"):
         yield f"Not followed further: {', '.join(r['stopped_at'])}"
@@ -99,6 +104,10 @@ def trace(r):
 
 
 def affects(r):
+    if "results" in r:
+        for result in r["results"]:
+            yield from affects(result)
+        return
     if not (r["may_change"] or r["loses_support"]):
         yield f"Nothing rests on {r['data']}."
     if r["may_change"]:

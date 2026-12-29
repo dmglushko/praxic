@@ -376,6 +376,15 @@ change without approval goes in `goal.md` or `promises.md`; changeable shapes
 go in `decisions.md`. This supersedes the single-file `CONTRACT.md` layout and
 the rejection of module goals in R17 and R43.
 
+## R46. Ask for the outputs of an operation by name (2026-12-29)
+
+The researcher wants easier access without breaking scripts or existing studies.
+Resolve an operation to its results when asking for data. Keep data names
+first and require an explicit choice when a single value is needed. Picking
+the first would make the answer depend on port order. Never expand a drop or
+withdrawal. Keep both meanings visible in `show` when a template shares an
+operation's name. Revisit if we add groups of results.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
