@@ -11,6 +11,12 @@ After a failed local repeat the previous result remained current, with a
 separate link to the log. A Slurm stand-in also kept the link usable when
 a completed pool moved into its archive.
 
+A reviewer reproduced a shallow check reading a distant file, a damaged
+failure index blocking collection and a repeated Lean check switching
+inputs. The implementation agent repeated the probes. The checks now
+respect their depth and keep the exported source, and collection continues
+with a warning. A sweep that printed `1e-500` as zero now refuses that field.
+
 ## Workflow review, 29 December 2026
 
 A reviewer found false failures when a command trapped a job signal and

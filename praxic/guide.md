@@ -202,8 +202,9 @@ praxic list --template solve --csv --field timing:/seconds
 ```
 
 Filters combine. `--name` matches a data or operation name using shell patterns.
-Repeat `--input PORT=TEXT` for several settings. It compares current input
-contents, removing a final line ending for value arguments. In Python use
+Use `--input PORT=TEXT` once per port. It compares current input contents,
+including a claim's Lean statement, removing a final line ending for value
+arguments. In Python use
 `study.listing(template="solve", inputs={"panels": 160})`.
 
 `--table` or `study.table("solve", fields=["timing:/seconds"])` gives one row
@@ -211,6 +212,9 @@ per operation with a matching output. It pairs today's inputs with each
 result's **last stored** value and state. Check the state before using a value.
 `@name` points to a file or long value. Absent bytes leave an empty CSV cell
 or JSON null. Repeat `--field OUTPUT:/pointer` to read specific JSON fields.
+Use `~1` for a slash, `~0` for a tilde and `0` for the first array item.
+If formatting a number would change it, the table stops before printing.
+Use `praxic read RESULT` to get the original bytes.
 
 ## Claims, reuse rules, and judgments
 

@@ -196,6 +196,8 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## The record
 
+- **Sweep tables refuse decimals that would round or overflow on output.**
+  Use `praxic read RESULT` and a decimal reader for these numbers.
 - **Old batches lack the declaration needed to match a failure to today's
   result.** Read their reports under `.praxic/history`. New batches show
   matching failures after collection, including automatic collection.

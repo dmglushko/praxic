@@ -18,7 +18,10 @@ class AccessCase(StudyCase):
         with redirect_stdout(out), redirect_stderr(err):
             self.assertEqual(main(["--root", str(self.root), *args]), code, err.getvalue())
         out.flush()
-        return err.getvalue() if code == 2 else out.buffer.getvalue().decode()
+        if code == 2:
+            self.assertEqual(out.buffer.getvalue(), b"")
+            return err.getvalue()
+        return out.buffer.getvalue().decode()
 
     def report(self, *args, code=0):
         return json.loads(self.cli("--json", *args, code=code))

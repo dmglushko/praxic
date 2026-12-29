@@ -265,10 +265,15 @@ def plan(r):
         yield f"Reuses {', '.join(r['reused'])}"
 
 
+def _cell(value):
+    if value is None:
+        return "-"
+    return text_of(value) if isinstance(value, int) else _short(value)
+
+
 def listing(r):
     if "rows" in r:
-        lines = [r["columns"], *[
-            ["-" if v is None else _short(v) for v in row.values()] for row in r["rows"]]]
+        lines = [r["columns"], *[[_cell(v) for v in row.values()] for row in r["rows"]]]
         widths = [max(map(len, column)) for column in zip(*lines)]
         for line in lines:
             yield "  ".join(v.ljust(w) for v, w in zip(line, widths)).rstrip()

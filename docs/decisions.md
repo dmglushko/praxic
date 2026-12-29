@@ -392,8 +392,9 @@ A study with 2,410 data items took 2,445 lines to list. Match names, template,
 state and input contents directly so agents need no naming convention or
 query language. A table groups the same selection by operation and shows
 each output's state because reuse can supply only some outputs. Parse JSON
-only for fields the caller requests. Revisit if field studies need to filter
-on result contents.
+only for fields the caller requests. Refuse numbers that would change on
+output. Silent rounding could turn a small measurement into zero. Revisit
+if field studies need exact decimal output or filters on result contents.
 
 ## R52. Keep the arguments the worker launched (2026-12-29)
 

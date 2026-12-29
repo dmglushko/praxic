@@ -990,7 +990,7 @@ class Graph:
             except FileNotFoundError:
                 return False
             return (data.removesuffix(b"\n").removesuffix(b"\r") if as_value else data) == value
-        key = row["content"] or self.digest_of(row)
+        key = self.digest_of(row)
         if not as_value:
             return key == digest(value)
         return any(key == digest(data) for ending in (b"", b"\n", b"\r", b"\r\n")

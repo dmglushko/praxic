@@ -267,6 +267,8 @@ def _parser():
 
 def _list(study, a):
     inputs = {p: v.contents if isinstance(v, Text) else v for p, v in _pairs(a.input).items()}
+    if len(inputs) != len(a.input or ()):
+        raise Error("Give each input filter only once")
     options = dict(template=a.template, state=a.state, name=a.name, inputs=inputs)
     if not (a.table or a.field or a.csv):
         return study.listing(**options)
