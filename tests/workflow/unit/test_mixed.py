@@ -616,8 +616,9 @@ echo 1
                 engine.save(beat, dict(id="old", host="remote", slot=0, left=True, reason=reason))
                 (self.home / "queue").write_text("" if reason == "interrupted" else "1 RUNNING\n")
                 row = self.study.collect(pool)[pool]["workers"][0]
-                self.assertEqual(row["state"], reason)
-                with self.assertRaisesRegex(Error, "No active" if reason == "interrupted" else "No live"):
+                self.assertEqual(row["lifetime"], "alive")
+                self.assertEqual(row["state"], "sacct RUNNING" if reason == "interrupted" else reason)
+                with self.assertRaisesRegex(Error, "No live"):
                     self.study.add(pool, "o1")
 
     def test_summarize_lost_addition(self):

@@ -15,7 +15,7 @@ class Slot(NamedTuple):
     eligible: bool = False
 
 
-def _decide(*, here, queued, terminal, left, gone, confirmed, unknown, present, departed, polled):
+def _decide(*, here, queued, accounting, terminal, left, gone, confirmed, unknown, present, departed, polled):
     """Live processes and queue entries veto even explicit confirmation.
 
     Finishing a command, closing admission and losing sight of a worker
@@ -38,6 +38,10 @@ def _decide(*, here, queued, terminal, left, gone, confirmed, unknown, present, 
         return Slot("alive", "working" if present else queued, True)
     if confirmed:
         return Slot("ended", terminal or left or "confirmed ended")
+    if accounting:
+        # A nonterminal sacct reply vetoes archival, even after a sign-off.
+        # It can lag, so it cannot establish capacity for new work.
+        return Slot("alive", f"sacct {accounting}")
     if terminal or left or gone:
         detail = left or terminal or "worker exited"
         if left and terminal:
@@ -177,8 +181,7 @@ class Pool:
         if job:
             state = scheduler.outcomes.get(job) if scheduler else None
             if state and state.partition(" ")[0] not in slurm.ENDED:
-                if not self.confirmed:
-                    self.jobs[job] = state
+                self.jobs[job] = state
                 return queued, None, None
             terminal = state or self.saved.get(str(i))
             if isinstance(terminal, str) and terminal.partition(" ")[0] in slurm.ENDED:
@@ -222,6 +225,7 @@ class Pool:
                 queued, terminal, unknown = None, "launcher ended" if ended else None, None
             processes = self._processes(i, collecting)
             decision = _decide(**processes, queued=queued, terminal=terminal, confirmed=self.confirmed,
+                               accounting=self.jobs.get(job),
                                polled=scheduler is not None,
                                unknown=self.problem or unknown, departed=i in self.departed)
             self.slots.append(decision)

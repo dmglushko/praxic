@@ -569,3 +569,4 @@ installed `7c4bc26`. Times below are approximate seconds since opening the guide
 | 30 Dec, speed researcher | A timed-out test appeared unrun after a separate successful retry. | Consult collected failures and read the earlier archive by name. |
 | 30 Dec, simulation worker | Two failed comparisons looked unrun in status on the installed version. | Current status and check identify collected failures separately from result freshness. |
 | 30 Dec, simulation worker | After an independent diagnostic, the failed comparisons still lacked results. | Named checks and failure logs distinguished the expected rejections. |
+| 30 Dec, workflow judge | A second worker ran under the same ID. With its registration hidden and only accounting showing RUNNING, collection archived its pool. | A nonterminal accounting state keeps the pool active. Tested both workers through the job script with three views of the second registration and queue. |

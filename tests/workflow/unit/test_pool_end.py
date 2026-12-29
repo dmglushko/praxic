@@ -2,6 +2,8 @@
 
 import io
 import json
+import os
+import signal
 import subprocess
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -99,6 +101,48 @@ class PoolEnd(SlurmCase):
         self.script("squeue", "")
         self.assertTrue(s.collect(name, confirm_ended=True)[name]["succeeded"])
 
+    def test_requeued_job_with_only_the_first_signoff_visible(self):
+        self.commands("echo 211 > {o}", 1)
+        self.script("sbatch", "echo 71")
+        pool = self.study.submit(idle_seconds=120)["pool"]
+        batch, = self.study.batches.active()
+
+        def start():
+            worker = subprocess.Popen(["sh", batch / "job.sh"], cwd=self.root,
+                                      env={**os.environ, "SLURM_JOB_ID": "71"})
+            self.addCleanup(worker.wait, 10)
+            self.addCleanup(worker.terminate)
+            beat = self.wait_for(lambda: next((path for path, info in engine._registrations(batch)
+                                               if info["pid"] == worker.pid), None))
+            return worker, beat
+
+        first, old = start()
+        self.wait_for((batch / "results/0").exists)
+        first.send_signal(signal.SIGUSR1)
+        self.assertEqual(first.wait(10), 0)
+        self.assertTrue(json.loads(old.read_text())["left"])
+        second, new = start()
+        listing = Path.iterdir
+
+        def cached(path):
+            return (entry for entry in listing(path) if entry != new)
+
+        self.script("sacct", f"echo '71|praxic-{pool}|RUNNING'")
+        with patch.object(engine.platform, "node", return_value="login"):
+            for queued, visible in ((True, False), (False, True), (False, False)):
+                self.script("squeue", f"echo 71 RUNNING praxic-{pool}" if queued else "")
+                with patch.object(Path, "iterdir", listing if visible else cached):
+                    code, answer = self.collect_cli(batch)
+                self.assertEqual(code, 1)
+                self.assertTrue(batch.exists())
+                self.assertIsNone(second.poll())
+                self.assertEqual(answer[pool]["jobs"], {"71": "RUNNING"})
+                self.assertEqual(answer[pool]["workers"][0]["lifetime"], "alive")
+        second.terminate()
+        self.assertEqual(second.wait(10), 0)
+        self.script("sacct", f"echo '71|praxic-{pool}|COMPLETED'")
+        self.assertEqual(self.collect_cli(batch)[0], 0)
+
     def test_job_failure_before_registration_is_visible_in_history(self):
         self.commands("echo ok > {o}", 1)
         self.script("sbatch", "echo 11")
@@ -131,11 +175,14 @@ class PoolEnd(SlurmCase):
             ("slurm", "incomplete", "", "", "unknown"),
             ("slurm", "left", "", "", "ended"),
             ("slurm", "left", "PENDING", "", "alive"),
+            ("slurm", "left", "", "RUNNING", "alive"),
+            ("slurm", "gone", "", "CONFIGURING", "alive"),
             ("slurm", "here", "", "COMPLETED", "alive"),
             ("mixed", "absent", "", "", "unknown"),
             ("mixed", "remote", "", "", "unknown"),
             ("mixed", "absent", "PENDING", "", "alive"),
             ("mixed", "left", "", "", "ended"),
+            ("mixed", "left", "", "PENDING", "alive"),
             ("mixed", "absent", "", "CANCELLED", "ended"),
         ]
         for kind, witness, queue, accounting, expected in cases:
@@ -183,7 +230,7 @@ class PoolEnd(SlurmCase):
                     if expected == "unknown":
                         self.assertIn("--confirm-ended", str(report["warnings"]))
                 self.assertEqual(batch.exists(), expected != "ended")
-                if expected == "alive":
+                if expected == "alive" and (queue or witness == "here"):
                     with self.assertRaisesRegex(Error, "still has active"):
                         s.collect(batch.name, confirm_ended=True)
                     if witness == "here":

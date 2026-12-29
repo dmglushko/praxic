@@ -182,6 +182,8 @@ Status, controls, collection and waiting workers use the same test for
 each slot. An identified worker exit, a verified local process exit, a
 terminal job state or explicit confirmation can end it. An active queue
 entry or local process wins even after a previous worker signed off.
+Nonterminal accounting also keeps the pool alive, but cannot establish
+spare capacity and can be overridden after independent verification.
 Missing IDs, failed polls and silence leave the outcome unknown. A slot
 with unknown status keeps its reservation and may still supply existing
 work. Only known available capacity accepts additions. Status reads files

@@ -339,6 +339,12 @@ same job ID. Silence can trigger a scheduler poll but cannot prove death.
 Keep named confirmation for lost records. Revisit if Slurm supplies an
 identity for each restart that workers and collectors can both verify.
 
+An accounting reply of RUNNING was displayed but lost to a previous
+sign-off when the new worker was invisible. Give every nonterminal
+accounting state a veto on archival. Accounting can lag, so keep named
+confirmation for stale records and do not admit work on this evidence
+alone. Revisit if accounting can establish current availability.
+
 ### Keep requested idle time for the whole pool (2026-12-29)
 
 The researcher chose to keep the worker-pool promise. Timing each job
