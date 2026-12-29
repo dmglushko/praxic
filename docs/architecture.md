@@ -73,8 +73,8 @@ completion can continue.
 A worker can leave voluntarily only against the prefix it processed.
 In mixed pools it records its own departure while other jobs remain.
 The last job can close the pool. Each worker considers the unfinished
-commands it could run, including claimed work and descendants. Only a
-confirmed loss of every supplier can rule out a ready parent. In that
+commands it could run, including claimed work and descendants. A ready
+parent can stall if every capable worker disappears. In that
 case the worker checks reuse and probes for a missed result before
 discounting descendants. Incompatible commands stay available to peers.
 If departure loses, the worker reads the winner, retrying cached misses. Explicit close
@@ -94,7 +94,11 @@ Completion wakes the scheduler. It polls shared files for other workers,
 cancellation and lost claims. Results are flushed to disk before publication.
 Claims only need atomic publication. A clean exit releases a claim.
 Only workers that disappear count towards the three losses.
-Spare workers wait for compatible work or the end of their allocation.
+Slurm GPU jobs check GPU requests across all batches before CPU work.
+If a ready command has devices available but needs more cores, let
+running commands finish without filling those cores with CPU work.
+Local workers still try CPU work during device contention. A GPU job
+can retire when only CPU work remains and registered CPU workers cover it.
 Before taking over, a worker checks again for a published result. A failure
 blocks only its descendants.
 
@@ -160,7 +164,13 @@ the request for the final report without reserving another job.
 For mixed pools the login host records ended or unattempted slots in
 `ended.json` during collection or admission. A missing reply keeps its
 slot possible for existing work but cannot supply capacity for additions.
-Workers never query Slurm. Their own final heartbeats also report exits.
+A requeue can give one slot several heartbeats. Prefer a live registration
+over a final heartbeat. Only an ordered departure permanently retires a
+slot. After three leases without submission progress, a worker waiting
+for a missing supplier can read `squeue` once per lease with a five-second
+timeout. Pending jobs stay possible. A remote heartbeat unchanged for
+three leases can expire and later recover. Only login clients register
+job IDs, resolve lost replies and archive results.
 
 Collection writes the final report, including each addition's own report,
 and renames an ended pool into `.praxic/history`. Looking up its ID reads
@@ -183,7 +193,8 @@ exclusive directory creation at its exact path. This cannot replace a
 worker's file. A conflict with an unseen file stops archival for a later
 poll. Workers use the same probe when every supplier is gone and
 reuse has missed. Readers ignore probe directories and a later check
-removes any left by an interrupted probe. A damaged result
+removes any left by an interrupted probe. A publisher that meets a probe
+removes the empty directory and retries the link. A damaged result
 counts as a failed operation. Import intact results and archive the damaged
 file with the failure report when workers have ended.
 

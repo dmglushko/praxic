@@ -275,7 +275,7 @@ logs planned for now. Revisit after interactive use.
 
 ## R50. Order individual job departures with additions (2026-12-29)
 
-Use a list of job descriptions, repeated JSON objects on the CLI. Keep
+Use a list of job descriptions, repeated options on the CLI. Keep
 automatic sizing for the single description written as ordinary options.
 A GPU default inferred from the largest command would turn an explicit
 CPU job into another GPU job. Check each whole command against individual
@@ -294,13 +294,23 @@ In mixed pools an idle job competes for the next entry to record its own
 departure. Closing for everyone lost a GPU-only addition while the GPU job
 was still pending. Checking once before leaving also races a simultaneous
 addition. If departure wins, reject the competing addition so its retry
-checks capacity again. Keep every capable spare, even behind an unfinished
+checks capacity again. Keep capable spares, even behind an unfinished
 parent, until its work finishes or loses its suppliers. A finite wait
 cannot tell a slow partition from a lost job. Use worker exits, refusals
 and the collector's queue and accounting checks. Before abandoning a
 branch, check reuse and probe for a publication hidden by a stale listing.
 
-This can cost a full allocation. Try GPU commands first within a ready
-batch, but allow CPU work on spare GPU capacity. Reserving it exclusively
-could stall a workflow when only the GPU job starts. Revisit placement
-and spare counts if real studies spend too much time waiting.
+### After independent review (2026-12-29)
+
+Keep GPU jobs for pending solves even if waiting costs the allocation.
+Yield them when registered CPU workers can finish all remaining work.
+A lost CPU job can then require resubmission. Filling every free core
+with meshes starved ready solves. Give GPU requests first use of cores
+across batches. Leave local device contention alone so a different study
+cannot stall CPU work. Revisit if small GPU requests starve larger ones.
+
+A final heartbeat can precede a requeue. Prefer live registrations and
+use occasional read-only queue checks after three leases without progress.
+A fixed start timeout would abandon jobs pending for hours. Asking the
+login client alone left allocations waiting until walltime after a crash.
+Revisit the polling interval and stale heartbeat cutoff with site data.
