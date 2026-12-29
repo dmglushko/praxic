@@ -305,15 +305,19 @@ branch, check reuse and probe for a publication hidden by a stale listing.
 Keep GPU jobs for pending solves even if waiting costs the allocation.
 At zero idle time yield them when CPU workers cover all remaining work.
 A lost CPU job can then require resubmission. Filling every free core
-with meshes starved ready solves. Give GPU requests first use of cores
-across batches. Leave local device contention alone so a different study
-cannot stall CPU work. Revisit if small GPU requests starve larger ones.
+with meshes starved ready solves. In mixed pools give GPU requests
+priority only over CPU work another live kind can take. Holding back
+short commands on a lone worker left cores idle behind an eight-second
+command. Keep the original order in uniform pools and local runs.
+Revisit if small GPU requests starve larger ones.
 
 A final heartbeat can precede a requeue. Prefer live registrations and
 use occasional read-only queue checks after three leases without progress.
 A fixed start timeout would abandon jobs pending for hours. Asking the
 login client alone left allocations waiting until walltime after a crash.
-Revisit the polling interval and stale heartbeat cutoff with site data.
+Allow ten minutes after the last remote heartbeat when Slurm still says
+RUNNING. The earlier three-minute cutoff could expire before Slurm
+detected node loss. Revisit with site data.
 
 ### Keep requested idle time for the whole pool (2026-12-29)
 

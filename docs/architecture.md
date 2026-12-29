@@ -96,10 +96,9 @@ Completion wakes the scheduler. It polls shared files for other workers,
 cancellation and lost claims. Results are flushed to disk before publication.
 Claims only need atomic publication. A clean exit releases a claim.
 Only workers that disappear count towards the three losses.
-Slurm GPU jobs check GPU requests across all batches before CPU work.
-If a ready GPU command has devices available but needs more cores,
-memory or the whole job, check for a live claim before holding back
-CPU work. A peer can already be running that command.
+Only mixed pools check GPU requests across all batches before CPU work.
+Before reserving capacity for a ready GPU command, check reuse and peer
+claims. Defer only CPU requests that another registered kind can run.
 Local workers still try CPU work during device contention. A GPU job
 can retire early only at zero idle time when CPU workers cover all work.
 Before taking over, a worker checks again for a published result. A failure
@@ -168,11 +167,14 @@ For mixed pools the login host records ended or unattempted slots in
 `ended.json` during collection or admission. A missing reply keeps its
 slot possible for existing work but cannot supply capacity for additions.
 A requeue can give one slot several heartbeats. Track changes per worker
-ID. Any advancing heartbeat keeps that slot present. Only an ordered departure permanently retires a
-slot. After three leases without submission progress, a worker waiting
+ID. Any advancing heartbeat keeps that slot present. A finished or
+timed-out job cannot supply additions. After interruption only a live
+queue entry can establish a restart. Accounting alone cannot. After three
+leases without submission progress, a worker waiting
 for a missing supplier can read `squeue` once per lease with a five-second
-timeout. Pending jobs stay possible. A remote heartbeat unchanged for
-three leases can expire and later recover. Only login clients register
+timeout. Pending jobs stay possible. If Slurm still says RUNNING, allow
+ten minutes of silence for node loss detection and requeue before
+discounting a previously observed slot. Only login clients register
 job IDs, resolve lost replies and archive results.
 
 Collection writes the final report, including each addition's own report,

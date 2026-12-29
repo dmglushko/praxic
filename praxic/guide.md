@@ -289,9 +289,10 @@ minutes=5)])`.
   outside. Each command must fit a single job.
 - A GPU job can spend its entire allocation waiting for a mesh. To avoid
   that cost, finish and collect the mesh before submitting the solve.
-  A ready GPU command with free devices gets priority for cores, memory
-  and whole-job use unless another worker already has it. With zero idle
-  time GPU jobs can leave when CPU workers cover all remaining work.
+  In mixed pools a ready GPU command can take priority for cores, memory
+  and whole-job use. This only defers CPU work another live kind can run.
+  With zero idle time GPU jobs can leave when CPU workers cover all remaining
+  work.
 - Check `workers` and `waiting` in collection or under `pools[POOL]` in
   JSON status. Kinds follow request order. If submission stops halfway,
   collect the pool and resolve any uncertain reply before retrying.
