@@ -1404,8 +1404,10 @@ class Study(Graph):
             self._show_work(result, op, [name], links)
             if run := self.run_of(name):
                 differs = self._ignored_differences(name, run)
+                digests = {p: split(d)[0] for p, d in run["inputs"].items()}
                 result["run"] = {
-                    "inputs": {p: self._show_digest(split(d)[0]) for p, d in run["inputs"].items()},
+                    "inputs": {p: self._show_digest(d) for p, d in digests.items()},
+                    "input_digests": digests,
                     **({"argv": None} if op["kind"] == "execute" else {}),
                     **run["facts"],
                     "finished": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(run["finished"])),

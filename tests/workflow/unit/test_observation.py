@@ -24,6 +24,23 @@ class Observation(SlurmCase):
             self.assertIn("all outputs", " ".join(out.split()), err)
             self.assertIn("downstream", out)
 
+    def test_json_keeps_full_input_digests_even_when_the_source_changes(self):
+        s = self.study
+        source = self.write("field.txt", "a" * 100)
+        s.file(source)
+        s.template("audit", "cp {field:path:own} {out}", inputs={"repeat": None}, outputs=["out"])
+        s.use("audit", inputs={"field": "field.txt", "repeat": 7}, name="one")
+        self.assertTrue(s.run()["succeeded"])
+        digests = {name: s.show(data)["digest"] for name, data in {"field": "field.txt", "repeat": "one.repeat"}.items()}
+        self.write("field.txt", "b" * 100)
+        report = s.show("one.out")
+        self.assertEqual(report["run"]["inputs"], {"field": digests["field"][:12], "repeat": "7"})
+        self.assertEqual(report["run"]["input_digests"], digests)
+        out, err = self.start("show", "one.out").communicate(timeout=10)
+        self.assertEqual(json.loads(out)["run"]["input_digests"], digests, err)
+        self.assertNotIn("input_digests", text.render("show", report))
+        self.assertEqual(report["run"]["input_digests"], digests)
+
     def test_running_retry_with_an_earlier_current_result_and_failure(self):
         stop, gate, entered = (self.root / name for name in ("stop", "gate", "entered"))
         self.commands(f"test ! -f {stop} || exit 7; if test -p {gate}; then touch {entered}; "

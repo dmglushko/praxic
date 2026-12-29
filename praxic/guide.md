@@ -165,9 +165,10 @@ Use explicit data names to drop bytes or withdraw or restore data.
   is being retried. A successful retry clears the failure. Changed inputs
   or declarations hide it. Work in progress matches by name, so check again
   after collection if inputs changed.
-- `praxic show RESULT` gives digests, job IDs and the command that ran
-  (JSON `run.argv`, null if unrecorded). `show OPERATION` gives today's
-  declaration. Use `--operation` or `--template` to disambiguate.
+- `praxic show RESULT` gives job details and the command that ran (JSON
+  `run.argv`, null if unrecorded). JSON `run.input_digests` gives full input
+  hashes from that run. `show OPERATION` gives today's declaration.
+  Use `--operation` or `--template` to disambiguate.
 - `praxic clone OP -i ... -o ...` copies inline values and shares named inputs.
   `praxic compare A B` shows which inputs differ.
 - `trace NAME` follows inputs back to assumptions. Limit `trace` or `check`

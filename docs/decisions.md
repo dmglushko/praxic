@@ -463,6 +463,13 @@ file paths and any MPI launcher. Reconstructing it from today's template can
 attribute a later command to an earlier result. Keep it out of recipe and
 input digests. Revisit if long arguments make opening studies expensive.
 
+### Let reviewers match recorded inputs to results (2026-12-30)
+
+A short value or digest prefix helps people read a report, but cannot
+identify a large file for an independent audit. Include the full saved
+input digests by port in Python and JSON. Reading today's sources would
+lose evidence after an edit. Revisit if large folders dominate reports.
+
 ## R53. Keep failures separate from freshness (2026-12-29)
 
 A failed repeat can leave a perfectly usable earlier result. Keep the last

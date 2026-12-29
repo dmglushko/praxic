@@ -453,11 +453,13 @@ def show(result):
         result["state"] = "no collected result"
     if result.get("reasons"):
         result["reasons"] = list(map(reason_line, result["reasons"]))
-    if "argv" in result.get("run", {}):
-        run = {"CPU IDs" if key == "cpus" else key: value for key, value in result["run"].items()}
-        argv = run.pop("argv")
-        run["command"] = shlex.join(argv) if argv else "not recorded"
-        result = {**result, "run": run}
+    if "run" in result:
+        run = {"CPU IDs" if key == "cpus" else key: value for key, value in result["run"].items()
+               if key != "input_digests"}
+        if "argv" in run:
+            argv = run.pop("argv")
+            run["command"] = shlex.join(argv) if argv else "not recorded"
+        result["run"] = run
     if isinstance(result.get("operation"), dict):
         op = result.pop("operation")
         if op.get("template") == result["template"]:
