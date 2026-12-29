@@ -278,3 +278,107 @@ echo 1
             with self.assertRaisesRegex(Error, "entry"):
                 self.end(pool)
         self.assertEqual(self.end(pool)["additions"][added]["unfinished"], ["w1"])
+
+    def test_requeued_worker_supersedes_old_heartbeat(self):
+        self.commands("touch {o}", 2)
+        pool = self.study.submit("o0")["pool"]
+        folder = self.study.home / "batches" / pool / "workers"
+        for name in ("live", "old"):
+            engine.save(folder / name, dict(engine._identity(), id=name, slot=0, left=name == "old"))
+        original = Path.iterdir
+        with patch.object(Path, "iterdir", lambda p: iter([p/"live", p/"old"]) if p == folder else original(p)):
+            self.assertEqual(self.study.status()["pools"][pool]["workers"][0]["state"], "working")
+            self.assertEqual(self.study.add(pool, "o1")["state"], "added")
+
+    def test_requeue_pending_then_missing_without_collector(self):
+        self.chain()
+        pool = self.study.submit("post", workers=[CPU, GPU])["pool"]
+        root = self.study.home / "batches" / pool
+        engine.save(root / "workers/old", dict(engine._identity(), id="old", slot=1, left=True))
+        cpu = engine.Worker(root, slot=0, cores=1, memory=4096)
+        with patch.object(engine, "LEASE", 0):
+            self.assertEqual(len(cpu._suppliers()), 2)
+            (self.home / "queue").write_text("1 RUNNING\n")
+            self.assertEqual(len(cpu._suppliers()), 1)
+            (self.home / "queue").write_text("1 RUNNING\n2 PENDING\n")
+            self.assertEqual(len(cpu._suppliers()), 2)
+
+    def test_never_started_without_collector(self):
+        self.chain()
+        pool = self.study.submit("post", workers=[CPU, GPU])["pool"]
+        root = self.study.home / "batches" / pool
+        cpu = engine.Worker(root, slot=0, cores=1, memory=4096)
+        (self.home / "queue").write_text("1 RUNNING\n")
+        with patch.object(engine, "LEASE", 0):
+            self.assertEqual(len(cpu._suppliers()), 1)
+            engine.save(root / "jobs.json", ["1"])
+            self.assertEqual(len(cpu._suppliers()), 1)
+
+    def test_success_wins_over_absence_probe(self):
+        self.commands("echo ok > {o}", 1)
+        batch = self.batch()
+        path = batch / "results/0"
+        publish = engine._publish
+
+        def probe(target, value, **kw):
+            if target == path and value["status"] == "ran" and not path.exists():
+                path.mkdir()
+                try:
+                    return publish(target, value, **kw)
+                finally:
+                    if path.is_dir():
+                        path.rmdir()
+            return publish(target, value, **kw)
+
+        with patch.object(engine, "_publish", probe):
+            engine.work(batch)
+        self.assertEqual(engine.results(batch)["w0"]["status"], "ran")
+
+    def test_hold_last_core_for_gpu(self):
+        self.commands("touch {o}", 2)
+        self.study.template("gpu", "touch {out}", outputs=["out"], resources={"gpus": 1, "cores": 2})
+        self.study.use("gpu", name="solve")
+        pool = self.study.submit(workers=[CPU, dict(GPU, cores=2)])["pool"]
+        worker = engine.Worker(self.study.home / "batches" / pool, slot=1, cores=2, gpus=1, memory=2048)
+        with patch.object(worker, "_claim", return_value=False) as claim:
+            worker._dispatch(None, {}, worker.cpus[:1], worker.gpus, 2048)
+            claim.assert_not_called()
+
+    def test_gpu_retires_while_cpu_holds_last_command(self):
+        self.commands(f"touch {self.home}/started; exec sleep 120 # {{o}}", 1)
+        self.study.submit(workers=[CPU, GPU])
+        self.start(1)
+        self.wait_for(lambda: (self.home / "started").exists())
+        self.assertEqual(self.start(2).wait(3), 0)
+
+    def test_pending_summary(self):
+        from praxic import text
+        self.commands("echo {n:value} > {o}", 200, gpus=1)
+        pool = self.study.submit(workers=[CPU, GPU])["pool"]
+        for result in (list(text.status(self.study.status())), list(text.collect(self.study.collect(pool)))):
+            self.assertLess(len(result), 14)
+            self.assertIn("waiting for kind 2 to start", " ".join(result).lower())
+            self.assertNotIn("submit again", " ".join(result))
+
+    def test_partition_set(self):
+        self.commands("touch {o}", 1, gpus=1)
+        with patch.dict(os.environ, SLURM_JOB_PARTITION="gpu"):
+            self.study.run()
+        self.assertFalse(self.study.submit(workers=[GPU, dict(GPU, partition="other")]).get("warnings"))
+
+    def test_old_pool_without_names(self):
+        self.commands("touch {o}", 1)
+        batch = self.batch()
+        (batch / "names.json").unlink()
+        engine.save(batch / "manifest.json", {"format": 3})
+        with self.assertRaisesRegex(Error, "version that submitted"):
+            self.study.collect()
+
+    def test_short_worker_options(self):
+        from praxic import cli
+        self.assertEqual(cli._worker("cores=4,gpus=1,partition=gpu"), dict(cores=4, gpus=1, partition="gpu"))
+        with self.assertRaisesRegex(Error, "cores=4"):
+            cli._worker("{cores:4}")
+        for spec, why in [({"cpu": 1}, "cores"), ({"memory": "4G"}, "MiB")]:
+            with self.assertRaisesRegex(Error, why):
+                self.study.submit(workers=[spec])
