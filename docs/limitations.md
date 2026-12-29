@@ -87,9 +87,9 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## Running work
 
-- **Batch format 5** records individual imports and delivered failures. Finish active
+- **Batch format 6** records job sizes and departures. Finish active
   batches and collect outstanding reports with the version that submitted
-  them before updating. Old notices inside archives are no longer scanned.
+  them before updating. Named archived reports remain readable with `collect ID`.
 - **Progress is a snapshot.** A remote claim can look live after a worker
   disappears. Poll `collect BATCH` for scheduler state. The final check for
   missing publications has been tested with simulated stale listings only.
@@ -160,8 +160,12 @@ limits on CPUs, memory and concurrent jobs per user.
   node per command, a certain host, or the node that holds an earlier output.
 - **Slurm job arrays** cannot be submitted. Use `submit --jobs N` to run a
   batch with several workers.
-- **Different job sizes** need separate submissions. Every job of one `submit`
-  has the same size.
+- **Mixed pools can spend GPU time waiting for inputs.** Workers keep
+  capacity for downstream work and failover. They cannot predict queue
+  delays or preempt smaller commands. Split costly stages if necessary.
+  Poll `collect` so workers learn of lost jobs. Without a final heartbeat
+  or a collector, a remote crash can leave a dependent job waiting until
+  walltime. Only Slurm stand-ins have tested mixed pools.
 - **Partition memory limits** are not checked before submission. Compare
   the MiB per CPU in the error with the site limit. An unfamiliar refusal
   can leave the batch unconfirmed. [Resolve the batch and revise the

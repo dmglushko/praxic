@@ -60,25 +60,32 @@ The manifest stores a batch format, separate from the study format. Raise it
 with any new setting, so that a worker which would ignore the setting stops.
 
 A pool's `entries/1`, `entries/2` and so on are write-once hard links.
-Each links either the manifest of `additions/POOL.N` or an empty JSON
-object that closes the pool. Clients stage a complete batch under the
+Each links the manifest of `additions/POOL.N`, a departure naming one
+Slurm slot, or an empty JSON object that closes admission. Addition
+numbers can skip departures. Clients stage a complete batch under the
 study lock. The manifest appears last. If the client dies, the next
-writer retries that link or discards the staging directory if close
-won. A directory without a manifest can be reused. Only the submitting
+writer retries that link or discards the staging directory if a departure
+or close won. A directory without a manifest can be reused. Only the submitting
 host stages additions. Recovery accepts equal bytes after a copy loses
 hard links. If recovery fails, `names.json` still identifies the operations
 to reserve. Affected pools need attention. Other named work and local
 completion can continue.
-A worker can close only the next slot after the prefix it processed.
-If it loses, it reads the winner, retrying cached misses. Explicit close
+A worker can leave voluntarily only against the prefix it processed.
+In mixed pools it records its own departure while other jobs remain.
+The last job can close the pool. Each worker considers the unfinished
+commands it could run, including claimed work and descendants. Only a
+confirmed loss of every supplier can rule out a ready parent. In that
+case the worker checks reuse and probes for a missed result before
+discounting descendants. Incompatible commands stay available to peers.
+If departure loses, the worker reads the winner, retrying cached misses. Explicit close
 ends admission but leaves the queues running. Cancel stops the workers.
 
 Each worker checks the next entry during its ordinary polls. It keeps
 a queue for each unfinished batch. The queues share its runner, heartbeat
 and free resources. They have separate dependency graphs, reuse tables,
 claims, results and logs. A worker resumes after the last batch to
-receive resources on the previous pass. A spare waits for all queues to finish before
-starting its idle timer. A deadline or job stop can end that wait at any
+receive resources on the previous pass. A spare starts its idle timer when no queue
+still needs it. A deadline or job stop can end that wait at any
 point. All directories stay in place until the pool ends.
 
 Workers group ready commands by resource request. A full worker skips the
@@ -87,7 +94,7 @@ Completion wakes the scheduler. It polls shared files for other workers,
 cancellation and lost claims. Results are flushed to disk before publication.
 Claims only need atomic publication. A clean exit releases a claim.
 Only workers that disappear count towards the three losses.
-Spare workers wait for the remaining work or the end of their allocation.
+Spare workers wait for compatible work or the end of their allocation.
 Before taking over, a worker checks again for a published result. A failure
 blocks only its descendants.
 
@@ -133,6 +140,12 @@ into the report. An interrupted update can repeat the import safely.
 The batch directory name in each run origin distinguishes successive
 runs of the same operation.
 
+For Slurm, format 6 records a capacity per planned job in `capacity.json`.
+Each job script selects a slot by index. The heartbeat carries that slot,
+so a job can start before its ID arrives. A fit uses cores times ranks,
+memory and GPUs per node, plus the node count. Submission, additions
+and dispatch use the same test. A local run has one measured capacity.
+
 Before each `sbatch` call the submitter publishes the job name, its slot
 in the job ID list and the requested memory and cores per node.
 The next slot is not started until that ID is saved.
@@ -144,6 +157,10 @@ An active accounting record keeps its reservation unless the researcher
 confirms the job has ended. A visible queue entry always keeps it.
 After a definite refusal partway through a batch, `refused.json` keeps
 the request for the final report without reserving another job.
+For mixed pools the login host records ended or unattempted slots in
+`ended.json` during collection or admission. A missing reply keeps its
+slot possible for existing work but cannot supply capacity for additions.
+Workers never query Slurm. Their own final heartbeats also report exits.
 
 Collection writes the final report, including each addition's own report,
 and renames an ended pool into `.praxic/history`. Looking up its ID reads
@@ -164,8 +181,9 @@ archived logs.
 A final Slurm collection checks each apparently missing result with an
 exclusive directory creation at its exact path. This cannot replace a
 worker's file. A conflict with an unseen file stops archival for a later
-poll. Only the collector creates directories there, so it can also recognize
-and remove an empty probe left by an interrupted poll. A damaged result
+poll. Workers use the same probe when every supplier is gone and
+reuse has missed. Readers ignore probe directories and a later check
+removes any left by an interrupted probe. A damaged result
 counts as a failed operation. Import intact results and archive the damaged
 file with the failure report when workers have ended.
 

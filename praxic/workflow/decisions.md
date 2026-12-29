@@ -271,3 +271,35 @@ Default to zero idle seconds to avoid charging unattended studies for
 waiting. Anyone who can write the study can add work or close a pool.
 Revisit these defaults with the researcher after interactive use. Praxic
 has no separate user identities.
+
+## R50. Order individual job departures with additions (2026-12-29)
+
+Use a list of job descriptions, repeated JSON objects on the CLI. Keep
+automatic sizing for the single description written as ordinary options.
+A GPU default inferred from the largest command would turn an explicit
+CPU job into another GPU job. Check each whole command against individual
+jobs before submission and again for additions. Keep the existing rule
+that spare nodes are allowed. A time limit is a ceiling, so comparing it
+to the minutes left could reject a command that finishes in seconds.
+
+Write all capacities in submission order before the first request. Reuse
+the existing one-at-a-time recovery by job name. Stop on the first error.
+Continuing past a missing reply would need a way to leave holes in the ID
+list. Format 6 keeps previous workers from interpreting a departure as a
+batch or failing commands for other jobs. Finish active older pools with
+the version that started them. Named archive reads still use saved reports.
+
+In mixed pools an idle job competes for the next entry to record its own
+departure. Closing for everyone lost a GPU-only addition while the GPU job
+was still pending. Checking once before leaving also races a simultaneous
+addition. If departure wins, reject the competing addition so its retry
+checks capacity again. Keep every capable spare, even behind an unfinished
+parent, until its work finishes or loses its suppliers. A finite wait
+cannot tell a slow partition from a lost job. Use worker exits, refusals
+and the collector's queue and accounting checks. Before abandoning a
+branch, check reuse and probe for a publication hidden by a stale listing.
+
+This can cost a full allocation. Try GPU commands first within a ready
+batch, but allow CPU work on spare GPU capacity. Reserving it exclusively
+could stall a workflow when only the GPU job starts. Revisit placement
+and spare counts if real studies spend too much time waiting.

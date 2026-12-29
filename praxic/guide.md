@@ -590,6 +590,79 @@ An empty answer says nothing about earlier jobs.
   before rerunning a command with a damaged result. If the collector reports
   a stale listing, retry collection once the filesystem shows the file.
 
+### Combine CPU and GPU jobs
+
+For a declared target called `post`, repeat `--worker` with one JSON object
+per kind. For instance, ask for two CPU jobs and one GPU job.
+
+```bash
+praxic submit post \
+  --worker '{"jobs":2,"cores":4,"memory":4096,"partition":"cpu","extra":["--exclusive"]}' \
+  --worker '{"cores":2,"memory":2048,"gpus":1,"partition":"gpu","account":"lab","minutes":30}'
+```
+
+In Python pass a list of dictionaries as `workers`. Each kind takes
+`jobs`, `cores`, `memory` (MiB), `gpus`, `nodes`, `minutes`, `partition`,
+`account`, `qos`, `constraint`, `python` and `extra` (a list of arguments).
+Put job options inside the objects. `--idle-seconds` and `--fresh` still
+apply to the whole request. Each object defaults to one job, one node,
+one core, 2048 MiB per core, zero GPUs and 60 minutes. Without `--worker`,
+`submit` still sizes each job for the largest requests.
+
+Each command must fit a single job, including cores for all ranks per
+node. Praxic checks the whole plan before asking Slurm. A command's
+time limit is an upper bound. Choose job minutes for the expected work,
+waiting time and one minute for shutdown.
+
+Here is a complete example for an empty study. Substitute your partitions
+and account. The commands copy text and record the devices they see.
+With local Slurm stand-ins and simulated device 7, this printed `mesh`,
+`-1`, `7`, `-1` on separate lines. The two CPU steps need more host memory
+than the GPU job offers.
+
+```python
+import time
+import praxic
+
+with praxic.open_study(".", create=True) as study:
+    for name, parent, resources in [
+        ("mesh", None, {"memory": 3000}),
+        ("solve", "mesh", {"gpus": 1}),
+        ("post", "solve", {"memory": 3000}),
+    ]:
+        command = "cat {src:path} > {out}" if parent else "echo mesh > {out}"
+        study.template(name, ["sh", "-c", command + "; echo $CUDA_VISIBLE_DEVICES >> {out}"],
+                       outputs=["out"], resources=resources)
+        study.use(name, name="do-" + name, inputs={"src": parent} if parent else {},
+                  outputs={"out": name})
+
+    pool = study.submit("post", workers=[
+        dict(cores=1, memory=4096, partition="cpu", extra=["--exclusive"]),
+        dict(cores=1, memory=2048, gpus=1, minutes=5, partition="gpu", account="lab"),
+    ])["pool"]
+    while (report := study.collect(pool)[pool])["running"]:
+        time.sleep(1)
+    if report["failed"] or report["unfinished"] or report["blocked"]:
+        raise RuntimeError(report)
+    print(study.read("post").decode())
+```
+
+Jobs may start in any order. A worker stays for commands it can run,
+including a child waiting for inputs and work it could take over after a
+crash. This can spend an entire GPU allocation waiting for a CPU job.
+If the wait costs too much, collect the mesh before submitting the solve.
+GPU workers try ready GPU requests first within a batch. They can still
+take smaller CPU work, even if a GPU request becomes ready moments later.
+
+Check `pools[POOL].workers` in JSON status and `workers` in collection.
+Each entry shows its kind (numbered from one in request order), size,
+job ID and state. Status reads shared files. Collect queries Slurm.
+`waiting` explains missing workers by operation, including dependencies.
+A pending job can still start. If submission stops halfway, keep the
+reported pool ID and collect it. Resolve an [unconfirmed reply](#recovering-an-interrupted-submission)
+before retrying. Accepted jobs can finish independent work. After the
+pool ends, submit any unfinished targets with enough capacity and time.
+
 ### Give a running pool more work
 
 A pool is the local worker of one `run` or the jobs of one `submit`. Its ID
@@ -618,8 +691,8 @@ ends idle waiting. Accepted work continues. Cancel also stops commands.
 
 - **By default workers leave as soon as the work runs out.** With zero
   wait, add while work is still running or pending. A positive wait starts
-  when a worker sees all work finished. The first idle worker whose wait
-  expires can close the pool for everyone. Waiting uses allocation, including
+  when a worker sees no remaining work it can do. In mixed pools each
+  worker leaves separately. Waiting uses allocation, including
   on spare workers. It cannot extend walltime. Workers poll shared files.
   NFS can cache a missing entry for 30 to 60 seconds. Short waits leave
   little time to inspect a result and can expire before you issue `add`.
@@ -646,8 +719,9 @@ ends idle waiting. Accepted work continues. Cancel also stops commands.
   log paths start at its `directory` inside the pool or its archive.
   `closed` means admission ended. Jobs can still be running.
 - Workers take turns between ready batches as resources become free.
-  An addition cannot interrupt a running command. A new batch must fit
-  the original worker size. If the pool closed,
+  An addition cannot interrupt a running command. Every new command must
+  fit a remaining live or confirmed pending job. If a worker leaves during
+  admission, retry the rejected addition. If the pool closed,
   jobs ended, or time ran out, collect and submit any unfinished targets
   again. An accepted addition can lose its workers before it starts.
 
@@ -790,7 +864,7 @@ error.
   remaining batch. Keep the copy for any other results from the first one.
 - A job can run operations needing fewer nodes than the allocation.
   Multi-node steps occupy the whole worker. Each job requests one task per node
-  and enough cores, GPUs and host memory
+  and, with automatic sizing, enough cores, GPUs and host memory
   for the largest request of each kind. With no memory request the default
   is 2048 MiB per CPU. Use `submit --cores 2 --memory 8192` for 8192 MiB per
   node. Slurm gets 4096 MiB per CPU (rounded up as needed). The worker
@@ -799,7 +873,8 @@ error.
 - `--extra=--exclusive` passes another option to `sbatch`. To supply Slurm's
   memory option yourself, omit both `--memory` and `-r memory`. In that case
   the worker cannot account for memory. Use `--jobs N` for several workers.
-  Leave job names to Praxic and do not pass an array with `--extra`.
+  Leave job names to Praxic. Use job options directly for CPU and GPU
+  counts, nodes, time and partition. Avoid arrays and conflicting overrides.
 - Check the partition's limit on running jobs per user. If it is one, share
   one worker among many short operations.
 - A command with several ranks or nodes starts through `srun` on Slurm.

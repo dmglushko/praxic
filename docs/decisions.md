@@ -382,12 +382,11 @@ the rejection of module goals in R17 and R43.
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
-- **Worker placement and interruption** (2026-12-29). A small worker can
-  reject a request a larger one could run. Large requests may also wait for
-  many smaller ones to finish. Mixed worker sizes are planned and launch
-  order is open. Use equal workers and separate time-sensitive large jobs.
-  Revisit fairness with mixed pools. A hard loss of the runner or node can
-  also leave incomplete execution evidence. Inspect the remaining logs and
+- **Worker placement and interruption** (2026-12-29). Large requests can
+  still wait for many smaller ones to finish. Separate time-sensitive
+  large jobs. Revisit fairness if R50's preference for GPU work falls short.
+  A hard loss of the runner or node can also leave incomplete execution
+  evidence. Inspect the remaining logs and
   scheduler accounting until the need for separate attempt records is clear.
 - **Slow scheduler polls** (2026-12-29). A slow queue reply held the study
   lock until another client timed out. Moving the call would require
