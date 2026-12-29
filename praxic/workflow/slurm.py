@@ -391,7 +391,11 @@ def workers(batch, departed, *, live=None, ended=None, submitting=False, pending
     if isinstance(capacities, dict):
         return []  # Local run
     ids = jobs_of(batch)
-    beats = engine.registrations(batch)
+    beats = {}
+    for slot, info in engine.registrations(batch):
+        if slot not in beats or (not info.get("left") and (
+                info["host"] != platform.node() or engine._alive_here(info))):
+            beats[slot] = info
     refused = batch / "refused.json"
     refusal = json.loads(refused.read_bytes()) if refused.exists() else {}
     if live is None:
@@ -422,10 +426,12 @@ def workers(batch, departed, *, live=None, ended=None, submitting=False, pending
             info["host"] != platform.node() or engine._alive_here(info))
         if i in departed:
             state = "departed"
+        elif info and not engine._alive_here(info) and (
+                states.get(job) in ("PENDING", "REQUEUED", "REQUEUE_HOLD", "CONFIGURING")
+                or (states.get(job) == "RUNNING" and not present)):
+            state = f"restarting ({states[job]})"
         elif present and (live is None or job in states or submitting or engine._alive_here(info)):
             state = "working"
-        elif states.get(job) in ("PENDING", "REQUEUED", "CONFIGURING"):
-            state = states[job]
         elif info.get("left") and info.get("reason", "finished") != "finished":
             state = info["reason"]
             if str(i) in lost:
@@ -462,8 +468,10 @@ def available(batch, departed):
     rows = workers(batch, departed, live=live, pending=pending, ended=ended)
     active = {re.split(r"[_+]", j)[0]: state for j, state in live.items()
               if state.partition(" ")[0] not in ENDED}
-    return [row for row in rows if row["job"] in active and
-            row["state"] in ("working", active[row["job"]])]
+    for row in rows:
+        row["eligible"] = row["job"] in active and (
+            row["state"] in ("working", active[row["job"]]) or row["state"].startswith("restarting"))
+    return rows if any(row["eligible"] for row in rows) else []
 
 
 def waiting(manifest, operations, rows):
@@ -482,8 +490,8 @@ def waiting(manifest, operations, rows):
         fits = [row for row in rows if not engine.missing(need, row)]
         if any(row["state"] == "working" for row in fits):
             continue
-        starting = [r for r in fits if r["state"] in {
-            "PENDING", "RUNNING", "REQUEUED", "CONFIGURING", "awaiting worker", "submitting"}]
+        starting = [r for r in fits if r["state"].startswith("restarting") or r["state"] in {
+            "PENDING", "RUNNING", "REQUEUED", "REQUEUE_HOLD", "CONFIGURING", "awaiting worker", "submitting"}]
         if starting:
             kinds = ", ".join(dict.fromkeys(str(r["kind"]) for r in starting))
             states = ", ".join(dict.fromkeys(r["state"] for r in starting))

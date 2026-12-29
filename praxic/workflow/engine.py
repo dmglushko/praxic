@@ -92,15 +92,29 @@ def missing(need, capacity):
 def check_fit(tasks, capacities):
     for task in tasks:
         need = per_node(task["resources"])
-        reasons = []
+        reasons, unavailable = [], []
         for capacity in capacities:
-            key = missing(need, capacity)
-            if not key:
+            shortages = []
+            for key in DIMENSIONS:
+                if need[key] > capacity[key]:
+                    unit = "MiB memory" if key == "memory" else key
+                    shortages.append(f"needs {need[key]} {unit}, worker has {capacity[key]}")
+            if shortages:
+                reasons.append(f"kind {capacity.get('kind', 1)} " + ", ".join(shortages))
+            elif capacity.get("eligible", True):
                 break
-            reasons.append(f"needs {need[key]} {key}, worker has {capacity[key]}")
+            else:
+                kind = "GPU" if capacity["gpus"] else "CPU"
+                if capacity["job"]:
+                    unavailable.append(f"{kind} job {capacity['job']} has left ({capacity['state']})")
+                else:
+                    unavailable.append(f"{kind} kind {capacity['kind']} is {capacity['state']}")
         else:
-            why = " or ".join(dict.fromkeys(reasons)) or "no eligible workers remain"
-            raise Error(f"{task['name']} {why}. Use praxic submit with larger workers")
+            why = ". ".join(dict.fromkeys(unavailable or reasons))
+            if unavailable:
+                why += (f". Needs {need['nodes']} nodes with {need['cores']} cores, "
+                        f"{need['gpus']} gpus and {need['memory']} MiB memory per node")
+            raise Error(f"{task['name']} cannot run. {why}. Use praxic submit with suitable workers")
 
 
 # Batches ----------------------------------------------------------------------
@@ -249,7 +263,7 @@ def results(batch, manifest=None, *, final=False):
             try:
                 found[name] = _result(directory / str(index), task, reusable)
                 continue
-            except IsADirectoryError:
+            except (IsADirectoryError, FileNotFoundError):
                 pass  # a collector's probe
         if final:
             _confirm_absent(directory / str(index))
@@ -361,18 +375,13 @@ def _active(batch, *, collecting=False):
 
 def registrations(batch):
     """A requeued slot may have heartbeats from several incarnations."""
-    beats = {}
     for path in (batch / "workers").iterdir():
         if path.name.startswith("."):
             continue
         info = _claim_owner(path)
         if "slot" not in info or "host" not in info:
             continue
-        slot = info["slot"]
-        if slot not in beats or (not info.get("left") and (
-                info["host"] != platform.node() or _alive_here(info))):
-            beats[slot] = info
-    return beats
+        yield info["slot"], info
 
 
 def _alive_here(worker):
@@ -518,23 +527,35 @@ class _Queue:
                 if not path.parent.is_dir():
                     raise
 
-    def _claim(self, name):
-        """Take a command. False if another live worker has it."""
+    def _attempt(self, name):
+        """Next claim number, or None while a peer owns the command."""
         number = self.index[name]
         attempt = 0
-        while (path := self.batch / "claims" / f"{number}.{attempt}").exists():
+        while (self.batch / "claims" / f"{number}.{attempt}").exists():
             attempt += 1
         if attempt:
             last = self.batch / "claims" / f"{number}.{attempt - 1}"
             if self._claimed(last):
                 self.elsewhere[name] = last
-                return False
+                return None
+        return attempt
+
+    def _claim(self, name):
+        """Take a command. False if another live worker has it."""
+        number = self.index[name]
+        attempt = self._attempt(name)
+        if attempt is None:
+            return False
+        path = self.batch / "claims" / f"{number}.{attempt}"
+        if attempt:
             # Its owner may have published and left since our last scan.
             result = self.batch / "results" / str(number)
-            if result.exists():
+            try:
                 self._accept(name, _result(result, self.tasks[name], self.reusable))
                 return False
-            lost = sum(not self._released(last.with_name(f"{number}.{i}")) for i in range(attempt))
+            except (IsADirectoryError, FileNotFoundError):
+                pass  # an absence probe is not a result
+            lost = sum(not self._released(path.with_name(f"{number}.{i}")) for i in range(attempt))
             if lost >= ATTEMPTS:
                 error = f"Its worker disappeared {lost} times, perhaps for lack of memory"
                 self._accept(name, self._finish(name, {"status": "failed", "error": error}))
@@ -597,8 +618,10 @@ class _Queue:
                     or need["memory"] > memory
                     or (whole and running)
                 ):
-                    if (self.worker.slot is not None and 0 < need["gpus"] <= len(gpus)
-                            and need["cores"] > len(cpus)):
+                    if self.worker.slot is not None and 0 < need["gpus"] <= len(gpus):
+                        if self._attempt(name) is None:
+                            queue.popleft()
+                            continue
                         self.worker.hold_cores = True
                     break
                 with ExitStack() as held:
@@ -881,17 +904,18 @@ class Worker(_Queue):
     def _present(self):
         now = time.monotonic()
         active = set()
-        for slot, info in registrations(self.batch).items():
+        for slot, info in registrations(self.batch):
             if info.get("left") or slot in self.gone:
                 continue
             if info["host"] == platform.node():
                 if _alive_here(info):
                     active.add(slot)
                 continue
-            token = info["id"], info.get("beat")
-            if self.observed.get(slot, (None,))[0] != token:
-                self.observed[slot] = token, now
-            if now - self.observed[slot][1] < 3 * LEASE:
+            workers = self.observed.setdefault(slot, {})
+            identity = info["id"]
+            if identity not in workers or workers[identity][0] != info.get("beat"):
+                workers[identity] = info.get("beat"), now
+            if now - workers[identity][1] < 3 * LEASE:
                 active.add(slot)
         return active
 
@@ -934,7 +958,7 @@ class Worker(_Queue):
 
     def _cpu_covered(self):
         """Yield an expensive GPU job only to registered CPU workers."""
-        if not self.mixed or not self.gpus:
+        if not self.mixed or self.idle_seconds or not self.gpus:
             return False
         remaining = []
         for queue in self.queues:
@@ -955,7 +979,7 @@ class Worker(_Queue):
             return bool(self.queues)
         suppliers = None
         for queue in self.queues:
-            if not any(n not in queue.results and n not in queue.blocked and
+            if not self.idle_seconds and not any(n not in queue.results and n not in queue.blocked and
                        not missing(need, self.capacity) for n, need in queue.reservations.items()):
                 # A synchronous reuse may have unlocked another ready match.
                 if queue.ready:
@@ -977,6 +1001,8 @@ class Worker(_Queue):
                 if suppliers is None:
                     suppliers = self._suppliers()
                 if any(not missing(need, size) for size in suppliers):
+                    if self.idle_seconds and not self.closed:
+                        return True
                     continue
                 try:
                     _confirm_absent(queue.batch / "results" / str(queue.index[name]))
@@ -1095,7 +1121,7 @@ class Worker(_Queue):
                                 if idle_until is None:
                                     idle_until = time.monotonic() + self.idle_seconds
                                 if time.monotonic() >= idle_until:
-                                    if self.mixed and len(self.gone) < len(self.capacities) - 1:
+                                    if self.mixed and not self.idle_seconds and len(self.gone) < len(self.capacities) - 1:
                                         if close_slot(self.batch, self.next_slot, {"departed": self.slot}):
                                             return
                                     elif close_slot(self.batch, self.next_slot):
