@@ -192,8 +192,7 @@ def run(r):
     yield from _additions(r)
     if "archive" in r:
         yield f"Logs and report in {r['archive']}"
-    if any(part["failed"] or part["blocked"] or part["unfinished"]
-           for part in (r, *r.get("additions", {}).values())):
+    if not r["succeeded"]:
         if r["current"]:
             yield "The earlier results are still there and up to date."
     elif r["current"]:

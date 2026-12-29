@@ -300,3 +300,9 @@ installed `7c4bc26`. Times below are approximate seconds since opening the guide
 | 29 Dec, independent workflow reviewer and implementer, probes | Copying an addition without preserving hard links blocked unrelated work in the same study. A broken entry could interrupt final collection of a local run. | Equal bytes recover after copying. Damaged admission records keep their reservations while unrelated named work and local collection continue. |
 | 29 Dec, independent workflow reviewer and implementer, probes | One large batch delayed additions. The text of a poll with 200 successful additions was too long to scan. | Rotating queues let the added command take the second slot on one core. The 200-addition report fit in fewer than 20 lines, with individual reports available by ID. |
 | 29 Dec, independent workflow reviewer and implementer, recheck | Collecting a parent changed how a retry described its input. Old archives interrupted collection and blocked children repeated a failure notice. | Retries compare the published bytes. Archives without a pool use their batch name. Each independent failure gets one notice. Queued additions now fit in a short summary. |
+
+## Poisson studies, 29 December 2026
+
+| Date and role | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 29 Dec, landings worker | Expected the guide's Python check to cover added work. It missed a failed addition, and reading `running` on that addition raised `KeyError`. | Reproduced both locally. The guide and CLI now use the pool's `succeeded` flag. Additions report their own `running` and `succeeded`. |

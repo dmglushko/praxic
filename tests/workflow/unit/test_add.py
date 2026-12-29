@@ -163,7 +163,9 @@ engine.work(sys.argv[1], cores=1)
             s.add(pool, "o2")
         report = s.collect(pool)[pool]
         self.assertEqual(report["ran"], ["w0"])
+        self.assertIs(report["succeeded"], False)
         for key, name in ((part, "w1"), (stranded, "w2")):
+            self.assertIs(report["additions"][key]["succeeded"], False)
             self.assertEqual(report["additions"][key]["unfinished"], [name])
 
     def test_no_fit_changed_request_and_explicit_close(self):
@@ -305,14 +307,40 @@ print(praxic.open_study().add(sys.argv[1], 'o2')['state'])
         (self.home / "squeue").write_text("#!/bin/sh\n")
         self.study.batches.defer = True
         report = self.study.collect(pool)[pool]
+        self.assertEqual(report["ran"], ["w0"])
+        self.assertFalse(report["failed"])
+        self.assertIs(report["succeeded"], False)
         self.assertEqual(self.study.batches.unreported(), [pool])
         part = report["additions"][added]
+        self.assertIs(part["running"], False)
+        self.assertIs(part["succeeded"], False)
         path = self.root / report["archive"] / part["directory"] / part["logs"]["w1"][0]
         self.assertEqual(path.read_text(), "diagnostic\n")
         cli = self.process("from praxic.cli import main; raise SystemExit(main())", "--json", "collect")
         self.assertEqual(json.loads(cli.communicate(timeout=10)[0])[pool], report)
         self.assertEqual(cli.returncode, 1)
         self.assertEqual(self.study.batches.unreported(), [])
+
+    def test_pool_succeeds_only_when_workers_and_additions_finish(self):
+        self.commands("echo {n:value} > {o}", 2)
+        s = self.study
+        pool = self.pending()
+        added = s.add(pool, "o1")["batch"]
+        report = s.collect(pool)[pool]
+        self.assertIs(report["succeeded"], False)
+        self.assertIs(report["additions"][added]["running"], True)
+        self.assertIs(report["additions"][added]["succeeded"], False)
+        engine.work(s.home / "batches" / pool)
+        report = s.collect(pool)[pool]
+        self.assertIs(report["succeeded"], False)  # Slurm still lists the job.
+        self.assertIs(report["additions"][added]["running"], False)
+        self.assertIs(report["additions"][added]["succeeded"], True)
+        self.assertIs(s.collect(added)[added]["succeeded"], True)
+        self.script("squeue", "")
+        self.assertIs(s.collect(pool)[pool]["succeeded"], True)
+        cli = self.start("collect", pool)
+        self.assertIs(json.loads(cli.communicate(timeout=10)[0])[pool]["succeeded"], True)
+        self.assertEqual(cli.returncode, 0)
 
     def test_invisible_admission_cannot_hide_work_at_archive(self):
         from unittest import mock
@@ -538,8 +566,10 @@ praxic.open_study().collect(sys.argv[1])
         (old / "report.json").write_text(json.dumps(report))
         s.batches.notices.mkdir()
         (s.batches.notices / "old").touch()
-        self.assertEqual(s.collect(), {"old": report})
-        self.assertEqual(s.collect("old"), {"old": report})
+        expected = {"old": {**report, "succeeded": False}}
+        self.assertEqual(s.collect(), expected)
+        self.assertEqual(s.collect("old"), expected)
+        self.assertEqual(json.loads((old / "report.json").read_text()), report)
         self.assertEqual(s.collect(), {})
 
     def test_retry_after_collecting_parent_uses_published_bytes(self):

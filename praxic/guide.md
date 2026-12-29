@@ -227,10 +227,10 @@ the batch ends so they can take over if another one dies. That uses
 allocation, so request fewer jobs for a long tail of work. An operation whose
 workers vanish three times is reported as failed. Clean stops do not count.
 
-- Exit codes: `0` = all reported batches succeeded; `1` = still running or has
-  `failed`, `blocked`, or `unfinished` operations; `2` = command error.
-  Always check `failed`, `blocked`, and `unfinished` even when Slurm reports
-  `COMPLETED`.
+- `collect POOL` reports `succeeded: true` only once workers have stopped and
+  **all operations, including additions**, succeeded. Slurm's `COMPLETED`
+  alone is insufficient. Exit codes are `0` for success across all reports,
+  `1` for running, failed, blocked or unfinished work and `2` for a command error.
 - `praxic status`, also from another terminal, counts the work of local and
   Slurm batches and names failed operations. `--json` lists each operation as
   `queued`, `running`, `finished`, `failed`, `blocked` or `unfinished`. It only
@@ -287,9 +287,9 @@ terminal. In Python, use `study.submit(..., idle_seconds=120)["pool"]`,
   operation, you can also correct its input and add it again while others run.
 - `add` answers `already queued` for a repeated request and `current` if
   nothing needs running. An operation must fit the pool's worker size.
-- In `collect POOL`, each addition has its own report under `additions`. Use
-  `collect POOL.1` for one of them. If the jobs end early, it lists what is
-  `unfinished`. Submit those targets again.
+- In `collect POOL`, operation lists cover the initial batch. Each entry under
+  `additions` has its own `running`, `succeeded` and lists, as in `collect POOL.1`.
+  If workers stop early, resubmit the `unfinished` targets.
 
 ### Collect, check and save in one process
 
@@ -300,9 +300,10 @@ Python:
 import sys, praxic
 
 with praxic.open_study(".") as study:
-    reports = study.collect(sys.argv[1])
-    if any(b["running"] or b["failed"] or b["blocked"] or b["unfinished"] for b in reports.values()):
-        raise SystemExit(reports)
+    pool = sys.argv[1]
+    report = study.collect(pool)[pool]
+    if not report["succeeded"]:
+        raise SystemExit(report)
     names = ["summary.json", "plot"]
     check = study.check(*names)
     if not check["current"]:

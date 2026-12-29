@@ -260,8 +260,7 @@ class Batches:
                 if name not in full.get("additions", {}):
                     raise Error(f"There is no batch {name!r}")
                 part = full["additions"][name]
-                reports = {name: {**part, "running": full["running"] and bool(part["unfinished"]),
-                                  "pool_running": full["running"], "closed": full["closed"],
+                reports = {name: {**part, "pool_running": full["running"], "closed": full["closed"],
                                   "job_ids": full["job_ids"], "jobs": full["jobs"]}}
                 if "archive" in full:
                     reports[name]["archive"] = full["archive"]
@@ -273,6 +272,7 @@ class Batches:
             if warning := self._unread_warning({reports[name].get("pool", name)}):
                 reports[name].setdefault("warnings", []).append(warning)
         for key, report in reports.items():
+            summarize(report, pool_running=report.get("pool_running"))
             self.deliver(report.get("pool", key), _problems(key, report))
         return reports
 
@@ -520,6 +520,20 @@ def _problems(name, report):
 def _reports(report):
     yield report
     yield from report.get("additions", {}).values()
+
+
+def summarize(report, *, pool_running=None):
+    """Derive the outcome on return, including when reading an older archive."""
+    if pool_running is not None:
+        report["running"] = pool_running and bool(report["unfinished"])
+    running = report.get("running", False)
+    additions = report.get("additions", {}).values()
+    for part in additions:
+        summarize(part, pool_running=running)
+    report["succeeded"] = (
+        not (running or report["failed"] or report["blocked"] or report["unfinished"])
+        and all(part["succeeded"] for part in additions)
+    )
 
 
 def _notices(reports, problems):

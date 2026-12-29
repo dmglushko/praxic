@@ -229,6 +229,15 @@ A duplicate notice after interruption costs less than a silent repeat.
 Listing all previous failures on every poll would hide new work. Revisit
 retention if the logs become expensive to keep.
 
+### Use one outcome for the whole pool (2026-12-29)
+
+The guide let Python callers miss failures after `add`. Derive `succeeded`
+when returning a report, including on an archive read. The CLI uses the
+same answer. Keep operation lists per batch because a correction can
+reuse a name and a merged list could hide the first failure. An addition
+can finish before its pool does. Revisit if a report ever needs to
+distinguish a successful retry from success on every attempt.
+
 ## R25. Report GPU reuse across partitions (2026-12-27)
 
 Asking for a different queue appeared to give a new timing, but submitted

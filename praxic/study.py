@@ -28,7 +28,7 @@ from .graph import (
 )
 from .store import Error, argument, digest, dumps, hash_file
 from .workflow import engine, slurm
-from .workflow.batches import Batches
+from .workflow.batches import Batches, summarize
 
 _HOLE = engine.HOLE
 _PLAIN = re.compile(r"[\w.+@%=,:][\w.+@%=,:-]*")
@@ -811,6 +811,7 @@ class Study(Graph):
         self.records.refresh(now=True)
         names = targets or [d for op in self.operations() for d in op["outputs"].values()]
         state = self.check(*names) if names else {"current": True, "problems": {}}
+        summarize(report)
         if "archive" in report:
             self.batches.deliver_local(batch.name, report)
         return {**report, "current": state["current"], "problems": state["problems"]}
@@ -937,7 +938,9 @@ class Study(Graph):
 
     @_batch_change
     def collect(self, batch=None, *, confirm_ended=False):
-        """Import active batches or read the saved report of a named, ended batch."""
+        """Import active batches or read a named report. For a pool, ``succeeded``
+        requires the workers to have ended and all work, including additions, to have succeeded.
+        """
         return self.batches.collect(self._import, batch, confirm_ended=confirm_ended)
 
     @_batch_change

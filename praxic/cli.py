@@ -259,16 +259,11 @@ def _view(study, a):
 
 def _unhappy(args, result):
     """Whether a script should stop here."""
-    def incomplete(report):
-        return any(r["failed"] or r["blocked"] or r["unfinished"]
-                   for r in (report, *report.get("additions", {}).values()))
-
     match args.command:
         case "run":
-            return incomplete(result)
+            return not result["succeeded"]
         case "collect":
-            return any(incomplete(r) or r["running"]
-                       for r in result.values())
+            return any(not r["succeeded"] for r in result.values())
         case "check":
             return not result["current"]
         case "verify":
