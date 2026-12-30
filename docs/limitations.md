@@ -105,12 +105,20 @@ limits on CPUs, memory and concurrent jobs per user.
   reports with the submitting version. Earlier format 6 jobs may restart.
   Collect them in place with a terminal scheduler record. If Slurm forgot
   the job, verify its end independently before using `--confirm-ended`.
-- **Missing pool files** block changes even with `--confirm-ended`. Wait
-  for the files to appear or restore the pool from a complete copy.
-  Keep `.praxic/active-pools.json` with the study. Earlier clients
-  did not record pool IDs separately. Check every submission receipt
-  on the original host before switching. A client cannot discover a
-  pool invisible in both the directory and its record of active IDs.
+- **Missing pool files** block changes. Wait for visibility or restore
+  the complete pool. If two pools claim one operation, verify both
+  stopped, inspect the files and move one whole pool outside the study.
+  Run `praxic collect MOVED_POOL --confirm-ended` with the ID you moved.
+  This releases just that ID, imports nothing and exits `1`. Collect
+  the retained pool normally. Keep the moved files for inspection.
+- **Keep `.praxic/active-pools.json` with the study.** On the original
+  host, `praxic collect` adopts visible pools from an absent or older list
+  and retires archived IDs. If damaged, first verify all workers stopped
+  and every pool folder is visible. Move the damaged list to a backup
+  outside the study, then collect. After restoring a backup or switching
+  from an earlier client, check each submission receipt against `status`
+  before running work. A stale listing combined with a missing or stale
+  list, even one the same size, can hide a pool from both checks.
 - **Progress can change during a poll.** A remote claim can look live after a
   worker disappears. Starts and finishes during a scan can make the running
   count exceed the available cores. Use execution logs or scheduler accounting

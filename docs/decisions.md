@@ -265,6 +265,13 @@ manifests and adopt them on the next batch change. A directory link
 count lagged after a real cluster archive and cannot establish membership.
 Revisit with coordination across hosts. No worker setting changes.
 
+A duplicate pool moved aside for inspection still held its reservation.
+After the user confirms the moved ID, check for live jobs and probe the
+directory by exclusive creation before retiring that ID. Do not infer
+that a missing directory means the worker stopped. Rebuilding the whole
+list could discard unrelated reservations. Revisit if pool recovery needs
+to preserve job identities even after a directory is lost.
+
 ## R24. A batch has a lasting outcome (2026-12-27)
 
 Slurm reported success after a command failed and after a worker stopped

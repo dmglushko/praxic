@@ -144,8 +144,10 @@ in `.praxic/active-pools.json`. Register each pool after publishing its
 manifest and before starting any worker or calling Slurm. Remove the ID
 after the archive rename. A collector interrupted between those steps
 leaves a named archive that the next client can check directly. Without
-either manifest or archive, block changes and report the gap. Workers
-never read or write this list.
+either manifest or archive, block changes and report the gap. Explicit
+confirmation of the missing ID can release it after a queue check where
+available and an exclusive probe of the missing directory. No result or
+archive is synthesized. Workers never read or write this list.
 
 A submitter locks its manifest before releasing the study lock.
 While it waits for Slurm, collectors may import results but cannot recover

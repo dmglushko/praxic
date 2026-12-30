@@ -23,6 +23,12 @@ from .pools import Pool, poll
 LOCK_TIMEOUT = 2
 
 
+def _missing_pool(pool):
+    return (f"Pool {pool.name} is missing files and has no visible archive. Its reservations are unknown. "
+            "Wait for the files or restore the pool. Only if the entire folder was moved or lost and you "
+            f"verified all its workers stopped, use praxic collect {pool.name} --confirm-ended to release its ID")
+
+
 class Progress(NamedTuple):
     operations: dict
     unreadable: dict
@@ -60,8 +66,9 @@ class Batches:
                         f"Use praxic status to inspect it. Only after verifying the run has "
                         f"stopped on {host}, use praxic collect {pool.name} --confirm-ended")
             except FileNotFoundError:
-                raise Error(f"Pool {pool.name} is missing files and has no visible archive. "
-                            "Its reservations are unknown. Retry when the files are visible") from None
+                if pool.exists():
+                    raise Error(_missing_pool(pool)) from None
+                blocked[pool.name] = _missing_pool(pool)
             except engine.UnknownOwner as exc:
                 blocked[pool.name] = str(exc)
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -173,7 +180,8 @@ class Batches:
                         pools[batch.name].setdefault("waiting", {}).update(waiting)
             except FileNotFoundError as exc:
                 if not (self.history / batch.name / "report.json").is_file():
-                    unreadable[batch.name] = f"Missing pool file: {exc}. Retry when visible"
+                    unreadable[batch.name] = (f"Missing pool file: {exc}. Retry when visible"
+                                              if batch.exists() else _missing_pool(batch))
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 unreadable[batch.name] = str(exc)
                 if isinstance(exc, engine.BatchFormatError):
@@ -438,10 +446,38 @@ class Batches:
         saved = self.history / name / "report.json"
         if saved.is_file():
             return {name: json.loads(saved.read_text())}
+        pool = self.home / "batches" / name
+        if confirm_ended and pool in self._index.active and not pool.exists():
+            return {name: self._release_missing(pool)}
         batches = {b: m for b, m in self._distinct().items() if b.name == name}
         if not batches:
             raise Error(f"There is no batch {name!r}")
         return self._collect(bring_in, batches, confirm_ended=confirm_ended)
+
+    def _release_missing(self, pool):
+        """Only explicit confirmation of this exact pool can release a missing directory."""
+        if shutil.which("squeue"):
+            queue = slurm.Scheduler([])
+            if queue.error:
+                raise Error(f"Cannot check missing pool {pool.name}: {queue.error}")
+            prefix = slurm.job_name(pool, 0)
+            for name, jobs in queue.names.items():
+                if (name == prefix or name.startswith(prefix + "-")) and jobs.intersection(queue.live):
+                    raise Error(f"Missing pool {pool.name} still has active jobs")
+            if queue.live.keys() - set().union(*queue.names.values()):
+                raise Error(f"Cannot rule out active jobs for missing pool {pool.name}. Check squeue for job names")
+        # A cached negative lookup cannot distinguish a moved pool from a
+        # temporarily invisible one. Exclusive creation reaches the server.
+        try:
+            pool.mkdir(parents=True)
+            pool.rmdir()
+        except OSError as exc:
+            raise Error(f"Cannot confirm the absence of pool {pool.name}: {exc}. Retry when visible") from None
+        self._index.active.remove(pool)
+        self._index.save()
+        return dict(pool=pool.name, running=False, missing_pool=True, operations={}, ran=[], reused=[],
+                    failed={}, blocked=[], unfinished=[],
+                    stopped="Missing pool confirmed ended. Released its reservation with no results imported")
 
     def _distinct(self):
         """The lock may not reach another login host. Never let directory order choose a result."""
@@ -476,8 +512,9 @@ class Batches:
                 if name in owners:
                     raise Error(
                         f"Both batches {owners[name]} and {batch.name} contain {name!r}. "
-                        "Nothing collected. After the jobs end, inspect both batches and "
-                        "move one out of .praxic/batches before collecting"
+                        "Nothing collected. After verifying all jobs ended, inspect both pools and "
+                        "move one out of .praxic/batches. Run praxic collect MOVED_POOL --confirm-ended "
+                        "with the moved pool's ID, then collect the remaining pool"
                     )
                 owners[name] = batch.name
         return batches
@@ -659,7 +696,8 @@ def summarize(report, *, pool_running=None):
     for part in additions:
         summarize(part, pool_running=running)
     report["succeeded"] = (
-        not (running or report["failed"] or report["blocked"] or report["unfinished"] or report.get("worker_conflicts"))
+        not (running or report["failed"] or report["blocked"] or report["unfinished"]
+             or report.get("worker_conflicts") or report.get("missing_pool"))
         and all(part["succeeded"] for part in additions)
     )
 

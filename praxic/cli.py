@@ -236,7 +236,7 @@ def _parser():
         "Import results. Exit 1 while work remains or if anything failed",
         arg("batch", nargs="?", help="one batch, including a previously collected one"),
         arg("--confirm-ended", action="store_true",
-            help="only after verifying all work stopped. Can archive a live pool and interrupt its workers"))
+            help="only after verifying all work stopped. Can archive a live pool or release a missing pool's ID"))
     add("cancel", lambda s, a: s.cancel(a.batch), "Stop submitted work", arg("batch"))
     add("check", lambda s, a: s.check(*a.names, levels=a.levels),
         "Say which results are up to date, and why not. Exits with 1 if any is not", names, levels)

@@ -198,11 +198,14 @@ class ActivePools:
             # A collector can die between the archive rename and retiring
             # the ID. A missing manifest alone never releases the pool.
             for name in set(self.saved or []) - names:
-                if not (root.parent / "history" / name / "report.json").is_file():
+                if ((root / name / "manifest.json").is_file()
+                        or not (root.parent / "history" / name / "report.json").is_file()):
                     names.add(name)
             self.active = {root / name for name in names}
         except (OSError, ValueError, RecursionError) as exc:
-            raise Error(f"Cannot determine active pools from {self.path.name} and batches: {exc}") from None
+            raise Error(f"Cannot determine active pools from {self.path.name} and batches: {exc}. Retry when "
+                        "files are visible. If the list is damaged, verify every pool stopped and all folders "
+                        "are present, then move the list aside and run praxic collect") from None
 
     def _read(self, locked):
         try:
