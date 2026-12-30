@@ -189,17 +189,11 @@ class ActivePools:
         self.path = Path(home) / "active-pools.json"
         root = self.path.parent / "batches"
         try:
-            self.saved = self._read()
+            self.saved = self._read(locked)
             try:
-                folders = set(os.listdir(root))
-                # Some filesystems count child directories in st_nlink.
-                # An excess is evidence of a hole even with a stale index.
-                # A low count (often 1) proves nothing. Only compare with
-                # the lock held, since a writer can otherwise be staging.
-                if locked and root.stat().st_nlink > 2 + len(folders.union(self.saved or [])):
-                    raise Error("The batch listing is incomplete. Retry when all pools are visible")
+                folders = os.listdir(root)
             except FileNotFoundError:
-                folders = set()
+                folders = []
             names = {n for n in folders if (root / n / "manifest.json").is_file()}
             # A collector can die between the archive rename and retiring
             # the ID. A missing manifest alone never releases the pool.
@@ -210,11 +204,14 @@ class ActivePools:
         except (OSError, ValueError, RecursionError) as exc:
             raise Error(f"Cannot determine active pools from {self.path.name} and batches: {exc}") from None
 
-    def _read(self):
+    def _read(self, locked):
         try:
-            names = json.loads(self.path.read_bytes())
+            data = self.path.read_bytes()
         except FileNotFoundError:
             return None
+        if locked and len(data) != self.path.stat().st_size:
+            raise ValueError("incomplete active pool list. Retry when visible")
+        names = json.loads(data)
         if not isinstance(names, list) or not all(
                 isinstance(n, str) and n and Path(n).name == n and n != ".." for n in names):
             raise ValueError("invalid pool IDs")

@@ -583,4 +583,5 @@ installed `7c4bc26`. Times below are approximate seconds since opening the guide
 | Date and role | What the agent expected and what happened | Outcome |
 | --- | --- | --- |
 | 30 Dec, workflow judge | Hiding one manifest from a listing let a second run execute an operation already running. | Replayed with a real worker. Register pool IDs before launch and check them directly. The replay now leaves one worker. |
-| 30 Dec, workflow maintainer | A pending pool disappeared from a fresh client's view when both the listing and the active list lagged. | Refuse a missing or damaged index on update and check for more directories than accounted for where link counts are available. |
+| 30 Dec, workflow maintainer | A pending pool disappeared from a fresh client's view when the listing missed it and a read of the active list was short. | Refuse a hidden, damaged or incomplete list on update. |
+| 30 Dec, workflow maintainer | A real cluster command and its addition succeeded. A directory link count briefly suggested more pools after archive. | Dropped the count check. Use registered IDs and named archives. |

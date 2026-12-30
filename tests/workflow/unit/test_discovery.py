@@ -100,10 +100,8 @@ class Discovery(SlurmCase):
         with unlisted(batch), open_study(self.root) as client, self.assertRaisesRegex(Error, batch.name):
             client.run("o0")
 
-    def test_incomplete_listing_and_old_index_cannot_override_a_visible_directory_count(self):
+    def test_incomplete_index_read_and_stale_listing_are_not_an_empty_study(self):
         batch = self.pending()
-        if batch.parent.stat().st_nlink < 3:
-            self.skipTest("This filesystem does not count subdirectories in the link count")
         read = Path.read_bytes
 
         def stale(path):

@@ -261,8 +261,8 @@ A stale listing let another client start the same operation twice.
 Record pool IDs under the study lock before launch and retire them only
 after archive. Check named pools even when absent from the listing.
 An in-memory list would miss fresh clients. Keep discovering older
-manifests and adopt them on the next batch change. An excess directory
-link count can expose a gap but many filesystems lack that count.
+manifests and adopt them on the next batch change. A directory link
+count lagged after a real cluster archive and cannot establish membership.
 Revisit with coordination across hosts. No worker setting changes.
 
 ## R24. A batch has a lasting outcome (2026-12-27)
