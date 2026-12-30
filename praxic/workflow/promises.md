@@ -80,10 +80,10 @@ holds while all changes to a study come from one host at a time.
 **proven-end**: A worker pool counts as ended only when there is evidence that
 all its workers have stopped. No single missing message can block this. If
 Praxic cannot tell, it says what is missing and how to resolve it, and other
-work you name can continue, unless Praxic cannot read which work the pool holds
-or another host is running local work in the study. You can always release the
-pool by confirming that everything has stopped, even if Slurm cannot be
-reached. Only a worker that Praxic can see is still running prevents this.
+work you name can continue, unless another host is running local work in the
+study. You can always release the pool by confirming that everything has
+stopped, even if Slurm cannot be reached. Only a worker that Praxic can see is
+still running prevents this.
 
 **concurrent-batches**: Multiple independent batches for different operations
 can be submitted, run and collected at the same time on the same study without
