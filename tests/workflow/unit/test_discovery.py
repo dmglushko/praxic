@@ -109,6 +109,7 @@ class Discovery(SlurmCase):
 
     def test_any_damaged_pool_can_be_set_aside_with_all_its_files(self):
         s = self.study
+        self.script("sbatch", "echo 11")  # A real worker could still be running below.
         for file, content in (("logs", None), ("additions/stray", "x"), ("manifest.json", None), ("manifest.json", "{"),
                               ("manifest.json", '{"format": 3}'),
                               ("entries/1", "{"), ("results", None)):
