@@ -2,6 +2,7 @@
 
 **Data** is a name with contents. **An operation** turns inputs into outputs. **A
 rule** says whether one output depends on one input, and because of which claim.
+Next to them are the researcher's tags, which only serve to find data again.
 
 An operation is *declared* or it has *happened*. Both have the same fields. A
 declared one refers to data by name, so it means whatever those names stand for
@@ -29,8 +30,9 @@ from contextlib import contextmanager
 
 from ..store import Error
 
-VERSION = 11
-OLDER = 9, 10  # these can be read, and the first change makes them current
+VERSION = 12
+OLDER = 9, 10, 11  # these can be read, and the first change makes them current
+WITH_POOLS = 11  # the first format that keeps the state of the pools
 SCHEMA = """
 CREATE TABLE data (
     name TEXT PRIMARY KEY,
@@ -106,6 +108,20 @@ CREATE TABLE failure (
     entry TEXT NOT NULL                 -- the last collected failure, see workflow/failures.py
 ) STRICT
 """
+# The researcher's own words for data. They are not part of ``data``, because nothing that
+# decides about a result may depend on them.
+TAGS = """
+CREATE TABLE tag (
+    name TEXT PRIMARY KEY,
+    hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),  -- left out of views by default
+    about TEXT NOT NULL DEFAULT ''
+) STRICT;
+CREATE TABLE tagged (
+    data TEXT NOT NULL REFERENCES data ON DELETE CASCADE,
+    tag TEXT NOT NULL REFERENCES tag ON DELETE CASCADE,
+    PRIMARY KEY (data, tag)
+) STRICT, WITHOUT ROWID
+"""
 _DATA = ("name", "kind", "path", "content", "run", "because", "command", "lean", "about", "withdrawn")
 _RULE = ("id", "owner", "output", "input", "depends", "claim", "given", "pinned", "marked")
 TEMPLATE = "template "
@@ -140,6 +156,7 @@ class Records:
                 if self.version == 0:  # nobody else was faster
                     self._create(SCHEMA)
                     self._create(POOLS)
+                    self._create(TAGS)
                     self.db.execute(f"PRAGMA user_version = {VERSION}")
         if (version := self.version) not in (*OLDER, VERSION):
             raise Error(f"This study uses format {version}, but Praxic reads {OLDER[0]} to {VERSION}. "
@@ -158,8 +175,10 @@ class Records:
         """Mark a write or new batch before any older client can see it."""
         if self.version != VERSION:
             with self.edit():
-                if self.version in OLDER:
-                    self._create(POOLS)
+                if (version := self.version) in OLDER:
+                    if version < WITH_POOLS:
+                        self._create(POOLS)
+                    self._create(TAGS)
                     self.db.execute(f"PRAGMA user_version = {VERSION}")
 
     def _load(self):
@@ -181,6 +200,12 @@ class Records:
             self._add(_declared(row["name"], row["does"], json.loads(row["inputs"]), json.loads(row["outputs"])))
         for row in self.db.execute("SELECT * FROM rule ORDER BY id"):
             self._add_rule({**dict(row), **{k: json.loads(row[k]) for k in ("given", "pinned")}})
+        self.tags, self.tagged = {}, {}  # {tag: {hidden, about}}, {data: {tag: None}}
+        if self.version == VERSION:  # earlier formats have no tags
+            for row in self.db.execute("SELECT * FROM tag ORDER BY name"):
+                self.tags[row["name"]] = {"hidden": bool(row["hidden"]), "about": row["about"]}
+            for row in self.db.execute("SELECT * FROM tagged ORDER BY data, tag"):
+                self.tagged.setdefault(row["data"], {})[row["tag"]] = None
         self._seen = now
 
     def _now(self):
@@ -266,8 +291,36 @@ class Records:
         return self.data[name]
 
     def drop_data(self, name):
-        self._change("DELETE FROM data WHERE name = ?", name)
+        self._change("DELETE FROM data WHERE name = ?", name)  # its tags go too
         del self.data[name]
+        self.tagged.pop(name, None)
+
+    # Tags
+
+    def put_tag(self, name, **fields):
+        """Declare a tag, or change these fields of it."""
+        self.require_current()
+        row = self.tags[name] = {"hidden": False, "about": "", **self.tags.get(name, {}), **fields}
+        self._change("INSERT INTO tag (name, hidden, about) VALUES (?, ?, ?) ON CONFLICT (name) "
+                     "DO UPDATE SET hidden = excluded.hidden, about = excluded.about",
+                     name, int(row["hidden"]), row["about"])
+
+    def drop_tag(self, name):
+        self._change("DELETE FROM tag WHERE name = ?", name)
+        del self.tags[name]
+        for tags in self.tagged.values():
+            tags.pop(name, None)
+
+    def attach(self, data, tag):
+        self._change("INSERT OR IGNORE INTO tagged (data, tag) VALUES (?, ?)", data, tag)
+        self.tagged.setdefault(data, {})[tag] = None
+
+    def detach(self, data, tag):
+        self._change("DELETE FROM tagged WHERE data = ? AND tag = ?", data, tag)
+        self.tagged.get(data, {}).pop(tag, None)
+
+    def tags_of(self, data):
+        return sorted(self.tagged.get(data, ()))
 
     # Declared operations
 

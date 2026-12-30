@@ -194,28 +194,81 @@ Use explicit data names to drop bytes or withdraw or restore data.
 - Freeze any notes or predictions declared as inputs so later edits do not
   invalidate earlier runs.
 
-### Find results and compare a sweep
+### Choose data by tag and state
+
+Tag data in your own words, then choose it by those words and by what Praxic
+knows about it. Tags never change a result, its freshness or its reuse.
 
 ```bash
-praxic list --state pending     # includes finished work awaiting collection
-praxic list --state 'out of date'
-praxic list --template solve --input panels=160 --name 'solution-*'
-praxic list --template solve --table --field solution:/rise/1
-praxic --json list --template solve --table
-praxic list --template solve --csv --field timing:/seconds
+praxic tag final solution-4 convergence --about "Used in the paper"
+praxic tag dead-end solve-17 solve-18 --hide     # an operation stands for all its results
+praxic list -s final and out-of-date
+praxic run -s 'final and (out-of-date or not-run)'
+praxic check -s not dead-end
 ```
 
-Filters combine. Use `--state` for freshness, `failed`, `blocked`, `queued`,
-`running` or `pending`. Tables include `last_outcome` for failed or blocked work.
-`--name` matches a data or operation name using shell patterns.
-Use `--input PORT=TEXT` once per port. It compares current input contents,
-including a claim's Lean statement, removing a final line ending for value
-arguments. In Python use
-`study.listing(template="solve", inputs={"panels": 160})`.
+`--select CONDITION` (`-s`, in Python `select="final and out-of-date"`) takes the
+place of names in `list`, `check`, `plan`, `run`, `submit`, `add`, `save`, `drop`,
+`remove`, `trace`, `affects`, `withdraw`, `restore`, `view`, `tag` and `untag`. It
+means the same in all of them, so `list` shows what an action would take.
 
-`--table` or `study.table("solve", fields=["timing:/seconds"])` gives one row
+| In a condition | Matches |
+| --- | --- |
+| `final` | data with this tag |
+| `current`, `assumed`, `not-run`, `out-of-date`, `waiting`, `needs-review`, `withdrawn`, `unsupported`, `missing` | the state in `check`, with hyphens |
+| `failed`, `blocked` | the last attempt, even if an earlier result is still current |
+| `pending`, `queued`, `running` | work in a pool. `pending` includes finished work awaiting collection |
+| `hidden` | data that a tag hides by default |
+| `name:'sol*'` | data, or all results of an operation, by name or shell pattern |
+| `template:solve` | results of this template |
+| `input:panels=160` | results whose operation has this input content now |
+
+- Combine with `and`, `or`, `not` and parentheses. `not` takes just the next
+  term. Mixing `and` with `or` needs parentheses. Quote the condition for
+  the shell if it has parentheses, `*` or double quotes.
+- Put odd text in double quotes, as a JSON string: `-s 'input:device="RTX 3050"'`.
+  In Python use `json.dumps(text)`. A value argument matches without its final
+  line ending. For a claim give the Lean statement too.
+- An unknown tag, state, name, template or input is an error, because a typo after
+  `not` would choose everything. A tag you know with no data left just matches nothing.
+  A text after `input:PORT=` is not checked.
+- Give names or a condition, not both. A condition that matches nothing does
+  nothing, which `selected: 0` shows.
+- `praxic tags` lists all tags, `untag TAG NAME` takes one off and `remove --tag TAG`
+  forgets it everywhere. A first use reports similar tags, in case of a typo.
+- A tag stays with the name when you declare the data again, also with other
+  inputs. So `final and out-of-date` finds figures to redo. Clones start without tags. A
+  new output name does too, and `use` reports `tags_lost`. To rename a tag, `tag NEW -s OLD`
+  and `remove --tag OLD`.
+
+**Hidden tags.** `tag TAG --hide` leaves data with this tag out of `list`, `status`,
+`check` and `view`, and out of any command that you give no names (`praxic run`).
+`--show` undoes it. A value given inside an operation hides with its results.
+
+- Every such answer has a `hidden` entry with the number left out by tag and
+  by state. In `--json status` it is under `check`. With `--csv` it goes to stderr. No entry means that nothing was left out.
+- Bring them back with `--include-hidden` (`include_hidden=True`) or by
+  writing the tag or `hidden` in the condition. Data that you name are always there.
+- Hiding only shortens lists. `current`, `counts` and the exit code of `check` cover
+  hidden data too. Leave them out on purpose with `check -s not hidden`.
+- Data with a problem (not up to date, or a failed attempt) stay visible if
+  something visible rests on them. `hidden.included` names these, and any hidden
+  data that an action touched, such as an old mesh that a new plot needs.
+- `remove` and `drop` refuse to take hidden data along that you did not ask for.
+- `trace`, `affects`, `assumptions`, `verify` and `collect` never hide anything.
+
+### Compare a sweep
+
+```bash
+praxic list --table solve --field solution:/rise/1
+praxic --json list --table solve -s input:panels=160 and not failed
+praxic list --table solve --csv --field timing:/seconds
+```
+
+`--table TEMPLATE` or `study.table("solve", fields=["timing:/seconds"])` gives one row
 per operation with a matching output. It pairs today's inputs with each
 result's **last stored** value and state. Check the state before using a value.
+Columns `last_outcome` for failed or blocked work, `pending` and `tags.OUTPUT` appear when needed.
 `@name` points to a file or long value. Absent bytes leave an empty CSV cell
 or JSON null. Repeat `--field OUTPUT:/pointer` to read specific JSON fields.
 Use `~1` for a slash, `~0` for a tilde and `0` for the first array item.
@@ -539,3 +592,6 @@ ones. Keep both versions installed separately.
 to propagate changes and withdrawals. Source files stay in place. To move
 the combined study, preserve paths such as `upstream/inputs/source.py`.
 The imported graph needs no second copy of `upstream/.praxic` for checks.
+Tags come along as `base/TAG`, so their "final" stays apart from yours. A hidden
+tag stays hidden until you `tag base/TAG --show`, and tags of your own on imported
+data survive the next import.

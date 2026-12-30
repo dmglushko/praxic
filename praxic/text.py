@@ -20,6 +20,10 @@ def _many(items, count, noun):
     return f"{count} {noun}{'' if count == 1 else 's'}" + (":" if items else "")
 
 
+def _tags(item):
+    return f"  [{', '.join(item['tags'])}]" if item.get("tags") else ""
+
+
 def data_line(item):
     """One assumption: what it is, and its note."""
     if "path" in item:
@@ -32,7 +36,7 @@ def data_line(item):
         line = f"{item['name']} = {_short(item['contents'])}"
     if item.get("about"):
         line += f"  # {_short(item['about'])}"
-    return line + ("  WITHDRAWN" if item.get("withdrawn") else "")
+    return line + ("  WITHDRAWN" if item.get("withdrawn") else "") + _tags(item)
 
 
 def reason_line(reason):
@@ -58,6 +62,27 @@ def _activity(name, pending):
     if pending["state"] in ("finished", "failed", "blocked"):
         activity += ", awaiting collection"
     return activity
+
+
+def notes(r):
+    """How a condition or a hiding tag shaped the answer. It belongs to every answer that has any of it."""
+    if r.get("selected") == 0:
+        yield "Nothing" + (" else" if r.get("hidden", {}).get("left_out") else "") + " matches the condition."
+    yield from _hidden(r)
+
+
+def _hidden(r):
+    if not (hidden := r.get("hidden")):
+        return
+    if count := hidden["left_out"]:
+        tags = ", ".join(f"{tag} {n}" for tag, n in hidden["tags"].items())
+        states = ", ".join(f"{n} {state}" for state, n in sorted(hidden["states"].items()))
+        yield (f"Hidden: {count} {'item' if count == 1 else 'items'} left out by tag ({tags}). "
+               f"State: {states}. Add --include-hidden to have them too.")
+    if found := hidden.get("included"):
+        names = [f"{name} ({', '.join(tags)})" for name, tags in list(found.items())[:_FEW]]
+        more = f" and {len(found) - _FEW} more" if len(found) > _FEW else ""
+        yield f"Included although a tag hides it: {', '.join(names)}{more}"
 
 
 def _problems(problems):
@@ -152,6 +177,7 @@ def status(r):
         yield "Use praxic check for details."
     else:
         yield from check(r["check"], limit=_FEW)
+    yield from _hidden(r["check"])
     if r["unsupported_claims"]:
         yield "Claims that nothing supports yet:"
         yield from (f"  {data_line(c)}" for c in r["unsupported_claims"])
@@ -285,6 +311,8 @@ def run(r):
             yield "The earlier results are still there and up to date."
     elif r["current"]:
         yield "Up to date." if r["ran"] or r["reused"] else "Nothing to do. Up to date."
+    elif not (r["ran"] or r["reused"] or r["problems"]):
+        yield "Nothing to do for what is not hidden."
     yield from _problems(r["problems"])
 
 
@@ -391,9 +419,9 @@ def listing(r):
         return
     for item in r["data"]:
         if pending := item.get("pending"):
-            yield f"{item['name']} <- {_activity(item['from'], pending)}"
+            yield f"{item['name']} <- {_activity(item['from'], pending)}" + _tags(item)
         else:
-            yield (f"{item['name']} <- {item['from']}" if "from" in item else data_line(item))
+            yield (f"{item['name']} <- {item['from']}" + _tags(item) if "from" in item else data_line(item))
     if any("pending" in item for item in r["data"]):
         r = {**r, "pending": {}}  # Already shown beside the result names.
     yield from _attempts(r)
@@ -433,6 +461,27 @@ def verify(r):
     if r["deleted"]:
         yield f"No bytes kept for {', '.join(r['deleted'])}"
         yield "Bring back a result with: praxic run NAME"
+
+
+def tag(r):
+    if r.get("new"):
+        yield f"New tag {r['tag']}."
+        if similar := r.get("similar"):
+            yield (f"Similar tags: {', '.join(similar)}. If you meant one of these: "
+                   f"praxic remove --tag {r['tag']}")
+    done = f"Put it on {r['added']} more" if "added" in r else f"Took it off {r['taken_off']}"
+    yield f"{done}. {tag_line(r['tag'], r)}"
+
+
+def tag_line(name, r):
+    return (f"{name}: {r['items']} {'item' if r['items'] == 1 else 'items'}"
+            + (", hidden by default" if r["hides"] else "") + (f"  # {_short(r['about'])}" if r.get("about") else ""))
+
+
+def tags(r):
+    yield from (tag_line(name, row) for name, row in r.items())
+    if not r:
+        yield "No tags yet. Add one with praxic tag TAG NAME"
 
 
 def path(r):
@@ -509,8 +558,15 @@ FORMATS = {
     "assumptions": assumptions, "run": run, "plan": plan, "list": listing, "compare": compare,
     "verify": verify, "path": path, "save": save, "ignore": said, "depend": said, "map": map_,
     "inherit": map_, "collect": collect, "add": add, "submit": submit, "show": show,
+    "tag": tag, "untag": tag, "tags": tags,
 }
 
 
 def render(command, result, **options):
-    return "\n".join(FORMATS.get(command, plain)(result, **options))
+    shaped = {}
+    if command != "tags" and isinstance(result, dict):
+        shaped = {key: result[key] for key in ("selected", "hidden") if key in result}
+        result = {key: value for key, value in result.items() if key not in shaped}
+    # Without anything to report on, "All results are up to date" would mislead.
+    body = _warnings(result) if shaped.get("selected") == 0 else FORMATS.get(command, plain)(result, **options)
+    return "\n".join([*body, *notes(shaped)])

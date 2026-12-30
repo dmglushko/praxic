@@ -54,6 +54,8 @@ button:focus-visible, .node:focus-visible { outline: 2px solid var(--amber); out
 #info dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; margin: 8px 0; }
 #info dt { color: var(--dim); } #info dd { margin: 0; overflow-wrap: anywhere; }
 #info .state { color: var(--red); }
+#notes { margin-bottom: 10px; font-size: 13px; overflow-wrap: anywhere; }
+#notes:empty { display: none; }
 </style>
 </head>
 <body>
@@ -68,6 +70,7 @@ button:focus-visible, .node:focus-visible { outline: 2px solid var(--amber); out
   <span class="key"><svg><rect x="1" y="1" width="24" height="12" rx="6" fill="var(--fg)"/></svg>operation</span>
   <span class="key"><svg><path d="M0 7H26" stroke="var(--dim)" stroke-dasharray="4 4"/></svg>replaced by a claim</span>
 </div>
+<div id="notes"></div>
 <div id="stage"><svg role="group" aria-label="Graph of data and operations"><defs>
   <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8z"/></marker>
 </defs><g id="world"></g></svg></div>
@@ -227,6 +230,9 @@ function reach(id) {
 }
 
 const info = document.getElementById("info");
+for (const note of graph.notes) {
+  const line = document.createElement("div"); line.textContent = note; document.getElementById("notes").append(line);
+}
 function choose(id) {
   chosen = id === chosen ? null : id;
   const lit = chosen && reach(chosen);
@@ -260,6 +266,10 @@ function describe(lit) {
   const facts = { ...(n.about ? { note: n.about } : {}), ...(n.path ? { file: n.path } : {}), ...(n.who ? { who: n.who } : {}), ...(n.run ?? {}) };
   const names = [...lit.nodes].filter(i => i !== chosen && byId.get(i).type === "data" && (!backwards || byId.get(i).root));
   facts[backwards ? "assumptions" : "affects"] = names.join(", ") || "nothing";
+  if (n.tags) facts.tags = n.tags.join(", ");
+  const cut = new Set([...lit.nodes].flatMap(i => graph.outputs[i]?.cut?.[backwards ? "from" : "to"] ?? []));
+  if (cut.size) facts[backwards ? "also rests on" : "also affects"] =
+    [...cut].join(", ") + ". Not on this page, and neither is what lies beyond";
   const list = add("dl", "");
   for (const k in facts) { add("dt", k, "", list); add("dd", String(facts[k]), "", list); }
 }

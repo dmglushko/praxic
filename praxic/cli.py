@@ -39,6 +39,13 @@ def _json(text):
         raise Error(f"{text!r} is not JSON. Quote texts twice, like '\"text\"'") from None
 
 
+def _chosen(a):
+    """The shell has split an unquoted condition into words. Python gets it as one text."""
+    if a.select and len(a.select) > 1:
+        raise Error("Give --select once. Combine conditions with 'and' or 'or'")
+    return {"select": " ".join(a.select[0]) if a.select else None, "include_hidden": a.include_hidden}
+
+
 def _worker(value):
     example = "Use --worker cores=4,gpus=1 or a JSON object with quoted keys. Values with commas need JSON"
     if value.lstrip().startswith("{"):
@@ -126,11 +133,17 @@ def _parser():
     name = arg("name")
     names = arg("names", nargs="*", help="data or operations, by default everything")
     about = arg("--about", help="a note for readers")
+    every = arg("--include-hidden", action="store_true", help="also data that a tag hides by default")
+    choose = (arg("--select", "-s", nargs="+", action="append", metavar="CONDITION",
+                  help="data by tag and state instead of by name, like: final and out-of-date. "
+                       "Quote it if it has parentheses. See the guide"), every)
+    maybe = arg("name", nargs="?")
     levels = arg("--levels", type=int, help="stop after this many operations")
 
     add("guide", None, "Print the guide. Start here")
     add("init", None, "Create a study in this directory")
-    add("status", lambda s, a: s.status(), "Say where the study stands and what to do next")
+    add("status", lambda s, a: s.status(include_hidden=a.include_hidden),
+        "Say where the study stands and what to do next", every)
     add("file", lambda s, a: s.file(a.name, a.path, about=a.about),
         "Declare an existing file, or say where it is now", name, arg("path", nargs="?"), about)
     add("value", lambda s, a: s.value(a.name, _json(a.value), about=a.about),
@@ -193,31 +206,41 @@ def _parser():
     add("confirm", lambda s, a: s.confirm(a.claim, who=a.who),
         "Say that a claim still holds after its evidence or program changed",
         arg("claim"), arg("--who", help="who judged. Needed if the claim comes from a judgment"))
-    add("withdraw", lambda s, a: s.withdraw(a.name, a.reason),
-        "Take back data or a claim, and see what loses support", name, arg("reason"))
-    add("restore", lambda s, a: s.restore(a.name), "Undo a withdrawal", name)
-    add("remove", lambda s, a: s.remove_template(a.name) if a.template else s.remove(a.name, cascade=a.cascade),
-        "Remove data or an operation", name,
+    add("withdraw", lambda s, a: s.withdraw(a.name, a.reason, **_chosen(a)),
+        "Take back data or a claim, and see what loses support", maybe, arg("reason"), *choose)
+    add("restore", lambda s, a: s.restore(a.name, **_chosen(a)), "Undo a withdrawal", maybe, *choose)
+    tag = arg("tag")
+    add("tag", lambda s, a: s.tag(a.tag, *a.names, hide=a.hide, about=a.about, **_chosen(a)),
+        "Mark data in your own words. This never changes a result or its freshness", tag,
+        arg("names", nargs="*", help="data, or operations for all their results"), *choose,
+        arg("--hide", action="store_true", default=None, help="leave data with this tag out of views by default"),
+        arg("--show", dest="hide", action="store_false", help="undo --hide"), about)
+    add("untag", lambda s, a: s.untag(a.tag, *a.names, **_chosen(a)),
+        "Take a tag off data", tag, arg("names", nargs="*"), *choose)
+    add("tags", lambda s, a: s.tags(), "List all tags")
+    add("remove", _remove,
+        "Remove data or an operation, a template or a tag", maybe, *choose,
         arg("--template", action="store_true",
             help="a template. Operations that use it keep it, but it gets no new ones"),
+        arg("--tag", action="store_true", help="forget a tag. The data stay"),
         arg("--cascade", action="store_true", help="also everything that needs it"))
     fresh = arg("--fresh", action="store_true", help=(
         "requires names. Rerun their producers even if current. Each command refreshes all outputs, "
         "which can trigger downstream work. Current ancestors remain reusable"))
-    add("plan", lambda s, a: s.plan(*a.names, fresh=a.fresh),
-        "Show what would run, without running it", names, fresh)
+    add("plan", lambda s, a: s.plan(*a.names, fresh=a.fresh, **_chosen(a)),
+        "Show what would run, without running it", names, *choose, fresh)
     idle = arg("--idle-seconds", type=int, default=0, help="wait for additions after finishing work")
     add("run", lambda s, a: s.run(*a.names, fresh=a.fresh, cores=a.cores, memory=a.memory,
-                                  idle_seconds=a.idle_seconds, _announce=_announce),
-        "Bring results up to date. Named ones also get deleted bytes back", names, idle, fresh,
+                                  idle_seconds=a.idle_seconds, _announce=_announce, **_chosen(a)),
+        "Bring results up to date. Named ones also get deleted bytes back", names, *choose, idle, fresh,
         arg("--cores", type=int), arg("--memory", type=int, help="MiB"))
     add("submit", lambda s, a: s.submit(
             *a.names, jobs=a.jobs, minutes=a.minutes, cores=a.cores, memory=a.memory, gpus=a.gpus, fresh=a.fresh,
             dry_run=a.dry_run,
             idle_seconds=a.idle_seconds, nodes=a.nodes, partition=a.partition, account=a.account, qos=a.qos,
             constraint=a.constraint, python=a.python, extra=a.extra,
-            workers=[_worker(w) for w in a.worker] if a.worker else None),
-        "Bring results up to date on Slurm", names, idle,
+            workers=[_worker(w) for w in a.worker] if a.worker else None, **_chosen(a)),
+        "Bring results up to date on Slurm", names, *choose, idle,
         arg("--dry-run", action="store_true", help="preview allocation and sbatch arguments from collected results. Real submission collects first"),
         fresh,
         arg("--worker", action="append", metavar="OPTIONS",
@@ -228,8 +251,8 @@ def _parser():
         *(arg(f"--{k}") for k in ("partition", "account", "qos", "constraint")),
         arg("--python", help="interpreter on the nodes"),
         arg("--extra", action="append", help="another sbatch option, like --extra=--exclusive"))
-    add("add", lambda s, a: s.add(a.pool, *a.names, fresh=a.fresh),
-        "Give an existing worker pool more work", arg("pool"), arg("names", nargs="+"), fresh)
+    add("add", lambda s, a: s.add(a.pool, *a.names, fresh=a.fresh, **_chosen(a)),
+        "Give an existing worker pool more work", arg("pool"), arg("names", nargs="*"), *choose, fresh)
     add("close", lambda s, a: s.close_pool(a.pool), "Finish accepted work and stop waiting", arg("pool"))
     add("collect", lambda s, a: s.collect(a.batch, confirm_ended=a.confirm_ended, set_aside=a.set_aside),
         "Import results. Exit 1 while work remains or if anything failed",
@@ -239,12 +262,13 @@ def _parser():
         arg("--set-aside", action="store_true",
             help="the same for a pool that cannot be collected. Moves its files away and imports nothing"))
     add("cancel", lambda s, a: s.cancel(a.batch), "Stop submitted work", arg("batch"))
-    add("check", lambda s, a: s.check(*a.names, levels=a.levels),
-        "Say which results are up to date, and why not. Exits with 1 if any is not", names, levels)
-    add("trace", lambda s, a: s.trace(a.name, levels=a.levels),
-        "Show what a result rests on", name, levels)
-    add("affects", lambda s, a: s.affects(a.name, levels=a.levels),
-        "Show what a change would affect", name, levels)
+    add("check", lambda s, a: s.check(*a.names, levels=a.levels, **_chosen(a)),
+        "Say which results are up to date, and why not. Exits with 1 if any is not, also a hidden one",
+        names, *choose, levels)
+    add("trace", lambda s, a: s.trace(a.name, levels=a.levels, **_chosen(a)),
+        "Show what a result rests on", maybe, *choose, levels)
+    add("affects", lambda s, a: s.affects(a.name, levels=a.levels, **_chosen(a)),
+        "Show what a change would affect", maybe, *choose, levels)
     add("compare", lambda s, a: s.compare(a.a, a.b),
         "Show where two results come from different inputs", arg("a"), arg("b"))
     add("assumptions", lambda s, a: s.assumptions(), "List all assumptions of the study")
@@ -253,29 +277,24 @@ def _parser():
     kinds = show.add_mutually_exclusive_group()
     for kind in ("operation", "template"):
         kinds.add_argument("--" + kind, dest="kind", action="store_const", const=kind, help=f"only the {kind}")
-    add("list", _list, "List declarations or tabulate a sweep",
-        arg("--template", help="only results of this template"),
-        arg("--state", help="freshness (e.g. 'out of date'), failed, blocked, pending, queued or running"),
-        arg("--name", help="shell pattern for data or operation names"),
-        arg("--input", "-i", action="append", metavar="PORT=TEXT",
-            help="match input contents, e.g. panels=160. Repeat to require all"),
-        arg("--table", action="store_true", help="one row per operation of --template"),
+    add("list", _list, "List declarations or tabulate a sweep", *choose,
+        arg("--table", metavar="TEMPLATE", help="one row per operation of this template"),
         arg("--field", action="append", metavar="OUTPUT:/pointer",
             help="extract this JSON field in the table. Repeat for more columns"),
-        arg("--csv", action="store_true", help="print the table as CSV"))
+        arg("--csv", action="store_true", help="print the table as CSV. Notes go to stderr"))
     add("read", lambda s, a: s.read(a.name), "Print the bytes of data", name)
     add("path", lambda s, a: {"path": s.path(a.name)},
         "Print where the bytes of a result are, to read a part of a large file", name)
     add("save", _save,
         "Write results as ordinary files", arg("folder"),
-        arg("names", nargs="*", metavar="DATA[=FILE]", help="by default all results"),
+        arg("names", nargs="*", metavar="DATA[=FILE]", help="by default all results"), *choose,
         arg("--check", action="store_true", help="write nothing, compare the files that are there"))
     add("import", lambda s, a: s.import_study(a.folder, a.prefix),
         "Copy another study into this one, with PREFIX/ before every name",
         arg("folder"), arg("prefix"))
     add("verify", lambda s, a: s.verify(), "Check stored copies and look for missing source files")
-    add("drop", lambda s, a: s.drop(*a.names), "Delete the bytes of results but keep their place",
-        arg("names", nargs="+"))
+    add("drop", lambda s, a: s.drop(*a.names, **_chosen(a)), "Delete the bytes of results but keep their place",
+        arg("names", nargs="*"), *choose)
     add("clean", lambda s, a: s.clean(), "Forget cached runs that no result comes from")
     add("export", lambda s, a: s.lean_export(
             a.folder, _pairs(a.names, values=False), imports=a.imports or (), fields=a.field or ()),
@@ -288,23 +307,27 @@ def _parser():
     add("prove", lambda s, a: s.lean_check(a.folder, proves=_pairs(a.proves, values=False)),
         "Check a Lean project and record what its theorems used", arg("folder"),
         arg("--proves", action="append", metavar="THEOREM=CLAIM"))
-    add("view", _view, "Write the graph as an HTML page", arg("path", nargs="?", default="graph.html"))
+    add("view", _view, "Write the graph as an HTML page", arg("path", nargs="?", default="graph.html"), *choose)
     return parser
 
 
 def _list(study, a):
-    inputs = _pairs(a.input)
-    if len(inputs) != len(a.input or ()):
-        raise Error("Give each input filter only once")
-    options = dict(template=a.template, state=a.state, name=a.name, inputs=inputs)
-    if not (a.table or a.field or a.csv):
-        return study.listing(**options)
-    if a.template is None:
-        raise Error("Choose a template for the table with --template NAME")
+    if a.table is None:
+        if a.field or a.csv:
+            raise Error("Choose a template for the table with --table NAME")
+        return study.listing(**_chosen(a))
     if a.json and a.csv:
         raise Error("Choose --json or --csv")
-    table = study.table(**options, fields=a.field or ())
+    table = study.table(a.table, fields=a.field or (), **_chosen(a))
     return sweep.strict_json(table) if a.json else table
+
+
+def _remove(study, a):
+    if not (a.template or a.tag):
+        return study.remove(a.name, cascade=a.cascade, **_chosen(a))
+    if a.template and a.tag or a.name is None or a.select:
+        raise Error("Name one template or one tag to remove")
+    return (study.remove_template if a.template else study.remove_tag)(a.name)
 
 
 def _save(study, a):
@@ -316,14 +339,15 @@ def _save(study, a):
                 files.update(_files([item]))
             else:
                 files.update((n, n) for n in study._results(item))
-        return study.save(a.folder, files or None, check=a.check)
+        return study.save(a.folder, files or None, check=a.check, **_chosen(a))
 
 
 def _view(study, a):
-    from .view import page
+    from . import view
 
-    Path(a.path).write_text(page(study))
-    return {"page": str(Path(a.path).resolve())}
+    shown = view.model(study, **_chosen(a))
+    Path(a.path).write_text(view.render(study, shown))
+    return {"page": str(Path(a.path).resolve()), **{k: shown[k] for k in ("selected", "hidden") if k in shown}}
 
 
 def _unhappy(args, result):
@@ -377,7 +401,7 @@ def _answer(args, opened, *, standalone):
     """The study stays open until its report is out, to record which failures reached the caller."""
     batches = None
     try:
-        read_only = args.command in ("status", "plan", "check", "list", "show", "verify") or (
+        read_only = args.command in ("status", "plan", "check", "list", "show", "tags", "verify") or (
             args.command == "submit" and args.dry_run)
         study = opened.enter_context(open_study(args.root, create=args.command == "init", read_only=read_only))
         batches, study.batches.defer = study.batches, True
@@ -405,6 +429,8 @@ def _answer(args, opened, *, standalone):
             elif args.command == "list" and args.csv:
                 for warning in result.get("warnings", []):
                     print(f"Warning: {warning}", file=sys.stderr)
+                for line in text.notes(result):
+                    print(line, file=sys.stderr)
                 text.csv_table(result, sys.stdout)
                 sys.stdout.flush()
             elif args.command == "list" and args.json and args.field:

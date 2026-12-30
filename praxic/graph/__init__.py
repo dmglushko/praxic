@@ -8,6 +8,7 @@ from .graph import (
     REVIEW,
     UNSUPPORTED,
     WITHDRAWN,
+    Aim,
     Graph,
     check_name,
     text_of,
@@ -17,5 +18,5 @@ from .records import TEMPLATE, change, consistent, exact, split
 
 __all__ = [
     "CURRENT", "FINE", "NOT_RUN", "OUT_OF_DATE", "REVIEW", "TEMPLATE", "UNSUPPORTED", "WITHDRAWN",
-    "Graph", "Links", "change", "check_name", "consistent", "exact", "split", "text_of",
+    "Aim", "Graph", "Links", "change", "check_name", "consistent", "exact", "split", "text_of",
 ]

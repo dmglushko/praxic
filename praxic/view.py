@@ -4,20 +4,28 @@ import json
 from pathlib import Path
 
 from .graph import TEMPLATE, Links
+from .text import notes
 
 _PAGE = Path(__file__).with_name("view.html")
 _LIMIT = 400
 
 
-def model(study):
-    """Nodes and edges for drawing, with what tracing follows for each output."""
+def model(study, *, select=None, include_hidden=False):
+    """Nodes and edges for drawing, with what tracing follows for each output.
+
+    Where a line would lead to data that is not drawn, the output or the data
+    names it under ``cut``. So the page never looks like the whole story when it is not.
+    """
     with study.looking():
-        return _model(study)
+        return _model(study, select, include_hidden)
 
 
-def _model(study):
-    rows = [study.data(n) for n in study.names()]
-    states = study._reported_states([r["name"] for r in rows])
+def _model(study, select, include_hidden):
+    look = Links(study)
+    aim = study._aim((), select, include_hidden, look)
+    drawn = set(aim.names)
+    rows = [study.data(n) for n in aim.names]
+    states = study._observed(aim.names, look)
     nodes, edges, outputs = [], {}, {}
     for row in rows:
         maker, run = study.producer(row["name"]), study.run_of(row["name"])
@@ -26,13 +34,19 @@ def _model(study):
             text = _preview(study, run["digest"])
         nodes.append({
             "id": row["name"], "type": "data", "kind": row["kind"], "text": text,
-            "about": row["about"], "root": maker is None, **states[row["name"]],
+            "about": row["about"], "root": maker is None, **study._tags(row["name"]), **states[row["name"]],
             **({"path": row["path"]} if row["path"] else {}),
             **({"kept": True} if row["kind"] == "file" and row["content"] else {}),
             **({"run": _run(study, row["name"], run)} if run else {}),
         })
-    links = Links(study)
+    links, cut = Links(study), {}
     for op in study.operations():
+        if drawn.isdisjoint(op["outputs"].values()):
+            for name in op["outputs"].values():
+                for edge in links.edges(name):
+                    for source in drawn & {edge.input, edge.follows}:
+                        cut.setdefault(source, {"from": [], "to": []})["to"].append(name)
+            continue
         command = study.spec_of(op)["argv"] if op["kind"] == "execute" else None
         who = study.show(op["name"]).get("who")
         nodes.append({
@@ -41,18 +55,35 @@ def _model(study):
             **({"who": who} if who else {}),
         })
         for name in op["outputs"].values():
+            if name not in drawn:
+                for edge in links.edges(name):
+                    for source in drawn & {edge.input, edge.follows}:
+                        cut.setdefault(source, {"from": [], "to": []})["to"].append(name)
+                continue
             edges[op["name"], name] = "makes"
             entry = outputs[name] = {"follows": [], "uses": []}
             for edge in links.edges(name):
                 used, followed = edge.input, edge.follows
-                entry["follows"].append(followed)
-                entry["uses"].append(followed if edge.ignored else used)
+                if missing := [n for n in dict.fromkeys((followed, used)) if n not in drawn]:
+                    cut.setdefault(name, {"from": [], "to": []})["from"] += missing
+                entry["follows"] += [followed] if followed in drawn else []
+                entry["uses"] += [n for n in [followed if edge.ignored else used] if n in drawn]
+                if missing:
+                    for source in drawn & {used, followed}:
+                        edges.setdefault((source, op["name"]), "used" if source == followed else "skipped")
+                    continue
                 if used == followed:
                     edges.setdefault((used, op["name"]), "used")
                 else:  # replaced for at least one output
                     edges[used, op["name"]] = "skipped"
                     edges[followed, op["name"]] = "used"
+    for name, sides in cut.items():
+        outputs.setdefault(name, {"follows": [], "uses": []})["cut"] = {
+            side: list(dict.fromkeys(names)) for side, names in sides.items()}
+    report = {"selected": len(rows)} if select is not None else {}
+    study._mention(report, aim.hidden, aim.shown, look)
     return {
+        **report, **({"select": select} if select is not None else {}),
         "nodes": nodes,
         "edges": [{"from": a, "to": b, "kind": k} for (a, b), k in edges.items()],
         "outputs": outputs,
@@ -76,7 +107,15 @@ def _run(study, data, run):
     return shown
 
 
-def page(study):
-    data = json.dumps(model(study), ensure_ascii=False).replace("<", "\\u003c")
+def page(study, **options):
+    return render(study, model(study, **options))
+
+
+def render(study, shown):
+    """The page of a ``model``."""
+    shown = {**shown, "notes": list(notes(shown))}
+    if "select" in shown:
+        shown["notes"].insert(0, f"Only data that matches: {shown['select']}")
+    data = json.dumps(shown, ensure_ascii=False).replace("<", "\\u003c")
     title = study.root.name.replace("&", "&amp;").replace("<", "&lt;")
     return _PAGE.read_text().replace("__TITLE__", title).replace("__GRAPH__", data)

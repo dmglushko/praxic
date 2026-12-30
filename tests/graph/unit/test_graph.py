@@ -81,7 +81,7 @@ class Declaring(StudyCase):
         self.upper()
         with self.assertRaisesRegex(Error, "plot"):
             self.study.remove("solution8")
-        gone = self.study.remove("solution8", cascade=True)
+        gone = self.study.remove("solution8", cascade=True)["removed"]
         self.assertIn("plot", gone)
         self.assertIn("solve8", gone)
         self.assertNotIn("solution4", gone)

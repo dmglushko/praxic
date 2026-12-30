@@ -7,9 +7,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import StudyCase
-from praxic import Text
+from praxic import Error, Text, view
 from praxic.workflow import engine
+from tests.helpers import StudyCase
 from tests.workflow.helpers import SlurmCase
 
 ROD = Path(__file__).resolve().parents[2] / "examples" / "rod"
@@ -372,6 +372,112 @@ class DoubtsAreShown(SlurmCase):
         self.script("squeue", "exit 1")
         report = s.collect(pool, confirm_ended=True)[pool]
         self.assertIn("could not be checked", str(report["warnings"]))
+
+
+class TaggedData(StudyCase):
+    """tagged-data"""
+
+    def attempts(self):
+        """Four solutions of one mesh. The third fails, and a plot shows the second."""
+        s = self.study
+        self.write("mesh.txt", "coarse")
+        s.file("mesh", "mesh.txt")
+        s.template("solve", ["sh", "-c", "cat {mesh:path} > {o}; printf {n:value} >> {o}; test {n:value} != 3"], outputs=["o"])
+        for n in range(1, 5):
+            s.use("solve", name=f"solve{n}", inputs={"mesh": "mesh", "n": n}, outputs={"o": f"sol{n}"})
+        self.upper("sol2", "plot")
+        s.run()
+
+    def names(self, select=None, **options):
+        return [row["name"] for row in self.study.listing(select=select, **options)["data"]]
+
+    def test_tagging_changes_no_result_freshness_or_reuse(self):
+        self.attempts()
+        s = self.study
+        before = s.check(), s.trace("plot"), s.plan(), s.show("sol2")
+        s.tag("final", "plot", "solve2", about="In the paper")
+        self.assertEqual((s.check(), s.trace("plot"), s.plan()), before[:3])
+        shown = s.show("sol2")
+        self.assertEqual(shown.pop("tags"), ["final"])
+        self.assertEqual(shown, before[3])
+        self.assertEqual(s.run("plot")["ran"], [])
+        s.clone("solve2", "again")
+        self.assertEqual(s.run("again")["reused"], ["again.o"])
+        self.assertNotIn("tags", s.show("again.o"))
+
+    def test_one_condition_means_the_same_in_queries_views_and_actions(self):
+        self.attempts()
+        s = self.study
+        s.claim("fine-mesh", "The mesh is fine enough")
+        s.tag("final", "sol1", "plot", "fine-mesh", "mesh")
+        s.tag("pilot", "sol4")
+        self.write("mesh.txt", "fine")
+        stale = "(final or pilot) and not (current or assumed)"
+        found = ["sol1", "sol4", "plot"]
+        self.assertEqual(self.names(stale), found)
+        self.assertEqual(list(s.check(select=stale)["problems"]), found)
+        self.assertEqual([r["out.o"] for r in s.table("solve", select=stale)["rows"]], ["coarse1", "coarse4"])
+        self.assertEqual([n["id"] for n in view.model(s, select=stale)["nodes"] if n["type"] == "data"], found)
+        self.assertEqual([r["data"] for r in s.trace(select=stale)["results"]], found)
+        self.assertEqual(s.plan(select=stale)["run"], ["solve1", "solve2", "solve4", "make-plot"])
+        self.assertEqual(s.save("old", select=stale)["not_current"], found)
+        self.assertCountEqual(s.run(select=stale)["ran"], ["solve1", "solve2", "solve4", "make-plot"])
+        self.assertEqual(self.names(stale), [])
+        # A condition that matches nothing is not the same as no condition.
+        self.write("mesh.txt", "finer")
+        self.assertEqual(s.run(select="pilot and failed")["ran"], [])
+        self.assertEqual(s.drop(select="pilot and current")["dropped"], [])
+        self.assertEqual(s.drop(select="pilot")["dropped"], ["sol4"])
+
+    def test_hidden_data_leaves_views_but_never_silently(self):
+        self.attempts()
+        s = self.study
+        verdict = s.check()
+        s.tag("dead-end", "solve1", "solve3", hide=True)
+        self.assertEqual(self.names("name:sol?"), ["sol2", "sol4"])
+        note = {"left_out": 2, "tags": {"dead-end": 2}, "states": {"current": 1, "failed": 1}}
+        views = (s.listing(select="name:sol?"), s.table("solve"), s.check(), s.status()["check"], s.save("out", check=True),
+                 view.model(s, select="name:sol?"), s.plan())
+        for report, left_out in zip(views, (2, 2, 4, 4, 1, 2, 2)):
+            self.assertEqual(report["hidden"]["left_out"], left_out)
+        self.assertEqual(s.listing(select="name:sol?")["hidden"], note)
+        # Hiding a failure does not make the study look any healthier.
+        self.assertEqual((s.check()["current"], s.check()["counts"]), (False, verdict["counts"]))
+        self.assertEqual(s.check(include_hidden=True), verdict)
+        for asked in ({"select": "name:sol? and dead-end"}, {"select": "hidden and name:sol?"}):
+            self.assertEqual(self.names(**asked), ["sol1", "sol3"])
+            self.assertNotIn("hidden", s.listing(**asked))
+        self.assertEqual(self.names("name:sol?", include_hidden=True), ["sol1", "sol2", "sol3", "sol4"])
+
+    def test_hiding_cannot_conceal_a_problem_that_something_visible_rests_on(self):
+        self.attempts()
+        s = self.study
+        s.tag("old", "sol1", "sol2", hide=True)
+        self.assertNotIn("sol2", self.names())
+        self.write("mesh.txt", "fine")
+        check = s.check()
+        self.assertIn("sol2", check["problems"])
+        self.assertNotIn("sol1", check["problems"])
+        self.assertEqual(check["hidden"]["included"], {"sol2": ["old"]})
+        self.assertIn("sol2", self.names("out-of-date"))
+
+    def test_an_action_says_which_hidden_data_it_skipped_or_touched(self):
+        self.attempts()
+        s = self.study
+        s.tag("old", "sol1", "sol2", hide=True)
+        self.write("mesh.txt", "fine")
+        report = s.run()  # the plot needs sol2, nothing needs sol1
+        self.assertNotIn("solve1", report["ran"])
+        self.assertIn("solve2", report["ran"])
+        self.assertEqual(report["hidden"]["included"], {"sol2": ["old"]})
+        self.assertEqual(report["hidden"]["states"], {"out of date": 1})
+        self.assertFalse(report["current"])
+        self.write("mesh.txt", "finer")
+        for delete in (lambda: s.drop(select="name:sol2 and out-of-date"), lambda: s.remove("mesh", cascade=True)):
+            with self.assertRaisesRegex(Error, r"sol2 \(old\).*Nothing was"):
+                delete()
+        self.assertEqual(s.read("sol2"), b"fine2")
+        self.assertEqual(s.drop(select="name:sol2 and old")["hidden"]["included"], {"sol2": ["old"]})
 
 
 class ProofsShowTheirBasis(StudyCase):

@@ -44,14 +44,14 @@ class Attempts(AccessCase):
         self.assertEqual((states[failed + ".x"], states["end"]), ("failed", "blocked"))
         with self.assertRaisesRegex(Error, "blocked"):
             s.lean_export("proof", {"x": "end"})
-        self.assertEqual([r["name"] for r in s.listing(state="not run")["data"]], ["later.x"])
-        self.assertEqual([r["name"] for r in s.listing(state="failed")["data"]], [failed + ".x"])
-        self.assertEqual({r["from"] for r in s.listing(state="blocked")["data"]}, blocked)
-        for option in ("--table", "--csv"):
-            table = self.cli("list", "--template", "solve", option, "--name", failed)
+        self.assertEqual([r["name"] for r in s.listing(select="not-run")["data"]], ["later.x"])
+        self.assertEqual([r["name"] for r in s.listing(select="failed")["data"]], [failed + ".x"])
+        self.assertEqual({r["from"] for r in s.listing(select="blocked")["data"]}, blocked)
+        for option in ((), ("--csv",)):
+            table = self.cli("list", "--table", "solve", *option, "--select", f"name:{failed}")
             self.assertIn("failed", table)
             self.assertNotIn("not run", table)
-            blocked_table = self.cli("list", "--template", "solve", option, "--state", "blocked")
+            blocked_table = self.cli("list", "--table", "solve", *option, "--select", "blocked")
             self.assertIn("blocked", blocked_table)
             self.assertNotIn("not run", blocked_table)
         s.template("solve", "touch {x}", outputs=["x"])
@@ -88,7 +88,7 @@ class Attempts(AccessCase):
         self.assertNotIn("last_blocked", s.show("end.y"))
         self.assertEqual(s.trace("end")["state"], "not run")
         self.assertNotIn("blocked", s.plan("end"))
-        self.assertFalse(s.listing(state="blocked")["data"])
+        self.assertFalse(s.listing(select="blocked")["data"])
 
     def test_another_blocking_parent_survives_repair_of_the_reported_one(self):
         s = self.study
@@ -189,8 +189,8 @@ class Attempts(AccessCase):
             self.assertIn("last collected attempt failed", text)
             self.assertIn(log, text)
         self.assertEqual(s.read("one"), b"ok\n")
-        self.assertIn("failed", self.cli("list", "--state", "current"))
-        row, = s.table("solve", state="failed")["rows"]
+        self.assertIn("failed", self.cli("list", "--select", "current"))
+        row, = s.table("solve", select="failed")["rows"]
         self.assertEqual((row["state.out"], row["last_outcome"]), ("current", "failed"))
         flag.unlink()
         self.cli("run", "one", "--fresh")
