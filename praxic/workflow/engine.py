@@ -240,20 +240,18 @@ def damaged(result):
     return result["status"] == "failed" and result["error"].startswith("Damaged results/")
 
 
-def supply(batch, number):
-    """What a batch got for an operation it awaits, or None before a worker wrote it down."""
-    path = Path(batch) / "supplies" / str(number)
-    try:
-        made = json.loads(path.read_bytes())
-        if made["status"] == "supplied" and all(re.fullmatch("[0-9a-f]{64}", d) for d in made["outputs"].values()):
-            return made
-        if made["status"] in DEAD and isinstance(made["error"], str):
-            return made
-    except FileNotFoundError:
-        return None
-    except (ValueError, KeyError, TypeError, AttributeError):
-        pass
-    return {"status": "unfinished", "error": f"Damaged supplies/{number}"}
+def match(task, reuse, results):
+    """An earlier run that makes this command unnecessary, now that all its inputs are known."""
+    if reuse and not task["fresh"]:
+        inputs = {port: exact(_key(ref, results), ref["name"]) for port, ref in task["inputs"].items()}
+        if known := reuse.get(reuse_key(task["recipe"], inputs, task["ignored"])):
+            return {"status": "reused", **known}
+    return None
+
+
+def _key(ref, results):
+    """The digest of a stored copy, or of what another command made."""
+    return ref.get("blob") or results[ref["task"]]["outputs"][ref["output"]]
 
 
 def _confirm_absent(path):
@@ -266,7 +264,7 @@ def _confirm_absent(path):
         path.mkdir()
     except FileExistsError:
         if not path.is_dir():
-            raise Error(f"Stale listing for results/{path.name}. Collect again when it is visible") from None
+            raise Error(f"Stale listing for {path.parent.name}/{path.name}. Collect again when it is visible") from None
     try:
         path.rmdir()
     except NotADirectoryError:
@@ -280,14 +278,23 @@ def results(batch, manifest=None, *, final=False):
 
     Includes what the batch got for the operations it awaits, once that is known.
     """
+    from . import supplies
+
     manifest = manifest or load(batch)
     tasks = manifest["tasks"]
     reusable = {r["run"]: r["outputs"] for r in manifest["reuse"].values()}
     directory = Path(batch) / "results"
     published = set(os.listdir(directory))
-    found = {entry["name"]: made for i, entry in enumerate(manifest["awaits"]) if (made := supply(batch, i))}
+    log = supplies.Log(batch, manifest).read()  # After the listing, because each result came after its inputs.
+    if final:
+        log.confirm()
+    found = dict(log.made)
+    unseen = set() if final else set(log.open)
     for index, (name, task) in enumerate(tasks.items()):
-        if str(index) in published:
+        if unseen and not unseen.isdisjoint(_parents(task)):
+            # If there is a result, our client hides the entry that it depends on. Take in both later.
+            unseen.add(name)
+        elif str(index) in published:
             try:
                 found[name] = _result(directory / str(index), task, reusable)
                 continue
@@ -522,7 +529,8 @@ class _Queue:
             if not parents:
                 self._enqueue(name)
         # Operations of other batches. Their outcome arrives like the result of a command here.
-        self.waits = {w.name: w for w in supplies.waits(worker.home, batch, manifest, worker.sources)}
+        self.supplies = supplies.Log(batch, manifest)
+        self.waits = set(self.supplies.at)
         self.supplied = 0
         self.digests = {}
         self.lock = threading.Lock()
@@ -550,15 +558,17 @@ class _Queue:
                 except (IsADirectoryError, FileNotFoundError):
                     continue  # another worker probing a lost supplier
                 self._accept(self.names[int(entry.name)], result)
-        for name, wait in list(self.waits.items()):
+        if self.waits:
+            from .supplies import settle
+
             try:
-                made = wait.settle(self.worker._ended)
+                settle(self.supplies, self.worker.suppliers)
             except (OSError, ValueError, KeyError, TypeError):
-                continue  # delayed or moving files of another pool
-            if made:
-                del self.waits[name]
+                pass  # delayed files or a full disk
+            for name in self.waits & self.supplies.made.keys():
+                self.waits.remove(name)
                 self.supplied += 1
-                self._accept(name, made)
+                self._accept(name, self.supplies.made[name])
 
     def _accept(self, name, result):
         if name in self.results:
@@ -736,15 +746,11 @@ class _Queue:
 
     def _inputs(self, task):
         return {
-            port: exact(self._key(ref), ref["name"]) for port, ref in task["inputs"].items()
+            port: exact(_key(ref, self.results), ref["name"]) for port, ref in task["inputs"].items()
         }
 
     def _match(self, name):
-        task = self.tasks[name]
-        if self.reuse and not task["fresh"]:
-            key = reuse_key(task["recipe"], self._inputs(task), task["ignored"])
-            if known := self.reuse.get(key):
-                return {"status": "reused", **known}
+        return match(self.tasks[name], self.reuse, self.results)
 
     def _run(self, name, cpus, devices, locks):
         task = self.tasks[name]
@@ -767,8 +773,13 @@ class _Queue:
                 runner.cleanup(folder)
 
     def _key(self, ref):
-        """The digest of a stored copy, or of what another command made."""
-        return ref.get("blob") or self.results[ref["task"]]["outputs"][ref["output"]]
+        """The digest of an input whose stored copy is there. Shared storage can show it later than the result."""
+        key, until = _key(ref, self.results), time.monotonic() + LEASE / 4
+        while not self.worker.blobs.has(key) and time.monotonic() < until:
+            if self.worker.stop:
+                raise _Stopped
+            time.sleep(min(POLL, LEASE / 4))
+        return key
 
     def _execute(self, name, task, inputs, folder, cpus, devices, locks):
         for target, ref in task["stage"].items():
@@ -907,12 +918,11 @@ class _Queue:
 
 class Worker(_Queue):
     def __init__(self, batch, *, cores=None, memory=None, gpus=None, nodes=1, walltime=None, slot=None):
+        from . import slurm, supplies
+
         self.batch = Path(batch)
         self.home = self.batch.parent.parent
         self.blobs = Blobs(self.home / "blobs")
-        self.sources = {}  # batches that others here wait for
-        self.checks = {}  # {pool elsewhere: when to look at its workers again}
-        self.queries = {}  # {pool elsewhere: when to ask Slurm about it}
         manifest = load(batch)
         allowed = sorted(os.sched_getaffinity(0))
         if cores is not None and not 1 <= cores <= len(allowed):
@@ -941,8 +951,6 @@ class Worker(_Queue):
         self.me = {"id": self.id, **_identity()}
         self.gone = set()  # only ordered departures are irrevocable
         self.observed = {}
-        self.next_query = time.monotonic() + 3 * LEASE
-        self.queued = None
         self.cpu_alternatives = ()
         self.slot = slot
         if slot is not None:
@@ -956,6 +964,8 @@ class Worker(_Queue):
             if key := missing(self.capacity, {**self.total, "nodes": nodes}):
                 raise Error(f"Worker has fewer {key} than requested")
         self.mixed = slot is not None and self.capacities[-1]["kind"] > 1
+        self.crew = supplies.Crew(self.batch.name, departed=self.gone, slot=slot)
+        self.suppliers = supplies.Suppliers(self.home, ask=lambda ids: slurm.Scheduler(ids, timeout=5), own=self.crew)
         self.stop = False
         self._wake = threading.Event()
         self._stop_pipe = None
@@ -1002,39 +1012,10 @@ class Worker(_Queue):
                 active.add(slot)
         return active
 
-    def _ended(self, source):
-        """Whether another batch can no longer supply anything. Silence only triggers a read-only poll."""
-        if source.archived:
-            return True
-        now = time.monotonic()
-        if source.pool == self.batch.name:
-            source.final = True  # We treat a damaged result of our own pool as a failure at once.
-            return False
-        if now < self.checks.get(source.pool, 0):
-            return False
-        self.checks[source.pool] = now + min(5, LEASE / 4)
-
-        def ask(ids):
-            from . import slurm
-
-            if now >= self.queries.setdefault(source.pool, now + 3 * LEASE):
-                self.queries[source.pool] = now + LEASE
-                return slurm.Scheduler(ids, timeout=5)
-
-        return source.ended(ask)
-
     def _suppliers(self):
-        """A missing supplier can still start. Silence only triggers a read-only poll."""
-        from . import pools, slurm
-
-        view = pools.Pool(self.batch, {"capacities": self.capacities}, self.gone, slurm.announced(self.batch))
-        now = time.monotonic()
-        if now >= self.next_query:
-            self.next_query = now + LEASE
-            self.queued = slurm.Scheduler(view.ids, timeout=5)
-        view.resolve(self.queued)
-        return [self.capacities[i] for i, slot in enumerate(view.slots)
-                if i not in self.gone and slot.lifetime != "ended"]
+        """The sizes of all workers here that can still take work. A missing one can still start."""
+        self.suppliers.look({self.batch.name: self.batch})
+        return self.capacities if self.crew.sizes is None else self.crew.sizes
 
     def _cpu_covered(self):
         """Yield an expensive GPU job only to registered CPU workers."""
@@ -1058,33 +1039,21 @@ class Worker(_Queue):
         if not self.mixed:
             return bool(self.queues)
         suppliers = None
-        linked = any(queue.waits for queue in self.queues)
-        stalled = set()  # (batch, command) that nobody can run any more
-        behind = {}  # (batch, command) -> what it waits for in another batch of this pool, and if it fits here
         for queue in self.queues:
-            if not self.idle_seconds and not linked and not any(
-                    n not in queue.results and n not in queue.blocked and
-                    not missing(need, self.capacity) for n, need in queue.reservations.items()):
+            if not self.idle_seconds and not any(n not in queue.results and n not in queue.blocked and
+                       not missing(need, self.capacity) for n, need in queue.reservations.items()):
                 # A synchronous reuse may have unlocked another ready match.
                 if queue.ready:
                     return True
                 continue
-            batch = queue.batch.name
+            stalled = set()
             for name, need in queue.reservations.items():  # parents first
                 if name in queue.results or name in queue.blocked:
                     continue
-                parents = _parents(queue.tasks[name])
-                if any((batch, p) in stalled for p in parents):
-                    stalled.add((batch, name))
+                if stalled and stalled.intersection(_parents(queue.tasks[name])):
+                    stalled.add(name)
                     continue
-                fits = not missing(need, self.capacity)
-                sources = {(batch, p) for p in parents if (batch, p) in behind}
-                sources |= {(w.at["batch"], w.at["task"]) for p in parents
-                            if (w := queue.waits.get(p)) and w.at.get("pool") == self.batch.name}
-                if sources:
-                    behind[batch, name] = sources, fits
-                    continue
-                if fits:
+                if not missing(need, self.capacity):
                     return True
                 if queue.open_parents[name]:
                     continue
@@ -1100,12 +1069,8 @@ class Worker(_Queue):
                     _confirm_absent(queue.batch / "results" / str(queue.index[name]))
                 except Error:
                     return True  # a publication is still on its way
-                stalled.add((batch, name))
-        while more := {key for key, (sources, _) in behind.items() if sources & stalled}:
-            stalled |= more
-            for key in more:
-                del behind[key]
-        return any(fits for _, fits in behind.values())
+                stalled.add(name)
+        return False
 
     def _beat(self, count, **extra):
         path = self.batch / "workers" / self.id
@@ -1292,7 +1257,7 @@ def work(batch, *, announce=None, **options):
         _publish(worker.batch / "capacity.json", {**worker.total, "nodes": worker.nodes})
     if announce and (worker.idle_seconds or worker.waits):
         announce(worker.batch.name, worker.idle_seconds,
-                 {name: wait.at["batch"] for name, wait in worker.waits.items()})
+                 {name: at["batch"] for name, at in worker.supplies.at.items()})
     worker.work()
 
 

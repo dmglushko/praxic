@@ -9,7 +9,7 @@ from tests.helpers import own
 from tests.workflow.helpers import MixedCase, SlurmCase
 
 
-class Supplies(SlurmCase):
+class QueueCase(SlurmCase):
     """Slurm accepts jobs 1, 2, ... and lists them as pending. The tests do their work."""
 
     def setUp(self):
@@ -46,6 +46,15 @@ echo "$n" """)
     def args(self, job):
         return (self.home / f"{job}.args").read_text().splitlines()
 
+    def log(self, pool):
+        folder = self.study.home / "batches" / pool
+        return supplies.Log(folder, engine.load(folder)).read()
+
+    def answer(self, pool, ask=None):
+        return supplies.Suppliers(self.study.home, ask=ask).judge(self.log(pool))
+
+
+class Supplies(QueueCase):
     def test_a_chain_over_three_pools_in_any_order_of_collection(self):
         s = self.study
         a = s.submit("mesh")["pool"]
@@ -147,8 +156,7 @@ echo "$n" """)
                 a_job, b_job = str(2 * n + 1), str(2 * n + 2)
                 a, b = s.submit("mesh")["pool"], s.submit("solve", "plot")["pool"]
                 lose(a)
-                with mock.patch.object(engine, "LEASE", 0.05):
-                    self.work(b)
+                self.work(b)
                 self.gone(a_job, b_job)
                 report = s.collect(b)[b]
                 self.assertEqual(report["blocked"], ["make-solve", "make-plot"])
@@ -192,13 +200,14 @@ echo "$n" """)
         self.work(a)
         result = s.home / "batches" / a / "results/0"
         good = result.read_bytes()
+        for worker in (s.home / "batches" / a / "workers").iterdir():
+            worker.unlink()  # as if it were still there
         result.write_bytes(b"{")
-        wait = self.wait(b)
-        self.assertIsNone(wait.look())  # It can be repaired while a job is there.
+        self.assertEqual(self.answer(b), {})  # It can be repaired while a job is there.
         result.write_bytes(good)
         self.gone("1", state="COMPLETED")
         s.collect(a)
-        self.assertEqual(wait.look()["status"], "supplied")
+        self.assertEqual(self.answer(b)["make-mesh"]["status"], "supplied")
         self.work(b)
         self.assertEqual(s.collect(b)[b]["ran"], ["make-solve"])
 
@@ -207,11 +216,9 @@ echo "$n" """)
         a, b = s.submit("mesh", idle_seconds=60)["pool"], s.submit("solve")["pool"]
         folder = s.home / "batches" / a
         (folder / "results/0").write_bytes(b"{")
-        wait = self.wait(b)
-        self.assertIsNone(wait.settle(lambda source: source.ended()))
+        self.assertEqual(self.answer(b), {})
         self.gone("1")
-        with mock.patch.object(engine, "LEASE", 0.05):
-            self.work(b)
+        self.work(b)
         self.assertIn("Damaged", s.collect(b)[b]["awaits"]["make-mesh"]["error"])
 
     def test_a_damaged_result_in_the_same_pool_does_not_hold_its_worker(self):
@@ -222,10 +229,6 @@ echo "$n" """)
         self.work(a)
         self.gone("1")
         self.assertEqual(s.collect(a)[a]["additions"][part]["blocked"], ["make-solve"])
-
-    def wait(self, pool):
-        folder = self.study.home / "batches" / pool
-        return supplies.waits(self.study.home, folder, engine.load(folder))[0]
 
     def test_two_workers_use_one_value_and_run_it_once(self):
         s = self.study
@@ -293,8 +296,7 @@ echo "$n" """)
         s = self.study
         a, b = s.submit("mesh")["pool"], s.submit("solve")["pool"]
         self.script("squeue", "exit 1")
-        source = self.wait(b).source
-        self.assertFalse(source.visible() and source.ended(lambda ids: slurm.Scheduler(ids)))
+        self.assertEqual(self.answer(b, slurm.Scheduler), {})
         self.assertIn(a, s.status()["pools"][b]["waiting"]["make-solve"])
 
     def test_an_interrupted_client_leaves_the_wait_for_the_next_one(self):
@@ -307,10 +309,10 @@ echo "$n" """)
         self.declare_mesh()
         with mock.patch.object(s.batches, "redirect"):
             c = s.submit("mesh")["pool"]
-        self.assertEqual(self.wait(b).follow()["batch"], a)
+        self.assertEqual(self.log(b).at["make-mesh"]["batch"], a)
         with open_study(self.root) as other:
             other.collect(c)
-        self.assertEqual(self.wait(b).follow()["batch"], c)
+        self.assertEqual(self.log(b).at["make-mesh"]["batch"], c)
 
     def test_a_missing_archive_ends_the_wait(self):
         s = self.study
@@ -345,12 +347,9 @@ class MixedSupplies(MixedCase):
         (self.home / "queue").write_text("2 RUNNING\n")
         self.script("sacct", "echo '1|job|NODE_FAIL'")
         folder = s.home / "batches" / pool
-        with mock.patch.object(engine, "LEASE", 0.05):
-            worker = engine.Worker(folder, cores=1, memory=2048, gpus=1, slot=1)
-            worker.next_query = 0
-            worker.work()
+        engine.Worker(folder, cores=1, memory=2048, gpus=1, slot=1).work()
         report = self.end(pool)
-        self.assertEqual((report["unfinished"], report["additions"][f"{pool}.1"]["unfinished"]),
+        self.assertEqual((report["unfinished"], report["additions"][f"{pool}.1"]["blocked"]),
                          (["do-mesh"], ["do-solve"]))
 
     def test_a_gpu_job_stays_for_an_input_from_an_earlier_batch(self):

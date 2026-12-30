@@ -1,35 +1,115 @@
-"""Results that a batch needs from operations which another batch computes.
+"""What a batch gets from operations that another batch computes.
 
-The manifest of a batch says which operations it waits for and which batch had
-each of them then. A worker watches the files of that batch and writes down once
-what it got, in ``supplies/N``, so that all commands and workers here use the same
-value and a reader sees it later. Until then a client can point the wait at a
-newer attempt or at an existing value with ``supplies/N.1``, ``N.2`` and so on.
-Like results, all of these are write-once links.
+Each question has one answer here, for workers and clients alike:
+
+- ``Log`` says where every wait of a batch looks now, and what it finally got.
+- ``Suppliers`` says whether an operation elsewhere has a result, can still get one, or never will.
+- ``settle`` is how a worker turns such an answer into a final entry of the log.
 """
 
 import json
+import os
+import platform
+import re
+import time
 from pathlib import Path
 
 from ..store import Error
 from . import engine, pools, slurm
 
-_UNREADABLE = (OSError, ValueError, KeyError, TypeError, AttributeError)
+_UNREADABLE = (Error, OSError, ValueError, KeyError, TypeError, AttributeError)
+_NEVER = float("-inf")
+
+
+class Log:
+    """One ordered list of write-once files, ``supplies/1``, ``2`` and so on.
+
+    An entry says for some waits either where to look from now on, which only a client
+    under the study lock decides, or what they got. The first final word on a wait counts. Whoever adds
+    an entry has read all earlier ones, or else its number is taken. So a decision about
+    one supplier can never be applied to its successor.
+    """
+
+    def __init__(self, folder, manifest):
+        self.folder = Path(folder) / "supplies"
+        self.ports = {entry["name"]: entry["ports"] for entry in manifest["awaits"]}  # {name: {port: data}}
+        self.at = {entry["name"]: {"operation": entry["name"], **{k: entry[k] for k in ("pool", "batch", "task")}}
+                   for entry in manifest["awaits"]}
+        self.made = {}
+        self.turn = 1  # the number of the next entry
+
+    @property
+    def open(self):
+        return [name for name in self.at if name not in self.made]
+
+    def read(self):
+        while self.open:
+            try:
+                entry = (self.folder / str(self.turn)).read_bytes()
+            except (FileNotFoundError, IsADirectoryError):  # the latter is a probe by ``confirm``
+                break
+            try:
+                self._take(json.loads(entry))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                error = f"Damaged supplies/{self.turn}"
+                self.made.update({name: {"status": "unfinished", "error": error} for name in self.open})
+            self.turn += 1
+        return self
+
+    def _take(self, entry):
+        for name, said in entry.items():
+            outputs = said.get("outputs")
+            if outputs is not None and not (outputs.keys() == self.ports[name].keys() and all(
+                    re.fullmatch("[0-9a-f]{64}", d) for d in outputs.values())):
+                raise ValueError("invalid outputs")
+            if "status" not in said:
+                if outputs is None and "lost" not in said:
+                    said["pool"], said["batch"], said["operation"], said["task"]
+            elif outputs is None and (said["status"] not in engine.DEAD or not isinstance(said["error"], str)):
+                raise ValueError("invalid outcome")
+        for name, said in entry.items():
+            if name not in self.made:
+                (self.made if "status" in said else self.at)[name] = said
+
+    def publish(self, entry):
+        """Add what follows from all that we have read. False if there was something newer."""
+        path = self.folder / str(self.turn)
+        try:
+            done = engine._publish(path, entry)
+        except FileNotFoundError:
+            if not self.folder.is_dir():
+                raise
+            done = False  # The number is taken, but our client does not show the file yet.
+        if not done:
+            try:
+                path.rmdir()  # what a probe left behind
+            except (FileNotFoundError, NotADirectoryError):
+                pass
+        self.read()
+        return done
+
+    def confirm(self):
+        """Once all writers have ended, make sure that a cached listing hides no entry."""
+        while self.open:
+            turn = self.turn
+            try:
+                return engine._confirm_absent(self.folder / str(turn))
+            except Error:
+                if self.read().turn == turn:
+                    raise
 
 
 class Source:
-    """Another batch, wherever its files are now. Archiving moves the whole pool."""
+    """The results of another batch, wherever its files are now. Archiving moves the whole pool."""
 
     def __init__(self, home, pool, batch):
         self.home, self.pool, self.batch = Path(home), pool, batch
-        self.root = self.folder = self.manifest = None
+        self.root = self.manifest = None
         self.archived = False
-        self.final = False  # no worker is left that could repair a damaged result
-        self.known = {}  # results that we read already
+        self.known = {}  # {command: its result, or what blocked it}
+        self.damaged = {}  # {command: since when we see a result that nobody can read}
 
     def visible(self):
-        if self.folder and (self.folder / "manifest.json").is_file():
-            return True
         for place in ("batches", "history"):
             root = self.home / place / self.pool
             folder = root if self.batch == self.pool else root / "additions" / self.batch
@@ -37,66 +117,55 @@ class Source:
                 if self.manifest is None:
                     self.manifest = engine.load(folder)
                     self.index = {name: i for i, name in enumerate(self.manifest["tasks"])}
+                    self.reusable = {r["run"]: r["outputs"] for r in self.manifest["reuse"].values()}
+                    self.log = Log(folder, self.manifest)
                 self.root, self.folder, self.archived = root, folder, place == "history"
-                self.final |= self.archived
+                self.log.folder = folder / "supplies"
                 return True
         return False
 
-    @property
-    def cancelled(self):
-        return bool(self.root) and (self.root / "cancel").exists()
-
-    def _published(self, name):
-        if name not in self.known:
+    def refresh(self, names, *, final=False):
+        """Look for news of these commands. Returns those without an outcome, with all they wait for, inputs first."""
+        todo = [name for name in names if name not in self.known]
+        if not todo:
+            return []
+        listed, unfinished = set(os.listdir(self.folder / "results")), set()
+        self.known.update(self.log.read().made)
+        while todo:
+            name = todo.pop()
+            if name in self.known or name in unfinished:
+                continue
             if name in self.index:
-                task, reuse = self.manifest["tasks"][name], self.manifest["reuse"].values()
-                try:
-                    result = engine._result(self.folder / "results" / str(self.index[name]), task,
-                                            {r["run"]: r["outputs"] for r in reuse})
-                except (FileNotFoundError, IsADirectoryError):
-                    return None
-                if engine.damaged(result) and not self.final:
-                    return None
+                if str(self.index[name]) in listed and (result := self._result(name, final)):
+                    self.known[name] = result
+                    continue
+                if name not in self.damaged:
+                    todo += engine._parents(self.manifest["tasks"][name])
+            unfinished.add(name)
+        rest = [name for name in self.log.at if name in unfinished]
+        for name in sorted(unfinished & self.index.keys(), key=self.index.get):
+            for parent in sorted(engine._parents(self.manifest["tasks"][name])):
+                cause = self.known.get(parent, {})
+                if cause.get("status") in engine.DEAD and name not in self.damaged:
+                    self.known[name] = {"status": "blocked", "blocked_by": cause.get("blocked_by", parent)}
+                    break
             else:
-                result = next((engine.supply(self.folder, i) for i, wait in enumerate(self.manifest["awaits"])
-                               if wait["name"] == name), None)
-            if result is None:
-                return None
-            self.known[name] = result
-        return self.known[name]
+                rest.append(name)
+        return rest
 
-    def outcome(self, name):
-        """The result of one command, or what blocked it. None while it may still come."""
+    def _result(self, name, final):
         try:
-            if not self.visible():
+            result = engine._result(self.folder / "results" / str(self.index[name]),
+                                    self.manifest["tasks"][name], self.reusable)
+        except (FileNotFoundError, IsADirectoryError):
+            return None
+        if engine.damaged(result) and not final:
+            # Somebody may still restore the file. Two pools must not wait for that forever.
+            since = self.damaged.setdefault(name, time.monotonic())
+            if time.monotonic() - since < engine.LEASE:
                 return None
-            todo, seen = [name], {name}
-            while todo:
-                one = todo.pop()
-                result = self._published(one)
-                if result is None:
-                    parents = engine._parents(self.manifest["tasks"][one]) - seen if one in self.index else ()
-                    seen.update(parents)
-                    todo.extend(sorted(parents))
-                elif one == name:
-                    return result
-                elif result["status"] in engine.DEAD:
-                    return {"status": "blocked", "blocked_by": result.get("blocked_by", one)}
-        except _UNREADABLE:
-            pass  # A moving or delayed directory. Look again.
-        return None
-
-    def ended(self, ask=lambda ids: None):
-        """Whether nobody can publish here any more. ``ask`` may get the state of these jobs from Slurm."""
-        if not self.root or self.archived:
-            return self.archived
-        try:
-            manifest, record = engine.load(self.root), slurm.announced(self.root)
-            view = pools.Pool(self.root, manifest, (), record)
-            self.final |= not view.resolve(ask(view.ids) if view.ids else None).running
-        except (Error, *_UNREADABLE):
-            return False
-        return self.final
+        self.damaged.pop(name, None)
+        return result
 
     def confirm_absent(self, name):
         """Ask the server, because a cached listing can hide the last result."""
@@ -107,124 +176,234 @@ class Source:
         return True
 
 
-class Wait:
-    """One operation that a batch needs from elsewhere."""
+class Crew:
+    """The workers of one pool, as far as its files and Slurm can tell."""
 
-    def __init__(self, home, folder, number, entry, sources=None):
-        self.home, self.folder = home, folder
-        self.name, self.ports = entry["name"], entry["ports"]
-        self.path = Path(folder) / "supplies" / str(number)
-        self.at = {k: entry[k] for k in ("pool", "batch", "task")}
-        self.turn = 0
-        self.sources = {} if sources is None else sources
+    def __init__(self, pool, *, departed=None, slot=None):
+        """A worker that looks at its own pool passes its ``slot`` and the departures that it knows."""
+        self.pool, self.slot = pool, slot
+        self.departed = set() if departed is None else departed
+        self.next_entry = None if departed is not None else 1
+        self.over = self.cancelled = self.quiet = False
+        self.sizes = None  # of those that can still take work. None for a local run, which refuses what does not fit
+        self.manifest = self.queue = None
+        self.ids = []
+        self.beats = {}
+        self.next_look = self.next_query = _NEVER
+        self.delay = 0
 
-    def follow(self):
-        """Read where the clients pointed this wait last."""
-        while True:
-            try:
-                self.at = json.loads(self.path.with_name(f"{self.path.name}.{self.turn + 1}").read_bytes())
-            except FileNotFoundError:
-                return self.at
-            self.turn += 1
+    def look(self, root, now):
+        """Read the files of the pool, at most every few seconds."""
+        cancelled = (root / "cancel").exists()
+        if cancelled and not self.cancelled:
+            self.next_look = self.next_query = _NEVER
+            self.delay = 0
+        self.cancelled = cancelled
+        if self.over or now < self.next_look:
+            return
+        self.manifest = self.manifest or engine.load(root)
+        while self.next_entry and (record := engine.read_slot(root, self.next_entry)):
+            if "departed" in record:
+                self.departed.add(record["departed"])
+            self.next_entry += 1
+        self._resolve(root, now)
+        self.next_look = now + min(5, engine.LEASE / 4)
 
-    def point(self, at):
-        """Only for a client that holds the study lock."""
-        self.follow()
-        engine._publish(self.path.with_name(f"{self.path.name}.{self.turn + 1}"), at)
-        self.follow()
+    def hear(self, root, queue, now):
+        """Take in an answer from Slurm. Ask again soon at first, then once per lease."""
+        self.delay = min(engine.LEASE, max(min(5, engine.LEASE / 4), 2 * self.delay))
+        self.queue, self.next_query = queue, now + self.delay
+        self._resolve(root, now)
 
-    @property
-    def supply(self):
-        return engine.supply(self.folder, int(self.path.name))
+    def _resolve(self, root, now):
+        view = pools.Pool(root, self.manifest, self.departed, slurm.announced(root)).resolve(self.queue)
+        if view.ids != self.ids:
+            self.ids, self.next_query = view.ids, _NEVER
+        ended = {i for i, slot in enumerate(view.slots) if slot.lifetime == "ended"}
+        self.over = len(ended) == len(view.slots)
+        if not view.owner:
+            self.sizes = [size for i, size in enumerate(view.sizes) if i not in ended and i not in self.departed]
+        # Files cannot tell whether a job waits, runs or is gone unless its worker gives a sign of life.
+        self.quiet = bool(self.ids) and (self.cancelled or any(
+            not self._heard(view.workers[i], now) for i in range(len(view.slots)) if i not in ended and i != self.slot))
 
-    @property
-    def source(self):
-        """The batch it waits for, or None if a client gave it a value or gave up."""
-        if "batch" not in self.at:
-            return None
-        batch = self.at["batch"]
-        if batch not in self.sources:
-            self.sources[batch] = Source(self.home, self.at["pool"], batch)
-        return self.sources[batch]
-
-    def look(self, *, ended=False):
-        """What it would get now, or None. With ``ended`` that no result came is an answer too."""
-        self.follow()
-        if "outputs" in self.at:
-            return {"status": "supplied", "outputs": self.at["outputs"]}
-        if "lost" in self.at:
-            return {"status": "unfinished", "error": self.at["lost"]}
-        source, where = self.source, {k: self.at[k] for k in ("pool", "batch")}
-        found = source.outcome(self.at["task"])
-        if found is None:
-            if not ended:
-                return None
-            how = "was cancelled" if source.cancelled else "ended"
-            return {"status": "unfinished", "error": f"Batch {source.batch} {how} before {self.name} finished", **where}
-        if found["status"] == "failed":
-            return {"status": "failed", "error": f"{self.name} failed in batch {source.batch}. {found['error']}", **where}
-        if found["status"] in engine.DEAD:
-            cause = found.get("blocked_by") or self.name
-            return {"status": "blocked", "blocked_by": cause, **where,
-                    "error": found.get("error") or f"{self.name} did not run in batch {source.batch}, because {cause} failed"}
-        return {"status": "supplied", "outputs": found["outputs"], **where,
-                **({"run": found["run"]} if found["status"] == "reused" else {})}
-
-    def settle(self, ended):
-        """For a worker: write down what this batch gets, once that is certain. Returns it, or None."""
-        if made := self.supply:
-            return made
-        found = self.look()
-        if found is None:
-            source = self.source
-            if not ended(source):
-                return None
-            # The last result can arrive between our look and the end of its workers.
-            found = self.look()
-            if found is None:
-                if not source.confirm_absent(self.at["task"]) or self.source is not source:
-                    return None
-                found = self.look(ended=True)
-        elif found["status"] in engine.DEAD:
-            found = self.look()  # A correction may just have arrived.
-            if found is None:
-                return None
-        if engine._publish(self.path, found):
-            return found
-        return self.supply
-
-    def explain(self):
-        """Why the work that needs this has not started, for a reader. None if nothing holds it up."""
-        if self.supply:
-            return None
-        found = self.look()
-        if found is None:
-            source = self.source
-            if source.archived:
-                found = self.look(ended=True)
-            elif source.cancelled:
-                return f"Waiting for {self.name} in batch {source.batch}, which was cancelled"
+    def _heard(self, workers, now):
+        for info in workers:
+            if info.get("left"):
+                continue
+            if info.get("host") == platform.node():
+                if engine._running(info) or "runner" in info and engine._running(info["runner"]):
+                    return True
             else:
-                return f"Waiting for {self.name} in batch {source.batch}"
-        if found["status"] == "supplied":
-            return None
-        return (f"{found['error'].rstrip('.')}. If you run {self.name} again before this batch gives up, "
-                "it uses the new result")
+                beat, since = self.beats.get(info.get("id"), (None, now))
+                if beat != info.get("beat"):
+                    since = now
+                self.beats[info.get("id")] = info.get("beat"), since
+                if now - since < engine.LEASE:
+                    return True
+        return False
 
 
-def waits(home, folder, manifest, sources=None):
-    return [Wait(home, folder, i, entry, sources) for i, entry in enumerate(manifest["awaits"])]
+class Suppliers:
+    """Decides whether operations of other batches have come, can still come, or never will."""
+
+    def __init__(self, home, *, ask=None, own=None):
+        """A worker passes ``ask``, which gets the state of these jobs from Slurm, and the crew of its ``own`` pool."""
+        self.home, self.ask, self.own = Path(home), ask, own
+        self.sources = {}
+        self.crews = {own.pool: own} if own else {}
+
+    def source(self, at):
+        if at["batch"] not in self.sources:
+            self.sources[at["batch"]] = Source(self.home, at["pool"], at["batch"])
+        return self.sources[at["batch"]]
+
+    def look(self, roots):
+        """Update the crews of these pools, with at most one question to Slurm. ``roots`` is {pool: its folder}."""
+        now = time.monotonic()
+        crews = [self.crews.setdefault(pool, Crew(pool)) for pool in roots]
+        for crew in crews:
+            try:
+                crew.look(roots[crew.pool], now)
+            except _UNREADABLE:
+                continue  # a delayed or moving folder
+        quiet = [crew for crew in crews if crew.quiet and not crew.over and now >= crew.next_query]
+        if self.ask and quiet:
+            queue = self.ask(sorted({job for crew in quiet for job in crew.ids}))
+            for crew in quiet:
+                try:
+                    crew.hear(roots[crew.pool], queue, now)
+                except _UNREADABLE:
+                    continue
+
+    def judge(self, log):
+        """{wait: what it gets or why it gets nothing}, for the open ones where that is certain."""
+        answers, batches = {}, {}
+        for name in log.open:
+            at = log.at[name]
+            if "outputs" in at:
+                answers[name] = {"status": "supplied", "outputs": at["outputs"]}
+            elif "lost" in at:
+                answers[name] = {"status": "unfinished", "error": at["lost"]}
+            else:
+                batches.setdefault(at["batch"], []).append(name)
+        waiting = {}
+        for names in batches.values():
+            source = self.source(log.at[names[0]])
+            try:
+                if source.visible() and source.refresh(self._tasks(log, names), final=self._final(source)):
+                    waiting[source] = names
+            except _UNREADABLE:
+                continue  # Look again. Status says that it is not visible.
+        self.look({source.pool: source.root for source in waiting if not source.archived})
+        hopeless = {}
+        for source, names in waiting.items():
+            try:
+                hopeless[source] = self._hopeless(source, self._tasks(log, names))
+            except _UNREADABLE:
+                continue
+        for names in batches.values():
+            source = self.source(log.at[names[0]])
+            for name in names:
+                at = log.at[name]
+                if found := source.known.get(at["task"]) or hopeless.get(source, {}).get(at["task"]):
+                    answers[name] = _outcome(at, log.ports[name], found)
+        return answers
+
+    @staticmethod
+    def _tasks(log, names):
+        return [log.at[name]["task"] for name in names]
+
+    def _final(self, source):
+        """Whether nobody will repair a damaged result. We treat one of our own pool as a failure at once."""
+        crew = self.crews.get(source.pool)
+        return source.archived or crew is not None and (crew.over or crew is self.own)
+
+    def _hopeless(self, source, tasks):
+        """{command that will never finish: why}. The question is about each command, not about the whole pool.
+
+        A pool can go on for something else, which may in turn wait for our own pool.
+        """
+        why = self._stuck(source, source.refresh(tasks, final=self._final(source)))
+        if not why:
+            return {}
+        # The last result can arrive between our look and the end of its worker.
+        source.refresh(tasks, final=self._final(source))
+        return {task: {"status": "unfinished", "why": why[task]} for task in tasks
+                if task in why and task not in source.known
+                and (source.archived or not self.ask or source.confirm_absent(task))}
+
+    def _stuck(self, source, unfinished):
+        crew = self.crews.get(source.pool)
+        if source.archived or crew and crew.over:
+            how = "was cancelled" if (source.root / "cancel").exists() else "ended"
+            return dict.fromkeys(unfinished, f"Batch {source.batch} {how}")
+        why = {}
+        if crew is None or crew.sizes is None:
+            return why
+        for name in unfinished:  # inputs first
+            if name not in source.index or name in source.damaged:
+                continue
+            task = source.manifest["tasks"][name]
+            parents = engine._parents(task)
+            if cause := next((why[p] for p in sorted(parents) if p in why), None):
+                why[name] = cause
+            elif parents <= source.known.keys():
+                need = engine.per_node(task["resources"])
+                if any(not engine.missing(need, size) for size in crew.sizes):
+                    continue
+                if not engine.match(task, source.manifest["reuse"], source.known):  # any worker can publish a reuse
+                    why[name] = f"Pool {source.pool} lost all workers that can run {name}"
+        return why
 
 
-def explain(home, folder, manifest, states):
+def _outcome(at, ports, found):
+    """What another batch says about a command, in the words of the batch that waits."""
+    name, batch, status = at["operation"], at["batch"], found["status"]
+    where = {k: at[k] for k in ("pool", "batch", "operation", "task", "ports") if k in at}
+    if status == "failed":
+        return {"status": "failed", "error": f"{name} failed in batch {batch}. {found['error']}", **where}
+    if status == "unfinished":
+        why = f"{found['why']} before {name} finished" if "why" in found else found["error"]
+        return {"status": "unfinished", "error": why, **where}
+    if status == "blocked":
+        cause = found["blocked_by"]
+        return {"status": "blocked", "blocked_by": cause, **where,
+                "error": f"{name} did not run in batch {batch}, because {cause} did not finish"}
+    theirs = at.get("ports", {})
+    outputs = {port: found["outputs"].get(theirs.get(port, port)) for port in ports}
+    if lacking := [port for port, key in outputs.items() if key is None]:
+        return {"status": "unfinished", "error": f"{name} has no output {lacking[0]!r} in batch {batch}", **where}
+    return {"status": "supplied", "outputs": outputs, **where,
+            **({"run": found["run"]} if status == "reused" else {})}
+
+
+def settle(log, suppliers):
+    """For a worker: write down what its batch gets, as soon as that is certain."""
+    while log.read().open:
+        turn, answers = log.turn, suppliers.judge(log)
+        if not answers or log.publish(answers) or log.turn == turn:
+            return
+
+
+def explain(folder, manifest, states, suppliers):
     """{unfinished operation: what it waits for}, including those behind another one that waits."""
-    reasons = {}
-    for wait in waits(home, folder, manifest):
-        try:
-            if reason := wait.explain():
-                reasons[wait.name] = reason
-        except _UNREADABLE as exc:
-            reasons[wait.name] = f"Cannot see what became of {wait.name} ({exc})"
+    log = Log(folder, manifest).read()
+    if not log.open:
+        return {}
+    answers, reasons = suppliers.judge(log), {}
+    for name in log.open:
+        at, answer = log.at[name], answers.get(name)
+        if answer is None:
+            source = suppliers.source(at)
+            reasons[name] = f"Waiting for {at['operation']} in batch {at['batch']}"
+            if source.root is None:
+                reasons[name] += ", whose files are not visible"
+            elif (source.root / "cancel").exists():
+                reasons[name] += ", which was cancelled"
+        elif answer["status"] != "supplied":
+            reasons[name] = (f"{answer['error'].rstrip('.')}. If you run {name} again before this batch gives up, "
+                             "it uses the new result")
     waiting = {}
     if not reasons:
         return waiting
@@ -238,13 +417,24 @@ def explain(home, folder, manifest, states):
     return waiting
 
 
-def summary(folder, manifest):
-    """{operation from elsewhere: what became of it}, as far as this batch knows."""
+def summary(folder, manifest, states):
+    """{operation from elsewhere: what became of it, and what did not run because of it}"""
+    log = Log(folder, manifest).read()
+    causes = {name: {name} for name, made in log.made.items() if made["status"] in engine.DEAD}
+    if causes:
+        for name, task in manifest["tasks"].items():  # parents first
+            causes[name] = set().union(*(causes.get(parent, ()) for parent in engine._parents(task)))
+    blocks = {}
+    for name in manifest["order"] if causes else ():
+        if states.get(name) == "blocked":
+            for cause in causes.get(manifest["twins"].get(name, {}).get("of", name), ()):
+                blocks.setdefault(cause, []).append(name)
     report = {}
-    for number, entry in enumerate(manifest["awaits"]):
-        made = engine.supply(folder, number)
-        wait = {"batch": Wait(None, folder, number, entry).follow().get("batch")}
+    for name, at in log.at.items():
+        made = log.made.get(name)
+        said = {"batch": at.get("batch"), "state": "waiting"}
         if made:
-            wait = {"batch": made.get("batch"), "state": made["status"], "error": made.get("error")}
-        report[entry["name"]] = {"state": "waiting", **{k: v for k, v in wait.items() if v is not None}}
+            said = {"batch": made.get("batch"), "state": made["status"], "error": made.get("error"),
+                    "blocks": blocks.get(name)}
+        report[name] = {k: v for k, v in said.items() if v}
     return report

@@ -737,7 +737,7 @@ class Study(Graph):
         """
         running = {op["name"] for op in plan["run"]}
         held = self.batches.holding(self.records.ops)
-        tasks, reuse, same, asked, repeated = [], {}, {}, {}, {}
+        tasks, reuse, same, asked, repeated, makes = [], {}, {}, {}, {}, set()
         twins, links = _Twins(), Links(self)
         for op in plan["run"]:
             spec, own = self.spec_of(op), self.own_names(op)
@@ -749,8 +749,11 @@ class Study(Graph):
             # What a claim was made for must not change during this run.
             ignored = set.intersection(*(
                 {e.port for e in links.edges(k) if e.ignored and not making & set(e.given)} for k in outs))
+            makers = {}
             for port, row in self.inputs(op).items():
                 source = links.maker(row["name"])
+                if source:
+                    makers[port] = source["name"]
                 if source and source["name"] in running:
                     maker = source["name"]
                     ref = {"task": same[maker]["of"] if maker in same else maker, "output": source["port"]}
@@ -772,8 +775,10 @@ class Study(Graph):
             recipe = self.recipe(op)
             if op["name"] in held:
                 asked[op["name"]] = {"recipe": recipe, "inputs": counted, "ignored": sorted(ignored),
-                                     "wanted": wanted, "fresh": op["name"] in plan["fresh"]}
+                                     "wanted": wanted, "fresh": op["name"] in plan["fresh"],
+                                     "data": op["inputs"], "makers": makers, "outputs": op["outputs"]}
                 continue
+            makes.update(op["outputs"].values())
             if op["name"] not in plan["fresh"] and (twin := twins.find(recipe, counted, frozenset(ignored))):
                 same[op["name"]] = {"of": twin, "wanted": wanted, "inputs": counted,
                                     "declaration": self._attempt_basis(op),
@@ -820,22 +825,31 @@ class Study(Graph):
                 priority[parent] = min(rank, priority.get(parent, rank))
         tasks.sort(key=lambda t: priority[t["name"]])
         order = [op["name"] for op in plan["run"] if op["name"] not in asked]
-        return Commands(order, tasks, reuse, same, asked, repeated=repeated)
+        return Commands(order, tasks, reuse, same, asked, repeated=repeated, makes=makes)
 
     def _commands(self, plan, targets):
         return self.batches.join(self._tasks(plan), named=bool(targets))
 
-    def _ready(self, operation, ports):
-        """{port: digest} if the graph has these outputs as they are declared now, else None."""
-        op = self.records.ops.get(operation)
-        if op is None or op["kind"] != "execute" or not set(ports) <= op["outputs"].keys():
-            return None
-        names = [op["outputs"][p] for p in ports]
-        plan = self._plan(*names)
-        if any(one["name"] == operation for one in plan["run"]) or not all(plan["available"].get(n) for n in names):
-            return None
-        plan = self._plan_and_reuse(*names)
-        return {p: plan["available"][n] for p, n in zip(ports, names)}
+    def _present(self, names):
+        """{data: (digest, operation, port)} as declared now. The digest is None if there is no fitting result."""
+        rows = {n: self.records.data[n] for n in names if n in self.records.data}
+        makers = {n: op for n in rows if (op := self.producer(n)) and op["kind"] == "execute"}
+        found, ready = {}, []
+        if makers:
+            plan = self._plan(*makers)
+            running = {op["name"] for op in plan["run"]}
+            ready = [n for n, op in makers.items() if op["name"] not in running and plan["available"].get(n)]
+            if ready and plan["reused"]:
+                self._plan_and_reuse(*ready)
+        for name, row in rows.items():
+            if op := makers.get(name):
+                found[name] = plan["available"][name] if name in ready else None, op["name"], op["port"]
+            else:
+                try:
+                    found[name] = self._keep(row), None, None
+                except Error:
+                    continue  # no file or contents now
+        return found
 
     @staticmethod
     def _mention(report, commands):
@@ -844,10 +858,13 @@ class Study(Graph):
             report["awaits"] = {entry["name"]: entry["batch"] for entry in commands.awaits}
         if commands.elsewhere:
             report["elsewhere"] = commands.elsewhere
+            if commands.feeds:
+                report["feeds"] = commands.feeds
         if commands.repeated:
             report.setdefault("warnings", []).extend(
                 f"Using the present result {name}, which batch {batch} is computing again. If that gives another "
                 "value, what was made from this one is out of date" for name, batch in commands.repeated.items())
+
     def _amount(self, op, port):
         """A resource whose amount is one of the inputs."""
         key = next(k for k, v in self.spec_of(op)["resources"].items() if v == port)
@@ -925,9 +942,15 @@ class Study(Graph):
             raise Error("Change batches and stored files outside study.edit(). Only graph edits roll back")
         with self.batches.lock(wait=wait, only=only, confirmed=confirmed):
             self.records.refresh(now=True)
-            yield
             # Another host may still work after a confirmation. Then only say what is gone.
-            self.batches.redirect((lambda *_: None) if confirmed else self._ready)
+            present = (lambda names: {}) if confirmed else self._present
+            try:
+                yield
+            except Error:
+                # A correction counts for work that waits, even if this step itself is refused.
+                self.batches.redirect(present)
+                raise
+            self.batches.redirect(present)
 
     def _restore_inputs(self, targets):
         """Copy files and values again whose stored copy was deleted."""
@@ -995,9 +1018,10 @@ class Study(Graph):
                 report["run"] = commands.order
                 report["work_files"] = {k: v for k, v in report["work_files"].items() if k in commands.order}
                 batch = self.home / "batches" / "<POOL>"
+                _, condition = self._condition(batch, commands, profiles)
                 report["requests"], _ = slurm.requests(
                     batch, commands.tasks, profiles=profiles, automatic=workers is None,
-                    after=self.batches.start_after(batch, commands))
+                    after=condition)
             return report
         with ExitStack() as submitting:
             with self._batch_lock():
@@ -1011,15 +1035,19 @@ class Study(Graph):
                 commands = self._commands(plan, targets)
                 self._mention(report, commands)
                 batch = engine.new_pool(self.home)
-                after = self.batches.start_after(batch, commands)
+                after, condition = self._condition(batch, commands, profiles)
                 slots, capacities = slurm.requests(
-                    batch, commands.tasks, profiles=profiles, automatic=workers is None, after=after)
+                    batch, commands.tasks, profiles=profiles, automatic=workers is None, after=condition)
                 self._new_pool(plan, commands, partition, idle_seconds=idle_seconds,
-                               folder=batch, capacities=capacities, after=sorted(after))
+                               folder=batch, capacities=capacities, after=after)
                 submit = submitting.enter_context(self.batches.submission(batch, self._import))
             ids = submit(slots)
         return {**report, "batch": batch.name, "pool": batch.name,
                 "operations": commands.order, "jobs": ids}
+
+    def _condition(self, batch, commands, profiles):
+        """What holds back the jobs of a new pool. Your own --dependency wins."""
+        return ({}, None) if slurm.conditional(profiles) else self.batches.start_after(batch, commands)
 
     def close_pool(self, pool):
         """End idle waiting and additions. Workers finish accepted batches."""
@@ -1098,10 +1126,14 @@ class Study(Graph):
         """Bind the results of one batch. The graph's half of collection, safe to repeat."""
         report = {"ran": [], "reused": [], "failed": {}, "blocked": [], "unfinished": []}
         runs = {}
-        for wait in manifest["awaits"]:
-            made = results.get(wait["name"], {})
-            if "run" in made:  # a reuse there may not have been requested for all the outputs used here
-                self._bind_all(wait["name"], made["run"], {p: made["outputs"][p] for p in wait["ports"]})
+        for name in (entry["name"] for entry in manifest["awaits"]):
+            made = results.get(name, {})
+            # That batch was perhaps not asked for all outputs that were used here.
+            if made.get("status") == "supplied" and "batch" in made:
+                run = made.get("run") or self.records.run_named(f"{made['batch']}/{made['task']}")
+                if run:
+                    theirs = made.get("ports", {})
+                    self._bind_all(made["operation"], run, {theirs.get(p, p): d for p, d in made["outputs"].items()})
         # Inputs first, or a new result would be compared with an input that is still the old one.
         for name in manifest["order"]:
             if twin := manifest["twins"].get(name):

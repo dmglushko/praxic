@@ -142,7 +142,8 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Work that waits for another pool** has these limits:
   - A Slurm job waits for all jobs of that pool, not only for the operation it
     needs. If other work there takes long, use `add` on that pool instead, or pass your own
-    `--extra=--dependency=...`.
+    `--extra=--dependency=...`. If the inputs come from several pools, the job waits for all of
+    them, even if some commands need only one.
   - A job that has started waits inside its walltime. If that runs out, collect
     and submit again. This happens after a local run, or if a correction is submitted
     once the job no longer waits in the queue.
@@ -151,7 +152,12 @@ limits on CPUs, memory and concurrent jobs per user.
   - `add` refuses work that would keep jobs waiting for each other, because the jobs of
     another pool start only after this pool. Use `submit` for it.
   - If a scheduler or host cannot say whether the other pool ended, the wait goes on,
-    and `status` shows for what. Collect that pool to resolve it.
+    and `status` shows for what. Collect that pool to resolve it. Compute nodes without `squeue`
+    and `sacct` only notice workers that signed off.
+  - If a worker vanishes without a word on another node, it takes about a minute until Slurm is asked.
+  - Work can only wait for an operation that is declared and already in a pool, not
+    for one that depends on a later choice.
+  - The Slurm conditions were only tested with stand-ins for its commands.
 - **Damaged results** can still be repaired while workers are live.
   Close the pool and collect after the workers leave to release the affected
   names. A damaged admission record needs inspection. Keep a copy and

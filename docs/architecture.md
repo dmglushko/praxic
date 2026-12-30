@@ -68,21 +68,39 @@ checks that their recipe, inputs and parents there are what the graph asks for n
 puts those whose outputs are needed under `awaits` in the new manifest. To the
 commands of a batch, an awaited operation looks like one of its own.
 
-A worker reads the results of the other batch, in `batches` or `history`, and writes
-what it got to `supplies/N` once. All workers use that value, and readers take from it why
-something was blocked. It gives up only when the other pool has provably ended by the
-same test that collection uses and an exclusive probe found no result.
+`workflow/supplies.py` is the only place that decides what becomes of a wait.
 
-`supplies/N.1`, `N.2` and so on say where to look instead. A client writes the next one
-at the end of any batch change if the operation is now held by another batch, or if
-the graph has a fitting value. This is derived from the present state, so the next
-client makes up for one that died. The value that was used is in the recorded run, so the graph
-decides whether the result is current, however it got there. Collection imports what a batch
-used before the batch itself, without releasing anything in the other pool.
+**The log.** `supplies/1`, `2` and so on are write-once files in one order. Each
+says for some waits either where to look from now on or what the batch finally
+got. Clients under the study lock write the first kind, workers the second. The first final word on
+a wait counts, so all workers use the same value. Whoever adds an entry must have
+read all earlier ones, or its number is taken. So the end of an old supplier
+can never be held against its correction, not even if a client's cached
+listing hides that correction. The final collection probes for the next number as it does
+for results. An earlier poll leaves out a result while the entry that it depends on is not visible.
 
-The manifest of a Slurm pool lists under `after` the pools whose jobs hold back its own.
-Before new work is registered, a search through these and all open waits makes sure
-that no job starts only after work which waits for it.
+**The judge.** `Suppliers` answers for one command elsewhere: it has a result, it can still get
+one, or it never will. The last is so if its pool ended, or if no worker that
+is left there can run it or something it needs. The question is not whether the whole
+pool ended, because that pool can go on for work that waits for us. A worker reads the
+files of the other pool twice a second and looks at its workers every five seconds. If a job
+gives no sign of life there, it asks Slurm at once, then after 5, 10, 20 and 40 seconds and
+later once per lease. One question covers all silent pools, and one entry gives up all inputs that
+are lost. Before that, an exclusive probe makes sure that there is no result.
+`status` uses the same judge without asking Slurm or writing anything.
+
+**Redirects.** At the end of any batch change, also one that was refused, a client compares
+each open wait with the graph. A wait is for data. If the graph has a fitting value, the
+wait gets it. Otherwise it follows the operation that makes the data now to the batch that holds
+it, also if its output has another port name there. This is derived from the present state, so
+the next client makes up for one that died. The recorded run has the value that was used,
+so the graph decides whether the result is current. Collection
+imports what a batch used before the batch itself, including outputs that
+the other batch was not asked for. It releases nothing in the other pool.
+
+The manifest of a Slurm pool says under `after` whether its jobs wait for the end or only for
+the start of other pools. Before new work is registered, a search through these and all open waits
+makes sure that no job starts only after work which waits for it.
 
 ### Files of a pool
 

@@ -260,7 +260,8 @@ def _work_files(r):
 
 def _elsewhere(r):
     for name, batch in r.get("elsewhere", {}).items():
-        yield f"Not done here: {name}, which batch {batch} has. It uses the new results if it still waits for them"
+        yield f"Not done here: {name}, which batch {batch} already has" + (
+            ". It uses the new results if it still waits for them" if name in r.get("feeds", ()) else "")
 
 
 def _undone(waits):

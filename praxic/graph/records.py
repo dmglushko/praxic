@@ -335,12 +335,16 @@ class Records:
         return [_happened(r) for r in self.db.execute(
             "SELECT * FROM operation WHERE does = ? AND happened IS NOT NULL ORDER BY id", (does,))]
 
+    def run_named(self, name):
+        """The key of a run that was recorded under this name, or None."""
+        row = self.db.execute("SELECT id FROM operation WHERE name = ?", (f"run {name}",)).fetchone()
+        return row and row[0]
+
     def add_run(self, does, inputs, outputs, facts, name=None):
         if name:
+            if old := self.run_named(name):
+                return old
             name = f"run {name}"
-            old = self.db.execute("SELECT id FROM operation WHERE name = ?", (name,)).fetchone()
-            if old:
-                return old[0]
         return self._change(
             "INSERT INTO operation (name, does, inputs, outputs, happened) VALUES (?, ?, ?, ?, ?)",
             name, does, *map(json.dumps, (inputs, outputs, facts))).lastrowid

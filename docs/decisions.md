@@ -691,12 +691,19 @@ graph already has, so a correction is not hidden behind the first failure.
 - The graph alone still says what is current, from the inputs a run really used. A wait
   that got an old value gives a result that is not current. It never needs a special mark.
 - A batch writes down once what it got. Two workers cannot use different versions.
-- A wait gives up when its supplier failed or certainly ended. Waiting for a
+- A wait gives up when its supplier failed or certainly cannot finish any more. Waiting for a
   correction would hold an allocation for something that may never come.
+- One place decides that, for each command and not for the whole pool. Before, several places judged
+  on their own. Two pools could wait for each other, and a correction could be given up
+  together with the attempt that it replaced.
+- All decisions about a batch have one order. A separate file per wait allowed a decision
+  about the old supplier to land after the wait had moved on.
+- A wait is for data, not for the name of an operation or port, since both can be declared anew.
 - An operation stays with the batch that has it. If that batch works on an earlier
   declaration, new work is refused and told what to cancel or collect.
 - A present result is used even while somebody repeats it, with a warning. The repeat may
-  fail, and nobody should wait for what is already there.
+  fail, and nobody should wait for what is already there. This also holds for work that
+  waits already. To build on a repeat, name both in one step.
 - Slurm jobs that can do nothing yet wait in the queue for the jobs of the other pool.
   Starting them at once paid for the wait, and a long mesh could use up their walltime.
 
@@ -712,8 +719,19 @@ We rejected:
 - **Releasing the waiting job from a worker** with `scontrol`. Not every site allows that from
   compute nodes, and a failed call would leave the job held forever.
 
-`results-choose-next-steps` can use the same wait for an operation that a choice
-creates later. Look at this again when that is designed, when waiting for whole pools costs
+`--dependency=after:JOB` also ends if that job is cancelled while it is pending. The sbatch
+manual says so, and `test_job_dependency` in `src/slurmctld/job_scheduler.c` clears it for
+any job that is not pending and for one that Slurm forgot. We read versions 20.11 to
+25.05. It has not been tried on a real cluster.
+
+This does not yet give us `results-choose-next-steps`. A wait needs an operation that is declared
+and that a pool already holds, because its manifest names both. Work after a choice has neither until
+the choice is made. What is missing is a wait without a supplier, somebody who
+declares the chosen operations when the results arrive, and a way to end the wait if nothing is
+chosen. Workers cannot do the second, since they do not open the database. The log would fit: an
+entry can point an open wait to a supplier that did not exist when the batch was written.
+
+Look at this again when that is designed, when waiting for whole pools costs
 much time, or when several hosts change a study.
 
 ## Deferred
