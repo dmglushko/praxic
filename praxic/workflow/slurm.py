@@ -28,7 +28,7 @@ _INVALID_REQUEST = re.compile(
     rf"(?:Invalid {_FIELD} (?:specification|specified)|{_FIELD} specification invalid|"
     rf"Requested {_FIELD} is invalid(?: \(missing or exceeds some limit\))?)", re.ASCII | re.IGNORECASE)
 _REFUSALS = {
-    _MEMORY_REFUSAL, _SIZE_REFUSAL,
+    _MEMORY_REFUSAL, _SIZE_REFUSAL, _CONTROLLER + "Job dependency problem",
     "sbatch: error: No such partition", "sbatch: error: no such partition",
     "sbatch: error: invalid partition",
 }
@@ -122,6 +122,10 @@ def check_extra(extra):
             raise Error("Praxic needs the Slurm job name to recover interrupted submissions")
         if flag.startswith("-p") or key == "--partition":
             raise Error("Use --partition directly so Praxic can check GPU reuse")
+
+
+def _dependency(extra):
+    return any(flag.startswith("-d") or flag.partition("=")[0] == "--dependency" for flag in extra)
 
 
 def _per_cpu(memory, cores):
@@ -240,8 +244,13 @@ def job_name(batch, slot):
     return f"praxic-{batch.name}" + (f"-{slot + 1}" if slot else "")
 
 
-def requests(batch, tasks, *, profiles, automatic):
-    """Size and validate every slot without reserving work or contacting Slurm."""
+def requests(batch, tasks, *, profiles, automatic, after=None):
+    """Size and validate every slot without reserving work or contacting Slurm.
+
+    ``after`` has the conditions on jobs of other pools. Your own --dependency wins.
+    """
+    if after and any(_dependency(p.get("extra", ())) for p in profiles):
+        after.clear()
     defaults = dict(cores=1, nodes=1, gpus=0, memory=0)
     if automatic:
         needs = [engine.per_node(t["resources"]) for t in tasks]
@@ -252,6 +261,8 @@ def requests(batch, tasks, *, profiles, automatic):
         size = {k: options.pop(k, v) for k, v in defaults.items()}
         jobs = options.pop("jobs", 1)
         capacity, worker, flags = _job(batch, size, **options)
+        if after:
+            flags.append(f"--dependency={','.join(after.values())}")
         for _ in range(jobs):
             slot = len(slots)
             name = job_name(batch, slot)

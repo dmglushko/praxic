@@ -95,10 +95,16 @@ class _Command(argparse.ArgumentParser):
             self._nested = False
 
 
-def _announce(pool, seconds):
+def _announce(pool, seconds, waits):
+    """``waits`` has the operations that this pool needs, and the batches that compute them."""
     try:
-        print(f"Pool {pool} will wait {seconds} s for additions after work finishes.",
-              file=sys.stderr, flush=True)
+        if waits:
+            listed = ", ".join(f"{name} in batch {batch}" for name, batch in waits.items())
+            print(f"Pool {pool} waits for {listed}. Commands that need it start as soon as it is there.",
+                  file=sys.stderr, flush=True)
+        if seconds:
+            print(f"Pool {pool} will wait {seconds} s for additions after work finishes.",
+                  file=sys.stderr, flush=True)
     except BrokenPipeError:
         pass  # Keep the worker alive if the reader leaves.
 
@@ -330,7 +336,7 @@ def _unhappy(args, result):
     """Whether a script should stop here."""
     match args.command:
         case "run":
-            return not result["succeeded"]
+            return not result["succeeded"] or bool(result.get("elsewhere"))
         case "collect":
             return any(not r["succeeded"] for r in result.values())
         case "check":

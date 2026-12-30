@@ -57,6 +57,8 @@ def _activity(name, pending):
     activity = f"{name} {pending['state']} in batch {pending['batch']}"
     if pending["state"] in ("finished", "failed", "blocked"):
         activity += ", awaiting collection"
+    if "waiting" in pending:
+        activity += f". {pending['waiting']}"
     return activity
 
 
@@ -256,6 +258,16 @@ def _work_files(r):
         yield f"  Work files for {name}: " + ", ".join(f"{p}={f}" for p, f in files.items())
 
 
+def _elsewhere(r):
+    for name, batch in r.get("elsewhere", {}).items():
+        yield f"Not done here: {name}, which batch {batch} has. It uses the new results if it still waits for them"
+
+
+def _undone(waits):
+    """What another batch was expected to supply and did not."""
+    return {name: wait for name, wait in waits.items() if wait["state"] != "supplied"}
+
+
 def run(r):
     yield from _warnings(r)
     if r["ran"]:
@@ -271,6 +283,9 @@ def run(r):
     yield from _work_files(r)
     if r["blocked"]:
         yield f"Not run, because something above failed: {', '.join(r['blocked'])}"
+    for name, wait in _undone(r.get("awaits", {})).items():
+        yield f"  {wait.get('error') or name + ' did not arrive from batch ' + wait['batch']}"
+    yield from _elsewhere(r)
     if r["unfinished"]:
         yield f"Unfinished: {', '.join(r['unfinished'])}"
     if "stopped" in r:
@@ -322,6 +337,8 @@ def collect(reports):
                 report = {**report, "logs": {n: paths or "No command log was created" for n, paths in logs.items()}}
         summary = {k: v for k, v in report.items()
                    if k not in ("additions", "batches", "workers", "waiting", "pool_counts")}
+        if "awaits" in summary:
+            summary["awaits"] = _undone(summary["awaits"])
         if summary.get("pool") == batch:
             summary.pop("pool")
         if report.get("workers"):
@@ -360,6 +377,9 @@ def submit(r):
         return
     yield f"Dry run. {r['basis']}"
     yield from plan(r)
+    for name, batch in r.get("awaits", {}).items():
+        yield f"Would wait for {name} from batch {batch}"
+    yield from _elsewhere(r)
     if r["requests"]:
         yield "<POOL> stands for the ID assigned at submission."
     for job in r["requests"]:

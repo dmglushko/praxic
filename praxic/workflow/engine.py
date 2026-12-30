@@ -35,9 +35,10 @@ from ..store import Blobs, Error, argument, digest, dumps, hash_file
 from . import runner
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
-BATCH_FORMAT = 8
+BATCH_FORMAT = 9
 LEASE = 60  # seconds without a heartbeat before others take over
 POLL = 0.5  # seconds between checks for other workers' results and claims
+DEAD = ("failed", "blocked", "unfinished")  # an input with this outcome will not come
 ATTEMPTS = 3  # starts of one command before a vanishing worker counts as a failure
 LOG_TAIL = 4000
 _DIGESTS = {}  # realpath -> ((ino, size, mtime_ns, ctime_ns), digest)
@@ -125,8 +126,9 @@ def new_pool(home):
     return Path(home) / "batches" / name
 
 
-def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, **extra):
+def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, awaits=(), **extra):
     """Write a new batch. ``tasks`` are in an order that respects dependencies.
+    ``awaits`` names operations of other batches whose outputs they need.
 
     The first batch of a pool names its workers. Slurm workers have ``capacities``,
     known in full before the first job. A local run has an ``owner``.
@@ -139,11 +141,11 @@ def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, 
         extra["owner"] = _identity()
     if not addition:
         (folder / "entries").mkdir()
-    for part in ("claims", "results", "workers", "logs", "work"):
+    for part in ("claims", "results", "workers", "logs", "work", *(["supplies"] if awaits else [])):
         (folder / part).mkdir()
     # A list, because the order matters and JSON objects are written sorted.
     # Raise the format with any new setting, so a worker that would ignore it stops.
-    manifest = {"format": BATCH_FORMAT, "commands": tasks, "reuse": reuse, **extra}
+    manifest = {"format": BATCH_FORMAT, "commands": tasks, "reuse": reuse, "awaits": list(awaits), **extra}
     _publish(folder / "manifest.json", manifest)
     return folder
 
@@ -234,6 +236,26 @@ def _result(path, task, reusable):
         return {"status": "failed", "error": f"Damaged results/{path.name}: {exc}"}
 
 
+def damaged(result):
+    return result["status"] == "failed" and result["error"].startswith("Damaged results/")
+
+
+def supply(batch, number):
+    """What a batch got for an operation it awaits, or None before a worker wrote it down."""
+    path = Path(batch) / "supplies" / str(number)
+    try:
+        made = json.loads(path.read_bytes())
+        if made["status"] == "supplied" and all(re.fullmatch("[0-9a-f]{64}", d) for d in made["outputs"].values()):
+            return made
+        if made["status"] in DEAD and isinstance(made["error"], str):
+            return made
+    except FileNotFoundError:
+        return None
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return {"status": "unfinished", "error": f"Damaged supplies/{number}"}
+
+
 def _confirm_absent(path):
     """Probe only after all possible publishers have ended. Cached misses can lie.
 
@@ -254,13 +276,16 @@ def _confirm_absent(path):
 
 
 def results(batch, manifest=None, *, final=False):
-    """{task: result}. A command behind a failed one is reported as blocked."""
+    """{task: result}. A command behind a failed one is reported as blocked.
+
+    Includes what the batch got for the operations it awaits, once that is known.
+    """
     manifest = manifest or load(batch)
     tasks = manifest["tasks"]
     reusable = {r["run"]: r["outputs"] for r in manifest["reuse"].values()}
     directory = Path(batch) / "results"
     published = set(os.listdir(directory))
-    found = {}
+    found = {entry["name"]: made for i, entry in enumerate(manifest["awaits"]) if (made := supply(batch, i))}
     for index, (name, task) in enumerate(tasks.items()):
         if str(index) in published:
             try:
@@ -272,7 +297,7 @@ def results(batch, manifest=None, *, final=False):
             _confirm_absent(directory / str(index))
         for parent in sorted(_parents(task)):
             cause = found.get(parent, {})
-            if cause.get("status") in ("failed", "blocked"):
+            if cause.get("status") in DEAD:
                 found[name] = {"status": "blocked", "blocked_by": cause.get("blocked_by", parent)}
                 break
     return found
@@ -471,6 +496,8 @@ class _Queue:
     """One immutable plan, with its own dependency and claim namespace."""
 
     def __init__(self, worker, batch, manifest):
+        from . import supplies
+
         self.worker = worker
         self.batch = batch
         self.reuse = manifest["reuse"]
@@ -494,8 +521,15 @@ class _Queue:
                 self.children[parent].append(name)
             if not parents:
                 self._enqueue(name)
+        # Operations of other batches. Their outcome arrives like the result of a command here.
+        self.waits = {w.name: w for w in supplies.waits(worker.home, batch, manifest, worker.sources)}
+        self.supplied = 0
         self.digests = {}
         self.lock = threading.Lock()
+
+    @property
+    def unfinished(self):
+        return len(self.results) - self.supplied + len(self.blocked) < len(self.tasks)
 
     def _enqueue(self, name):
         # If one request cannot fit now, neither can the rest of its queue.
@@ -516,13 +550,22 @@ class _Queue:
                 except (IsADirectoryError, FileNotFoundError):
                     continue  # another worker probing a lost supplier
                 self._accept(self.names[int(entry.name)], result)
+        for name, wait in list(self.waits.items()):
+            try:
+                made = wait.settle(self.worker._ended)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue  # delayed or moving files of another pool
+            if made:
+                del self.waits[name]
+                self.supplied += 1
+                self._accept(name, made)
 
     def _accept(self, name, result):
         if name in self.results:
             return
         self.results[name] = result
         self.elsewhere.pop(name, None)
-        if result["status"] == "failed":
+        if result["status"] in DEAD:
             todo = [name]
             while todo:
                 for child in self.children[todo.pop()]:
@@ -865,7 +908,11 @@ class _Queue:
 class Worker(_Queue):
     def __init__(self, batch, *, cores=None, memory=None, gpus=None, nodes=1, walltime=None, slot=None):
         self.batch = Path(batch)
-        self.blobs = Blobs(self.batch.parent.parent / "blobs")
+        self.home = self.batch.parent.parent
+        self.blobs = Blobs(self.home / "blobs")
+        self.sources = {}  # batches that others here wait for
+        self.checks = {}  # {pool elsewhere: when to look at its workers again}
+        self.queries = {}  # {pool elsewhere: when to ask Slurm about it}
         manifest = load(batch)
         allowed = sorted(os.sched_getaffinity(0))
         if cores is not None and not 1 <= cores <= len(allowed):
@@ -955,6 +1002,27 @@ class Worker(_Queue):
                 active.add(slot)
         return active
 
+    def _ended(self, source):
+        """Whether another batch can no longer supply anything. Silence only triggers a read-only poll."""
+        if source.archived:
+            return True
+        now = time.monotonic()
+        if source.pool == self.batch.name:
+            source.final = True  # We treat a damaged result of our own pool as a failure at once.
+            return False
+        if now < self.checks.get(source.pool, 0):
+            return False
+        self.checks[source.pool] = now + min(5, LEASE / 4)
+
+        def ask(ids):
+            from . import slurm
+
+            if now >= self.queries.setdefault(source.pool, now + 3 * LEASE):
+                self.queries[source.pool] = now + LEASE
+                return slurm.Scheduler(ids, timeout=5)
+
+        return source.ended(ask)
+
     def _suppliers(self):
         """A missing supplier can still start. Silence only triggers a read-only poll."""
         from . import pools, slurm
@@ -990,21 +1058,33 @@ class Worker(_Queue):
         if not self.mixed:
             return bool(self.queues)
         suppliers = None
+        linked = any(queue.waits for queue in self.queues)
+        stalled = set()  # (batch, command) that nobody can run any more
+        behind = {}  # (batch, command) -> what it waits for in another batch of this pool, and if it fits here
         for queue in self.queues:
-            if not self.idle_seconds and not any(n not in queue.results and n not in queue.blocked and
-                       not missing(need, self.capacity) for n, need in queue.reservations.items()):
+            if not self.idle_seconds and not linked and not any(
+                    n not in queue.results and n not in queue.blocked and
+                    not missing(need, self.capacity) for n, need in queue.reservations.items()):
                 # A synchronous reuse may have unlocked another ready match.
                 if queue.ready:
                     return True
                 continue
-            stalled = set()
+            batch = queue.batch.name
             for name, need in queue.reservations.items():  # parents first
                 if name in queue.results or name in queue.blocked:
                     continue
-                if stalled and stalled.intersection(_parents(queue.tasks[name])):
-                    stalled.add(name)
+                parents = _parents(queue.tasks[name])
+                if any((batch, p) in stalled for p in parents):
+                    stalled.add((batch, name))
                     continue
-                if not missing(need, self.capacity):
+                fits = not missing(need, self.capacity)
+                sources = {(batch, p) for p in parents if (batch, p) in behind}
+                sources |= {(w.at["batch"], w.at["task"]) for p in parents
+                            if (w := queue.waits.get(p)) and w.at.get("pool") == self.batch.name}
+                if sources:
+                    behind[batch, name] = sources, fits
+                    continue
+                if fits:
                     return True
                 if queue.open_parents[name]:
                     continue
@@ -1020,8 +1100,12 @@ class Worker(_Queue):
                     _confirm_absent(queue.batch / "results" / str(queue.index[name]))
                 except Error:
                     return True  # a publication is still on its way
-                stalled.add(name)
-        return False
+                stalled.add((batch, name))
+        while more := {key for key, (sources, _) in behind.items() if sources & stalled}:
+            stalled |= more
+            for key in more:
+                del behind[key]
+        return any(fits for _, fits in behind.values())
 
     def _beat(self, count, **extra):
         path = self.batch / "workers" / self.id
@@ -1125,8 +1209,7 @@ class Worker(_Queue):
                                         turn = i + 1
                             if 0 < turn < len(self.queues):
                                 self.queues = self.queues[turn:] + self.queues[:turn]
-                            self.queues = [q for q in self.queues
-                                           if len(q.results) + len(q.blocked) < len(q.tasks)]
+                            self.queues = [q for q in self.queues if q.unfinished]
                             if running or failures or (not covered and self._needed()):
                                 idle_until = None
                             elif self.closed:
@@ -1207,8 +1290,9 @@ def work(batch, *, announce=None, **options):
     if worker.slot is None:
         # What an addition can count on in this run.
         _publish(worker.batch / "capacity.json", {**worker.total, "nodes": worker.nodes})
-    if worker.idle_seconds and announce:
-        announce(worker.batch.name, worker.idle_seconds)
+    if announce and (worker.idle_seconds or worker.waits):
+        announce(worker.batch.name, worker.idle_seconds,
+                 {name: wait.at["batch"] for name, wait in worker.waits.items()})
     worker.work()
 
 

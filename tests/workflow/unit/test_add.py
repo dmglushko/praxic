@@ -257,8 +257,8 @@ engine.work(sys.argv[1], cores=1)
         part = s.add(pool, "o1", "o2")["batch"]
         self.assertEqual(s.add(pool, "o2")["batch"], part)
         s.add(pool, "o3", fresh=True)
-        with self.assertRaisesRegex(Error, "collect"):
-            s.add(pool, "child")
+        # The present result is good enough to start with, but a repeat may replace it.
+        self.assertIn("computing again", str(s.add(pool, "child")["warnings"]))
         s.value("w2.n", 5)
         with self.assertRaisesRegex(Error, "different"):
             s.add(pool, "o2")
