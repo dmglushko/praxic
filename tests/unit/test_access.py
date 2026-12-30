@@ -1,5 +1,6 @@
 """Questions a researcher can ask without first learning the result names."""
 
+import hashlib
 import io
 import json
 import shlex
@@ -30,6 +31,45 @@ class AccessCase(StudyCase):
 
 
 class Names(AccessCase):
+    def test_check_counts_names_and_verify_counts_unique_content(self):
+        self.study.value("first", 7)
+        self.study.value("second", 7)
+        self.assertEqual(self.report("check")["counts"], {"current": 2})
+        self.assertEqual(self.report("verify")["checked"], 1)
+        self.assertIn("2 data names", self.cli("check"))
+        self.assertIn("1 distinct stored copy", self.cli("verify"))
+
+    def test_check_compares_the_written_claim_text_even_with_a_lean_statement(self):
+        s = self.study
+        s.claim("fact", "One is positive.", lean="0 < 1")
+        report = s.save("out", ["fact"])
+        self.assertEqual((self.root / "out/fact").read_bytes(), s.read("fact"))
+        self.assertEqual(s.save("out", ["fact"], check=True)["differ"], [])
+        self.assertEqual(report["digests"]["fact"], hashlib.sha256(s.read("fact")).hexdigest())
+        self.assertNotEqual(report["digests"]["fact"], s.show("fact")["digest"])
+
+    def test_save_reports_expected_hashes_with_source_suffixes_and_explicit_names(self):
+        s = self.study
+        self.write("input.txt", "ab")
+        s.file("source", "input.txt")
+        self.upper("source", "result")
+        s.run()
+        names = {"source": None, "result": "alias"}
+        saved = s.save("out", names)
+        expected = {"source": hashlib.sha256(b"ab").hexdigest(),
+                    "result": hashlib.sha256(b"AB").hexdigest()}
+        self.assertEqual(saved["files"], {"source": "source.txt", "result": "alias"})
+        self.assertEqual(saved["digests"], expected)
+        self.write("out/alias", "different")
+        (self.root / "out/source.txt").unlink()
+        checked = self.report("save", "out", "--check", "source=source.txt", "result=alias", code=1)
+        self.assertEqual(checked["files"], saved["files"])
+        self.assertEqual(checked["digests"], expected)
+        self.assertEqual((checked["differ"], checked["missing"]), (["result"], ["source"]))
+        self.assertEqual((self.root / "out/alias").read_text(), "different")
+        self.assertFalse((self.root / "out/source.txt").exists())
+        self.assertEqual(self.report("save", "other", "source")["files"], {"source": "source"})
+
     def test_one_result_and_a_template_with_the_same_name_as_the_operation(self):
         s = self.study
         s.template("count", "cp {x:path} {n}", outputs=["n"])

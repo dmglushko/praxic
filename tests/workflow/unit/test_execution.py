@@ -36,7 +36,7 @@ class Audit(EngineCase):
         s = self.study
         s.template("gpu", "cp {x:path} {o}", outputs=["o"], resources={"gpus": 1})
         s.use("gpu", inputs={"x": "o0"}, name="bench")
-        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="0"):
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES=self.root.name):
             self.assertTrue(s.run()["current"])
         s.value("w0.n", 2)
         with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="-1"):

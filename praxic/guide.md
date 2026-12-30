@@ -1,7 +1,7 @@
 # Guide
 
 `praxic guide` prints this page and `praxic COMMAND --help` lists options.
-Commands print short text, or complete JSON with `praxic --json COMMAND`.
+Use full option names. Get complete JSON with `praxic --json COMMAND`.
 Python mirrors the CLI via `praxic.open_study(directory)`.
 Inspect `praxic.Study.public_methods` for the supported Python calls. Other
 attributes such as `records`, `bind` and `producer` are internal.
@@ -37,11 +37,12 @@ A **template** defines how to run a command; `praxic use` binds it to specific
 data to create an operation.
 - `name=data` references existing data.
 - `name:=json` creates inline data (quote strings for the shell, e.g.
-  `-i 'device:="RTX 3050"'`). In Python, plain strings name existing data; wrap
-  literal text in `praxic.Text("RTX 3050")`.
+  `-i 'device:="RTX 3050"'`). In Python `use` and `clone` take a data name
+  or `praxic.Text("RTX 3050")` for literal text. `study.value("device", "RTX 3050")`
+  stores the string directly. `study.read("device")` returns bytes.
 - To share a setting across operations, name it once (`praxic value threads 4`
   or `praxic file`) so changing it marks downstream results out of date.
-- Redeclaring a name replaces it, so a study script can be rerun. Praxic
+- Give operations and data distinct names. Redeclare them to make changes. Praxic
   refuses to add an input to a template already in use; give the new template
   (and operation `--name`, if set) a fresh name instead of silently altering
   existing operations.
@@ -83,10 +84,10 @@ reruns unless the program actually cares about the name:
   for the program's own directories.
 - **Folders of inputs:** end the port name with `/` (`{parts/:path}`), then
   bind members with `-i parts/a.csv=DATA` (in Python: `{"parts/": {"a.csv": "DATA"}}`).
-  Member names are visible to the program and count for reuse.
+  The path is `parts`. Member names count for reuse. See `show OPERATION`.
 - **Repeated measurements:** Praxic reuses identical runs. To keep repeats
-  distinct, add an unused input `-i repeat=` to the template and pass
-  `repeat:=1`, `repeat:=2`, etc.
+  distinct, put `-i repeat=` (Python `inputs={"repeat": None}`) on the template.
+  Bind `repeat:=1`, `repeat:=2`, etc. The command never sees it.
 
 ## How commands run
 
@@ -105,12 +106,15 @@ reruns unless the program actually cares about the name:
   capture secrets**). Installed libraries and absolute paths are not tracked
   and appear under `environment_not_declared` in traces.
 - **Resources:** reserve with `-r cores=`, `memory=` (MiB), `gpus=`, `nodes=`,
-  `ranks=` (per node), and `seconds=` (default 3600). `-r cores=threads` reads
+  `ranks=` (per node), and `seconds=` (timeout, default 3600). `-r cores=threads` reads
   a whole number from an input. Changing `cores`, `gpus`, `nodes`, or `ranks`
   invalidates results because the program can observe them; memory and time
-  limits do not. Local runs only see GPUs explicitly offered via
-  `CUDA_VISIBLE_DEVICES`. Your local runs share these devices across studies:
-  while one is busy, its operation stays queued and CPU work continues.
+  limits do not. Among ready operations workers prefer longer limits, then
+  larger requests. Ties follow readiness, then target order. In mixed pools
+  GPU work takes priority over CPU work another kind can run. Small additions
+  can delay a wide request indefinitely. Pause additions to let cores free up.
+  Local commands see only their assigned CPUs. Runs share GPUs offered through
+  `CUDA_VISIBLE_DEVICES` across studies. CPU work continues when GPUs are busy.
 - **MPI:** several ranks start through `srun` on Slurm. On one machine without
   Slurm they need `mpiexec` and `taskset` on the search path. Let one rank
   write each output.
@@ -147,54 +151,54 @@ preserve the exact build graph.
 
 ## Check, trace, and compare
 
-An operation name selects all its outputs. For a single file or one side of a
-comparison, choose one if there are several. Data names take precedence.
+An operation name selects all its outputs for `run` or `trace`. Reusing one
+file can leave a sibling log unrun. Request both by naming the operation.
+For a single file or one side of a comparison, choose one output.
+Data names take precedence over template names.
 Use explicit data names to drop bytes or withdraw or restore data.
 
-- `praxic check [NAMES...]` compares results against current inputs without
-  running anything (exits 1 for states other than `current` or `assumed`).
-  Use `--levels N` to limit depth, e.g. `--levels 1` for immediate inputs.
-  States include `current`, `assumed` (unsupported claim), `not run`,
-  `out of date`, `waiting` (upstream not current), `needs review` (judgment
-  evidence changed), `withdrawn`, `unsupported` and `missing`.
-- `praxic plan [NAMES...]` previews what would run and each command's work
-  files without executing anything.
-- `praxic run [NAMES...]` updates what is needed, reusing matching earlier
-  runs. If a rerun produces identical bytes, downstream steps are skipped. Use
-  `--fresh` to force a repeat.
-- `praxic clone OP -i ... -o ...` duplicates an operation with changed inputs
-  (inline values are copied and named inputs stay shared). `praxic compare A B`
-  shows which inputs differ.
-- `praxic trace NAME` traces back to assumptions. In the rod example,
-  `praxic trace converge --levels 1` shows what made `convergence` and its
-  immediate inputs. Use `--levels 2` to see what made those inputs too.
-  A limited trace checks freshness only to that depth.
-- `praxic affects NAME` shows what a change would touch. Walk one step forward
-  with `praxic affects rod --levels 1`. The limit selects which results to
-  show. A longer path can still explain why a result's value may change.
-- `praxic assumptions` lists all study assumptions. `praxic withdraw NAME "reason"`
-  marks data invalid and `praxic restore NAME` undoes it. `praxic remove NAME`
-  deletes an unused declaration. Use `remove --template NAME` to retire a
-  template for new operations.
-- `praxic show RESULT` includes the command that actually ran, digests and
-  cluster job IDs. JSON `run.argv` is null for older commands without that
-  record. `show OPERATION` describes the **current** declaration.
-  `show converge` shows both the template and operation when names overlap.
-  Use `show --operation converge` or `show --template converge` to pick one.
-- After local work or Slurm collection, `status`, `check` and `show` flag a
-  failed last attempt and point to its log when one exists. A successful
-  retry clears the flag. Changed inputs or declarations hide it. A failed
-  `--fresh` repeat can leave an earlier result current, so check the
-  separate `failures` in JSON `check` or `last_failure` in `show`.
-  The flag follows the bytes passed to the command even when an input
-  needs review. If a log is missing, use the batch ID to find its report.
-- `praxic list` lists names. `praxic view graph.html` exports an interactive graph.
+- `praxic verify` checks distinct stored copies and looks for missing sources.
+  `praxic check [NAMES...]` counts data names. Exit 0 means all are
+  `current` or `assumed` (a claim without support). Exit 1 means at least
+  one is missing, withdrawn, unsupported, waiting on inputs, out of date,
+  needs review or has no result (`failed`, `blocked` or `not run`).
+  A current table can still contain bad scores. To require an empty flags
+  file, run a validator such as `sh -c 'test ! -s {flags:path} && touch {ok}'`.
+  Bind its `ok` output as a required input of the final report.
+- `praxic plan [NAMES...]` previews commands and work files from collected
+  results. JSON `run` can include work already in `pending`. Check
+  `unknown_pools` when files cannot establish worker status. A real run
+  can skip downstream work if reruns give identical bytes.
+  `--fresh` requires names and repeats their producers for **all** outputs.
+- `status`, `check`, `plan`, `list`, `show` and `trace` distinguish pending work,
+  failures with logs and blocked steps with a remaining failed ancestor.
+  An earlier result can stay current after a failed repeat. Collect a
+  successful retry to clear the mark. Changed inputs or declarations hide
+  it. Pending work matches by name. In Python, `study.show(name)` keeps
+  result freshness in `state`. Look for `last_outcome` and `last_failure`
+  or `last_blocked` for the collected attempt. If a parent failed again,
+  `last_blocked.cause_batch` identifies that retry.
+- `praxic show RESULT` gives job details and the command that ran (JSON
+  `run.argv`, null if unrecorded). JSON `run.input_digests` gives full input
+  hashes from that run. Use `study.show(name)["digest"]` for the stored datum
+  and `show OPERATION` for today's declaration.
+  Use `--operation` or `--template` to disambiguate.
+- `praxic clone OP -i ... -o ...` copies inline values and shares named inputs.
+  `praxic compare A B` shows which inputs differ.
+- `trace NAME` follows inputs back to assumptions. Limit `trace` or `check`
+  to immediate inputs with `--levels 1`, including for freshness. For
+  `affects NAME`, the limit only controls which downstream results appear.
+- `assumptions` lists assumptions. `withdraw NAME "reason"` invalidates data
+  until `restore NAME`. Use `remove NAME` for unused declarations and
+  `remove --template NAME` to retire a template for new operations.
+- `praxic view graph.html` exports an interactive graph.
 - Freeze any notes or predictions declared as inputs so later edits do not
   invalidate earlier runs.
 
 ### Find results and compare a sweep
 
 ```bash
+praxic list --state pending     # includes finished work awaiting collection
 praxic list --state 'out of date'
 praxic list --template solve --input panels=160 --name 'solution-*'
 praxic list --template solve --table --field solution:/rise/1
@@ -202,7 +206,9 @@ praxic --json list --template solve --table
 praxic list --template solve --csv --field timing:/seconds
 ```
 
-Filters combine. `--name` matches a data or operation name using shell patterns.
+Filters combine. Use `--state` for freshness, `failed`, `blocked`, `queued`,
+`running` or `pending`. Tables include `last_outcome` for failed or blocked work.
+`--name` matches a data or operation name using shell patterns.
 Use `--input PORT=TEXT` once per port. It compares current input contents,
 including a claim's Lean statement, removing a final line ending for value
 arguments. In Python use
@@ -289,27 +295,34 @@ both commands. Export once with your choice, then run `prove` again.
 ## Slurm
 
 ```bash
-praxic submit --jobs 4 --minutes 120 --partition compute
+praxic submit --dry-run --jobs 1 --cores 4 --memory 8192 --minutes 120 --partition compute
+# Check the request, then repeat without --dry-run to submit.
 praxic collect
 ```
 
-`submit` reserves operations on the login host before talking to Slurm so
-concurrent clients cannot duplicate work, and each worker job pulls operations
-until none remain (stopping one minute before the time limit). Save the batch
-ID, check it with `praxic --json collect BATCH`, or stop it with
-`praxic cancel BATCH`. Spares stay for compatible
-work so they can take over if another worker dies. That uses
-allocation, so request fewer jobs for a long tail of work. An operation whose
-workers vanish three times is reported as failed. Clean stops do not count.
+`--dry-run` (Python `dry_run=True`) shows allocations and `sbatch` commands
+from collected results without reserving work or contacting Slurm. This
+job fits four independent one-core operations of 2048 MiB each.
 
-- Exit codes: `0` = all reported batches succeeded; `1` = still running or has
-  `failed`, `blocked`, or `unfinished` operations; `2` = command error.
-  Always check `failed`, `blocked`, and `unfinished` even when Slurm reports
-  `COMPLETED`.
-- `praxic status`, also from another terminal, counts the work of local and
-  Slurm batches and names failed operations. `--json` lists each operation as
-  `queued`, `running`, `finished`, `failed`, `blocked` or `unfinished`. It only
-  reads files. `collect` also asks Slurm and imports finished results.
+Real submission collects first and may skip or refuse work. It reserves
+operations before calling Slurm. Save the ID for `praxic --json collect POOL`.
+Workers stop one minute before walltime, even during a longer command.
+Spares stay for compatible work in case another worker dies, at the cost
+of the allocation. Three vanished workers fail an operation. Clean stops
+do not count. Jobs use `--no-requeue`
+and wait up to five seconds for startup files. After a lost worker, collect
+and resubmit unfinished targets.
+
+- `collect POOL` exits `0` once workers have stopped and **all operations,
+  including additions**, succeeded without `worker_conflicts`. If two workers
+  shared a single-use slot, check the logs before using timings. Exit `1` means
+  running or unsuccessful, `2` a command error. While running, `unfinished`
+  includes queued and running steps. Check `succeeded` even if Slurm says `COMPLETED`.
+- `praxic --json status` samples files. Its counts can span several moments.
+  For concurrency, compare `run.started` and `run.seconds` on the same host.
+  `collect` polls Slurm and imports results. `jobs` lists live jobs. In the
+  archive check `job_ids`, `job_outcomes` and `unfinished`. A job can fail
+  before any command starts, leaving `failed` empty.
 - Finished and failed batches, also local ones, archive full logs and
   `report.json` under `.praxic/history/BATCH`. For failures, `logs` names the
   files and `executions` has the exit status, timing and host. For successful
@@ -317,21 +330,30 @@ workers vanish three times is reported as failed. Clean stops do not count.
 - `run` and `submit` auto-collect and stop once for a new failure or an
   uncertain submission. With targets, only problems those targets depend on
   stop them. Others give a warning until you `collect` them.
-- Cancellation works locally and on Slurm. Poll until the batch ends.
+- `praxic cancel BATCH` stops local or Slurm work. Poll until the batch ends.
   Finished results are kept.
 - A damaged result file is reported as a failure and stays in the archive.
   Close and collect the pool, then rerun that operation.
-- The study directory must be on shared storage visible at the same path on
-  compute nodes. Use one login host per study.
+- Compute nodes need the same shared path. **Change a study from one host at
+  a time.** Locks may be local. Manage a `run` on the host that started it,
+  even inside an allocation. Elsewhere use `status` or
+  `praxic.open_study(".", read_only=True)`. Remote progress can lag.
+- `running: true` includes workers whose end is unknown. Check `warnings`
+  and Slurm `workers[].lifetime`. Each job needs a terminal scheduler state
+  or a single-use worker exit. A live process or active scheduler state
+  keeps the pool open. Only after independently
+  verifying **every** worker stopped, use `collect POOL --confirm-ended`.
+  This can archive a live pool. Wait for missing files. If you deliberately
+  moved a stopped pool aside, confirm **the moved pool's ID** to release
+  its reservation without importing results (exit `1`).
 - By default each job requests one task per node with enough cores, GPUs, and host memory
   for the largest operation (default 2048 MiB/CPU). Pass `--cores`, `--memory`
   (MiB per node), or `--extra=--exclusive` to `submit`. Multi-rank/node
   templates launch via `srun` (`cores` is per rank, `ranks` per node).
-- **GPU comparisons:** pass `--partition` directly to `submit` (never in
-  `--extra`) so Praxic can warn if a reused result came from another partition.
-  Declare hardware expectations as inputs and verify the actual device inside
-  the benchmark; use `submit RESULT --fresh --partition QUEUE` for deliberate
-  repeats.
+- **GPU comparisons.** Pass `--partition` directly so Praxic can check requested
+  GPU results and worker reuse. CPU readers skip warnings for earlier inputs.
+  Declare the expected device, verify it inside the benchmark and repeat with
+  `submit RESULT --fresh --partition QUEUE`.
 
 ### Mix CPU and GPU jobs
 
@@ -403,28 +425,47 @@ terminal. In Python, use `study.submit(..., idle_seconds=120)["pool"]`,
 - `add` answers `already queued` for a repeated request and `current` if
   nothing needs running. Each operation must fit a live or pending job.
   Retry if a worker left during admission.
-- In `collect POOL`, each addition has its own report under `additions`. Use
-  `collect POOL.1` for one of them. If the jobs end early, it lists what is
-  `unfinished`. Submit those targets again.
+- With additions, `collect POOL` gives `pool_counts` across all batches.
+  A retry counts separately. Lists cover the initial batch. See `additions`
+  or `collect POOL.1` for each added batch. Resubmit `unfinished` targets
+  after workers stop.
 
-### Collect, check and save in one process
+### Keep a pool or collector running after an agent exits
 
-To avoid slow repeated CLI startups on shared storage, open the study once in
-Python:
+A session can take `tmux` and `nohup` with it. Where user services are
+available, save this as `collect.py` on the same host. Adjust the names.
 
 ```python
-import sys, praxic
+import sys, time, praxic
 
 with praxic.open_study(".") as study:
-    reports = study.collect(sys.argv[1])
-    if any(b["running"] or b["failed"] or b["blocked"] or b["unfinished"] for b in reports.values()):
-        raise SystemExit(reports)
+    pool = sys.argv[1]
+    while (report := study.collect(pool)[pool])["running"]:
+        time.sleep(30)
+    if not report["succeeded"]:
+        for batch, part in {pool: report, **report.get("additions", {})}.items():
+            print(batch, part["failed"], part["blocked"], part["unfinished"])
+        raise SystemExit(f"Inspect praxic collect {pool}")
     names = ["summary.json", "plot"]
     check = study.check(*names)
     if not check["current"]:
         raise SystemExit(check["problems"])
     print(study.save("results", names)["folder"])
 ```
+
+From the study root, with the right Python environment active, run
+
+```bash
+unit=praxic-collect-$POOL
+systemd-run --user --unit="$unit" --working-directory="$PWD" --setenv=PATH \
+    "$(command -v python3)" collect.py "$POOL"
+journalctl --user -u "$unit"
+```
+
+For a local pool use a different unit name and replace the Python command
+with `"$(command -v praxic)" run coarse`. Pass GPU settings explicitly.
+Check the service before retrying a launch. A pool can take time to appear
+in `status`. Surviving logout requires the user manager to stay running.
 
 ### Revising a memory request
 
@@ -437,12 +478,12 @@ before submitting.
   **same name** and updated `-r memory` (existing operations inherit it; no
   need to repeat `use`). Check with `praxic show OPERATION` (or
   `study.template_spec("name")["resources"]` in Python).
-- **Uncertain submissions:** if `submit` was interrupted or `sbatch` printed
-  ambiguous output, Praxic keeps the batch `unconfirmed` rather than guessing
-  and risking duplicate cluster jobs. Check the job name in `squeue` / `sacct`,
-  retry `collect`, and only once you are certain no job can still run, release
-  the reservation with `praxic collect BATCH --confirm-ended`. This also
-  overrides accounting that still says `RUNNING` after a job has left the queue.
+- A definite refusal, such as an invalid QoS, ends that request. `collect POOL`
+  keeps `submission_error`. Earlier accepted jobs can still be active.
+- After an interruption or ambiguous reply, look up the `unconfirmed` name
+  in `squeue` and `sacct`, then retry `collect`. If no job can still run,
+  `praxic collect POOL --confirm-ended` overrides missing or stale accounting.
+  A live queue entry or local process still blocks it.
 
 ### Using modules
 
@@ -464,25 +505,37 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
 - In Python, finish `with study.edit():` before calling `run`, `submit`, `add`,
   `close_pool`, `collect`, `cancel`, `clean`, or `drop`, because a database rollback cannot
   undo filesystem changes or cluster jobs.
-- `praxic path NAME` prints the path to a checked copy (useful for sampling
-  large files with `head`).
-- `praxic save DIR NAMES...` exports results next to a report (`plot=fig.png`
-  renames on export). Relative folders start at the study directory. `--check`
-  (or `check=True` in Python) only verifies existing files and writes nothing.
+- `praxic path NAME` prints a checked file path. Python returns a string.
+  Use `open(study.path(name))` or `pathlib.Path(study.path(name))`.
+- `praxic save DIR origin` writes `DIR/origin` relative to the study.
+  Python `study.save("out", ["origin"])` can add a suffix like `.sha256`.
+  Choose `origin=label` or `{"origin": "label"}` for an exact filename.
+  JSON `files` and `digests` map data names to filenames and expected
+  SHA-256 hashes of the exported bytes. `--check`
+  (`check=True`) verifies without writing. Matching files can still be stale.
 
 ## Hand over and combine
 
-Collect all jobs first, then copy the study directory (`.praxic/` plus all
-declared source files; keep external sources at relative paths so they travel
-together). At the destination, run:
+**Close and collect every pool with the old version before switching**,
+even within format 6. A first listing can miss an older pool that has
+no recorded ID. Stop edits and new work in all studies, including nested
+ones. Keep both versions installed separately.
 
-```bash
-praxic verify && praxic check
-```
+1. On the original host, use the submitting version. Save `--json status`
+   and job receipts. Close open pools and wait. Verify each ID with `squeue`
+   and `sacct`, or check local launcher and runner exits. Older jobs can
+   restart. Avoid `--confirm-ended` just to upgrade.
+2. Save `--json collect POOL` for each pool. Review failed, blocked and
+   unfinished work in the base and **each addition**. Run `--json collect`
+   for notices. Check `status` for active, unreadable or unresolved pools.
+3. Once clear, back up the entire study including `.praxic/` and sources at
+   relative paths. Keep the backup and old executable.
+4. Compare old and new `status`, `check`, `verify`, `plan`, a sample `trace`
+   and named archive reports. Test the new version on a separate copy before
+   switching. Use `collect ID` for old failures. Upgrading does not rebuild
+   the failure history used by `check`.
 
-Both work read-only: `verify` checks stored bytes and flags missing sources,
-while `check` verifies that results still match current inputs.
-
-To build on another study, run `praxic import ../other-study prefix`. This
-copies it under `prefix/` so your conclusions depend on it and re-importing
-propagates updates and withdrawals.
+`praxic import upstream base` copies the graph under `base/`. Import again
+to propagate changes and withdrawals. Source files stay in place. To move
+the combined study, preserve paths such as `upstream/inputs/source.py`.
+The imported graph needs no second copy of `upstream/.praxic` for checks.

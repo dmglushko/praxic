@@ -12,6 +12,7 @@ promise to the other modules lives next to their code, along with their goals
 | `workflow/engine.py` | Workers, and the files of a batch |
 | `workflow/runner.py` | Launch commands and stop them if their worker dies |
 | `workflow/batches.py` | The life of a batch: reservation, collection, archive and reports |
+| `workflow/pools.py` | Decides whether each planned worker is alive, ended or unknown |
 | `workflow/failures.py` | Last collected failures and where their logs are |
 | `workflow/slurm.py` | Starts workers with `sbatch` and finds their jobs again |
 | `lean.py`, `Inspect.lean` | Results into Lean, theorems into the graph |
@@ -92,7 +93,10 @@ receive resources on the previous pass. A spare starts its idle timer when no qu
 still needs it. A deadline or job stop can end that wait at any
 point. All directories stay in place until the pool ends.
 
-Workers group ready commands by resource request. A full worker skips the
+After choosing reusable commands, pass each named target's position back to
+its prerequisites. Stable ordering by earliest target keeps parents before
+children. Workers group ready commands by resource request and try longer
+limits and larger reservations first within each pass. A full worker skips the
 queue, and a request that cannot fit for now lets it skip that entire group.
 Completion wakes the scheduler. It polls shared files for other workers,
 cancellation and lost claims. Results are flushed to disk before publication.
@@ -129,16 +133,39 @@ one manifest and one listing of results per selected batch. The graph binds
 them in one transaction. When two results fit equally well the later graph
 record wins, even on a repeated poll of an older batch. Status reads the
 same publications and worker claims without importing or querying Slurm.
+Both readers list claims across a pool before reading its first result.
+This keeps a later start from joining an earlier count during a slow
+result scan. Delayed visibility and shared commands still make these
+operation counts unsuitable for measuring concurrency.
 
 On the submitting host, a file lock in the study covers changes to the set of
-batches. A submitter locks its manifest before releasing the study lock.
+batches. Under that lock, clients combine visible manifests with the IDs
+in `.praxic/active-pools.json`. Register each pool after publishing its
+manifest and before starting any worker or calling Slurm. Remove the ID
+after the archive rename. A collector interrupted between those steps
+leaves a named archive that the next client can check directly. Without
+either manifest or archive, block changes and report the gap. Explicit
+confirmation of the missing ID can release it after a queue check where
+available and an exclusive probe of the missing directory. No result or
+archive is synthesized. Workers never read or write this list.
+
+A submitter locks its manifest before releasing the study lock.
 While it waits for Slurm, collectors may import results but cannot recover
 IDs or archive that batch. Process exit releases the manifest lock. A local launcher
-registers its PID and Linux process start time before releasing the lock
-and reacquires the lock to import. A runner still cleaning up after a dead
+publishes its host, PID and Linux process start time in the manifest
+and reacquires the lock to mark the run `ended` and import. If import
+fails, the same process can collect again. A runner still cleaning up after a dead
 worker keeps the batch active. Collection checks again after up to 250 ms.
-An exited process no longer owns its batch, even before its parent reaps
-it or after the kernel reuses its PID.
+An exited process on this host no longer owns its batch, even before its
+parent reaps it or after the kernel reuses its PID. For a local pool on
+another host, the launcher stays visible through the final archive rename.
+A foreign or unknown owner blocks edits and batch changes until the owner
+finishes or a caller explicitly confirms the pool ended. Without an
+owner in the manifest, check Slurm registration and launcher or worker identity.
+An empty listing cannot establish that a local pool ended.
+The modification time of a remote heartbeat informs progress only. It
+cannot justify archiving a pool. This check cannot serialize writers on
+different hosts that have yet to publish their presence.
 Workers never need this lock. Once submission is settled, the collector
 commits the graph before replacing each batch's `imported.json`. This
 snapshot contains the cumulative report and the operation names that
@@ -148,9 +175,16 @@ into the report. An interrupted update can repeat the import safely.
 The batch directory name in each run origin distinguishes successive
 runs of the same operation.
 
-For Slurm, format 6 records a capacity per planned job in `capacity.json`.
-Each job script selects a slot by index. The heartbeat carries that slot,
-so a job can start before its ID arrives. A fit uses cores times ranks,
+For Slurm, format 6 publishes a capacity per planned job in `capacity.json`
+before the manifest. This fixes the slot count even if `jobs.json` lags.
+New slots record `requeue: false` and `exclusive_start: true`. Before
+registering, the worker claims `started-N` with a single `os.mkdir`.
+The new script argument `--claim-slot` stops workers that lack this
+guard. The capacity field describes the script for collectors.
+Only an existing marker proves a replay. Conflicting registrations
+prevent additions and count as a pool failure even if all outputs exist.
+The heartbeat carries the slot, so a job can start
+before its ID arrives. A fit uses cores times ranks,
 memory and GPUs per node, plus the node count. Submission, additions
 and dispatch use the same test. A local run has one measured capacity.
 
@@ -161,23 +195,26 @@ After a crash, a missing ID keeps the batch open. Collection takes one
 queue snapshot for all selected batches before moving any of them and
 consults accounting for unresolved names and known IDs missing from the
 queue. Array elements and heterogeneous components share the parent ID.
-An active accounting record keeps its reservation unless the researcher
-confirms the job has ended. A visible queue entry always keeps it.
-After a definite refusal partway through a batch, `refused.json` keeps
-the request for the final report without reserving another job.
-For mixed pools the login host records ended or unattempted slots in
-`ended.json` during collection or admission. A missing reply keeps its
-slot possible for existing work but cannot supply capacity for additions.
-A requeue can give one slot several heartbeats. Track changes per worker
-ID. Any advancing heartbeat keeps that slot present. A finished or
-timed-out job cannot supply additions. After interruption only a live
-queue entry can establish a restart. Accounting alone cannot. After three
-leases without submission progress, a worker waiting
-for a missing supplier can read `squeue` once per lease with a five-second
-timeout. Pending jobs stay possible. If Slurm still says RUNNING, allow
-ten minutes of silence for node loss detection and requeue before
-discounting a previously observed slot. Only login clients register
-job IDs, resolve lost replies and archive results.
+A definite refusal records its request and diagnostic in `refused.json`,
+ending that slot and those never attempted. Earlier jobs keep their IDs.
+
+Status, controls, collection and waiting workers use the same test for
+each slot. An identified worker exit, a verified local process exit, a
+terminal job state or explicit confirmation can end it. An active queue
+entry or local process wins even after a previous worker signed off.
+Nonterminal accounting also keeps the pool alive, but cannot establish
+spare capacity and can be overridden after independent verification.
+Missing IDs, failed polls and silence leave the outcome unknown. A slot
+with unknown status keeps its reservation and may still supply existing
+work. Only known available capacity accepts additions. Status reads files
+only. Collection checks the queue before it can archive all slots together.
+
+In mixed pools the login client remembers terminal Slurm states in
+`ended.json`. Older format 6 slots lack `exclusive_start` and may restart. Only a fresh terminal
+Slurm state or explicit confirmation settles a submitted job there.
+Waiting workers check the scheduler after three leases, at most once
+per lease with a five-second timeout per call.
+Only login clients register job IDs, resolve lost replies and archive results.
 
 Collection writes the final report, including each addition's own report,
 and renames an ended pool into `.praxic/history`. Looking up its ID reads
@@ -199,9 +236,14 @@ After importing a batch and before releasing operations for another attempt,
 the collector updates `.praxic/last-failures.json` under the same lock.
 It only considers newly collected commands. Later polls of an open pool
 cannot reinstate an earlier failure after a successful retry. The index
-stores a digest of the declaration at submission, the inputs that reached
-the worker and paths relative to the batch. Reads check these against the
-graph and locate the logs in an active or archived pool. Nothing in the
+stores a digest of the declaration at submission, available input digests
+and paths relative to the batch. A blocked entry names a failed ancestor
+in `blocked_by` in place of an error. Format 6 manifests now include a
+declaration digest on twins too. Reads follow missing inputs through the
+current graph to a matching failure. If a parent failed again, reports
+keep the blocked attempt's batch and give the newer failure's `cause_batch`.
+A twin with all inputs available shared the failed command in its own batch. Logs can move
+from an active pool to its archive. Nothing in the
 index participates in planning, freshness or delivery of notices.
 
 A final Slurm collection checks each apparently missing result with an

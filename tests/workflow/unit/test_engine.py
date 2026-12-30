@@ -35,9 +35,9 @@ class Workers(EngineCase):
             self.assertIn("CUDA_VISIBLE_DEVICES=0 praxic run", self.study.run()["failed"]["w0"]["error"])
             os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
             self.assertIn("w0", self.study.run()["failed"])
-            os.environ["CUDA_VISIBLE_DEVICES"] = "2"
+            os.environ["CUDA_VISIBLE_DEVICES"] = self.root.name
             self.assertTrue(self.study.run()["current"])
-            self.assertEqual(self.study.read("o0"), b"2\n")
+            self.assertEqual(self.study.read("o0"), f"{self.root.name}\n".encode())
 
     def test_commands_keep_to_their_cores(self):
         gate = self.root / "gate"
@@ -470,6 +470,8 @@ class Slurm(SlurmCase):
         self.commands("sleep 30; true > {o}", 1)
         sent = self.study.submit()
         self.study.cancel(sent["batch"])
+        # Cancellation may precede the very first worker heartbeat.
+        self.script("sacct", "echo '1|job|CANCELLED'")
         report = self.finish(sent["batch"])
         self.assertEqual(report["unfinished"], ["w0"])
         self.assertEqual(self.study.plan()["run"], ["w0"])
@@ -489,10 +491,8 @@ class Slurm(SlurmCase):
             self.study.submit(cores=2)
         self.assertEqual(engine.batches(self.study.home), [])
 
-    def test_a_refused_job_leaves_nothing_behind(self):
-        # These five controller replies refuse the request before accepting a
-        # job. A mistyped partition should not require manual recovery. Other
-        # errors, including site memory messages, keep the reservation.
+    def test_a_refused_job_leaves_no_reservation(self):
+        # A mistyped partition should not require manual recovery.
         self.commands("true > {o}", 1)
         for reply in (
             "sbatch: error: No such partition",
@@ -501,6 +501,7 @@ class Slurm(SlurmCase):
             "sbatch: error: Batch job submission failed: Invalid partition name specified",
             "sbatch: unrecognized option '--brief'",
             "sbatch: error: Batch job submission failed: Invalid account or account/partition combination specified",
+            "sbatch: error: Batch job submission failed: Memory required by task is not available",
             "sbatch: error: Batch job submission failed: Job size specification needs to be provided",
             "sbatch: error: This job submission doesn't specify the number of tasks. Specify '--ntasks=<ntasks>'.\n"
             "sbatch: error: This job submission doesn't specify the amount of memory per-cpu (or per-gpu). "
@@ -513,10 +514,13 @@ class Slurm(SlurmCase):
                     with self.assertRaises(Error) as issue:
                         self.study.submit(cores=3, memory=19000)
                     self.assertIn(reply, str(issue.exception))
-                    self.assertIn("19000 MiB / 3 CPUs", str(issue.exception))
-                    self.assertIn("6334 MiB per CPU", str(issue.exception))
-                    self.assertIn("praxic show", str(issue.exception))
-                    self.assertIn("Revising a memory request", str(issue.exception))
+                    if "memory" in reply.lower():
+                        self.assertIn("19000 MiB / 3 CPUs", str(issue.exception))
+                        self.assertIn("6334 MiB per CPU", str(issue.exception))
+                        self.assertIn("praxic show", str(issue.exception))
+                        self.assertIn("Revising a memory request", str(issue.exception))
+                    else:
+                        self.assertNotIn("MiB per CPU", str(issue.exception))
                     self.assertEqual(engine.batches(self.study.home), [])
 
 

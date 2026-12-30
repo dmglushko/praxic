@@ -3,6 +3,7 @@
 import json
 import os
 import select
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +15,15 @@ from tests.workflow.helpers import CPU, GPU, SOURCE, MixedCase
 
 
 class Mixed(MixedCase):
+    def end(self, pool):
+        # Jobs that never reached a worker still need a terminal state.
+        self.script("sacct", f"""
+for f in {self.home}/*.args; do
+    id=${{f##*/}}
+    echo "${{id%.args}}|job|COMPLETED"
+done""")
+        return super().end(pool)
+
     def test_never_started_and_partial_refusal(self):
         self.commands("echo ok > {o}", 1, gpus=1)
         self.script("sbatch", """
@@ -26,7 +36,9 @@ echo 1
         (self.home / "queue").write_text("1 PENDING\n")
         with self.assertRaisesRegex(Error, "still working"):
             self.study.submit()
-        report = self.end(root.name)
+        self.script("sacct", "echo '1|cpu|COMPLETED'")
+        (self.home / "queue").write_text("")
+        report = self.study.collect(root.name)[root.name]
         self.assertIn("refused", report["waiting"]["w0"])
         self.assertEqual(report["unfinished"], ["w0"])
         self.assertEqual(self.study.collect(root.name)[root.name], report)
@@ -62,7 +74,7 @@ echo 1
         with self.assertRaisesRegex(Error, "uncertain"):
             self.study.submit("o0", workers=[CPU, GPU])
         root, = engine.batches(self.study.home)
-        with self.assertRaisesRegex(Error, "gpus"):
+        with self.assertRaisesRegex(Error, "unknown.*unconfirmed"):
             self.study.add(root.name, "o1")
         self.assertIn("unconfirmed", self.study.collect(root.name)[root.name]["waiting"]["w0"])
         name = (self.home / "name").read_text()
@@ -110,7 +122,7 @@ echo 1
         self.wait_for(lambda: (self.home / "started").exists())
         gpu.terminate()
         self.assertEqual(gpu.wait(10), 0)
-        # The old job is still finishing. PENDING would mean a requeue.
+        # A finishing job cannot take an addition.
         (self.home / "queue").write_text("1 PENDING\n2 COMPLETING\n")
         with self.assertRaisesRegex(Error, "gpus"):
             self.study.add(pool, "o1")
@@ -160,6 +172,12 @@ echo 1
         self.commands("touch {o}", 2)
         pool = self.study.submit("o0")["pool"]
         folder = self.study.home / "batches" / pool / "workers"
+        # Only earlier submissions allowed requeue.
+        capacity = folder.parent / "capacity.json"
+        sizes = json.loads(capacity.read_text())
+        for key in ("requeue", "exclusive_start"):
+            sizes[0].pop(key)
+        engine.save(capacity, sizes)
         for name in ("live", "old"):
             engine.save(folder / name, dict(engine._identity(), id=name, slot=0, left=name == "old"))
         original = Path.iterdir
@@ -167,29 +185,29 @@ echo 1
             self.assertEqual(self.study.status()["pools"][pool]["workers"][0]["state"], "working")
             self.assertEqual(self.study.add(pool, "o1")["state"], "added")
 
-    def test_requeue_pending_then_missing_without_collector(self):
+    def test_peer_can_use_a_final_exit_without_polling_for_a_replacement(self):
         self.chain()
         pool = self.study.submit("post", workers=[CPU, GPU])["pool"]
         root = self.study.home / "batches" / pool
         engine.save(root / "workers/old", dict(engine._identity(), id="old", slot=1, left=True))
         cpu = engine.Worker(root, slot=0, cores=1, memory=4096)
-        with patch.object(engine, "LEASE", 0):
-            self.assertEqual(len(cpu._suppliers()), 2)
-            (self.home / "queue").write_text("1 RUNNING\n")
+        with patch("praxic.workflow.slurm._call", side_effect=AssertionError):
             self.assertEqual(len(cpu._suppliers()), 1)
-            (self.home / "queue").write_text("1 RUNNING\n2 PENDING\n")
-            self.assertEqual(len(cpu._suppliers()), 2)
 
-    def test_never_started_without_collector(self):
+    def test_unknown_supplier_without_collector_waits_for_terminal_evidence(self):
         self.chain()
         pool = self.study.submit("post", workers=[CPU, GPU])["pool"]
         root = self.study.home / "batches" / pool
-        cpu = engine.Worker(root, slot=0, cores=1, memory=4096)
         (self.home / "queue").write_text("1 RUNNING\n")
         with patch.object(engine, "LEASE", 0):
+            cpu = engine.Worker(root, slot=0, cores=1, memory=4096)
+            self.assertEqual(len(cpu._suppliers()), 2)
+            self.script("sacct", "echo '2|gpu|TIMEOUT'")
             self.assertEqual(len(cpu._suppliers()), 1)
             engine.save(root / "jobs.json", ["1"])
-            self.assertEqual(len(cpu._suppliers()), 1)
+            self.assertEqual(len(cpu._suppliers()), 2)
+            self.script("squeue", "exit 1")
+            self.assertEqual(len(cpu._suppliers()), 2)
 
     def test_success_wins_over_absence_probe(self):
         self.commands("echo ok > {o}", 1)
@@ -233,6 +251,32 @@ echo 1
         self.wait_for(lambda: (self.home / "started").exists())
         self.assertEqual(self.start(2).wait(3), 0)
 
+    def test_preview_and_pending_operations_in_a_mixed_pool(self):
+        self.chain()
+        s = self.study
+        with patch("praxic.workflow.slurm._call", side_effect=AssertionError):
+            preview = s.submit("post", workers=[CPU, GPU], dry_run=True)
+        self.assertFalse(s.batches.active())
+        pool = s.submit("post", workers=[CPU, GPU], idle_seconds=60)["pool"]
+        self.assertEqual(len(preview["requests"]), 2)
+        for i, request in enumerate(preview["requests"], 1):
+            sent = (self.home / f"{i}.args").read_text().splitlines()
+            self.assertEqual(["sbatch", *sent], [a.replace("<POOL>", pool) for a in request["sbatch"]])
+            script = Path(sent[-1]).read_text().splitlines()[-1]
+            self.assertEqual(shlex.split(script)[1:], [a.replace("<POOL>", pool) for a in request["worker"]])
+        self.assertEqual(s.show("solve")["pending"], {"batch": pool, "operation": "do-solve", "state": "queued"})
+        self.assertIn("do-solve", s.status()["pools"][pool]["waiting"])
+        # Neither departures nor closing admission prove that the queued jobs have ended.
+        batch = s.home / "batches" / pool
+        engine.close_slot(batch, 1, {"departed": 0})
+        engine.close_slot(batch, 2)
+        report = s.collect(pool)[pool]
+        self.assertTrue(report["closed"])
+        self.assertTrue(report["running"])
+        with self.assertRaisesRegex(Error, "still has active"):
+            s.collect(pool, confirm_ended=True)
+        self.assertTrue(batch.exists())
+
     def test_pending_summary(self):
         from praxic import text
         self.commands("echo {n:value} > {o}", 200, gpus=1)
@@ -241,6 +285,25 @@ echo 1
             self.assertLess(len(result), 14)
             self.assertIn("waiting for kind 2 to start", " ".join(result).lower())
             self.assertNotIn("submit again", " ".join(result))
+
+    def test_gpu_partition_matters_for_named_measurements_and_not_cpu_readers(self):
+        self.commands("echo {n:value} > {o}", 2, gpus=1)
+        s = self.study
+        with patch.dict(os.environ, SLURM_JOB_PARTITION="original"):
+            self.assertTrue(s.run()["succeeded"])
+        self.upper("o0", "summary")
+        self.upper("o1", "summary2")
+        self.upper("summary2", "report")
+        sent = s.submit("summary", partition="cpu")
+        self.assertNotIn("warnings", sent)
+        self.assertNotIn("warnings", s.add(sent["pool"], "report"))
+        warning, = s.add(sent["pool"], "w1")["warnings"]
+        self.assertIn("original", warning)
+        self.assertIn("o1", warning)
+        self.assertNotIn("o0", warning)
+        self.assertNotIn("warnings", s.submit("o1", workers=[CPU, dict(GPU, partition="original")]))
+        warning, = s.submit("o1", workers=[CPU, GPU])["warnings"]
+        self.assertIn("original", warning)
 
     def test_partition_set(self):
         self.commands("touch {o}", 1, gpus=1)
@@ -279,10 +342,12 @@ echo 1
         (self.home / "queue").write_text("1 RUNNING\n2 RUNNING\n")
         with patch.object(engine.time, "monotonic", return_value=1000) as clock:
             self.assertEqual(len(cpu._suppliers()), 2)
+            (self.home / "queue").write_text("1 RUNNING\n2 PENDING\n")
             clock.return_value += 4 * engine.LEASE
             self.assertEqual(len(cpu._suppliers()), 2)
             clock.return_value += 601
-            self.assertEqual(len(cpu._suppliers()), 1)
+            (self.home / "queue").write_text("1 RUNNING\n2 RUNNING\n")
+            self.assertEqual(len(cpu._suppliers()), 2)
             engine.save(beat, dict(id="remote", slot=1, host="remote", beat=2))
             self.assertEqual(len(cpu._suppliers()), 2)
 
@@ -351,16 +416,18 @@ echo 1
         with self.assertRaisesRegex(Error, "GPU job 2 has left"):
             self.study.add(pool, "solve.out")
 
-    def test_restarting_job_can_take_additions(self):
-        self.commands("touch {o}", 3, gpus=1)
+    def test_interrupted_job_cannot_take_additions_while_still_in_queue(self):
+        self.commands("touch {o}", 2, gpus=1)
         pool = self.study.submit("o0", workers=[CPU, GPU])["pool"]
         beat = self.study.home / "batches" / pool / "workers/old"
-        for n, state in enumerate(("REQUEUE_HOLD", "RUNNING"), 1):
-            engine.save(beat, dict(id="old", host="remote", slot=1, beat=1, left=n == 2, reason="interrupted"))
+        engine.save(beat, dict(id="old", host="remote", slot=1, beat=1, left=True, reason="interrupted"))
+        for state in ("REQUEUE_HOLD", "RUNNING"):
             (self.home / "queue").write_text(f"1 RUNNING\n2 {state}\n")
             report = self.study.collect(pool)[pool]
-            self.assertIn("restart", report["waiting"]["w0"])
-            self.assertEqual(self.study.add(pool, f"o{n}")["state"], "added")
+            self.assertTrue(report["running"])
+            self.assertIn("interrupted", report["waiting"]["w0"])
+            with self.assertRaisesRegex(Error, "GPU job 2 has left"):
+                self.study.add(pool, "o1")
 
     def test_lost_logs_are_summarized(self):
         from praxic import text
@@ -418,7 +485,8 @@ echo 1
                 engine.save(beat, dict(id="old", host="remote", slot=0, left=True, reason=reason))
                 (self.home / "queue").write_text("" if reason == "interrupted" else "1 RUNNING\n")
                 row = self.study.collect(pool)[pool]["workers"][0]
-                self.assertEqual(row["state"], reason)
+                self.assertEqual(row["lifetime"], "alive")
+                self.assertEqual(row["state"], "sacct RUNNING" if reason == "interrupted" else reason)
                 with self.assertRaisesRegex(Error, "No live"):
                     self.study.add(pool, "o1")
 

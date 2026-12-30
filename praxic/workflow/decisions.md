@@ -88,7 +88,7 @@ per CPU, how to revise the same template and how to inspect its resources.
 Keep the submitted amounts with the job name so a later edit cannot change
 the advice in the final report. A recovered job ID rules out that advice.
 
-Accept the five known refusals only on a positive exit code with empty
+Accept known refusals only on a positive exit code with empty
 stdout. Ignore site notices and lines marked as warnings or information.
 Require at least one refusal. Every other `sbatch:` line must also be a
 known refusal or its accompanying detail. Looking only at `error:` lines
@@ -97,6 +97,19 @@ a simulated retry queued the same work twice.
 Keep unexpected stdout for inspection even on exit zero and recover the
 ID by name as in R31. Revisit when Slurm can reliably identify other
 refusals. See [Deferred](../../docs/decisions.md#deferred).
+
+### Keep the controller's reason (2026-12-30)
+
+A memory rejection required manual recovery and the archive lost the
+diagnostic. Recognize the recorded Slurm reasons for memory, partition
+and time limits. Keep the reply in the report even when acceptance is
+uncertain. The common submission failure prefix also covers lost connections.
+Match [Slurm's request diagnostics](https://github.com/SchedMD/slurm/blob/master/src/common/slurm_errno.c)
+by field and form. A rejected QoS, licence or reservation ends the
+request. An invalid job ID or response may follow acceptance. Keep the
+reservation on conflicting diagnostics, job receipts or a worker claim.
+Only give memory advice for a memory diagnostic. Revisit when Slurm
+returns a structured rejection reason.
 
 ## R42. One owner for the life of a batch (2026-12-29)
 
@@ -209,6 +222,15 @@ its first request cannot fit. Keep the disk flush for results and omit it
 for claims, which only coordinate live workers. Revisit if the cost of
 retaining idle workers or waiting behind small commands becomes significant.
 
+### Label progress sampled during a scan (2026-12-30)
+
+A slow poll showed 38 running operations on 16 cores. Execution records
+showed a peak of 16. List claims for the whole pool before reading
+results so the next start on a core cannot enter the count during that
+read. Mark live status as sampled. Locking out workers for the scan
+would stall execution and still leave remote visibility delays. Revisit
+if a caller needs exact utilization before results are available.
+
 ### Job signals and shared GPUs after review (2026-12-29)
 
 Commands trapping TERM can exit normally with an error or missing output.
@@ -308,16 +330,56 @@ A lost CPU job can then require resubmission. Filling every free core
 with meshes starved ready solves. In mixed pools give GPU requests
 priority only over CPU work another live kind can take. Holding back
 short commands on a lone worker left cores idle behind an eight-second
-command. Keep the original order in uniform pools and local runs.
+command. Keep this GPU preference specific to mixed pools.
 Revisit if small GPU requests starve larger ones.
 
 A final heartbeat can precede a requeue. Prefer live registrations and
 use occasional read-only queue checks after three leases without progress.
 A fixed start timeout would abandon jobs pending for hours. Asking the
 login client alone left allocations waiting until walltime after a crash.
-Allow ten minutes after the last remote heartbeat when Slurm still says
-RUNNING. The earlier three-minute cutoff could expire before Slurm
-detected node loss. Revisit with site data.
+
+### Require evidence for each planned worker (2026-12-30)
+
+A delayed job list let a collector archive a live pool and report success.
+Publish all capacities before the manifest, then judge each slot against
+that fixed list. Use the same decision for progress, admission, controls,
+waiting workers and final collection. A worker exit, verified process
+exit, terminal Slurm record, definite refusal or explicit confirmation
+can establish an end. A live queue entry or process takes precedence.
+Only archive when every slot ended. Missing records keep work reserved.
+
+Retire the ten-minute cutoff. A replacement can queue longer under the
+same job ID. Silence can trigger a scheduler poll but cannot prove death.
+Keep named confirmation for lost records. Revisit if Slurm supplies an
+identity for each restart that workers and collectors can both verify.
+
+An accounting reply of RUNNING was displayed but lost to a previous
+sign-off when the new worker was invisible. Give every nonterminal
+accounting state a veto on archival. Accounting can lag, so keep named
+confirmation for stale records and do not admit work on this evidence
+alone. Revisit if accounting can establish current availability.
+
+### Start each Slurm worker once (2026-12-30)
+
+An old sign-off and an invisible replacement look exactly like a finished
+job when Slurm is silent. Request [`--no-requeue`](https://slurm.schedmd.com/sbatch.html#OPT_no-requeue)
+and refuse conflicting extra flags. Claim each slot with `os.mkdir` before
+worker registration. A shell utility reported success to concurrent
+starters. A direct call elected one winner in local races and across two
+cluster nodes. A job that claimed its slot lost its only start when
+the manifest or worker directory appeared late. Give the claim,
+metadata reads and first heartbeat one five-second wait within
+walltime. Never repeat a successful claim or retry after work starts.
+Only an existing claim means a replay. Multiple registrations invalidate
+the allocation evidence even if the commands succeeded.
+For earlier format 6 submissions, including shell-guarded jobs, require a fresh final scheduler state or
+independent confirmation. Keep the existing workers and reports readable.
+
+On a [preempting partition](https://slurm.schedmd.com/preempt.html)
+REQUEUE can now cancel the job. Suspension and resumption still work.
+Other workers can take over, and resubmitting unfinished targets preserves
+completed results. Revisit if losing the allocation's place after a node
+failure or preemption outweighs the cost of tracking each restart.
 
 ### Keep requested idle time for the whole pool (2026-12-29)
 
@@ -326,3 +388,22 @@ separately could release GPUs during a long CPU step before the next
 addition. Keep all workers for a positive wait and start it after all
 accepted work finishes. Use zero to save GPU time. Revisit only if
 researchers need different waits by job kind.
+
+### Give long operations an early start (2026-12-30)
+
+Three large controls named first waited behind smaller commands in the
+first resource group declared. Within each pass try ready groups by
+decreasing time limit, nodes, GPUs, cores and memory. Break ties by the
+earliest requested target that needs the command. Keep batch rotation
+and fill gaps with smaller work. No new priority setting or wait for
+space. In an eight-core replay all three started in the first wave
+instead of the fourth. Limits are only estimates. Revisit if loose
+defaults delay measured long work or additions starve.
+
+### Let additions use idle cores (2026-12-30)
+
+Reserving cores for a waiting command helped a stream of CPU additions.
+It missed a CPU command behind a GPU pass and left three short additions
+unfinished at walltime. Restore the same fit rule for every ready batch.
+Time limits alone cannot predict when space will become available.
+Revisit fairness if separate pools for wide requests prove too costly.

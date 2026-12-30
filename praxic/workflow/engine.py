@@ -36,7 +36,6 @@ from . import runner
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
 BATCH_FORMAT = 6
-RUNNING_GRACE = 600  # allow Slurm to detect node loss and start a replacement
 LEASE = 60  # seconds without a heartbeat before others take over
 POLL = 0.5  # seconds between checks for other workers' results and claims
 ATTEMPTS = 3  # starts of one command before a vanishing worker counts as a failure
@@ -121,16 +120,27 @@ def check_fit(tasks, capacities):
 # Batches ----------------------------------------------------------------------
 
 
-def create(home, tasks, reuse, *, folder=None, **extra):
-    """Write a new batch. ``tasks`` are in an order that respects dependencies."""
+def new_pool(home):
     name = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
-    if folder is None:
-        folder = Path(home) / "batches" / name
+    return Path(home) / "batches" / name
+
+
+def create(home, tasks, reuse, *, folder=None, local=False, capacities=None, **extra):
+    """Write a new batch. ``tasks`` are in an order that respects dependencies."""
+    if folder is None or capacities is not None:
+        folder = folder or new_pool(home)
         (folder / "entries").mkdir(parents=True)
     else:
         folder.mkdir(parents=True, exist_ok=True)
     for part in ("claims", "results", "workers", "logs", "work"):
         (folder / part).mkdir(exist_ok=True)
+    if capacities is not None:
+        # Publish the entire allocation before the pool becomes visible.
+        _publish(folder / "capacity.json", capacities)
+    if local:
+        # Readers can see the manifest before any entry under workers/.
+        extra["owner"] = _identity()
+        register_launcher(folder)
     # A list, because the order matters and JSON objects are written sorted.
     # Raise the format with any new setting, so a worker that would ignore it stops.
     manifest = {"format": BATCH_FORMAT, "commands": tasks, "reuse": reuse, **extra}
@@ -172,8 +182,60 @@ def read_slot(pool, number):
         return None
 
 
+class ActivePools:
+    """Discover published pools even if the directory listing omits a manifest."""
+
+    def __init__(self, home, *, locked=False):
+        self.path = Path(home) / "active-pools.json"
+        root = self.path.parent / "batches"
+        try:
+            self.saved = self._read(locked)
+            try:
+                folders = os.listdir(root)
+            except FileNotFoundError:
+                folders = []
+            names = {n for n in folders if (root / n / "manifest.json").is_file()}
+            # A collector can die between the archive rename and retiring
+            # the ID. A missing manifest alone never releases the pool.
+            for name in set(self.saved or []) - names:
+                if ((root / name / "manifest.json").is_file()
+                        or not (root.parent / "history" / name / "report.json").is_file()):
+                    names.add(name)
+            self.active = {root / name for name in names}
+        except (OSError, ValueError, RecursionError) as exc:
+            raise Error(f"Cannot determine active pools from {self.path.name} and batches: {exc}. Retry when "
+                        "files are visible. If the list is damaged, verify every pool stopped and all folders "
+                        "are present, then move the list aside and run praxic collect") from None
+
+    def _read(self, locked):
+        try:
+            data = self.path.read_bytes()
+        except FileNotFoundError:
+            return None
+        if locked and len(data) != self.path.stat().st_size:
+            raise ValueError("incomplete active pool list. Retry when visible")
+        names = json.loads(data)
+        if not isinstance(names, list) or not all(
+                isinstance(n, str) and n and Path(n).name == n and n != ".." for n in names):
+            raise ValueError("invalid pool IDs")
+        return names
+
+    def save(self):
+        """Under the study lock only. Never overwrite an index hidden by a cached miss."""
+        names = sorted(p.name for p in self.active)
+        try:
+            if self.saved is None:
+                if not _publish(self.path, names):
+                    raise Error("The active pool list is not visible yet. Retry when it is visible")
+            elif names != self.saved:
+                save(self.path, names)
+        except OSError as exc:
+            raise Error(f"Cannot save the active pool list: {exc}") from None
+        self.saved = names
+
+
 def batches(home):
-    return sorted(p.parent for p in (Path(home) / "batches").glob("*/manifest.json"))
+    return sorted(ActivePools(home).active)
 
 
 def load(batch):
@@ -268,8 +330,11 @@ def results(batch, manifest=None, *, final=False):
                 pass  # a collector's probe
         if final:
             _confirm_absent(directory / str(index))
-        if any(found.get(p, {}).get("status") in ("failed", "blocked") for p in _parents(task)):
-            found[name] = {"status": "blocked"}
+        for parent in sorted(_parents(task)):
+            cause = found.get(parent, {})
+            if cause.get("status") in ("failed", "blocked"):
+                found[name] = {"status": "blocked", "blocked_by": cause.get("blocked_by", parent)}
+                break
     return found
 
 
@@ -307,12 +372,19 @@ def _claim_owner(path):
     return {}
 
 
-def _heartbeat(batch, claim):
+def _heartbeat(batch, claim, *, snapshot=False):
     owner = _claim_owner(claim)
     if owner:
         try:
-            info = json.loads((batch / "workers" / owner["id"]).read_bytes())
+            path = batch / "workers" / owner["id"]
+            info = json.loads(path.read_bytes())
             if isinstance(info, dict) and "host" in info and ("beat" in info or "pid" in info):
+                # Only a progress hint. Neither failover nor archival can
+                # rely on another machine's clock or a cached timestamp.
+                if snapshot and info["host"] != platform.node() and (
+                    "beat" not in info or time.time() - path.stat().st_mtime >= LEASE
+                ):
+                    return {}
                 return info
         except (FileNotFoundError, ValueError):
             pass
@@ -334,21 +406,7 @@ def _wait_for_cleanup(pid):
         os.close(fd)
 
 
-def busy(batch, *, collecting=False):
-    return bool(_active(batch, collecting=collecting))
-
-
-def runner_note(batch):
-    owner = _active(batch)
-    if owner and "runner" in owner:
-        return f" Command runner PID {owner['runner']['pid']} on {owner['host']} is still active."
-    return ""
-
-
-def _active(batch, *, collecting=False):
-    """Is a worker of this machine still active? Slurm knows about the others."""
-    batch = Path(batch)
-    launcher = None
+def _registrations(batch):
     for path in (batch / "workers").iterdir():
         if path.name.startswith("."):
             continue
@@ -357,38 +415,65 @@ def _active(batch, *, collecting=False):
         except FileNotFoundError:
             continue  # the launcher can leave during a read-only status poll
         except ValueError:
-            if path.name == "launcher":
-                raise
             # Heartbeats are atomically replaced, so an incomplete file
             # is crash debris, never a writer in the middle of an update.
             continue
-        if _alive_here(worker):
-            if path.name == "launcher":
-                launcher = worker
-                continue
-            if collecting and "runner" in worker and not _running(worker):
-                _wait_for_cleanup(worker["runner"]["pid"])
-                if not _alive_here(worker):
-                    continue
+        if isinstance(worker, dict):
+            yield path, worker
+
+
+class UnknownOwner(Error):
+    """The visible files cannot establish who owns this pool."""
+
+
+def _owner(batch, manifest=None):
+    """A local owner, or None for a Slurm pool. Never infer death from a missing file."""
+    if manifest is None:
+        manifest = load(batch)
+    if "owner" in manifest:
+        owner = manifest["owner"]
+    elif (batch / "jobs.json").exists() or (batch / "submitting.json").exists():
+        return None
+    else:
+        try:
+            if isinstance(json.loads((batch / "capacity.json").read_bytes()), list):
+                return None
+        except (FileNotFoundError, ValueError):
+            pass
+        # A launcher may also have registered separately.
+        try:
+            owner = json.loads((batch / "workers" / "launcher").read_bytes())
+        except (FileNotFoundError, ValueError):
+            owner = None
+    if (isinstance(owner, dict) and isinstance(owner.get("host"), str) and owner["host"]
+            and type(owner.get("pid")) is int and owner["pid"] > 0
+            and type(owner.get("start_ticks")) is int):
+        return owner
+    # A worker can still be visible when the launcher entry is delayed.
+    workers = [worker for path, worker in _registrations(batch)
+               if path.name != "launcher" and "slot" not in worker]
+    for worker in workers:
+        if not worker.get("left") and worker.get("host") and worker["host"] != platform.node():
             return worker
-    return launcher
+    for worker in workers:
+        if worker.get("host") == platform.node() and "pid" in worker and "start_ticks" in worker:
+            return worker
+    raise UnknownOwner(f"Cannot verify the owner of pool {batch.name}. Retry when its files are visible. "
+                       f"Only after verifying all work has stopped, use praxic collect {batch.name} --confirm-ended")
 
 
-def registrations(batch):
-    """A requeued slot may have heartbeats from several incarnations."""
-    for path in (batch / "workers").iterdir():
-        if path.name.startswith("."):
-            continue
-        info = _claim_owner(path)
-        if "slot" not in info or "host" not in info:
-            continue
-        yield info["slot"], info
+def remote_host(batch, manifest=None):
+    """A local run on another host cannot be checked in our /proc or through Slurm."""
+    owner = _owner(batch, manifest)
+    if owner and owner["host"] != platform.node():
+        return owner["host"]
+    return None
 
 
 def _alive_here(worker):
     if worker["host"] != platform.node() or worker.get("left"):
         return False
-    return _running(worker) or ("runner" in worker and _running(worker["runner"]))
+    return _running(worker) is not False or ("runner" in worker and _running(worker["runner"]) is not False)
 
 
 def _running(worker):
@@ -397,7 +482,7 @@ def _running(worker):
     except (FileNotFoundError, ProcessLookupError):
         return False
     except PermissionError:
-        return True
+        return None
     return state not in (b"Z", b"X") and started == worker["start_ticks"]
 
 
@@ -473,7 +558,7 @@ class _Queue:
     def _enqueue(self, name):
         # If one request cannot fit now, neither can the rest of its queue.
         need = self.reservations[name]
-        key = (need["cores"], need["memory"], need["gpus"], need["nodes"])
+        key = (need["seconds"], need["nodes"], need["gpus"], need["cores"], need["memory"])
         self.ready[key].append(name)
         self.worker._wake.set()  # A synchronous result can open a new queue during dispatch.
 
@@ -586,7 +671,8 @@ class _Queue:
 
     def _dispatch(self, pool, running, cpus, gpus, memory, *, gpu_pass=None):
         """Start ready work and return the resources still free on this worker."""
-        groups = list(self.ready.items())
+        # Try long and large requests first. Never hold a free slot for them.
+        groups = sorted(self.ready.items(), reverse=True)
         if self.worker.mixed and gpus:
             groups.sort(key=lambda group: -group[0][2])
         for key, queue in groups:
@@ -865,10 +951,8 @@ class Worker(_Queue):
         self.id = secrets.token_hex(8)
         self.me = {"id": self.id, **_identity()}
         self.gone = set()  # only ordered departures are irrevocable
-        self.last_progress = time.monotonic()
-        self.last_ids = None
         self.observed = {}
-        self.next_query = 0
+        self.next_query = time.monotonic() + 3 * LEASE
         self.queued = None
         self.cpu_alternatives = ()
         self.slot = slot
@@ -914,59 +998,33 @@ class Worker(_Queue):
     def _present(self):
         now = time.monotonic()
         active = set()
-        for slot, info in registrations(self.batch):
-            if info.get("left") or slot in self.gone:
+        for _, info in _registrations(self.batch):
+            slot = info.get("slot")
+            if slot is None or info.get("left") or slot in self.gone:
                 continue
             if info["host"] == platform.node():
                 if _alive_here(info):
                     active.add(slot)
                 continue
-            workers = self.observed.setdefault(slot, {})
             identity = info["id"]
-            if identity not in workers or workers[identity][0] != info.get("beat"):
-                workers[identity] = info.get("beat"), now
-            if now - workers[identity][1] < 3 * LEASE:
+            if identity not in self.observed or self.observed[identity][0] != info.get("beat"):
+                self.observed[identity] = info.get("beat"), now
+            if now - self.observed[identity][1] < 3 * LEASE:
                 active.add(slot)
         return active
 
     def _suppliers(self):
-        """Check missing peers occasionally. A queued job has no start deadline."""
-        from . import slurm
+        """A missing supplier can still start. Silence only triggers a read-only poll."""
+        from . import pools, slurm
 
-        active = self._present()
-        missing_slots = set(range(len(self.capacities))) - active - self.gone
-        for filename in ("ended.json", "refused.json"):
-            try:
-                record = json.loads((self.batch / filename).read_bytes())
-            except FileNotFoundError:
-                continue
-            if filename == "refused.json":
-                missing_slots.difference_update(range(record["slot"], len(self.capacities)))
-            else:
-                missing_slots.difference_update(map(int, record))
+        view = pools.Pool(self.batch, None, self.gone, capacities=self.capacities)
         now = time.monotonic()
-        ids = slurm.jobs_of(self.batch)
-        if ids != self.last_ids:
-            self.last_ids, self.last_progress = ids, now
-            self.queued = None
-        if missing_slots and now - self.last_progress >= 3 * LEASE:
-            if now >= self.next_query:
-                self.next_query = now + LEASE
-                try:
-                    self.queued = slurm.queued_slots(self.batch, ids)
-                except (Error, OSError):
-                    pass  # never infer loss of a pending job from a failed poll
-            if self.queued is not None:
-                missing_slots.intersection_update(self.queued)
-                for slot, workers in self.observed.items():
-                    if self.queued.get(slot) == "RUNNING" and all(
-                            now - since >= RUNNING_GRACE for _, since in workers.values()):
-                        missing_slots.discard(slot)
-            else:
-                # No scheduler access. Only discount previously observed
-                # workers that have gone silent, never an unseen queued job.
-                missing_slots.difference_update(self.observed)
-        return [self.capacities[i] for i in active | missing_slots]
+        if now >= self.next_query:
+            self.next_query = now + LEASE
+            self.queued = slurm.Scheduler(view.ids, timeout=5)
+        view.resolve(self.queued)
+        return [self.capacities[i] for i, slot in enumerate(view.slots)
+                if i not in self.gone and slot.lifetime != "ended"]
 
     def _cpu_covered(self):
         """Yield an expensive GPU job only to registered CPU workers."""
@@ -1039,8 +1097,8 @@ class Worker(_Queue):
             except OSError:
                 pass
 
-    def work(self):
-        beat, last_beat, last_poll = 0, 0.0, 0.0
+    def work(self, *, start_until=None):
+        beat, last_poll = 1, 0.0
         poll = min(POLL, LEASE / 4)
         idle_until = None
         lost = False
@@ -1060,10 +1118,12 @@ class Worker(_Queue):
             with (runner.start(r_fd, len(cpus)) as (self.control, pid),
                   ThreadPoolExecutor(max_workers=len(cpus)) as pool):
                 self.me["runner"] = {"host": platform.node(), "pid": pid, "start_ticks": _process(pid)[1]}
+                _at_start(start_until, self._beat, beat)
+                last_beat = time.monotonic()
                 try:
                     while True:
                         now = time.monotonic()
-                        if now - last_beat > LEASE / 4 or not beat:
+                        if now - last_beat > LEASE / 4:
                             beat, last_beat = beat + 1, now
                             self._beat(beat)
                         if self.deadline and now > self.deadline or (self.batch / "cancel").exists():
@@ -1209,26 +1269,64 @@ def work(batch, *, announce=None, **options):
     worker.work()
 
 
+def _at_start(until, action, *args, **kwargs):
+    """Wait for required files to become visible, without replaying earlier steps."""
+    while True:
+        try:
+            return action(*args, **kwargs)
+        except FileNotFoundError as exc:
+            if until is None:
+                raise
+            remaining = until - time.monotonic()
+            if remaining <= 0:
+                raise SystemExit(f"Cannot start Slurm worker. Required path still unavailable: {exc}") from None
+            time.sleep(min(POLL, remaining))
+
+
+def _claim_slot(batch, slot, until):
+    """Only the winner can register a worker, even a failed startup."""
+    try:
+        # The mkdir utility can report success to multiple racers.
+        _at_start(until, os.mkdir, batch / f"started-{slot}")
+    except FileExistsError:
+        raise SystemExit(f"Slurm slot {slot + 1} of pool {batch.name} already started") from None
+    except OSError as exc:
+        raise SystemExit(f"Cannot claim Slurm slot {slot + 1} of pool {batch.name}: {exc}") from None
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Work on a batch until nothing is left.")
+    parser = argparse.ArgumentParser(allow_abbrev=False, description="Work on a batch until nothing is left.")
     parser.add_argument("batch", type=Path)
-    for name in ("cores", "memory", "gpus", "nodes", "walltime", "slot"):
+    for name in ("cores", "memory", "gpus", "nodes", "walltime"):
         parser.add_argument(f"--{name}", type=int, default=1 if name == "nodes" else None)
+    slot = parser.add_mutually_exclusive_group()
+    slot.add_argument("--slot", type=int)  # Earlier scripts already guarded the launch themselves.
+    slot.add_argument("--claim-slot", type=int)
     options = vars(parser.parse_args())
     batch = options.pop("batch")
+    number = options.pop("claim_slot")
+    if number is not None:
+        options["slot"] = number
+    start = time.monotonic()
+    limit = options["walltime"]
+    until = None if options["slot"] is None else start + (5 if limit is None else min(5, limit))
+    if number is not None:
+        _claim_slot(batch, number, until)
     try:
-        worker = Worker(batch, **options)
+        worker = _at_start(until, Worker, batch, **options)
     except Error as exc:
         if options["slot"] is not None:
             identity = secrets.token_hex(8)
-            _publish(batch / "workers" / identity, {
+            _at_start(until, _publish, batch / "workers" / identity, {
                 **_identity(), "id": identity, "slot": options["slot"], "left": True,
                 "reason": f"Cannot start worker. {exc}",
             })
         raise SystemExit(str(exc)) from None
+    if limit is not None:
+        worker.deadline = start + limit
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1, signal.SIGHUP):
         signal.signal(number, lambda *_: worker.halt())
-    worker.work()
+    worker.work(start_until=until)
 
 
 if __name__ == "__main__":

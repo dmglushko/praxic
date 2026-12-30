@@ -7,9 +7,90 @@ import subprocess
 import sys
 from unittest import mock
 
-from praxic import Error
+from praxic import Error, open_study, text
 from praxic.workflow import engine
 from tests.workflow.helpers import SOURCE, SlurmCase
+
+
+class Preview(SlurmCase):
+    def test_preview_matches_both_sbatch_calls_without_staging_or_submitting(self):
+        s = self.study
+        s.file(self.write("source", "data"))
+        s.template("solve", "cp {x:path} {o}", inputs={"threads": None}, outputs=["o"],
+                   resources={"cores": "threads", "ranks": 2, "nodes": 2, "gpus": 1, "memory": 301})
+        s.use("solve", inputs={"x": "source", "threads": 2}, name="one")
+        options = dict(jobs=2, minutes=5, partition="gpu", account="project",
+                       constraint="gpu|fast", qos="short", extra=["--exclusive"])
+        before = set(s.home.rglob("*"))
+        with open_study(self.root, read_only=True) as reader:
+            preview = reader.submit("one.o", dry_run=True, **options)
+        with mock.patch("praxic.store.time.time", return_value=10**10):
+            self.assertEqual(s.submit("one.o", dry_run=True, **options), preview)
+        self.assertEqual(s.digests.db.total_changes, 0)
+        cli = self.start("submit", "one.o", "--dry-run", "--jobs", "2", "--minutes", "5",
+                         "--partition", "gpu", "--account", "project", "--constraint", "gpu|fast",
+                         "--qos", "short", "--extra=--exclusive")
+        out, err = cli.communicate(timeout=10)
+        self.assertEqual(cli.returncode, 0, err)
+        self.assertEqual(json.loads(out), preview)
+        self.assertEqual(set(s.home.rglob("*")), before)
+        self.assertFalse((self.home / "1.args").exists())
+        self.assertTrue(preview["dry_run"])
+        self.assertEqual(len(preview["requests"]), 2)
+        self.assertIn("--mem-per-cpu=76M", text.render("submit", preview))
+        self.assertIn("--account=project", text.render("submit", preview))
+        self.script("sbatch", f"""
+id=1
+test ! -e {self.home}/1.args || id=2
+printf '%s\\n' "$@" > {self.home}/$id.args
+echo "$id"
+""")
+        sent = s.submit("one.o", **options)
+        for i, request in enumerate(preview["requests"], 1):
+            self.assertEqual(request["allocation"], dict(cores=4, nodes=2, memory=301, gpus=1, minutes=5))
+            actual = (self.home / f"{i}.args").read_text().splitlines()
+            self.assertEqual([arg.replace("<POOL>", sent["pool"]) for arg in request["sbatch"]],
+                             ["sbatch", *actual])
+            self.assertIn("--memory", request["worker"])
+            self.assertIn("--no-requeue", actual)
+
+    def test_requeue_cannot_be_requested_through_extra(self):
+        self.commands("echo ok > {o}", 1)
+        for flag in ("--requeue", "--requeue=expedite", "--requ"):
+            for options in (dict(extra=[flag]), dict(workers=[{}, dict(extra=[flag])])):
+                for preview in (True, False):
+                    with self.subTest(flag=flag, preview=preview), self.assertRaisesRegex(Error, "requeue"):
+                        self.study.submit(dry_run=preview, **options)
+        self.assertFalse(self.study.batches.active())
+
+    def test_preview_does_not_collect_or_bind_an_existing_result(self):
+        self.commands("echo {n:value} > {o}", 2)
+        s = self.study
+        s.run("o0")
+        s.value("w1.n", 0)
+        self.assertEqual(s.submit("o1", dry_run=True)["requests"], [])
+        self.upper("o1", "later")
+        child = s.submit("later", dry_run=True)
+        self.assertEqual(child["run"], ["make-later"])
+        self.assertEqual(child["reused"], ["o1"])
+        self.assertIsNone(s.run_of("o1"))
+        repeat = s.submit("o1", dry_run=True, fresh=True)["requests"]
+        self.assertIn("--mem-per-cpu=2048M", repeat[0]["sbatch"])
+        batch = s._batch(s._plan("o1", fresh=True))
+        engine.work(batch)
+        s.submit("o1", dry_run=True)
+        self.assertTrue(batch.exists())
+        self.assertIsNone(s.run_of("o1"))
+        self.assertFalse((batch / "imported.json").exists())
+
+    def test_preview_checks_the_same_limits(self):
+        self.commands("echo ok > {o}", 1, cores=2)
+        for options in (dict(cores=1), dict(extra=["--array=0-1"]), dict(minutes=1),
+                        dict(memory=1, extra=["--mem=3G"])):
+            with self.subTest(options=options), self.assertRaises(Error):
+                self.study.submit(dry_run=True, **options)
+        self.assertFalse(self.study.batches.active())
+        self.assertFalse((self.home / "1.args").exists())
 
 
 class LostReply(SlurmCase):
@@ -85,6 +166,7 @@ echo 41""")
             "--jobs", "2",
         )
         self.assertNotEqual(*names)
+        self.script("sacct", "echo '11|job|COMPLETED'")
         self.script("squeue", f"echo '12 PENDING {names[1]}'\necho '27 RUNNING unrelated'")
         report = self.study.collect()[batch.name]
         self.assertEqual(report["jobs"], {"12": "PENDING"})
@@ -222,7 +304,8 @@ exit 1""")
         s = self.study
         s.template("solve", "touch {result}", outputs=["result"], resources={"memory": 19000})
         s.use("solve", outputs={"result": "solve"})
-        self.script("sbatch", "echo 'sbatch: error: invalid partition' >&2; exit 1")
+        self.script("sbatch", "echo 'sbatch: error: Batch job submission failed: "
+                    "Memory required by task is not available' >&2; exit 1")
         with self.assertRaises(Error) as error:
             s.submit("solve")
         self.assertIn("praxic show solve:solve", str(error.exception))
@@ -266,6 +349,7 @@ exit 1""")
         active = self.study.collect(batch.name)[batch.name]
         self.assertEqual(active["jobs"], {"92": "PENDING"})
         self.script("squeue", "")
+        self.script("sacct", "echo '92|job|TIMEOUT'")
         ended = self.study.collect(batch.name)[batch.name]
         self.assertEqual(ended["unfinished"], ["w0"])
         self.assertNotIn("warnings", ended)
@@ -296,8 +380,9 @@ exit 1""")
             with self.assertRaisesRegex(Error, "--jobs"):
                 self.study.submit(extra=[option])
         self.assertEqual(engine.batches(self.study.home), [])
-        batch = self.batch()
-        (batch / "jobs.json").write_text('["41"]')
+        self.script("sbatch", "echo 41")
+        self.study.submit()
+        batch, = self.study.batches.active()
         self.script("squeue", "echo '41_0 RUNNING'\necho '41_[1-2] PENDING'\necho '410 RUNNING'")
         self.script("scancel", f'echo "$@" > {self.home}/cancelled')
         report = self.study.collect()[batch.name]
@@ -322,8 +407,11 @@ echo 61""")
         self.assertNotIn("unconfirmed", active)
         self.assertNotIn("warnings", active)
         self.script("squeue", "")
+        self.script("sacct", "echo '61|job|CANCELLED'")
         ended = self.study.collect()[batch.name]
-        self.assertIn("2048 MiB / 1 CPU", " ".join(ended["warnings"]))
+        self.assertIn("no such partition", ended["submission_error"])
+        self.assertIn("submit --dry-run", " ".join(ended["warnings"]))
+        self.assertNotIn("MiB", " ".join(ended["warnings"]))
         self.assertEqual(ended["job_ids"], ["61"])
 
     def test_pending_submissions_cannot_hide_other_failures(self):
@@ -337,6 +425,8 @@ echo 61""")
             engine.work(batch)
         uncertain = [s._batch(s._plan(t)) for t in ("o0", "more.o")]
         for batch in uncertain:
+            engine.save(batch / "capacity.json", [dict(kind=1, cores=1, nodes=1, gpus=0, memory=2048,
+                                                        minutes=60, partition=None)])
             (batch / "submitting.json").write_text(json.dumps(
                 {"name": f"praxic-{batch.name}", "slot": 0, "cores": 1, "memory": 2048}))
         self.script("sbatch", f"touch {self.home}/started; echo 43")
@@ -354,12 +444,15 @@ echo 61""")
         batches = [self.study._batch(self.study._plan(target)) for target in ("o0", "bad1.o")]
         for i, batch in enumerate(batches):
             engine.work(batch)
+            engine.save(batch / "capacity.json", [dict(kind=1, cores=1, nodes=1, gpus=0, memory=2048,
+                                                        minutes=60, partition=None)])
             (batch / "jobs.json").write_text(json.dumps([str(i + 1)]))
         self.script("squeue", "echo 'offline' >&2; exit 1")
         with self.assertRaisesRegex(Error, "offline"):
             self.study.submit()
         self.assertCountEqual(engine.batches(self.study.home), batches)
         self.script("squeue", f"echo one >> {self.home}/calls")
+        self.script("sacct", "echo '1|worker|COMPLETED'; echo '2|worker|COMPLETED'")
         with self.assertRaisesRegex(Error, "Earlier work failed"):
             self.study.submit()
         self.assertEqual((self.home / "calls").read_text(), "one\n")
