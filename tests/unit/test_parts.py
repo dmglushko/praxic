@@ -417,7 +417,7 @@ class Proofs(PartCase):
                                  {n: self.state(n) for n in part.names()})
                 self.assertEqual(part.verify()["unchecked_proofs"], {})
                 self.assertNotIn("z", part.names())
-                self.assertRegex(str(part.verify()["installed_programs"]), "Lean")
+                self.assertRegex(str(part.verify()["installed_programs"]), r"Lean \d")
                 shutil.rmtree(folder)
                 project = part.show("small")["run"]["project"]
                 self.assertFalse(os.path.isabs(project))

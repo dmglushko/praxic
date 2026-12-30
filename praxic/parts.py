@@ -382,7 +382,7 @@ def gaps(study):
                 continue
             facts = run["facts"]
             if op["kind"] == "lean":
-                programs.setdefault(facts["lean"], []).append(name)
+                programs.setdefault(facts["lean"].replace("(version ", ""), []).append(name)
                 if "imported" in facts:
                     proofs[name] = f"It can only be checked again in {facts['imported']}"
                 elif why := lean.obstacle(study, op, facts["project"]):
