@@ -7,12 +7,12 @@ import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
-from pathlib import Path
 from unittest.mock import patch
 
 from praxic import Error
 from praxic.cli import main
 from praxic.workflow import engine, slurm
+from tests.helpers import own, stranded
 from tests.workflow.helpers import SlurmCase
 from tests.workflow.unit.test_ownership import hidden_workers
 
@@ -39,67 +39,6 @@ class PoolEnd(SlurmCase):
         self.assertTrue(batch.exists())
         self.study.close_pool(batch.name)
         self.assertEqual(worker.wait(10), 0)
-
-    def test_idle_slurm_cli_with_delayed_initial_or_partial_job_list(self):
-        self.commands("echo ok > {o}", 2)
-        s = self.study
-        with patch.object(slurm, "_call", side_effect=["71\n", "72\n"]):
-            pool = s.submit("o0", workers=[dict(cores=1), dict(gpus=1)], idle_seconds=100)["pool"]
-        batch, = s.batches.active()
-        worker = subprocess.Popen(["sh", batch / "job.sh"], cwd=self.root)
-        self.addCleanup(worker.wait, 10)
-        self.addCleanup(worker.terminate)
-        self.wait_for(lambda: (batch / "results/0").exists())
-
-        def scheduler(*args, **kwargs):
-            self.assertEqual(args[0], "squeue")
-            return "71 RUNNING job1\n72 PENDING job2\n"
-
-        read = Path.read_text
-        with (patch.object(engine.platform, "node", return_value="login"),
-              patch.object(slurm, "_call", side_effect=scheduler)):
-            self.assertEqual(self.collect_cli(batch)[0], 1)
-            for view in ("[]", '["71"]', "{", "null"):
-                def delayed(path, *args, view=view, **kwargs):
-                    return view if path == batch / "jobs.json" else read(path, *args, **kwargs)
-
-                with self.subTest(view=view), patch.object(Path, "read_text", delayed):
-                    code, report = self.collect_cli(batch)
-                    self.assertNotEqual(code, 0)
-                    self.assertIn("--confirm-ended", str(report))
-                    self.assertTrue(batch.exists())
-                    self.assertIsNone(worker.poll())
-                    self.assertIn("unknown", str(s.status()["pools"][pool]).lower())
-                    for action in (lambda: s.add(pool, "o1"), lambda: s.run("o0")):
-                        with self.assertRaisesRegex(Error, "unknown|Unknown"):
-                            action()
-                    for path in ("cancel", "ended.json", "entries/1", "report.json"):
-                        self.assertFalse((batch / path).exists(), path)
-            s.close_pool(pool)
-        self.assertEqual(worker.wait(10), 0)
-        self.script("squeue", "")
-        self.script("sacct", "echo '72|job2|CANCELLED'")
-        self.assertTrue(s.collect(pool)[pool]["succeeded"])
-
-    def test_ended_prefix_does_not_cover_a_missing_identical_job(self):
-        self.commands("echo ok > {o}", 1)
-        s = self.study
-        with patch.object(slurm, "_call", side_effect=["71", "72"]):
-            name = s.submit(jobs=2)["pool"]
-        batch, = s.batches.active()
-        engine.work(batch, slot=0, cores=1)
-        self.script("sacct", "echo '71|first|COMPLETED'")
-        self.script("squeue", f"echo 72 PENDING {slurm.job_name(batch, 1)}")
-        for prefix in (["71"], []):
-            engine.save(batch / "jobs.json", prefix)
-            with self.assertRaisesRegex(Error, "unknown.*jobs.json"):
-                s.collect(name)
-            with self.assertRaisesRegex(Error, "still has active"):
-                s.collect(name, confirm_ended=True)
-            self.assertTrue(batch.exists())
-            self.assertFalse((batch / "imported.json").exists())
-        self.script("squeue", "")
-        self.assertTrue(s.collect(name, confirm_ended=True)[name]["succeeded"])
 
     def test_job_script_can_start_only_one_worker_even_if_replayed(self):
         self.commands("echo ok > {o}", 1)
@@ -199,7 +138,7 @@ class PoolEnd(SlurmCase):
         pool = self.study.submit()["pool"]
         batch, = self.study.batches.active()
         held = self.root / "held"
-        hidden = [batch / name for name in ("manifest.json", "capacity.json", "workers")]
+        hidden = [batch / name for name in ("manifest.json", "workers")]
         hidden[0].rename(held)
 
         def reveal(_):
@@ -255,7 +194,7 @@ class PoolEnd(SlurmCase):
             ("local", "here", "", "", "alive"),
             ("local", "gone", "", "", "ended"),
             ("local", "remote", "", "", "unknown"),
-            ("local", "absent", "", "", "unknown"),
+            ("local", "absent", "", "", "ended"),
             ("slurm", "absent", "PENDING", "", "alive"),
             ("slurm", "absent", "COMPLETED", "", "ended"),
             ("slurm", "absent", "", "TIMEOUT", "ended"),
@@ -280,7 +219,7 @@ class PoolEnd(SlurmCase):
             with self.subTest(kind=kind, witness=witness, queue=queue, accounting=accounting):
                 local = kind == "local"
                 if local:
-                    batch = s._batch(s._plan("o0", fresh=True))
+                    batch = stranded(s, "o0", fresh=True)
                     engine.work(batch)
                     for path in (batch / "workers").iterdir():
                         path.unlink()
@@ -305,7 +244,10 @@ class PoolEnd(SlurmCase):
                         identity.update(slot=slot, id="test", left=witness == "left")
                     if witness == "incomplete":
                         identity = {"left": True}
-                    engine.save(batch / "workers" / ("launcher" if local else "test"), identity)
+                    if local:
+                        own(s, batch, identity)
+                    else:
+                        engine.save(batch / "workers/test", identity)
                 self.script("squeue", "exit 1" if queue == "offline" else f"echo '{job} {queue}'" if queue else "")
                 self.script("sacct", f"echo '{job}|name|{accounting}'" if accounting else "")
                 if not local:
@@ -325,7 +267,7 @@ class PoolEnd(SlurmCase):
                     with self.assertRaisesRegex(Error, "still has active"):
                         s.collect(batch.name, confirm_ended=True)
                     if witness == "here":
-                        (batch / "workers" / ("launcher" if local else "test")).unlink()
+                        own(s, batch) if local else (batch / "workers/test").unlink()
                 if batch.exists():
                     self.script("squeue", "")
                     final = s.collect(batch.name, confirm_ended=True)[batch.name]

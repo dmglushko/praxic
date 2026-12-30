@@ -51,11 +51,6 @@ or GPUs than their worker has; each worker assigns its cores and GPUs
 exclusively, so its operations do not collide on them, and an operation is
 stopped at its time limit.
 
-**mid-batch-reuse**: The caller can attach known input-to-result matches to an
-operation. Once upstream outputs are ready, if the actual runtime inputs match
-one of them, the worker reuses that result instead of running the command,
-unless a fresh run was requested.
-
 ### Results, status and control
 
 **run-logs**: Every run returns its logs and execution details (such as exit
@@ -103,10 +98,6 @@ batch ends. One answer tells you whether everything in a pool succeeded,
 including work added later.
 
 ## Planned
-
-**dynamic-expansion**: Running workflows can introduce follow-up operations
-based on intermediate results, enabling adaptive loops (such as mesh
-refinement) without a separate local driver waiting on each round.
 
 **add-dependent-work**: You can add an operation that needs the result of work
 still queued or running in the same pool. It uses the result of exactly that

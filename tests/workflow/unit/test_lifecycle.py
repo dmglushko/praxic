@@ -11,6 +11,7 @@ from unittest import mock
 
 from praxic import Error, open_study
 from praxic.workflow import engine
+from tests.helpers import own, stranded
 from tests.workflow.helpers import SOURCE, SlurmCase
 
 
@@ -53,8 +54,6 @@ class Lifecycle(SlurmCase):
             self.assertIn(host, " ".join(status["next"]))
             self.assertFalse(status["pools"][pool]["closed"])
             self.assertIsNone(s.run_of("o0"))
-            self.assertTrue((batch / "workers/launcher").exists())
-            self.assertFalse((batch / "imported.json").exists())
         self.assertTrue(s.collect(pool)[pool]["running"])
         added = s.add(pool, "o1")["batch"]
         s.close_pool(pool)
@@ -64,28 +63,25 @@ class Lifecycle(SlurmCase):
 
     def test_local_owner_is_visible_as_soon_as_the_pool_is(self):
         self.commands("echo ok > {o}", 1)
-        published = []
-        publish = engine._publish
+        listed = []
+        add = self.study.batches.state.add_batch
 
-        def watch(path, *args, **kwargs):
-            result = publish(path, *args, **kwargs)
-            if path.name == "manifest.json":
-                with mock.patch.object(engine.platform, "node", return_value="second-host"):
-                    with open_study(self.root, read_only=True) as reader:
-                        published.append(reader.status()["pools"][path.parent.name].get("remote_host"))
-            return result
+        def watch(*args, **kwargs):
+            add(*args, **kwargs)
+            self.study.records.db.commit()
+            with mock.patch.object(engine.platform, "node", return_value="second-host"):
+                with open_study(self.root, read_only=True) as reader:
+                    listed.extend(p.get("remote_host") for p in reader.status()["pools"].values())
+            self.study.records.db.execute("BEGIN IMMEDIATE")
 
-        with mock.patch.object(engine, "_publish", watch):
+        with mock.patch.object(self.study.batches.state, "add_batch", watch):
             self.study.run()
-        self.assertEqual(published, [engine.platform.node()])
+        self.assertEqual(listed, [engine.platform.node()])
 
     def test_confirm_one_stranded_pool_without_touching_the_other(self):
         self.commands("true > {o}", 2)
         s = self.study
-        first, second = [s._batch(s._plan(name)) for name in ("o0", "o1")]
-        with mock.patch.object(engine.platform, "node", return_value="compute"):
-            for batch in (first, second):
-                engine.register_launcher(batch)
+        first, second = [stranded(s, name, host="compute") for name in ("o0", "o1")]
         cli = self.start("collect", first.name, "--confirm-ended")
         out, err = cli.communicate(timeout=10)
         self.assertEqual(cli.returncode, 1)
@@ -99,15 +95,13 @@ class Lifecycle(SlurmCase):
     def test_only_explicit_confirmation_releases_an_unreachable_local_run(self):
         self.commands("echo ok > {o}", 1)
         s = self.study
-        batch = self.batch()
+        batch = s._batch(s._plan())
         engine.work(batch)
-        launcher = engine.register_launcher(batch)
         with self.assertRaisesRegex(Error, "still has active"):
             s.collect(batch.name, confirm_ended=True)
         with mock.patch.object(engine.platform, "node", return_value="other-host"):
             with self.assertRaisesRegex(Error, "confirm-ended"):
                 s.collect(batch.name)
-            self.assertTrue(launcher.exists())
             listing = os.listdir
             with mock.patch.object(os, "listdir", lambda p: [] if p == batch / "results" else listing(p)):
                 with self.assertRaisesRegex(Error, "results/0"):
@@ -117,23 +111,22 @@ class Lifecycle(SlurmCase):
         self.assertEqual(s.read("o0"), b"ok\n")
 
     def test_remote_worker_without_launcher_is_distinct_from_a_slurm_worker(self):
-        self.commands("echo ok > {o}", 1)
-        batch = self.batch()
-        (batch / "workers" / "worker").write_text(json.dumps({"host": "remote", "beat": 1}))
-        with self.assertRaisesRegex(Error, "remote"):
-            self.study.collect(batch.name)
-        self.assertEqual(self.study.status()["operations"][batch.name], {"w0": "queued"})
-        (batch / "jobs.json").write_text("[\"11\"]")
-        engine.save(batch / "capacity.json", [dict(kind=1, cores=1, nodes=1, gpus=0, memory=2048,
-                                                    minutes=60, partition=None)])
+        self.commands("echo ok > {o}", 2)
+        local, batch = stranded(self.study, "o0"), stranded(self.study, "o1", jobs=["11"])
+        for pool in (local, batch):
+            (pool / "workers" / "worker").write_text(json.dumps({"host": "remote", "beat": 1}))
+        report = self.study.collect(local.name)[local.name]
+        self.assertTrue(report["running"])
+        self.assertIn("--confirm-ended", str(report["warnings"]))
+        self.assertEqual(self.study.status()["operations"][batch.name], {"w1": "queued"})
         self.script("squeue", "")
         self.script("sacct", "echo '11|work|COMPLETED'")
-        self.assertEqual(self.study.collect(batch.name)[batch.name]["unfinished"], ["w0"])
+        self.assertEqual(self.study.collect(batch.name)[batch.name]["unfinished"], ["w1"])
 
     def test_remote_status_uses_recent_claims_but_never_expires_the_pool(self):
         self.commands("echo {n:value} > {o}", 3)
         s = self.study
-        batch = self.batch()
+        batch = stranded(s, host="compute")
         engine.work(batch)
         for index in ("1", "2"):
             (batch / "results" / index).unlink()
@@ -177,7 +170,7 @@ class Lifecycle(SlurmCase):
         self.script("squeue", "")
         self.script("sacct", "echo '45|job|TIMEOUT'")
         name = self.study.submit()["batch"]
-        batch, = engine.batches(self.study.home)
+        batch, = self.study.batches.active()
         (batch / "logs" / "slurm-45").write_text("worker stopped")
         report = self.study.collect(name)[name]
         self.assertEqual(report["operations"], {"w0": "unfinished"})
@@ -187,10 +180,9 @@ class Lifecycle(SlurmCase):
 
     def test_bad_result_during_a_live_batch_still_imports_other_results(self):
         self.commands("echo {n:value} > {o}", 2)
-        batch = self.batch()
+        batch = self.study._batch(self.study._plan())
         engine.work(batch)
         path = batch / "results" / "0"
-        launcher = engine.register_launcher(batch)
         original = path.read_bytes()
         result = json.loads(original)
         bad_input = json.dumps({**result, "inputs": {"n": 123}}).encode()
@@ -203,7 +195,7 @@ class Lifecycle(SlurmCase):
                 self.assertNotIn("archive", report)
                 self.assertEqual(self.study.read("o1"), b"1\n")
         path.write_bytes(original)
-        launcher.unlink()
+        own(self.study, batch)
         self.assertEqual(self.study.collect(batch.name)[batch.name]["ran"], ["w0", "w1"])
 
     def test_failed_cancel_keeps_reservation_and_late_result(self):
@@ -212,7 +204,7 @@ class Lifecycle(SlurmCase):
         self.script("squeue", "echo 11 RUNNING")
         self.script("scancel", "echo refused >&2; exit 1")
         name = self.study.submit()["batch"]
-        batch, = engine.batches(self.study.home)
+        batch, = self.study.batches.active()
         original = engine._publish
 
         def cancel_before_result(path, result, **options):
@@ -231,7 +223,7 @@ class Lifecycle(SlurmCase):
 
     def test_independent_failure_does_not_stop_named_work_or_consume_notice(self):
         self.commands("test {n:value} != 0 || exit 1; echo yes > {o}", 3)
-        bad = self.study._batch(self.study._plan("o0"))
+        bad = stranded(self.study, "o0")
         engine.work(bad)
         self.assertEqual(self.study.run("o1")["ran"], ["w1"])
         self.study.batches.defer = True
@@ -248,7 +240,7 @@ class Lifecycle(SlurmCase):
         self.script("sbatch", "exit 1")
         with self.assertRaisesRegex(Error, "uncertain"):
             self.study.submit()
-        batch, = engine.batches(self.study.home)
+        batch, = self.study.batches.active()
         self.script("squeue", f"echo 41_0 RUNNING praxic-{batch.name}")
         self.assertTrue(self.study.collect()[batch.name]["running"])
         self.script("squeue", "echo 41_1 PENDING")
@@ -288,7 +280,7 @@ class Lifecycle(SlurmCase):
         self.commands("test {n:value} = 0 || exit 1; echo ok > {o}", 2)
         for point in ("before_import", "after_import", "before_rename", "after_rename"):
             with self.subTest(point=point):
-                batch = self.study._batch(self.study._plan("o0", "o1", fresh=True))
+                batch = stranded(self.study, "o0", "o1", fresh=True)
                 engine.work(batch)
                 proc = self.start(code=f"""
 import os, signal, praxic
@@ -334,47 +326,46 @@ study.collect()
         self.commands("true > {o}", 1)
         self.script("sbatch", f"echo call >> {self.home}/calls; echo 23")
         self.script("sacct", "")
-        for point in ("registered", "intent", "reply", "saved", "cleared"):
+        for point in ("registered", "intent", "reply", "saved"):
             with self.subTest(point=point):
                 self.script("squeue", "")
                 proc = self.start(code=f"""
 import os, signal, praxic
 from pathlib import Path
 from praxic.workflow import slurm
+from praxic.workflow.state import State
 def stop(stage):
     if stage == {point!r}:
         os.kill(os.getpid(), signal.SIGKILL)
-save, call, unlink = slurm._save, slurm._call, Path.unlink
-def write(path, value):
-    save(path, value)
-    stop('intent' if path.name == 'submitting.json' else 'saved' if value else 'registered')
+update, call = State.update, slurm._call
+def write(self, pool, **fields):
+    update(self, pool, **fields)
+    stop('registered' if 'submitter' in fields else 'saved' if 'jobs' in fields else 'intent')
 def request(*args):
     reply = call(*args)
     stop('reply')
     return reply
-def remove(path, *args, **kwargs):
-    unlink(path, *args, **kwargs)
-    if path.name == 'submitting.json':
-        stop('cleared')
-slurm._save, slurm._call, Path.unlink = write, request, remove
+State.update, slurm._call = write, request
 praxic.open_study().submit()
 """)
                 _, error = proc.communicate(timeout=10)
                 self.assertEqual(proc.returncode, -signal.SIGKILL, error)
-                batch, = engine.batches(self.study.home)
-                if point in ("reply", "saved", "cleared"):
+                batch, = self.study.batches.active()
+                if point in ("reply", "saved"):
                     self.script("squeue", f"echo 23 PENDING praxic-{batch.name}")
                 if point == "registered":
-                    # The initial empty list looks the same as a delayed view.
-                    with self.assertRaisesRegex(Error, "unknown.*confirm-ended"):
-                        self.study.collect()
+                    # Nobody called sbatch, so no job can still appear.
+                    report = self.study.collect()[batch.name]
+                    self.assertEqual(report["unfinished"], ["w0"])
+                    self.assertEqual(report["workers"][0]["state"], "not submitted")
+                    continue
                 else:
                     self.assertTrue(self.study.collect()[batch.name]["running"])
                 with self.assertRaises(Error):
                     self.study.submit()
                 self.script("squeue", "")
                 self.study.collect(batch.name, confirm_ended=True)
-        self.assertEqual((self.home / "calls").read_text().splitlines(), ["call"] * 3)
+        self.assertEqual((self.home / "calls").read_text().splitlines(), ["call"] * 2)
 
     def test_worker_finishes_before_submit_returns(self):
         self.commands("echo ok > {o}", 1)
@@ -496,7 +487,7 @@ exit 1""")
         self.script("squeue", "echo 11 RUNNING")
         name = self.study.submit()["batch"]
         self.assertEqual(self.study.collect()[name]["unfinished"], ["w0"])
-        batch, = engine.batches(self.study.home)
+        batch, = self.study.batches.active()
         engine.work(batch)
         self.script("squeue", "")
         listing = os.listdir
@@ -516,7 +507,7 @@ exit 1""")
         self.script("sbatch", "echo 11")
         self.script("squeue", "echo 11 RUNNING")
         name = self.study.submit("o0")["batch"]
-        batch, = engine.batches(self.study.home)
+        batch, = self.study.batches.active()
         engine.work(batch)
         self.study.collect(name)
         self.study.value("w0.n", 3)
@@ -534,7 +525,7 @@ exit 1""")
         self.script("sbatch", "echo 11")
         self.script("squeue", "echo 11 RUNNING")
         name = self.study.submit("o0")["batch"]
-        batch, = engine.batches(self.study.home)
+        batch, = self.study.batches.active()
         engine.work(batch)
         self.assertIn("w0", self.study.collect(name)[name]["failed"])
         self.assertEqual(self.study.run("o1")["ran"], ["w1"])
@@ -547,7 +538,7 @@ exit 1""")
         self.script("sbatch", "echo 11")
         self.script("squeue", "")
         name = self.study.submit()["batch"]
-        batch, = engine.batches(self.study.home)
+        batch, = self.study.batches.active()
         path = batch / "results" / "0"
         self.script("sacct", "echo '11|job|TIMEOUT'")
         with mock.patch.object(Path, "rmdir", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):

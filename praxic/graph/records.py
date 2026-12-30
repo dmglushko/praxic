@@ -29,7 +29,8 @@ from contextlib import contextmanager
 
 from ..store import Error
 
-VERSION = 10
+VERSION = 11
+OLDER = 9, 10  # these can be read, and the first change makes them current
 SCHEMA = """
 CREATE TABLE data (
     name TEXT PRIMARY KEY,
@@ -72,6 +73,38 @@ CREATE TABLE rule (
 ) STRICT;
 CREATE INDEX rule_claim ON rule (claim);
 """
+# What the workflow manager keeps about its pools, see workflow/state.py. It is in
+# the same database, so that importing a result and releasing its operation are one step.
+POOLS = """
+CREATE TABLE pool (
+    name TEXT PRIMARY KEY,
+    archived INTEGER NOT NULL DEFAULT 0,
+    owner TEXT,                         -- the process of a local run. NULL for Slurm
+    submitter TEXT,                     -- the process that calls sbatch, until it is done
+    jobs TEXT,                          -- Slurm IDs, NULL if nobody knows them
+    request TEXT,                       -- the sbatch call that got no clean reply
+    outcomes TEXT NOT NULL DEFAULT '{}',  -- {slot: final Slurm state}
+    delivered TEXT NOT NULL DEFAULT '[]'  -- problems that reached a caller
+) STRICT;
+CREATE TABLE batch (
+    name TEXT PRIMARY KEY,
+    pool TEXT NOT NULL REFERENCES pool ON DELETE CASCADE,
+    number INTEGER NOT NULL,            -- 0 for the first batch, else its entry in the pool
+    admitted INTEGER NOT NULL,          -- 0 while an addition is on its way to the workers
+    operations TEXT NOT NULL,
+    report TEXT,                        -- what earlier polls imported
+    UNIQUE (pool, number)
+) STRICT;
+CREATE TABLE reservation (
+    operation TEXT PRIMARY KEY,         -- so two batches can never hold the same one
+    batch TEXT NOT NULL REFERENCES batch ON DELETE CASCADE
+) STRICT;
+CREATE INDEX reservation_batch ON reservation (batch);
+CREATE TABLE failure (
+    operation TEXT PRIMARY KEY,
+    entry TEXT NOT NULL                 -- the last collected failure, see workflow/failures.py
+) STRICT
+"""
 _DATA = ("name", "kind", "path", "content", "run", "because", "command", "lean", "about", "withdrawn")
 _RULE = ("id", "owner", "output", "input", "depends", "claim", "given", "pinned", "marked")
 TEMPLATE = "template "
@@ -101,25 +134,32 @@ class Records:
         self._depth = 0  # of blocks that look at one state
         self._calls = 0  # of public methods, one inside another
         self._seen = None  # the version of the database that is in memory
-        if self._version() == 0:
+        if self.version == 0:
             with self.edit():
-                if self._version() == 0:  # nobody else was faster
-                    for statement in filter(str.strip, SCHEMA.split(";\n")):
-                        self.db.execute(statement)
+                if self.version == 0:  # nobody else was faster
+                    self._create(SCHEMA)
+                    self._create(POOLS)
                     self.db.execute(f"PRAGMA user_version = {VERSION}")
-        if (version := self._version()) not in (9, VERSION):
-            raise Error(f"This study uses format {version}, but Praxic reads 9 and {VERSION}. "
+        if (version := self.version) not in (*OLDER, VERSION):
+            raise Error(f"This study uses format {version}, but Praxic reads {OLDER[0]} to {VERSION}. "
                         f"Activate a Praxic environment that supports format {version}")
         self.refresh()
 
-    def _version(self):
+    @property
+    def version(self):
         return self.db.execute("PRAGMA user_version").fetchone()[0]
+
+    def _create(self, schema):
+        for statement in filter(str.strip, schema.split(";\n")):
+            self.db.execute(statement)
 
     def require_current(self):
         """Mark a write or new batch before any older client can see it."""
-        with self.edit():
-            if self._version() == 9:
-                self.db.execute(f"PRAGMA user_version = {VERSION}")
+        if self.version != VERSION:
+            with self.edit():
+                if self.version in OLDER:
+                    self._create(POOLS)
+                    self.db.execute(f"PRAGMA user_version = {VERSION}")
 
     def _load(self):
         """Read everything. Call it inside a transaction."""
@@ -182,13 +222,13 @@ class Records:
         self.db.execute("BEGIN IMMEDIATE")
         done = False
         try:
-            version = self._version()
+            version = self.version
             if version and self._seen != self._now():
                 self._load()
             changes = self.db.total_changes
             yield
             if not pretend:
-                if version == 9 and self.db.total_changes != changes:
+                if version in OLDER and self.db.total_changes != changes:
                     self.require_current()
                 self.db.execute("COMMIT")
                 done = True
@@ -197,7 +237,7 @@ class Records:
                 if self.db.in_transaction:
                     self.db.execute("ROLLBACK")
                 self._seen = None
-                if self._version():
+                if self.version:
                     self.refresh(now=True)
 
     def _change(self, sql, *args):

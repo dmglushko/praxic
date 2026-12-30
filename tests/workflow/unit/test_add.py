@@ -59,9 +59,9 @@ engine.work(sys.argv[1], cores=1)
             self.study.add(pool, "o2")
 
     def test_crashes_at_publication_boundaries(self):
-        self.commands("echo {n:value} > {o}", 5)
+        self.commands("echo {n:value} > {o}", 6)
         pool = self.pending()
-        for i, point in enumerate(("before_manifest", "after_manifest", "after_link", "after_reply"), 1):
+        for i, point in enumerate(("before_manifest", "after_manifest", "after_reservation", "after_link", "after_reply")):
             with self.subTest(point=point):
                 child = self.process("""
 import os, sys, praxic
@@ -78,13 +78,19 @@ def publish(src, dst, **kw):
     if dst.parent.name == 'entries':
         crash('after_link')
 os.link = publish
-praxic.open_study().add(*sys.argv[2:])
+s = praxic.open_study()
+reserve = s.batches.state.add_batch
+def add_batch(*args, **kw):
+    reserve(*args, **kw)
+    crash('after_reservation')
+s.batches.state.add_batch = add_batch
+s.add(*sys.argv[2:])
 crash('after_reply')
-""", point, pool, f"o{i}")
+""", point, pool, f"o{max(1, i)}")
                 self.assertEqual(child.wait(10), 27)
                 parts = self.study.collect(pool)[pool].get("additions", {})
-                self.assertEqual(len(parts), i - 1)
-                if i > 1:
+                self.assertEqual(len(parts), max(0, i - 1))
+                if i > 1:  # Before that nothing was reserved, so the next client starts again.
                     self.assertEqual(self.study.add(pool, f"o{i}")["state"], "already queued")
         engine.work(self.study.home / "batches" / pool)
         (self.home / "squeue").write_text("#!/bin/sh\n")
@@ -539,16 +545,14 @@ os._exit(22)
         self.wait_for(lambda: (root / "results/0").exists())
         child = self.process("""
 import praxic, sys, os
-replace = os.replace
-def stop(src, dst):
-    if dst.name == 'imported.json':
-        os._exit(22)
-    replace(src, dst)
-os.replace = stop
-praxic.open_study().collect(sys.argv[1])
+s = praxic.open_study()
+s.batches.state.save_report = lambda *args: os._exit(22)
+s.collect(sys.argv[1])
 """, pool)
         self.assertEqual(child.wait(10), 22)
         s.records.refresh(now=True)
+        self.assertIsNone(s.run_of("o0"))
+        self.assertEqual(s.collect(pool)[pool]["ran"], ["w0"])
         old = s.run_of("o0")["id"]
         s.collect(pool)
         self.assertEqual(s.run_of("o0")["id"], old)
@@ -583,24 +587,20 @@ praxic.open_study().collect(sys.argv[1])
         s.add(pool, "o1")
         root = s.home / "batches" / pool
         engine.entry(root, 1).write_bytes(b"{")
-        (root / "names.json").write_text("null")
         with self.assertRaisesRegex(Error, pool):
             s.close_pool(pool)
         self.assertEqual(s.run("o2")["ran"], ["w2"])
         with self.assertRaisesRegex(Error, pool):
             s.run("o1")
 
-    def test_pre_pool_archive_and_unread_notice(self):
+    def test_an_archive_from_an_earlier_version_stays_readable(self):
         s = self.study
         old = s.batches.history / "old"
         old.mkdir(parents=True)
         report = {"running": False, "archive": "history/old", "failed": {"w": {"error": "failed"}},
                   "blocked": [], "unfinished": []}
         (old / "report.json").write_text(json.dumps(report))
-        s.batches.notices.mkdir()
-        (s.batches.notices / "old").touch()
         expected = {"old": {**report, "succeeded": False}}
-        self.assertEqual(s.collect(), expected)
         self.assertEqual(s.collect("old"), expected)
         self.assertEqual(json.loads((old / "report.json").read_text()), report)
         self.assertEqual(s.collect(), {})

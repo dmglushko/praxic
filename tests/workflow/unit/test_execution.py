@@ -12,6 +12,7 @@ from unittest import mock
 
 from praxic import Error
 from praxic.workflow import engine
+from tests.helpers import own, stranded
 from tests.workflow.helpers import EngineCase, SlurmCase
 
 
@@ -160,7 +161,7 @@ class Scheduling(EngineCase):
         # A nonblocking file lock detects overlap without a physical GPU.
         script = self.root / "probe"
         self.commands(f"sh {script} > {{o}}", 2, gpus=1)
-        batches = [self.study._batch(self.study._plan(f"o{i}")) for i in range(2)]
+        batches = [stranded(self.study, f"o{i}") for i in range(2)]
         script.write_text(
             f"exec 3>{self.root}/lock\n"
             "flock -n 3 || exit 9\n"
@@ -290,7 +291,7 @@ class Recovery(EngineCase):
     def test_empty_claim_in_status(self):
         self.commands("echo ok > {o}", 1)
         batch = self.batch()
-        engine.register_launcher(batch)
+        own(self.study, batch, engine._identity())
         (batch / "claims/0.0").touch()
         self.assertEqual(self.study.status()["operations"][batch.name]["w0"], "queued")
 
@@ -339,8 +340,8 @@ class FinalReview(EngineCase):
         s = self.study
         s.template("cpu", ["sh", "-c", "echo ok > {o}"], outputs=["o"])
         s.use("cpu", name="zzcpu")
-        first = s._batch(s._plan("o0"))
-        second = s._batch(s._plan("o1", "zzcpu.o"))
+        first = stranded(s, "o0")
+        second = stranded(s, "o1", "zzcpu.o")
         with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES=self.root.name):
             holder = self.start_worker(first)
             self.wait_for(entered.exists)

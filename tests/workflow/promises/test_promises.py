@@ -12,7 +12,6 @@ from unittest import mock
 
 from praxic import Error, Text
 from praxic.workflow import engine
-from tests.helpers import StudyCase
 from tests.workflow.helpers import CPU, GPU, SOURCE, EngineCase, MixedCase, SlurmCase
 
 
@@ -87,21 +86,6 @@ class ParallelWithinResources(EngineCase):
         self.assertIn("limit of 1 seconds", self.study.run()["failed"]["w0"]["error"])
 
 
-class MidBatchReuse(StudyCase):
-    """mid-batch-reuse"""
-
-    def test_runtime_input_match_reuses_cached_result_unless_fresh(self):
-        s = self.study
-        s.template("half", ["sh", "-c", "echo $(({n:value} / 2)) > {o}"], outputs=["o"])
-        s.use("half", inputs={"n": 4}, outputs={"o": "half"}, name="halve")
-        self.upper("half", "plot")
-        s.run()
-        s.value("halve.n", 5)  # still gives 2, which only shows during the run
-        report = s.run()
-        self.assertEqual((report["ran"], report["reused"]), (["halve"], ["plot"]))
-        self.assertEqual(s.run("plot", fresh=True)["ran"], ["make-plot"])
-
-
 class RunLogs(EngineCase):
     """run-logs"""
 
@@ -159,7 +143,7 @@ class ResultsStatusAndCancel(SlurmCase):
         report = self.study.collect()
         self.assertEqual(next(iter(report.values()))["ran"], ["w0"])
         self.assertEqual(self.study.read("o0"), b"")
-        self.assertEqual(engine.batches(self.study.home), [])
+        self.assertEqual(self.study.batches.active(), [])
         subprocess.run(["pkill", "-f", "test 1 = 0 .. sleep 30; true > o"])
 
     def test_local_progress_and_cancel_from_another_process(self):

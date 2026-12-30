@@ -37,6 +37,11 @@ judge it.
 
 ## Planned
 
+**results-choose-next-steps**: I can describe how results decide what to compute
+next, and the study continues without me. For every step I can see which result and
+which rule led to it. If that choice no longer holds, what relied on it is no longer
+current.
+
 **independent-review**: I can give a reviewer a small copy of selected results
 with the evidence behind them. They can check it without my study, and it says
 what is missing.

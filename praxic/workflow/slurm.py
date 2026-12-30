@@ -1,6 +1,6 @@
 """Start workers through Slurm. Everything else is the same as on one machine."""
 
-import os
+import json
 import re
 import shlex
 import subprocess
@@ -9,7 +9,7 @@ from pathlib import Path
 
 from ..store import Error
 from . import engine
-from .engine import save as _save
+from .state import Record
 
 _MARGIN = 60  # seconds to hand back unfinished commands before Slurm ends the job
 _DEFAULT_MIB_PER_CPU = 2048
@@ -265,11 +265,25 @@ def requests(batch, tasks, *, profiles, automatic):
     return slots, capacities
 
 
-def submit(batch, slots, known):
-    """IDs follow the immutable capacity list in submission order."""
+def announce(batch, jobs, outcomes):
+    """Tell the workers which jobs to expect. A slot without an ID was never submitted."""
+    news = {"jobs": jobs, "outcomes": outcomes}
+    if announced(batch) != Record(**news):
+        engine.save(batch / "jobs.json", news)
+
+
+def announced(batch):
+    """What a worker, or a client without a record of this pool, knows about its jobs."""
+    try:
+        return Record(**json.loads((batch / "jobs.json").read_bytes()))
+    except (FileNotFoundError, ValueError):
+        return Record()
+
+
+def submit(batch, slots, known, state):
+    """IDs follow the capacities of the pool in submission order."""
     source = Path(__file__).resolve().parents[2]
-    _save(batch / "jobs.json", known)
-    pending = batch / "submitting.json"
+    pool = batch.name
     for slot, job in enumerate(slots):
         capacity = job["allocation"]
         script = Path(job["sbatch"][-1])
@@ -277,13 +291,13 @@ def submit(batch, slots, known):
         script.write_text(
             f"#!/bin/sh\nexport PYTHONPATH={shlex.quote(str(source))}\nexec {command}\n"
         )
-        # Only one request can be in flight. Its slot distinguishes a lost
-        # reply from an interruption just after the ID was saved.
+        # Only one request can be in flight. Without it in the database, no job of this slot exists.
         request = {"name": job["name"], "slot": slot, "cores": capacity["cores"], "memory": capacity["memory"] or None}
         if (batch / "cancel").exists():
-            _save(batch / "refused.json", {**request, "reason": "cancelled before submission"})
-            raise Error(f"Batch {batch.name} was cancelled during submission")
-        _save(pending, request)
+            state.update(pool, request={**request, "refused": True, "reason": "cancelled before submission"})
+            announce(batch, known, {})
+            raise Error(f"Batch {pool} was cancelled during submission")
+        state.update(pool, request=request)
         try:
             reply = _call(*job["sbatch"])
             if not re.fullmatch(r"[0-9]+(?:;[^;\s]+)?", reply.strip()):
@@ -292,30 +306,30 @@ def submit(batch, slots, known):
             reached = (batch / f"started-{slot}").exists() or any(
                 engine._claim_owner(path).get("slot") == slot for path in (batch / "workers").iterdir())
             request["reason"] = str(exc)
-            _save(pending, request)
-            if reached or (not known and any(os.listdir(batch / d)
+            if reached or (not known and any(any((batch / d).iterdir())
                                              for d in ("workers", "results", "claims", "logs"))):
+                state.update(pool, request=request)
                 raise Error(f"{exc}. A worker reached the batch. Submission uncertain. "
-                            f"Run praxic collect {batch.name}") from None
+                            f"Run praxic collect {pool}") from None
             # Earlier workers may still finish. Keep the original allocation
             # for their final report without leaving a pending submission.
-            pending.rename(batch / "refused.json")
+            state.update(pool, request={**request, "refused": True})
+            announce(batch, known, {})
             raise _Rejected(f"{exc}. {_revision_hint(request)}") from None
         except Error as exc:
             request["reason"] = str(exc)
             if isinstance(exc, _UnconfirmedReply) and exc.stdout:
                 request["stdout"] = exc.stdout
-            _save(pending, request)
-            raise Error(f"{exc}. Submission uncertain. Run praxic collect {batch.name}. "
+            state.update(pool, request=request)
+            raise Error(f"{exc}. Submission uncertain. Run praxic collect {pool}. "
                         f"Resolve the batch before retrying. {_revision_hint(request)}") from None
         known.append(reply.strip().partition(";")[0])
-        _save(batch / "jobs.json", known)
-        pending.unlink()
+        state.update(pool, jobs=known, request=None)
         if (batch / "cancel").exists():
-            if slot + 1 < len(slots):
-                _save(batch / "refused.json", {"slot": slot + 1, "reason": "cancelled before submission"})
+            announce(batch, known, {})
             _call("scancel", *known)
-            raise Error(f"Batch {batch.name} was cancelled during submission")
+            raise Error(f"Batch {pool} was cancelled during submission")
+    announce(batch, known, {})
     return known
 
 

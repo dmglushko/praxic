@@ -161,10 +161,11 @@ class Study(Graph):
 
     def __init__(self, root, *, create=False, read_only=False):
         super().__init__(root, create=create, read_only=read_only)
-        self.batches = Batches(self.home)
+        self.batches = Batches(self.home, self.records)
 
     def _check_edit(self):
         if not self.batches.locked:
+            self.batches.check_format()
             self.batches.check_host()
 
     # Execute ----------------------------------------------------------------
@@ -856,8 +857,7 @@ class Study(Graph):
                 plan = self._plan_and_reuse(*targets, fresh=fresh)
             self._restore_inputs(targets)
             if plan["run"]:
-                batch = self._batch(plan, idle_seconds=idle_seconds, local=True)
-                self.batches.register(batch)
+                batch = self._batch(plan, idle_seconds=idle_seconds)
         report = {"ran": [], "reused": sorted(plan["reused"]), "failed": {}, "blocked": [], "unfinished": [],
                   "unchanged": plan["unchanged"], **({"warnings": warnings} if warnings else {})}
         if plan["run"]:
@@ -877,7 +877,7 @@ class Study(Graph):
         state = self.check(*names) if names else {"current": True, "problems": {}}
         summarize(report)
         if "archive" in report:
-            self.batches.deliver_local(batch.name, report)
+            self.batches.deliver_report(batch.name, report)
         return {**report, "current": state["current"], "problems": state["problems"]}
 
     @contextmanager
@@ -900,14 +900,20 @@ class Study(Graph):
                     if used and not self.blobs.has(used) and self.digest_of(row) == used:
                         self._keep(row)
 
-    def _batch(self, plan, *, partition=None, idle_seconds=0, local=False):
+    def _batch(self, plan, *, partition=None, idle_seconds=0):
+        """A new pool that this process owns."""
         self.batches.refuse_overlap({op["name"] for op in plan["run"]})
-        return self._write_batch(plan, self._tasks(plan), partition, idle_seconds=idle_seconds, local=local)
+        return self._new_pool(plan, self._tasks(plan), partition, idle_seconds=idle_seconds)
+
+    def _new_pool(self, plan, commands, partition, **options):
+        self.records.require_current()
+        batch = self._write_batch(plan, commands, partition, **options)
+        self.batches.register(batch, [op["name"] for op in plan["run"]], owner=engine.load(batch).get("owner"))
+        return batch
 
     def _write_batch(self, plan, commands, partition, **options):
         tasks, reuse, twins = commands
         self.digests.save()
-        self.records.require_current()
         return engine.create(
             self.home, tasks, reuse, twins=twins, order=[op["name"] for op in plan["run"]],
             path=os.environ.get("PATH", os.defpath), partition=partition, **options,
@@ -955,8 +961,8 @@ class Study(Graph):
                 commands = self._tasks(plan)
                 batch = engine.new_pool(self.home)
                 slots, capacities = slurm.requests(batch, commands[0], profiles=profiles, automatic=workers is None)
-                self._write_batch(plan, commands, partition, idle_seconds=idle_seconds,
-                                  folder=batch, capacities=capacities)
+                self._new_pool(plan, commands, partition, idle_seconds=idle_seconds,
+                               folder=batch, capacities=capacities)
                 submit = submitting.enter_context(self.batches.submission(batch, self._import))
             ids = submit(slots)
         return {**report, "batch": batch.name, "pool": batch.name,
@@ -972,8 +978,7 @@ class Study(Graph):
         """Plan another batch for an existing allocation. Never submits a job."""
         if not targets:
             raise Error("Name the results to add")
-        root, pools, capacity = self.batches.open_pool(pool)
-        parts = pools[root]
+        root, parts, capacity = self.batches.open_pool(pool)
         partition = parts[root].get("partition")
         with self.edit():
             goals = self._goals(targets)
@@ -986,7 +991,7 @@ class Study(Graph):
             report = {"pool": pool, "batch": None, "operations": names,
                       "reused": sorted(plan["reused"]), "unchanged": plan["unchanged"]}
             self._warn_gpu_reuse(report, partition, (k for k in plan["goals"] if k in plan["available"]))
-            if queued := self.batches.check_add(root, pools, upstream, requested, tasks, twins):
+            if queued := self.batches.check_add(root, parts, upstream, requested, tasks, twins):
                 return {**report, "batch": queued, "state": "already queued"}
             self._restore_inputs(targets)
             if not names:
@@ -994,8 +999,9 @@ class Study(Graph):
             engine.check_fit(tasks, capacity)
         number = parts.next_slot
         folder = engine.addition(root, number)
-        self._write_batch(plan, commands, partition, folder=folder)
-        self.batches.admit(root, folder, number)
+        self.batches.stage(folder)
+        self._write_batch(plan, commands, partition, folder=folder, addition=True)
+        self.batches.add(root, folder, number, names)
         return {**report, "batch": folder.name, "state": "added"}
 
     def _warn_gpu_reuse(self, report, partition, names):
@@ -1141,7 +1147,7 @@ class Study(Graph):
         with Study(source, read_only=True) as other, other.looking():
             if other.root == self.root:
                 raise Error("A study cannot import itself")
-            if engine.batches(other.home):
+            if other.batches.active():
                 raise Error(f"{other.root} has unfinished batches. Collect them there first")
             rows = list(other.records.data.values())
             runs = {r["name"]: run for r in rows if (run := other.run_of(r["name"]))}
@@ -1230,12 +1236,9 @@ class Study(Graph):
         return digest(dumps([self.records.op_ids[op["name"]], op["does"], self.recipe(op), self.spec_of(op)["resources"],
                              op["inputs"], op["outputs"], runs]))
 
-    def _last_failure(self, op, failure, links, report):
+    def _last_failure(self, op, failure, links):
         """Compare the bytes passed to the command, regardless of their support or freshness."""
         if not failure or op["kind"] != "execute" or failure["declaration"] != self._attempt_basis(op):
-            return None
-        if failure["inputs"].keys() != op["inputs"].keys():
-            failures.warn(report, f"wrong input ports for {op['name']!r}")
             return None
         own = self.own_names(op)
         try:
@@ -1249,7 +1252,7 @@ class Study(Graph):
             return None  # An optional mark must not make a check require more readable files.
         return failures.describe(self.home, failure)
 
-    def _outcomes(self, operations, latest, links, report):
+    def _outcomes(self, operations, latest, links):
         """A blocked attempt still needs a path to a matching failure."""
         todo = operations.intersection(latest)
         matches, parents = {}, {}
@@ -1257,7 +1260,7 @@ class Study(Graph):
             name = todo.pop()
             entry = latest[name]
             op = self.records.ops.get(name)
-            match = matches[name] = op and self._last_failure(op, entry, links, report)
+            match = matches[name] = op and self._last_failure(op, entry, links)
             if not match or "blocked_by" not in match:
                 continue
             missing = [op["inputs"][port] for port, key in entry["inputs"].items() if key is None]
@@ -1291,7 +1294,7 @@ class Study(Graph):
         """Report activity separately from stored results. Label gaps with their known cause."""
         pending = (progress or self.batches.progress()).pending
         if latest is None:
-            latest = failures.latest(self.home, report)
+            latest = self.batches.state.failures()
         if not (pending or latest):
             return
         links = links or Links(self)
@@ -1304,7 +1307,7 @@ class Study(Graph):
                     if reason.get("which_is") == NOT_RUN and (maker := self.records.makers.get(reason["rests_on"])):
                         reasons.append((reason, maker[0]))
         needed = selected.keys() | {name for _, name in reasons}
-        matches = self._outcomes(needed, latest, links, report) if latest else {}
+        matches = self._outcomes(needed, latest, links) if latest else {}
         for reason, name in reasons:
             if parent := matches.get(name):
                 reason["which_is"] = "blocked" if "blocked_by" in parent else "failed"
@@ -1354,7 +1357,7 @@ class Study(Graph):
 
     def _select(self, template, state, inputs, name, *, table=False, report):
         progress = self.batches.progress()
-        latest = failures.latest(self.home, report)
+        latest = self.batches.state.failures()
         only = None
         if state in ("pending", "queued", "running"):
             only = {op for op, work in progress.pending.items() if state in ("pending", work["state"])}
@@ -1678,11 +1681,14 @@ class Study(Graph):
                               "asked": name, "because": because})
         return found
 
+    def _no_batches(self, how):
+        if active := self.batches.active():
+            raise Error(f"{how} the unfinished batches first: {', '.join(p.name for p in active)}")
+
     @_batch_change
     def drop(self, *names):
         """Delete the bytes of results. Their place in the graph and their digests stay."""
-        if self.batches.active():
-            raise Error("Collect unfinished batches before dropping stored copies")
+        self._no_batches("Collect")
         keys, doomed = {}, set()
         for name in names:
             row = self.data(name)
@@ -1707,8 +1713,7 @@ class Study(Graph):
     @_batch_change
     def clean(self):
         """Forget runs that no result comes from, and copies that no run or data mentions."""
-        if self.batches.active():
-            raise Error("Collect or cancel the unfinished batches first")
+        self._no_batches("Collect or cancel")
         with self.edit():
             runs = self.records.drop_unused_runs()
             keep = {r["content"] for r in self.records.data.values() if r["content"]}

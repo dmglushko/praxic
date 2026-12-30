@@ -1,12 +1,12 @@
 """One decision per published worker slot, for readers, controllers and peers."""
 
-import json
 import platform
 from collections import defaultdict
 from typing import NamedTuple
 
 from ..store import Error
 from . import engine, slurm
+from .state import Record
 
 
 class Slot(NamedTuple):
@@ -48,67 +48,43 @@ def _decide(*, here, queued, accounting, terminal, left, gone, confirmed, unknow
 
 
 class Pool:
-    """Read each piece of evidence once. A queue poll is optional for read-only status."""
+    """Read each piece of evidence once. A queue poll is optional for read-only status.
 
-    def __init__(self, batch, manifest, departed=(), *, submitting=False, capacities=None, confirmed=False):
+    ``record`` is what the database says about the submission. Workers have
+    only what the submitter announced to them.
+    """
+
+    def __init__(self, batch, manifest, departed=(), record=None, *, confirmed=False):
+        record = record or Record()
         self.batch = batch
         self.departed = departed
-        self.submitting = submitting
         self.confirmed = confirmed
         self.problem = None
         self.unchecked = None  # why the queue could not be read
         self.runner = ""
-        self.ids = []
         self.jobs = {}
         self.outcomes = {}
-        self.pending = None
-        self.intent = self.refused = self.saved = {}
+        self.changes = {}  # what a poll found out about the submission
         self.workers = defaultdict(list)
-        self.owner = None
-        self.sizes = capacities
-        if capacities is None:
-            try:
-                self.owner = engine._owner(batch, manifest)
-            except engine.UnknownOwner:
-                if not confirmed:
-                    raise
-                self.owner = {}
-            if self.owner is None:
-                self.sizes = self._read("capacity.json", list)
-                required = {"kind", "minutes", "partition", *engine.DIMENSIONS}
-                if not self.sizes or not all(isinstance(size, dict) and required <= size.keys()
-                                             and all(type(size[k]) is int for k in required - {"partition"})
-                                             for size in self.sizes):
-                    self.problem = "missing or invalid capacity.json"
-                    self.sizes = []
-        if self.owner is None:
-            ids = self._read("jobs.json", list)
-            if (all(isinstance(j, str) and j.isascii() and j.isdigit() for j in ids)
-                    and len(ids) == len(set(ids)) and len(ids) <= len(self.sizes)):
-                self.ids = ids
-            else:
-                self.problem = self.problem or "invalid jobs.json"
-                self.ids = [j for j in ids if isinstance(j, str) and j.isdigit()]
-            self.intent = self._read("submitting.json", dict)
-            self.refused = self._read("refused.json", dict)
-            self.saved = self._read("ended.json", dict)
-            for request in (self.intent, self.refused):
-                if request and (type(request.get("slot")) is not int or not 0 <= request["slot"] < len(self.sizes)):
-                    self.problem = "invalid submission record"
-            if self.refused and (not isinstance(self.refused.get("reason"), str)
-                                 or self.refused.get("slot") != len(self.ids)):
-                self.problem = "invalid refusal or incomplete jobs.json"
-            if self.intent and self.intent.get("slot") == len(self.ids):
-                self.pending = slurm.job_name(batch, len(self.ids))
+        self.owner = manifest.get("owner")
+        self.sizes = manifest.get("capacities", ())
+        self.ids = list(record.jobs or ())
+        self.known = record.jobs is not None
+        self.request = record.request or {}
+        self.saved = record.outcomes
+        self.submitting = submitting(record)
+        self.pending = None
+        if self.request and "refused" not in self.request and self.request["slot"] == len(self.ids):
+            self.pending = slurm.job_name(batch, len(self.ids))
+        if not self.owner and record.submitter and record.submitter["host"] != platform.node():
+            self.problem = f"jobs submitted from {record.submitter['host']}, which may still be submitting"
         try:
             for path, info in engine._registrations(batch):
-                if path.name == "launcher":
-                    continue
                 if info.get("left") is True and (info.get("id") != path.name or not info.get("host")
                                                  or not isinstance(info.get("reason", ""), str)):
                     continue  # An unidentifiable exit proves nothing about this slot.
                 slot = info.get("slot", 0)
-                if type(slot) is not int or not 0 <= slot < (len(self.sizes or ()) or 1):
+                if type(slot) is not int or not 0 <= slot < (len(self.sizes) or 1):
                     self.problem = "invalid worker slot"
                     slot = 0  # still check for a live local process before recovery
                 self.workers[slot].append(info)
@@ -117,21 +93,9 @@ class Pool:
         self.conflicts = {
             i: f"Pool {batch.name} has multiple workers registered for single-use Slurm slot {i + 1}. "
                "Resource limits may have been exceeded. Check the worker logs before using timings."
-            for i in range(len(self.sizes or ()))
+            for i in range(len(self.sizes))
             if len(self.workers[i]) > 1
         }
-
-    def _read(self, name, kind):
-        try:
-            value = json.loads((self.batch / name).read_text())
-            if isinstance(value, kind):
-                return value
-        except FileNotFoundError:
-            return kind()
-        except (OSError, ValueError):
-            pass
-        self.problem = f"unreadable {name}"
-        return kind()
 
     def _processes(self, i, collecting):
         """A process exit is final only when the slot cannot be reused."""
@@ -161,7 +125,7 @@ class Pool:
                 here = True
             else:
                 gone = True
-        if present or (self.owner is None and i in self.conflicts):
+        if present or i in self.conflicts:
             left, gone = None, False
         return dict(here=here, present=present, left=left, gone=gone)
 
@@ -182,47 +146,43 @@ class Pool:
             if state and state.partition(" ")[0] not in slurm.ENDED:
                 self.jobs[job] = state
                 return queued, None, None
-            terminal = state or (self.saved.get(str(i)) if i not in self.conflicts else None)
-            if isinstance(terminal, str) and terminal.partition(" ")[0] in slurm.ENDED:
-                return queued, terminal, None
-            return queued, None, None
+            return queued, state or (self.saved.get(str(i)) if i not in self.conflicts else None), None
         if self.submitting:
             return queued, None, "submitting"
-        if self.refused and not self.problem and i >= self.refused["slot"]:
-            reason = "refused " + self.refused.get("reason", "") if i == self.refused["slot"] else "not submitted"
-            return queued, reason, None
-        if self.pending:
-            return queued, None, "unconfirmed" if i == len(self.ids) else "unknown job ID"
-        self.problem = self.problem or "missing job ID in jobs.json"
-        return queued, None, self.problem
+        if not self.known:
+            return queued, None, "unknown job ID"
+        if self.pending and i == len(self.ids):
+            return queued, None, "unconfirmed"
+        # Every request is recorded before its sbatch call, so this one was never made.
+        if i == self.request.get("slot") and "refused" in self.request:
+            return queued, "refused " + self.request["reason"], None
+        return queued, "not submitted", None
 
-    def resolve(self, scheduler=None, *, write=False, collecting=False):
+    def resolve(self, scheduler=None, *, collecting=False):
         if scheduler and scheduler.error:
             self.problem = self.unchecked = scheduler.error
-        if scheduler and self.pending and write and not self.problem:
+        if scheduler and self.pending and not self.problem:
             job = scheduler.recover(self.batch, self.pending, confirm=self.confirmed)
             if job and job not in self.ids:
                 self.ids.append(job)
-                # A stale prefix must never overwrite IDs of later slots.
-                if len(self.ids) == len(self.sizes):
-                    engine.save(self.batch / "jobs.json", self.ids)
+                self.changes["jobs"] = self.ids
                 self.pending = None
         self.slots = []
         remembered = {}
-        # Even with an unreadable capacity file, check every visible ID and
-        # process before allowing explicit recovery.
-        count = max(1, len(self.ids), len(self.sizes or ()))
-        if self.owner is not None:
+        count = len(self.sizes) or 1
+        if self.owner:
             ended = (self.batch / "ended").exists()
-            if self.owner and not ended:
+            if not ended:
                 self.workers[0].append(self.owner)
         for i in range(count):
             job = self.ids[i] if i < len(self.ids) else None
-            if self.owner is None:
+            if not self.owner:
                 queued, terminal, unknown = self._job(i, job, scheduler)
             else:
                 queued, terminal, unknown = None, "launcher ended" if ended else None, None
             processes = self._processes(i, collecting)
+            if not self.known and (processes["left"] or processes["gone"]):
+                unknown = None  # a slot starts once, and this worker is done
             decision = _decide(**processes, queued=queued, terminal=terminal, confirmed=self.confirmed,
                                accounting=self.jobs.get(job),
                                polled=scheduler is not None,
@@ -236,15 +196,15 @@ class Pool:
             self.pending = None
         if self.confirmed and self.running:
             raise Error(f"Batch {self.batch.name} still has active or unconfirmed jobs.{self.runner}")
-        if (write and not self.problem and self.sizes and remembered != self.saved and not self.unknown):
-            engine.save(self.batch / "ended.json", remembered)
+        if scheduler and not self.problem and remembered != self.saved and not self.unknown:
+            self.changes["outcomes"] = remembered
         return self
 
     @property
     def rows(self):
         return [dict(size, job=self.ids[i] if i < len(self.ids) else None,
                      lifetime=slot.lifetime, state=slot.state)
-                for i, (size, slot) in enumerate(zip(self.sizes or (), self.slots))]
+                for i, (size, slot) in enumerate(zip(self.sizes, self.slots))]
 
     @property
     def running(self):
@@ -256,7 +216,7 @@ class Pool:
                   for i, slot in enumerate(self.slots) if slot.lifetime == "unknown"]
         if not issues or self.submitting:
             return None
-        check = "Check squeue and sacct for jobs still working" if self.owner is None else "Check the launcher and runner"
+        check = "Check squeue and sacct for jobs still working" if not self.owner else "Check the launcher and runner"
         return (f"Worker status unknown for pool {self.batch.name}: {', '.join(issues)}. "
                 f"{check} and retry when files are visible. Only after verifying all work has stopped, "
                 f"use praxic collect {self.batch.name} --confirm-ended")
@@ -266,12 +226,22 @@ class Pool:
             raise Error(issue)
 
 
-def poll(pools, *, collecting=False):
+def submitting(record):
+    """Whether a process here still calls sbatch. Once it stops, nobody else continues for it."""
+    process = record.submitter
+    return bool(process) and process["host"] == platform.node() and engine._running(process) is not False
+
+
+def poll(pools, state, *, collecting=False):
     """Check all selected jobs before importing or moving any batch."""
-    scheduled = {p for p in pools if p.owner is None and not p.submitting
-                 and (p.problem or p.refused.get("slot") != 0)}
+    scheduled = {p for p in pools if not p.owner and not p.submitting
+                 and (p.problem or p.ids or p.pending or not p.known)}
     queue = slurm.Scheduler(j for p in scheduled for j in p.ids) if scheduled else None
     for pool in pools:
-        pool.resolve(queue if pool in scheduled else None, write=pool in scheduled, collecting=collecting)
+        pool.resolve(queue if pool in scheduled else None, collecting=collecting)
+        if pool.changes:
+            state.update(pool.batch.name, **pool.changes)
+        if pool.known and pool.sizes and not (pool.submitting or pool.pending or pool.problem):
+            slurm.announce(pool.batch, pool.ids, pool.changes.get("outcomes", pool.saved))
         if pool.problem and not pool.confirmed:
             raise Error(pool.unknown or pool.problem)

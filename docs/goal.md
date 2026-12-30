@@ -37,6 +37,9 @@ Some conclusions cannot be computed. A judgment is an operation too. It takes
 the evidence and the written reasoning, and produces a claim. If the evidence
 changes, someone has to look again.
 
+Research often decides its next step from a result. That choice belongs in the
+graph too: what was chosen, from which evidence and by which rule.
+
 ## Execution and storage
 
 The graph describes dependencies even before the first run. A result keeps

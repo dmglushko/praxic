@@ -423,3 +423,33 @@ It missed a CPU command behind a GPU pass and left three short additions
 unfinished at walltime. Restore the same fit rule for every ready batch.
 Time limits alone cannot predict when space will become available.
 Revisit fairness if separate pools for wide requests prove too costly.
+
+## R57. Keep the state of pools in the study database (2026-12-30)
+
+What clients knew about pools was spread over nine files and a folder of markers,
+each written by its own rules and repaired by its own code. A reviewer found that
+a lost or damaged one could block every other operation, and that two pools could
+claim the same one. The user approved moving this state into `study.db` before we
+build `add-dependent-work` and `one-writer`, which both need it.
+
+Clients now keep the pools, their batches, reserved operations, Slurm requests, delivered
+problems and last failures in tables. Workers still never open the database. They
+read the manifest, the entries and `jobs.json`, which a client writes to tell
+them about the jobs of their pool.
+
+- An operation has one row while a batch holds it, so two batches cannot hold the same one.
+- A result, the failures and the released operations change in one transaction. An
+  interrupted collection leaves nothing half done.
+- Praxic knows what a damaged or missing pool holds, so only that work has to wait.
+- Each request is saved before its `sbatch` call. After a crash, a slot without a request
+  was certainly never submitted, and needs no confirmation.
+- A local run names its owner in the manifest and in the database. The separate launcher file is gone.
+
+We rejected copying the manifests and results into the database, because the workers
+need them as files anyway and a second copy could disagree. We also rejected reading pools of
+batch format 7. Finish them with the version that submitted them. Failures from
+before the change stay in the reports, but `check` shows them again only after a
+new attempt.
+
+A poll that imports something now changes the database, so other open clients
+read the graph again. Look at this again if that becomes slow in large studies.

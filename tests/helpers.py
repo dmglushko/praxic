@@ -1,8 +1,11 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import praxic
+from praxic.workflow import engine
 
 COUNT = """\
 import sys
@@ -68,3 +71,37 @@ class StudyCase(unittest.TestCase):
         return self.study.ignore(**{
             "input": "threads", "because": "no-threads", "template": "solve", "outputs": ["solution"],
             "given": {"code": "solver.py"}, **options})
+
+
+CAPACITY = dict(kind=1, cores=1, nodes=1, gpus=0, memory=2048, minutes=60, partition=None)
+
+
+def stranded(study, *targets, host=None, jobs=None, fresh=False, **options):
+    """A pool that nobody works on yet. Its launcher died, or runs on ``host``.
+
+    With ``jobs`` it is a Slurm pool with these IDs instead.
+    """
+    identity = engine._identity()
+    identity["start_ticks"] -= 1
+    plan = study._plan(*targets, fresh=fresh)
+    with mock.patch.object(engine, "_identity", return_value={**identity, "host": host or identity["host"]}):
+        if jobs is None:
+            return study._batch(plan, **options)
+        batch = study._new_pool(plan, study._tasks(plan), None, capacities=[CAPACITY] * len(jobs), **options)
+    study.batches.state.update(batch.name, jobs=[j for j in jobs if j])
+    return batch
+
+
+def own(study, batch, owner=None):
+    """Give a local pool another launcher. Without one, its launcher died."""
+    owner = owner or {**engine._identity(), "start_ticks": 0}
+    path = batch / "manifest.json"
+    engine.save(path, {**json.loads(path.read_bytes()), "owner": owner})
+    study.batches.state.update(batch.name, owner=owner)
+
+
+def downgrade(study, version):
+    """As an earlier Praxic left it."""
+    for table in ("failure", "reservation", "batch", "pool"):
+        study.records.db.execute(f"DROP TABLE {table}")
+    study.records.db.execute(f"PRAGMA user_version = {version}")

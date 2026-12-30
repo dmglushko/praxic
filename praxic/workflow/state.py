@@ -1,0 +1,195 @@
+"""What the clients of a study know about its pools, in the tables of ``study.db``.
+
+Only clients open the database. Workers read the files of their pool and
+publish their results there. A pool is listed here from before its first
+worker can start until its report is archived and every failure in it has
+reached a caller, so nothing depends on finding its folder.
+
+An operation belongs to at most one batch. The primary key of ``reservation``
+enforces that, even if two hosts do not see each other's file lock.
+"""
+
+import json
+from contextlib import contextmanager
+from typing import NamedTuple
+
+from ..graph.records import VERSION
+from ..store import Error
+
+
+class Batch(NamedTuple):
+    number: int  # 0 for the first batch of a pool, else its entry
+    admitted: bool  # whether we know that the workers were given it
+    operations: list
+    reserved: set  # operations that no other batch may take yet
+
+
+class Record(NamedTuple):
+    owner: dict | None = None  # the process of a local run, None for Slurm
+    submitter: dict | None = None  # the process that calls sbatch, until it is done
+    jobs: list | None = None  # IDs in the order of the slots, None if nobody knows them
+    request: dict | None = None  # the sbatch call that got no clean reply
+    outcomes: dict = {}  # {slot: final Slurm state}, because Slurm forgets old jobs
+    batches: dict = {}
+
+    @property
+    def reserved(self):
+        return set().union(*(b.reserved for b in self.batches.values()))
+
+
+class State:
+    def __init__(self, records):
+        self.records = records
+        self.edit = records.edit
+
+    @property
+    def ready(self):
+        """Studies of an earlier format have no tables for pools yet."""
+        return self.records.version == VERSION
+
+    @contextmanager
+    def _look(self):
+        """Several queries, one state."""
+        if self.records.db.in_transaction:
+            yield self.records.db
+            return
+        self.records.db.execute("BEGIN")
+        try:
+            yield self.records.db
+        finally:
+            self.records.db.execute("COMMIT")
+
+    def owners(self):
+        """{active pool: owner}"""
+        if not self.ready:
+            return {}
+        return {row["name"]: _load(row["owner"]) for row in self.records.db.execute(
+            "SELECT name, owner FROM pool WHERE NOT archived ORDER BY name")}
+
+    def active(self):
+        """{pool: record}, for all pools that are not archived."""
+        if not self.ready:
+            return {}
+        with self._look() as db:
+            pools, held = {}, {}
+            for row in db.execute("SELECT * FROM pool WHERE NOT archived ORDER BY name"):
+                pools[row["name"]] = Record(*(_load(row[k]) for k in Record._fields[:-1]), {})
+            for row in db.execute("SELECT * FROM reservation"):
+                held.setdefault(row["batch"], set()).add(row["operation"])
+            for row in db.execute("SELECT name, pool, number, admitted, operations FROM batch ORDER BY pool, number"):
+                if row["pool"] in pools:
+                    pools[row["pool"]].batches[row["name"]] = Batch(
+                        row["number"], bool(row["admitted"]), json.loads(row["operations"]),
+                        held.get(row["name"], set()))
+            return pools
+
+    def unread(self):
+        """Archived pools with a failure that no caller has seen."""
+        if not self.ready:
+            return []
+        return [row["name"] for row in self.records.db.execute("SELECT name FROM pool WHERE archived ORDER BY name")]
+
+    def holders(self, operations):
+        """{operation: (pool, batch)} for those that a batch still holds."""
+        rows = self.records.db.execute(
+            "SELECT operation, pool, batch FROM reservation JOIN batch ON batch.name = reservation.batch")
+        return {row["operation"]: (row["pool"], row["batch"]) for row in rows if row["operation"] in operations}
+
+    def reserved(self, batch):
+        """What this batch still holds."""
+        return {row["operation"] for row in self.records.db.execute(
+            "SELECT operation FROM reservation WHERE batch = ?", (batch,))}
+
+    # Change -----------------------------------------------------------------
+
+    def add_pool(self, name, *, owner=None, jobs=None):
+        self._run("INSERT INTO pool (name, owner, jobs) VALUES (?, ?, ?)", name, _dump(owner), _dump(jobs))
+
+    def add_batch(self, pool, name, number, operations, *, admitted):
+        """Reserve the operations, all or none."""
+        with self.edit():
+            if held := self.holders(set(operations)):
+                operation, (_, batch) = min(held.items())
+                raise Error(f"Batch {batch} already holds {operation!r}. Collect it first")
+            self._run("INSERT INTO batch (name, pool, number, admitted, operations) VALUES (?, ?, ?, ?, ?)",
+                      name, pool, number, admitted, json.dumps(operations))
+            for operation in operations:
+                self._run("INSERT INTO reservation VALUES (?, ?)", operation, name)
+
+    def admitted(self, batch):
+        self._run("UPDATE batch SET admitted = 1 WHERE name = ?", batch)
+
+    def drop_batch(self, batch):
+        self._run("DELETE FROM batch WHERE name = ?", batch)
+
+    def drop_pool(self, pool):
+        self._run("DELETE FROM pool WHERE name = ?", pool)
+
+    def update(self, pool, **fields):
+        self._run(f"UPDATE pool SET {', '.join(f'{k} = ?' for k in fields)} WHERE name = ?",
+                  *map(_dump, fields.values()), pool)
+
+    def report(self, batch):
+        """What earlier polls of a batch imported."""
+        row = self.records.db.execute("SELECT report FROM batch WHERE name = ?", (batch,)).fetchone()
+        return row and _load(row["report"]) or {}
+
+    def save_report(self, batch, report, released):
+        """Another batch can take these operations from now on."""
+        with self.edit():
+            self._run("UPDATE batch SET report = ? WHERE name = ?", json.dumps(report), batch)
+            for operation in released:
+                self._run("DELETE FROM reservation WHERE operation = ? AND batch = ?", operation, batch)
+
+    # Delivery ---------------------------------------------------------------
+
+    def delivered(self, pool):
+        """Which problems of a pool reached a caller. None if all did, or the pool is unknown."""
+        if not self.ready:
+            return None
+        row = self.records.db.execute("SELECT delivered FROM pool WHERE name = ?", (pool,)).fetchone()
+        return row and {tuple(key) for key in json.loads(row["delivered"])}
+
+    def deliver(self, pool, keys, problems):
+        """Add to what callers have seen. ``problems`` are those of an archived pool."""
+        with self.edit():
+            if (seen := self.delivered(pool)) is None:
+                return
+            self.update(pool, delivered=sorted(seen | keys))
+            if problems is not None:
+                self.archive(pool, problems)
+
+    def archive(self, pool, problems):
+        """Its folder has moved. Only a failure that nobody has seen is worth remembering."""
+        with self.edit():
+            if problems - (self.delivered(pool) or set()):
+                self._run("DELETE FROM batch WHERE pool = ?", pool)
+                self._run("UPDATE pool SET archived = 1 WHERE name = ?", pool)
+            else:
+                self.drop_pool(pool)
+
+    # Failures ---------------------------------------------------------------
+
+    def failures(self):
+        """{operation: its last collected failure}"""
+        if not self.ready:
+            return {}
+        return {row["operation"]: json.loads(row["entry"]) for row in self.records.db.execute("SELECT * FROM failure")}
+
+    def set_failure(self, operation, entry):
+        self._run("INSERT OR REPLACE INTO failure VALUES (?, ?)", operation, json.dumps(entry))
+
+    def clear_failure(self, operation):
+        self._run("DELETE FROM failure WHERE operation = ?", operation)
+
+    def _run(self, sql, *args):
+        with self.edit():
+            self.records.db.execute(sql, args)
+
+
+def _dump(value):
+    return None if value is None else json.dumps(value)
+
+
+def _load(value):
+    return None if value is None else json.loads(value)

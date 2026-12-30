@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import StudyCase
+from tests.helpers import StudyCase, stranded
 
 SOURCE = Path(__file__).resolve().parents[2]
 
@@ -20,7 +20,7 @@ class EngineCase(StudyCase):
             self.study.use("work", inputs={"n": n}, outputs={"o": f"o{n}"}, name=f"w{n}")
 
     def batch(self):
-        return self.study._batch(self.study._plan())
+        return stranded(self.study)
 
     def worker(self, batch, *options):
         return subprocess.Popen(

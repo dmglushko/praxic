@@ -6,7 +6,7 @@ import os
 import signal
 import sqlite3
 import sys
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from . import __version__, sweep, text
@@ -368,31 +368,37 @@ def main(argv=None):
         if args.command == "guide":
             print(Path(__file__).with_name("guide.md").read_text(), end="")
             return 0
+    with ExitStack() as opened:
+        return _answer(args, opened, standalone=argv is None)
+
+
+def _answer(args, opened, *, standalone):
+    """The study stays open until its report is out, to record which failures reached the caller."""
     batches = None
     try:
         read_only = args.command in ("status", "plan", "check", "list", "show", "verify") or (
             args.command == "submit" and args.dry_run)
-        with open_study(args.root, create=args.command == "init", read_only=read_only) as study:
-            batches, study.batches.defer = study.batches, True
-            if args.command == "init":
-                result = {"study": str(study.root)}
-            else:
-                result = args.call(study, args)
+        study = opened.enter_context(open_study(args.root, create=args.command == "init", read_only=read_only))
+        batches, study.batches.defer = study.batches, True
+        if args.command == "init":
+            result = {"study": str(study.root)}
+        else:
+            result = args.call(study, args)
         code = int(_unhappy(args, result))
     except Error as exc:
-        with _output(argv is None):
+        with _output(standalone):
             print(json.dumps({"error": str(exc)}, ensure_ascii=False) if args.json
                   else f"Error: {exc}", file=sys.stderr, flush=True)
         code = 2
     except sqlite3.OperationalError as exc:
         text_of = f"Cannot use the database of this study: {exc}"
-        with _output(argv is None):
+        with _output(standalone):
             print(json.dumps({"error": text_of}) if args.json else f"Error: {text_of}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 130
     else:
-        with _output(argv is None):
+        with _output(standalone):
             if args.command == "read":
                 sys.stdout.buffer.write(result)
             elif args.command == "list" and args.csv:

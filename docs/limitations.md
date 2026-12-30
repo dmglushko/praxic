@@ -109,37 +109,21 @@ limits on CPUs, memory and concurrent jobs per user.
   on the writer host where available. Check the service log and the
   named pool before restarting. Services can stop at logout or shutdown.
 - **Before switching versions**, finish all active batches and collect
-  reports with the submitting version. An open pool from another version
-  blocks all other work. If that version is gone, verify that the pool has
-  stopped and use `collect POOL --set-aside`.
-- **A pool that Praxic cannot read blocks all other work**, because nobody
-  can tell which operations it holds. This covers a missing folder, a damaged
-  main manifest and a local run on another host. Wait or restore the files.
-  Otherwise verify that it stopped and use `collect POOL --set-aside`, which
-  keeps its files.
+  reports with the submitting version. A study from before format 11 with an open pool
+  or an unread failure can be read, but refuses every change until then.
+  If that version is gone, verify that the pool has stopped, move its folder out of
+  `.praxic/batches` and remove `.praxic/active-pools.json` or `.praxic/unreported`.
+- **A pool that Praxic cannot read** holds up the work it contains, and
+  `collect` without a name ends with an error after collecting the others. Wait or
+  restore the files. Otherwise verify that it stopped and use
+  `collect POOL --set-aside`, which keeps its files.
+- **A local run on another host** stops all changes to the study until it ends.
 - **A job stuck in `COMPLETING`** still counts as running, so even
   `--confirm-ended` waits until Slurm clears it.
-- **Colliding pools.** If two pools claim one operation, verify both
-  stopped, inspect the files and move one whole pool outside the study.
-  Run `praxic collect MOVED_POOL --confirm-ended` with the ID you moved.
-  This releases just that ID, imports nothing and exits `1`. Collect
-  the retained pool normally. Keep the moved files for inspection.
-- **Keep `.praxic/active-pools.json` with the study.** On the original
-  host, `praxic collect` adopts visible pools from an absent or older list
-  and retires archived IDs. After restoring a backup or switching
-  from an earlier client, check each submission receipt against `status`
-  before running work. A stale listing combined with a missing or stale
-  list, even one the same size, can hide a pool from both checks.
-  On first contact with an older study there may be no list yet.
-- **Repair a damaged pool list only after shutdown.** Stop all clients
-  and verify every worker has ended and every folder is visible using
-  the submission receipts. From the study root this saves the damaged
-  file beside the study, rebuilds from visible folders and collects them.
-  Review all reports, then check `praxic status`.
-
-  ```sh
-  mv -v -- .praxic/active-pools.json "$(mktemp ../damaged-pools.XXXXXXXX)" && praxic collect
-  ```
+- **A pool folder that you move back or restore** is unknown to the study until
+  you run `collect POOL`. That fails while another pool holds the same work.
+  Collect the other one first. If the folder lacks `jobs.json`, verify
+  that its jobs stopped and add `--confirm-ended`.
 - **Progress can change during a poll.** A remote claim can look live after a
   worker disappears. Starts and finishes during a scan can make the running
   count exceed the available cores. Use execution logs or scheduler accounting
@@ -266,13 +250,8 @@ limits on CPUs, memory and concurrent jobs per user.
   and shows them as missing. Use `praxic read RESULT` for the original
   data. To retain all digits when reading JSON in Python, use
   `json.loads(text, parse_float=Decimal)` with `Decimal` from `decimal`.
-- **Earlier collections lack some failure and blocking records.** Read
-  their reports under `.praxic/history`. Upgrading does not rebuild the
-  index. Older readers cannot use an index containing blocked entries.
-- **A damaged or unwritable failure index** can leave flags missing or
-  stale. Praxic warns and continues. Check the batch reports in
-  `.praxic/history` and fix permissions or move aside
-  `.praxic/last-failures.json`. New failures populate it again.
+- **Failures collected before format 11** no longer show up in `check` or `list`.
+  Read the reports under `.praxic/history`. A new attempt is recorded again.
 - **Earlier runs of a result cannot be listed.** They stay stored until `clean`,
   but only the present one has a name. Save a result before you change its inputs
   if you want to compare the contents.
@@ -295,7 +274,7 @@ limits on CPUs, memory and concurrent jobs per user.
 - **No self-contained export** of a result or study with its evidence.
   Copy the study and any external files listed in `praxic --json verify`.
   Preserve relative paths, including sibling directories.
-- **Studies in format 9** can be read. The first change makes them format 10,
+- **Studies in formats 9 and 10** can be read. The first change makes them format 11,
   which earlier versions refuse, so finish and collect their batches with the
   version that submitted them. Format 9 did not mark inline values, so a clone
   shares them, and repeating `use` with `-i n:=0` is refused. Use `-i n=OPERATION.n`

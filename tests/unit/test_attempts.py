@@ -1,10 +1,10 @@
 """Last failed attempts remain visible without changing freshness."""
 
-import json
 from unittest.mock import patch
 
 from praxic import Error, view
 from praxic.workflow import engine
+from tests.helpers import stranded
 from tests.unit.test_access import AccessCase
 from tests.workflow.helpers import SlurmCase
 
@@ -141,52 +141,6 @@ class Attempts(AccessCase):
         self.assertFalse(deeper["current"])
         self.assertEqual(deeper["failures"], check["failures"])
 
-    def test_bad_failure_index_only_warns_and_does_not_hold_a_batch_open(self):
-        s = self.study
-        s.template("cp", "cp {d:path} {x}", outputs=["x"])
-        s.use("cp", name="one", inputs={"d": 123})
-        s.run()
-        index = s.home / "last-failures.json"
-        for damage in (b"{", b"[]", b'{"one":{}}', b'{"one":null}', b"\xff"):
-            index.write_bytes(damage)
-            for args in (["status"], ["check", "one"], ["show", "one.x"], ["show", "one"]):
-                with self.subTest(damage=damage, args=args):
-                    self.assertIn("Warning:", self.cli(*args))
-                    self.assertEqual(index.read_bytes(), damage)
-        self.assertIn("last-failures", self.cli("run", "one", "--fresh"))
-        self.assertEqual(s.read("one"), b"123")
-        self.assertFalse(list((s.home / "batches").iterdir()))
-        index.unlink(missing_ok=True)
-        index.mkdir()
-        batch = s._batch(s._plan("one", fresh=True))
-        engine.work(batch)
-        report = s.collect(batch.name)[batch.name]
-        self.assertEqual(report["ran"], ["one"])
-        self.assertIn("last-failures", str(report["warnings"]))
-        self.assertFalse(batch.exists())
-
-    def test_bad_entry_and_unwritable_index_do_not_change_run_results(self):
-        s = self.study
-        s.template("fail", "false {n:path} {out}", outputs=["out"])
-        s.use("fail", name="one", inputs={"n": 1})
-        s.run()
-        index = s.home / "last-failures.json"
-        saved = index.read_text()
-        for key, bad in (("logs", [None]), ("pool", "../bad"), ("inputs", {}), ("error", 42)):
-            entry = json.loads(saved)
-            entry["one"][key] = bad
-            index.write_text(json.dumps(entry))
-            with self.subTest(key=key):
-                self.assertIn("last-failures", self.cli("check", "one", code=1))
-        index.write_text(saved)
-        (s.home / ".last-failures.json").mkdir()
-        s.template("fail", "cp {n:path} {out}", outputs=["out"])
-        report = s.run()
-        self.assertIn("last-failures", str(report["warnings"]))
-        self.assertEqual(report["ran"], ["one"])
-        self.assertEqual(s.read("one"), b"1")
-        self.assertFalse(list((s.home / "batches").iterdir()))
-
     def test_withdrawn_input_and_missing_log(self):
         s = self.study
         s.value("source", 1)
@@ -297,7 +251,7 @@ class Attempts(AccessCase):
         self.assertIn("last_failure", s.show("read.out"))
         self.write("seed", "b")
         self.assertIn("read", s.check()["failures"])
-        batch = s._batch(s._plan())
+        batch = stranded(s)
         engine.work(batch)
         self.write("seed", "c")
         self.assertIn("read", s.collect(batch.name)[batch.name]["failed"])

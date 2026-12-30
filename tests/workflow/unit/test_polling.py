@@ -9,6 +9,7 @@ from unittest import mock
 
 from praxic import Error, text
 from praxic.workflow import engine
+from tests.helpers import stranded
 from tests.workflow.helpers import SOURCE, SlurmCase
 
 
@@ -71,27 +72,9 @@ class Polling(SlurmCase):
         self.assertEqual(s.plan("o1")["pending"], {"w1": {"batch": added, "state": "queued"}})
         self.assertIn("out of date", text.render("check", s.check("o1")))
 
-    def test_launcher_leaves_after_listing_before_read(self):
-        self.commands("echo ok > {o}", 1)
-        batch = self.batch()
-        launcher = engine.register_launcher(batch)
-        iterdir = Path.iterdir
-
-        def leaving(folder):
-            for entry in iterdir(folder):
-                if entry == launcher:
-                    launcher.unlink()
-                yield entry
-
-        with mock.patch.object(Path, "iterdir", leaving):
-            self.assertEqual(self.study.status()["operations"][batch.name], {"w0": "queued"})
-        self.assertIn("owner", self.study.status()["unreadable"][batch.name])
-        self.assertFalse(launcher.exists())
-
     def test_status_lists_old_format_alongside_readable_batch(self):
         self.commands("echo ok > {o}", 2)
-        old, current = [self.study._batch(self.study._plan(t)) for t in ("o0", "o1")]
-        engine.register_launcher(current)
+        old, current = [stranded(self.study, t) for t in ("o0", "o1")]
         path = old / "manifest.json"
         path.write_text(json.dumps({**json.loads(path.read_text()), "format": engine.BATCH_FORMAT - 1}))
         status = self.study.status()
@@ -187,7 +170,7 @@ class Polling(SlurmCase):
 
     def test_named_work_warns_once_per_call_without_acknowledging_other_failures(self):
         self.commands("test {n:value} -gt 1 || exit 1; echo ok > {o}", 4)
-        bad = [self.study._batch(self.study._plan(t)) for t in ("o0", "o1")]
+        bad = [stranded(self.study, t) for t in ("o0", "o1")]
         for batch in bad:
             engine.work(batch)
         self.study.batches.defer = True
@@ -218,7 +201,7 @@ class Polling(SlurmCase):
 
     def test_finishing_a_second_batch_after_the_first_already_collected_it(self):
         self.commands("echo hi > {o}", 2)
-        first, second = [self.study._batch(self.study._plan(t)) for t in ("o0", "o1")]
+        first, second = [stranded(self.study, t) for t in ("o0", "o1")]
         for batch in (first, second):
             engine.work(batch)
         self.assertEqual(self.finish(first.name)["ran"], ["w0"])

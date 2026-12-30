@@ -6,7 +6,7 @@ before the redesign are in the Git history up to `d46973f`.
 A decision about one module is in the log of that module:
 [graph](../praxic/graph/decisions.md) (R2 to R5, R15, R16, R19, R39) and
 [workflow manager](../praxic/workflow/decisions.md) (R6, R20, R22, R31, R34 to R36,
-R40, R42 to R44, R46 to R49). Part of R8 is there too.
+R40, R42 to R44, R46 to R50, R57). Part of R8 is there too.
 
 ## R1. Declare inputs and outputs, do not discover them (2026-12-24)
 
@@ -399,7 +399,7 @@ is using it, so a local worker only takes devices the caller offered through
 Since R48, local workers coordinate matching device identifiers across studies
 for one user. Offering a device still requires checking with other users.
 
-## R33. Read format 9 and write format 10 (2026-12-27)
+## R33. Read earlier study formats, write the current one (2026-12-27)
 
 Format 10 records which inputs were given inline. Guessing from a name like
 `a.device` broke shared inputs and could replace another source on clone.
@@ -410,6 +410,11 @@ Only the study is readable across formats. On 2026-12-29 we removed what kept
 the GPU study running while Praxic changed: collecting batches of earlier
 versions, and warnings about workers that ignored settings. None of the 101
 studies checked needed those warnings. Revisit the reader once no studies need format 9.
+
+Format 11 (2026-12-30) adds the [state of the pools](../praxic/workflow/decisions.md#r57-keep-the-state-of-pools-in-the-study-database-2026-12-30).
+Formats 9 and 10 can be read, and the first change upgrades them. A study with
+open pools or unread failures of an earlier version refuses that change, because
+only the version that wrote them can read them.
 
 ## R37. Leave bare names free for a program's directories (2026-12-28)
 
@@ -564,6 +569,26 @@ the first would make the answer depend on port order. Never expand a drop or
 withdrawal. Keep both meanings visible in `show` when a template shares an
 operation's name. Revisit if we add groups of results.
 
+## R58. A choice made from results is a promise of the project (2026-12-30)
+
+The user noticed that some workflow promises assume that planning and execution
+know nothing of each other, while a study that chooses its next step from a result
+needs both. The planned workflow promise `dynamic-expansion` described only
+the execution half: operations appear while a workflow runs. What a researcher
+needs is also to see why they appeared, and to learn when that choice no longer
+holds. Only the graph can say that. It is now the planned project promise
+`results-choose-next-steps`, and the goal says that such a choice belongs in the graph.
+
+The planner and the workers may talk to each other, but the graph alone decides
+what is current and why. We do not promise how they talk. `mid-batch-reuse`
+did, because it described how the planner hands known results to a worker, so it
+is gone. What it gave a researcher is part of `no-repeated-work`, which keeps its test.
+
+`add-while-running` stays with the workflow manager, because a researcher uses it
+directly on a pool. We also dropped the idea of a promise that research goes on
+without anybody present. The new one covers it. Look at this again when we design
+how a study continues by itself.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
@@ -580,13 +605,6 @@ Remove an entry when it is decided, and add a decision if it needs one.
   runs accepted work, and cancellation can interrupt a running command.
   Split the stages and submit the second after inspection. Revisit when
   a decision needs to pause several workers in one allocation.
-- **Client state in one database** (2026-12-30). A reviewer found the state of
-  pools spread over nine files that only the client writes, such as
-  `active-pools.json`, `jobs.json`, `submitting.json` and `ended.json`, each with
-  its own recovery code. Tables in `study.db` could replace them and also remember
-  which operations a pool holds, so a damaged pool would no longer block other
-  work. The estimate is 250 to 300 fewer lines of code. Decide before building the planned
-  add-dependent-work and one-writer promises, which both need this state.
 - **Review across retries** (2026-12-30). An empty failure map on the
   initial batch hid earlier failures in additions. A repair can reuse a
   name with different inputs, so name matching cannot establish which

@@ -13,8 +13,9 @@ from unittest import mock
 
 from praxic import open_study
 from praxic.cli import main
+from praxic.graph.records import VERSION
 from praxic.workflow import engine
-from tests.helpers import StudyCase
+from tests.helpers import StudyCase, downgrade, own, stranded
 
 
 class CommandLine(StudyCase):
@@ -101,7 +102,7 @@ class CommandLine(StudyCase):
     def test_collect_save_and_import_finish_even_if_the_reader_has_gone(self):
         self.solver(threads=(4,))
         s = self.study
-        batch = s._batch(s._plan())
+        batch = stranded(s)
         engine.work(batch)
         self.closed_pipe("collect", batch.name, warnings=True)
         self.assertEqual(s.read("solution4"), b"A by 4")
@@ -117,7 +118,7 @@ class CommandLine(StudyCase):
         s = self.study
         s.template("fail", "false {x}", outputs=["x"])
         s.use("fail", name="bad")
-        batch = s._batch(s._plan())
+        batch = stranded(s)
         engine.work(batch)
         self.closed_pipe("collect", batch.name)
         self.assertIn("bad", self.call("collect", code=1)[batch.name]["failed"])
@@ -278,18 +279,18 @@ class CommandLine(StudyCase):
         self.call("value", "a.device", '"first"')
         self.call("use", "t", "--name", "a", "-i", "device=a.device")
         db = self.study.records.db
-        db.execute("PRAGMA user_version=9")
+        downgrade(self.study, 9)
         self.call("plan")
         self.call("verify")
         self.call("use", "t", "--name", "a", "-i", 'device:="other"', code=2)
         self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 9)
         self.assertEqual(self.call("clone", "a", "b")["inputs"]["device"], "a.device")
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], VERSION)
         self.assertEqual(self.call("read", "a.device"), "first")
 
     def test_unknown_study_format_suggests_a_compatible_environment(self):
-        self.study.records.db.execute("PRAGMA user_version=11")
-        self.assertIn("environment that supports format 11", self.call("check", code=2)["error"])
+        self.study.records.db.execute(f"PRAGMA user_version={VERSION + 1}")
+        self.assertIn(f"environment that supports format {VERSION + 1}", self.call("check", code=2)["error"])
 
     def test_import_keeps_inline_ports(self):
         self.call("template", "t", "cp {device:path} {out}", "-o", "out")
@@ -336,7 +337,7 @@ class CommandLine(StudyCase):
                             "{x}"], outputs=["x"])
         s.use("fail", outputs={"x": "broken"}, name="fail1")
         self.upper("broken", "later")
-        batch = s._batch(s._plan())
+        batch = stranded(s)
         engine.work(batch)
         report = self.call("collect", code=1)[batch.name]
         self.assertEqual(report["failed"]["fail1"]["error"], "Exit status 23")
@@ -353,13 +354,11 @@ class CommandLine(StudyCase):
         self.solver(threads=(4,))
         s = self.study
         batch = s._batch(s._plan())
-        owner = engine.register_launcher(batch)
         live = self.call("collect", batch.name, code=1)[batch.name]
         self.assertTrue(live["running"])
         self.assertNotIn("archive", live)
-        owner.unlink()
-        self.assertIn("owner", self.call("collect", code=2)["error"])
-        ended = self.call("collect", batch.name, "--confirm-ended", code=1)[batch.name]
+        own(s, batch)
+        ended = self.call("collect", batch.name, code=1)[batch.name]
         self.assertFalse(ended["running"])
         self.assertEqual(ended["unfinished"], ["solve4"])
         self.assertEqual(self.call("run")["ran"], ["solve4"])
@@ -371,11 +370,10 @@ class CommandLine(StudyCase):
         s = self.study
         s.value("solve8.threads", 4)
         batch = s._batch(s._plan())
-        owner = engine.register_launcher(batch)
         engine.work(batch)
         live = self.call("collect", code=1)[batch.name]
         self.assertTrue(live["reused"])
-        owner.unlink()
+        own(s, batch)
         final = self.call("collect", batch.name)[batch.name]
         self.assertEqual(final["reused"], live["reused"])
         self.assertEqual(final["ran"], live["ran"])
@@ -387,7 +385,7 @@ class CommandLine(StudyCase):
         s.use("fail", name="bad")
         for command in ("collect", "submit", "run"):
             if command != "run":
-                engine.work(s._batch(s._plan()))
+                engine.work(stranded(s))
             before = set((s.home / "history").glob("*"))
             with mock.patch("builtins.print", side_effect=BrokenPipeError), self.assertRaises(BrokenPipeError):
                 main(["--root", str(self.root), command])
@@ -400,7 +398,7 @@ class CommandLine(StudyCase):
         s = self.study
         s.template("fail", "false {x}", outputs=["x"])
         s.use("fail", name="bad")
-        batch = s._batch(s._plan())
+        batch = stranded(s)
         engine.work(batch)
         archive = s.batches._archive
 
@@ -417,7 +415,7 @@ class CommandLine(StudyCase):
         self.study.template("fail", "false {x}", outputs=["x"])
         self.study.use("fail", name="bad")
         for command in ("run", "submit"):
-            batch = self.study._batch(self.study._plan())
+            batch = stranded(self.study)
             engine.work(batch)
             self.assertIn(f"praxic collect {batch.name}", self.call(command, code=2)["error"])
             self.assertIn("bad", self.call("collect", batch.name, code=1)[batch.name]["failed"])

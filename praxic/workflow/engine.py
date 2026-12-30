@@ -35,7 +35,7 @@ from ..store import Blobs, Error, argument, digest, dumps, hash_file
 from . import runner
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
-BATCH_FORMAT = 7
+BATCH_FORMAT = 8
 LEASE = 60  # seconds without a heartbeat before others take over
 POLL = 0.5  # seconds between checks for other workers' results and claims
 ATTEMPTS = 3  # starts of one command before a vanishing worker counts as a failure
@@ -125,30 +125,26 @@ def new_pool(home):
     return Path(home) / "batches" / name
 
 
-def create(home, tasks, reuse, *, folder=None, local=False, capacities=None, **extra):
-    """Write a new batch. ``tasks`` are in an order that respects dependencies."""
-    if folder is None or capacities is not None:
-        folder = folder or new_pool(home)
-        (folder / "entries").mkdir(parents=True)
-    else:
-        folder.mkdir(parents=True, exist_ok=True)
-    for part in ("claims", "results", "workers", "logs", "work"):
-        (folder / part).mkdir(exist_ok=True)
+def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, **extra):
+    """Write a new batch. ``tasks`` are in an order that respects dependencies.
+
+    The first batch of a pool names its workers. Slurm workers have ``capacities``,
+    known in full before the first job. A local run has an ``owner``.
+    """
+    folder = folder or new_pool(home)
+    folder.mkdir(parents=True)
     if capacities is not None:
-        # Publish the entire allocation before the pool becomes visible.
-        _publish(folder / "capacity.json", capacities)
-    if local:
-        # Readers can see the manifest before any entry under workers/.
+        extra["capacities"] = capacities
+    elif not addition:
         extra["owner"] = _identity()
-        register_launcher(folder)
+    if not addition:
+        (folder / "entries").mkdir()
+    for part in ("claims", "results", "workers", "logs", "work"):
+        (folder / part).mkdir()
     # A list, because the order matters and JSON objects are written sorted.
     # Raise the format with any new setting, so a worker that would ignore it stops.
     manifest = {"format": BATCH_FORMAT, "commands": tasks, "reuse": reuse, **extra}
-    # Keep names readable even if damage to the manifest affects both
-    # hard links. Only a published manifest can reserve these names.
-    (folder / "names.json").write_text(dumps(extra["order"]))
-    if not _publish(folder / "manifest.json", manifest):
-        raise Error(f"Batch {folder.name} already exists. Collect it before retrying")
+    _publish(folder / "manifest.json", manifest)
     return folder
 
 
@@ -180,62 +176,6 @@ def read_slot(pool, number):
         return record
     except FileNotFoundError:
         return None
-
-
-class ActivePools:
-    """Discover published pools even if the directory listing omits a manifest."""
-
-    def __init__(self, home, *, locked=False):
-        self.path = Path(home) / "active-pools.json"
-        root = self.path.parent / "batches"
-        try:
-            self.saved = self._read(locked)
-            try:
-                folders = os.listdir(root)
-            except FileNotFoundError:
-                folders = []
-            names = {n for n in folders if (root / n / "manifest.json").is_file()}
-            # A collector can die between the archive rename and retiring
-            # the ID. A missing manifest alone never releases the pool.
-            for name in set(self.saved or []) - names:
-                if ((root / name / "manifest.json").is_file()
-                        or not (root.parent / "history" / name / "report.json").is_file()):
-                    names.add(name)
-            self.active = {root / name for name in names}
-        except (OSError, ValueError, RecursionError) as exc:
-            raise Error(f"Cannot determine active pools from {self.path.name} and batches: {exc}. Retry when "
-                        "files are visible. If the list is damaged, verify every pool stopped and all folders "
-                        "are present, then move the list aside and run praxic collect") from None
-
-    def _read(self, locked):
-        try:
-            data = self.path.read_bytes()
-        except FileNotFoundError:
-            return None
-        if locked and len(data) != self.path.stat().st_size:
-            raise ValueError("incomplete active pool list. Retry when visible")
-        names = json.loads(data)
-        if not isinstance(names, list) or not all(
-                isinstance(n, str) and n and Path(n).name == n and n != ".." for n in names):
-            raise ValueError("invalid pool IDs")
-        return names
-
-    def save(self):
-        """Under the study lock only. Never overwrite an index hidden by a cached miss."""
-        names = sorted(p.name for p in self.active)
-        try:
-            if self.saved is None:
-                if not _publish(self.path, names):
-                    raise Error("The active pool list is not visible yet. Retry when it is visible")
-            elif names != self.saved:
-                save(self.path, names)
-        except OSError as exc:
-            raise Error(f"Cannot save the active pool list: {exc}") from None
-        self.saved = names
-
-
-def batches(home):
-    return sorted(ActivePools(home).active)
 
 
 def load(batch):
@@ -354,13 +294,6 @@ def _identity():
     return {"host": platform.node(), "pid": pid, "start_ticks": _process(pid)[1]}
 
 
-def register_launcher(batch):
-    """Keep a local batch live from creation through the last import, even between beats."""
-    path = Path(batch) / "workers" / "launcher"
-    _publish(path, _identity())
-    return path
-
-
 def _claim_owner(path):
     """Coordination files can be empty after a crash. Results are validated separately."""
     try:
@@ -470,61 +403,13 @@ def _registrations(batch):
         try:
             worker = json.loads(path.read_text())
         except FileNotFoundError:
-            continue  # the launcher can leave during a read-only status poll
+            continue
         except ValueError:
             # Heartbeats are atomically replaced, so an incomplete file
             # is crash debris, never a writer in the middle of an update.
             continue
         if isinstance(worker, dict):
             yield path, worker
-
-
-class UnknownOwner(Error):
-    """The visible files cannot establish who owns this pool."""
-
-
-def _owner(batch, manifest=None):
-    """A local owner, or None for a Slurm pool. Never infer death from a missing file."""
-    if manifest is None:
-        manifest = load(batch)
-    if "owner" in manifest:
-        owner = manifest["owner"]
-    elif (batch / "jobs.json").exists() or (batch / "submitting.json").exists():
-        return None
-    else:
-        try:
-            if isinstance(json.loads((batch / "capacity.json").read_bytes()), list):
-                return None
-        except (FileNotFoundError, ValueError):
-            pass
-        # A launcher may also have registered separately.
-        try:
-            owner = json.loads((batch / "workers" / "launcher").read_bytes())
-        except (FileNotFoundError, ValueError):
-            owner = None
-    if (isinstance(owner, dict) and isinstance(owner.get("host"), str) and owner["host"]
-            and type(owner.get("pid")) is int and owner["pid"] > 0
-            and type(owner.get("start_ticks")) is int):
-        return owner
-    # A worker can still be visible when the launcher entry is delayed.
-    workers = [worker for path, worker in _registrations(batch)
-               if path.name != "launcher" and "slot" not in worker]
-    for worker in workers:
-        if not worker.get("left") and worker.get("host") and worker["host"] != platform.node():
-            return worker
-    for worker in workers:
-        if worker.get("host") == platform.node() and "pid" in worker and "start_ticks" in worker:
-            return worker
-    raise UnknownOwner(f"Cannot verify the owner of pool {batch.name}. Retry when its files are visible. "
-                       f"Only after verifying all work has stopped, use praxic collect {batch.name} --confirm-ended")
-
-
-def remote_host(batch, manifest=None):
-    """A local run on another host cannot be checked in our /proc or through Slurm."""
-    owner = _owner(batch, manifest)
-    if owner and owner["host"] != platform.node():
-        return owner["host"]
-    return None
 
 
 def _alive_here(worker):
@@ -1014,7 +899,7 @@ class Worker(_Queue):
         self.cpu_alternatives = ()
         self.slot = slot
         if slot is not None:
-            self.capacities = json.loads((self.batch / "capacity.json").read_bytes())
+            self.capacities = manifest["capacities"]
             self.capacity = self.capacities[slot]
             self.me["slot"] = slot
             if len(self.gpus) < self.capacity["gpus"]:
@@ -1074,7 +959,7 @@ class Worker(_Queue):
         """A missing supplier can still start. Silence only triggers a read-only poll."""
         from . import pools, slurm
 
-        view = pools.Pool(self.batch, None, self.gone, capacities=self.capacities)
+        view = pools.Pool(self.batch, {"capacities": self.capacities}, self.gone, slurm.announced(self.batch))
         now = time.monotonic()
         if now >= self.next_query:
             self.next_query = now + LEASE
@@ -1319,7 +1204,8 @@ def _physical_memory():
 
 def work(batch, *, announce=None, **options):
     worker = Worker(batch, **options)
-    if not (worker.batch / "jobs.json").exists():
+    if worker.slot is None:
+        # What an addition can count on in this run.
         _publish(worker.batch / "capacity.json", {**worker.total, "nodes": worker.nodes})
     if worker.idle_seconds and announce:
         announce(worker.batch.name, worker.idle_seconds)

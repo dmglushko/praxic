@@ -29,7 +29,7 @@ echo 1
 """)
         with self.assertRaisesRegex(Error, "Already submitted"):
             self.study.submit(workers=[CPU, GPU])
-        root, = engine.batches(self.study.home)
+        root, = self.study.batches.active()
         (self.home / "queue").write_text("1 PENDING\n")
         with self.assertRaisesRegex(Error, "still working"):
             self.study.submit()
@@ -70,7 +70,7 @@ echo 1
         (self.home / "queue").write_text("1 PENDING\n")
         with self.assertRaisesRegex(Error, "uncertain"):
             self.study.submit("o0", workers=[CPU, GPU])
-        root, = engine.batches(self.study.home)
+        root, = self.study.batches.active()
         with self.assertRaisesRegex(Error, "unknown.*unconfirmed"):
             self.study.add(root.name, "o1")
         self.assertIn("unconfirmed", self.study.collect(root.name)[root.name]["waiting"]["w0"])
@@ -184,7 +184,7 @@ echo 1
             self.assertEqual(len(cpu._suppliers()), 2)
             self.script("sacct", "echo '2|gpu|TIMEOUT'")
             self.assertEqual(len(cpu._suppliers()), 1)
-            engine.save(root / "jobs.json", ["1"])
+            (root / "jobs.json").unlink()
             self.assertEqual(len(cpu._suppliers()), 2)
             self.script("squeue", "exit 1")
             self.assertEqual(len(cpu._suppliers()), 2)
@@ -296,7 +296,6 @@ echo 1
     def test_old_pool_without_names(self):
         self.commands("touch {o}", 1)
         batch = self.batch()
-        (batch / "names.json").unlink()
         engine.save(batch / "manifest.json", {"format": 3})
         with self.assertRaisesRegex(Error, "version that submitted"):
             self.study.collect()

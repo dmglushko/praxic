@@ -153,7 +153,7 @@ class Observation(SlurmCase):
         s = self.study
         self.assertIn("w0", s.run()["failed"])
         host = engine.platform.node()
-        batch = s._batch(s._plan(), local=True)
+        batch = s._batch(s._plan())
         with patch.object(engine.platform, "node", return_value="login-node"):
             with open_study(self.root, read_only=True) as reader:
                 status = reader.status()

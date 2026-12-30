@@ -11,7 +11,9 @@ from pathlib import Path
 from unittest import mock
 
 from praxic import Error, open_study
+from praxic.graph.records import VERSION
 from praxic.workflow import engine, runner
+from tests.helpers import downgrade, own, stranded
 from tests.workflow.helpers import SOURCE, EngineCase, SlurmCase
 
 
@@ -134,21 +136,17 @@ class Workers(EngineCase):
     def test_a_dead_unreaped_launcher_cannot_reserve_a_batch(self):
         self.commands("echo ok > {o}", 1)
         batch = self.batch()
-        code = "import sys; from praxic.workflow import engine, runner; engine.register_launcher(sys.argv[1])"
-        with subprocess.Popen([sys.executable, "-c", code, batch]) as child:
-            exited = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
-            self.assertEqual(exited.si_status, 0)
-            self.assertTrue((batch / "workers" / "launcher").is_file())
+        with subprocess.Popen(["true"]) as child:
+            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+            own(self.study, batch, {**engine._identity(), "pid": child.pid,
+                                    "start_ticks": engine._process(child.pid)[1]})
             self.assertFalse(self.study.collect()[batch.name]["running"])
             self.assertEqual(self.study.run()["ran"], ["w0"])
 
     def test_a_recycled_pid_does_not_keep_a_batch_open(self):
         self.commands("echo ok > {o}", 1)
         batch = self.batch()
-        path = engine.register_launcher(batch)
-        owner = json.loads(path.read_text())
-        owner["start_ticks"] -= 1
-        path.write_text(json.dumps(owner))
+        own(self.study, batch, {**engine._identity(), "start_ticks": engine._identity()["start_ticks"] - 1})
         self.assertFalse(self.study.collect()[batch.name]["running"])
 
     def test_an_edit_during_the_run_leaves_the_result_out_of_date(self):
@@ -172,12 +170,11 @@ class Workers(EngineCase):
         s.use("slow", inputs={"x": "x.txt"}, outputs={"o": "out"})
         late = self.batch()
         engine.work(late)
-        hidden = self.root / "hidden"
-        late.rename(hidden)
+        s.collect(late.name, set_aside=True)
         self.write("x.txt", "new")
         s.run()
-        hidden.rename(late)
-        s.collect()
+        (s.home / "set-aside" / late.name).rename(late)
+        self.assertEqual(s.collect(late.name)[late.name]["ran"], ["slow:out"])
         self.assertEqual(s.read("out"), b"new")
         self.assertEqual(self.state("out"), "current")
 
@@ -293,21 +290,16 @@ class Slurm(SlurmCase):
         self.assertIn("another process", other[0].stderr)
         self.assertTrue(self.study.check()["current"])
 
-    def test_collect_refuses_duplicate_batches_before_binding_either_result(self):
+    def test_a_hidden_pool_still_holds_its_operations(self):
         self.commands("date +%s%N > {o}", 1)
         first = self.batch()
         engine.work(first)
         hidden = self.root / "hidden"
         first.rename(hidden)
-        second = self.batch()
-        engine.work(second)
+        with self.assertRaisesRegex(Error, first.name):
+            self.batch()
         hidden.rename(first)
-        with self.assertRaisesRegex(Error, "w0") as problem:
-            self.study.collect()
-        self.assertIn(first.name, str(problem.exception))
-        self.assertIn(second.name, str(problem.exception))
-        self.assertFalse(self.study.check()["current"])
-        self.assertCountEqual(engine.batches(self.study.home), [first, second])
+        self.assertEqual(self.study.collect()[first.name]["ran"], ["w0"])
 
     def test_submit_and_collect(self):
         self.commands("sleep 0.02; true > {o}", 6, cores=2, memory=100)
@@ -358,10 +350,10 @@ class Slurm(SlurmCase):
         (self.home / "sbatch").write_text("#!/bin/sh\necho 41\n")
         (self.home / "squeue").write_text("#!/bin/sh\nexit 0\n")
         db = s.records.db
-        db.execute("PRAGMA user_version=9")
+        downgrade(s, 10)
         with mock.patch.object(sys, "executable", str(current / executable.name)):
             batch = s.submit()["batch"]
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], VERSION)
         current.unlink()
         with chdir(self.root):
             subprocess.run(["sh", s.home / "batches" / batch / "job.sh"], check=True, timeout=15)
@@ -424,7 +416,7 @@ class Slurm(SlurmCase):
                 s.submit("timing", extra=[flag])
         for i, action in enumerate((s.run, s.submit), 1):
             s.value("w0.n", i)
-            batch = s._batch(s._plan(), partition="gpu-b")
+            batch = stranded(s, partition="gpu-b")
             engine.work(batch, gpus=1)
             warning, = action()["warnings"]
             self.assertIn(batch.name, warning)
@@ -489,7 +481,7 @@ class Slurm(SlurmCase):
         self.commands("true > {o}", 1, cores=4)
         with self.assertRaisesRegex(Error, "needs 4 cores"):
             self.study.submit(cores=2)
-        self.assertEqual(engine.batches(self.study.home), [])
+        self.assertEqual(self.study.batches.active(), [])
 
     def test_a_refused_job_leaves_no_reservation(self):
         # A mistyped partition should not require manual recovery.
@@ -521,7 +513,7 @@ class Slurm(SlurmCase):
                         self.assertIn("Revising a memory request", str(issue.exception))
                     else:
                         self.assertNotIn("MiB per CPU", str(issue.exception))
-                    self.assertEqual(engine.batches(self.study.home), [])
+                    self.assertEqual(self.study.batches.active(), [])
 
 
 class WorkingDirectoryIsolation(EngineCase):

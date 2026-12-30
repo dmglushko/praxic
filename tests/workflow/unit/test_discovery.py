@@ -1,6 +1,5 @@
 """A pool must survive a fresh client's incomplete directory listing."""
 
-import json
 import os
 import shutil
 from contextlib import contextmanager
@@ -8,7 +7,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from praxic import Error, open_study
+from praxic.graph.records import VERSION
 from praxic.workflow import engine
+from tests.helpers import downgrade, stranded
 from tests.workflow.helpers import SlurmCase
 
 
@@ -72,35 +73,6 @@ class Discovery(SlurmCase):
             hidden.rename(batch)
             self.assertTrue(client.collect(batch.name)[batch.name]["running"])
 
-    def test_confirm_only_the_moved_pool_after_a_collision(self):
-        s = self.study
-        first = self.pending()
-        index = s.home / "active-pools.json"
-        # A stale valid list and an incomplete listing hid the original.
-        index.write_text("[]")
-        self.script("sbatch", "echo 12")
-        with unlisted(first):
-            second = first.parent / s.submit("o0")["pool"]
-        engine.work(first, slot=0)
-        engine.work(second, slot=0)
-        self.script("squeue", "")
-        with self.assertRaisesRegex(Error, "move one out.*--confirm-ended"):
-            s.collect(first.name)
-        held = second.rename(self.root / "quarantine")
-        with self.assertRaisesRegex(Error, f"collect {second.name} --set-aside"):
-            s.collect(first.name, confirm_ended=True)
-        self.assertIn(second.name, json.loads(index.read_bytes()))
-        release = s.collect(second.name, confirm_ended=True)[second.name]
-        self.assertFalse(release["running"])
-        self.assertFalse(release["succeeded"])
-        self.assertIn("no results", release["stopped"])
-        self.assertTrue((held / "manifest.json").is_file())
-        self.assertEqual(json.loads(index.read_bytes()), [first.name])
-        self.assertTrue(s.collect(first.name)[first.name]["succeeded"])
-        self.assertEqual(s.read("o0"), b"0\n")
-        self.assertEqual(s.run("o0")["ran"], [])
-        self.assertEqual(json.loads(index.read_bytes()), [])
-
     def test_missing_pool_confirmation_cannot_override_a_live_job(self):
         batch = self.pending()
         batch.rename(self.root / "quarantine")
@@ -137,10 +109,9 @@ class Discovery(SlurmCase):
 
     def test_any_damaged_pool_can_be_set_aside_with_all_its_files(self):
         s = self.study
-        for file, content in (("logs", None), ("submitting.json", '{"slot": 0, "name": []}'),
-                              ("additions/stray", "x"), ("manifest.json", None), ("manifest.json", "{"),
+        for file, content in (("logs", None), ("additions/stray", "x"), ("manifest.json", None), ("manifest.json", "{"),
                               ("manifest.json", '{"format": 3}'),
-                              ("imported.json", "{"), ("entries/1", "{"), ("results", None)):
+                              ("entries/1", "{"), ("results", None)):
             with self.subTest(file=file, content=content):
                 self.script("squeue", "")
                 self.commands("echo {n:value} > {o}", 3)
@@ -196,24 +167,101 @@ class Discovery(SlurmCase):
         self.assertEqual(len(list(kept.parent.iterdir())), 2)
         self.assertEqual(s.batches.active(), [])
 
+    def test_a_pool_that_was_moved_back_can_still_be_collected(self):
+        s = self.study
+        batch = self.pending()
+        added = s.add(batch.name, "o1")["batch"]
+        engine.work(batch, slot=0)
+        self.script("squeue", "")
+        s.collect(batch.name, set_aside=True)
+        kept = s.home / "set-aside" / batch.name
+        kept.rename(batch)
+        self.assertEqual(s.run("o2")["ran"], ["w2"])  # Until someone names it, it is only a folder.
+        report = s.collect(batch.name)[batch.name]
+        self.assertTrue(report["succeeded"])
+        self.assertEqual(report["job_ids"], ["11"])
+        self.assertEqual(report["additions"][added]["ran"], ["w1"])
+
+    def test_a_pool_that_was_moved_back_cannot_take_work_from_another(self):
+        s = self.study
+        first = self.pending()
+        self.script("squeue", "")
+        s.collect(first.name, set_aside=True)
+        second = s.submit("o0")["pool"]
+        (s.home / "set-aside" / first.name).rename(first)
+        with self.assertRaisesRegex(Error, f"{second} already holds 'w0'"):
+            s.collect(first.name)
+        self.assertEqual([p.name for p in s.batches.active()], [second])
+
+    def test_a_pool_without_known_jobs_needs_confirmation(self):
+        s = self.study
+        batch = self.pending()
+        self.script("squeue", "")
+        s.collect(batch.name, set_aside=True)
+        (s.home / "set-aside" / batch.name).rename(batch)
+        (batch / "jobs.json").unlink()
+        report = s.collect(batch.name)[batch.name]
+        self.assertTrue(report["running"])
+        self.assertIn("--confirm-ended", str(report["warnings"]))
+        self.assertFalse(s.collect(batch.name, confirm_ended=True)[batch.name]["running"])
+
+    def test_a_damaged_pool_holds_up_only_its_own_work(self):
+        s = self.study
+        damaged = self.pending()
+        (damaged / "manifest.json").write_text("{")
+        healthy = stranded(s, "o1")
+        engine.work(healthy)
+        with self.assertRaisesRegex(Error, damaged.name):
+            s.collect()
+        self.assertEqual(s.read("o1"), b"1\n")
+        self.assertEqual(s.batches.active(), [damaged])
+        s.value("unrelated", 1)
+        self.assertEqual(s.run("o2")["ran"], ["w2"])
+        for attempt in (s.run, s.submit):
+            with self.assertRaisesRegex(Error, damaged.name):
+                attempt("o0")
+
+    def test_a_submission_from_another_host_is_unknown_not_over(self):
+        s = self.study
+        batch = self.pending()
+        s.batches.state.update(batch.name, submitter={"host": "elsewhere", "pid": 1, "start_ticks": 1}, jobs=[])
+        self.script("squeue", "")
+        with self.assertRaisesRegex(Error, "elsewhere.*confirm-ended"):
+            s.collect()
+        self.assertFalse(s.collect(batch.name, confirm_ended=True)[batch.name]["running"])
+
+    def test_pools_of_an_earlier_version_are_shown_and_stop_changes(self):
+        s = self.study
+        batch = self.pending()
+        path = batch / "manifest.json"
+        path.write_text(path.read_text().replace(f'"format":{engine.BATCH_FORMAT}', '"format":7'))
+        downgrade(s, 10)
+        with open_study(self.root, read_only=True) as reader:
+            status = reader.status()
+            self.assertIn(batch.name, status["unreadable"])
+            self.assertIn(f"Collect {batch.name} with the version that submitted it", status["next"])
+        for change in (lambda: s.value("x", 1), s.run, s.collect):
+            with self.assertRaisesRegex(Error, f"{batch.name}.*version that submitted"):
+                change()
+        self.assertEqual(s.records.version, 10)
+        shutil.rmtree(batch)
+        (s.home / "unreported").mkdir()
+        (s.home / "unreported/unread").touch()
+        with self.assertRaisesRegex(Error, "unread"):
+            s.value("x", 1)
+        shutil.rmtree(s.home / "unreported")
+        s.value("x", 1)
+        self.assertEqual(s.records.version, VERSION)
+
     def test_confirmation_waits_for_a_local_run_on_another_host(self):
         s = self.study
         batch = self.pending()
         self.script("squeue", "")
-        other = s._batch(s._plan("o1"))
-        with patch.object(engine.platform, "node", return_value="elsewhere"):
-            engine.register_launcher(other)
+        other = stranded(s, "o1", host="elsewhere")
         with self.assertRaisesRegex(Error, f"{other.name}.*elsewhere"):
             s.collect(batch.name, confirm_ended=True)
         s.collect(other.name, confirm_ended=True)
         self.assertFalse(s.collect(batch.name, confirm_ended=True)[batch.name]["running"])
-
-    def test_damaged_delivery_notes_only_repeat_a_report(self):
-        batch = self.pending()
-        (batch / "delivered.json").write_text("{")
-        engine.work(batch, slot=0)
-        self.script("squeue", "")
-        self.assertTrue(self.study.collect(batch.name, confirm_ended=True)[batch.name]["succeeded"])
 
     def test_cancel_reaches_every_known_job_when_the_queue_fails(self):
         self.commands("true > {o}", 1)
@@ -224,61 +272,6 @@ class Discovery(SlurmCase):
         self.script("scancel", f'echo "$@" > {self.root}/cancelled')
         self.study.cancel(batch)
         self.assertEqual((self.root / "cancelled").read_text(), "11 12\n")
-
-    def test_move_a_damaged_list_aside_after_shutdown_to_rebuild_from_visible_pools(self):
-        batch = self.pending()
-        index = self.study.home / "active-pools.json"
-        index.write_text('["broken')
-        with self.assertRaisesRegex(Error, "active-pools.json.*move"):
-            self.study.collect()
-        self.script("squeue", "")
-        self.script("sacct", "echo '11|demo|CANCELLED'")
-        index.rename(self.root / "damaged")
-        report = self.study.collect()[batch.name]
-        self.assertEqual(report["unfinished"], ["w0"])
-        self.assertEqual(json.loads(index.read_bytes()), [])
-        self.assertEqual((self.root / "damaged").read_text(), '["broken')
-
-    def test_a_missing_or_damaged_index_cannot_replace_an_unlisted_pool(self):
-        batch = self.pending()
-        read = Path.read_bytes
-        index = self.study.home / "active-pools.json"
-        original = read(index)
-        for reply in (None, b"{", b'[".."]', b"null"):
-            def missing(path, reply=reply):
-                if path != index:
-                    return read(path)
-                if reply is None:
-                    raise FileNotFoundError(path)
-                return reply
-
-            with self.subTest(reply=reply), unlisted(batch), patch.object(Path, "read_bytes", missing):
-                with self.assertRaisesRegex(Error, "active pool"):
-                    self.study.submit("o0")
-            self.assertEqual(read(index), original)
-        self.assertEqual((self.root / "starts").read_text(), "submit\n")
-
-    def test_a_visible_earlier_pool_is_remembered_after_a_poll(self):
-        batch = self.pending()
-        (self.study.home / "active-pools.json").unlink()
-        with open_study(self.root, read_only=True) as reader:
-            self.assertIn(batch.name, reader.status()["running"])
-        self.assertFalse((self.study.home / "active-pools.json").exists())
-        self.assertTrue(self.study.collect(batch.name)[batch.name]["running"])
-        with unlisted(batch), open_study(self.root) as client, self.assertRaisesRegex(Error, batch.name):
-            client.run("o0")
-
-    def test_incomplete_index_read_and_stale_listing_are_not_an_empty_study(self):
-        batch = self.pending()
-        read = Path.read_bytes
-
-        def stale(path):
-            return b"[]" if path.name == "active-pools.json" else read(path)
-
-        with unlisted(batch), patch.object(Path, "read_bytes", stale):
-            with self.assertRaisesRegex(Error, "incomplete"):
-                self.study.submit("o0")
-        self.assertEqual((self.root / "starts").read_text(), "submit\n")
 
     def test_unlisted_local_worker_still_owns_its_pool(self):
         gate, entered = self.root / "gate", self.root / "entered"

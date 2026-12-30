@@ -9,6 +9,7 @@ from unittest import mock
 
 from praxic import Error, open_study, text
 from praxic.workflow import engine
+from tests.helpers import stranded
 from tests.workflow.helpers import SOURCE, SlurmCase
 
 
@@ -76,12 +77,11 @@ echo "$id"
         self.assertIsNone(s.run_of("o1"))
         repeat = s.submit("o1", dry_run=True, fresh=True)["requests"]
         self.assertIn("--mem-per-cpu=2048M", repeat[0]["sbatch"])
-        batch = s._batch(s._plan("o1", fresh=True))
+        batch = stranded(s, "o1", fresh=True)
         engine.work(batch)
         s.submit("o1", dry_run=True)
         self.assertTrue(batch.exists())
         self.assertIsNone(s.run_of("o1"))
-        self.assertFalse((batch / "imported.json").exists())
 
     def test_preview_checks_the_same_limits(self):
         self.commands("echo ok > {o}", 1, cores=2)
@@ -117,7 +117,7 @@ echo "$name" >> "$PWD/names"
             env={**os.environ, "PYTHONPATH": str(SOURCE)}, capture_output=True, text=True,
         )
         self.assertIn(proc.returncode, (130, -signal.SIGKILL, 2), proc)
-        batch, = engine.batches(self.study.home)
+        batch, = self.study.batches.active()
         names = (self.root / "names").read_text().splitlines()
         return batch, names
 
@@ -170,7 +170,7 @@ echo 41""")
         self.script("squeue", f"echo '12 PENDING {names[1]}'\necho '27 RUNNING unrelated'")
         report = self.study.collect()[batch.name]
         self.assertEqual(report["jobs"], {"12": "PENDING"})
-        self.assertEqual(json.loads((batch / "jobs.json").read_text()), ["11", "12"])
+        self.assertEqual(json.loads((batch / "jobs.json").read_text())["jobs"], ["11", "12"])
         with self.assertRaisesRegex(Error, "still working"):
             self.study.submit()
         self.script("scancel", f'echo "$@" > {self.home}/cancelled')
@@ -204,7 +204,7 @@ exit 1""")
         with self.assertRaisesRegex(Error, "Submission uncertain") as error:
             self.study.submit()
         self.assertIn("101", str(error.exception))
-        batch, = engine.batches(self.study.home)
+        batch, = self.study.batches.active()
         name = f"praxic-{batch.name}"
         self.script("squeue", "echo '101 PENDING unrelated'")
         pending = self.study.collect()[batch.name]
@@ -296,7 +296,7 @@ exit 1""")
                 self.script("sbatch", script)
                 with self.assertRaisesRegex(Error, "Submission uncertain"):
                     self.study.submit()
-                batch, = engine.batches(self.study.home)
+                batch, = self.study.batches.active()
                 self.assertIn("unconfirmed", self.study.collect()[batch.name])
                 self.study.collect(batch.name, confirm_ended=True)
 
@@ -318,7 +318,7 @@ exit 1""")
         self.script("sbatch", "echo 'Exceeded the memory limit per CPU' >&2; exit 1")
         with self.assertRaisesRegex(Error, "Submission uncertain") as error:
             s.submit(memory=19001, cores=2)
-        batch, = engine.batches(s.home)
+        batch, = s.batches.active()
         self.assertIn(f"praxic collect {batch.name}", str(error.exception))
         pending = s.collect(batch.name)[batch.name]
         self.assertTrue(pending["running"])
@@ -359,7 +359,7 @@ exit 1""")
         with self.assertRaisesRegex(Error, "Submission uncertain") as error:
             self.study.submit(extra=["--mem-per-gpu=8G"])
         self.assertNotIn("2048 MiB", str(error.exception))
-        batch, = engine.batches(self.study.home)
+        batch, = self.study.batches.active()
         report = self.study.collect(batch.name, confirm_ended=True)[batch.name]
         self.assertIn("--extra", " ".join(report["warnings"]))
 
@@ -379,7 +379,7 @@ exit 1""")
         for option in ("--array=0-1", "-a", "-a0-1", "--arr=0-1"):
             with self.assertRaisesRegex(Error, "--jobs"):
                 self.study.submit(extra=[option])
-        self.assertEqual(engine.batches(self.study.home), [])
+        self.assertEqual(self.study.batches.active(), [])
         self.script("sbatch", "echo 41")
         self.study.submit()
         batch, = self.study.batches.active()
@@ -399,7 +399,7 @@ touch {self.home}/started
 echo 61""")
         with self.assertRaisesRegex(Error, "Already submitted 61") as issue:
             self.study.submit(jobs=2)
-        batch, = engine.batches(self.study.home)
+        batch, = self.study.batches.active()
         self.assertIn(batch.name, str(issue.exception))
         self.script("squeue", "echo '61 PENDING'")
         active = self.study.collect()[batch.name]
@@ -420,15 +420,13 @@ echo 61""")
         s.use("bad", name="a")
         s.use("bad", name="b")
         s.clone("w0", name="more")
-        failed = [s._batch(s._plan(t)) for t in ("a.o", "b.o")]
+        failed = [stranded(s, t) for t in ("a.o", "b.o")]
         for batch in failed:
             engine.work(batch)
-        uncertain = [s._batch(s._plan(t)) for t in ("o0", "more.o")]
+        uncertain = [stranded(s, t, jobs=[None]) for t in ("o0", "more.o")]
         for batch in uncertain:
-            engine.save(batch / "capacity.json", [dict(kind=1, cores=1, nodes=1, gpus=0, memory=2048,
-                                                        minutes=60, partition=None)])
-            (batch / "submitting.json").write_text(json.dumps(
-                {"name": f"praxic-{batch.name}", "slot": 0, "cores": 1, "memory": 2048}))
+            s.batches.state.update(batch.name, request={
+                "name": f"praxic-{batch.name}", "slot": 0, "cores": 1, "memory": 2048})
         self.script("sbatch", f"touch {self.home}/started; echo 43")
         with self.assertRaisesRegex(Error, "uncertain") as issue:
             s.submit()
@@ -441,16 +439,13 @@ echo 61""")
     def test_implicit_collection_checks_all_jobs_before_archiving_any(self):
         self.study.template("bad", "false {o}", outputs=["o"])
         self.study.use("bad", name="bad1")
-        batches = [self.study._batch(self.study._plan(target)) for target in ("o0", "bad1.o")]
-        for i, batch in enumerate(batches):
+        batches = [stranded(self.study, target, jobs=[job]) for job, target in (("1", "o0"), ("2", "bad1.o"))]
+        for batch in batches:
             engine.work(batch)
-            engine.save(batch / "capacity.json", [dict(kind=1, cores=1, nodes=1, gpus=0, memory=2048,
-                                                        minutes=60, partition=None)])
-            (batch / "jobs.json").write_text(json.dumps([str(i + 1)]))
         self.script("squeue", "echo 'offline' >&2; exit 1")
         with self.assertRaisesRegex(Error, "offline"):
             self.study.submit()
-        self.assertCountEqual(engine.batches(self.study.home), batches)
+        self.assertCountEqual(self.study.batches.active(), batches)
         self.script("squeue", f"echo one >> {self.home}/calls")
         self.script("sacct", "echo '1|worker|COMPLETED'; echo '2|worker|COMPLETED'")
         with self.assertRaisesRegex(Error, "Earlier work failed"):
@@ -463,7 +458,7 @@ echo 61""")
         s = self.study
         s.template("bad", "false {o}", outputs=["o"])
         s.use("bad", name="bad1")
-        failed, other = sorted([s._batch(s._plan(t)) for t in ("bad1.o", "o0")])
+        failed, other = sorted([stranded(s, t) for t in ("bad1.o", "o0")])
         for batch in (failed, other):
             engine.work(batch)
         # Directory order is random within a second. Whichever command came

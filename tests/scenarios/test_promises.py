@@ -91,6 +91,17 @@ class NoRepeatedWork(StudyCase):
         self.study.template("upper", ["sh", "-c", "tr a-z A-Z < {x:path} | rev > {y}"], outputs=["y"])
         self.assertEqual(self.study.run()["ran"], ["make-plot"])
 
+    def test_an_input_that_turns_out_the_same_during_a_run_is_not_computed_with_again(self):
+        s = self.study
+        s.template("half", ["sh", "-c", "echo $(({n:value} / 2)) > {o}"], outputs=["o"])
+        s.use("half", inputs={"n": 4}, outputs={"o": "half"}, name="halve")
+        self.upper("half", "plot")
+        s.run()
+        s.value("halve.n", 5)  # still gives 2, which only shows during the run
+        report = s.run()
+        self.assertEqual((report["ran"], report["reused"]), (["halve"], ["plot"]))
+        self.assertEqual(s.run("plot", fresh=True)["ran"], ["make-plot"])
+
 
 class RunAnywhere(SlurmCase):
     """run-anywhere. Slurm itself is a stand-in here."""
