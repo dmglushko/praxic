@@ -416,6 +416,9 @@ Formats 9 and 10 can be read, and the first change upgrades them. A study with
 open pools or unread failures of an earlier version refuses that change, because
 only the version that wrote them can read them.
 
+Format 12 (2026-12-30) adds [tags](#r65-one-condition-for-tags-and-states-2026-12-30). It keeps the
+pools of format 11, so open pools of that format carry over.
+
 ## R37. Leave bare names free for a program's directories (2026-12-28)
 
 Seven cluster jobs failed because their scripts needed directories named
@@ -491,13 +494,14 @@ the rejection of module goals in R17 and R43.
 ## R51. Filter declarations before reading results (2026-12-29)
 
 A study with 2,410 data items took 2,445 lines to list. Match names, template,
-state and input contents directly so agents need no naming convention or
-query language. A table groups the same selection by operation and shows
+state and input contents directly so agents need no naming convention. A table
+groups the same selection by operation and shows
 each output's state because reuse can supply only some outputs. Parse JSON
 only for fields the caller requests and keep each number as written. A
 float could turn a small measurement into zero. Refusing extra digits
 also rejected common scientific output. Revisit if field studies need
-filters on result contents.
+filters on result contents. We first had separate filters without a query language.
+[R65](#r65-one-condition-for-tags-and-states-2026-12-30) replaced them.
 
 ## R52. Keep the arguments the worker launched (2026-12-29)
 
@@ -690,6 +694,37 @@ The researcher found some planned promises too small and not general.
   exact messages in its own code, which nobody else should have to do for their site.
 
 Look at the wording again once each has been built or tried.
+
+## R65. One condition for tags and states (2026-12-30)
+
+`tagged-data` asks for one way to choose data by the researcher's words and by Praxic's
+states, in queries, views and actions.
+
+- **One text, `--select 'final and out-of-date'`**, everywhere names can stand, also in Python. It
+  replaces `--state`, `--name`, `--input` and `--template` of `list`. Two ways to filter
+  would sooner or later mean two things. `list --table TEMPLATE` now names the table.
+- **Bare words are tags and states**, and a tag cannot take the word of a state. States have hyphens,
+  since `not run` would read as "not" and "run". Words instead of `&`, `|` and `!` need no shell quotes.
+- **Strict where a mistake is silent.** Unknown words are errors, as `not dead-ned` would match
+  everything. Mixing `and` with `or` needs parentheses.
+- **Tags are on data, by name.** An operation stands for all its results, as in `run` or `trace`.
+  A tag on the operation itself would need rules for outputs that differ from it.
+- **Hiding shortens lists and never changes a verdict.** `check` still fails for a hidden
+  problem, and says how many there are. Hidden data with a problem stay visible if something
+  visible rests on them.
+- **Actions use the same selection as `list`** and report what they left out or touched. We
+  rejected refusing every action with hidden matches, because routine reruns would always need another
+  option. Deleting is different: it stops before taking hidden data nobody asked for.
+- **`trace`, `affects` and `assumptions` hide nothing**, because they promise to be complete.
+- **Imported tags get the prefix.** Another study's "final" is not ours.
+
+We rejected tags in the `data` table or as claims in the graph, since then something that decides about
+results could come to read them. We rejected Python objects that build a condition, because the
+command line would need a second form.
+
+Revisit if a new state clashes with a tag somebody uses, if agents
+want conditions on result contents or on what rests on what, or if the goal's wish to hide
+familiar assumptions should reach `trace`. Today they hide in `list`, `status` and `view`.
 
 ## Deferred
 
