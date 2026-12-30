@@ -44,6 +44,12 @@ reviews the work. Even an honest agent can report everything correctly
 and still be wrong. The reviewer checks whether the work makes sense and
 what the first agent might have overlooked.
 
+## Walk back from a result one step at a time (2026-12-29)
+
+I have an output and ask which operation made it. Then I ask for two layers: that
+operation, and the operations that made its inputs. I go further only where
+something looks interesting, without reading the whole trace.
+
 ## Use the same allocation for the next mesh (2026-12-29)
 
 An agent submits a coarse solve and asks the jobs to wait two minutes

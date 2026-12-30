@@ -1,7 +1,10 @@
 """Short text for people and agents. ``--json`` prints everything instead."""
 
+import csv
+import shlex
 from collections import Counter
 
+from . import sweep
 from .graph import text_of
 
 _LONG = 100
@@ -59,11 +62,24 @@ def _warnings(r):
         yield f"Warning: {warning}"
 
 
-def check(r):
+def _failure(failure):
+    missing = "log unavailable" if failure.get("log_unavailable") else "no command log"
+    logs = ", ".join(failure["logs"]) or f"{missing} in batch {failure['batch']}"
+    return f"last attempt failed ({_short(failure['error'])}). {logs}"
+
+
+def check(r, *, limit=None):
     counts = ", ".join(f"{n} {state}" for state, n in sorted(r["counts"].items()))
     yield "All results are up to date." if r["current"] else "Not everything is up to date."
     yield counts or "The study is empty."
     yield from _problems(r["problems"])
+    yield from _warnings(r)
+    failed = r.get("failures", {})
+    for name in list(failed)[:limit]:
+        failure = failed[name]
+        yield f"  {name} ({', '.join(failure['results'])}): {_failure(failure)}"
+    if limit is not None and len(failed) > limit:
+        yield f"  {len(failed) - limit} more failed attempts. Use praxic check for details."
 
 
 def _workers(info):
@@ -89,10 +105,10 @@ def status(r):
         failed = [name for name, state in states.items() if state == "failed"]
         yield f"Batch {batch}: {summary}" + (f". Failed: {', '.join(failed)}" if failed else "")
     if len(r["check"]["problems"]) > _FEW:
-        yield from check({**r["check"], "problems": {}})
+        yield from check({**r["check"], "problems": {}}, limit=_FEW)
         yield "Use praxic check for details."
     else:
-        yield from check(r["check"])
+        yield from check(r["check"], limit=_FEW)
     if r["unsupported_claims"]:
         yield "Claims that nothing supports yet:"
         yield from (f"  {data_line(c)}" for c in r["unsupported_claims"])
@@ -101,10 +117,18 @@ def status(r):
         yield from (f"  {line}" for line in r["next"])
 
 
-def trace(r):
-    yield f"{r['data']} is {r['state']}" + (
+def trace(r, *, levels=None):
+    if "results" in r:
+        for result in r["results"]:
+            yield from trace(result, levels=levels)
+        return
+    scope = ""
+    if levels is not None:
+        scope = f" (checked up to {levels} level{'s' if levels != 1 else ''})"
+    yield f"{r['data']} is {r['state']}{scope}" + (
         ": nothing supports it yet." if r["state"] == "assumed" else ".")
-    yield "It rests on " + _many(r["assumptions"], len(r["assumptions"]), "assumption")
+    prefix = "So far the trace reaches " if r.get("stopped_at") else "It rests on "
+    yield prefix + _many(r["assumptions"], len(r["assumptions"]), "assumption")
     yield from (f"  {data_line(a)}" for a in r["assumptions"])
     if r.get("stopped_at"):
         yield f"Not followed further: {', '.join(r['stopped_at'])}"
@@ -123,6 +147,10 @@ def trace(r):
 
 
 def affects(r):
+    if "results" in r:
+        for result in r["results"]:
+            yield from affects(result)
+        return
     if not (r["may_change"] or r["loses_support"]):
         yield f"Nothing rests on {r['data']}."
     if r["may_change"]:
@@ -265,12 +293,34 @@ def plan(r):
         yield f"Reuses {', '.join(r['reused'])}"
 
 
+def _cell(value, *, csv=False):
+    if value is None:
+        return "" if csv else "-"
+    if isinstance(value, str):
+        return value if csv else _short(value)
+    return sweep.json_text(value)
+
+
 def listing(r):
+    if "rows" in r:
+        yield from _warnings(r)
+        lines = [r["columns"], *[[_cell(v) for v in row.values()] for row in r["rows"]]]
+        widths = [max(map(len, column)) for column in zip(*lines)]
+        for line in lines:
+            yield "  ".join(v.ljust(w) for v, w in zip(line, widths)).rstrip()
+        return
     for item in r["data"]:
         yield (f"{item['name']} <- {item['from']}" if "from" in item else data_line(item))
     for spec in r["templates"]:
         yield f"template {spec['name']}: {_short(' '.join(spec['argv']))}" + (
             "  REMOVED, kept for its operations" if spec.get("deleted") else "")
+
+
+def csv_table(r, stream):
+    writer = csv.writer(stream)
+    writer.writerow(r["columns"])
+    for row in r["rows"]:
+        writer.writerow(_cell(v, csv=True) for v in row.values())
 
 
 def compare(r):
@@ -334,13 +384,34 @@ def plain(value, indent=""):
         yield f"{indent}{text_of(value)}"
 
 
+def show(result):
+    if "warnings" in result:
+        yield from _warnings(result)
+        result = {k: v for k, v in result.items() if k != "warnings"}
+    failure = result.get("last_failure")
+    if failure:
+        result = {k: v for k, v in result.items() if k != "last_failure"}
+    if "argv" in result.get("run", {}):
+        run = dict(result["run"])
+        argv = run.pop("argv")
+        run["command"] = shlex.join(argv) if argv else "not recorded"
+        result = {**result, "run": run}
+    if isinstance(result.get("operation"), dict):
+        op = result["operation"]
+        if op.get("template") == result["template"]:
+            result = {**result, "operation": {**op, "template": result["template"]["name"]}}
+    yield from plain(result)
+    if failure:
+        yield _failure(failure)
+
+
 FORMATS = {
     "status": status, "check": check, "trace": trace, "affects": affects, "withdraw": affects,
     "assumptions": assumptions, "run": run, "plan": plan, "list": listing, "compare": compare,
     "verify": verify, "path": path, "save": save, "ignore": said, "depend": said, "map": map_,
-    "inherit": map_, "collect": collect, "add": add,
+    "inherit": map_, "collect": collect, "add": add, "show": show,
 }
 
 
-def render(command, result):
-    return "\n".join(FORMATS.get(command, plain)(result))
+def render(command, result, **options):
+    return "\n".join(FORMATS.get(command, plain)(result, **options))

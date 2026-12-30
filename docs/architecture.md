@@ -8,9 +8,11 @@ promise to the other modules lives next to their code, along with their goals
 | --- | --- |
 | [`graph/`](../praxic/graph/architecture.md) | What was declared, what happened, and what depends on what |
 | `study.py` | Templates, judgments, planning, reuse and import of results |
+| `sweep.py` | Matching operations as rows with optional JSON fields |
 | `workflow/engine.py` | Workers, and the files of a batch |
 | `workflow/runner.py` | Launch commands and stop them if their worker dies |
 | `workflow/batches.py` | The life of a batch: reservation, collection, archive and reports |
+| `workflow/failures.py` | Last collected failures and where their logs are |
 | `workflow/slurm.py` | Starts workers with `sbatch` and finds their jobs again |
 | `lean.py`, `Inspect.lean` | Results into Lean, theorems into the graph |
 | `store.py` | Copies of bytes, named by SHA-256 |
@@ -192,6 +194,15 @@ If an interrupted archive is retried and all results have arrived, remove
 the obsolete marker before the rename. Successful local runs also keep archives.
 Logs are separate from the graph, so cleaning unused runs does not erase
 archived logs.
+
+After importing a batch and before releasing operations for another attempt,
+the collector updates `.praxic/last-failures.json` under the same lock.
+It only considers newly collected commands. Later polls of an open pool
+cannot reinstate an earlier failure after a successful retry. The index
+stores a digest of the declaration at submission, the inputs that reached
+the worker and paths relative to the batch. Reads check these against the
+graph and locate the logs in an active or archived pool. Nothing in the
+index participates in planning, freshness or delivery of notices.
 
 A final Slurm collection checks each apparently missing result with an
 exclusive directory creation at its exact path. This cannot replace a

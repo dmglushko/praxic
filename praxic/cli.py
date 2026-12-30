@@ -9,7 +9,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import __version__, text
+from . import __version__, sweep, text
 from .store import Error
 from .study import Text, open_study
 
@@ -118,12 +118,13 @@ def _parser():
         for flags, options in arguments:
             sub.add_argument(*flags, **options)
         sub.set_defaults(call=call)
+        return sub
 
     def arg(*flags, **options):
         return flags, options
 
     name = arg("name")
-    names = arg("names", nargs="*", help="data, by default everything")
+    names = arg("names", nargs="*", help="data or operations, by default everything")
     about = arg("--about", help="a note for readers")
     levels = arg("--levels", type=int, help="stop after this many operations")
 
@@ -238,16 +239,30 @@ def _parser():
         "Say which results are up to date, and why not. Exits with 1 if any is not", names, levels)
     add("trace", lambda s, a: s.trace(a.name, levels=a.levels),
         "Show what a result rests on", name, levels)
-    add("affects", lambda s, a: s.affects(a.name), "Show what a change would affect", name)
+    add("affects", lambda s, a: s.affects(a.name, levels=a.levels),
+        "Show what a change would affect", name, levels)
     add("compare", lambda s, a: s.compare(a.a, a.b),
         "Show where two results come from different inputs", arg("a"), arg("b"))
     add("assumptions", lambda s, a: s.assumptions(), "List all assumptions of the study")
-    add("show", lambda s, a: s.show(a.name), "Show data, an operation or a template", name)
-    add("list", lambda s, a: s.listing(), "List everything declared")
+    show = add("show", lambda s, a: s.show(a.name, kind=a.kind),
+               "Show data, an operation or a template", name)
+    kinds = show.add_mutually_exclusive_group()
+    for kind in ("operation", "template"):
+        kinds.add_argument("--" + kind, dest="kind", action="store_const", const=kind, help=f"only the {kind}")
+    add("list", _list, "List declarations or tabulate a sweep",
+        arg("--template", help="only results of this template"),
+        arg("--state", help="freshness, e.g. 'out of date' or 'not run'"),
+        arg("--name", help="shell pattern for data or operation names"),
+        arg("--input", "-i", action="append", metavar="PORT=TEXT",
+            help="match input contents, e.g. panels=160. Repeat to require all"),
+        arg("--table", action="store_true", help="one row per operation of --template"),
+        arg("--field", action="append", metavar="OUTPUT:/pointer",
+            help="extract this JSON field in the table. Repeat for more columns"),
+        arg("--csv", action="store_true", help="print the table as CSV"))
     add("read", lambda s, a: s.read(a.name), "Print the bytes of data", name)
     add("path", lambda s, a: {"path": s.path(a.name)},
         "Print where the bytes of a result are, to read a part of a large file", name)
-    add("save", lambda s, a: s.save(a.folder, _files(a.names) or None, check=a.check),
+    add("save", _save,
         "Write results as ordinary files", arg("folder"),
         arg("names", nargs="*", metavar="DATA[=FILE]", help="by default all results"),
         arg("--check", action="store_true", help="write nothing, compare the files that are there"))
@@ -259,9 +274,11 @@ def _parser():
         arg("names", nargs="+"))
     add("clean", lambda s, a: s.clean(), "Forget cached runs that no result comes from")
     add("export", lambda s, a: s.lean_export(
-            a.folder, _pairs(a.names, values=False), imports=a.imports or ()),
+            a.folder, _pairs(a.names, values=False), imports=a.imports or (), fields=a.field or ()),
         "Write results and claims as a Lean module", arg("folder"),
         arg("names", nargs="+", metavar="LEAN_NAME=DATA"),
+        arg("--field", action="append", metavar="LEAN_NAME",
+            help="read DATA:/pointer as a JSON field even if it is also a data name"),
         arg("--import", dest="imports", action="append", metavar="MODULE",
             help="a module that the Lean form of a claim uses"))
     add("prove", lambda s, a: s.lean_check(a.folder, proves=_pairs(a.proves, values=False)),
@@ -269,6 +286,32 @@ def _parser():
         arg("--proves", action="append", metavar="THEOREM=CLAIM"))
     add("view", _view, "Write the graph as an HTML page", arg("path", nargs="?", default="graph.html"))
     return parser
+
+
+def _list(study, a):
+    inputs = {p: v.contents if isinstance(v, Text) else v for p, v in _pairs(a.input).items()}
+    if len(inputs) != len(a.input or ()):
+        raise Error("Give each input filter only once")
+    options = dict(template=a.template, state=a.state, name=a.name, inputs=inputs)
+    if not (a.table or a.field or a.csv):
+        return study.listing(**options)
+    if a.template is None:
+        raise Error("Choose a template for the table with --template NAME")
+    if a.json and a.csv:
+        raise Error("Choose --json or --csv")
+    return study.table(**options, fields=a.field or ())
+
+
+def _save(study, a):
+    """A bare name keeps the data name. An explicit file takes a single result."""
+    with study.looking():
+        files = {}
+        for item in a.names:
+            if "=" in item:
+                files.update(_files([item]))
+            else:
+                files.update((n, n) for n in study._results(item))
+        return study.save(a.folder, files or None, check=a.check)
 
 
 def _view(study, a):
@@ -351,9 +394,17 @@ def main(argv=None):
         with _output(argv is None):
             if args.command == "read":
                 sys.stdout.buffer.write(result)
+            elif args.command == "list" and args.csv:
+                for warning in result.get("warnings", []):
+                    print(f"Warning: {warning}", file=sys.stderr)
+                text.csv_table(result, sys.stdout)
+                sys.stdout.flush()
+            elif args.command == "list" and args.json and args.field:
+                print(sweep.json_text(result), flush=True)
             else:
+                options = {"levels": args.levels} if args.command == "trace" else {}
                 print(json.dumps(result, indent=2, ensure_ascii=False) if args.json
-                      else text.render(args.command, result), flush=True)
+                      else text.render(args.command, result, **options), flush=True)
     if batches:
         batches.acknowledge()
     return code

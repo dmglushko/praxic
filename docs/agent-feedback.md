@@ -1,5 +1,26 @@
 # What agents found using Praxic
 
+## Graph access, 29 December 2026
+
+An audit found that listing a GPU study took 2,445 lines. On a read-only
+copy with 2,410 data items and 544 operations, the implementation agent
+found one named result in two lines and tabulated 209 operations of one
+template. The rod study also showed why a sweep needs a state per output.
+One operation had reused its solution while its timing was still missing.
+After a failed local repeat the previous result remained current, with a
+separate link to the log. A Slurm stand-in also kept the link usable when
+a completed pool moved into its archive.
+
+A reviewer reproduced a shallow check reading a distant file, a damaged
+failure index blocking collection and a repeated Lean check switching
+inputs. The implementation agent repeated the probes. The checks now
+respect their depth and keep the exported source, and collection continues
+with a warning. Refusing numbers that would round to a different value
+also rejected ordinary 17-digit measurements. A second review caught this
+and a shortcut through a judgment hiding a longer computational path.
+Tables now keep the original digits and limited forward walks classify
+changes using every path.
+
 ## Workflow review, 29 December 2026
 
 A reviewer found false failures when a command trapped a job signal and

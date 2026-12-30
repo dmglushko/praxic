@@ -10,10 +10,12 @@ import os
 import re
 import time
 from collections import defaultdict
+from difflib import get_close_matches
+from fnmatch import fnmatchcase
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 
-from ..store import Blobs, Digests, Error, digest, dumps
+from ..store import Blobs, Digests, Error, digest, dumps, report_read_errors
 from .links import Links
 from .records import TEMPLATE, Records, change, consistent, split
 
@@ -28,6 +30,7 @@ WAITING = "waiting"
 ASSUMED = "assumed"  # a claim that nothing supports. Fine, but not established
 CURRENT = "current"
 FINE = {CURRENT, ASSUMED}
+_STATES = (CURRENT, ASSUMED, NOT_RUN, OUT_OF_DATE, WAITING, REVIEW, WITHDRAWN, UNSUPPORTED, MISSING)
 
 # How a resource changes what a command does. More memory or time does not.
 _COUNTED = {"cores": 1, "gpus": 0, "nodes": 1, "ranks": 1}  # with their defaults
@@ -46,6 +49,11 @@ def check_name(name):
     return name
 
 
+def _suggest(name, candidates):
+    matches = get_close_matches(name, candidates, n=3, cutoff=0.65)
+    return ". Did you mean " + ", ".join(map(repr, matches)) + "?" if matches else ""
+
+
 @consistent
 class Graph:
     FINE = FINE
@@ -61,7 +69,7 @@ class Graph:
         self.blobs = Blobs(self.home / "blobs")
         self.records = Records(path)
         self.edit, self.looking = self.records.edit, self.records.looking
-        self.digests = Digests(self.home / "digests.db")
+        self.digests = Digests(self.home / "digests.db", create=create)
         self._specs = {}  # {command: the same, parsed}
 
     def close(self):
@@ -83,8 +91,33 @@ class Graph:
     def data(self, name):
         row = self._find(name)
         if row is None:
-            raise Error(f"There is no data named {name!r}")
+            if op := self.records.ops.get(name):
+                raise Error(f"{name!r} is an operation. Name its data explicitly: "
+                            + ", ".join(op["outputs"].values()))
+            raise Error(f"There is no data named {name!r}" + _suggest(name, self.names()))
         return row
+
+    def _results(self, name):
+        """Expand only where the caller is asking for results, never on a destructive edit."""
+        if self._find(name):
+            return [name]
+        if op := self.records.ops.get(name):
+            return list(op["outputs"].values())
+        raise Error(f"There is no data named {name!r} or operation with that name"
+                    + _suggest(name, [*self.names(), *self.records.ops]))
+
+    def _result(self, name):
+        results = self._results(name)
+        if len(results) != 1:
+            raise Error(f"Choose one result of {name!r}: " + ", ".join(results))
+        return results[0]
+
+    def _targets(self, names):
+        return [result for name in names for result in self._results(name)]
+
+    def _unknown_name(self, name):
+        candidates = set(self.names()).union(self.records.ops, self.templates())
+        return Error(f"No data, operation or template named {name!r}" + _suggest(name, candidates))
 
     def names(self):
         """All data that a researcher named, in the order of declaration."""
@@ -163,6 +196,7 @@ class Graph:
         if not reason or not reason.strip():
             raise Error("Say why you withdraw it")
         with self.edit():
+            self.data(name)
             affected = self.affects(name)  # before the claims it carries stop counting
             self.records.put_data(name, withdrawn=reason)
         return affected
@@ -177,7 +211,7 @@ class Graph:
     def _operation(self, name):
         op = self.records.ops.get(name)
         if op is None:
-            raise Error(f"There is no operation named {name!r}")
+            raise Error(f"There is no operation named {name!r}" + _suggest(name, self.records.ops))
         return op
 
     def producer(self, data):
@@ -305,13 +339,14 @@ class Graph:
             with self.edit(pretend=True):
                 return {"preview": True, **self._say(
                     depends, input, because, given, template, operation, outputs)}
-        outputs = self._write(depends, input, because, given, template, operation, outputs)
+        outputs, because = self._write(depends, input, because, given, template, operation, outputs)
         return {"depends": bool(depends), **self._effect(input, because, template, operation, outputs)}
 
     def _write(self, depends, input, because, given, template, operation, outputs, *, marked=False):
         """Write a rule for each output, with what the claim is made for as it is now."""
         with self.edit():
             spec, op, outputs = self._place(input, template, operation, outputs)
+            because = because and self._result(because)
             claim = because and self.data(because)
             if claim and claim["kind"] != "claim":
                 raise Error(f"{because!r} is a {claim['kind']}. Only a claim can be the reason")
@@ -334,7 +369,7 @@ class Graph:
                 elif claim or op:
                     self.records.put_rule(owner=owner, output=output, input=input, **rule, marked=int(marked),
                                           pinned=self._pins(owner, given) if claim else {})
-        return outputs
+        return outputs, because
 
     def _pins(self, owner, given):
         """What a claim is made for, as it is now: the command as '', and the given inputs."""
@@ -357,7 +392,7 @@ class Graph:
                 raise Error(f"{port!r} cannot be ignored and also be what the claim was made for")
             if source is None and not op:
                 raise Error(f"Say for which {port} the claim was made, like {port}=DATA")
-            row = self.data(source if source is not None else known[port])
+            row = self.data(self._result(source) if source is not None else known[port])
             if self.digest_of(row) is None:
                 raise Error(f"{row['name']!r} has no contents yet, so no claim can be made for it")
             found[port] = row["name"]
@@ -409,6 +444,8 @@ class Graph:
                 operation = maker["name"]
             elif TEMPLATE + name in self.records.data:
                 template = name
+            elif name not in self.records.ops:
+                raise self._unknown_name(name)
             else:
                 operation = name
         if (template is None) == (operation is None):
@@ -519,13 +556,13 @@ class Graph:
         return self._reach(names, (links or Links(self)).above)
 
     @staticmethod
-    def _reach(names, step):
-        found, todo = set(names), list(names)
-        while todo:
-            for key in step(todo.pop()):
-                if key not in found:
-                    found.add(key)
-                    todo.append(key)
+    def _reach(names, step, levels=None):
+        found, level = set(names), list(names)
+        while level and levels != 0:
+            level = {key for source in level for key in step(source) if key not in found}
+            found.update(level)
+            if levels is not None:
+                levels -= 1
         return found
 
     def _require_acyclic(self, names):
@@ -557,7 +594,10 @@ class Graph:
 
     def trace(self, name, *, levels=None):
         """What a result rests on. Goes to a claim where it speaks for an input."""
-        self.data(name)
+        results = self._results(name)
+        if len(results) > 1:
+            return {"operation": name, "results": [self.trace(n, levels=levels) for n in results]}
+        name = results[0]
         links = Links(self, shallow=levels is not None)
         states = self.states([name], levels=levels, links=links)
         level, seen, steps = [name], {name}, {}
@@ -648,9 +688,14 @@ class Graph:
         rows = [self.data(n) for n in sorted(names) if not self.producer(n)]
         return [self._brief(r) for r in rows if r["kind"] == "claim" or r["name"] in used]
 
-    def affects(self, name):
+    def affects(self, name, *, levels=None):
         """What to reconsider if this data changes or turns out to be wrong."""
-        self.data(name)
+        if levels is not None and levels < 1:
+            raise Error("Follow at least one level")
+        results = self._results(name)
+        if len(results) > 1:
+            return {"operation": name, "results": [self.affects(n, levels=levels) for n in results]}
+        name = results[0]
         links = Links(self)
 
         def changed(key):
@@ -659,9 +704,14 @@ class Graph:
         def touched(key):
             return [o for o, e in links.users(key) if e.follows == key or not e.ignored]
 
-        changes = self._reach([name], changed) - {name}
-        both = self._reach([name], touched) - {name}
-        order = [k for k in self._order(self._upstream(both, links), links) if k in both]
+        # A short path through a claim can hide a longer path through actual inputs.
+        # Limit the results shown, keeping the classification of the full walk.
+        changes = self._reach([name], changed)
+        both = self._reach([name], touched, levels) - {name}
+        if levels is None:
+            order = [k for k in self._order(self._upstream(both, links), links) if k in both]
+        else:
+            order = self._sorted({k: links.above(k) & both for k in both})
         return {
             "data": name,
             "may_change": [k for k in order if k in changes],
@@ -733,7 +783,7 @@ class Graph:
     def template_spec(self, name):
         row = self.records.data.get(TEMPLATE + name)
         if row is None:
-            raise Error(f"There is no template named {name!r}")
+            raise Error(f"There is no template named {name!r}" + _suggest(name, self.templates()))
         spec = self._spec(row)
         return {
             "name": name,
@@ -867,16 +917,26 @@ class Graph:
         Without names, checks everything. ``levels=1`` compares a result with
         its own inputs only and takes those inputs as they are.
         """
+        return self._check_report({n: links.known[n] for n, links in self._checked(names, levels)})
+
+    def _checked(self, names, levels):
+        """Share the walk with observers. Each depth limit starts at its own target."""
         if levels is not None and levels < 1:
             raise Error("Check at least one level")
-        for name in names:
-            self.data(name)
-        names = names or self.names()
+        names = self._targets(names) if names else self.names()
         if levels is None:
-            states = self.states(names)
+            links = Links(self)
+            self.states(names, links=links)
+            for name in names:
+                yield name, links
         else:
-            states = {n: self.states([n], levels=levels)[n] for n in names}
-        shown = {n: states[n] for n in names}
+            for name in names:
+                links = Links(self, shallow=True)
+                self.states([name], levels=levels, links=links)
+                yield name, links
+
+    @staticmethod
+    def _check_report(shown):
         counts = defaultdict(int)
         for entry in shown.values():
             counts[entry["state"]] += 1
@@ -886,18 +946,87 @@ class Graph:
             "problems": {k: v for k, v in shown.items() if v["state"] not in FINE},
         }
 
-    def listing(self):
+    def _select(self, template, state, inputs, name, *, table=False):
+        """Filter declarations first. Compute freshness once, and only if needed."""
+        spec = self.template_spec(template) if template is not None else None
+        if state is not None and state not in _STATES:
+            raise Error(f"Unknown state {state!r}. Choose from " + ", ".join(_STATES))
+        wanted = {p: text_of(v).encode() for p, v in (inputs or {}).items()}
+        for port in wanted:
+            if spec and port not in spec["inputs"] and port.partition("/")[0] + "/" not in spec["inputs"]:
+                raise Error(f"{template!r} has no input {port!r}")
+
+        def matches(op):
+            if not wanted.keys() <= op["inputs"].keys():
+                return False
+            rows = {p: self.data(op["inputs"][p]) for p in wanted}
+            # Try stored digests before filters that require opening files.
+            for port in sorted(rows, key=lambda p: bool(rows[p]["path"] or rows[p]["lean"])):
+                as_value = op["kind"] == "execute" and self.spec_of(op)["inputs"].get(port) == "value"
+                if not self._matches(rows[port], wanted[port], as_value):
+                    return False
+            return True
+
+        ops, made = [], set()
+        for op in self.operations():
+            if spec and op["does"] != TEMPLATE + template:
+                continue
+            outputs = op["outputs"].values()
+            if name is not None and not fnmatchcase(op["name"], name):
+                outputs = [d for d in outputs if fnmatchcase(d, name)]
+            if outputs and (not wanted or matches(op)):
+                ops.append(op)
+                made.update(outputs)
+        names = [n for n in self.names() if n in made or (
+            not (spec or wanted) and n not in self.records.makers and (name is None or fnmatchcase(n, name)))]
+        if table:
+            states = self.states([n for op in ops for n in op["outputs"].values()])
+        else:
+            states = self.states(names) if state is not None else {}
+        if state is not None:
+            names = [n for n in names if states[n]["state"] == state]
+        selected = set(names)
+        ops = [op for op in ops if any(n in selected for n in op["outputs"].values())]
+        return names, ops, states
+
+    def _matches(self, row, value, as_value):
+        """Compare bytes, allowing the line ending removed by a value argument."""
+        if row["path"]:
+            try:
+                with (self.root / row["path"]).open("rb") as source:
+                    data = source.read(len(value) + 3)
+            except FileNotFoundError:
+                return False
+            return (data.removesuffix(b"\n").removesuffix(b"\r") if as_value else data) == value
+        key = self.digest_of(row)
+        if not as_value:
+            return key == digest(value)
+        return any(key == digest(data) for ending in (b"", b"\n", b"\r", b"\r\n")
+                   if (data := value + ending).removesuffix(b"\n").removesuffix(b"\r") == value)
+
+    @report_read_errors
+    def listing(self, *, template=None, state=None, inputs=None, name=None):
+        """List declarations, optionally filtering by template, state, input contents and name glob."""
+        templates = self.templates()
+        if template is not None or state is not None or inputs or name is not None:
+            names, ops, states = self._select(template, state, inputs, name)
+            used = {op["does"] for op in ops}
+            templates = [t for t in templates if TEMPLATE + t in used]
+        else:
+            names, ops = self.names(), self.operations()
         data = []
-        for name in self.names():
+        for name in names:
             row, maker = self.data(name), self.producer(name)
             brief = self._brief(row) if row["path"] or row["content"] else {"name": name, "kind": "file"}
+            if state is not None:
+                brief["state"] = states[name]["state"]
             data.append({**brief, **({"from": maker["name"]} if maker else {})})
         return {
             "data": data,
-            "templates": [self.template_spec(n) for n in self.templates()],
+            "templates": [self.template_spec(n) for n in templates],
             "operations": [
                 {"name": op["name"], "kind": op["kind"], **self._template_of(op),
                  "inputs": op["inputs"], "outputs": op["outputs"]}
-                for op in self.operations()
+                for op in ops
             ],
         }

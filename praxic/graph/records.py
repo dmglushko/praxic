@@ -125,6 +125,7 @@ class Records:
         self.loads += 1
         now = self._now()
         self.data, self.ops, self.rules = {}, {}, {}  # declared records, in the order of declaration
+        self.op_ids = {}  # distinguishes a new operation after removal, even under the same name
         self.makers, self.users = {}, {}  # {data: (operation, port)}, {data: {operation: None}}
         self.about = {}  # {operation or template: {id of a rule about it: None}}
         self._runs = {row["id"]: row for row in self.db.execute(  # nobody can clean these away during a look
@@ -133,6 +134,7 @@ class Records:
         for row in self.db.execute("SELECT * FROM data ORDER BY rowid"):
             self.data[row["name"]] = {**dict(row), "because": json.loads(row["because"]), "rank": next(self._rank)}
         for row in self.db.execute("SELECT * FROM operation WHERE happened IS NULL ORDER BY id"):
+            self.op_ids[row["name"]] = row["id"]
             self._add(_declared(row["name"], row["does"], json.loads(row["inputs"]), json.loads(row["outputs"])))
         for row in self.db.execute("SELECT * FROM rule ORDER BY id"):
             self._add_rule({**dict(row), **{k: json.loads(row[k]) for k in ("given", "pinned")}})
@@ -228,16 +230,19 @@ class Records:
 
     def put_op(self, name, does, inputs, outputs, *, inline=()):
         inputs = {p: {"inline": d} if p in inline else d for p, d in inputs.items()}
-        self._change(
+        saved = self._change(
             "INSERT INTO operation (name, does, inputs, outputs) VALUES (?, ?, ?, ?) ON CONFLICT (name) "
             "DO UPDATE SET does = excluded.does, inputs = excluded.inputs, outputs = excluded.outputs",
             name, does, json.dumps(inputs), json.dumps(outputs))
         if name in self.ops:
             self._forget(self.ops[name])
+        else:
+            self.op_ids[name] = saved.lastrowid
         return self._add(_declared(name, does, inputs, outputs))
 
     def drop_op(self, name):
         self._change("DELETE FROM operation WHERE name = ? AND happened IS NULL", name)
+        del self.op_ids[name]
         self._forget(self.ops.pop(name))
 
     def _add(self, op):

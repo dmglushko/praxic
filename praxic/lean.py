@@ -7,6 +7,7 @@ every theorem used, so each theorem becomes one operation with exactly those.
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -41,24 +42,37 @@ def toolchain():
 # Results into Lean --------------------------------------------------------------
 
 
-def export(study, folder, names, *, imports=()):
+def export(study, folder, names, *, imports=(), fields=()):
     """Write ``Praxic.lean``, which states chosen data as axioms.
 
     ``names`` maps a Lean name to data. A number ``err`` gives a rational and its value ``err_eq``. A
     claim ``fine`` gives the proposition ``fine`` and the axiom ``fine_holds``.
-    Pick one number from a JSON result with ``data:/path/inside``. The Lean
-    form of a claim can use names above it and names from modules in ``imports``.
+    Pick one number from a JSON result with ``data:/path/inside``. List its
+    Lean name in ``fields`` to select the field even if the whole source is
+    also a data name. Claims can use earlier names and modules in ``imports``.
     """
+    fields = set(fields)
+    if unknown := fields - names.keys():
+        raise Error(f"Unknown Lean name for --field: {', '.join(sorted(unknown))}")
     for alias in names:
         if not _ALIAS.fullmatch(alias):
             raise Error(f"{alias!r} is not a simple Lean name")
+    # Keep the header and proof edges tied to the selected data even if the
+    # operation later changes its output name.
+    names = {alias: _result_source(study, source, alias in fields) for alias, source in names.items()}
     folder = _folder(study, folder)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{MODULE}.lean"
     if path.exists() and _header(path) is None:
         raise Error(f"{path} was not written by Praxic")
-    path.write_text(_render(study, {"names": names, "imports": list(imports)}))
-    return {"file": str(path), "names": names}
+    spec = {"names": names, "imports": list(imports)}
+    result = {"file": str(path), "names": names}
+    if candidates := [alias for alias, source in names.items() if ":/" in source]:
+        spec["fields"] = _selected_fields(study, spec, fields)
+        result["selection"] = {a: "field" if a in spec["fields"] else "literal" for a in candidates}
+    rendered, _ = _render(study, spec, folder)
+    path.write_text(rendered)
+    return result
 
 
 def _header(path):
@@ -74,7 +88,68 @@ def _split(source):
     return name, "/" + pointer if mark else ""
 
 
-def _render(study, spec):
+def _result_source(study, source, field):
+    if not field and study._find(source):
+        return source
+    name, pointer = _split(source)
+    if field and not pointer:
+        raise Error(f"Expected DATA:/pointer for --field, got {source!r}")
+    if not field and not study._find(name) and source in study.records.ops:
+        return study._result(source)
+    result = study._result(name)
+    if not pointer:
+        return result
+    resolved = result + ":" + pointer
+    if field and study.data(result)["kind"] == "claim":
+        raise Error(f"{result!r} is a claim. Choose a JSON result for --field")
+    if ":/" in result or (not field and study._find(resolved)):
+        raise Error(f"Ambiguous JSON source {resolved!r}. Give the result a distinct name")
+    return resolved
+
+
+def _selected_fields(study, spec, fields=()):
+    """Honor a recorded choice. Otherwise a declared name wins regardless of its contents."""
+    if "fields" in spec:
+        return spec["fields"]
+    return [alias for alias, source in spec["names"].items()
+            if ":/" in source and (alias in fields or not study._find(source))]
+
+
+def _contents(study, row):
+    name = row["name"]
+    if row["kind"] != "claim":
+        state = study.states([name])[name]["state"]
+        if state != CURRENT:
+            raise Error(f"{name!r} is {state}. Bring it up to date before you use it in Lean")
+    return study.read(name)
+
+
+def _usable_field(study, name, pointer):
+    row = study._find(name)
+    if not row or row["kind"] == "claim":
+        return False
+    try:
+        _number(_contents(study, row), pointer, name)
+    except (Error, OSError):
+        return False
+    return True
+
+
+def _ambiguous_export(study, spec, folder, ambiguous):
+    path = _relative(study, folder)
+    command = ["praxic", "export", "./" + path if path.startswith("-") else path]
+    command.extend(f"{alias}={source}" for alias, source in spec["names"].items())
+    for module in spec["imports"]:
+        command.extend(["--import", module])
+    literal = shlex.join(command)
+    for alias in ambiguous:
+        command.extend(["--field", alias])
+    raise Error("Ambiguous old export. " + " ".join(ambiguous.values())
+                + f"\nFor the data names, run in the study directory\n  {literal}"
+                + f"\nAdd --field for each field you want, as in\n  {shlex.join(command)}")
+
+
+def _render(study, spec, folder):
     lines = [
         # The order matters to Lean, so this is a list of pairs.
         _HEADER + dumps({**spec, "names": list(spec["names"].items())}),
@@ -82,32 +157,35 @@ def _render(study, spec):
         *(f"import {m}" for m in spec["imports"]),
         f"namespace {MODULE}",
     ]
+    fields = _selected_fields(study, spec)
+    names, ambiguous = {}, {}
     for alias, source in spec["names"].items():
-        name, pointer = _split(source)
-        if study._find(source) is not None:
-            name, pointer = source, ""
+        name, pointer = _split(source) if alias in fields else (source, "")
+        names[alias] = name
         row = study.data(name)
-        note = f"/-- `{source}`"
-        if row["kind"] == "claim":
-            text = study.read(name).decode().replace("-/", "- /")
-            lines.append(f"{note}: {text} -/")
-            if row["lean"]:
-                lines.append(f"def {alias} : Prop := {row['lean']}")
-            else:
-                lines.append(f"opaque {alias} : Prop")
-            lines.append(f"axiom {alias}_holds : {alias}")
-            continue
-        state = study.states([name])[name]["state"]
-        if state != CURRENT:
-            raise Error(f"{name!r} is {state}. Bring it up to date before you use it in Lean")
-        number = _number(study.read(name), pointer, source)
-        top, bottom = number.numerator, number.denominator
-        if abs(top) == 1 and bottom > 1:
-            # Lean 4.37's grind cannot use a hypothesis like x = 1 / 1000.
-            top, bottom = 10 * top, 10 * bottom
-        literal = f"{top}" if bottom == 1 else f"{top} / {bottom}"
-        lines += [f"{note} -/", f"opaque {alias} : Rat", f"axiom {alias}_eq : {alias} = {literal}"]
-    return "\n".join([*lines, f"end {MODULE}", ""])
+        lines.append(_declaration(alias, source, pointer, row, _contents(study, row)))
+        if "fields" not in spec and not pointer and ":/" in source:
+            base, field = _split(source)
+            if _usable_field(study, base, field):
+                ambiguous[alias] = f"{alias} can mean data {source!r} or field {field!r} of {base!r}."
+    if ambiguous:
+        _ambiguous_export(study, spec, folder, ambiguous)
+    return "\n".join([*lines, f"end {MODULE}", ""]), names
+
+
+def _declaration(alias, source, pointer, row, data):
+    note = f"/-- `{source}`"
+    if row["kind"] == "claim":
+        text = data.decode().replace("-/", "- /")
+        definition = f"def {alias} : Prop := {row['lean']}" if row["lean"] else f"opaque {alias} : Prop"
+        return f"{note}: {text} -/\n{definition}\naxiom {alias}_holds : {alias}"
+    number = _number(data, pointer, source)
+    top, bottom = number.numerator, number.denominator
+    if abs(top) == 1 and bottom > 1:
+        # Lean 4.37's grind cannot use a hypothesis like x = 1 / 1000.
+        top, bottom = 10 * top, 10 * bottom
+    literal = f"{top}" if bottom == 1 else f"{top} / {bottom}"
+    return f"{note} -/\nopaque {alias} : Rat\naxiom {alias}_eq : {alias} = {literal}"
 
 
 def _number(data, pointer, source):
@@ -207,9 +285,10 @@ def check(study, folder, *, proves=None):
     lean = toolchain()
     generated = folder / f"{MODULE}.lean"
     spec = _header(generated) if generated.exists() else None
-    names = spec["names"] if spec else {}
+    names = {}
     if spec:
-        generated.write_text(_render(study, spec))
+        rendered, names = _render(study, spec, folder)
+        generated.write_text(rendered)
     sources = _sources(folder)
     texts = {m: p.read_bytes() for m, p in sources.items()}
     imports = {m: {i for i in _imports(t.decode()) if i in sources} for m, t in texts.items()}
@@ -236,7 +315,7 @@ def check(study, folder, *, proves=None):
     facts = {"lean": version, "project": _relative(study, folder),
              "seconds": round(time.monotonic() - start, 3)}
     with study.edit():
-        if spec and _render(study, spec) != texts[MODULE].decode():
+        if spec and _render(study, spec, folder) != (texts[MODULE].decode(), names):
             raise Error("Something that the proofs use changed during the check. Try again")
         record = _Recorder(study, folder, sources, texts, imports, names, known, proves, facts)
         done = {t["name"]: record.theorem(t) for t in _lemmas_first(theorems, known)}
@@ -298,8 +377,7 @@ class _Recorder:
             alias = name.removeprefix(f"{MODULE}.")
             for ending in ("_eq", "_holds"):
                 if alias.endswith(ending) and (source := self.names.get(alias.removesuffix(ending))):
-                    known = self.study._find(source)
-                    return source if known else _split(source)[0]
+                    return source
             return None
         if name not in self.claims:  # an axiom the author added
             old = self.study._find(name)

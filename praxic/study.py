@@ -11,7 +11,7 @@ from functools import wraps
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from . import lean
+from . import lean, sweep
 from .graph import (
     FINE,
     NOT_RUN,
@@ -26,8 +26,8 @@ from .graph import (
     exact,
     split,
 )
-from .store import Error, argument, digest, dumps, hash_file
-from .workflow import engine, slurm
+from .store import Error, argument, digest, dumps, hash_file, report_read_errors
+from .workflow import engine, failures, slurm
 from .workflow.batches import Batches
 
 _HOLE = engine.HOLE
@@ -144,6 +144,22 @@ def _batch_change(method):
 
 @consistent
 class Study(Graph):
+    """The Python interface. See Study.public_methods for the supported calls.
+
+    Other attributes, including records, bind and producer, are implementation
+    details shared with the graph and workflow code.
+    """
+
+    public_methods = (
+        "edit", "close", "file", "value", "claim", "template", "use", "clone",
+        "ignore", "depend", "inherit", "map", "judge", "confirm", "withdraw", "restore",
+        "remove", "remove_template", "plan", "run", "submit", "add", "close_pool",
+        "collect", "cancel",
+        "status", "check", "trace", "affects", "compare", "assumptions", "show",
+        "listing", "table", "names", "operations", "templates", "template_spec", "read", "path",
+        "save", "import_study", "verify", "drop", "clean", "lean_export", "lean_check",
+    )
+
     def __init__(self, root, *, create=False):
         super().__init__(root, create=create)
         self.batches = Batches(self.home)
@@ -314,7 +330,9 @@ class Study(Graph):
             prev = self.records.ops.get(name)
             inline = []
             for port, source in inputs.items():
-                if not isinstance(source, str):
+                if isinstance(source, str):
+                    inputs[port] = self._result(source)
+                else:
                     contents = source.contents if isinstance(source, Text) else source
                     key = f"{name}.{port}"
                     row = self._find(key)
@@ -451,7 +469,10 @@ class Study(Graph):
             old = self.producer(claim)
             prev = self.records.ops.get(name)
             before = old and self.run_of(claim)
-            inputs = {"reasoning": why, **{e: e for e in evidence}}
+            inputs = {"reasoning": why}
+            for item in self._targets(evidence):
+                # A leading colon cannot occur in a data name.
+                inputs[":evidence" if item == "reasoning" else item] = item
             outputs = {"claim": claim}
             op = self._connect(name, "judgment", inputs, outputs)
             if prev is None or prev["inputs"] != inputs or prev["outputs"] != outputs:
@@ -560,7 +581,7 @@ class Study(Graph):
     def _goals(self, targets, links=None):
         """The named results. For a claim, the results that its evidence consists of."""
         links = links or Links(self)
-        goals, seen, todo = [], set(), [self.data(t)["name"] for t in reversed(targets)]
+        goals, seen, todo = [], set(), self._targets(targets)[::-1]
         while todo:
             if (key := todo.pop()) in seen:
                 continue
@@ -728,6 +749,7 @@ class Study(Graph):
                 program = self._program(op, program)
             tasks.append({
                 "name": op["name"], "program": program, "argv": spec["argv"],
+                "declaration": self._attempt_basis(op),
                 "names": names, "values": values, "stage": stage,
                 "outputs": spec["outputs"], "inputs": counted, "ignored": sorted(ignored),
                 "wanted": wanted, "fresh": op["name"] in plan["fresh"],
@@ -839,6 +861,7 @@ class Study(Graph):
 
     def _write_batch(self, plan, commands, partition, **options):
         tasks, reuse, twins = commands
+        self.digests.save()
         self.records.require_current()
         return engine.create(
             self.home, tasks, reuse, twins=twins, order=[op["name"] for op in plan["run"]],
@@ -1027,9 +1050,9 @@ class Study(Graph):
 
     # Lean -------------------------------------------------------------------
 
-    def lean_export(self, folder, names, *, imports=()):
+    def lean_export(self, folder, names, *, imports=(), fields=()):
         """Write results and claims as a Lean module. See ``lean.export``."""
-        return lean.export(self, folder, names, imports=imports)
+        return lean.export(self, folder, names, imports=imports, fields=fields)
 
     def lean_check(self, folder, *, proves=None):
         """Check a Lean project and record its theorems. See ``lean.check``."""
@@ -1128,8 +1151,59 @@ class Study(Graph):
 
     # Looking at results --------------------------------------------------------
 
+    def _attempt_basis(self, op):
+        """A failure applies to this declaration, even for an attempted fresh repeat.
+
+        Include resource limits and the results then in place. These affect
+        reporting only. A successful reuse can replace a result without a batch.
+        """
+        runs = {n: self.data(n)["run"] for n in op["outputs"].values()}
+        return digest(dumps([self.records.op_ids[op["name"]], op["does"], self.recipe(op), self.spec_of(op)["resources"],
+                             op["inputs"], op["outputs"], runs]))
+
+    def _last_failure(self, op, failure, links, report):
+        """Compare the bytes passed to the command, regardless of their support or freshness."""
+        if not failure or op["kind"] != "execute" or failure["declaration"] != self._attempt_basis(op):
+            return None
+        if failure["inputs"].keys() != op["inputs"].keys():
+            failures.warn(report, f"wrong input ports for {op['name']!r}")
+            return None
+        own = self.own_names(op)
+        try:
+            for port, source in op["inputs"].items():
+                if exact(links.digest(source), own.get(port)) != failure["inputs"][port]:
+                    return None
+        except (Error, OSError):
+            return None  # An optional mark must not make a check require more readable files.
+        return failures.describe(self.home, failure)
+
+    def check(self, *names, levels=None):
+        """Check freshness and report matching failed attempts separately."""
+        report, shown, failed = {}, {}, {}
+        latest = failures.latest(self.home, report)
+        for name, links in self._checked(names, levels):
+            shown[name] = links.known[name]
+            if not latest or name not in self.records.makers:
+                continue
+            operation, _ = self.records.makers[name]
+            if operation in latest and operation not in failed:
+                op = self.records.ops[operation]
+                if failure := self._last_failure(op, latest[operation], links, report):
+                    failed[operation] = {"results": [], **failure}
+            if operation in failed and name not in failed[operation]["results"]:
+                failed[operation]["results"].append(name)
+        if failed:
+            report["failures"] = failed
+        return {**self._check_report(shown), **report}
+
+    @report_read_errors
+    def table(self, template, *, state=None, inputs=None, name=None, fields=()):
+        """One row per matching operation. Extract JSON fields with OUTPUT:/pointer."""
+        return sweep.table(self, template, state=state, inputs=inputs, name=name, fields=fields)
+
     def read(self, name):
         """The bytes of any data."""
+        name = self._result(name)
         row = self.data(name)
         key = self.digest_of(row)
         if key is None:
@@ -1147,6 +1221,7 @@ class Study(Graph):
 
         Do not change it. For a declared file this is the file itself.
         """
+        name = self._result(name)
         row = self.data(name)
         if row["kind"] != "file":
             raise Error(f"{name!r} is a {row['kind']}, not a file. Use read")
@@ -1174,7 +1249,9 @@ class Study(Graph):
         report = {"folder": str(folder), "files": {}, "differ": [], "missing": [], "not_current": []}
         sources = {(self.root / r["path"]).resolve() for r in self.records.data.values() if r["path"]}
         todo = {}
-        for name, file in names.items():
+        expanded = {n: file for name, file in names.items()
+                    for n in (self._results(name) if file is None else [self._result(name)])}
+        for name, file in expanded.items():
             row = self.data(name)
             if file is None:
                 file = _with_suffix(name, PurePosixPath(self.own_file_name(row) or "").suffix)
@@ -1206,15 +1283,24 @@ class Study(Graph):
                     target.write_bytes(self.read(name))
         return report
 
-    def show(self, name):
+    def show(self, name, *, kind=None):
         """Everything recorded about one piece of data, operation or template."""
+        if kind == "template":
+            return {"template": self.template_spec(name)}
+        if kind not in (None, "operation"):
+            raise Error("Choose operation or template")
         row = self._find(name)
-        if row is None:
-            if TEMPLATE + name in self.records.data:
-                return {"template": self.template_spec(name)}
+        if kind == "operation" or row is None:
+            if kind is None and TEMPLATE + name in self.records.data:
+                result = {"template": self.template_spec(name)}
+                if name in self.records.ops:
+                    result["operation"] = self.show(name, kind="operation")
+                return result
+            if kind is None and name not in self.records.ops:
+                raise self._unknown_name(name)
             op = self._operation(name)
             run = self.run_of(op["outputs"]["claim"]) if op["kind"] == "judgment" else None
-            return {
+            result = {
                 "operation": name,
                 "kind": op["kind"],
                 **({"template": self.template_spec(op["does"].removeprefix(TEMPLATE))}
@@ -1223,8 +1309,13 @@ class Study(Graph):
                 "inputs": op["inputs"],
                 "outputs": op["outputs"],
             }
+            entry = failures.latest(self.home, result).get(name)
+            if failure := self._last_failure(op, entry, Links(self), result):
+                result["last_failure"] = {"results": list(op["outputs"].values()), **failure}
+            return result
         op = self.producer(name)
-        result = {"data": name, "kind": row["kind"], **self.states([name])[name]}
+        links = Links(self)
+        result = {"data": name, "kind": row["kind"], **self.states([name], links=links)[name]}
         if row["content"]:
             result["contents"] = self.contents(row)
         for field in ("path", "lean", "about"):
@@ -1234,10 +1325,14 @@ class Study(Graph):
         result["used_by"] = sorted(self.records.users.get(name, ()))
         if op:
             result["from"] = op["name"]
+            entry = failures.latest(self.home, result).get(op["name"])
+            if failure := self._last_failure(op, entry, links, result):
+                result["last_failure"] = {"results": [name], **failure}
             if run := self.run_of(name):
                 differs = self._ignored_differences(name, run)
                 result["run"] = {
                     "inputs": {p: self._show_digest(split(d)[0]) for p, d in run["inputs"].items()},
+                    **({"argv": None} if op["kind"] == "execute" else {}),
                     **run["facts"],
                     "finished": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(run["finished"])),
                     **({"reused_despite": differs} if differs else {}),
@@ -1291,6 +1386,7 @@ class Study(Graph):
 
     def compare(self, a, b):
         """Where two results come from different steps or inputs. Follows real inputs."""
+        a, b = self._result(a), self._result(b)
         first, second = self.data(a), self.data(b)
         found, seen, todo = [], set(), [(a, b, "")]
         while todo:
