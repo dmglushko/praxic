@@ -158,7 +158,10 @@ def submit(adapter, ref, batch, slots, known, state):
         environment = f"export PYTHONPATH={shlex.quote(str(source))}\n"
         if "sha256" in ref:
             environment += f"export PRAXIC_MACHINES={shlex.quote(str(adapter.path.parent))}\n"
-        script.write_text(f"#!/bin/sh\nexec >>{shlex.quote(str(log))} 2>&1\n{environment}exec {command}\n")
+        # Slurm can start its copy of this script before the pool is visible.
+        # Keep the scheduler's output stream then, so the worker can wait for the pool.
+        redirect = f"if [ -d {shlex.quote(str(log.parent))} ]; then exec >>{shlex.quote(str(log))} 2>&1; fi"
+        script.write_text(f"#!/bin/sh\n{redirect}\n{environment}exec {command}\n")
         script.chmod(0o700)
         # Only one request can be in flight. Without it in the database, no job of this slot exists.
         request = {"name": job["name"], "slot": slot, "cores": capacity["cores"], "memory": capacity["memory"] or None}
@@ -204,9 +207,9 @@ def submit(adapter, ref, batch, slots, known, state):
             selected = machines.requests(batch, known)
             queue = machines.poll(ref, selected)
             others = other_tickets(state.active(), ref, pool)
-            safe = [ticket for name, ticket in selected.items()
+            safe = {ticket: name for name, ticket in selected.items()
                     if ticket not in others and not queue.conflicts(name, ticket)
-                    and (queue.cancel_by_receipt or ticket in queue.live)]
+                    and (queue.cancel_by_receipt or ticket in queue.live)}
             if safe:
                 machines.cancel(ref, safe)
             raise Error(f"Batch {pool} was cancelled during submission")

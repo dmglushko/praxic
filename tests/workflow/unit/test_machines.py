@@ -198,6 +198,127 @@ class Adapters(SlurmCase):
         self.assertIn("no verified worker exit", str(report["warnings"]))
         self.assertEqual(report, s.collect(pool)[pool])
 
+    def test_automatic_retry_delivers_the_doubt_before_acknowledging_the_operation(self):
+        s = self.study
+        pool = s.submit(machine="delayed")["pool"]
+        batch = s.batches.path(pool)
+        (batch / "started-0").mkdir()
+        beat = batch / "workers" / "remote"
+        engine.save(beat, dict(id="remote", host="elsewhere", slot=0, beat=3))
+        os.utime(beat, (0, 0))
+        self.listing.write_text(f"praxic-{pool} 11 down")
+        # Simulate the client disappearing between collection and printing its error.
+        with patch.object(s.batches, "defer", True), self.assertRaises(Error) as first:
+            s.run("o0")
+        self.assertIn("no verified worker exit", str(first.exception))
+        self.assertEqual(s.batches.unreported(), [pool])
+        for command, target, operation, other in (("submit", "o0", "w0", "w1"), ("run", "o1", "w1", "w0")):
+            process = self.start(command, target)
+            _, error = process.communicate(timeout=10)
+            self.assertEqual(process.returncode, 2)
+            message = json.loads(error)["error"]
+            for phrase in (pool, operation, "delayed job 11", "no verified worker exit", "before retrying"):
+                self.assertIn(phrase, message)
+            self.assertNotIn(other, message)
+            self.assertIsNone(s.run_of(target))
+        self.assertFalse(s.batches.unreported())
+        self.assertEqual((self.installed / "calls").read_text(), f"praxic-{pool}\n")
+
+    def test_add_and_cancel_cannot_remember_an_end_and_leave_the_slot_open(self):
+        s = self.study
+        self.script("sbatch", "echo 48")
+        self.script("squeue", "echo 48 FAILED")
+        for action in ("add", "cancel"):
+            with self.subTest(action=action):
+                pool = s.submit("o0")["pool"]
+                if action == "add":
+                    with self.assertRaisesRegex(Error, "No live"):
+                        s.add(pool, "o1")
+                else:
+                    s.cancel(pool)
+                batch = s.batches.path(pool)
+                self.assertTrue(engine.start_prevented(batch, 0))
+                self.assertNotEqual(subprocess.run([batch / "job.sh"], timeout=10).returncode, 0)
+                final = s.collect(pool)[pool]
+                self.assertEqual(final["job_outcomes"], {"48": "FAILED"})
+                self.assertNotIn("before all results", final["stopped"])
+                self.assertIsNone(s.run_of("o0"))
+
+    def test_crash_after_closing_a_slot_survives_an_active_or_unreachable_queue(self):
+        s = self.study
+        self.script("sbatch", "echo 48")
+        pool = s.submit("o0")["pool"]
+        batch = s.batches.path(pool)
+        self.assertTrue(engine.prevent_start(batch, 0))  # crash before saving the outcome
+        self.script("squeue", "echo 48 PENDING")
+        with self.assertRaisesRegex(Error, "No live"):
+            s.add(pool, "o1")
+        self.assertEqual(s.status()["pools"][pool]["workers"][0]["lifetime"], "ended")
+        self.script("squeue", "exit 1")
+        report = s.collect(pool)[pool]
+        self.assertFalse(report["running"])
+        self.assertEqual(report["unfinished"], ["w0"])
+        self.assertNotIn("job_outcomes", report)
+
+    def test_stale_lookup_cannot_close_a_worker_that_just_won_the_start(self):
+        s = self.study
+        self.script("sbatch", "echo 48")
+        pool = s.submit("o0")["pool"]
+        batch = s.batches.path(pool)
+        marker = batch / "started-0"
+        marker.mkdir()
+        self.script("squeue", "echo 48 CANCELLED")
+        with patch.object(os.path, "samefile", side_effect=FileNotFoundError("stale lookup")):
+            self.assertTrue(s.collect(pool)[pool]["running"])
+        self.assertFalse(s.batches.state.active()[pool].outcomes)
+        with self.assertRaisesRegex(Error, "claimed started-0"):
+            s.collect(pool, confirm_ended=True)
+        os.utime(marker, (0, 0))
+        self.assertFalse(s.collect(pool, confirm_ended=True)[pool]["running"])
+
+    def test_confirmed_accounting_recovers_the_ticket_without_a_terminal_state(self):
+        self.script("sbatch", "exit 1")
+        self.script("squeue", "")
+        with self.assertRaisesRegex(Error, "uncertain"):
+            self.study.submit("o0")
+        batch, = self.study.batches.active()
+        self.script("sacct", f"echo '48|praxic-{batch.name}|RUNNING'")
+        report = self.study.collect(batch.name, confirm_ended=True)[batch.name]
+        self.assertEqual(report["job_ids"], ["48"])
+        self.assertNotIn("job_outcomes", report)
+        self.assertEqual(report["workers"][0]["state"], "confirmed ended")
+
+    def test_spooled_script_can_start_before_the_pool_directory_is_visible(self):
+        self.script("sbatch", "echo 48")
+        self.script("squeue", "")
+        hidden = self.root / "hidden"
+        # Restore the directory when the script reaches the interpreter.
+        self.script("restore", f'mv {hidden} "$4"\nexec {sys.executable} "$@"')
+        pool = self.study.submit("o0", python=str(self.home / "restore"))["pool"]
+        batch = self.study.batches.path(pool)
+        script = shutil.copy(batch / "job.sh", self.home)
+        batch.rename(hidden)
+        subprocess.run([script], timeout=10, check=True)
+        self.assertTrue(self.study.collect(pool)[pool]["succeeded"])
+        self.assertEqual(self.study.read("o0"), b"result-0\n")
+
+    def test_cancel_passes_the_expected_name_and_can_import_a_neighbour(self):
+        (self.installed / "save_request.py").write_text("""
+import json
+
+def save(home, jobs):
+    (home / "stopped").write_text(json.dumps(jobs))
+""")
+        (self.installed / "delayed.py").write_text("from save_request import save\n" + DELAYED + '''
+    def cancel(self, jobs):
+        save(home, jobs)
+''')
+        pool = self.study.submit("o0", machine="delayed")["pool"]
+        self.assertIn("No stop request reached", str(self.study.cancel(pool)["warnings"]))
+        self.listing.write_text(f"praxic-{pool} 11 up")
+        self.study.cancel(pool)
+        self.assertEqual(json.loads((self.installed / "stopped").read_text()), {"11": f"praxic-{pool}"})
+
     def test_installed_slurm_remote_supplier_and_queued_cancellation(self):
         (self.installed / "site.py").write_text("from praxic.workflow.delftblue import Adapter\n")
         self.script("sbatch", f"echo x >> {self.home}/jobs; wc -l < {self.home}/jobs")
@@ -353,6 +474,13 @@ engine.main()
             self.finish(s.submit("o0", partition="same")["pool"])
         options = dict(machine="gpu", partition="same")
         warning, = s.submit("o0", **options)["warnings"]
+        preview = s.submit("o0", **options, dry_run=True)
+        self.assertEqual(preview["warnings"], [warning])
+        self.assertIn(warning, text.render("submit", preview))
+        s.use("work", inputs={"n": 0}, outputs={"o": "alias"}, name="other")
+        preview = s.submit("alias", **options, dry_run=True)
+        self.assertIn("alias", str(preview["warnings"]))
+        self.assertIsNone(s.run_of("alias"))
         for phrase in ("slurm", "gpu", "o0"):
             self.assertIn(phrase, warning)
         pool = s.submit("o0", **options, fresh=True)["pool"]

@@ -399,7 +399,7 @@ class Batches:
         # not tell us which jobs we own. Only stop identified jobs.
         if view.unchecked and not view.cancellable:
             raise Error(f"Cancellation marked for the workers, but {view.unchecked}. Retry praxic cancel {name}")
-        jobs = sorted(view.cancellable)
+        jobs = dict(sorted(view.cancellable.items()))
         if jobs:
             try:
                 machines.cancel(view.machine, jobs)
@@ -407,7 +407,11 @@ class Batches:
                 raise Error(f"Cancellation marked for the workers, but {exc}. Retry praxic cancel {name}") from None
         report = {"cancelled": name}
         ended = None if view.running else f"Pool {name} has ended. Run praxic collect {name}"
-        if warnings := [w for w in (damage, ended, view.unknown, *view.doubts, self._unread_warning({name})) if w]:
+        unsent = None
+        if not jobs and view.machine:
+            unsent = "No stop request reached the machine. Check the jobs directly."
+        notices = damage, ended, unsent, view.unknown, *view.doubts, self._unread_warning({name})
+        if warnings := [w for w in notices if w]:
             report["warnings"] = warnings
         return report
 
@@ -710,7 +714,7 @@ class Batches:
         """Name every known problem along with the error that stopped collection."""
         message = f"Cannot collect batch {batch.name}: {exc}" if batch else str(exc)
         known = {**self._unread(), **reports}
-        pending = [name for name, report in known.items() if self._outstanding(name, report)]
+        pending = {name: keys for name, report in known.items() if (keys := self._outstanding(name, report))}
         return Error(". ".join([message, *_notices(known, pending)]))
 
     # Reports ----------------------------------------------------------------
@@ -816,6 +820,11 @@ def _warn_unchecked(report, error):
 def _notices(reports, problems):
     notices = [f"Submission of {r['unconfirmed']} is uncertain. Run praxic collect {name}"
                for name, r in reports.items() if "unconfirmed" in r]
+    for name, keys in problems.items():
+        affected = ", ".join(sorted({op for _, op, _ in keys}))
+        for worker in reports[name].get("workers", ()):
+            if warning := worker.get("exit_warning"):
+                notices.append(f"{warning} This affects {affected}")
     if problems:
         commands = ", ".join(f"praxic collect {name}" for name in problems)
         notices.append(f"Earlier work failed or ended early. See {commands}")
@@ -979,7 +988,7 @@ def _report(state, pool, batch, manifest, bring_in, running, release, claims):
             report["worker_logs"] = logs.get("slurm", []) + logs.get("worker", [])
         if not running and report["unfinished"]:
             if (pool / "cancel").exists():
-                report["stopped"] = "A cancellation was requested before all results arrived"
+                report["stopped"] = "Some results are missing. The pool also received a cancellation request"
             else:
                 report["stopped"] = "No workers remain. No result was published for the unfinished operations"
         failures.update(state, pool, batch, manifest, pending, results, report)

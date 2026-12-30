@@ -68,7 +68,7 @@ class Machine(ABC):
 
     @abstractmethod
     def cancel(self, jobs):
-        """Ask the service to stop these tickets. Workers also check a stop file."""
+        """Stop these jobs. Each ticket maps to its expected request name."""
 
     def hint(self, request):
         return "Check the machine's records for this request before retrying"

@@ -222,6 +222,11 @@ class Scheduler(machines.Queue):
         found = _sacct("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}", name=name.__eq__)
         if confirm and self.live.keys() & found.keys():
             raise Error(f"Batch {batch.name} still has active jobs matching {name}")
-        if len(found) == 1 and (confirm or next(iter(found.values())).partition(" ")[0] in ENDED):
-            self.outcomes.update(found)
-            return next(iter(found))
+        if len(found) == 1:
+            job, state = next(iter(found.items()))
+            if state.partition(" ")[0] in ENDED:
+                self.outcomes[job] = state
+            elif not confirm:
+                return None
+            # Explicit confirmation can override stale accounting. Only the ID was recovered.
+            return job

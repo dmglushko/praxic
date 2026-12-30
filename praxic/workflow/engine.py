@@ -352,7 +352,8 @@ def seen_alive(batch):
     try:
         names = [n for n in os.listdir(batch / "workers") if not n.startswith(".")]
     except OSError:
-        return None
+        names = []
+    registered = set()
     for name in names:
         path = batch / "workers" / name
         try:
@@ -361,6 +362,8 @@ def seen_alive(batch):
             continue
         except (OSError, ValueError):
             info = None
+        if isinstance(info, dict) and type(info.get("slot")) is int:
+            registered.add(f"started-{info['slot']}")
         if not isinstance(info, dict):
             if _fresh(path):
                 return f"Cannot read {name}, a worker file from the last {LEASE} s"
@@ -368,9 +371,13 @@ def seen_alive(batch):
             continue
         elif info.get("host") != platform.node():
             if "beat" in info and _fresh(path):
-                return f"A worker on {info.get('host')} reported within the last {LEASE} s"
+                return (f"A worker on {info.get('host')} reported within the last {LEASE} s. "
+                        f"After a kill, wait {LEASE} seconds")
         elif pid := _seen_here(info):
             return f"Worker or command runner PID {pid} on {info['host']} is still active"
+    for marker in batch.glob("started-*"):
+        if marker.name not in registered and marker.is_dir() and _fresh(marker):
+            return f"A worker claimed {marker.name} within the last {LEASE} s and has not registered yet"
     return None
 
 
@@ -1244,10 +1251,21 @@ def _at_start(until, action, *args, **kwargs):
             time.sleep(min(POLL, remaining))
 
 
-def prevent_start(batch, slot):
-    """Race the worker's mkdir. A file means Praxic won, a directory means a worker won."""
+def start_prevented(batch, slot):
+    """Only Praxic's own complete marker proves that a worker cannot start."""
     path = batch / f"started-{slot}"
-    return _publish(path, {"closed": True}) or path.is_file()
+    try:
+        return path.is_file() and json.loads(path.read_bytes()) == {"closed": True}
+    except (OSError, ValueError):
+        return False
+
+
+def prevent_start(batch, slot):
+    """Race the worker's mkdir. A stale lookup after a conflicting link proves nothing."""
+    try:
+        return _publish(batch / f"started-{slot}", {"closed": True}) or start_prevented(batch, slot)
+    except FileNotFoundError:
+        return False
 
 
 def _claim_slot(batch, slot, until):

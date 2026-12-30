@@ -1,5 +1,6 @@
 """One Linux workstation, no scheduler. See README.md for a disposable trial."""
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -27,4 +28,4 @@ class Adapter(Machine):
         return queue
 
     def cancel(self, jobs):
-        subprocess.run([*BENCH, "stop", *jobs], check=True, timeout=10)
+        subprocess.run([*BENCH, "stop", json.dumps(jobs)], check=True, timeout=10)

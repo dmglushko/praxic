@@ -1,5 +1,6 @@
 """Stand-in commands for a single Linux host. Run with a private BENCH_HOME."""
 
+import json
 import os
 import signal
 import subprocess
@@ -25,9 +26,10 @@ def main(action, *args):
         print(ticket)
         return
 
+    expected = json.loads(args[0]) if action == "stop" else None
     for receipt in home.glob("praxic-*"):
         ticket = receipt.read_text()
-        if not ticket or (action == "stop" and ticket not in args):
+        if not ticket or (expected is not None and expected.get(ticket) != receipt.name):
             continue
         _, pid, started = ticket.split(".")
         try:

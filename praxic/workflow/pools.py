@@ -66,9 +66,9 @@ class Pool:
         self.unchecked = None  # why the queue could not be read
         self.runner = ""
         self.jobs = {}
-        self.cancellable = set()
+        self.cancellable = {}  # ticket or component -> expected request name
         self.other_tickets = set()
-        self.doubts = []
+        self.exit_warnings = {}
         self.heartbeats = defaultdict(list)
         self.outcomes = {}
         self.changes = {}  # what a poll found out about the submission
@@ -101,12 +101,21 @@ class Pool:
                     self.heartbeats[slot].append(path)
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             self.problem = f"cannot read workers ({exc})"
+        self.prevented = {i for i in range(len(self.sizes))
+                          if not self.workers[i] and engine.start_prevented(batch, i)}
         self.conflicts = {
             i: f"Pool {batch.name} has multiple workers registered for single-use slot {i + 1}. "
                "Resource limits may have been exceeded. Check the worker logs before using timings."
             for i in range(len(self.sizes))
             if len(self.workers[i]) > 1
         }
+
+    @property
+    def needs_queue(self):
+        # A crash can leave an interrupted request with a closed start marker.
+        # Later slots without a request could never have been submitted.
+        possible = len(self.ids) + bool(self.pending) if self.known else len(self.sizes)
+        return any(i not in self.prevented for i in range(possible))
 
     @property
     def requests(self):
@@ -153,12 +162,14 @@ class Pool:
             name = machines.job_name(self.batch, i)
             if job:
                 if job in self.other_tickets or scheduler.conflicts(name, job):
-                    return None, None, f"conflicting ownership of job {job}"
+                    advice = (". If renamed, verify ownership before using scancel directly"
+                              if scheduler.cancel_by_receipt else "")
+                    return None, None, f"conflicting ownership of job {job}{advice}"
                 live = scheduler.live.get(job, {})
-                self.cancellable.update(live)
+                self.cancellable.update(dict.fromkeys(live, name))
                 if scheduler.error and scheduler.cancel_by_receipt:
                     # Even during a queue outage Slurm accepts a job's original receipt.
-                    self.cancellable.add(job)
+                    self.cancellable[job] = name
             else:
                 # All matches veto confirmation. Only an unambiguous one can be stopped.
                 matches = scheduler.names.get(name, ())
@@ -166,14 +177,14 @@ class Pool:
                     live.update(scheduler.live.get(match, {}))
                     if (len(matches) == 1 and match not in self.other_tickets and match not in self.ids
                             and not scheduler.conflicts(name, match)):
-                        self.cancellable.update(scheduler.live.get(match, {}))
+                        self.cancellable.update(dict.fromkeys(scheduler.live.get(match, {}), name))
         self.jobs.update(live)
         queued = next(iter(live.values()), None)
         if job:
             state = scheduler.outcomes.get(job) if scheduler else None
             if scheduler and job in scheduler.accounting:
                 self.jobs[job] = scheduler.accounting[job]
-                self.cancellable.add(job)
+                self.cancellable[job] = name
                 return queued, None, None
             return queued, state or (self.saved.get(str(i)) if i not in self.conflicts else None), None
         if self.submitting:
@@ -189,30 +200,37 @@ class Pool:
             return queued, "refused " + self.request["reason"], None
         return queued, "not submitted", None
 
-    def _terminal_issue(self, slot, job, terminal, collecting):
+    def _terminal_issue(self, slot, job, terminal, recording):
         """Check a terminal report when the worker did not report its own exit."""
         if any(engine._fresh(path) for path in self.heartbeats[slot]):
-            return f"recent worker heartbeat conflicts with {terminal}"
+            return f"recent worker heartbeat conflicts with {terminal}. After a kill, wait {engine.LEASE} seconds"
         if self.confirmed:
             return None
         if not self.workers[slot]:
             marker = self.batch / f"started-{slot}"
-            if collecting:
-                # A late worker must lose its mkdir even while another slot stays open.
+            if recording:
+                # Even add and cancel save outcomes that later readers rely on.
                 if engine.prevent_start(self.batch, slot):
                     return None
+                if not marker.is_dir():
+                    return "cannot verify who claimed the worker slot"
                 if engine._fresh(marker):
                     return f"worker just claimed slot despite {terminal}"
             elif not marker.is_dir():
                 return None
-        self.doubts.append(f"Pool {self.batch.name}, slot {slot + 1} has no verified worker exit. "
-                           f"Relying on {self.machine['name']} job {job} reporting {terminal}. "
-                           "Check the job before retrying unfinished work.")
+        self.exit_warnings[slot] = (
+            f"Pool {self.batch.name}, slot {slot + 1} has no verified worker exit. "
+            f"Relying on {self.machine['name']} job {job} reporting {terminal}. "
+            "Check the job before retrying unfinished work.")
 
-    def resolve(self, scheduler=None, *, recover=False, collecting=False):
+    @property
+    def doubts(self):
+        return list(self.exit_warnings.values())
+
+    def resolve(self, scheduler=None, *, recording=False, collecting=False):
         if scheduler and scheduler.error:
             self.problem = self.unchecked = scheduler.error
-        if recover and scheduler and self.pending and not self.problem and not self.elsewhere:
+        if recording and scheduler and self.pending and not self.problem and not self.elsewhere:
             job = scheduler.recovered.get(self.pending)
             if (job and job not in self.ids and job not in self.other_tickets
                     and not scheduler.conflicts(self.pending, job)):
@@ -235,15 +253,16 @@ class Pool:
             processes = self._processes(i, collecting)
             if not self.known and (processes["left"] or processes["gone"]):
                 unknown = None  # a slot starts once, and this worker is done
-            # Silence alone proves nothing. An explicit terminal record counts for
-            # every machine, unless a worker still reports or another source disagrees.
-            if (job and terminal and not (queued or self.problem or unknown or self.jobs.get(job)
-                                          or processes["here"] or processes["left"] or processes["gone"])):
-                unknown = self._terminal_issue(i, job, terminal, collecting)
-            decision = _decide(**processes, queued=queued, terminal=terminal, confirmed=self.confirmed,
-                               accounting=self.jobs.get(job),
-                               polled=scheduler is not None,
-                               unknown=self.problem or unknown, departed=i in self.departed)
+            if i in self.prevented:
+                # A live allocation cannot run the worker after losing the start race.
+                decision = Slot("ended", terminal or "start prevented")
+            else:
+                if (job and terminal and not (queued or self.problem or unknown or self.jobs.get(job)
+                                              or processes["here"] or processes["left"] or processes["gone"])):
+                    unknown = self._terminal_issue(i, job, terminal, recording)
+                decision = _decide(**processes, queued=queued, terminal=terminal, confirmed=self.confirmed,
+                                   accounting=self.jobs.get(job), polled=scheduler is not None,
+                                   unknown=self.problem or unknown, departed=i in self.departed)
             self.slots.append(decision)
             if job and decision.lifetime == "ended":
                 self.jobs.pop(job, None)
@@ -260,7 +279,8 @@ class Pool:
     @property
     def rows(self):
         return [dict(size, job=self.ids[i] if i < len(self.ids) else None,
-                     lifetime=slot.lifetime, state=slot.state, eligible=slot.eligible)
+                     lifetime=slot.lifetime, state=slot.state, eligible=slot.eligible,
+                     **({"exit_warning": self.exit_warnings[i]} if i in self.exit_warnings else {}))
                 for i, (size, slot) in enumerate(zip(self.sizes, self.slots))]
 
     @property
@@ -307,8 +327,7 @@ def submitting(record):
 
 def poll(pools, state, *, collecting=False, independent=False):
     """Check all selected jobs before importing or moving any batch."""
-    scheduled = {p for p in pools if not p.owner and not p.submitting
-                 and (p.problem or p.ids or p.pending or not p.known)}
+    scheduled = {p for p in pools if not p.owner and not p.submitting and (p.problem or p.needs_queue)}
     # A ticket can mean different jobs on different machines. Poll each installation once.
     groups = defaultdict(list)
     for pool in scheduled:
@@ -328,7 +347,7 @@ def poll(pools, state, *, collecting=False, independent=False):
                 records = state.active()
             if pool.machine:
                 pool.other_tickets = submission.other_tickets(records, pool.machine, pool.batch.name)
-            pool.resolve(queues.get(pool), recover=True, collecting=collecting)
+            pool.resolve(queues.get(pool), recording=True, collecting=collecting)
             if pool.changes:
                 state.update(pool.batch.name, **pool.changes)
                 records[pool.batch.name] = records[pool.batch.name]._replace(**pool.changes)

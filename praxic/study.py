@@ -946,6 +946,8 @@ class Study(Graph):
             plan = self._plan(*targets, fresh=fresh)
             report = {"dry_run": True, "machine": ref, **self._plan_report(plan), "requests": [],
                       "basis": "Collected results only. Actual submission collects first and may skip or refuse work."}
+            self._warn_gpu_reuse(report, partition, ref, (k for k in plan["goals"] if k in plan["available"]),
+                                 preview=plan["reused"])
             if plan["run"]:
                 tasks, _, _ = self._tasks(plan, dry_run=True)
                 report["requests"], _ = submission.requests(
@@ -1009,7 +1011,7 @@ class Study(Graph):
         self.batches.add(root, folder, number, names)
         return {**report, "batch": folder.name, "state": "added"}
 
-    def _warn_gpu_reuse(self, report, partition, machine, names):
+    def _warn_gpu_reuse(self, report, partition, machine, names, *, preview=None):
         """A queue choice cannot tell us whether two measurements are comparable."""
         if not partition and not machine:
             return
@@ -1017,7 +1019,8 @@ class Study(Graph):
             partition = [partition]
         other = {}
         for name in names:
-            run = self.run_of(name)
+            # Preview has not bound the runs it found to their new names.
+            run = self.records.run(preview[name][0]) if preview and name in preview else self.run_of(name)
             if run and run["facts"].get("gpus"):
                 where = run["facts"].get("partition")
                 origin = run["facts"].get("machine")

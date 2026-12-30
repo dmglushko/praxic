@@ -77,6 +77,7 @@ def _load(path, ref):
         raise Error(f"Cannot load machine {ref['name']} from {path}: {exc}") from None
     if digest(source) != ref["sha256"]:
         raise Error(f"Machine {ref['name']} changed. Restore {path} with SHA-256 {ref['sha256']}")
+    sys.path.insert(0, str(path.parent))  # Allow helpers beside the trusted adapter.
     module = ModuleType("_praxic_machine")
     sys.modules[module.__name__] = module  # Needed by dataclasses with postponed annotations.
     module.__file__ = str(path)
