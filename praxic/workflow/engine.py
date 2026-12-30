@@ -35,7 +35,8 @@ from ..store import Blobs, Error, argument, digest, dumps, hash_file
 from . import runner
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
-BATCH_FORMAT = 5
+BATCH_FORMAT = 6
+RUNNING_GRACE = 600  # allow Slurm to detect node loss and start a replacement
 LEASE = 60  # seconds without a heartbeat before others take over
 POLL = 0.5  # seconds between checks for other workers' results and claims
 ATTEMPTS = 3  # starts of one command before a vanishing worker counts as a failure
@@ -82,6 +83,41 @@ def per_node(resources):
     return {**resources, "cores": resources["cores"] * resources["ranks"]}
 
 
+DIMENSIONS = ("cores", "memory", "gpus", "nodes")
+
+
+def missing(need, capacity):
+    return next((k for k in DIMENSIONS if need[k] > capacity[k]), None)
+
+
+def check_fit(tasks, capacities):
+    for task in tasks:
+        need = per_node(task["resources"])
+        reasons, unavailable = [], []
+        for capacity in capacities:
+            shortages = []
+            for key in DIMENSIONS:
+                if need[key] > capacity[key]:
+                    unit = "MiB memory" if key == "memory" else key
+                    shortages.append(f"needs {need[key]} {unit}, worker has {capacity[key]}")
+            if shortages:
+                reasons.append(f"kind {capacity.get('kind', 1)} " + ", ".join(shortages))
+            elif capacity.get("eligible", True):
+                break
+            else:
+                kind = "GPU" if capacity["gpus"] else "CPU"
+                if capacity["job"]:
+                    unavailable.append(f"{kind} job {capacity['job']} has left ({capacity['state']})")
+                else:
+                    unavailable.append(f"{kind} kind {capacity['kind']} is {capacity['state']}")
+        else:
+            why = ". ".join(dict.fromkeys(unavailable or reasons))
+            if unavailable:
+                why += (f". Needs {need['nodes']} nodes with {need['cores']} cores, "
+                        f"{need['gpus']} gpus and {need['memory']} MiB memory per node")
+            raise Error(f"{task['name']} cannot run. {why}. Use praxic submit with suitable workers")
+
+
 # Batches ----------------------------------------------------------------------
 
 
@@ -114,10 +150,10 @@ def entry(pool, number):
     return pool / "entries" / str(number)
 
 
-def close_slot(pool, number):
+def close_slot(pool, number, record=None):
     """Compete with an addition at exactly the position we saw empty."""
     try:
-        return _publish(entry(pool, number), {})
+        return _publish(entry(pool, number), record or {})
     except FileNotFoundError:
         # A conflicting link can be visible on the server while samefile
         # still sees a cached negative lookup. Never leave on that reply.
@@ -127,7 +163,11 @@ def close_slot(pool, number):
 def read_slot(pool, number):
     """An empty object closes admission. None means the slot is still open."""
     try:
-        return json.loads(entry(pool, number).read_bytes())
+        record = json.loads(entry(pool, number).read_bytes())
+        if not isinstance(record, dict) or ("departed" in record and (
+                len(record) != 1 or type(record["departed"]) is not int or record["departed"] < 0)):
+            raise Error(f"Invalid entry {number} in pool {pool.name}")
+        return record
     except FileNotFoundError:
         return None
 
@@ -141,11 +181,15 @@ def load(batch):
     return _manifest(batch, manifest)
 
 
+class BatchFormatError(Error):
+    """An incompatible active batch requires its original reader."""
+
+
 def _manifest(batch, manifest):
     if not isinstance(manifest, dict):
         raise Error(f"Invalid manifest for {Path(batch).name}")
     if manifest.get("format") != BATCH_FORMAT:
-        raise Error(f"Praxic reads batches of format {BATCH_FORMAT}, but {Path(batch).name} has "
+        raise BatchFormatError(f"Praxic reads batches of format {BATCH_FORMAT}, but {Path(batch).name} has "
                     f"{manifest.get('format', 'none')}. Collect it with the version that submitted it")
     tasks = manifest.pop("commands")
     return {**manifest, "tasks": {t["name"]: t for t in tasks}}
@@ -189,18 +233,22 @@ def _result(path, task, reusable):
 
 
 def _confirm_absent(path):
-    """Only after Slurm workers have ended. A cached negative lookup can lie.
+    """Probe only after all possible publishers have ended. Cached misses can lie.
 
-    Creating a directory at this name must reach the server and cannot
-    replace a publication. Only the collector ever creates directories
-    here. A previous collector may have died before removing its probe.
+    Exclusive creation must reach the server. A previous probe may have
+    died before removing its directory, or two spares may check at once.
     """
     try:
         path.mkdir()
     except FileExistsError:
         if not path.is_dir():
             raise Error(f"Stale listing for results/{path.name}. Collect again when it is visible") from None
-    path.rmdir()
+    try:
+        path.rmdir()
+    except NotADirectoryError:
+        raise Error(f"A publication arrived at {path}. Collect again") from None
+    except FileNotFoundError:
+        pass
 
 
 def results(batch, manifest=None, *, final=False):
@@ -216,7 +264,7 @@ def results(batch, manifest=None, *, final=False):
             try:
                 found[name] = _result(directory / str(index), task, reusable)
                 continue
-            except IsADirectoryError:
+            except (IsADirectoryError, FileNotFoundError):
                 pass  # a collector's probe
         if final:
             _confirm_absent(directory / str(index))
@@ -326,6 +374,17 @@ def _active(batch, *, collecting=False):
     return launcher
 
 
+def registrations(batch):
+    """A requeued slot may have heartbeats from several incarnations."""
+    for path in (batch / "workers").iterdir():
+        if path.name.startswith("."):
+            continue
+        info = _claim_owner(path)
+        if "slot" not in info or "host" not in info:
+            continue
+        yield info["slot"], info
+
+
 def _alive_here(worker):
     if worker["host"] != platform.node() or worker.get("left"):
         return False
@@ -425,7 +484,10 @@ class _Queue:
         for entry in os.scandir(self.batch / "results"):
             if entry.name.isdigit() and self.names[int(entry.name)] not in self.results:
                 task = self.tasks[self.names[int(entry.name)]]
-                result = _result(Path(entry.path), task, self.reusable)
+                try:
+                    result = _result(Path(entry.path), task, self.reusable)
+                except (IsADirectoryError, FileNotFoundError):
+                    continue  # another worker probing a lost supplier
                 self._accept(self.names[int(entry.name)], result)
 
     def _accept(self, name, result):
@@ -450,27 +512,51 @@ class _Queue:
         """The first result of a command counts, whoever ran it."""
         path = self.batch / "results" / str(self.index[name])
         result = {**result, "finished": time.time()}
-        if not _publish(path, result):
-            result = _result(path, self.tasks[name], self.reusable)
-        return result
+        while True:
+            try:
+                if _publish(path, result):
+                    return result
+                return _result(path, self.tasks[name], self.reusable)
+            except IsADirectoryError:
+                # A probe raced publication or died. Only empty probe
+                # directories can occupy this name. Never unlink a file.
+                try:
+                    path.rmdir()
+                except (FileNotFoundError, NotADirectoryError):
+                    pass
+            except FileNotFoundError:
+                if not path.parent.is_dir():
+                    raise
 
-    def _claim(self, name):
-        """Take a command. False if another live worker has it."""
+    def _attempt(self, name):
+        """Next claim number, or None while a peer owns the command."""
         number = self.index[name]
         attempt = 0
-        while (path := self.batch / "claims" / f"{number}.{attempt}").exists():
+        while (self.batch / "claims" / f"{number}.{attempt}").exists():
             attempt += 1
         if attempt:
             last = self.batch / "claims" / f"{number}.{attempt - 1}"
             if self._claimed(last):
                 self.elsewhere[name] = last
-                return False
+                return None
+        return attempt
+
+    def _claim(self, name):
+        """Take a command. False if another live worker has it."""
+        number = self.index[name]
+        attempt = self._attempt(name)
+        if attempt is None:
+            return False
+        path = self.batch / "claims" / f"{number}.{attempt}"
+        if attempt:
             # Its owner may have published and left since our last scan.
             result = self.batch / "results" / str(number)
-            if result.exists():
+            try:
                 self._accept(name, _result(result, self.tasks[name], self.reusable))
                 return False
-            lost = sum(not self._released(last.with_name(f"{number}.{i}")) for i in range(attempt))
+            except (IsADirectoryError, FileNotFoundError):
+                pass  # an absence probe is not a result
+            lost = sum(not self._released(path.with_name(f"{number}.{i}")) for i in range(attempt))
             if lost >= ATTEMPTS:
                 error = f"Its worker disappeared {lost} times, perhaps for lack of memory"
                 self._accept(name, self._finish(name, {"status": "failed", "error": error}))
@@ -498,9 +584,14 @@ class _Queue:
             return True
         return time.monotonic() - since < LEASE
 
-    def _dispatch(self, pool, running, cpus, gpus, memory):
+    def _dispatch(self, pool, running, cpus, gpus, memory, *, gpu_pass=None):
         """Start ready work and return the resources still free on this worker."""
-        for key, queue in list(self.ready.items()):
+        groups = list(self.ready.items())
+        if self.worker.mixed and gpus:
+            groups.sort(key=lambda group: -group[0][2])
+        for key, queue in groups:
+            if gpu_pass is not None and bool(key[2]) != gpu_pass:
+                continue
             if not cpus or self.worker.stop:
                 break
             while queue and cpus and not self.worker.stop:
@@ -512,10 +603,15 @@ class _Queue:
                 if problem := self.worker._unfit(need):
                     # A match consumes no execution resources.
                     match = self._match(name)
+                    if not match and self.worker.slot is not None:
+                        queue.popleft()
+                        continue
                     result = match or {"status": "failed", "error": problem}
                     self._accept(name, self._finish(name, result))
                     queue.popleft()
                     continue
+                if not need["gpus"] and any(not missing(need, peer) for peer in self.worker.cpu_alternatives):
+                    break
                 whole = need["nodes"] > 1
                 if (
                     need["cores"] > len(cpus)
@@ -523,6 +619,19 @@ class _Queue:
                     or need["memory"] > memory
                     or (whole and running)
                 ):
+                    if self.worker.mixed and 0 < need["gpus"] <= len(gpus):
+                        if match := self._match(name):
+                            queue.popleft()
+                            self._accept(name, self._finish(name, match))
+                            continue
+                        if self._attempt(name) is None:
+                            queue.popleft()
+                            continue
+                        # Drain only CPU work another live kind can take.
+                        self.worker.cpu_alternatives = [
+                            self.worker.capacities[i] for i in self.worker._present()
+                            if self.worker.capacities[i]["kind"] != self.worker.capacity["kind"]
+                        ]
                     break
                 with ExitStack() as held:
                     devices, locks = runner.reserve(gpus, need["gpus"], self.worker.slurm, held)
@@ -726,7 +835,7 @@ class _Queue:
 
 
 class Worker(_Queue):
-    def __init__(self, batch, *, cores=None, memory=None, gpus=None, nodes=1, walltime=None):
+    def __init__(self, batch, *, cores=None, memory=None, gpus=None, nodes=1, walltime=None, slot=None):
         self.batch = Path(batch)
         self.blobs = Blobs(self.batch.parent.parent / "blobs")
         manifest = load(batch)
@@ -755,6 +864,25 @@ class Worker(_Queue):
         self.deadline = None if walltime is None else time.monotonic() + walltime
         self.id = secrets.token_hex(8)
         self.me = {"id": self.id, **_identity()}
+        self.gone = set()  # only ordered departures are irrevocable
+        self.last_progress = time.monotonic()
+        self.last_ids = None
+        self.observed = {}
+        self.next_query = 0
+        self.queued = None
+        self.cpu_alternatives = ()
+        self.slot = slot
+        if slot is not None:
+            self.capacities = json.loads((self.batch / "capacity.json").read_bytes())
+            self.capacity = self.capacities[slot]
+            self.me["slot"] = slot
+            if len(self.gpus) < self.capacity["gpus"]:
+                raise Error(f"Expected {self.capacity['gpus']} GPUs, saw {len(self.gpus)}")
+            self.gpus = self.gpus[:self.capacity["gpus"]]
+            self.total["gpus"] = len(self.gpus)
+            if key := missing(self.capacity, {**self.total, "nodes": nodes}):
+                raise Error(f"Worker has fewer {key} than requested")
+        self.mixed = slot is not None and self.capacities[-1]["kind"] > 1
         self.stop = False
         self._wake = threading.Event()
         self._stop_pipe = None
@@ -772,12 +900,128 @@ class Worker(_Queue):
             if not record:
                 self.closed = True
                 return
+            if "departed" in record:
+                self.gone.add(record["departed"])
+                self.next_slot += 1
+                continue
             folder = addition(self.batch, self.next_slot)
             # A network client may see the link before the directory.
             if not (folder / "results").is_dir():
                 return
             self.queues.append(_Queue(self, folder, _manifest(folder, record)))
             self.next_slot += 1
+
+    def _present(self):
+        now = time.monotonic()
+        active = set()
+        for slot, info in registrations(self.batch):
+            if info.get("left") or slot in self.gone:
+                continue
+            if info["host"] == platform.node():
+                if _alive_here(info):
+                    active.add(slot)
+                continue
+            workers = self.observed.setdefault(slot, {})
+            identity = info["id"]
+            if identity not in workers or workers[identity][0] != info.get("beat"):
+                workers[identity] = info.get("beat"), now
+            if now - workers[identity][1] < 3 * LEASE:
+                active.add(slot)
+        return active
+
+    def _suppliers(self):
+        """Check missing peers occasionally. A queued job has no start deadline."""
+        from . import slurm
+
+        active = self._present()
+        missing_slots = set(range(len(self.capacities))) - active - self.gone
+        for filename in ("ended.json", "refused.json"):
+            try:
+                record = json.loads((self.batch / filename).read_bytes())
+            except FileNotFoundError:
+                continue
+            if filename == "refused.json":
+                missing_slots.difference_update(range(record["slot"], len(self.capacities)))
+            else:
+                missing_slots.difference_update(map(int, record))
+        now = time.monotonic()
+        ids = slurm.jobs_of(self.batch)
+        if ids != self.last_ids:
+            self.last_ids, self.last_progress = ids, now
+            self.queued = None
+        if missing_slots and now - self.last_progress >= 3 * LEASE:
+            if now >= self.next_query:
+                self.next_query = now + LEASE
+                try:
+                    self.queued = slurm.queued_slots(self.batch, ids)
+                except (Error, OSError):
+                    pass  # never infer loss of a pending job from a failed poll
+            if self.queued is not None:
+                missing_slots.intersection_update(self.queued)
+                for slot, workers in self.observed.items():
+                    if self.queued.get(slot) == "RUNNING" and all(
+                            now - since >= RUNNING_GRACE for _, since in workers.values()):
+                        missing_slots.discard(slot)
+            else:
+                # No scheduler access. Only discount previously observed
+                # workers that have gone silent, never an unseen queued job.
+                missing_slots.difference_update(self.observed)
+        return [self.capacities[i] for i in active | missing_slots]
+
+    def _cpu_covered(self):
+        """Yield an expensive GPU job only to registered CPU workers."""
+        if not self.mixed or self.idle_seconds or not self.gpus:
+            return False
+        remaining = []
+        for queue in self.queues:
+            for name, need in queue.reservations.items():
+                if name in queue.results or name in queue.blocked:
+                    continue
+                if need["gpus"]:
+                    return False
+                remaining.append(need)
+        if not remaining:
+            return False
+        cpus = [self.capacities[i] for i in self._present() if not self.capacities[i]["gpus"]]
+        return all(any(not missing(need, cpu) for cpu in cpus) for need in remaining)
+
+    def _needed(self):
+        """Keep spares and downstream workers, including behind a queued parent."""
+        if not self.mixed:
+            return bool(self.queues)
+        suppliers = None
+        for queue in self.queues:
+            if not self.idle_seconds and not any(n not in queue.results and n not in queue.blocked and
+                       not missing(need, self.capacity) for n, need in queue.reservations.items()):
+                # A synchronous reuse may have unlocked another ready match.
+                if queue.ready:
+                    return True
+                continue
+            stalled = set()
+            for name, need in queue.reservations.items():  # parents first
+                if name in queue.results or name in queue.blocked:
+                    continue
+                if stalled and stalled.intersection(_parents(queue.tasks[name])):
+                    stalled.add(name)
+                    continue
+                if not missing(need, self.capacity):
+                    return True
+                if queue.open_parents[name]:
+                    continue
+                if queue._match(name):
+                    return True  # a synchronous reuse just unlocked this command
+                if suppliers is None:
+                    suppliers = self._suppliers()
+                if any(not missing(need, size) for size in suppliers):
+                    if self.idle_seconds and not self.closed:
+                        return True
+                    continue
+                try:
+                    _confirm_absent(queue.batch / "results" / str(queue.index[name]))
+                except Error:
+                    return True  # a publication is still on its way
+                stalled.add(name)
+        return False
 
     def _beat(self, count, **extra):
         path = self.batch / "workers" / self.id
@@ -827,8 +1071,6 @@ class Worker(_Queue):
                         if now - last_poll > poll:
                             last_poll = now
                             self._receive()
-                            if self.queues:
-                                idle_until = None
                             for queue in self.queues:
                                 queue._refresh()
                                 for name in [n for n in queue.elsewhere if queue._abandoned(n)]:
@@ -865,18 +1107,25 @@ class Worker(_Queue):
                             # Rotate after the last batch to take resources,
                             # including when memory or GPUs fill before CPUs.
                             turn = 0
-                            for i, queue in enumerate(self.queues):
-                                if not cpus:
+                            self.cpu_alternatives = ()
+                            covered = self._cpu_covered()
+                            passes = (True, False) if self.mixed and gpus else (None,)
+                            for gpu_pass in passes:
+                                if covered:
                                     break
-                                before = len(running)
-                                cpus, gpus, memory = queue._dispatch(pool, running, cpus, gpus, memory)
-                                if len(running) > before:
-                                    turn = i + 1
+                                for i, queue in enumerate(self.queues):
+                                    if not cpus:
+                                        break
+                                    before = len(running)
+                                    cpus, gpus, memory = queue._dispatch(
+                                        pool, running, cpus, gpus, memory, gpu_pass=gpu_pass)
+                                    if len(running) > before:
+                                        turn = i + 1
                             if 0 < turn < len(self.queues):
                                 self.queues = self.queues[turn:] + self.queues[:turn]
                             self.queues = [q for q in self.queues
                                            if len(q.results) + len(q.blocked) < len(q.tasks)]
-                            if running or self.queues or failures:
+                            if running or failures or (not covered and self._needed()):
                                 idle_until = None
                             elif self.closed:
                                 return
@@ -884,16 +1133,17 @@ class Worker(_Queue):
                                 if idle_until is None:
                                     idle_until = time.monotonic() + self.idle_seconds
                                 if time.monotonic() >= idle_until:
-                                    if close_slot(self.batch, self.next_slot):
+                                    if self.mixed and not self.idle_seconds and len(self.gone) < len(self.capacities) - 1:
+                                        if close_slot(self.batch, self.next_slot, {"departed": self.slot}):
+                                            return
+                                    elif close_slot(self.batch, self.next_slot):
                                         return
                                     # An addition or close won. Poll again even
                                     # if our client still caches a missing entry.
                                     self._receive()
-                                    if self.closed and not self.queues:
-                                        return
-                                    if self.queues:
-                                        idle_until = None
+                                    if self.closed or self.queues:
                                         last_poll = 0
+                                    idle_until = time.monotonic() + poll
                         # A spare is the only recovery path if a long command loses
                         # its worker. Stay until completion, cancellation or walltime.
                         delay = last_poll + poll - time.monotonic()
@@ -911,13 +1161,17 @@ class Worker(_Queue):
                 finally:
                     for future in running:
                         future.exception()  # Never release a claim before its command stops.
-                    self._beat(beat + 1, left=True)
+                    reason = "walltime" if self.deadline and time.monotonic() >= self.deadline else (
+                        "interrupted" if self.stop else "finished")
+                    self._beat(beat + 1, left=True, reason=reason)
         finally:
             self._stop_pipe = None
             os.close(r_fd)
             os.close(w_fd)
 
     def _unfit(self, need):
+        if self.slot is not None:
+            return missing(need, self.capacity)
         if need["nodes"] > self.nodes:
             return f"Needs {need['nodes']} nodes, but the worker has {self.nodes}. Submit it to Slurm"
         for key, have in self.total.items():
@@ -958,10 +1212,20 @@ def work(batch, *, announce=None, **options):
 def main():
     parser = argparse.ArgumentParser(description="Work on a batch until nothing is left.")
     parser.add_argument("batch", type=Path)
-    for name in ("cores", "memory", "gpus", "nodes", "walltime"):
+    for name in ("cores", "memory", "gpus", "nodes", "walltime", "slot"):
         parser.add_argument(f"--{name}", type=int, default=1 if name == "nodes" else None)
     options = vars(parser.parse_args())
-    worker = Worker(options.pop("batch"), **options)
+    batch = options.pop("batch")
+    try:
+        worker = Worker(batch, **options)
+    except Error as exc:
+        if options["slot"] is not None:
+            identity = secrets.token_hex(8)
+            _publish(batch / "workers" / identity, {
+                **_identity(), "id": identity, "slot": options["slot"], "left": True,
+                "reason": f"Cannot start worker. {exc}",
+            })
+        raise SystemExit(str(exc)) from None
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1, signal.SIGHUP):
         signal.signal(number, lambda *_: worker.halt())
     worker.work()

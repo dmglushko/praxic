@@ -272,3 +272,57 @@ waiting. Anyone who can write the study can add work or close a pool.
 Praxic has no separate user identities. The researcher confirmed these
 defaults on 2026-12-29 and chose to leave dynamic expansion and optional
 logs planned for now. Revisit after interactive use.
+
+## R50. Order individual job departures with additions (2026-12-29)
+
+Use a list of job descriptions, repeated options on the CLI. Keep
+automatic sizing for the single description written as ordinary options.
+A GPU default inferred from the largest command would turn an explicit
+CPU job into another GPU job. Check each whole command against individual
+jobs before submission and again for additions. Keep the existing rule
+that spare nodes are allowed. A time limit is a ceiling, so comparing it
+to the minutes left could reject a command that finishes in seconds.
+
+Write all capacities in submission order before the first request. Reuse
+the existing one-at-a-time recovery by job name. Stop on the first error.
+Continuing past a missing reply would need a way to leave holes in the ID
+list. Format 6 keeps previous workers from interpreting a departure as a
+batch or failing commands for other jobs. Finish active older pools with
+the version that started them. Named archive reads still use saved reports.
+
+With zero idle time a mixed pool records each job departure in the next
+entry. Closing for everyone lost a GPU-only addition while the GPU job
+was still pending. Checking once before leaving also races a simultaneous
+addition. If departure wins, reject the competing addition so its retry
+checks capacity again. Keep capable spares, even behind an unfinished
+parent, until its work finishes or loses its suppliers. A finite wait
+cannot tell a slow partition from a lost job. Use worker exits, refusals
+and the collector's queue and accounting checks. Before abandoning a
+branch, check reuse and probe for a publication hidden by a stale listing.
+
+### After independent review (2026-12-29)
+
+Keep GPU jobs for pending solves even if waiting costs the allocation.
+At zero idle time yield them when CPU workers cover all remaining work.
+A lost CPU job can then require resubmission. Filling every free core
+with meshes starved ready solves. In mixed pools give GPU requests
+priority only over CPU work another live kind can take. Holding back
+short commands on a lone worker left cores idle behind an eight-second
+command. Keep the original order in uniform pools and local runs.
+Revisit if small GPU requests starve larger ones.
+
+A final heartbeat can precede a requeue. Prefer live registrations and
+use occasional read-only queue checks after three leases without progress.
+A fixed start timeout would abandon jobs pending for hours. Asking the
+login client alone left allocations waiting until walltime after a crash.
+Allow ten minutes after the last remote heartbeat when Slurm still says
+RUNNING. The earlier three-minute cutoff could expire before Slurm
+detected node loss. Revisit with site data.
+
+### Keep requested idle time for the whole pool (2026-12-29)
+
+The researcher chose to keep the worker-pool promise. Timing each job
+separately could release GPUs during a long CPU step before the next
+addition. Keep all workers for a positive wait and start it after all
+accepted work finishes. Use zero to save GPU time. Revisit only if
+researchers need different waits by job kind.

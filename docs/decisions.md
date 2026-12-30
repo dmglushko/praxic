@@ -377,15 +377,6 @@ change without approval goes in `goal.md` or `promises.md`; changeable shapes
 go in `decisions.md`. This supersedes the single-file `CONTRACT.md` layout and
 the rejection of module goals in R17 and R43.
 
-## R50. Ask for the outputs of an operation by name (2026-12-29)
-
-The researcher wants easier access without breaking scripts or existing studies.
-Resolve an operation to its results when asking for data. Keep data names
-first and require an explicit choice when a single value is needed. Picking
-the first would make the answer depend on port order. Never expand a drop or
-withdrawal. Keep both meanings visible in `show` when a template shares an
-operation's name. Revisit if we add groups of results.
-
 ## R51. Filter declarations before reading results (2026-12-29)
 
 A study with 2,410 data items took 2,445 lines to list. Match names, template,
@@ -428,6 +419,15 @@ protects provenance. Neither equal numbers, earlier proofs nor missing
 files tell us which input the author intended. Revisit if exports record
 source identities separately from names.
 
+## R56. Ask for the outputs of an operation by name (2026-12-29)
+
+The researcher wants easier access without breaking scripts or existing studies.
+Resolve an operation to its results when asking for data. Keep data names
+first and require an explicit choice when a single value is needed. Picking
+the first would make the answer depend on port order. Never expand a drop or
+withdrawal. Keep both meanings visible in `show` when a template shares an
+operation's name. Revisit if we add groups of results.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
@@ -441,12 +441,19 @@ Remove an entry when it is decided, and add a decision if it needs one.
   when we can record each binding and output port in the same transaction
   as reuse, including imports, with clear retention rules for `clean` and
   missing bytes after `drop`. Until then use `save` before rerunning.
-- **Worker placement and interruption** (2026-12-29). A small worker can
-  reject a request a larger one could run. Large requests may also wait for
-  many smaller ones to finish. Mixed worker sizes are planned and launch
-  order is open. Use equal workers and separate time-sensitive large jobs.
-  Revisit fairness with mixed pools. A hard loss of the runner or node can
-  also leave incomplete execution evidence. Inspect the remaining logs and
+- **Requeued Slurm workers** (2026-12-30). Two rare cases remain when Slurm
+  restarts a job under the same ID. Praxic can read the older registration, so
+  a worker that ended shows as `working` or `restarting` and `add` accepts work
+  for it. A replacement that queued for more than ten minutes can also count as
+  lost until its first heartbeat, so a waiting CPU job may leave early. Neither
+  loses a finished result. Consider a start time in each registration, and
+  start the ten minutes when the job is running again. It can wait until we see
+  requeues on a real cluster. Until then collect and submit unfinished work again.
+- **Worker placement and interruption** (2026-12-29). Large requests can
+  still wait for many smaller ones to finish. Separate time-sensitive
+  large jobs. Revisit fairness if R50's preference for GPU work falls short.
+  A hard loss of the runner or node can also leave incomplete execution
+  evidence. Inspect the remaining logs and
   scheduler accounting until the need for separate attempt records is clear.
 - **Slow scheduler polls** (2026-12-29). A slow queue reply held the study
   lock until another client timed out. Moving the call would require

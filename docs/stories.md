@@ -59,3 +59,12 @@ the solve to the same pool. On inspecting that result it spots a solver
 bug. It fixes the source, adds the corrected solve under the same name,
 then closes the pool. Another agent can inspect both attempts, their logs
 and the inputs used for each.
+
+## Prepare a mesh, solve and post-process in one pool (2026-12-29)
+
+I declare a mesh generator, a GPU solve and CPU post-processing once.
+I ask for CPU and GPU jobs in different partitions. The GPU job starts
+first. It waits for the mesh. The CPU job stays for post-processing while
+the solve runs. I collect the final result and check which job ran each
+step. If the GPU job ran out of time, I want to see that and submit the
+same target with more time, keeping the mesh.
