@@ -1,7 +1,7 @@
 """The workflow manager: workers that share a pool of batches.
 
 A batch is a graph of commands. Any number of workers, started here or by
-Slurm on other machines, take commands whose inputs are ready and that fit
+a machine adapter, take commands whose inputs are ready and that fit
 their free cores, memory and GPUs. They coordinate only through files, using
 the atomic creation of a hard link. No worker opens the study database.
 
@@ -35,7 +35,7 @@ from ..store import Blobs, Error, argument, digest, dumps, hash_file
 from . import runner
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
-BATCH_FORMAT = 8
+BATCH_FORMAT = 9
 LEASE = 60  # seconds without a heartbeat before others take over
 POLL = 0.5  # seconds between checks for other workers' results and claims
 ATTEMPTS = 3  # starts of one command before a vanishing worker counts as a failure
@@ -128,13 +128,15 @@ def new_pool(home):
 def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, **extra):
     """Write a new batch. ``tasks`` are in an order that respects dependencies.
 
-    The first batch of a pool names its workers. Slurm workers have ``capacities``,
+    The first batch of a pool names its workers. Submitted workers have ``capacities``,
     known in full before the first job. A local run has an ``owner``.
     """
     folder = folder or new_pool(home)
     folder.mkdir(parents=True)
     if capacities is not None:
         extra["capacities"] = capacities
+        extra.setdefault("machine", {"name": "slurm"})
+        extra.setdefault("slurm_steps", True)
     elif not addition:
         extra["owner"] = _identity()
     if not addition:
@@ -193,6 +195,12 @@ def _manifest(batch, manifest):
     if manifest.get("format") != BATCH_FORMAT:
         raise BatchFormatError(f"Praxic reads batches of format {BATCH_FORMAT}, but {Path(batch).name} has "
                     f"{manifest.get('format', 'none')}. Collect it with the version that submitted it")
+    if "capacities" in manifest:
+        machine = manifest.get("machine")
+        if (not isinstance(machine, dict) or not isinstance(machine.get("name"), str)
+                or (machine["name"] != "slurm" and not isinstance(machine.get("sha256"), str))
+                or type(manifest.get("slurm_steps")) is not bool):
+            raise Error(f"Invalid machine for {Path(batch).name}")
     tasks = manifest.pop("commands")
     return {**manifest, "tasks": {t["name"]: t for t in tasks}}
 
@@ -797,9 +805,12 @@ class _Queue:
                     break
         if problem and self.worker.stop:
             raise _Stopped
+        allocation = os.environ if self.worker.slurm or not self.worker.machine else {}
         facts = {
             **({"env": {k: environment[k] for k in task["env"]}} if task.get("env") else {}),
             "host": platform.node(),
+            **({"machine": self.worker.machine, "pool": self.worker.batch.name, "slot": self.worker.slot}
+               if self.worker.machine else {}),
             "returncode": code,
             "log_file": str(log.relative_to(self.batch)),
             "ranks": need["ranks"],
@@ -813,8 +824,8 @@ class _Queue:
             # A launcher cannot report the peak memory of all ranks.
             **({"max_process_rss_mib": outcome["peak"]} if argv[0] == program else {}),
             **({"gpus": devices} if devices else {}),
-            **({"partition": os.environ["SLURM_JOB_PARTITION"]} if "SLURM_JOB_PARTITION" in os.environ else {}),
-            **({"job_id": os.environ["SLURM_JOB_ID"]} if "SLURM_JOB_ID" in os.environ else {}),
+            **({"partition": allocation["SLURM_JOB_PARTITION"]} if "SLURM_JOB_PARTITION" in allocation else {}),
+            **({"job_id": allocation["SLURM_JOB_ID"]} if "SLURM_JOB_ID" in allocation else {}),
             **({"nodes": need["nodes"]} if need["nodes"] > 1 else {}),
         }
         if not problem:
@@ -882,7 +893,8 @@ class Worker(_Queue):
             if not device or device == "-1" or device in visible:
                 break
             visible.append(device)
-        self.slurm = (self.batch / "job.sh").exists() or "SLURM_JOB_ID" in os.environ
+        self.machine = manifest.get("machine")
+        self.slurm = manifest.get("slurm_steps", "SLURM_JOB_ID" in os.environ)
         self.local_gpus = gpus is None
         if gpus is not None and "CUDA_VISIBLE_DEVICES" not in os.environ:
             visible = [str(i) for i in range(gpus)]
@@ -957,13 +969,14 @@ class Worker(_Queue):
 
     def _suppliers(self):
         """A missing supplier can still start. Silence only triggers a read-only poll."""
-        from . import pools, slurm
+        from . import machines, pools, submission
 
-        view = pools.Pool(self.batch, {"capacities": self.capacities}, self.gone, slurm.announced(self.batch))
+        manifest = {"capacities": self.capacities, "machine": self.machine}
+        view = pools.Pool(self.batch, manifest, self.gone, submission.announced(self.batch))
         now = time.monotonic()
         if now >= self.next_query:
             self.next_query = now + LEASE
-            self.queued = slurm.Scheduler(view.ids, timeout=5)
+            self.queued = machines.poll(view.machine, view.requests, timeout=5)
         view.resolve(self.queued)
         return [self.capacities[i] for i, slot in enumerate(view.slots)
                 if i not in self.gone and slot.lifetime != "ended"]
@@ -1222,7 +1235,7 @@ def _at_start(until, action, *args, **kwargs):
                 raise
             remaining = until - time.monotonic()
             if remaining <= 0:
-                raise SystemExit(f"Cannot start Slurm worker. Required path still unavailable: {exc}") from None
+                raise SystemExit(f"Cannot start worker. Required path still unavailable: {exc}") from None
             time.sleep(min(POLL, remaining))
 
 
@@ -1232,9 +1245,9 @@ def _claim_slot(batch, slot, until):
         # The mkdir utility can report success to multiple racers.
         _at_start(until, os.mkdir, batch / f"started-{slot}")
     except FileExistsError:
-        raise SystemExit(f"Slurm slot {slot + 1} of pool {batch.name} already started") from None
+        raise SystemExit(f"Worker slot {slot + 1} of pool {batch.name} already started") from None
     except OSError as exc:
-        raise SystemExit(f"Cannot claim Slurm slot {slot + 1} of pool {batch.name}: {exc}") from None
+        raise SystemExit(f"Cannot claim worker slot {slot + 1} of pool {batch.name}: {exc}") from None
 
 
 def main():
@@ -1242,7 +1255,7 @@ def main():
     parser.add_argument("batch", type=Path)
     for name in ("cores", "memory", "gpus", "nodes", "walltime"):
         parser.add_argument(f"--{name}", type=int, default=1 if name == "nodes" else None)
-    parser.add_argument("--slot", type=int, help="the one start that a Slurm job may make")
+    parser.add_argument("--slot", type=int, help="the one start that a job may make")
     options = vars(parser.parse_args())
     batch = options.pop("batch")
     number = options["slot"]

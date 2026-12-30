@@ -25,11 +25,12 @@ class Batch(NamedTuple):
 
 
 class Record(NamedTuple):
-    owner: dict | None = None  # the process of a local run, None for Slurm
-    submitter: dict | None = None  # the process that calls sbatch, until it is done
+    owner: dict | None = None  # the process of a local run, None for submitted work
+    submitter: dict | None = None  # the process that submits, until it is done
     jobs: list | None = None  # IDs in the order of the slots, None if nobody knows them
-    request: dict | None = None  # the sbatch call that got no clean reply
-    outcomes: dict = {}  # {slot: final Slurm state}, because Slurm forgets old jobs
+    request: dict | None = None  # the request that got no clean reply
+    outcomes: dict = {}  # {slot: final job state}, because schedulers forget old jobs
+    machine: dict | None = None
     batches: dict = {}
 
     @property
@@ -102,9 +103,9 @@ class State:
 
     # Change -----------------------------------------------------------------
 
-    def add_pool(self, name, *, owner=None, jobs=None, request=None, outcomes=None):
-        self._run("INSERT INTO pool (name, owner, jobs, request, outcomes) VALUES (?, ?, ?, ?, ?)",
-                  name, _dump(owner), _dump(jobs), _dump(request), _dump(outcomes or {}))
+    def add_pool(self, name, *, owner=None, jobs=None, request=None, outcomes=None, machine=None):
+        self._run("INSERT INTO pool (name, owner, jobs, request, outcomes, machine) VALUES (?, ?, ?, ?, ?, ?)",
+                  name, _dump(owner), _dump(jobs), _dump(request), _dump(outcomes or {}), _dump(machine))
 
     def add_batch(self, pool, name, number, operations, *, admitted, reserve=None):
         """Reserve the operations, all or none. ``reserve`` leaves out those that were already imported."""
@@ -179,7 +180,7 @@ class State:
 
     def failures(self):
         """{operation: its last collected failure}"""
-        if not self.ready:
+        if self.records.version < 11:
             return {}
         return {row["operation"]: json.loads(row["entry"]) for row in self.records.db.execute("SELECT * FROM failure")}
 

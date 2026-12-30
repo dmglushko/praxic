@@ -213,12 +213,13 @@ def _parser():
         arg("--cores", type=int), arg("--memory", type=int, help="MiB"))
     add("submit", lambda s, a: s.submit(
             *a.names, jobs=a.jobs, minutes=a.minutes, cores=a.cores, memory=a.memory, gpus=a.gpus, fresh=a.fresh,
-            dry_run=a.dry_run,
+            dry_run=a.dry_run, machine=a.machine,
             idle_seconds=a.idle_seconds, nodes=a.nodes, partition=a.partition, account=a.account, qos=a.qos,
             constraint=a.constraint, python=a.python, extra=a.extra,
             workers=[_worker(w) for w in a.worker] if a.worker else None),
-        "Bring results up to date on Slurm", names, idle,
-        arg("--dry-run", action="store_true", help="preview allocation and sbatch arguments from collected results. Real submission collects first"),
+        "Bring results up to date on a machine", names, idle,
+        arg("--machine", default="slurm", help="installed machine adapter (default slurm)"),
+        arg("--dry-run", action="store_true", help="preview allocation and submission arguments from collected results. Real submission collects first"),
         fresh,
         arg("--worker", action="append", metavar="OPTIONS",
             help="repeat for different job sizes, e.g. --worker cores=4,gpus=1 or JSON"),
@@ -227,7 +228,7 @@ def _parser():
         arg("--memory", type=int, help="MiB per node (largest request, otherwise 2048 per CPU)"),
         *(arg(f"--{k}") for k in ("partition", "account", "qos", "constraint")),
         arg("--python", help="interpreter on the nodes"),
-        arg("--extra", action="append", help="another sbatch option, like --extra=--exclusive"))
+        arg("--extra", action="append", help="another machine option, like --extra=--exclusive"))
     add("add", lambda s, a: s.add(a.pool, *a.names, fresh=a.fresh),
         "Give an existing worker pool more work", arg("pool"), arg("names", nargs="+"), fresh)
     add("close", lambda s, a: s.close_pool(a.pool), "Finish accepted work and stop waiting", arg("pool"))

@@ -7,7 +7,7 @@ from collections import defaultdict
 from typing import NamedTuple
 
 from ..store import Error
-from . import engine, slurm
+from . import engine, machines, submission
 from .state import Record
 
 
@@ -65,11 +65,14 @@ class Pool:
         self.unchecked = None  # why the queue could not be read
         self.runner = ""
         self.jobs = {}
+        self.cancellable = set()
         self.outcomes = {}
         self.changes = {}  # what a poll found out about the submission
         self.workers = defaultdict(list)
         self.owner = manifest.get("owner")
         self.sizes = manifest.get("capacities", ())
+        self.machine = record.machine or manifest.get("machine")
+        self.external = self.machine is not None and self.machine["name"] != "slurm"
         self.ids = list(record.jobs or ())
         self.known = record.jobs is not None
         self.request = record.request or {}
@@ -77,7 +80,7 @@ class Pool:
         self.submitting = submitting(record)
         self.pending = None
         if self.request and "refused" not in self.request and self.request["slot"] == len(self.ids):
-            self.pending = slurm.job_name(batch, len(self.ids))
+            self.pending = machines.job_name(batch, len(self.ids))
         # We cannot see if a submitter on another host is still there. Its known jobs are as good as any.
         self.elsewhere = record.submitter and not self.submitting and record.submitter["host"]
         try:
@@ -93,11 +96,15 @@ class Pool:
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             self.problem = f"cannot read workers ({exc})"
         self.conflicts = {
-            i: f"Pool {batch.name} has multiple workers registered for single-use Slurm slot {i + 1}. "
+            i: f"Pool {batch.name} has multiple workers registered for single-use slot {i + 1}. "
                "Resource limits may have been exceeded. Check the worker logs before using timings."
             for i in range(len(self.sizes))
             if len(self.workers[i]) > 1
         }
+
+    @property
+    def requests(self):
+        return machines.requests(self.batch, self.ids, self.pending)
 
     def _processes(self, i, collecting):
         """A process exit is final only when the slot cannot be reused."""
@@ -137,16 +144,18 @@ class Pool:
         if scheduler:
             if job:
                 live = scheduler.live.get(job, {})
+                self.cancellable.update(live)
             else:
                 # A known live job by name must also veto --confirm-ended.
-                for match in scheduler.names.get(slurm.job_name(self.batch, i), ()):
+                for match in scheduler.names.get(machines.job_name(self.batch, i), ()):
                     live.update(scheduler.live.get(match, {}))
         self.jobs.update(live)
         queued = next(iter(live.values()), None)
         if job:
             state = scheduler.outcomes.get(job) if scheduler else None
-            if state and state.partition(" ")[0] not in slurm.ENDED:
-                self.jobs[job] = state
+            if scheduler and job in scheduler.accounting:
+                self.jobs[job] = scheduler.accounting[job]
+                self.cancellable.add(job)
                 return queued, None, None
             return queued, state or (self.saved.get(str(i)) if i not in self.conflicts else None), None
         if self.submitting:
@@ -157,7 +166,7 @@ class Pool:
             return queued, None, f"{self.elsewhere} may still be submitting"
         if self.pending and i == len(self.ids):
             return queued, None, "unconfirmed"
-        # Every request is recorded before its sbatch call, so this one was never made.
+        # Every request is recorded before contacting the machine, so this one was never made.
         if i == self.request.get("slot") and "refused" in self.request:
             return queued, "refused " + self.request["reason"], None
         return queued, "not submitted", None
@@ -187,6 +196,12 @@ class Pool:
             processes = self._processes(i, collecting)
             if not self.known and (processes["left"] or processes["gone"]):
                 unknown = None  # a slot starts once, and this worker is done
+            # A third-party adapter can be mistaken about a terminal state. Only
+            # independent evidence from the single-use worker can release its slot.
+            if self.external and job and terminal and not (processes["left"] or processes["gone"]):
+                terminal = None
+                if not (queued or processes["here"]):
+                    unknown = "machine reported an end without a verified worker exit"
             decision = _decide(**processes, queued=queued, terminal=terminal, confirmed=self.confirmed,
                                accounting=self.jobs.get(job),
                                polled=scheduler is not None,
@@ -207,7 +222,7 @@ class Pool:
     @property
     def rows(self):
         return [dict(size, job=self.ids[i] if i < len(self.ids) else None,
-                     lifetime=slot.lifetime, state=slot.state)
+                     lifetime=slot.lifetime, state=slot.state, eligible=slot.eligible)
                 for i, (size, slot) in enumerate(zip(self.sizes, self.slots))]
 
     @property
@@ -221,6 +236,8 @@ class Pool:
         if not issues or self.submitting:
             return None
         check = "Check squeue and sacct for jobs still working" if not self.owner else "Check the launcher and runner"
+        if self.external:
+            check = f"Check jobs on {self.machine['name']}"
         return (f"Worker status unknown for pool {self.batch.name}: {', '.join(issues)}. "
                 f"{check} and retry when files are visible. Only after verifying all work has stopped, "
                 f"use praxic collect {self.batch.name} --confirm-ended")
@@ -234,14 +251,14 @@ _SUBMISSIONS = set()  # of this process
 
 
 def submitter():
-    """Who calls sbatch for a pool. ``done`` says that this submission is over."""
+    """Who requests jobs for a pool. ``done`` says that this submission is over."""
     process = {**engine._identity(), "id": secrets.token_hex(8)}
     _SUBMISSIONS.add(process["id"])
     return process, lambda: _SUBMISSIONS.discard(process["id"])
 
 
 def submitting(record):
-    """Whether a process here still calls sbatch. Once it stops, nobody else continues for it."""
+    """Whether a process here still requests jobs. Once it stops, nobody else continues for it."""
     process = record.submitter
     if not process or process["host"] != platform.node():
         return False
@@ -254,12 +271,20 @@ def poll(pools, state, *, collecting=False):
     """Check all selected jobs before importing or moving any batch."""
     scheduled = {p for p in pools if not p.owner and not p.submitting
                  and (p.problem or p.ids or p.pending or not p.known)}
-    queue = slurm.Scheduler(j for p in scheduled for j in p.ids) if scheduled else None
+    # A ticket can mean different jobs on different machines. Poll each installation once.
+    groups = defaultdict(list)
+    for pool in scheduled:
+        groups[pool.machine["name"], pool.machine.get("sha256")].append(pool)
+    queues = {}
+    for group in groups.values():
+        selected = {name: job for pool in group for name, job in pool.requests.items()}
+        queue = machines.poll(group[0].machine, selected)
+        queues.update(dict.fromkeys(group, queue))
     for pool in pools:
-        pool.resolve(queue if pool in scheduled else None, recover=True, collecting=collecting)
+        pool.resolve(queues.get(pool), recover=True, collecting=collecting)
         if pool.changes:
             state.update(pool.batch.name, **pool.changes)
         if pool.known and pool.sizes and not (pool.submitting or pool.elsewhere or pool.problem):
-            slurm.announce(pool.batch, pool.ids, pool.request, pool.changes.get("outcomes", pool.saved))
+            submission.announce(pool.batch, pool.ids, pool.request, pool.changes.get("outcomes", pool.saved))
         if pool.problem and not pool.confirmed:
             raise Error(pool.unknown or pool.problem)

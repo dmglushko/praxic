@@ -367,7 +367,7 @@ def submit(r):
         memory = f"{size['memory']} MiB" if size["memory"] is not None else "site memory option"
         yield (f"{size['nodes']} {'node' if size['nodes'] == 1 else 'nodes'} for {size['minutes']} minutes. "
                f"Per node, {size['cores']} cores, {memory}, {size['gpus']} GPUs.")
-        yield shlex.join(job["sbatch"])
+        yield shlex.join(job.get("sbatch") or job["command"])
 
 
 def _cell(value, *, csv=False):

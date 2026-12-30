@@ -29,8 +29,8 @@ from contextlib import contextmanager
 
 from ..store import Error
 
-VERSION = 11
-OLDER = 9, 10  # these can be read, and the first change makes them current
+VERSION = 12
+OLDER = 9, 10, 11  # these can be read, and the first change makes them current
 SCHEMA = """
 CREATE TABLE data (
     name TEXT PRIMARY KEY,
@@ -79,11 +79,12 @@ POOLS = """
 CREATE TABLE pool (
     name TEXT PRIMARY KEY,
     archived INTEGER NOT NULL DEFAULT 0,
-    owner TEXT,                         -- the process of a local run. NULL for Slurm
-    submitter TEXT,                     -- the process that calls sbatch, until it is done
-    jobs TEXT,                          -- Slurm IDs, NULL if nobody knows them
-    request TEXT,                       -- the sbatch call that got no clean reply
-    outcomes TEXT NOT NULL DEFAULT '{}',  -- {slot: final Slurm state}
+    owner TEXT,                         -- the process of a local run. NULL for submitted work
+    submitter TEXT,                     -- the process that submits, until it is done
+    jobs TEXT,                          -- job IDs, NULL if nobody knows them
+    request TEXT,                       -- the submission that got no clean reply
+    outcomes TEXT NOT NULL DEFAULT '{}',  -- {slot: final job state}
+    machine TEXT,                       -- adapter identity, even if the pool folder disappears
     problems TEXT NOT NULL DEFAULT '[]',  -- those in the final report, saved before the folder moves
     delivered TEXT NOT NULL DEFAULT '[]'  -- those that reached a caller
 ) STRICT;
@@ -159,7 +160,10 @@ class Records:
         if self.version != VERSION:
             with self.edit():
                 if self.version in OLDER:
-                    self._create(POOLS)
+                    if self.version == 11:
+                        self.db.execute("ALTER TABLE pool ADD COLUMN machine TEXT")
+                    else:
+                        self._create(POOLS)
                     self.db.execute(f"PRAGMA user_version = {VERSION}")
 
     def _load(self):

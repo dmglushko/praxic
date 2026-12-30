@@ -28,7 +28,7 @@ from .graph import (
     split,
 )
 from .store import Error, argument, digest, dumps, hash_file, report_read_errors
-from .workflow import engine, failures, slurm
+from .workflow import engine, failures, machines, submission
 from .workflow.batches import Batches, summarize
 
 _HOLE = engine.HOLE
@@ -908,7 +908,9 @@ class Study(Graph):
     def _new_pool(self, plan, commands, partition, **options):
         self.records.require_current()
         batch = self._write_batch(plan, commands, partition, **options)
-        self.batches.register(batch, [op["name"] for op in plan["run"]], owner=engine.load(batch).get("owner"))
+        manifest = engine.load(batch)
+        self.batches.register(batch, [op["name"] for op in plan["run"]],
+                              owner=manifest.get("owner"), machine=manifest.get("machine"))
         return batch
 
     def _write_batch(self, plan, commands, partition, **options):
@@ -926,8 +928,8 @@ class Study(Graph):
                           if (op := self.producer(key))}
         return self.batches.settle(self._import, operations)
 
-    def submit(self, *targets, workers=None, fresh=False, idle_seconds=0, dry_run=False, **allocation):
-        """Run on Slurm. The project must be on a filesystem the nodes share.
+    def submit(self, *targets, machine="slurm", workers=None, fresh=False, idle_seconds=0, dry_run=False, **allocation):
+        """Submit to a machine (default Slurm). The nodes must share the study filesystem.
 
         Each job is a worker that takes operations until none are left. Call
         ``collect`` for the results. Pass job options directly for automatic
@@ -935,18 +937,19 @@ class Study(Graph):
         Preview requests from collected results with dry_run=True.
         """
         _check_idle(idle_seconds)
-        profiles = slurm.profiles(workers, **allocation)
+        adapter, ref = machines.load(machine)
+        profiles = submission.profiles(adapter, workers, **allocation)
         gpu = [p for p in profiles if workers is None or p.get("gpus")]
         partition = sorted({name for p in gpu for name in p["partition"].split(",")}) if all(
             p.get("partition") for p in gpu) else []
         if dry_run:
             plan = self._plan(*targets, fresh=fresh)
-            report = {"dry_run": True, **self._plan_report(plan), "requests": [],
+            report = {"dry_run": True, "machine": ref, **self._plan_report(plan), "requests": [],
                       "basis": "Collected results only. Actual submission collects first and may skip or refuse work."}
             if plan["run"]:
                 tasks, _, _ = self._tasks(plan, dry_run=True)
-                report["requests"], _ = slurm.requests(
-                    self.home / "batches" / "<POOL>", tasks, profiles=profiles, automatic=workers is None)
+                report["requests"], _ = submission.requests(
+                    adapter, self.home / "batches" / "<POOL>", tasks, profiles=profiles, automatic=workers is None)
             return report
         with ExitStack() as submitting:
             with self._batch_lock():
@@ -960,12 +963,13 @@ class Study(Graph):
                 self.batches.refuse_overlap({op["name"] for op in plan["run"]})
                 commands = self._tasks(plan)
                 batch = engine.new_pool(self.home)
-                slots, capacities = slurm.requests(batch, commands[0], profiles=profiles, automatic=workers is None)
+                slots, capacities = submission.requests(
+                    adapter, batch, commands[0], profiles=profiles, automatic=workers is None)
                 self._new_pool(plan, commands, partition, idle_seconds=idle_seconds,
-                               folder=batch, capacities=capacities)
-                submit = submitting.enter_context(self.batches.submission(batch, self._import))
+                               folder=batch, capacities=capacities, machine=ref, slurm_steps=adapter.slurm_steps)
+                submit = submitting.enter_context(self.batches.submission(batch, self._import, adapter, ref))
             ids = submit(slots)
-        return {**report, "batch": batch.name, "pool": batch.name,
+        return {**report, "batch": batch.name, "pool": batch.name, "machine": ref,
                 "operations": [op["name"] for op in plan["run"]], "jobs": ids}
 
     def close_pool(self, pool):

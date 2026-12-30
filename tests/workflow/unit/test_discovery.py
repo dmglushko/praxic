@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from praxic import Error, open_study
 from praxic.graph.records import VERSION
-from praxic.workflow import engine, slurm
+from praxic.workflow import engine, submission
 from tests.helpers import downgrade, stranded
 from tests.workflow.helpers import SlurmCase
 
@@ -378,7 +378,7 @@ class Discovery(SlurmCase):
         self.script("sbatch", f"echo x >> {self.root}/n; [ $(wc -l < {self.root}/n) = 1 ] && echo 11")
         with self.assertRaisesRegex(Error, "uncertain"):
             self.study.submit(jobs=3)
-        told = slurm.announced(self.study.batches.active()[0])
+        told = submission.announced(self.study.batches.active()[0])
         self.assertEqual((told.jobs, told.request["slot"]), (["11"], 1))
 
     def test_confirmation_waits_for_a_local_run_on_another_host(self):
