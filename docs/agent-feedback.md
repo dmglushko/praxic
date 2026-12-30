@@ -867,3 +867,109 @@ installed `7c4bc26`. Times below are approximate seconds since opening the guide
 | 30 Dec, metal distance worker | Wanted versioned analyses to keep earlier and replacement results current together. | Ran six steps per release and reused the signed and zero tests in distinct namespaces. |
 | 30 Dec, metal diagnosis worker | A second versioned exchange needed only a new comparison. | One operation ran. All four tables matched without edits to earlier sources or reports. |
 | 30 Dec, metal distance worker | Needed a new input for a reviewed control series without replacing earlier results. | Used distinct template and report names. Verified 71 compact tables in four directories. |
+
+### Speed studies and repeated measurements
+
+| Date and role | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 30 Dec, kernel researcher | Wanted portable builds and distinct repetitions. | Used the guide to start separate local and remote graphs with the required inputs. |
+| 30 Dec, joint build researcher | Expected intermediate collections to leave a build running. | Saw exit 1 during work, then 0 with the correct job and a complete build log. |
+| 30 Dec, joint build researcher | A fixture found an older Python without strict zip support. | The recorded interpreter explained the failure. Kept the archive and declared the environment's executable. |
+| 30 Dec, kernel researcher | Wanted a new build from the archived source and exact toolchain. | Declared both in one edit. The plan and receipt identified one fresh compilation. |
+| 30 Dec, kernel researcher | The old plan included a live build while status showed it running. | Plans now show pending operations. A separate local GPU test checked the executable bytes and kept the full log. |
+| 30 Dec, joint build researcher | A cold build timed out and lost the diagnostics redirected to an output. | Verified source files and retried with a warm build. Kept the timeout and successful log. Mirror diagnostics to stderr. |
+| 30 Dec, kernel researcher | Wanted to select follow-up measurements without copying a plan by hand. | The plan ordered the compiler, first probe, selector, second probe and audit with the protocol recorded. |
+| 30 Dec, kernel researcher | Expected the imported compiler to disappear from the plan. Repeated CLI calls took several seconds. | The plan omitted the build. Used one process for declarations and kept the job receipt. |
+| 30 Dec, joint build researcher | Needed candidate headers under their original relative names. | Nested folder inputs worked. Saved the exact raw result, log and status. |
+| 30 Dec, kernel researcher | Wanted an idle pool for a new pilot with its compiler already built. | Recorded one fresh operation, one dependency and the pool and job IDs. |
+| 30 Dec, kernel researcher | Collection still exited 1 with all 24 rows available in an idle pool. | Inspected them by path. Added the selector and next GPU probe together before closing. |
+| 30 Dec, kernel researcher | An audit on a CPU worker warned about GPU reuse. | The original GPU coefficients were required. Only the CPU operation ran. |
+| 30 Dec, kernel researcher | Wanted to check a selector fix against its failed output. | Reused two dependencies and recovered the same three rows from the corrected file. |
+| 30 Dec, kernel researcher | Needed immediate scoring without copying the large fields. | Saved two small logs with matching manifests and kept the full inputs in the study. |
+| 30 Dec, kernel researcher | Expected only the previously blocked GPU step after repairing its selector. | The plan kept all three completed dependencies and submitted that step. |
+| 30 Dec, kernel researcher | Wanted a completed wider measurement and the original failure together. | The GPU run succeeded. The failed addition remained visible by pool ID. |
+| 30 Dec, kernel researcher | The CPU replay warned about both GPU dependencies. | Both supplied the wider plan. Confirmed 20 intact copies and 29 current items with the old failure retained. |
+| 30 Dec, joint build researcher | A six-minute job accepted a longer command timeout. Uncollected outputs looked unrun. | Recorded the running state and exact device identity. A timeout does not reserve job time. Use pending activity before collection. |
+| 30 Dec, kernel researcher | Wanted a lower-core build, one slice and a replay for new source. | Distinct templates planned those steps. The local test ran only the new input. |
+| 30 Dec, joint build researcher | Wanted to keep the raw held-out set without sending large files twice. | Checked the content path against its hash and used matching files as a transfer source. |
+| 30 Dec, kernel researcher | Tried a directory option from Git and saw the documented root option in usage. | The named study worked. Confirmed the rebuild log and joined job, binary and file hashes in one Python pass. |
+| 30 Dec, joint build researcher | Wanted proof that a repeat was still underway. | Collection returned 1 with the single unfinished step and no error. Kept the reservation. |
+| 30 Dec, joint build researcher | Expected the second repeat to stay distinct from the first and the holdout. | Collection returned 0 with the expected job outcome. Saved all three outputs. |
+| 30 Dec, kernel researcher | A smaller job memory request fell below the template reservation. | Submission stopped before the queue. Retried at the template size and reused only the required fields. |
+| 30 Dec, joint build researcher | Wanted the last repeat with one large archive copy. | Saved the small files and inspected the raw path. The closed graph had 50 intact copies and 69 current names. |
+| 30 Dec, joint build researcher | Expected a closed transfer to require only a single reduction. | All nine upstream operations remained current. Traced the result, checked 80 names and verified all eight exported tables. |
+| 30 Dec, kernel researcher | Wanted one GPU for three linked tests and two independent remote pools. Checking a large path took seconds. | Folder bindings preserved the test bytes. Both pools appeared. Used the small timing archive for later inspections. |
+| 30 Dec, replay worker | An import brought in 69 current names but still depended on external source folders. | Kept both directories beside the new graph. The guide now explains how those paths move. |
+| 30 Dec, kernel researcher | A shortened assertion log hid the exact line. | The archive path led to the full failure. Kept that target and passed the corrected five tests separately. |
+| 30 Dec, replay worker | Wanted a local driver linked against imported headers and libraries. | Two steps ran. Partial collection exposed the generated source and the next plan listed only the measurement. |
+| 30 Dec, kernel researcher | The older client called an explicit per-CPU memory refusal uncertain. | Checked the queue and accounting before recovery. The current client recognizes the partition's limit diagnostic. |
+| 30 Dec, kernel researcher | Expected a confirmed empty submission to archive as unsuccessful. | Collection exited 1. A smaller request kept the existing field and build. |
+| 30 Dec, replay worker | Wanted to move the combined graph without duplicating its upstream database. | Reused most files, verified all 87 names and kept failed numerical gates in the final 114 current items. |
+| 30 Dec, kernel worker | Needed independent CPU and GPU jobs with the same executable. | One host collected both. Pool names, device IDs and executable hashes distinguished three allocations. |
+| 30 Dec, replay worker | A copied diagnostic lacked receipt inputs. Two additions waited for the build to release both cores. | Replaced the missing inputs. Status distinguished queued work and publications until collection. |
+| 30 Dec, kernel worker | Wanted to reuse a Python helper unchanged on the cluster. | A named helper input worked. All 15 steps finished and the gates agreed across Python versions. |
+| 30 Dec, kernel worker | Expected a closed graph to survive a different host and root. | Verified 115 files, 174 current names and byte matches for the six raw and six reduced exports. |
+| 30 Dec, merge worker | Two pinned sibling CPUs spoiled a timing test. A second test required three visible CPUs. | Chose separate cores for the first check and enough visible CPUs for the second. Both passed. |
+| 30 Dec, scoring worker | Wanted frozen controls, helper and archives without reopening an earlier graph. | Folder inputs traced ten files. Checked 14 intact and current items. |
+| 30 Dec, preparation worker | Needed instructions for staging an export as inputs to a new study. | Used the guide for folder members and export checks. Kept the closed study untouched. |
+| 30 Dec, preparation worker | Expected one CPU step and four files. | The run and export check passed with ten current and intact items. |
+| 30 Dec, preparation worker | Wanted a decimal check of printed medians. | Ran only the new check. All 13 items passed. |
+| 30 Dec, preparation worker | Wanted the counts linked to two archives and four code inputs. | Trace reached the original inputs and the first exports remained intact. |
+| 30 Dec, preparation worker | Expected a replay from versioned exports to reproduce the tables. | Two independent steps ran together before the counts. Verified 19 items and five identical files. |
+| 30 Dec, accuracy worker | Expected a new graph to start empty. | Confirmed zero data, operations and templates. Kept the guide for its distinction between live and collected states. |
+| 30 Dec, growth timing researcher | Needed repeat keys, wrapper details and a single writer. | Started a fresh graph with a guard on the submitting host and kept closed studies separate. |
+| 30 Dec, growth timing researcher | Expected only the library build to be submitted. | One job matched the plan with four inputs and two outputs. |
+| 30 Dec, accuracy worker | A shell pattern missed four inputs. A finished local recount was unreadable before collection. | The edit rolled back with the missing path. Copied the inputs and collected before reading the recount. |
+| 30 Dec, growth timing researcher | Wanted a small extraction during a separate compile. | Both folders preserved their member names. The result hash matched without disturbing the build. |
+| 30 Dec, accuracy worker | Expected manual partial collection and later automatic collection to agree. | Both graphs passed check and verify with matching relative sources and distinct toolchains. |
+| 30 Dec, growth timing researcher | Needed the library trace after the independent extraction. | Collected both current targets with compiler stages and archive digest intact. |
+| 30 Dec, growth timing researcher | Expected a staged driver to reuse the library. | Only the link ran. |
+| 30 Dec, growth timing researcher | The link finished before its worker exited. | Collected again after exit, recovered all input hashes and submitted only two trials. |
+| 30 Dec, growth timing researcher | Wanted to inspect the first trial and choose another while the second ran. | Partial collection supplied three files. Added one trial to the same job and closed the pool. |
+| 30 Dec, accuracy worker | Wanted ten probes after the first result arrived. | Partial collection allowed one addition. The closed copy verified locally with original and added rows intact. |
+| 30 Dec, growth timing researcher | Expected all results from the first pair and its addition. | Archived three successful statuses, accounting, logs and outputs. |
+| 30 Dec, growth timing researcher | Wanted the next three measurements on a fresh device allocation. | Recorded one new job, three operations and three unchanged dependencies. |
+| 30 Dec, growth timing researcher | Expected no extra work for the second pair. | Collected three successful statuses with no additions and saved the logs. |
+| 30 Dec, growth timing researcher | Wanted an independent allocation for two middle trials and a control. | Saved the queue and submission showing three new operations and three unchanged dependencies. |
+| 30 Dec, growth timing researcher | Needed a CPU reduction during another GPU run. | A single reduction covered the earlier addition. Both exports matched for all 12 names. |
+| 30 Dec, growth timing researcher | Expected the first middle trials to close together. | Archived three successful statuses, logs and outputs with no additions. |
+| 30 Dec, growth timing researcher | Wanted a fresh allocation for the reversed trial order. | Recorded three operations and three unchanged dependencies on the new job. |
+| 30 Dec, growth timing researcher | Expected a portable copy of the paired release including the joint solve. | The quiet copy had 100 intact files, 117 current names and 12 matching exports including the addition. |
+| 30 Dec, growth timing researcher | Expected the second middle trials to close together. | Recorded all three successful statuses and the job accounting. |
+| 30 Dec, growth timing researcher | Wanted a single older trial in its own allocation. | The submission kept three dependencies and queued one measurement. |
+| 30 Dec, growth timing researcher | Needed a second release using the same raw names and four more trials. | One review produced 12 matching files while preserving the paired release. |
+| 30 Dec, flight worker | Wanted a portable CPU study with known compiler and site limits. | The installed guide explained grouped declarations, installed libraries and worker sizing. Chose a fresh graph and pinned writer. |
+| 30 Dec, accuracy worker | Expected new reference and adjoint runs in an active allocation. | Three partial collections allowed three additions. Another pool accepted two more tables and all reports survived transfer. |
+| 30 Dec, growth timing researcher | Wanted the first older trial with its receipt. | Collected one successful operation and archived the job accounting. |
+| 30 Dec, growth timing researcher | Wanted a fresh allocation for the wider older trial. | One operation used the same three dependencies on the new worker. |
+| 30 Dec, flight worker | A cold local build timed out and a transfer overwrote the remote compiler text. | Kept the timeout and the successful cluster build. Restoring the identical compiler record returned it to current. |
+| 30 Dec, growth timing researcher | Needed to test the reducer with changed copies during a GPU run. | A separate step confirmed all 24 controlled outcomes and the exported file without changing the original inputs. |
+| 30 Dec, growth timing researcher | Expected one older wide measurement to finish. | Collected its successful status, accounting, logs and outputs. |
+| 30 Dec, growth timing researcher | Needed an independent repeat of the older wide measurement. | Submitted one new operation with the same three dependencies. |
+| 30 Dec, growth timing researcher | Wanted to use the remaining allocation for two more measurements. | Added both in one request and closed the pool without another job. |
+| 30 Dec, flight worker | Status showed a finished link but adding consumers required collection. | Followed the error message, collected and repeated the request. |
+| 30 Dec, large timing worker | Wanted to confirm which installed guide applied to staging. | Checked the selected version and used the instructions on executables, repeats and collection. |
+| 30 Dec, accuracy worker | Needed separate reductions on two quiet copies. A first transfer check ran early. | Waited for the copy service. Reused 65 steps in one graph and matched 68 and 52 exports respectively. |
+| 30 Dec, growth timing researcher | Expected the repeat and its two extra measurements in the archive. | Three successful results included the one addition. Preserved logs and accounting. |
+| 30 Dec, growth timing researcher | A separate queue guard held three declarations before submission. | Saved the plan and queue. No Praxic call or new job occurred. |
+| 30 Dec, growth timing researcher | Wanted a fresh worker after the guard cleared. | Saved the new allocation and its three operations with unchanged dependencies. |
+| 30 Dec, flight worker | Two additions and 23 field operations survived, but 150 intact and 244 current counted different units. | Verify counts stored copies. Check covers named data. Clarified the distinction. |
+| 30 Dec, large timing worker | An unused input given as a list caused an attribute error on the older client. | The edit rolled back and a mapping worked. The current client gives a named mapping example. |
+| 30 Dec, flight worker | Wanted to resize time and memory without repeating a pilot. | Show gave CPU placement, time and memory. Only the new case was planned. Collected the finished pilot. |
+| 30 Dec, accuracy worker | A diagnostic failed with an empty archive log. Its shell trap wrote to a discarded output. | Saved the original descriptor. The plan kept seven successful steps and listed the build and three blocked descendants. |
+| 30 Dec, accuracy worker | The next failure exposed a local linker default incompatible with the archived objects. | An explicit option for those objects left only the same four operations to redo. |
+| 30 Dec, large timing worker | Wanted an independent fixture while a worker compiled the library. | The fixture ran and checked. Plan filenames confirmed the hidden protocol inputs. |
+| 30 Dec, growth timing researcher | Expected the final three older measurements without additions. | All three statuses were successful. Saved the accounting and outputs. |
+| 30 Dec, growth timing researcher | Preparing 62 receipts took longer than reducing eight pools with two additions. Python versions differed. | Checked 12 exports and kept the summarizer separate until its rank calculation was portable. |
+| 30 Dec, growth timing researcher | Wanted diagnostics traced to 20 raw sets, logs and a ledger. | All four outputs matched and the trace reached their inputs. |
+| 30 Dec, growth timing researcher | Expected both Python versions to agree on the summary. | Checked 14 exports and independently confirmed the rankings for all 24 series. |
+| 30 Dec, flight worker | Wanted local reductions using a closed remote study and folder scripts. | Checked 361 current items and 174 copies. Retained the original interpreter record and reused the completed jobs. |
+| 30 Dec, accuracy timing worker | Wanted three independent review copies with their sources. | Each copy passed both checks. Kept them as read-only inputs without changing the parent. |
+| 30 Dec, growth timing researcher | Expected a portable final release across two Python versions. | Verified 293 stored copies, 358 current names and 31 byte-identical reconstructed files with no open pools. |
+| 30 Dec, accuracy worker | Wanted a local extension after correcting the link and a separate cluster control. | The idle pool took one addition. All 27 new steps succeeded and the two exports matched 35 and seven files. |
+| 30 Dec, large timing worker | Partial collection reported one finished extraction and two unfinished steps. | Status distinguished publications awaiting import. Collection after job exit left 29 intact and current items. |
+| 30 Dec, accuracy worker | Wanted a cross-study analysis on a private copy without opening the other graph. | Ten supplied exports and 20 unchanged operations supported four new steps. Traced and checked all seven outputs. |
+| 30 Dec, flight worker | Wanted small controls linked to the remote library and a separate predictions view. | The local driver and nine controls worked. Existing large analyses remained unchanged. |
+| 30 Dec, accuracy timing worker | Wanted sample exports on three copies and a record of a live build. | Matched 88 files and both samples. Collected the running and final job reports separately. |
+| 30 Dec, large timing worker | Needed distinct allocations and independent device identification for three rotations. | Each pool finished and saved three outputs. The recorded slice ID matched the environment and remained distinct from the physical device. |
+| 30 Dec, accuracy timing worker | Collection caught a failed link despite scheduler completion. The shell trap redirected its own diagnostics. | Kept the original descriptor for errors. Requested recovery of partial outputs, covered by the proposal on failed files. |

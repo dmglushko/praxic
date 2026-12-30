@@ -31,6 +31,14 @@ class AccessCase(StudyCase):
 
 
 class Names(AccessCase):
+    def test_check_counts_names_and_verify_counts_unique_content(self):
+        self.study.value("first", 7)
+        self.study.value("second", 7)
+        self.assertEqual(self.report("check")["counts"], {"current": 2})
+        self.assertEqual(self.report("verify")["checked"], 1)
+        self.assertIn("2 data names", self.cli("check"))
+        self.assertIn("1 distinct stored copy", self.cli("verify"))
+
     def test_check_compares_the_written_claim_text_even_with_a_lean_statement(self):
         s = self.study
         s.claim("fact", "One is positive.", lean="0 < 1")

@@ -105,14 +105,14 @@ reruns unless the program actually cares about the name:
   capture secrets**). Installed libraries and absolute paths are not tracked
   and appear under `environment_not_declared` in traces.
 - **Resources:** reserve with `-r cores=`, `memory=` (MiB), `gpus=`, `nodes=`,
-  `ranks=` (per node), and `seconds=` (default 3600). `-r cores=threads` reads
+  `ranks=` (per node), and `seconds=` (timeout, default 3600). `-r cores=threads` reads
   a whole number from an input. Changing `cores`, `gpus`, `nodes`, or `ranks`
   invalidates results because the program can observe them; memory and time
   limits do not. Among ready operations workers prefer longer limits, then
   larger requests. Ties follow readiness, then target order. In mixed pools
   GPU work takes priority over CPU work another kind can run. Small additions
   can delay a wide request indefinitely. Pause additions to let cores free up.
-  Local runs share GPUs offered through
+  Local commands see only their assigned CPUs. Runs share GPUs offered through
   `CUDA_VISIBLE_DEVICES` across studies. CPU work continues when GPUs are busy.
 - **MPI:** several ranks start through `srun` on Slurm. On one machine without
   Slurm they need `mpiexec` and `taskset` on the search path. Let one rank
@@ -154,7 +154,8 @@ An operation name selects all its outputs. For a single file or one side of a
 comparison, choose one if there are several. Data names take precedence.
 Use explicit data names to drop bytes or withdraw or restore data.
 
-- `praxic check [NAMES...]` checks collected results. Exit 0 means all are
+- `praxic verify` checks distinct stored copies and looks for missing sources.
+  `praxic check [NAMES...]` counts data names. Exit 0 means all are
   `current` or `assumed` (a claim without support). Exit 1 means at least
   one is missing, withdrawn, unsupported, waiting on inputs, out of date,
   needs review or has no result (`failed`, `blocked` or `not run`).
@@ -302,7 +303,8 @@ job fits four independent one-core operations of 2048 MiB each.
 
 Real submission collects first and may skip or refuse work. It reserves
 operations before calling Slurm. Save the ID for `praxic --json collect POOL`.
-Workers stop one minute before walltime. Spares stay for compatible work
+Workers stop one minute before walltime, even during a longer command.
+Spares stay for compatible work
 in case another worker dies, at the cost of the allocation. Three vanished
 workers fail an operation. Clean stops do not count. Jobs use `--no-requeue`
 and wait up to five seconds for startup files. After a lost worker, collect

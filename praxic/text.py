@@ -91,10 +91,11 @@ def _blocked(attempt):
 
 
 def check(r, *, limit=None):
+    total = sum(r["counts"].values())
     counts = ", ".join(f"{n} {state if state != NOT_RUN else 'without a collected result'}"
                        for state, n in sorted(r["counts"].items()))
     yield "All results are up to date." if r["current"] else "Not everything is up to date."
-    yield counts or "The study is empty."
+    yield f"Checked {total} data {'name' if total == 1 else 'names'} ({counts})." if total else "The study is empty."
     yield from _problems(r["problems"])
     yield from _attempts(r, limit)
 
@@ -418,6 +419,8 @@ def compare(r):
 
 
 def verify(r):
+    count = r["checked"]
+    yield f"Checked {count} distinct stored {'copy' if count == 1 else 'copies'}."
     if r["missing_sources"]:
         yield "Missing source files"
         yield from (f"  {name}: {path}" for name, path in r["missing_sources"].items())
@@ -425,9 +428,7 @@ def verify(r):
     if not r["intact"]:
         yield "Some stored copies are damaged. Delete them and run again:"
     elif r["complete"]:
-        yield f"All {r['checked']} stored copies are intact. Source files are present."
-    else:
-        yield f"Checked {r['checked']} stored copies."
+        yield "All stored copies are intact. Source files are present."
     yield from (f"  {d['data']}: {d['copy']}" for d in r["damaged"])
     if r["deleted"]:
         yield f"No bytes kept for {', '.join(r['deleted'])}"
