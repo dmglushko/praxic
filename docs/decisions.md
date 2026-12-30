@@ -233,8 +233,8 @@ go so a collector cannot remove its batch before the first heartbeat.
 An uncertain submission holds its reservation until Slurm or the researcher
 confirms the outcome, as described in the workflow manager's R31. Refuse overlapping
 batches before importing either. Picking the latest result
-would still hide a repeat. Reconsider if we need concurrent submissions to a
-single study from several login hosts.
+would still hide a repeat. Since [R65](#r65-several-machines-change-a-study-through-numbered-files-2026-12-30)
+this also holds between login hosts.
 
 ### Manage a local run on the host that started it (2026-12-29)
 
@@ -242,9 +242,9 @@ A login node archived an idle local pool on a compute node because it
 could not see the process. Stop before changing a study with a visible
 local run elsewhere. Name its host and allow recovery of one pool with
 `--confirm-ended`. Use a heartbeat for progress only. A timeout cannot
-prove that a process has stopped. Open both databases read-only for
-`status` so even the digest cache stays untouched. Revisit with host
-coordination across all writers.
+prove that a process has stopped. Open the study read-only for
+`status` so even the digest cache stays untouched. Since R65 such a run
+only holds its own operations, and the rest of the study can change.
 
 ### Publish ownership with the work (2026-12-30)
 
@@ -253,8 +253,7 @@ and archive an idle worker's pool. Put the process identity in the manifest.
 Refuse changes if neither scheduler nor process ownership is visible. An
 empty directory cannot prove death. Require complete option names because
 `--c` once authorized `--confirm-ended`. Keep the low-level graph out of
-active pool edits and stop read-only edits before storing bytes. Revisit
-when host coordination also covers separate process namespaces.
+active pool edits and stop read-only edits before storing bytes.
 
 ### Keep the names of active pools outside the listing (2026-12-30)
 
@@ -266,7 +265,7 @@ manifests and adopt them on the next batch change. A directory link
 count lagged after a real cluster archive and cannot establish membership.
 At handover, a first listing cannot prove the absence of an older pool
 with no saved ID. Close and collect by receipt on the original version.
-Revisit with coordination across hosts. No worker setting changes.
+No worker setting changes.
 
 A duplicate pool moved aside for inspection still held its reservation.
 After the user confirms the moved ID, check for live jobs and probe the
@@ -306,7 +305,7 @@ Derive these totals when reading reports so they work on old archives too.
 
 Two collectors in terminal sessions died with the agent that started
 them. Finished work waited two and a half hours. Show how to start a
-service on the writer host and poll the named pool to completion.
+service and poll the named pool to completion.
 The host already manages service lifetime, logs and logout policy.
 Revisit a Praxic supervisor if sites without a service manager need it.
 
@@ -415,6 +414,8 @@ Format 11 (2026-12-30) adds the [state of the pools](../praxic/workflow/decision
 Formats 9 and 10 can be read, and the first change upgrades them. A study with
 open pools or unread failures of an earlier version refuses that change, because
 only the version that wrote them can read them.
+
+Format 12 (2026-12-30) is [R65](#r65-several-machines-change-a-study-through-numbered-files-2026-12-30).
 
 ## R37. Leave bare names free for a program's directories (2026-12-28)
 
@@ -691,6 +692,46 @@ The researcher found some planned promises too small and not general.
 
 Look at the wording again once each has been built or tried.
 
+## R65. Several machines change a study through numbered files (2026-12-30)
+
+A cluster granted the same file lock on two nodes, so two agents could damage
+the SQLite file of a study. We wanted several agents on different machines
+(the planned promise `safe-together`) without a server.
+
+Each change is now a file with the next number, created with a hard link. If two machines
+link the same number, one succeeds, and the other one worked on an older state. It starts
+again or is refused. Nobody shares a SQLite file any more. How it works and
+what follows is in the [graph architecture](../praxic/graph/architecture.md#changes-from-several-machines).
+
+- **Hard links**, because that is the guarantee that workers already use for claims
+  and results, and NFS and Lustre give it. Files without them are refused. A new
+  directory also elects one winner, but it would exist before its contents.
+- **A late machine is refused by the number, not by the time.** So a machine that slept
+  for a day cannot undo anything, and clocks do not matter.
+- **Pools and stored copies need a claim.** Moving a file cannot be refused afterwards, so one
+  process does this at a time. If its machine is lost, waiting forever and
+  damaging the work of a slow machine are the only choices Praxic has by itself. So a person
+  confirms with `take-over`. After a wrong confirmation, the records stay
+  right, and at most one file step of the late process still happens.
+- **A local run elsewhere holds only its operations.** It used to stop all changes.
+
+It costs two disk flushes per change. Single changes take as long as before. A `run` takes about
+0.1 seconds more, and a `collect` with nothing to do 0.015 instead of 0.0003.
+
+We rejected:
+
+- **SQLite's own locks, or a lock file around SQLite.** A lost holder leaves a journal that any
+  reader rolls back, a slow one writes on after someone took over, and another machine can
+  read half of a write from its cache.
+- **One host that may write.** It keeps agents and running jobs elsewhere from saving anything,
+  and moving the right to write has the same problem of a lost host.
+- **Leases that expire.** A suspended machine does not notice that its lease ended.
+- **A server or a queue of requests.** Someone has to keep it running, and many clusters forbid that.
+
+Look at this again if [`tests/two_nodes.py`](../tests/two_nodes.py) fails on a filesystem we need, if
+many machines overtake each other so often that changes are refused, or if one process at a
+time is too few for the pools.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
@@ -741,12 +782,6 @@ Remove an entry when it is decided, and add a decision if it needs one.
   together when either result was reused needs a clear rule. Use `show`
   for both results and `collect ID` for the job history. Revisit when
   repeated timing audits need this comparison in bulk.
-- **Concurrent writers on different hosts** (2026-12-29). A cluster
-  granted the same file locks on two nodes. A visible foreign local run
-  now blocks edits, but other writers can still overlap before publishing
-  anything. The planned promise `safe-together` covers this. Complete protection needs ownership before SQLite opens,
-  recovery after host loss and a way to move copies. Until then make
-  all changes from one host, including submission and collection.
 - **Earlier runs of a result** (2026-12-29). The researcher prefers to defer
   history if it needs a complicated change. Several results can use one
   recipe or even the same run. Archives miss reuse that never started a

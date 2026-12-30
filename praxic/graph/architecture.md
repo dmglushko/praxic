@@ -6,14 +6,17 @@ Praxic work together is on the [project page](../../docs/architecture.md).
 
 | File | Role |
 | --- | --- |
-| `records.py` | The three kinds of records, in memory and in SQLite |
+| `records.py` | The three kinds of records, in memory |
+| `changes.py` | The files that hold them, and which of several machines may add the next |
 | `graph.py` | Declaring, tracing, and whether results are up to date |
 | `links.py` | Which output depends on which input, worked out from rules |
 
 ## Three kinds of records
 
-A study consists of **data**, **operations** and **rules**. `study.db` has one table for
-each. `digests.db` next to it is only a cache for the digests of files.
+A study consists of **data**, **operations** and **rules**. Every process has them in
+a SQLite database of its own in memory, with one table for each. On disk they are
+[a list of changes](#changes-from-several-machines). `digests.json` next to it is only
+a cache for the digests of files.
 
 - **Data** is a name with contents.
 - **An operation** has something it does, inputs and outputs. It is *declared* or it has
@@ -72,11 +75,11 @@ template or one operation:
 | `marked` | 1 if `use` wrote it for an input marked with `irrelevant` |
 
 Declared records, rules and the operations that results came from are held in memory
-and written through to SQLite in the same transaction. Four rules keep memory right:
+and written to the tables in the same transaction. Four rules keep memory right:
 
 - All of it is loaded in one transaction, or loaded again.
-- What decides about a change is read inside `edit`, which locks the database and
-  first takes in what other processes wrote.
+- What decides about a change is read inside `edit`, which first takes in what other
+  processes wrote. If another machine is faster, nothing of the block counts.
 - What a public method returns is a copy.
 - A public method sees one state of the graph from beginning to end. After a long wait,
   such as running commands, it has to ask for a newer one with `refresh(now=True)`.
@@ -114,6 +117,48 @@ input of the operation with the port `parts/NAME`. A rule about `parts/`
 counts for all of them, and one about a single file goes first.
 
 A removed template is only marked. It goes when no operation uses it any more.
+
+## Changes from several machines
+
+`.praxic/changes` has one file per change, `1`, `2`, `3` and so on, with the SQL
+statements of one `edit` block, and now and then a full copy such as `64.db`. No file
+changes after it got its name. The study is the newest copy and the changes after it.
+Nobody opens a SQLite file that another process writes, so SQLite's locks and
+journals do not matter.
+
+Whoever makes a change writes it to a temporary file and links that to the next
+number. **We rely on one thing: of several machines that link the same name, one
+succeeds.** The others worked on an older state, so they start again or raise `Conflict`.
+What follows from this:
+
+- **Two machines start at once.** One gets the number.
+- **A machine is lost** before the link: nothing happened. After it: the change is complete.
+- **A machine sleeps in the middle of a change and wakes later.** Its number is taken.
+  Old files are deleted in ascending order after two newer copies, so if its number was
+  free again, the one before is gone too. It checks that with another link, which the
+  server answers and not its own memory. If the next change names ours, others continued
+  from it and it was saved. If there is no next one, we take ours back. If ours is
+  gone as well, nobody can tell any more, and the error says so.
+- **A block fails on an older state.** The reason may no longer hold, so this counts as a conflict too.
+- **A machine sees new files late.** It reads an older whole state. Its next change
+  gets a number that is taken.
+- **Clocks disagree.** They decide nothing. Each machine only measures its own waits.
+- **The reply to a link is lost.** The change has a random id, so its writer reads the
+  file and finds out whether it is its own.
+- **The filesystem breaks its promise.** Each change names the one before it, so the next one
+  does not fit. Everybody stops with an error. We notice this, but one change is lost.
+
+Processes of one machine also take a file lock, and a long block leaves a note that asks others
+to wait up to 10 seconds. Both only save repeated work.
+
+A method with `@change` can run again after a conflict. So it may only change records and
+files that are harmless to write twice. Statements must do the same on every machine:
+no random values, times or paths computed by SQL. Moving and deleting files needs
+[the claim](../../docs/architecture.md#the-workflow-manager).
+
+A study in format 9 to 11 is read from `study.db` without touching it, also if a
+write was interrupted. The first change saves it as `study-format-N.db` and as `changes/0.db`,
+and leaves a `study.db` that older versions refuse.
 
 ## Runs and states
 

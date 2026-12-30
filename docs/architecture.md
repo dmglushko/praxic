@@ -12,11 +12,12 @@ promise to the other modules lives next to their code, along with their goals
 | `workflow/engine.py` | Workers, and the files of a batch |
 | `workflow/runner.py` | Launch commands and stop them if their worker dies |
 | `workflow/batches.py` | The life of a batch: reservation, collection, archive and reports |
-| `workflow/state.py` | What clients know about pools, in the tables of `study.db` |
+| `workflow/state.py` | What clients know about pools, and which of them may change pools, in the records |
 | `workflow/pools.py` | Decides whether each planned worker is alive, ended or unknown |
 | `workflow/failures.py` | Last collected failures and where their logs are |
 | `workflow/slurm.py` | Starts workers with `sbatch` and finds their jobs again |
 | `lean.py`, `Inspect.lean` | Results into Lean, theorems into the graph |
+| `machine.py` | Which machine and process this is, and what it can know about another |
 | `store.py` | Copies of bytes, named by SHA-256 |
 | `view.py`, `view.html` | The graph as a page |
 | `cli.py`, `text.py` | One command per method, and its short text |
@@ -32,7 +33,7 @@ promise to the other modules lives next to their code, along with their goals
 5. `cli.py` and `view.py` show what the graph says. `lean.py` uses it in proofs, and
    puts the theorems into the graph.
 
-The graph runs nothing, and workers never open the database. `study.py`
+The graph runs nothing, and workers never open the records. `study.py`
 connects the two. They share the stored copies in `store.py`, and the way an input
 of a run is written, `exact` in `graph/records.py`.
 
@@ -66,11 +67,11 @@ with any new setting, so that a worker which would ignore the setting stops.
 A pool's `entries/1`, `entries/2` and so on are write-once hard links.
 Each links the manifest of `additions/POOL.N`, a departure naming one
 Slurm slot, or an empty JSON object that closes admission. Addition
-numbers can skip departures. Under the study lock, a client stages a complete
-batch, reserves its operations in the database and then links the entry. If it
+numbers can skip departures. Under the claim, a client stages a complete
+batch, reserves its operations in the records and then links the entry. If it
 dies before the reservation, the next addition clears the directory. If it
 dies after it, the next client retries the link, or withdraws the batch if a departure
-or close won. Only the submitting host stages additions. Recovery accepts equal
+or close won. Recovery accepts equal
 bytes after a copy loses hard links. If recovery fails, the pool needs attention.
 Other named work and local completion can continue.
 A worker can leave voluntarily only against the prefix it processed.
@@ -138,7 +139,8 @@ This keeps a later start from joining an earlier count during a slow
 result scan. Delayed visibility and shared commands still make these
 operation counts unsuitable for measuring concurrency.
 
-Clients keep what they know about the pools in `study.db`, see `workflow/state.py`:
+Clients keep what they know about the pools in the [records of the study](../praxic/graph/architecture.md#changes-from-several-machines),
+see `workflow/state.py`:
 
 | Table | What it holds |
 | --- | --- |
@@ -146,9 +148,20 @@ Clients keep what they know about the pools in `study.db`, see `workflow/state.p
 | `batch` | The first batch and the additions of a pool, their operations and what was imported so far |
 | `reservation` | The one batch that holds an operation |
 | `failure` | The last collected failure of an operation |
+| `claim` | The one process, on any machine, that may change pools and stored copies now |
 
-On the submitting host, a file lock in the study covers changes to the set of
-batches. Create the folder of a pool first, then its rows, and only then start a
+A change of the records can be refused as a whole, but moving or deleting a file
+cannot be undone. So only the holder of the **claim** does that. Taking it is a change like
+any other, so one machine gets it. Processes of one machine also take a file
+lock first, which lets them wait in turn and proves that a holder who does not
+have the lock is gone. Everyone else needs a person: `take-over` removes
+the claim, and from then on every change of the late holder is refused, because
+its claim is no longer there. It also checks this right before it moves or deletes
+files. `drop` and `clean` mark the claim before they delete, and graph edits
+wait meanwhile, so nobody starts to use a copy that is about to go. An
+edit that began before the mark loses the race for its number and starts again.
+
+Create the folder of a pool first, then its rows, and only then start a
 worker or call Slurm. A folder without rows is harmless. It is only a pool again
 if someone names it in `collect`. The rows go away once the report is
 archived and all its problems were delivered. A collector
@@ -158,23 +171,23 @@ operations it holds are blocked. Explicit confirmation of the missing pool can r
 them after a queue check where available and an exclusive probe of the missing directory.
 No result or archive is synthesized. Workers never open the database.
 
-A submitter records its host, PID and start time before releasing the study lock.
+A submitter records its machine, PID and start time before it gives the claim back.
 While it waits for Slurm, collectors may import results but cannot recover
 IDs or archive that batch. Once that process is gone, any client here can take over.
 From another host nobody can tell, so only slots with known jobs count as clear there. A local launcher
-publishes the same facts in the manifest and the database,
-and reacquires the lock to mark the run `ended` and import. If import
+publishes the same facts in the manifest and the records,
+and takes the claim again to mark the run `ended` and import. If import
 fails, the same process can collect again. A runner still cleaning up after a dead
 worker keeps the batch active. Collection checks again after up to 250 ms.
 An exited process on this host no longer owns its batch, even before its
 parent reaps it or after the kernel reuses its PID. A local run on another
-host blocks edits and batch changes until it is archived
-or a caller explicitly confirms the pool ended. An empty listing cannot
+machine keeps its own operations until it is archived
+or a caller explicitly confirms the pool ended. Host names can repeat, so a machine
+is recognized by the boot of its kernel, and a container by its process namespace. An empty listing cannot
 establish that a local pool ended.
 The modification time of a remote heartbeat informs progress only. It
-cannot justify archiving a pool. This check cannot serialize writers on
-different hosts that have yet to publish their presence.
-Workers never need this lock. The graph, the failures, the cumulative
+cannot justify archiving a pool.
+Workers never need the claim. The graph, the failures, the cumulative
 report and the released operations of a batch change in one transaction.
 Twins are released with the command that supplied them.
 Later polls skip released names at import and merge their saved outcomes

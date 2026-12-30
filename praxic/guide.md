@@ -64,6 +64,10 @@ with praxic.open_study(".", create=True) as study:
     print(study.plan("solution-4"))
 ```
 
+If another machine changes the study before such a block ends, the block raises
+`praxic.Conflict` and saves nothing. Run it again on the new state. Single calls
+and commands do that by themselves.
+
 ### How inputs and outputs are passed
 
 Outputs (`{name}`) are always files. Every input in a command must say whether
@@ -333,10 +337,9 @@ and resubmit unfinished targets.
   what every worker is doing. Poll until the batch ends. Finished results are kept.
 - A damaged result file is reported as a failure and stays in the archive.
   Close and collect the pool, then rerun that operation.
-- Compute nodes need the same shared path. **Change a study from one host at
-  a time.** Locks may be local. Manage a `run` on the host that started it,
-  even inside an allocation. Elsewhere use `status` or
-  `praxic.open_study(".", read_only=True)`. Remote progress can lag.
+- Compute nodes need the same shared path. Agents on several login or compute
+  nodes can [change one study together](#several-machines). Manage a `run` on the host
+  that started it, even inside an allocation. Remote progress can lag.
 - `running: true` includes workers whose end is unknown. Check `warnings`
   and Slurm `workers[].lifetime`. Each job needs a terminal scheduler state
   or a single-use worker exit. A live process or active scheduler state
@@ -434,7 +437,7 @@ terminal. In Python, use `study.submit(..., idle_seconds=120)["pool"]`,
 ### Keep a pool or collector running after an agent exits
 
 A session can take `tmux` and `nohup` with it. Where user services are
-available, save this as `collect.py` on the same host. Adjust the names.
+available, save this as `collect.py`. Adjust the names.
 
 ```python
 import sys, time, praxic
@@ -499,12 +502,12 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
 
 ## Storage
 
-`.praxic/` stores `study.db` and content-addressed `blobs/`.
+`.praxic/` stores the records in `changes/` and content-addressed `blobs/`.
 - `praxic drop NAME...` deletes result bytes while keeping their graph nodes;
   `praxic clean` removes unreferenced earlier runs. Finish collecting all
   batches before `drop` or `clean`.
 - In Python, finish `with study.edit():` before calling `run`, `submit`, `add`,
-  `close_pool`, `collect`, `cancel`, `clean`, or `drop`, because a database rollback cannot
+  `close_pool`, `collect`, `cancel`, `clean`, or `drop`, because leaving the block cannot
   undo filesystem changes or cluster jobs.
 - `praxic path NAME` prints a checked file path. Python returns a string.
   Use `open(study.path(name))` or `pathlib.Path(study.path(name))`.
@@ -514,6 +517,28 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
   JSON `files` and `digests` map data names to filenames and expected
   SHA-256 hashes of the exported bytes. `--check`
   (`check=True`) verifies without writing. Matching files can still be stale.
+
+## Several machines
+
+Agents on different machines can change a study at the same time if they reach it
+over a shared filesystem with hard links, such as NFS or Lustre.
+
+- A change that another machine overtook is made again on the new state, or refused
+  as a whole. Only `with study.edit():` blocks need your help: catch
+  `praxic.Conflict` and run the block again.
+- One process at a time changes pools and stored copies (`run`, `submit`, `add`,
+  `collect`, `cancel`, `drop` and `clean`). Others get `Busy` with its host and PID
+  after a short wait. Try again. Commands of a `run` do not hold this up.
+- If that process or its machine is gone, `Busy` stays. Verify that it stopped, for
+  example with `ssh HOST ps -p PID` or because the machine is down. Then use the
+  command from the message, `praxic take-over CLAIM`. If the process still runs, its
+  next change is refused. A process that died on your own machine needs no confirmation.
+- A local `run` elsewhere holds only its own operations. Use other targets, or wait.
+- Your machine can see changes from another one late, on NFS up to about a minute. You then
+  read an older whole state. A change based on it is refused, not mixed in.
+
+Keep `.praxic/changes` complete when you copy or move a study, and copy while nobody
+changes it. Try a new cluster first with `python3 -m tests.two_nodes` from a checkout of Praxic.
 
 ## Hand over and combine
 

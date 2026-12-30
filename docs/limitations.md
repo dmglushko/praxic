@@ -92,34 +92,48 @@ limits on CPUs, memory and concurrent jobs per user.
   point to the original files. Keep those paths when moving a copy.
   Import again for graph changes. Removed names stay here and are listed.
 - **Imported proofs** can only be checked again in their own study.
-- **Use one host for all changes.** Shared filesystems can grant the same
-  lock independently on two hosts. Concurrent writers can damage the study.
-  Praxic refuses edits and batch changes when it sees a local run on another
-  host, but two writers can start before either sees the other. This also
-  applies to two login nodes. Use `status` or open with `read_only=True`
-  elsewhere. Retry after a write if the read fails. Use `open_study` for
-  edits during a run. Manage local pools on the original host and in the
-  same process namespace. Identical host names with different views of
-  running processes can make a live process appear to have exited. If the host is
-  gone, verify that its processes have
-  stopped before using `collect POOL --confirm-ended`.
+- **Sharing a study needs exclusive hard links.** If several machines link the same
+  name, the filesystem must let one succeed. Praxic refuses changes on a filesystem
+  without hard links. If one claims to have them but lets two succeed, Praxic notices
+  it afterwards and stops, and one of the two changes is lost. The protection is tested
+  with simulated machines on one computer. Run
+  [`tests/two_nodes.py`](../tests/two_nodes.py) on two nodes before relying on yours.
+- **Changes from another machine can show up late**, on NFS up to about a minute. Until
+  then you read an older state. Edited source files can look unchanged for as long.
+- **One process at a time changes pools and stored copies**, on all machines together. If its
+  machine is lost, someone has to [confirm that](../praxic/guide.md#several-machines), because nothing
+  tells a lost machine from a slow one. After a wrong confirmation, a process that still runs
+  is refused at its next change, but a file step that it was in the middle of can still
+  happen, such as moving a pool to the archive.
+- **Restarted containers, and machines on a network disk,** look like other machines
+  after a restart. Confirm there too. Virtual machines cloned while running can look like one machine.
+- **A local pool can only be managed where it runs**, on the same machine and in the same process
+  namespace. If that is gone, verify that its processes have stopped
+  before using `collect POOL --confirm-ended`.
+- **A process that sleeps while its change is being saved** may find that others have made so many
+  changes since that it cannot tell whether its own was saved. It says so. Look at the
+  study before you repeat the change.
+- **Copy a study while nobody changes it.** Praxic notices a copy that lacks a change only
+  when it reads or writes the next one.
 
 ## Running work
 
 - **Leaving an agent session** can kill local workers and collectors,
   even in `tmux`. A submitted job may keep running. Use a user service
-  on the writer host where available. Check the service log and the
+  where available. Check the service log and the
   named pool before restarting. Services can stop at logout or shutdown.
 - **Before switching versions**, finish all active batches and collect
   reports with the submitting version. A study from before format 11 with an open pool
   or an unread failure can be read, but refuses every change until then.
   If that version is gone, verify that the pool has stopped, move its folder out of
   `.praxic/batches` and remove `.praxic/active-pools.json` or `.praxic/unreported`.
+- **Stop older versions on other machines before the first change with this one.** That
+  change moves the records of a study in format 9 to 11 to format 12, and older versions
+  refuse it from then on. Praxic sees an older version at work only on the same machine.
 - **A pool that Praxic cannot read** holds up the work it contains, and
   `collect` without a name ends with an error after collecting the others. Wait or
   restore the files. Otherwise verify that it stopped and use
   `collect POOL --set-aside`, which keeps its files.
-- **A local run on another host** stops all changes to the study until it ends.
 - **A job stuck in `COMPLETING`** still counts as running, so even
   `--confirm-ended` waits until Slurm clears it.
 - **A pool folder that you move back or restore** is unknown to the study until
@@ -153,7 +167,7 @@ limits on CPUs, memory and concurrent jobs per user.
   allocation. NFS can cache a missing file for 30 to 60 seconds. Allow
   time for pickup. Additions have worked on a real Slurm cluster. Try
   a small pool on your site before relying on its filesystem.
-- **Slow scheduler polls** can hold the study lock for more than two
+- **Slow scheduler polls** can keep others from changing pools for more than two
   seconds. Another caller can then get `Busy` even for independent work.
   Retry after the poll finishes. Queue inspection and job ID recovery
   share the lock so nobody can archive or replace a batch while the
