@@ -660,9 +660,11 @@ and two new planned promises:
   evidence (matching `bounded-claims` in the graph).
 - **`no-silent-failure`** now refers to a submission rather than a pool, keeping
   the project promise independent of any one execution method.
-- **`discover-outputs`** and **`verify-declared-inputs`** are added as planned
-  project promises, leaving the scheduling and isolation mechanisms open until
-  designed.
+- **`discover-outputs`**, **`verify-declared-inputs`** and **`tagged-data`**
+  are added as planned project promises, leaving the scheduling, isolation and
+  tag-query mechanisms open until designed. Module `Serves` headers list the
+  project promises they serve in one plain list without repeating current vs.
+  planned.
 
 ## R63. Tables show NaN and infinity (2026-12-30)
 

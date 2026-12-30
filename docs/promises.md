@@ -93,7 +93,13 @@ front, and Praxic discovers and records the files it creates or changes.
 strict isolation so that relying on undeclared files or environment settings
 fails instead of silently succeeding. This is not the default.
 
-### Safety and review
+### Views, safety, and review
+
+**tagged-data**: I can tag data in my own terms without affecting results or
+reuse. Queries, views, and actions can select or filter data by combining my
+tags and Praxic's own states with logical operations. I can mark tags as hidden
+by default in views and override that in any query, and any answer with hidden
+items says so.
 
 **losses-are-shown**: If a change would make existing results lose their names, I
 see which ones before it happens.
