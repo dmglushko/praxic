@@ -76,10 +76,25 @@ Someone has to plan again after each decision, and workers cannot:
   a pool of its own.
 - `unattended.Follower` does it on Slurm. Every look takes the study lock,
   collects the pools that work on its targets, plans, and adds what is ready
-  to an open pool or submits a new one. It keeps nothing on disk. A new follower
-  finds the pools in `study.db` by the operations they hold. What failed is not tried again
+  to its own open pool or submits a new one. What failed is not tried again
   until its declaration, inputs or resources change. Work whose jobs ended first gets three
-  allocations.
+  allocations from one process.
+
+Both end with `Study._standing`, which looks at everything above the targets. So a rule
+that failed far above a target makes both unsuccessful, and a restarted
+follower gives the same answer as the first.
+
+A follower has to tell its pools from those of the user, also after a restart. So
+`pool.follower` in `study.db` holds its targets. It adds to these pools
+only and closes them however it ends. Work in any other pool is only waited for, also
+work that is equal to its own under another name.
+
+A failed submission is one of two things. If no job can exist (`slurm.Refused`),
+waiting does not help and the follower ends. Otherwise Slurm may have accepted the
+job. The follower asks for the queue before it submits, so an outage is mostly noticed
+while nothing is reserved. If `sbatch` still fails, the pool keeps its operations, and
+each look asks Slurm for the job by its name. If nothing but such pools is left for ten
+minutes, a person has to decide.
 
 ## The workflow manager
 

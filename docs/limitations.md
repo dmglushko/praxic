@@ -105,12 +105,26 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
   every 30 seconds by default.
 - **You cannot build on a step that nobody chose yet**, because its result has no
   name in the study. Let the rule choose that work too, for example a plot
-  together with the last solve.
+  together with the last solve. After the first run you can build on a step that
+  [always has the same name](../praxic/guide.md#let-results-choose-the-next-steps).
 - **Steps that are no longer chosen stay**, with their results. `check` without names
   counts them as not current until you remove them. Name your targets, or
   follow the suggestion in `status`.
 - **A step belongs to one decision.** Two decisions that want the same work
-  each need their own names for it. The work still runs once.
+  each need their own names for it. The work still runs once, except if a
+  pool of `submit` or `add` and another one start it at the same time.
+- **A circle of decisions** that keeps returning to an earlier choice stops with an
+  error after three repetitions. Let the rule read something that settles.
+- **A restarted `follow` counts lost allocations from zero.** Work that never fits its walltime
+  gets three allocations per start. The suggested service does not start
+  again after `follow` gave up on such work, only after a crash. Give a walltime that fits.
+- **If the connection breaks during `sbatch`**, `follow` cannot tell whether there is a job.
+  It never submits the same work again by itself, and after ten minutes it needs you. See
+  [what to do](../praxic/guide.md#keep-it-going-without-you).
+- **Use one `follow` for the same targets.** Two would share their pools, and the
+  first to finish closes them. The other then submits a new one.
+- **After a kill, also by `systemctl stop`, nobody closes the pools.** Their jobs end by themselves
+  after `--idle-seconds`, or go on once `follow` is started again.
 - **Tried only with a stand-in for Slurm.** Start with a small study on a real cluster.
 
 ## Running work

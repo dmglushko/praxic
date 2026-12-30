@@ -187,9 +187,21 @@ praxic run next-10         # goes on to solve-20, solve-40 and solve-80
 praxic trace solution-40   # shows "chosen by next-20", which rests on refine.py and solution-20
 ```
 
-In Python use `study.template(..., outputs=["next"], chooses="next")`. The same way a rule
-can compare several branches: give it all their scores as inputs and let it name
-only the best one.
+In Python use `study.template(..., outputs=["next"], chooses="next")`.
+
+**To compare branches**, give a rule all their scores as inputs and let it name the
+step for the best one. Always call that step and its output the same, whichever branch wins:
+
+```json
+[{"use": "report", "name": "finish", "inputs": {"solution": "solution-b"}, "outputs": {"report": "best"}}]
+```
+
+`best` then exists after the first run and you can build on it. If another branch wins
+later, `best` is computed again from that one. The same helps at the end of a refinement.
+
+**To start one rule from several cases**, give it a prefix as an input, such as
+`-i 'case:="steep"'`, and put it before every name that it writes (`steep-solve-20`).
+Each name belongs to one decision, so without a prefix the second case is refused.
 
 - **A step** says what `use` needs. `inputs` name data, and `values` are contents,
   like `:=`. Give each step its own `name` and `outputs`, for example with the number of
@@ -198,14 +210,21 @@ only the best one.
   (`"parts/a.csv"`).
 - **If something changes**, the next run asks the rule again. The same
   choice repeats nothing else. Steps that are no longer wanted get the state `no
-  longer chosen`, and what you built on them is `unsupported`. Their results stay
-  until you `remove STEP --cascade`. To keep a step whatever the
+  longer chosen`, and what you built on them is `unsupported`. This includes the
+  `values` of such a step. Their results stay until you `remove STEP --cascade`, and are
+  used again if the rule comes back to them. To keep a step whatever the
   rule says, declare it yourself with the same `use`.
+- **`run` without names** leaves out steps that are no longer chosen. If a result of yours
+  still rests on one, it says which and exits `1`.
 - **`plan`** lists steps under "Waits for a decision" while a new decision could
   still drop them. They do not run before that.
 - **If a rule fails**, its log is in the report like for any command, and other branches
   go on. If it writes something that Praxic cannot declare, no step of it is
-  declared, and the decision is `not followed` until you fix the rule.
+  declared, and the decision is `not followed` until you fix the rule. The run exits `1`,
+  also if you only named a later result.
+- **A rule cannot change what it rests on**, such as its own step or the result it read.
+  It also cannot take an output with a result away from a step. Give the changed step a new
+  name for that.
 - **A search that never ends** stops after 100 steps from one decision that you declared.
   Declare the template again with `--limit 500` to allow more, then run again.
 
@@ -221,25 +240,47 @@ praxic follow next-10 --cores 4 --minutes 120 --partition compute
 It is a small process on the host where you would call `submit`. It looks every 30
 seconds (`--every`), gives new steps to jobs that are still there, submits new jobs
 otherwise, and ends when nothing is left to do. The jobs wait two minutes for new
-steps (`--idle-seconds`), and you pay for that. Exit `0` means that everything you
-named is up to date.
+steps (`--idle-seconds`), and you pay for that.
+
+| Exit | Meaning | What to do |
+| --- | --- | --- |
+| `0` | Everything you named is up to date | |
+| `1` | It ended without that. Something failed, was dropped, needs your review or may still be running | Read the report |
+| `2` | It was refused or gave up, for example because Slurm did not answer for ten minutes | Fix it if needed and start it again |
 
 If it dies, the jobs finish the work they have and nothing is lost. Start the
-same command again and it takes over the same jobs. A user service does this for you and
-outlives your session:
+same command again and it takes over the same jobs. A user service does this for you:
 
 ```bash
 systemd-run --user --unit=refine --working-directory="$PWD" --setenv=PATH \
-    -p Restart=on-abnormal "$(command -v praxic)" follow next-10 --cores 4
+    -p Restart=on-failure -p RestartPreventExitStatus=1 -p RestartSec=60 \
+    -p StartLimitIntervalSec=30min -p StartLimitBurst=5 \
+    "$(command -v praxic)" follow next-10 --cores 4
 journalctl --user -u refine
 ```
 
-Failed work is not tried again until you change it or `submit` it yourself. Work whose jobs
-ended first, for example at walltime, gets three allocations. After `praxic cancel POOL` the
-follower stops too. It also gives up if it cannot reach Slurm or the study for ten
-minutes, so look at the service log now and then. For a local run, let the service execute
+It starts again after a crash or exit `2`, but not if it is refused five times in a row.
+**It ends when you log out** unless `loginctl show-user "$USER" -p Linger` says `yes`. Turn
+that on with `loginctl enable-linger`. If your site does not allow it, ask the administrators.
+
+- **Failed work** is not tried again until you change it or `submit` it yourself. Work whose jobs
+  ended first, for example at walltime, gets three allocations. A restarted follower counts
+  from zero.
+- **A step too large for the job options** counts as failed. The others go on.
+- **Your own pools stay yours.** `follow` waits for work that you submitted, but adds
+  nothing to those pools and does not close them. It closes its own when it ends.
+- **If Slurm does not answer**, it says `Waiting` and submits nothing until it does.
+- **If `sbatch` itself fails**, a job may exist all the same. Its steps stay reserved, so nothing
+  runs twice, and `follow` keeps looking for the job. If only such steps are left for ten
+  minutes, it exits `1` and names the pool. Look with `squeue`, and if there is no such job,
+  run `praxic collect POOL --confirm-ended` and start again.
+- **If Slurm refuses the job options**, it stops at once with exit `2`.
+- **After `praxic cancel POOL`** the follower stops too.
+
+For a local run, let the service execute
 `sh -c 'praxic collect; praxic run next-10'`, because the first `run` after a crash only
-reports what was interrupted. See [the limits](../docs/limitations.md#results-that-choose-the-next-steps).
+reports what was interrupted. `run` does not wait `--idle-seconds` in a round with a decision.
+See [the limits](../docs/limitations.md#results-that-choose-the-next-steps).
 
 ## Check, trace, and compare
 

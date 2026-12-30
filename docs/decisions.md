@@ -702,7 +702,17 @@ both, and a change to either puts the steps in doubt without anything new. We ch
 - **A limit of 100 steps** per declared decision stops a rule that never ends. It is not part of the
   recipe, so raising it repeats nothing.
 - **Someone has to stay alive**: `run`, or on Slurm a small `follow` process on
-  the submitting host. It keeps no state of its own, so it can be started again.
+  the submitting host. All it has to know is in the study, so it can be started again.
+- **Everything a step brings along rests on the choice**, also the values written in it.
+- **A decision cannot change what it rests on.** We refuse it at once, since the
+  alternative is a study that changes its own reasons without end.
+- **One verdict for `run` and `follow`**, taken from the study and not from what the process
+  saw. A result that rests on a dropped step is not a success, but dropped steps
+  that nobody uses are left out of a `run` without names, as they are leftovers.
+- **`follow` marks its pools.** It must close what it opened, and must not close or
+  fill what a user submitted for something else.
+- **An unclear submission keeps its work reserved** and in the end asks a person. Running
+  twice could cost more than waiting, and only `squeue` can tell.
 
 Rejected:
 
@@ -714,6 +724,8 @@ Rejected:
   equal work is reused under another name anyway.
 - A cron-like mode of `follow` that looks once. It cannot count lost allocations, so work
   that never fits its walltime would be submitted forever.
+- Keeping the count of lost allocations in the study. The service we suggest starts
+  `follow` again only after a crash, and a new start by hand is a wish to try again.
 
 Look at this again if sites do not allow a process on the login node, if the rounds
 of a local `run` waste much time, or when studies can be changed from several hosts.

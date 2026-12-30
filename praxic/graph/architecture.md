@@ -127,9 +127,15 @@ evidence of claims, removal and the check for cycles follow it like an input. Re
 not: a run is about its recipe and inputs, whoever asked for it. So a new decision
 that names the same steps leaves them current without running them.
 
+Values written inside a chosen step rest on the choice as well, although no operation makes
+them. `Graph.step` gives the step for both kinds of data, and `Graph.needs` what they
+follow from. Otherwise such a value used elsewhere would stay current after the step was dropped.
+
 `Links.steps` compares on request, like everything else here. The digest of the
 decision has to be the one that was read, and every step has to be declared as it was
-then. This gives two states:
+then, by this decision or by hand. So a step has one owner at a time. A decision takes over a
+step whose former owner no longer names it, and if that one comes back, its
+steps are declared again. This gives two states:
 
 - `not followed`: the decision is up to date, but its steps are not declared, could
   not be, or were changed or removed since.
@@ -137,7 +143,11 @@ then. This gives two states:
   is itself no longer chosen. What uses such a step is `unsupported`.
 
 While a decision is out of date its steps are `waiting`. Declaring a step by hand
-clears `chosen`, and it stands on its own from then on.
+clears `chosen`, and it stands on its own from then on. A decision that names such a step only
+compares it, and never writes to it.
+
+A decision may not declare anything that it rests on itself. It would change its own
+reason, be asked again and possibly never settle.
 
 ## Runs and states
 
