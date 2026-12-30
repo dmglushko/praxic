@@ -222,6 +222,15 @@ its first request cannot fit. Keep the disk flush for results and omit it
 for claims, which only coordinate live workers. Revisit if the cost of
 retaining idle workers or waiting behind small commands becomes significant.
 
+### Label progress sampled during a scan (2026-12-30)
+
+A slow poll showed 38 running operations on 16 cores. Execution records
+showed a peak of 16. List claims for the whole pool before reading
+results so the next start on a core cannot enter the count during that
+read. Mark live status as sampled. Locking out workers for the scan
+would stall execution and still leave remote visibility delays. Revisit
+if a caller needs exact utilization before results are available.
+
 ### Job signals and shared GPUs after review (2026-12-29)
 
 Commands trapping TERM can exit normally with an error or missing output.

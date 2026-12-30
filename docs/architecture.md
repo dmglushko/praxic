@@ -133,6 +133,10 @@ one manifest and one listing of results per selected batch. The graph binds
 them in one transaction. When two results fit equally well the later graph
 record wins, even on a repeated poll of an older batch. Status reads the
 same publications and worker claims without importing or querying Slurm.
+Both readers list claims across a pool before reading its first result.
+This keeps a later start from joining an earlier count during a slow
+result scan. Delayed visibility and shared commands still make these
+operation counts unsuitable for measuring concurrency.
 
 On the submitting host, a file lock in the study covers changes to the set of
 batches. Under that lock, clients combine visible manifests with the IDs
@@ -173,6 +177,8 @@ For Slurm, format 6 publishes a capacity per planned job in `capacity.json`
 before the manifest. This fixes the slot count even if `jobs.json` lags.
 New slots record `requeue: false` and `exclusive_start: true`. Before
 registering, the worker claims `started-N` with a single `os.mkdir`.
+The new script argument `--claim-slot` stops workers that lack this
+guard. The capacity field describes the script for collectors.
 Only an existing marker proves a replay. Conflicting registrations
 prevent additions and count as a pool failure even if all outputs exist.
 The heartbeat carries the slot, so a job can start

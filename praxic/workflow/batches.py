@@ -158,9 +158,10 @@ class Batches:
                 rows = view.rows
                 if rows:
                     pools[batch.name]["workers"] = rows
+                claims = _claims(parts, active)
                 for folder, manifest in parts.items():
                     results = engine.results(folder, manifest)
-                    states = _operations(folder, manifest, results, active, batch)
+                    states = _operations(folder, manifest, results, active, batch, claims[folder])
                     progress[folder.name] = states
                     # A published result can still await import. Once released
                     # the same name can already be in progress in a later batch.
@@ -672,18 +673,25 @@ def _notices(reports, problems):
     return notices
 
 
-def _operations(batch, manifest, results, active, pool):
+def _claims(parts, active):
+    # Take the whole pool's claim lists before reading the first result.
+    # Otherwise one worker finishing a command and starting an addition
+    # during the scan can make both look active at once.
+    return {folder: os.listdir(folder / "claims") if active else [] for folder in parts}
+
+
+def _operations(batch, manifest, results, active, pool, claim_names):
     states = {}
     claims = set()
     if active and len(results) < len(manifest["tasks"]):
         finished = {i for i, name in enumerate(manifest["tasks"]) if name in results}
-        for path in (batch / "claims").iterdir():
-            index, _, attempt = path.name.partition(".")
+        for claim in claim_names:
+            index, _, attempt = claim.partition(".")
             if not index.isdigit() or not attempt.isdigit():
                 continue
             if int(index) in finished:
                 continue
-            worker = engine._heartbeat(pool, path, snapshot=True)
+            worker = engine._heartbeat(pool, batch / "claims" / claim, snapshot=True)
             if worker and not worker.get("left") and (
                 worker["host"] != platform.node() or engine._alive_here(worker)
             ):
@@ -790,14 +798,15 @@ def _reserved(batch, manifest):
 
 
 def _pool_report(pool, parts, bring_in, running, *, release=True):
-    report = _report(pool, pool, parts[pool], bring_in, running, release)
+    claims = _claims(parts, running)
+    report = _report(pool, pool, parts[pool], bring_in, running, release, claims[pool])
     report.update(_state(pool, parts), pool=pool.name)
     if not running:
         report["closed"] = True
     for folder, manifest in parts.items():
         if folder == pool:
             continue
-        part = _report(pool, folder, manifest, bring_in, running, release)
+        part = _report(pool, folder, manifest, bring_in, running, release, claims[folder])
         part.update(pool=pool.name, directory=f"additions/{folder.name}")
         report.setdefault("additions", {})[folder.name] = part
         if "warnings" in part:
@@ -808,7 +817,7 @@ def _pool_report(pool, parts, bring_in, running, *, release=True):
     return report
 
 
-def _report(pool, batch, manifest, bring_in, running, release):
+def _report(pool, batch, manifest, bring_in, running, release, claims):
     previous = _imported(batch)
     done = _released(previous)
     previous.pop("released", None)
@@ -820,7 +829,7 @@ def _report(pool, batch, manifest, bring_in, running, release):
     # operation again, even if a later edit makes the old run fit better.
     pending = [n for n in manifest["order"] if n not in done]
     report = bring_in(batch, {**manifest, "order": pending}, results)
-    report["operations"] = _operations(batch, manifest, results, running, pool)
+    report["operations"] = _operations(batch, manifest, results, running, pool, claims)
     if done:
         for name in done:
             report["operations"][name] = previous["operations"][name]

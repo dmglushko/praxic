@@ -10,6 +10,43 @@ from tests.workflow.helpers import SlurmCase
 
 
 class Observation(SlurmCase):
+    def test_a_scan_does_not_count_successive_uses_of_one_core_as_simultaneous(self):
+        s = self.study
+        gate, entered = self.root / "gate", self.root / "entered"
+        os.mkfifo(gate)
+        fd = os.open(gate, os.O_RDWR | os.O_NONBLOCK)
+        self.addCleanup(os.close, fd)
+        self.commands(f"touch {entered}-{{n:value}}; read x < {gate}; echo ok > {{o}}", 2)
+        worker = self.start("run", "w0", "--cores", "1")
+        self.wait_for((self.root / "entered-0").exists)
+        pool, = s.batches.active()
+        added = s.add(pool.name, "w1")["batch"]
+        s.close_pool(pool.name)
+        read = engine.results
+
+        def transition(folder, manifest):
+            results = read(folder, manifest)
+            if folder == pool:
+                # The worker finishes the first command and starts the addition
+                # while the client is still reading the first batch.
+                os.write(fd, b"go\n")
+                self.wait_for((self.root / "entered-1").exists)
+            return results
+
+        try:
+            with patch.object(engine, "results", transition):
+                status = s.status()
+            states = status["operations"]
+            self.assertEqual((states[pool.name]["w0"], states[added]["w1"]), ("running", "queued"))
+            self.assertIn("sampled", str(status["warnings"]))
+            self.assertIn("simultaneous", text.render("status", status))
+            self.assertEqual(s.status()["operations"][added]["w1"], "running")
+        finally:
+            os.write(fd, b"go\ngo\n")
+            _, stderr = worker.communicate(timeout=10)
+        self.assertEqual(worker.returncode, 0, stderr)
+        self.assertNotIn("warnings", s.status())
+
     def test_show_labels_assigned_cpu_ids_without_changing_json(self):
         self.commands("touch {o}", 1)
         self.study.run("o0", cores=1)

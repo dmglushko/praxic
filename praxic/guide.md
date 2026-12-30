@@ -305,8 +305,8 @@ After preemption or node failure, collect and resubmit unfinished targets.
   shared a single-use slot, check the logs before using timings. Exit `1` means
   running or unsuccessful, `2` a command error. While running, `unfinished`
   includes queued and running steps. Check `succeeded` even if Slurm says `COMPLETED`.
-- `praxic --json status` reads files only. It reports each local or Slurm
-  operation as `queued`, `running`, `finished`, `failed`, `blocked` or `unfinished`.
+- `praxic --json status` samples files. Its counts can span several moments.
+  For concurrency, compare `run.started` and `run.seconds` on the same host.
   `collect` also asks Slurm and imports finished results. If a job failed
   before a command started, check `job_outcomes` and `unfinished` even when
   `failed` is empty.

@@ -1531,6 +1531,9 @@ class Study(Graph):
                 steps.append("Retry status when all pool files are visible")
         elif running:
             steps.append("praxic collect")
+        if any(info["running"] for info in pools.values()):
+            warnings.append("Operation states are sampled during a scan. Running counts can exceed the core count. "
+                            "Use run.started and run.seconds to check simultaneous use.")
         proofs = {}  # what a run cannot bring up to date
         for name, entry in check["problems"].items():
             op = self.producer(name)
