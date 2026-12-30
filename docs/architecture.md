@@ -12,6 +12,7 @@ promise to the other modules lives next to their code, along with their goals
 | `workflow/engine.py` | Workers, and the files of a batch |
 | `workflow/runner.py` | Launch commands and stop them if their worker dies |
 | `workflow/batches.py` | The life of a batch: reservation, collection, archive and reports |
+| `workflow/supplies.py` | What a batch gets from operations that another batch computes |
 | `workflow/state.py` | What clients know about pools, in the tables of `study.db` |
 | `workflow/pools.py` | Decides whether each planned worker is alive, ended or unknown |
 | `workflow/failures.py` | Last collected failures and where their logs are |
@@ -59,6 +60,31 @@ Each directory under `.praxic/batches` is a pool and its first batch.
 A batch holds the commands and one file per claim and result. Workers
 create these files with a hard link, which is atomic and also works on
 network filesystems. They never open the database.
+
+### Waiting for another batch
+
+`Study._tasks` leaves out operations that another batch holds. `Batches.join`
+checks that their recipe, inputs and parents there are what the graph asks for now, and
+puts those whose outputs are needed under `awaits` in the new manifest. To the
+commands of a batch, an awaited operation looks like one of its own.
+
+A worker reads the results of the other batch, in `batches` or `history`, and writes
+what it got to `supplies/N` once. All workers use that value, and readers take from it why
+something was blocked. It gives up only when the other pool has provably ended by the
+same test that collection uses and an exclusive probe found no result.
+
+`supplies/N.1`, `N.2` and so on say where to look instead. A client writes the next one
+at the end of any batch change if the operation is now held by another batch, or if
+the graph has a fitting value. This is derived from the present state, so the next
+client makes up for one that died. The value that was used is in the recorded run, so the graph
+decides whether the result is current, however it got there. Collection imports what a batch
+used before the batch itself, without releasing anything in the other pool.
+
+The manifest of a Slurm pool lists under `after` the pools whose jobs hold back its own.
+Before new work is registered, a search through these and all open waits makes sure
+that no job starts only after work which waits for it.
+
+### Files of a pool
 
 The manifest stores a batch format, separate from the study format. Raise it
 with any new setting, so that a worker which would ignore the setting stops.

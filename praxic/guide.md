@@ -386,7 +386,7 @@ minutes=5)])`.
   commas, pass a JSON object instead. Keep `--fresh` and `--idle-seconds`
   outside. Each command must fit a single job.
 - A GPU job can spend its entire allocation waiting for a mesh. To avoid
-  that cost, finish and collect the mesh before submitting the solve.
+  that cost, submit the solve separately. Its job then waits in the queue.
   In mixed pools a ready GPU command can take priority for cores, memory
   and whole-job use. This only defers CPU work another live kind can run.
   With zero idle time GPU jobs can leave when CPU workers cover all remaining
@@ -394,6 +394,44 @@ minutes=5)])`.
 - Check `workers` and `waiting` in collection or under `pools[POOL]` in
   JSON status. Kinds follow request order. If submission stops halfway,
   collect the pool and resolve any uncertain reply before retrying.
+
+### Start the next step before its inputs exist
+
+You can `run`, `submit` or `add` work whose inputs another run or pool still
+computes. It becomes a new batch that waits for them:
+
+```bash
+praxic submit mesh                 # a long job
+praxic submit solution             # needs mesh, and starts nothing twice
+praxic --json show solution        # pending.waiting says what it waits for
+praxic --json collect "$POOL"      # the pool of solution. See awaits and blocked
+```
+
+The second report lists the operation and its batch under `awaits`.
+
+- **When the input arrives**, the waiting workers take it without a client.
+  You can collect the batches in any order. Collecting the solution also imports
+  the mesh it used.
+- **If the input fails**, is cancelled or loses all its workers, what needs it is
+  `blocked`, `collect` gives the reason under `awaits` and exits with `1`.
+  Correct the input and submit the last target again.
+- **A correction can still arrive in time.** If the waiting batch has not given
+  up, for example because its job is still in the Slurm queue, submit the target again.
+  Only the corrected input runs, and `elsewhere` names the batch that will use it.
+  `run` then exits with `1`, because your target is not done yet.
+- **If you change an input** after its run began, work that waits for it still uses
+  the old value unless a newer run takes over first. `check` then says that the
+  result is not current. New work on the changed input is refused until the old
+  run ends or you cancel it.
+- An input that has a usable result is not waited for, even if somebody repeats
+  it with `--fresh`. A warning says so.
+- **Slurm jobs** that could do nothing yet stay in the queue with
+  `--dependency=afterany` on the jobs they need, so that waiting costs no
+  allocation. If that pool has an idle time, they only wait for its jobs to start. See the
+  condition with `submit --dry-run`, or pass your own, such as
+  `--extra=--dependency=singleton`. A job that also has other work, or
+  that needs a local run, starts at once and waits inside its walltime.
+- A local `run` waits in the foreground and says for what. Interrupt it as usual.
 
 ### Give a running pool more work
 
@@ -421,8 +459,9 @@ terminal. In Python, use `study.submit(..., idle_seconds=120)["pool"]`,
   You pay for GPUs through CPU-only work and the wait. Use zero to allow
   early departures. Walltime still applies. Network filesystems can delay
   pickup by 30 to 60 seconds, so avoid short waits.
-- **Collect a parent before adding its child.** Once you have collected an
-  operation, you can also correct its input and add it again while others run.
+- You can add a child [before its parent finishes](#start-the-next-step-before-its-inputs-exist).
+  Once you have collected an operation, you can also correct its input and add
+  it again while others run.
 - `add` answers `already queued` for a repeated request and `current` if
   nothing needs running. Each operation must fit a live or pending job.
   Retry if a worker left during admission.

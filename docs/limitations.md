@@ -139,9 +139,19 @@ limits on CPUs, memory and concurrent jobs per user.
   reported for a minute, another one takes over its command. Both can then run at
   once. Only one result counts, but a command that also writes outside its run
   directory may do so twice. Declare those files as outputs instead.
-- **An addition cannot wait for an unfinished parent in another batch.**
-  Wait for the parent to finish, then collect it. Other operations in
-  that batch can keep running while you correct it or add a child.
+- **Work that waits for another pool** has these limits:
+  - A Slurm job waits for all jobs of that pool, not only for the operation it
+    needs. If other work there takes long, use `add` on that pool instead, or pass your own
+    `--extra=--dependency=...`.
+  - A job that has started waits inside its walltime. If that runs out, collect
+    and submit again. This happens after a local run, or if a correction is submitted
+    once the job no longer waits in the queue.
+  - If you change an operation while an earlier version of it runs, you cannot start
+    work on the new version. Cancel the old one or wait for it.
+  - `add` refuses work that would keep jobs waiting for each other, because the jobs of
+    another pool start only after this pool. Use `submit` for it.
+  - If a scheduler or host cannot say whether the other pool ended, the wait goes on,
+    and `status` shows for what. Collect that pool to resolve it.
 - **Damaged results** can still be repaired while workers are live.
   Close the pool and collect after the workers leave to release the affected
   names. A damaged admission record needs inspection. Keep a copy and

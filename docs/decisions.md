@@ -680,6 +680,42 @@ writing it as a string, which would look like text from the result.
 This is about a file format, not a reason to doubt an answer, so the user agreed to
 take it out of `doubts-are-shown`. Its tests are now unit tests.
 
+## R64. Work waits for an operation, not for one attempt (2026-12-30)
+
+Agents know the next solve while the mesh is still computed, and asked twice to
+start it. This is the promise `build-on-unfinished-work`. A new batch now records which
+operations it needs from others. Its workers read the result from the files of the other batch, so
+nobody has to be present. Clients point an open wait at a newer attempt or at a value that the
+graph already has, so a correction is not hidden behind the first failure.
+
+- The graph alone still says what is current, from the inputs a run really used. A wait
+  that got an old value gives a result that is not current. It never needs a special mark.
+- A batch writes down once what it got. Two workers cannot use different versions.
+- A wait gives up when its supplier failed or certainly ended. Waiting for a
+  correction would hold an allocation for something that may never come.
+- An operation stays with the batch that has it. If that batch works on an earlier
+  declaration, new work is refused and told what to cancel or collect.
+- A present result is used even while somebody repeats it, with a warning. The repeat may
+  fail, and nobody should wait for what is already there.
+- Slurm jobs that can do nothing yet wait in the queue for the jobs of the other pool.
+  Starting them at once paid for the wait, and a long mesh could use up their walltime.
+
+We rejected:
+
+- **Keeping the next step as an intention that a client submits later.** It needs
+  somebody to poll, which is the wait we wanted to remove.
+- **Tying the child to one attempt.** It is simpler, but a corrected mesh would not reach
+  a solve that is still in the queue.
+- **Moving the child into the pool of its parent.** Its size, partition and walltime
+  can differ, and local runs and Slurm jobs could not depend on each other.
+- **Letting workers ask the database.** They would need it on every node (R8).
+- **Releasing the waiting job from a worker** with `scontrol`. Not every site allows that from
+  compute nodes, and a failed call would leave the job held forever.
+
+`results-choose-next-steps` can use the same wait for an operation that a choice
+creates later. Look at this again when that is designed, when waiting for whole pools costs
+much time, or when several hosts change a study.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.

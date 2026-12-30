@@ -43,6 +43,10 @@ the same conditions, and a change only repeats the work it affects.
 **run-anywhere**: I describe a step and the resources it needs once. It runs on my
 machine or on a Slurm cluster, and its results join the same record.
 
+**build-on-unfinished-work**: I can start work that needs results still being
+computed. If such a result fails or changes, I see what did not run or is no
+longer current.
+
 **supported-environments**: Praxic runs on Linux machines (laptop, workstation,
 server or WSL) and Linux clusters with Slurm (one or several nodes), with
 Python 3.11 or newer.
@@ -72,10 +76,6 @@ judge it.
 next, and the study continues without me. For every step I can see which result and
 which rule led to it. If that choice no longer holds, what relied on it is no longer
 current.
-
-**build-on-unfinished-work**: I can start work that needs results still being
-computed. If such a result fails or changes, I see what did not run or is no
-longer current.
 
 **safe-together**: Several agents can work on one study from different machines
 without damaging it or losing each other's work. A change that cannot be made
