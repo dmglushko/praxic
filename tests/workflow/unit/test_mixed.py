@@ -29,7 +29,7 @@ echo "$n PENDING" >> queue
 echo "$n"
 """)
         self.script("squeue", f"cat {self.home}/queue")
-        env = patch.dict(os.environ, CUDA_VISIBLE_DEVICES="7")
+        env = patch.dict(os.environ, CUDA_VISIBLE_DEVICES=self.root.name)
         env.start()
         self.addCleanup(env.stop)
 
@@ -98,7 +98,7 @@ done""")
             self.assertEqual(job.wait(10), 0)
         report = self.end(pool)
         self.assertEqual(report["ran"], ["do-mesh", "do-solve", "do-post"])
-        self.assertEqual(self.study.read("post"), b"mesh\n-1\n7\n-1\n")
+        self.assertEqual(self.study.read("post"), f"mesh\n-1\n{self.root.name}\n-1\n".encode())
         self.assertIn("--exclusive", (self.home / "1.args").read_text())
         for flag in ("--account=lab", "--partition=gpu", "--time=5", "--gpus-per-node=1"):
             self.assertIn(flag, (self.home / "2.args").read_text())
@@ -183,7 +183,7 @@ echo 1
             self.assertEqual(job.wait(10), 0)
         self.assertEqual(self.end(retry["pool"])["ran"], ["do-solve", "do-post"])
         self.assertEqual(self.study.run_of("mesh")["id"], mesh)
-        self.assertEqual(self.study.read("post"), b"mesh\n-1\n7\n-1\n")
+        self.assertEqual(self.study.read("post"), f"mesh\n-1\n{self.root.name}\n-1\n".encode())
 
     def test_uncertain_gpu_reply_recovers_slot_before_add(self):
         self.commands("echo {n:value} > {o}", 2, gpus=1)

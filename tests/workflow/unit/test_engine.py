@@ -35,9 +35,9 @@ class Workers(EngineCase):
             self.assertIn("CUDA_VISIBLE_DEVICES=0 praxic run", self.study.run()["failed"]["w0"]["error"])
             os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
             self.assertIn("w0", self.study.run()["failed"])
-            os.environ["CUDA_VISIBLE_DEVICES"] = "2"
+            os.environ["CUDA_VISIBLE_DEVICES"] = self.root.name
             self.assertTrue(self.study.run()["current"])
-            self.assertEqual(self.study.read("o0"), b"2\n")
+            self.assertEqual(self.study.read("o0"), f"{self.root.name}\n".encode())
 
     def test_commands_keep_to_their_cores(self):
         gate = self.root / "gate"
