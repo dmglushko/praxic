@@ -15,14 +15,11 @@ from tests.workflow.helpers import CPU, GPU, SOURCE, MixedCase
 
 
 class Mixed(MixedCase):
-    def end(self, pool):
-        # Jobs that never reached a worker still need a terminal state.
-        self.script("sacct", f"""
-for f in {self.home}/*.args; do
-    id=${{f##*/}}
-    echo "${{id%.args}}|job|COMPLETED"
-done""")
-        return super().end(pool)
+    def setUp(self):
+        super().setUp()
+        env = patch.dict(os.environ, CUDA_VISIBLE_DEVICES=self.root.name)
+        env.start()
+        self.addCleanup(env.stop)
 
     def test_never_started_and_partial_refusal(self):
         self.commands("echo ok > {o}", 1, gpus=1)

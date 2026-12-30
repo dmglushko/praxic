@@ -109,6 +109,10 @@ limits on CPUs, memory and concurrent jobs per user.
   reports with the submitting version. Earlier format 6 jobs may restart.
   Check for a terminal scheduler record. If Slurm forgot
   the job, verify its end independently before using `--confirm-ended`.
+  An open pool from before format 6 blocks all work in the study, even
+  cancelling. Use the version that submitted it. Do not go back
+  to an older version either. It accepts newer pools without a warning and
+  can archive one while its jobs are still running.
 - **Missing pool files** block changes. Wait for visibility or restore
   the complete pool. If two pools claim one operation, verify both
   stopped, inspect the files and move one whole pool outside the study.

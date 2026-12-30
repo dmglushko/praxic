@@ -548,6 +548,14 @@ protects provenance. Neither equal numbers, earlier proofs nor missing
 files tell us which input the author intended. Revisit if exports record
 source identities separately from names.
 
+### Require named inputs in Python (2026-12-30)
+
+A list caused an attribute error in a template, an empty list silently
+passed, and clones accepted some lists of pairs. Require mappings for templates,
+uses, clones and filters. A list alone cannot distinguish a hidden input
+from an extra file. Show a working example on error. Revisit if Python
+gets a separate way to name hidden inputs.
+
 ## R56. Ask for the outputs of an operation by name (2026-12-29)
 
 The researcher wants easier access without breaking scripts or existing studies.
@@ -556,14 +564,6 @@ first and require an explicit choice when a single value is needed. Picking
 the first would make the answer depend on port order. Never expand a drop or
 withdrawal. Keep both meanings visible in `show` when a template shares an
 operation's name. Revisit if we add groups of results.
-
-### Require named inputs in Python (2026-12-30)
-
-A list caused an attribute error in a template, an empty list silently
-passed, and clones accepted some lists of pairs. Require mappings for templates,
-uses, clones and filters. A list alone cannot distinguish a hidden input
-from an extra file. Show a working example on error. Revisit if Python
-gets a separate way to name hidden inputs.
 
 ## Deferred
 
