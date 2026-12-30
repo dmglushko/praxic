@@ -1,7 +1,8 @@
 """The promises in docs/promises.md, as a researcher meets them. Each class is named after one."""
 
+import importlib.util
 import os
-import sys
+import shutil
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -12,6 +13,14 @@ from praxic.workflow import engine
 from tests.workflow.helpers import SlurmCase
 
 ROD = Path(__file__).resolve().parents[2] / "examples" / "rod"
+HAVE_LEAN = "PRAXIC_LEAN" in os.environ or bool(shutil.which("lean"))
+
+
+def _load_rod():
+    spec = importlib.util.spec_from_file_location("praxic_example_rod_study", ROD / "study.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class CompleteRecord(StudyCase):
@@ -27,6 +36,9 @@ class CompleteRecord(StudyCase):
         self.assertEqual(self.roots("plot"), before)
         self.assertIn("solution8", self.study.trace("plot")["steps"])
         self.assertEqual(self.state("plot"), "current")
+        dropped = self.study.show("solution8")
+        self.assertEqual((dropped["state"], dropped["from"], dropped["bytes_available"]),
+                         ("current", "solve8", False))
 
     def test_equal_measurements_stay_two(self):
         s = self.study
@@ -63,6 +75,75 @@ class TraceBothWays(StudyCase):
         self.assertEqual(self.state("rising"), "unsupported")
         self.assertEqual(self.state("plot-late"), "current")
 
+    def test_a_claim_stands_in_for_an_input_in_both_directions(self):
+        self.solver()
+        self.upper()
+        self.threads_claim()
+        self.assertIn("no-threads", self.roots("plot"))
+        self.assertNotIn("solve8.threads", self.roots("plot"))
+        self.assertIn("plot", self.study.affects("no-threads")["loses_support"])
+        self.assertNotIn("plot", self.study.affects("solve8.threads")["may_change"])
+
+
+class CurrentMeansCurrent(StudyCase):
+    """current-means-current, alongside random histories in test_histories.py"""
+
+    def test_visible_file_name_env_and_counted_resources_invalidate_results(self):
+        s = self.study
+        self.write("a.txt", "hello")
+        self.write("b.txt", "hello")
+        s.file("src", "a.txt")
+        s.template("hidden", ["sh", "-c", "ls {x:path} > {o}"], outputs=["o"])
+        s.template("named", ["sh", "-c", "printf %s {x:path:own} > {o}"], outputs=["o"])
+        s.use("hidden", inputs={"x": "src"}, outputs={"o": "hid"}, name="use-hidden")
+        s.use("named", inputs={"x": "src"}, outputs={"o": "own"}, name="use-named")
+        s.run()
+        self.assertEqual(s.read("own"), b"a.txt")
+
+        # Same bytes under another file name: hidden name stays current, visible name does not.
+        s.file("src", "b.txt")
+        self.assertEqual(self.state("hid"), "current")
+        self.assertEqual(self.state("own"), "out of date")
+        s.run("own")
+        self.assertEqual(s.read("own"), b"b.txt")
+
+        # Captured environment and counted resources affect freshness; uncounted limits do not.
+        s.template("envop", ["sh", "-c", 'printf "%s:%s" "$MODE" "{n:value}" > {o}'],
+                   outputs=["o"], env={"MODE": "fast"}, resources={"cores": 1, "memory": 256, "seconds": 30})
+        s.use("envop", inputs={"n": 1}, outputs={"o": "env_out"}, name="run-env")
+        s.run("env_out")
+        self.assertEqual(s.read("env_out"), b"fast:1")
+
+        s.template("envop", ["sh", "-c", 'printf "%s:%s" "$MODE" "{n:value}" > {o}'],
+                   outputs=["o"], env={"MODE": "fast"}, resources={"cores": 1, "memory": 512, "seconds": 60})
+        self.assertEqual(self.state("env_out"), "current")
+
+        s.template("envop", ["sh", "-c", 'printf "%s:%s" "$MODE" "{n:value}" > {o}'],
+                   outputs=["o"], env={"MODE": "slow"}, resources={"cores": 1, "memory": 512, "seconds": 60})
+        self.assertEqual(self.state("env_out"), "out of date")
+        s.run("env_out")
+        self.assertEqual(s.read("env_out"), b"slow:1")
+
+        s.template("envop", ["sh", "-c", 'printf "%s:%s" "$MODE" "{n:value}" > {o}'],
+                   outputs=["o"], env={"MODE": "slow"}, resources={"cores": 2, "memory": 512, "seconds": 60})
+        self.assertEqual(self.state("env_out"), "out of date")
+
+    def test_changed_judgment_evidence_invalidates_what_relies_on_it(self):
+        self.solver()
+        self.study.run("solution4")
+        self.study.judge("no-threads", "Threads do not matter",
+                         evidence=["solution4"], who="Ada", reasoning="Checked")
+        self.study.ignore("threads", template="solve", outputs=["solution"],
+                          because="no-threads", given={"code": "solver.py"})
+        self.study.run("solution8")
+        self.assertEqual(self.state("solution8"), "current")
+        self.write("matrix.txt", "B")
+        self.assertEqual(self.state("no-threads"), "waiting")
+        self.assertNotEqual(self.state("solution8"), "current")
+        self.study.run("solution4")
+        self.assertEqual(self.state("no-threads"), "needs review")
+        self.assertNotEqual(self.state("solution8"), "current")
+
 
 class OpenAssumptions(StudyCase):
     """open-assumptions"""
@@ -73,6 +154,7 @@ class OpenAssumptions(StudyCase):
         self.threads_claim()
         self.study.run("solution4")
         self.study.run("plot")
+        self.assertEqual(self.study.read("plot"), b"A BY 4")
         self.assertIn("no-threads", self.roots("plot"))
         lost = self.study.withdraw("no-threads", "Two runs differ")
         self.assertIn("plot", lost["loses_support"])
@@ -80,6 +162,38 @@ class OpenAssumptions(StudyCase):
         self.study.run()
         self.assertEqual(self.study.read("plot"), b"A BY 8")
         self.assertNotIn("no-threads", self.roots("plot"))
+
+    def test_assumption_only_excuses_its_outputs_program_command_and_not_own_evidence(self):
+        self.solver()
+        self.study.run("solution4")
+        self.study.judge("no-threads", "Threads do not matter",
+                         evidence=["solution4"], who="Ada", reasoning="Checked 4 threads")
+        self.study.ignore("threads", template="solve", outputs=["solution"],
+                          because="no-threads", given={"code": "solver.py"})
+
+        # Excuses threads for solution8, never for its own evidence (solution4) or another output (timing8).
+        report = self.study.run("solution8")
+        self.assertEqual(report["reused"], ["solution8"])
+        self.assertEqual(self.study.read("solution8"), b"A by 4")
+        self.assertIn("solve4.threads", self.roots("solution4"))
+        self.assertNotIn("no-threads", self.roots("solution4"))
+        self.assertEqual(self.study.run("timing8")["ran"], ["solve8"])
+        self.assertEqual(self.study.read("timing8"), b"8")
+
+        # Editing the program or command stops the assumption from excusing threads.
+        self.write("solver.py", (self.root / "solver.py").read_text() + "# v2\n")
+        self.assertNotEqual(self.state("solution8"), "current")
+        self.assertIn("solve8.threads", self.roots("solution8"))
+
+        self.study.run("solution4")
+        self.study.confirm("no-threads", who="Ada")
+        self.assertEqual(self.study.run("solution8")["reused"], ["solution8"])
+        self.study.template(
+            "solve", "python3 -B {code:path} {matrix:path} {threads:value} {solution} {timing}",
+            outputs=["solution", "timing"],
+        )
+        self.assertNotEqual(self.state("solution8"), "current")
+        self.assertIn("solve8.threads", self.roots("solution8"))
 
 
 class NoRepeatedWork(StudyCase):
@@ -104,19 +218,64 @@ class NoRepeatedWork(StudyCase):
         self.assertEqual((report["ran"], report["reused"]), (["halve"], ["plot"]))
         self.assertEqual(s.run("plot", fresh=True)["ran"], ["make-plot"])
 
+    def test_equal_work_under_another_name_is_reused(self):
+        s = self.study
+        s.template("double", ["sh", "-c", "echo $(({n:value} * 2)) > {o}"], outputs=["o"])
+        s.use("double", inputs={"n": 6}, outputs={"o": "first"}, name="op1")
+        s.use("double", inputs={"n": 6}, outputs={"o": "second"}, name="op2")
+        self.assertEqual(s.run("first")["ran"], ["op1"])
+        report = s.run("second")
+        self.assertEqual((report["ran"], report["reused"]), ([], ["second"]))
+        self.assertEqual(s.read("second"), b"12\n")
+
 
 class RunAnywhere(SlurmCase):
     """run-anywhere and supported-environments. Slurm itself is a stand-in here."""
 
     def test_the_same_study_here_and_on_slurm(self):
-        self.solver()
-        self.upper()
-        self.study.run("solution4")
-        sent = self.study.submit()
-        self.assertCountEqual(sent["operations"], ["solve8", "make-plot"])
+        s = self.study
+        s.template(
+            "step", ["sh", "-c", "cat {src:path} > {out}; echo {tag:value} >> {out}"],
+            outputs=["out"], resources={"cores": 2, "memory": 512, "seconds": 60},
+        )
+        s.value("seed", "start\n")
+        s.use("step", name="local-1", inputs={"src": "seed", "tag": Text("here")}, outputs={"out": "mid"})
+        s.use("step", name="slurm-2", inputs={"src": "mid", "tag": Text("cluster")}, outputs={"out": "remote"})
+        s.use("step", name="local-3", inputs={"src": "remote", "tag": Text("back")}, outputs={"out": "final"})
+        s.use("step", name="same-as-slurm", inputs={"src": "mid", "tag": Text("cluster")}, outputs={"out": "copy"})
+
+        self.assertEqual(s.run("mid", cores=2, memory=1024)["ran"], ["local-1"])
+        sent = s.submit("remote")
+        self.assertEqual(sent["operations"], ["slurm-2"])
+        args = (self.home / "1.args").read_text().splitlines()
+        self.assertIn("--cpus-per-task=2", args)
+        self.assertIn("--mem-per-cpu=256M", args)
         self.assertEqual(self.finish(sent["batch"])["failed"], {})
-        self.assertTrue(self.study.check()["current"])
-        self.assertEqual(self.study.read("plot"), b"A BY 8")
+
+        # Local execution consumes the Slurm result and reuses identical work done on Slurm.
+        report = s.run("final", "copy", cores=2, memory=1024)
+        self.assertEqual((report["ran"], report["reused"]), (["local-3"], ["copy"]))
+        self.assertTrue(s.check()["current"])
+        self.assertEqual(s.read("final"), b"start\nhere\ncluster\nback\n")
+        self.assertEqual(set(s.trace("final")["steps"]), {"mid", "remote", "final"})
+
+    def test_multi_node_step_runs_on_slurm(self):
+        s = self.study
+        s.template(
+            "mpi", ["sh", "-c", "echo multi > {o}"],
+            outputs=["o"], resources={"nodes": 2, "ranks": 2, "cores": 1, "memory": 512},
+        )
+        s.use("mpi", name="distributed", outputs={"o": "out"})
+        sent = s.submit("out")
+        sbatch_args = (self.home / "1.args").read_text().splitlines()
+        self.assertIn("--nodes=2", sbatch_args)
+        report = self.finish(sent["batch"])
+        self.assertTrue(report["succeeded"])
+        srun_args = (self.home / "srun.args").read_text().splitlines()
+        self.assertIn("--nodes=2", srun_args)
+        self.assertIn("--ntasks=4", srun_args)
+        self.assertIn("--ntasks-per-node=2", srun_args)
+        self.assertEqual(s.read("out"), b"multi\n")
 
 
 class NoSilentFailure(SlurmCase):
@@ -135,6 +294,40 @@ class NoSilentFailure(SlurmCase):
         self.assertFalse(report["succeeded"])
         self.assertEqual(self.study.collect(batch)[batch]["failed"], report["failed"])
         self.assertEqual((self.state("o1"), self.state("plot")), ("failed", "blocked"))
+
+    def test_one_answer_covers_work_added_later_and_unfinished_work(self):
+        self.commands("if test {n:value} = 1; then echo bad >&2; exit 2; fi; echo {n:value} > {o}", 3)
+        s = self.study
+
+        # Initial batch succeeds, added work fails -> pool did not succeed, even on archive read.
+        pool = s.submit("o0", idle_seconds=30)["pool"]
+        self.wait_for(lambda: s.collect(pool)[pool]["ran"])
+        added = s.add(pool, "o1")["batch"]
+        s.close_pool(pool)
+        report = self.finish(pool)
+        self.assertEqual((report["ran"], report["failed"]), (["w0"], {}))
+        self.assertIn("bad", report["additions"][added]["failed"]["w1"]["log"])
+        self.assertFalse(report["succeeded"])
+        self.assertFalse(s.collect(pool)[pool]["succeeded"])
+
+        # Initial and added work both succeed -> succeeded is True.
+        ok_pool = s.submit("o0", fresh=True, idle_seconds=30)["pool"]
+        self.wait_for(lambda: s.collect(ok_pool)[ok_pool]["ran"])
+        s.add(ok_pool, "o2")
+        s.close_pool(ok_pool)
+        ok_report = self.finish(ok_pool)
+        self.assertTrue(ok_report["succeeded"])
+        self.assertTrue(s.collect(ok_pool)[ok_pool]["succeeded"])
+
+        # Cancelled work reports what did not run and succeeded is False.
+        self.study.template("slow", ["sh", "-c", "sleep 30; echo ok > {o}"], outputs=["o"])
+        self.study.use("slow", outputs={"o": "late"}, name="slow0")
+        cancelled = s.submit("late")["pool"]
+        self.wait_for(lambda: s.status()["operations"].get(cancelled, {}).get("slow0") == "running")
+        s.cancel(cancelled)
+        stop_report = self.finish(cancelled)
+        self.assertEqual(stop_report["unfinished"], ["slow0"])
+        self.assertFalse(stop_report["succeeded"])
 
 
 class DoubtsAreShown(SlurmCase):
@@ -156,14 +349,17 @@ class DoubtsAreShown(SlurmCase):
 
     def test_progress_seen_from_another_host(self):
         self.commands("echo ok > {o}", 1)
-        self.start("run", "w0", "--idle-seconds", "55")
+        launcher = self.start("run", "w0", "--idle-seconds", "55")
         s = self.study
-        self.wait_for(lambda: any((p / "results/0").exists() for p in s.batches.active()))
+        self.wait_for(lambda: any(ops.get("w0") == "finished" for ops in s.status()["operations"].values()))
         pool, = s.status()["pools"]
         self.assertNotIn("may lag", str(s.status().get("warnings")))
-        with mock.patch.object(engine.platform, "node", return_value="login-node"):
+        other_host = f"{engine.platform.node()}-other"
+        with mock.patch.object(engine.platform, "node", return_value=other_host):
             self.assertRegex(str(s.status()["warnings"]), f"{pool} may lag")
         s.close_pool(pool)
+        _, stderr = launcher.communicate(timeout=10)
+        self.assertEqual(launcher.returncode, 0, stderr)
 
     def test_a_job_whose_end_is_unknown(self):
         self.commands("echo {n:value} > {o}", 2)
@@ -180,33 +376,64 @@ class DoubtsAreShown(SlurmCase):
     def test_a_result_that_is_meant_to_be_infinite(self):
         s = self.study
         s.template("limit", "cp {x:path} {o}", outputs=["o"])
-        s.use("limit", inputs={"x": Text('{"v": Infinity}')}, outputs={"o": "bound"})
+        s.use("limit", inputs={"x": Text('{"v": Infinity}')}, outputs={"o": "bound"}, name="inf")
+        s.use("limit", inputs={"x": Text('{"v": 3}')}, outputs={"o": "finite"}, name="fin")
         s.run()
-        table = s.table("limit", fields=["o:/v"])
+        table = s.table("limit", name="inf", fields=["o:/v"])
         self.assertIsNone(table["rows"][0]["o:/v"])
         warning, = table["warnings"]
         self.assertIn("bound", warning)
         self.assertIn("Infinity", warning)
+        self.assertNotIn("warnings", s.table("limit", name="fin", fields=["o:/v"]))
         self.assertEqual(s.read("bound"), b'{"v": Infinity}')
         self.assertEqual(self.state("bound"), "current")
 
 
 class ProofsShowTheirBasis(StudyCase):
-    """proofs-show-their-basis. Needs PRAXIC_LEAN, and otherwise only checks the computation."""
+    """proofs-show-their-basis"""
 
-    def test_the_rod(self):
-        with mock.patch.object(sys, "path", [str(ROD), *sys.path]):
-            import study as rod
+    @unittest.skipUnless(HAVE_LEAN, "needs Lean, see praxic/guide.md")
+    def test_proof_discovers_results_lemmas_and_axioms_without_listing_them(self):
+        s = self.study
+        s.template("calc", ["sh", "-c", "printf %s {n:value} > {o}"], outputs=["o"])
+        s.use("calc", inputs={"n": 1}, outputs={"o": "used_res"}, name="make-used")
+        s.use("calc", inputs={"n": 99}, outputs={"o": "unused_res"}, name="make-unused")
+        s.run()
+        s.lean_export("proof", {"used_res": "used_res", "unused_res": "unused_res"})
+        self.write("proof/Main.lean", (
+            "import Praxic\nopen Praxic\n"
+            "axiom extra_assumption : 0 < used_res\n"
+            "axiom unused_assumption : 0 < unused_res\n"
+            "theorem helper : used_res < 10 := by have := used_res_eq; grind\n"
+            "theorem main_thm : 0 < used_res ∧ used_res < 10 := ⟨extra_assumption, helper⟩\n"
+        ))
+        report = s.lean_check("proof")
+        self.assertEqual(set(report["proved"]["helper"]["uses"]), {"used_res"})
+        self.assertEqual(set(report["proved"]["main_thm"]["uses"]), {"extra_assumption", "helper"})
+        roots = self.roots("main_thm")
+        self.assertIn("make-used.n", roots)
+        self.assertIn("extra_assumption", roots)
+        self.assertNotIn("make-unused.n", roots)
+        self.assertNotIn("unused_assumption", roots)
+
+        s.value("make-unused.n", 100)
+        s.run("unused_res")
+        self.assertEqual(self.state("main_thm"), "current")
+        s.value("make-used.n", 2)
+        self.assertNotEqual(self.state("main_thm"), "current")
+
+    @unittest.skipUnless(HAVE_LEAN, "needs Lean, see praxic/guide.md")
+    def test_the_rod_proof(self):
+        rod = _load_rod()
         with rod.prepare(self.root) as s:
             report = rod.compute(s)
             self.assertIn("solution-160-t8", report["reused"])
             self.assertTrue(report["current"])
             self.assertEqual(rod.compute(s)["ran"], [])
-            if "PRAXIC_LEAN" in os.environ:
-                rod.conclude(s)
-                roots = {a["name"] for a in s.trace("safe")["assumptions"]}
-                self.assertLessEqual({"model-holds", "limit", "mesh-error.reasoning"}, roots)
-                self.assertEqual(s.show("safe")["state"], "current")
+            rod.conclude(s)
+            roots = {a["name"] for a in s.trace("safe")["assumptions"]}
+            self.assertLessEqual({"model-holds", "limit", "mesh-error.reasoning"}, roots)
+            self.assertEqual(s.show("safe")["state"], "current")
 
 
 if __name__ == "__main__":

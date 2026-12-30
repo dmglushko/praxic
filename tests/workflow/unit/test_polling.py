@@ -206,3 +206,13 @@ class Polling(SlurmCase):
             engine.work(batch)
         self.assertEqual(self.finish(first.name)["ran"], ["w0"])
         self.assertEqual(self.finish(second.name)["ran"], ["w1"])
+
+    def test_interrupted_report_is_visible_from_status(self):
+        self.commands("exit 7; echo ok > {o}", 1)
+        batch = self.batch()
+        engine.work(batch)
+        self.study.batches.defer = True
+        self.study.collect()
+        self.assertIn(f"praxic collect {batch.name}", self.study.status()["next"])
+        self.study.batches.acknowledge()
+        self.assertNotIn(f"praxic collect {batch.name}", self.study.status()["next"])

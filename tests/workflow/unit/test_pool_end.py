@@ -272,3 +272,26 @@ class PoolEnd(SlurmCase):
                     self.script("squeue", "")
                     final = s.collect(batch.name, confirm_ended=True)[batch.name]
                     self.assertTrue(final["succeeded"])
+
+    def test_repeated_starts_of_one_job_run_its_work_once(self):
+        self.commands(f"echo {{n:value}} >> {self.home}/starts; touch {{o}}", 2)
+        self.script("sbatch", "echo 11")
+        pool = self.study.submit()["pool"]
+        script = self.study.home / "batches" / pool / "job.sh"
+        jobs = [subprocess.Popen(["sh", script], cwd=self.root, stderr=subprocess.DEVNULL) for _ in range(4)]
+        self.assertEqual(sorted(job.wait(10) for job in jobs), [0, 1, 1, 1])
+        self.assertCountEqual((self.home / "starts").read_text().split(), ["0", "1"])
+        self.assertTrue(self.study.collect(pool)[pool]["succeeded"])
+
+    def test_confirmation_does_not_override_a_worker_that_still_reports(self):
+        self.commands("echo {n:value} > {o}", 2)
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "")
+        pool = self.study.submit("o0")["pool"]
+        self.script("squeue", "exit 1")
+        beat = self.study.home / "batches" / pool / "workers/remote"
+        engine.save(beat, dict(id="remote", host="elsewhere", slot=0, beat=1))
+        with self.assertRaisesRegex(Error, pool):
+            self.study.collect(pool, confirm_ended=True)
+        os.utime(beat, (0, 0))  # it has been silent for longer than a lease
+        self.assertFalse(self.study.collect(pool, confirm_ended=True)[pool]["running"])

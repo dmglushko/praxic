@@ -1,11 +1,18 @@
 """The promises in praxic/graph/promises.md. Each class is named after one."""
 
+import json
+import os
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 
 import praxic
 from praxic import Error
 from tests.graph.helpers import MapCase
 from tests.helpers import StudyCase
+
+SOURCE = Path(__file__).resolve().parents[3]
 
 
 class CompleteTrace(StudyCase):
@@ -21,6 +28,33 @@ class CompleteTrace(StudyCase):
         self.threads_claim()
         self.assertEqual(self.roots("solution8"), {"solver.py", "matrix", "no-threads"})
         self.assertEqual(self.roots("timing8"), {"solver.py", "matrix", "solve8.threads"})
+
+    def test_a_judged_claim_stops_the_excused_input_and_traces_its_evidence(self):
+        self.solver()
+        self.study.run("solution4")
+        self.study.judge("no-threads", "Threads do not matter",
+                         evidence=["solution4"], who="Ada", reasoning="Checked")
+        self.study.ignore("threads", template="solve", outputs=["solution"],
+                          because="no-threads", given={"code": "solver.py"})
+        trace = self.study.trace("solution8")
+        self.assertEqual(self.roots("solution8"),
+                         {"solver.py", "matrix", "solve4.threads", "no-threads.reasoning"})
+        self.assertNotIn("solve8.threads", self.roots("solution8"))
+        self.assertEqual(trace["steps"]["solution8"]["skipped"],
+                         [{"input": "solve8.threads", "because": "no-threads"}])
+        self.assertIn("no-threads", trace["steps"])
+        self.assertIn("solution4", trace["steps"])
+
+    def test_traces_through_folders_and_intermediate_steps(self):
+        s = self.study
+        for name in ("a", "b"):
+            s.value(name, name)
+        s.template("join", ["sh", "-c", "cat {parts/:path}/* > {o}"], outputs=["o"])
+        s.use("join", name="combine", inputs={"parts/": {"x": "a", "y": "b"}}, outputs={"o": "joined"})
+        self.upper("joined", "final")
+        trace = s.trace("final")
+        self.assertEqual(self.roots("final"), {"a", "b"})
+        self.assertEqual(set(trace["steps"]), {"final", "joined"})
 
 
 class CompleteEffect(StudyCase):
@@ -49,6 +83,25 @@ class CompleteEffect(StudyCase):
             found = self.study.affects(source)
             self.assertCountEqual(found["may_change"] + found["loses_support"],
                                   [r for r in results if source in self.roots(r)], source)
+
+    def test_unrelated_results_are_excluded_and_mixed_paths_stay_may_change(self):
+        s = self.study
+        s.value("shared", "x")
+        s.value("other", "y")
+        self.upper("shared", "direct")
+        self.upper("other", "unrelated")
+        s.run("direct", "unrelated")
+        s.judge("ok", "Flag does not matter", evidence=["direct"], who="Ada", reasoning="Checked")
+        s.template("use_both", ["sh", "-c", "cp {x:path} {o}"], outputs=["o"], inputs={"flag": None})
+        s.ignore("flag", because="ok", given={}, template="use_both", outputs=["o"])
+        s.use("use_both", name="support-only", inputs={"x": "unrelated", "flag": 1},
+              outputs={"o": "only_support"})
+        s.use("use_both", name="both-paths", inputs={"x": "direct", "flag": 1},
+              outputs={"o": "mixed"})
+        found = s.affects("shared")
+        self.assertCountEqual(found["may_change"], ["direct", "ok", "mixed"])
+        self.assertCountEqual(found["loses_support"], ["only_support"])
+        self.assertNotIn("unrelated", found["may_change"] + found["loses_support"])
 
 
 class HonestState(StudyCase):
@@ -113,6 +166,36 @@ class HonestState(StudyCase):
         self.write("source.txt", "2")
         self.assertEqual(self.state("answer"), "waiting")
 
+    def test_outdated_evidence_or_changed_declaration_is_not_current(self):
+        self.solver()
+        self.upper()
+        self.study.run("solution4")
+        self.study.judge("no-threads", "Threads do not matter",
+                         evidence=["solution4"], who="Ada", reasoning="Checked")
+        self.study.ignore("threads", template="solve", outputs=["solution"],
+                          because="no-threads", given={"code": "solver.py"})
+        self.study.run("plot")
+        self.assertEqual(self.state("plot"), "current")
+
+        # Changing the evidence of a claim invalidates what relies on the claim.
+        self.write("matrix.txt", "B")
+        self.assertEqual(self.state("no-threads"), "waiting")
+        self.assertNotEqual(self.state("plot"), "current")
+        self.study.run("solution4")
+        self.assertEqual(self.state("no-threads"), "needs review")
+        self.assertNotEqual(self.state("plot"), "current")
+        self.write("matrix.txt", "A")
+        self.study.run("solution4")
+        self.assertEqual(self.state("plot"), "current")
+
+        # Changing a template command or input wiring makes the result and its downstream not current.
+        self.study.template("upper", ["sh", "-c", "tr a-z A-Z < {x:path} | cat > {y}"], outputs=["y"])
+        self.assertEqual(self.state("plot"), "out of date")
+        self.study.run("plot")
+        self.study.value("alt", "alt")
+        self.study.use("upper", inputs={"x": "alt"}, outputs={"y": "plot"}, name="make-plot")
+        self.assertEqual(self.state("plot"), "out of date")
+
 
 class BoundedClaims(MapCase):
     """bounded-claims"""
@@ -153,6 +236,14 @@ class BoundedClaims(MapCase):
         self.assertIn("solve4.threads", self.roots("a"))
         self.assertIn("solve8.threads", self.roots("b"))
 
+    def test_excuses_only_the_named_outputs_and_never_its_own_evidence(self):
+        self.judged("no-threads", "solution4")
+        self.study.ignore("threads", because="no-threads", given={"code": "solver.py"},
+                          template="solve", outputs=["solution"])
+        self.assertFalse(self.depends("solve8", output="solution"))
+        self.assertTrue(self.depends("solve8", output="timing"))
+        self.assertTrue(self.depends("solve4", output="solution"))
+
 
 class WholeChanges(StudyCase):
     """whole-changes"""
@@ -179,15 +270,54 @@ class WholeChanges(StudyCase):
             s.use("copy", inputs={"a": "z"}, outputs={"b": "y"}, name="one")
         self.assertEqual(s.show("one")["inputs"], {"a": "x.txt"})
 
+    def test_a_second_producer_is_refused_and_nothing_changes(self):
+        self.solver(threads=(4,))
+        before = self.study.listing()
+        with self.assertRaises(Error):
+            self.study.use("solve", name="duplicate",
+                           inputs={"code": "solver.py", "matrix": "matrix", "threads": 8},
+                           outputs={"solution": "solution4", "timing": "timing8"})
+        self.assertEqual(self.study.listing(), before)
+        with praxic.open_study(self.root) as again:
+            self.assertEqual(again.listing(), before)
+
+    def test_an_edit_block_rolls_back_completely_on_error(self):
+        self.solver(threads=(4,))
+        before = self.study.listing()
+        with self.assertRaises(Error):
+            with self.study.edit():
+                self.study.value("added_mid_edit", 123)
+                self.study.use("solve", name="broken",
+                               inputs={"code": "solver.py", "matrix": "missing-name", "threads": 8},
+                               outputs={"solution": "sol8", "timing": "t8"})
+        self.assertEqual(self.study.listing(), before)
+        with praxic.open_study(self.root) as again:
+            self.assertEqual(again.listing(), before)
+
     def test_another_process_sees_a_change_and_keeps_it(self):
         self.solver()
         with praxic.open_study(self.root) as other:
             self.study.withdraw("matrix", "Wrong")
-            other.show("matrix")
+            self.assertEqual(other.show("matrix")["state"], "withdrawn")
             self.study.file("matrix", "matrix.txt", about="The sample")
             other.restore("matrix")
             self.assertEqual(self.study.show("matrix")["about"], "The sample")
             self.assertEqual(self.study.show("matrix")["state"], "current")
+
+        script = (
+            "import json, sys, praxic\n"
+            "with praxic.open_study(sys.argv[1]) as s:\n"
+            "    seen = s.show('matrix')\n"
+            "    s.value('from_other_process', 42)\n"
+            "    print(json.dumps({'about': seen['about'], 'state': seen['state']}))\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script, str(self.root)],
+            check=True, capture_output=True, text=True,
+            env={**os.environ, "PYTHONPATH": str(SOURCE)},
+        )
+        self.assertEqual(json.loads(proc.stdout), {"about": "The sample", "state": "current"})
+        self.assertEqual(self.study.read("from_other_process"), b"42")
 
 
 if __name__ == "__main__":

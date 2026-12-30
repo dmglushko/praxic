@@ -235,6 +235,48 @@ class Workers(EngineCase):
         self.assertEqual(process.returncode, 0)
         self.assertGreater(usage["peak"], 0)
 
+    def test_a_silent_worker_that_was_alive_adds_no_second_result(self):
+        """The first worker runs under another host name, so nobody here can see its process."""
+        starts, gate = self.root / "starts", self.root / "gate"
+        self.commands(f"echo x >> {starts}; if [ $(wc -l < {starts}) = 1 ]; then "
+                      f"while [ ! -e {gate} ]; do sleep 0.01; done; echo late > {{o}}; "
+                      "else echo second > {o}; fi", 1)
+        batch = self.batch()
+        code = ("import platform, runpy; platform.node = lambda: 'elsewhere'; "
+                "runpy.run_module('praxic.workflow', run_name='__main__')")
+        first = subprocess.Popen([sys.executable, "-c", code, str(batch)],
+                                 env={**os.environ, "PYTHONPATH": str(SOURCE)})
+        self.addCleanup(first.wait, 10)
+        self.addCleanup(first.kill)
+        self.wait_for(starts.exists)
+        with mock.patch.object(engine, "LEASE", 0.2):
+            engine.work(batch)
+        self.assertIsNone(first.poll())
+        gate.touch()
+        self.assertEqual(first.wait(10), 0)
+        self.assertEqual(starts.read_text(), "x\nx\n")
+        self.assertEqual(self.study.collect(batch.name)[batch.name]["ran"], ["w0"])
+        self.assertEqual(self.study.read("o0"), b"second\n")
+
+    def test_preemptions_do_not_exhaust_attempt_limit(self):
+        starts = self.root / "starts"
+        self.commands(f"echo start >> {starts}; test -e {self.root}/finish || exec sleep 30; true > {{o}}", 1)
+        batch = self.batch()
+        for attempt in range(engine.ATTEMPTS):
+            worker = self.worker(batch)
+            try:
+                limit = time.monotonic() + 10
+                while not starts.exists() or len(starts.read_text().split()) <= attempt:
+                    self.assertLess(time.monotonic(), limit)
+                worker.send_signal(signal.SIGUSR1)
+                self.assertEqual(worker.wait(10), 0)
+            finally:
+                worker.kill()
+                worker.wait(10)
+        (self.root / "finish").touch()
+        engine.work(batch, walltime=5)
+        self.assertEqual(engine.results(batch)["w0"]["status"], "ran")
+
 
 class Slurm(SlurmCase):
     def test_batch_changes_cannot_escape_an_edit_rollback(self):

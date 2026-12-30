@@ -2,10 +2,11 @@
 
 Why this module exists is in [its goal](goal.md).
 
-Serves: `current-means-current`, `no-repeated-work`, `run-anywhere`,
-`supported-environments`, `no-silent-failure`, `doubts-are-shown`, and the planned
-`build-on-unfinished-work`, `safe-together`, `results-choose-next-steps`,
-`machine-presets`, `discover-outputs` and `verify-declared-inputs`.
+Serves [project promises](../../docs/promises.md): `current-means-current`,
+`no-repeated-work`, `run-anywhere`, `supported-environments`, `no-silent-failure`,
+`doubts-are-shown`, and the planned `build-on-unfinished-work`, `safe-together`,
+`results-choose-next-steps`, `machine-presets`, `discover-outputs` and
+`verify-declared-inputs`.
 
 ## Current
 

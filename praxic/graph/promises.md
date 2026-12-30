@@ -2,9 +2,10 @@
 
 Why this module exists is in [its goal](goal.md).
 
-Serves: `complete-record`, `trace-both-ways`, `current-means-current`,
-`open-assumptions`, and the planned `build-on-unfinished-work`, `safe-together`,
-`losses-are-shown`, `results-choose-next-steps` and `discover-outputs`.
+Serves [project promises](../../docs/promises.md): `complete-record`,
+`trace-both-ways`, `current-means-current`, `open-assumptions`, and the planned
+`build-on-unfinished-work`, `safe-together`, `losses-are-shown`,
+`results-choose-next-steps` and `discover-outputs`.
 
 ## Current
 

@@ -481,3 +481,36 @@ wait
                     self.fail("launcher left its child running")
             except (FileNotFoundError, ProcessLookupError):
                 pass
+
+    def test_trapped_signal(self):
+        for trap in ("exit 1", "exit 0", "echo ok > {o}; exit 0"):
+            with self.subTest(trap=trap):
+                self._trap(trap)
+
+    def _trap(self, trap):
+        """The command reacts to a signal for the whole job before its worker gets it."""
+        marker = self.root / "pid"
+        marker.unlink(missing_ok=True)
+        self.commands(f"trap '{trap}' TERM; echo $$ > {marker}; while :; do :; done", 1)
+        batch = self.batch()
+        worker = self.worker(batch, "--cores", "1")
+        self.addCleanup(worker.wait, 5)
+        self.addCleanup(worker.kill)
+        self.wait_for(lambda: marker.exists() and marker.read_text())
+        pid = int(marker.read_text())
+        runner = json.loads((batch / "claims/0.0").read_text())["runner"]["pid"]
+        os.kill(runner, signal.SIGSTOP)
+        try:
+            # Until every thread has stopped, one of them can still reap the command.
+            tasks = Path(f"/proc/{runner}/task")
+            self.wait_for(lambda: all((t / "stat").read_text().rsplit(")", 1)[1].split()[0] == "T"
+                                      for t in tasks.iterdir()))
+            os.kill(pid, signal.SIGTERM)
+            self.wait_for(lambda: engine._process(pid)[0] == b"Z")
+            worker.terminate()
+        finally:
+            os.kill(runner, signal.SIGCONT)
+        worker.wait(5)
+        report = self.study.collect(batch.name)[batch.name]
+        self.assertFalse(report["failed"])
+        self.assertEqual(report["ran"], ["w0"] if "echo" in trap else [])

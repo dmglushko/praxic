@@ -26,7 +26,7 @@ class Histories(StudyCase):
 
     def start(self, seed):
         self.random = random.Random(seed)
-        self.files, self.salts, self.steps, self.claimed = {}, {}, {}, {}
+        self.files, self.salts, self.steps, self.claimed, self.dropped = {}, {}, {}, {}, set()
         self.history = [f"seed {seed}"]
         for n in range(3):
             self.edit_file(f"f{n}")
@@ -70,19 +70,32 @@ class Histories(StudyCase):
             self.study.withdraw(f"claim{name}", "Not sure")
 
     def run_all(self):
-        self.assertTrue(self.study.run()["current"], self.history)
+        report = self.study.run()
+        self.assertTrue(report["current"], self.history)
+        self.dropped.difference_update(report["ran"])
+        for op in report["ran"]:
+            self.dropped.discard(f"{op}.p")
+            self.dropped.discard(f"{op}.q")
         self.assertEqual(self.study.run()["ran"], [], self.history)
 
     def run_one(self):
         name = self.random.choice(self.results())
-        self.assertTrue(self.study.run(name)["current"], self.history)
-        self.assertEqual(self.study.read(name).decode(), self.value(name), self.history)
+        report = self.study.run(name)
+        self.assertTrue(report["current"], self.history)
+        for op in report["ran"]:
+            self.dropped.discard(f"{op}.p")
+            self.dropped.discard(f"{op}.q")
+        if name not in self.dropped:
+            self.assertEqual(self.study.read(name).decode(), self.value(name), self.history)
 
     def delete(self):
+        name = self.random.choice(self.results())
         try:
-            self.study.drop(self.random.choice(self.results()))
+            self.study.drop(name)
         except Error:
             pass  # not run yet, or another result has equal contents
+        else:
+            self.dropped.add(name)
 
     def clean(self):
         self.study.clean()
@@ -112,10 +125,13 @@ class Histories(StudyCase):
         problems = self.study.check()["problems"]
         for name in self.results():
             if name not in problems:
-                try:
+                if name in self.dropped:
+                    try:
+                        found = self.study.read(name).decode()
+                    except Error:
+                        found = None
+                else:
                     found = self.study.read(name).decode()
-                except Error:
-                    found = None  # deleted on purpose
                 if found is not None:
                     self.assertEqual(found, self.value(name), (name, self.history))
             self.assertEqual(self.roots(name), self.basis(name), (name, self.history))
@@ -123,6 +139,11 @@ class Histories(StudyCase):
             self.assertCountEqual(self.study.affects(source)["may_change"],
                                   [r for r in self.results() if source in self.basis(r)],
                                   (source, self.history))
+        for template in "TU":
+            claim = f"claim{template}"
+            self.assertCountEqual(self.study.affects(claim)["loses_support"],
+                                  [r for r in self.results() if claim in self.basis(r)],
+                                  (claim, self.history))
 
     def follow(self, seed):
         self.start(seed)

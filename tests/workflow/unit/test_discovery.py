@@ -437,3 +437,16 @@ class Discovery(SlurmCase):
             self.assertFalse(client.status()["running"])
             self.assertEqual(client.collect()[batch.name]["unfinished"], ["w0"])
             self.assertEqual(client.run("o0")["ran"], ["w0"])
+
+    def test_damaged_result_is_archived_after_workers_finish(self):
+        self.commands("echo {n:value} > {o}", 2)
+        batch = self.batch()
+        engine.work(batch)
+        bad = batch / "results" / "0"
+        bad.write_bytes(b'{"status":')
+        report = self.study.collect(batch.name)[batch.name]
+        self.assertIn("results/0", report["failed"]["w0"]["error"])
+        self.assertEqual((self.root / report["archive"] / "results" / "0").read_bytes(), b'{"status":')
+        self.assertEqual(self.study.read("o1"), b"1\n")
+        self.assertEqual(self.study.run()["ran"], ["w0"])
+        self.assertEqual(self.study.collect(batch.name)[batch.name], report)
