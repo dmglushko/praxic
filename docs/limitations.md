@@ -158,7 +158,7 @@ limits on CPUs, memory and concurrent jobs per user.
   share the lock so nobody can archive or replace a batch while the
   collector is deciding whether it has ended.
 - **Repeated CLI startup** can be slow on shared storage. Open a study
-  once in Python to [collect, check and save](../praxic/guide.md#collect-check-and-save-in-one-process).
+  once in Python to [collect, check and save](../praxic/guide.md#keep-a-pool-or-collector-running-after-an-agent-exits).
 - **Empty failure logs** can result from a script redirecting its own
   diagnostics. Look under `logs/` in the reported batch archive. Failed
   commands lose their output files, including partial traces. Mirror

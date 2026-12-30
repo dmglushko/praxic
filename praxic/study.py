@@ -1418,7 +1418,8 @@ class Study(Graph):
 
         ``names`` lists data, or maps data to file names. Omit it for all
         command results. The default adds a file suffix when needed.
-        See ``report["files"]`` for the resulting names.
+        For each datum, ``files`` gives its filename and ``digests`` the
+        expected SHA-256 of the exported bytes, also when checking.
         """
         folder = self.root / folder  # an absolute folder stays as it is
         every = names is None
@@ -1426,7 +1427,7 @@ class Study(Graph):
             names = [n for n in self.names() if self.data(n)["run"] and self.data(n)["kind"] == "file"]
         if not isinstance(names, dict):
             names = {n: None for n in names}
-        report = {"folder": str(folder), "files": {}, "differ": [], "missing": [], "not_current": []}
+        report = {"folder": str(folder), "files": {}, "digests": {}, "differ": [], "missing": [], "not_current": []}
         sources = {(self.root / r["path"]).resolve() for r in self.records.data.values() if r["path"]}
         todo = {}
         expanded = {n: file for name, file in names.items()
@@ -1435,7 +1436,9 @@ class Study(Graph):
             row = self.data(name)
             if file is None:
                 file = _with_suffix(name, PurePosixPath(self.own_file_name(row) or "").suffix)
-            target, key = folder / _file_name(file), self.digest_of(row)
+            # A claim exports the text returned by read(), even when its
+            # graph digest also covers a Lean statement.
+            target, key = folder / _file_name(file), row["content"] or self.digest_of(row)
             if key is None:
                 raise Error(f"{name!r} has no bytes to save. Run it first")
             if target in todo:
@@ -1447,6 +1450,7 @@ class Study(Graph):
                     raise Error(f"{target} exists and did not come from this study. Move it away first")
             todo[target] = name, row, key, now
             report["files"][name] = file
+            report["digests"][name] = key
         states = self.states([name for name, *_ in todo.values()])
         for target, (name, row, key, now) in todo.items():
             if states[name]["state"] not in FINE:

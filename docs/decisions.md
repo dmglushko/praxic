@@ -337,6 +337,16 @@ copy. It still leaves freshness to `check`, since editing an input is a
 normal part of research. Restoring an old stored input automatically could
 hide a newer one. Revisit when studies have a portable export format.
 
+### Report the names and hashes of exported bytes (2026-12-30)
+
+Reviewers guessed which datum each filename belonged to, then looked
+up hundreds of hashes separately. Return expected file hashes by data
+name beside the existing file map, even for missing or changed exports.
+For a claim this covers the exported text. The graph also counts its
+Lean statement, which made a freshly saved text fail its own check.
+Avoid writing an extra manifest into a directory chosen by the user.
+Revisit when a review must carry the graph and its run records too.
+
 ## R27. Capture module settings in the template (2026-12-27)
 
 The compiler was on the search path but CMake could not see the module's
@@ -649,7 +659,7 @@ Remove an entry when it is decided, and add a decision if it needs one.
   about 40 seconds on shared storage. Measure startup and file access on
   comparable declarations before optimizing. Use one Python study and
   group declarations in `with study.edit():` in the meantime. Outside the
-  edit, [collect, check and save in one process](../praxic/guide.md#collect-check-and-save-in-one-process).
+  edit, [collect, check and save in one process](../praxic/guide.md#keep-a-pool-or-collector-running-after-an-agent-exits).
 - **Literal text in Python** (2026-12-28). A solver agent expected a
   string bound to a value argument to pass through as text. Consider a
   hint on missing inputs to `use` and `clone`. The same lookup error can

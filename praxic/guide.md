@@ -495,9 +495,11 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
   undo filesystem changes or cluster jobs.
 - `praxic path NAME` prints a checked file path. Python returns a string.
   Use `open(study.path(name))` or `pathlib.Path(study.path(name))`.
-- `praxic save DIR NAMES...` exports relative to the study. A source
-  named `origin` can become `origin.sha256`. See JSON `files`, or choose
-  `origin=label` (`study.save("out", {"origin": "label"})`). `--check`
+- `praxic save DIR origin` writes `DIR/origin` relative to the study.
+  Python `study.save("out", ["origin"])` can add a suffix like `.sha256`.
+  Choose `origin=label` or `{"origin": "label"}` for an exact filename.
+  JSON `files` and `digests` map data names to filenames and expected
+  SHA-256 hashes of the exported bytes. `--check`
   (`check=True`) verifies without writing. Matching files can still be stale.
 
 ## Hand over and combine
