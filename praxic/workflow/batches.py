@@ -148,10 +148,10 @@ class Batches:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self._issues[pool] = f"Pool {pool.name} needs attention: {exc}"
 
-    def register(self, batch, operations, *, owner=None):
+    def register(self, batch, operations, *, owner=None, follower=None):
         """List a new pool before its first worker or sbatch can start."""
         with self.state.edit():
-            self.state.add_pool(batch.name, owner=owner, jobs=None if owner else [])
+            self.state.add_pool(batch.name, owner=owner, jobs=None if owner else [], follower=follower)
             self.state.add_batch(batch.name, batch.name, 0, operations, admitted=True)
 
     def progress(self):
@@ -207,7 +207,10 @@ class Batches:
         held = self._held(operations)
         for batch, (pool, names) in held.items():
             parts = self._read(pool)
-            folder = next(f for f in parts if f.name == batch)
+            folder = next((f for f in parts if f.name == batch), None)
+            if folder is None:
+                raise Error(f"Batch {batch} did not reach its workers yet, but holds {', '.join(sorted(names))}. "
+                            "Try again")
             _check_publications(pool, folder, parts[folder])
             view = Pool(pool, parts[pool], parts.departed, self.state.active()[pool.name]).resolve()
             raise Error(f"Batch {batch} is still working on {', '.join(sorted(names))}. "
@@ -356,7 +359,7 @@ class Batches:
                 self.state.update(batch.name, submitter=None)
                 report = self._collect(bring_in, {batch: self._read(batch)})[batch.name]
                 self._acknowledge(batch.name, _problems(batch.name, report))
-            raise Error(f"{exc}. See praxic collect {batch.name}") from None
+            raise slurm.Refused(f"{exc}. See praxic collect {batch.name}") from None
         finally:
             done()
             self.state.update(batch.name, submitter=None)
@@ -666,6 +669,7 @@ class Batches:
             except (Error, OSError, json.JSONDecodeError, sqlite3.OperationalError) as exc:
                 raise self._interrupted(reports, exc, batch) from None
             if view.unknown:
+                report["unknown"] = view.unknown
                 report.setdefault("warnings", []).append(view.unknown)
                 if view.pending:
                     report["unconfirmed"] = view.pending
@@ -783,7 +787,7 @@ def summarize(report, *, pool_running=None):
                                              for state in batch["operations"].values()))
     report["succeeded"] = (
         not (running or report["failed"] or report["blocked"] or report["unfinished"]
-             or report.get("not_followed") or report.get("worker_conflicts") or report.get("missing_pool"))
+             or report.get("not_followed") or report.get("not_chosen") or report.get("worker_conflicts") or report.get("missing_pool"))
         and all(part["succeeded"] for part in additions)
     )
 

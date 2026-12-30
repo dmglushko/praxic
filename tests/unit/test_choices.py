@@ -15,7 +15,7 @@ from tests.workflow.helpers import SlurmCase
 
 def format_11(study):
     """As the Praxic before decisions left it."""
-    for table, column in (("data", "followed"), ("operation", "chosen")):
+    for table, column in (("data", "followed"), ("operation", "chosen"), ("pool", "follower")):
         study.records.db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
     study.records.db.execute("PRAGMA user_version = 11")
 

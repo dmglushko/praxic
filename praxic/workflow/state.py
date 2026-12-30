@@ -30,6 +30,7 @@ class Record(NamedTuple):
     jobs: list | None = None  # IDs in the order of the slots, None if nobody knows them
     request: dict | None = None  # the sbatch call that got no clean reply
     outcomes: dict = {}  # {slot: final Slurm state}, because Slurm forgets old jobs
+    follower: list | None = None  # the targets of the praxic follow that started it and may close it
     batches: dict = {}
 
     @property
@@ -73,7 +74,8 @@ class State:
         with self._look() as db:
             pools, held = {}, {}
             for row in db.execute("SELECT * FROM pool WHERE NOT archived ORDER BY name"):
-                pools[row["name"]] = Record(*(_load(row[k]) for k in Record._fields[:-1]), {})
+                row = dict(row)  # format 11 has no followers
+                pools[row["name"]] = Record(*(_load(row.get(k)) for k in Record._fields[:-1]), {})
             for row in db.execute("SELECT * FROM reservation"):
                 held.setdefault(row["batch"], set()).add(row["operation"])
             for row in db.execute("SELECT name, pool, number, admitted, operations FROM batch ORDER BY pool, number"):
@@ -102,9 +104,9 @@ class State:
 
     # Change -----------------------------------------------------------------
 
-    def add_pool(self, name, *, owner=None, jobs=None, request=None, outcomes=None):
-        self._run("INSERT INTO pool (name, owner, jobs, request, outcomes) VALUES (?, ?, ?, ?, ?)",
-                  name, _dump(owner), _dump(jobs), _dump(request), _dump(outcomes or {}))
+    def add_pool(self, name, *, owner=None, jobs=None, request=None, outcomes=None, follower=None):
+        self._run("INSERT INTO pool (name, owner, jobs, request, outcomes, follower) VALUES (?, ?, ?, ?, ?, ?)",
+                  name, *map(_dump, (owner, jobs, request, outcomes or {}, follower)))
 
     def add_batch(self, pool, name, number, operations, *, admitted, reserve=None):
         """Reserve the operations, all or none. ``reserve`` leaves out those that were already imported."""

@@ -353,7 +353,7 @@ def _unhappy(args, result):
     """Whether a script should stop here."""
     match args.command:
         case "run" | "follow":
-            return not result["succeeded"] or bool(result.get("not_chosen"))
+            return not result["succeeded"]
         case "collect":
             return any(not r["succeeded"] for r in result.values())
         case "check":

@@ -212,7 +212,9 @@ let chosen = null, backwards = true;
 function reach(id) {
   const nodes = new Set([id]), edges = new Set(), todo = [];
   const start = byId.get(id).type === "operation" ? from.get(id).map(e => e.to) : [id];
-  const link = (a, op, b) => { nodes.add(a).add(op).add(b); edges.add(a + "\n" + op).add(op + "\n" + b); };
+  const link = (a, op, b) => {
+    if (!op) { nodes.add(a).add(b); edges.add(a + "\n" + b); return; }  // a value that a decision gave
+    nodes.add(a).add(op).add(b); edges.add(a + "\n" + op).add(op + "\n" + b); };
   todo.push(...start);
   const seen = new Set(start);
   while (todo.length) {

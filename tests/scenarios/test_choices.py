@@ -178,7 +178,7 @@ class ResultsChooseNextSteps(Refinement, StudyCase):
             ('[{"use": "solve", "name": "good", "inputs": {"code": "solve.py", "scale": "scale"}, '
              '"values": {"panels": 1}}, {"use": "solve", "nme": "x"}]', "nme"),
             ('[{"use": "solve", "name": "solve-10", "inputs": {"code": "solve.py", "scale": "scale"}, '
-             '"values": {"panels": 11}, "outputs": {"solution": "solution-10"}}]', "by hand"),
+             '"values": {"panels": 11}, "outputs": {"solution": "solution-10"}}]', "rests on"),
         ):
             with self.subTest(problem):
                 self.write("refine.py", f"import sys; open(sys.argv[3], 'w').write({text!r})")

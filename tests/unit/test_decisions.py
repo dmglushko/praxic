@@ -1,0 +1,265 @@
+"""Decisions that come back, compete, choose badly, or meet what a researcher declared."""
+
+import json
+
+from praxic import Error, choices, irrelevant, view
+from tests.helpers import StudyCase
+
+
+def step(name, source=None, use="copy", port="o", **more):
+    """A step that copies ``source``, or a value."""
+    given = {"inputs": {"x": source}} if source else {"values": {"x": more.pop("x", 1)}}
+    return {"use": use, "name": name, **given, "outputs": {port: more.pop("out", f"{name}.out")}, **more}
+
+
+class DecisionCase(StudyCase):
+    """A decision here only copies a value, so a test can say what it chooses."""
+
+    def setUp(self):
+        super().setUp()
+        s = self.study
+        s.template("copy", "cp {x:path} {o}", outputs=["o"])
+        s.template("say", "cp {x:path} {next}", outputs=["next"], chooses="next")
+        s.value("one", 1)
+
+    def says(self, name, *steps):
+        """Change what the decision called ``name`` chooses. Its output is ``name.next``."""
+        self.study.value(f"{name}-steps", list(steps))
+
+    def decide(self, name, *steps):
+        self.says(name, *steps)
+        self.study.use("say", name=name, inputs={"x": f"{name}-steps"}, outputs={"next": f"{name}.next"})
+
+    def chooser(self, name, chooses):
+        """A step that is a decision itself."""
+        self.says(chooses[0], *chooses[1:])
+        return {"use": "say", "name": name, "inputs": {"x": f"{chooses[0]}-steps"}, "outputs": {"next": f"{name}.next"}}
+
+    def copy(self, name, source):
+        self.study.use("copy", name=name, inputs={"x": source}, outputs={"o": f"{name}.out"})
+
+    def consistent(self):
+        """Every current step is named by exactly the decision that its trace shows."""
+        s = self.study
+        for op in s.operations():
+            for name in op["outputs"].values():
+                if self.state(name) != "current" or not s.is_decision(name):
+                    continue
+                for chosen in s.show(name)["chose"]:
+                    for out in s._operation(chosen)["outputs"].values():
+                        by = s.trace(out)["steps"][out].get("chosen_by", name)
+                        self.assertEqual(by, name, f"{name} also claims {chosen}")
+
+
+class Owners(DecisionCase):
+    def test_a_decision_that_comes_back_does_not_share_its_step(self):
+        s = self.study
+        self.decide("root", self.chooser("a", ["a", step("go", "one")]))
+        self.assertTrue(s.run()["succeeded"])
+        self.says("root")
+        self.decide("b", step("go", "one"))
+        self.assertTrue(s.run()["succeeded"])  # b takes over what nobody wants any more
+        self.assertEqual(s.show("go.out")["chosen_by"], "b.next")
+        self.says("root", {"use": "say", "name": "a", "inputs": {"x": "a-steps"}, "outputs": {"next": "a.next"}})
+        report = s.run()
+        self.assertFalse(report["succeeded"])
+        self.assertIn("already a step of b.next", report["not_followed"]["a"])
+        self.assertEqual((self.state("a.next"), self.state("go.out")), ("not followed", "current"))
+        self.consistent()
+        self.says("b")
+        self.assertTrue(s.run()["succeeded"])
+        self.assertEqual((s.show("go.out")["chosen_by"], self.state("go.out")), ("a.next", "current"))
+        self.consistent()
+
+    def test_a_step_can_move_between_a_decision_and_the_one_above_it(self):
+        s = self.study
+        inner = self.chooser("inner", ["inner", step("go", "one")])
+        self.decide("root", inner)
+        for direct in (False, True, False, True):
+            self.says("root", step("go", "one") if direct else inner)
+            report = s.run()
+            self.assertTrue(report["succeeded"], report)
+            self.assertEqual(self.state("go.out"), "current")
+            self.assertEqual(s.show("go.out")["chosen_by"], "root.next" if direct else "inner.next")
+            self.consistent()
+        self.says("root", inner, step("go", "one"))
+        self.assertIn("inner", s.run()["not_followed"])
+        self.consistent()
+
+
+class Circles(DecisionCase):
+    def test_a_rule_cannot_read_a_value_of_the_step_it_chooses(self):
+        s = self.study
+        s.value("steps", [step("a", x=1)])
+        s.use("say", name="d", inputs={"x": "steps"}, outputs={"next": "d.next"})
+        self.assertTrue(s.run()["succeeded"])
+        with self.assertRaisesRegex(Error, "itself"):
+            s.use("say", name="d", inputs={"x": "a.x"}, outputs={"next": "d.next"})
+        self.assertTrue(s.check()["current"])
+
+    def test_a_decision_cannot_choose_what_it_rests_on(self):
+        s = self.study
+        self.copy("first", "one")
+        s.template("rule", ["sh", "-c", "cat {seen:path} > /dev/null; cp {x:path} {next}"], outputs=["next"], chooses="next")
+        for name in ("first", "d"):
+            with self.subTest(name):
+                own = {"use": "rule", "name": "d", "inputs": {"x": "d-steps", "seen": "first.out"},
+                       "outputs": {"next": "d.next"}}
+                self.says("d", step("first", "one") if name == "first" else own)
+                s.use("rule", name="d", inputs={"x": "d-steps", "seen": "first.out"}, outputs={"next": "d.next"})
+                report = s.run()
+                self.assertIn("rests on", report["not_followed"]["d"])
+                self.assertFalse(report["succeeded"])
+
+
+    def test_the_same_choice_is_not_followed_forever(self):
+        """No study we know of gets here since circles are refused. If one does, it has to end."""
+        s = self.study
+        self.decide("d", step("a", "one"))
+        with s._counting():
+            for _ in range(choices.REPEATS):
+                self.assertTrue(s.run()["succeeded"])
+                s.remove("a", cascade=True)
+            self.assertIn("go on forever", s.run()["not_followed"]["d"])
+        self.assertTrue(s.run()["succeeded"])
+
+
+class Values(DecisionCase):
+    def test_a_value_of_a_step_goes_with_the_choice(self):
+        s = self.study
+        self.decide("d", step("a", x=7))
+        s.run()
+        self.copy("b", "a.x")
+        self.assertTrue(s.run()["current"])
+        self.assertEqual(s.trace("b.out")["steps"]["a.x"]["chosen_by"], "d.next")
+        self.assertEqual(self.roots("b.out"), {"d-steps"})
+        self.assertIn("b.out", s.affects("d-steps")["loses_support"])
+        self.assertIn({"from": "d.next", "to": "a.x", "kind": "chose"}, view.model(s)["edges"])
+        self.says("d")
+        self.assertEqual(self.state("b.out"), "waiting")
+        self.assertEqual(s.plan("b")["run"], ["d"])
+        report = s.run("b")
+        self.assertEqual((report["not_chosen"], self.state("a.x"), self.state("b.out")),
+                         (["b.out"], "no longer chosen", "unsupported"))
+        self.assertIn("b.out", s.remove("a", cascade=True))
+
+    def test_a_step_can_switch_between_a_value_and_data(self):
+        s = self.study
+        self.decide("d", step("a", x=1))
+        for made in (step("a", "one"), step("a", x=1), step("a", "one")):
+            self.says("d", made)
+            report = s.run()
+            self.assertTrue(report["current"], report)
+        self.assertNotIn("a.x", s.names())
+
+
+class Declared(DecisionCase):
+    def test_naming_a_step_of_the_researcher_changes_nothing_in_it(self):
+        s = self.study
+        s.claim("same", "x does not matter")
+        s.template("two", "cp {x:path} {o}", inputs={"n": None}, outputs=["o"])
+        s.use("two", name="mine", inputs={"x": "one", "n": irrelevant(4, because="same", given={})},
+              outputs={"o": "mine.out"})
+        s.run()
+        before = s.map(operation="mine")
+        self.decide("d", {"use": "two", "name": "mine", "inputs": {"x": "one"}, "values": {"n": 4},
+                          "outputs": {"o": "mine.out"}})
+        report = s.run()
+        self.assertTrue(report["succeeded"], report)
+        self.assertEqual(s.map(operation="mine"), before)
+        self.assertNotIn("chosen_by", s.show("mine.out"))
+        for wrong in ({"values": {"n": 5}}, {"values": {}, "inputs": {"x": "one"}}, {"outputs": {"o": "other"}}):
+            self.says("d", {"use": "two", "name": "mine", "inputs": {"x": "one"}, "values": {"n": 4},
+                            "outputs": {"o": "mine.out"}, **wrong})
+            self.assertIn("by hand", s.run()["not_followed"]["d"])
+        self.assertEqual(s.map(operation="mine"), before)
+
+
+class Contents(DecisionCase):
+    def test_going_back_after_the_decision_was_dropped_runs_the_rule_again(self):
+        s = self.study
+        # A stored copy of its own, so that dropping it does not touch the input.
+        s.template("say", ["sh", "-c", "cat {x:path} > {next}; echo >> {next}"], outputs=["next"], chooses="next")
+        self.decide("d", step("a", "one"))
+        s.run()
+        s.drop("d.next")
+        self.says("d")
+        s.run()
+        self.says("d", step("a", "one"))
+        report = s.run()
+        self.assertTrue(report["succeeded"] and report["current"], report)
+        self.assertEqual((report["ran"], self.state("a.out")), (["d"], "current"))
+
+    def test_strange_contents_are_not_followed(self):
+        s = self.study
+        s.template("raw", "cp {x:path} {next}", outputs=["next"], chooses="next")
+        s.file(self.write("bytes", ""))
+        s.use("raw", name="r", inputs={"x": "bytes"}, outputs={"next": "r.next"})
+        for text in ('[{"use": "copy", "name": "a", "values": {"x": "\\ud800"}}]',
+                     '[{"use": "copy", "name": "\\ud800", "values": {"x": 1}}]', "[" * 100_000,
+                     '[{"use": "copy", "name": "a", "values": {"x": NaN}}]', '[{"use": "copy", "name": ""}]',
+                     "[1]", '[{"use": "../x", "name": "a"}]',
+                     '[{"use": "copy", "name": "a", "values": {"x": ' + "9" * 5000 + "}}]"):
+            with self.subTest(text[:60]):
+                self.write("bytes", text)
+                report = s.run()
+                self.assertEqual((report["succeeded"], list(report["not_followed"])), (False, ["r"]))
+                self.assertNotIn("a", s.records.ops)
+
+    def test_only_a_step_that_was_just_dropped_is_announced(self):
+        s = self.study
+        self.decide("d", step("a", "one"), step("b", "one"))
+        s.run()
+        self.says("d", step("b", "one"))
+        self.assertEqual(s.run()["chosen"]["d"]["dropped"], ["a"])
+        s.value("d-steps", " " + json.dumps([step("b", "one")]))
+        self.assertEqual(s.run()["chosen"]["d"], {"steps": ["b"]})
+        self.assertEqual(self.state("a.out"), "no longer chosen")
+
+    def test_a_result_does_not_lose_its_name_to_a_new_choice(self):
+        s = self.study
+        self.decide("d", step("a", "one"))
+        s.run()
+        self.says("d", step("a", "one", out="renamed"))
+        report = s.run()
+        self.assertIn("a.out", report["not_followed"]["d"])
+        self.assertEqual(s.read("a.out"), b"1")
+        self.says("d", step("a2", "one", out="renamed"))
+        self.assertTrue(s.run()["succeeded"])
+
+
+class Outcomes(DecisionCase):
+    """What a script learns from ``run``."""
+
+    def test_a_rule_above_the_target_that_writes_nonsense_is_not_hidden(self):
+        s = self.study
+        self.decide("root", self.chooser("d", ["d", step("a", "one")]))
+        s.run()
+        self.copy("b", "a.out")
+        self.assertTrue(s.run("b")["current"])
+        s.value("d-steps", "nonsense")
+        for _ in range(2):  # also if nothing is left to run
+            report = s.run("b")
+            self.assertEqual((report["succeeded"], report["current"]), (False, False))
+            self.assertIn("not JSON", report["not_followed"]["d"])
+
+    def test_without_names_only_leftovers_do_not_count(self):
+        s = self.study
+        self.decide("d", step("a", "one"), step("c", "one"))
+        s.run()
+        self.says("d", step("c", "one"))
+        report = s.run()
+        self.assertTrue(report["succeeded"] and report["current"], report)
+        self.says("d", step("a", "one"), step("c", "one"))
+        s.run()
+        self.copy("b", "a.out")
+        s.run()
+        self.says("d", step("c", "one"))
+        report = s.run()
+        self.assertEqual((report["succeeded"], report["current"], report["not_chosen"]), (False, False, ["b.out"]))
+        self.assertEqual(list(report["problems"]), ["b.out"])
+
+    def test_idle_seconds_that_do_nothing_are_mentioned(self):
+        self.decide("d", step("a", "one"))
+        report = self.study.run("d", idle_seconds=1)
+        self.assertRegex(str(report["warnings"]), "idle")

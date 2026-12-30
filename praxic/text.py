@@ -189,6 +189,9 @@ def trace(r, *, levels=None):
     if r["steps"]:
         yield "Steps, newest first:"
     for name, step in r["steps"].items():
+        if step["kind"] == "value":
+            yield f"  {name} = {_short(step['contents'])}, chosen by {step['chosen_by']}"
+            continue
         yield f"  {name} <- {step['operation']}: {', '.join(step['rests_on'])}"
         if "chosen_by" in step:
             yield f"      chosen by {step['chosen_by']}"

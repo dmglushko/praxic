@@ -43,6 +43,10 @@ class _Rejected(Error):
     """The controller refused this request before accepting a job."""
 
 
+class Refused(Error):
+    """No job of a pool exists, because Slurm refused the request itself. Asking again would not help."""
+
+
 class _UnconfirmedReply(Error):
     """Even an unexpected reply may contain a job ID."""
 

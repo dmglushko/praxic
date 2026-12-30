@@ -14,11 +14,13 @@ compared by the graph on request, see ``Links.steps``.
 """
 
 import json
+from collections import Counter
 
-from .graph import TEMPLATE, UNCHOSEN, UNFOLLOWED
-from .store import Error
+from .graph import TEMPLATE, UNCHOSEN, UNFOLLOWED, text_of
+from .store import Error, digest
 
 LIMIT = 100  # steps that may follow from one declared decision, unless its template says otherwise
+REPEATS = 3  # times that one plan or run may come back to the same choice
 _FIELDS = {"use": str, "name": str, "inputs": dict, "values": dict, "outputs": dict}
 
 
@@ -26,8 +28,13 @@ def _read(text, scope):
     """The steps in a decision. ``scope`` is the prefix of an imported study."""
     try:
         steps = json.loads(text)
+        json.dumps(steps, ensure_ascii=False).encode()
+    except UnicodeEncodeError:
+        raise Error("it contains half of a surrogate pair, which is not text") from None
     except ValueError as exc:
         raise Error(f"it is not JSON ({exc})") from None
+    except RecursionError:
+        raise Error("it is nested too deeply") from None
     if not isinstance(steps, list):
         raise Error("it is not a list of steps. Write [] if nothing comes next")
     found = []
@@ -78,7 +85,8 @@ def follow(study, names):
                 chosen[maker] = _declare_all(study, name)
         except Error as exc:
             refused[maker] = f"{name} cannot be followed: {exc}"
-            study.records.put_data(name, followed={"digest": _digest(study, name), "error": str(exc)})
+            study.records.put_data(name, followed={
+                "digest": _digest(study, name), "error": str(exc), "before": _before(study, name)})
     return chosen, refused
 
 
@@ -86,16 +94,29 @@ def _digest(study, name):
     return study.digest_of(study.records.data[name])
 
 
+def _before(study, decision):
+    """The steps that it stood for last."""
+    said = study.records.data[decision]["followed"] or {}
+    return said.get("steps") or said.get("before") or {}
+
+
 def _declare_all(study, decision):
     records, key = study.records, _digest(study, decision)
+    recent = study.recent if study.recent is not None else Counter()
+    if recent[decision, key] >= REPEATS:
+        raise Error(f"it came back to the same choice {REPEATS} times, so this would go on forever. "
+                    "Something changes what the rule reads after each choice")
     spec = study.spec_of(study.producer(decision))
     steps, made = _read(study.blobs.read(key).decode(errors="replace"), spec.get("scope", "")), []
+    basis = {op["name"] for data in study._upstream([decision]) if (op := study.producer(data))}
+    before = _before(study, decision)
     # Let go of the earlier steps first. Another decision may have named one of the new ones until now.
     records.put_data(decision, followed={"digest": key, "steps": {}})
-    before = {name: study.declaration(records.ops[name]) for name in records.chosen.get(decision, ())}
     for step in steps:
         if step["name"] in made:
             raise Error(f"two steps have the name {step['name']!r}")
+        if step["name"] in basis:
+            raise Error(f"{decision} rests on {step['name']!r}, so it cannot choose it")
         _declare(study, decision, step)
         made.append(step["name"])
     # A later step can redeclare what an earlier one used. Remember how all of them ended up.
@@ -105,27 +126,50 @@ def _declare_all(study, decision):
     if limit is not None:
         raise Error(f"more than {limit} steps would follow from {root}. If that is right, declare its "
                     "template again with a higher limit")
+    recent[decision, key] += 1
     changed = [n for n in made if n in before and before[n] != study.declaration(records.ops[n])]
-    dropped = [n for n in before if n not in made]
+    dropped = [n for n in before if n not in made and records.ops.get(n, {}).get("chosen") == decision]
     return {"steps": made, **({"changed": changed} if changed else {}), **({"dropped": dropped} if dropped else {})}
 
 
 def _declare(study, decision, step):
     records, name = study.records, step["name"]
     old = records.ops.get(name)
-    before = old and study.declaration(old)
     by = old and old.get("chosen")
+    if old and not by:
+        # What somebody declared stays theirs, whatever is chosen later.
+        if not _is_declared(study, old, step):
+            raise Error(f"{name!r} was declared by hand with other inputs or outputs. Choose another name")
+        return
     if by and by != decision:
         out = next(iter(old["outputs"].values()))
         if study.states([out])[out]["state"] != UNCHOSEN:
             raise Error(f"{name!r} is already a step of {by}. Give each step its own name. "
                         "Equal work is reused under any name")
+    if by:
+        kept = _outputs(study, step).values()
+        if lost := [out for out in old["outputs"].values() if out not in kept and study.run_of(out)]:
+            raise Error(f"{name!r} would no longer make {lost[0]}, which has a result. Give the changed step a "
+                        f"new name, or remove the old one with praxic remove {name} --cascade")
     values = {p: _literal(v) for p, v in step["values"].items()}
-    # What somebody declared stays theirs, whatever is chosen later.
     study._use(step["template"], name=name, inputs={**step["inputs"], **values},
-               outputs=step["outputs"], chosen=None if old and not by else decision)
-    if old and not by and study.declaration(records.ops[name]) != before:
-        raise Error(f"{name!r} was declared by hand with other inputs or outputs. Choose another name")
+               outputs=step["outputs"], chosen=decision)
+
+
+def _outputs(study, step):
+    ports = study.template_spec(step["template"])["outputs"]
+    if extra := step["outputs"].keys() - ports.keys():
+        raise Error(f"{step['template']!r} has no {', '.join(sorted(extra))}")
+    return {port: step["outputs"].get(port, f"{step['name']}.{port}") for port in ports}
+
+
+def _is_declared(study, op, step):
+    """Whether an operation is what this step asks for. Only looks."""
+    now, inline = study.declaration(op), op.get("inline", ())
+    return (op["does"] == TEMPLATE + step["template"] and op["outputs"] == _outputs(study, step)
+            and now["values"] == {p: digest(text_of(v)) for p, v in step["values"].items()}
+            and {p: d for p, d in op["inputs"].items() if p not in inline}
+            == {p: study._result(d) for p, d in step["inputs"].items()})
 
 
 def _literal(value):

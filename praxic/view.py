@@ -32,6 +32,13 @@ def _model(study):
             **({"run": _run(study, row["name"], run)} if run else {}),
         })
     links = Links(study)
+    for node in nodes:
+        # A value that only its own step uses is shown on top of it. The step has the arrow.
+        name, step = node["id"], links.step(node["id"])
+        if step and not study.producer(name) and not study.is_part_of_step(name):
+            node["root"] = False
+            edges[step["chosen"], name] = "chose"
+            outputs[name] = {"follows": [step["chosen"]], "uses": [step["chosen"]]}
     for op in study.operations():
         command = study.spec_of(op)["argv"] if op["kind"] == "execute" else None
         who = study.show(op["name"]).get("who")

@@ -83,6 +83,7 @@ CREATE TABLE pool (
     name TEXT PRIMARY KEY,
     archived INTEGER NOT NULL DEFAULT 0,
     owner TEXT,                         -- the process of a local run. NULL for Slurm
+    follower TEXT,                      -- the targets of the praxic follow that started it, or NULL
     submitter TEXT,                     -- the process that calls sbatch, until it is done
     jobs TEXT,                          -- Slurm IDs, NULL if nobody knows them
     request TEXT,                       -- the sbatch call that got no clean reply
@@ -169,8 +170,9 @@ class Records:
 
     def _add_columns(self):
         """What a study of an older format lacks. Without another change this is undone again."""
-        for table, column in (("data", "followed"), ("operation", "chosen")):
-            if column not in {row["name"] for row in self.db.execute(f"PRAGMA table_info({table})")}:
+        for table, column in (("data", "followed"), ("operation", "chosen"), ("pool", "follower")):
+            there = {row["name"] for row in self.db.execute(f"PRAGMA table_info({table})")}
+            if there and column not in there:  # formats before 11 have no table for pools yet
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
 
     def _load(self):
@@ -181,6 +183,7 @@ class Records:
         self.data, self.ops, self.rules = {}, {}, {}  # declared records, in the order of declaration
         self.op_ids = {}  # distinguishes a new operation after removal, even under the same name
         self.makers, self.users = {}, {}  # {data: (operation, port)}, {data: {operation: None}}
+        self.inline = {}  # {value: the operation that it was written for}
         self.chosen = {}  # {decision: {operation that it chose, now or earlier: None}}
         self.about = {}  # {operation or template: {id of a rule about it: None}}
         self._runs = {row["id"]: row for row in self.db.execute(  # nobody can clean these away during a look
@@ -269,6 +272,7 @@ class Records:
             self.db.execute("ROLLBACK TO attempt")
             self.db.execute("RELEASE attempt")
             self._load()
+            self.loads -= 1  # nothing came in from elsewhere
             raise
         self.db.execute("RELEASE attempt")
 
@@ -326,6 +330,8 @@ class Records:
             self.makers[data] = op["name"], port
         for data in op["inputs"].values():
             self.users.setdefault(data, {})[op["name"]] = None
+        for port in op.get("inline", ()):
+            self.inline[op["inputs"][port]] = op["name"]
         if by := op.get("chosen"):
             self.chosen.setdefault(by, {})[op["name"]] = None
         return op
@@ -335,6 +341,8 @@ class Records:
             self.makers.pop(data, None)
         for data in op["inputs"].values():
             self.users[data].pop(op["name"], None)
+        for port in op.get("inline", ()):
+            self.inline.pop(op["inputs"][port], None)
         if by := op.get("chosen"):
             self.chosen[by].pop(op["name"], None)
 
