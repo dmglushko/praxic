@@ -105,6 +105,12 @@ limits on CPUs, memory and concurrent jobs per user.
   reports with the submitting version. Earlier format 6 jobs may restart.
   Collect them in place with a terminal scheduler record. If Slurm forgot
   the job, verify its end independently before using `--confirm-ended`.
+- **Missing pool files** block changes even with `--confirm-ended`. Wait
+  for the files to appear or restore the pool from a complete copy.
+  Keep `.praxic/active-pools.json` with the study. Earlier clients
+  did not record pool IDs separately. Check every submission receipt
+  on the original host before switching. A client cannot discover a
+  pool invisible in both the directory and its record of active IDs.
 - **Progress can change during a poll.** A remote claim can look live after a
   worker disappears. Starts and finishes during a scan can make the running
   count exceed the available cores. Use execution logs or scheduler accounting

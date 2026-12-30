@@ -575,3 +575,12 @@ installed `7c4bc26`. Times below are approximate seconds since opening the guide
 | 30 Dec, landings worker | Two failed computations and a blocked aggregation counted as unrun after collection. Named checks and traces still identified the usable results. | Count failed and blocked results separately and name the failure that blocked a step. |
 | 30 Dec, simulation worker | Two rejected comparisons still counted as unrun after independent diagnostics. | Use the collected outcomes in counts, individual reports and list filters. |
 | 30 Dec, workflow judge | A listing of current results hid a failed repeat. | Keep current values and show the last outcome alongside them in listings, tables and CSV. |
+
+## Poisson studies, round 5, 30 December 2026
+
+### Pool discovery and execution
+
+| Date and role | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 30 Dec, workflow judge | Hiding one manifest from a listing let a second run execute an operation already running. | Replayed with a real worker. Register pool IDs before launch and check them directly. The replay now leaves one worker. |
+| 30 Dec, workflow maintainer | A pending pool disappeared from a fresh client's view when both the listing and the active list lagged. | Refuse a missing or damaged index on update and check for more directories than accounted for where link counts are available. |

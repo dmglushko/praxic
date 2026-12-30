@@ -140,7 +140,15 @@ record wins, even on a repeated poll of an older batch. Status reads the
 same publications and worker claims without importing or querying Slurm.
 
 On the submitting host, a file lock in the study covers changes to the set of
-batches. A submitter locks its manifest before releasing the study lock.
+batches. Under that lock, clients combine visible manifests with the IDs
+in `.praxic/active-pools.json`. Register each pool after publishing its
+manifest and before starting any worker or calling Slurm. Remove the ID
+after the archive rename. A collector interrupted between those steps
+leaves a named archive that the next client can check directly. Without
+either manifest or archive, block changes and report the gap. Workers
+never read or write this list.
+
+A submitter locks its manifest before releasing the study lock.
 While it waits for Slurm, collectors may import results but cannot recover
 IDs or archive that batch. Process exit releases the manifest lock. A local launcher
 publishes its host, PID and Linux process start time in the manifest

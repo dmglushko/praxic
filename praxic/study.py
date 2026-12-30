@@ -845,6 +845,7 @@ class Study(Graph):
             self._restore_inputs(targets)
             if plan["run"]:
                 batch = self._batch(plan, idle_seconds=idle_seconds, local=True)
+                self.batches.register(batch)
         report = {"ran": [], "reused": sorted(plan["reused"]), "failed": {}, "blocked": [], "unfinished": [],
                   "unchanged": plan["unchanged"], **({"warnings": warnings} if warnings else {})}
         if plan["run"]:

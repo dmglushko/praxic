@@ -41,7 +41,11 @@ class Batches:
         self.defer = False
         self._delivered = []
         self._issues = {}
-        self.locked = False
+        self._index = None
+
+    @property
+    def locked(self):
+        return self._index is not None
 
     def check_host(self, *, confirmed=None, pools=None):
         """Check before recovery or import. The study lock may be local to this host."""
@@ -55,6 +59,9 @@ class Batches:
                         f"Cannot check local pool {pool.name} from here. Manage it on {host}. "
                         f"Use praxic status to inspect it. Only after verifying the run has "
                         f"stopped on {host}, use praxic collect {pool.name} --confirm-ended")
+            except FileNotFoundError:
+                raise Error(f"Pool {pool.name} is missing files and has no visible archive. "
+                            "Its reservations are unknown. Retry when the files are visible") from None
             except engine.UnknownOwner as exc:
                 blocked[pool.name] = str(exc)
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -85,16 +92,19 @@ class Batches:
         """Protect the set of batches across planning, registration and collection."""
         with self._file_lock(wait=wait):
             self._issues.clear()
-            for pool in self.check_host(confirmed=confirmed):
+            index = engine.ActivePools(self.home, locked=True)
+            permitted = self.check_host(confirmed=confirmed, pools=sorted(index.active))
+            index.save()  # Adopt visible pools submitted by earlier clients.
+            for pool in permitted:
                 try:
                     self._recover_add(pool)
                 except (OSError, ValueError, KeyError, TypeError) as exc:
                     self._issues[pool] = f"Pool {pool.name} needs attention: {exc}"
-            self.locked = True
+            self._index = index
             try:
                 yield
             finally:
-                self.locked = False
+                self._index = None
 
     def _recover_add(self, pool):
         # The study lock admits at most one staging client. Its complete
@@ -122,7 +132,12 @@ class Batches:
         self.admit(pool, folder, last, recovering=True)
 
     def active(self):
-        return engine.batches(self.home)
+        return sorted(self._index.active) if self.locked else engine.batches(self.home)
+
+    def register(self, batch):
+        """Publish the pool ID before the first worker or sbatch can start."""
+        self._index.active.add(batch)
+        self._index.save()
 
     def progress(self):
         """Read published files only. A launcher may archive its batch as we look."""
@@ -153,9 +168,9 @@ class Batches:
                             pending[name] = {"batch": folder.name, "state": state}
                     if rows and (waiting := slurm.waiting(manifest, states, rows)):
                         pools[batch.name].setdefault("waiting", {}).update(waiting)
-            except FileNotFoundError:
-                if (batch / "manifest.json").exists():
-                    raise
+            except FileNotFoundError as exc:
+                if not (self.history / batch.name / "report.json").is_file():
+                    unreadable[batch.name] = f"Missing pool file: {exc}. Retry when visible"
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 unreadable[batch.name] = str(exc)
                 if isinstance(exc, engine.BatchFormatError):
@@ -283,6 +298,7 @@ class Batches:
         """Take this under the study lock. A crash releases it for recovery."""
         with (batch / "manifest.json").open("r+") as manifest:
             fcntl.flock(manifest, fcntl.LOCK_EX)
+            self.register(batch)
             known = []
             try:
                 yield lambda slots: slurm.submit(batch, slots, known)
@@ -546,6 +562,8 @@ class Batches:
             # A previous collector could have died just before the rename.
             (self.notices / batch.name).unlink(missing_ok=True)
         batch.rename(destination)
+        self._index.active.remove(batch)
+        self._index.save()
 
     def unreported(self):
         """A notice can precede the archive rename, so check both."""

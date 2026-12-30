@@ -182,8 +182,60 @@ def read_slot(pool, number):
         return None
 
 
+class ActivePools:
+    """Discover published pools even if the directory listing omits a manifest."""
+
+    def __init__(self, home, *, locked=False):
+        self.path = Path(home) / "active-pools.json"
+        root = self.path.parent / "batches"
+        try:
+            self.saved = self._read()
+            try:
+                folders = set(os.listdir(root))
+                # Some filesystems count child directories in st_nlink.
+                # An excess is evidence of a hole even with a stale index.
+                # A low count (often 1) proves nothing. Only compare with
+                # the lock held, since a writer can otherwise be staging.
+                if locked and root.stat().st_nlink > 2 + len(folders.union(self.saved or [])):
+                    raise Error("The batch listing is incomplete. Retry when all pools are visible")
+            except FileNotFoundError:
+                folders = set()
+            names = {n for n in folders if (root / n / "manifest.json").is_file()}
+            # A collector can die between the archive rename and retiring
+            # the ID. A missing manifest alone never releases the pool.
+            for name in set(self.saved or []) - names:
+                if not (root.parent / "history" / name / "report.json").is_file():
+                    names.add(name)
+            self.active = {root / name for name in names}
+        except (OSError, ValueError, RecursionError) as exc:
+            raise Error(f"Cannot determine active pools from {self.path.name} and batches: {exc}") from None
+
+    def _read(self):
+        try:
+            names = json.loads(self.path.read_bytes())
+        except FileNotFoundError:
+            return None
+        if not isinstance(names, list) or not all(
+                isinstance(n, str) and n and Path(n).name == n and n != ".." for n in names):
+            raise ValueError("invalid pool IDs")
+        return names
+
+    def save(self):
+        """Under the study lock only. Never overwrite an index hidden by a cached miss."""
+        names = sorted(p.name for p in self.active)
+        try:
+            if self.saved is None:
+                if not _publish(self.path, names):
+                    raise Error("The active pool list is not visible yet. Retry when it is visible")
+            elif names != self.saved:
+                save(self.path, names)
+        except OSError as exc:
+            raise Error(f"Cannot save the active pool list: {exc}") from None
+        self.saved = names
+
+
 def batches(home):
-    return sorted(p.parent for p in (Path(home) / "batches").glob("*/manifest.json"))
+    return sorted(ActivePools(home).active)
 
 
 def load(batch):

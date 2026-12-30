@@ -331,7 +331,8 @@ After preemption or node failure, collect and resubmit unfinished targets.
   or a single-use worker exit. A live process or active scheduler state
   keeps the pool open. Only after independently
   verifying **every** worker stopped, use `collect POOL --confirm-ended`.
-  It can archive a live pool if its workers are invisible.
+  This can archive a live pool. If a pool or its manifest is missing,
+  wait for visibility. Keep `.praxic/active-pools.json` intact.
 - By default each job requests one task per node with enough cores, GPUs, and host memory
   for the largest operation (default 2048 MiB/CPU). Pass `--cores`, `--memory`
   (MiB per node), or `--extra=--exclusive` to `submit`. Multi-rank/node

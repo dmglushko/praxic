@@ -255,6 +255,16 @@ empty directory cannot prove death. Require complete option names because
 active pool edits and stop read-only edits before storing bytes. Revisit
 when host coordination also covers separate process namespaces.
 
+### Keep the names of active pools outside the listing (2026-12-30)
+
+A stale listing let another client start the same operation twice.
+Record pool IDs under the study lock before launch and retire them only
+after archive. Check named pools even when absent from the listing.
+An in-memory list would miss fresh clients. Keep discovering older
+manifests and adopt them on the next batch change. An excess directory
+link count can expose a gap but many filesystems lack that count.
+Revisit with coordination across hosts. No worker setting changes.
+
 ## R24. A batch has a lasting outcome (2026-12-27)
 
 Slurm reported success after a command failed and after a worker stopped

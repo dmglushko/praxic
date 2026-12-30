@@ -18,6 +18,7 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 
 from ..store import Blobs, Digests, Error, digest, dumps, report_read_errors
+from ..workflow import engine
 from .links import Links
 from .records import TEMPLATE, Records, change, consistent, split
 
@@ -87,7 +88,7 @@ class Graph:
             yield
 
     def _check_edit(self):
-        if any((self.home / "batches").glob("*/manifest.json")):
+        if engine.batches(self.home):
             raise Error("This study has active pools. Use open_study to coordinate edits with workers")
 
     def close(self):
