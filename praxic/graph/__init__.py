@@ -6,6 +6,8 @@ from .graph import (
     NOT_RUN,
     OUT_OF_DATE,
     REVIEW,
+    UNCHOSEN,
+    UNFOLLOWED,
     UNSUPPORTED,
     WITHDRAWN,
     Graph,
@@ -16,6 +18,6 @@ from .links import Links
 from .records import TEMPLATE, change, consistent, exact, split
 
 __all__ = [
-    "CURRENT", "FINE", "NOT_RUN", "OUT_OF_DATE", "REVIEW", "TEMPLATE", "UNSUPPORTED", "WITHDRAWN",
+    "CURRENT", "FINE", "NOT_RUN", "OUT_OF_DATE", "REVIEW", "TEMPLATE", "UNCHOSEN", "UNFOLLOWED", "UNSUPPORTED", "WITHDRAWN",
     "Graph", "Links", "change", "check_name", "consistent", "exact", "split", "text_of",
 ]

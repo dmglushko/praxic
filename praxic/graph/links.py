@@ -85,7 +85,7 @@ class Links:
         while todo:
             key = todo.pop()
             op = self.maker(key)
-            for other in {*(op["inputs"].values() if op else ()), *self.claims(key)} - found:
+            for other in {*(self.needs(op) if op else ()), *self.claims(key)} - found:
                 found.add(other)
                 todo.append(other)
         return found
@@ -95,8 +95,37 @@ class Links:
         op = self.maker(data)
         if op is None:
             return set()
-        return {*op["inputs"].values(),
-                *(c for c in self.claims(data) if data not in self.evidence(c))}
+        return {*self.needs(op), *(c for c in self.claims(data) if data not in self.evidence(c))}
+
+    @staticmethod
+    def needs(op):
+        """Its inputs, and the decision without which it would not be there."""
+        return [*op["inputs"].values(), *([op["chosen"]] if "chosen" in op else ())]
+
+    # Choices -----------------------------------------------------------------------
+
+    def steps(self, decision):
+        """({operation: its declaration} that this decision stands for now, why it stands for none).
+
+        Its contents are read once, by ``choices.follow``. Here we only compare
+        whether that still is what the decision says and what is declared.
+        """
+        return self._once("steps", decision, self._steps)
+
+    def _steps(self, decision):
+        records, said = self.graph.records, self.graph.records.data[decision]["followed"]
+        if not self.graph.is_decision(decision):
+            return {}, None
+        if not said or said["digest"] != self.digest(decision):
+            return {}, "its steps are not declared yet"
+        if "error" in said:
+            return {}, said["error"]
+        for name, step in said["steps"].items():
+            if name not in records.ops:
+                return {}, f"its step {name} was removed"
+            if self.graph.declaration(records.ops[name]) != step:
+                return {}, f"its step {name} was changed"
+        return said["steps"], None
 
     # The map ---------------------------------------------------------------------
 
@@ -174,3 +203,8 @@ class Links:
             ops |= {op["name"]: op for op in records.ops.values() if {op["name"], op["does"]} & owners}
         made = {d: None for op in ops.values() for d in op["outputs"].values()}
         return [(o, e) for o in made for e in self.edges(o) if data in (e.input, e.follows)]
+
+    def chosen(self, decision):
+        """Every output of the operations that this decision chose, now or earlier."""
+        records = self.graph.records
+        return [d for name in records.chosen.get(decision, ()) for d in records.ops[name]["outputs"].values()]

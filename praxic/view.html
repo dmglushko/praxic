@@ -44,6 +44,7 @@ button:focus-visible, .node:focus-visible { outline: 2px solid var(--amber); out
 .node.operation text { fill: var(--bg); font-weight: 600; }
 .edge { fill: none; stroke: var(--fg); stroke-opacity: .5; stroke-width: 1.2; }
 .edge.skipped { stroke: var(--dim); stroke-dasharray: 4 4; }
+.edge.chose { stroke: var(--amber); stroke-opacity: .9; stroke-dasharray: 1 4; stroke-width: 2; stroke-linecap: round; }
 .faded { opacity: .13; }
 .edge.lit { stroke-opacity: 1; stroke-width: 1.8; }
 #arrow path { fill: var(--fg); }
@@ -67,6 +68,7 @@ button:focus-visible, .node:focus-visible { outline: 2px solid var(--amber); out
   <span class="key"><svg><rect x="1" y="1" width="24" height="12" rx="3" fill="var(--box)" stroke="var(--dim)"/></svg>result</span>
   <span class="key"><svg><rect x="1" y="1" width="24" height="12" rx="6" fill="var(--fg)"/></svg>operation</span>
   <span class="key"><svg><path d="M0 7H26" stroke="var(--dim)" stroke-dasharray="4 4"/></svg>replaced by a claim</span>
+  <span class="key"><svg><path d="M1 7H26" stroke="var(--amber)" stroke-width="2" stroke-dasharray="1 4" stroke-linecap="round"/></svg>chose this step</span>
 </div>
 <div id="stage"><svg role="group" aria-label="Graph of data and operations"><defs>
   <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8z"/></marker>
@@ -255,7 +257,9 @@ function describe(lit) {
   add("div", n.type === "operation" ? n.kind + " operation" : n.root ? "assumption, " + n.kind : n.kind === "claim" ? "supported claim" : "result", "kind");
   if (n.state && !["current", "assumed"].includes(n.state)) add("div", n.state + ": " + n.reasons.map(r =>
     r.changed ? `${r.changed} changed` + (r.used && r.now ? ` from ${r.used} to ${r.now}` : "")
-    : r.rests_on ? `${r.rests_on} is ${r.which_is}` : Object.values(r).join(" ")).join("; "), "state");
+    : r.rests_on ? `${r.rests_on} is ${r.which_is}`
+    : r.no_longer_chosen_by ? `${r.no_longer_chosen_by} does not choose it any more`
+    : Object.values(r).join(" ")).join("; "), "state");
   if (n.text) add("pre", n.text);
   const facts = { ...(n.about ? { note: n.about } : {}), ...(n.path ? { file: n.path } : {}), ...(n.who ? { who: n.who } : {}), ...(n.run ?? {}) };
   const names = [...lit.nodes].filter(i => i !== chosen && byId.get(i).type === "data" && (!backwards || byId.get(i).root));

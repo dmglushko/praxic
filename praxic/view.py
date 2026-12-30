@@ -52,6 +52,9 @@ def _model(study):
                 else:  # replaced for at least one output
                     edges[used, op["name"]] = "skipped"
                     edges[followed, op["name"]] = "used"
+            if "chosen" in op:
+                entry["follows"].append(op["chosen"])
+                edges.setdefault((op["chosen"], op["name"]), "chose")
     return {
         "nodes": nodes,
         "edges": [{"from": a, "to": b, "kind": k} for (a, b), k in edges.items()],

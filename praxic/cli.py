@@ -103,6 +103,21 @@ def _announce(pool, seconds):
         pass  # Keep the worker alive if the reader leaves.
 
 
+def _tell(line):
+    try:
+        print(line, file=sys.stderr, flush=True)
+    except BrokenPipeError:
+        pass  # The study goes on without a reader.
+
+
+def _allocation(a):
+    """The job options that ``submit`` and ``follow`` share."""
+    names = ("jobs", "minutes", "cores", "memory", "gpus", "nodes", "partition", "account", "qos",
+             "constraint", "python", "extra")
+    return {**{name: getattr(a, name) for name in names},
+            "workers": [_worker(w) for w in a.worker] if a.worker else None}
+
+
 def _parser():
     parser = argparse.ArgumentParser(
         prog="praxic", allow_abbrev=False, description="One graph of data and operations for computational research."
@@ -140,7 +155,8 @@ def _parser():
         name, arg("text"), arg("--lean", help="the same statement in Lean"), about)
     add("template", lambda s, a: s.template(
             a.name, a.run, outputs=_outputs(a.output), inputs=_files(a.input),
-            resources=_amounts(a.resource), env=a.env or (), about=a.about or ""),
+            resources=_amounts(a.resource), env=a.env or (), about=a.about or "",
+            chooses=a.chooses, limit=a.limit),
         "Describe how to run something",
         name, arg("run", help="command without a shell. Quote literal operators like '>' inside it. "
                                 "Use {input:path} for in-input, {input:value} for contents, and "
@@ -153,6 +169,10 @@ def _parser():
             help="cores, memory (MiB), gpus, nodes, ranks or seconds. An input can give the amount"),
         arg("--env", action="append", metavar="NAME",
             help="save this variable's current value in the template. Never use for secrets"),
+        arg("--chooses", metavar="OUTPUT",
+            help="this output is a JSON list of the steps to do next. Praxic declares them and goes on"),
+        arg("--limit", type=int, metavar="STEPS",
+            help="how many steps may follow from one declared decision, by default 100"),
         about)
     add("use", lambda s, a: s.use(a.template, name=a.name, inputs=_pairs(a.input),
                                   outputs=_pairs(a.output, values=False)),
@@ -211,15 +231,7 @@ def _parser():
                                   idle_seconds=a.idle_seconds, _announce=_announce),
         "Bring results up to date. Named ones also get deleted bytes back", names, idle, fresh,
         arg("--cores", type=int), arg("--memory", type=int, help="MiB"))
-    add("submit", lambda s, a: s.submit(
-            *a.names, jobs=a.jobs, minutes=a.minutes, cores=a.cores, memory=a.memory, gpus=a.gpus, fresh=a.fresh,
-            dry_run=a.dry_run,
-            idle_seconds=a.idle_seconds, nodes=a.nodes, partition=a.partition, account=a.account, qos=a.qos,
-            constraint=a.constraint, python=a.python, extra=a.extra,
-            workers=[_worker(w) for w in a.worker] if a.worker else None),
-        "Bring results up to date on Slurm", names, idle,
-        arg("--dry-run", action="store_true", help="preview allocation and sbatch arguments from collected results. Real submission collects first"),
-        fresh,
+    allocation = (
         arg("--worker", action="append", metavar="OPTIONS",
             help="repeat for different job sizes, e.g. --worker cores=4,gpus=1 or JSON"),
         arg("--jobs", type=int), arg("--minutes", type=int),
@@ -228,6 +240,17 @@ def _parser():
         *(arg(f"--{k}") for k in ("partition", "account", "qos", "constraint")),
         arg("--python", help="interpreter on the nodes"),
         arg("--extra", action="append", help="another sbatch option, like --extra=--exclusive"))
+    add("submit", lambda s, a: s.submit(
+            *a.names, fresh=a.fresh, dry_run=a.dry_run, idle_seconds=a.idle_seconds, **_allocation(a)),
+        "Bring results up to date on Slurm", names, idle,
+        arg("--dry-run", action="store_true", help="preview allocation and sbatch arguments from collected results. Real submission collects first"),
+        fresh, *allocation)
+    add("follow", lambda s, a: s.follow(
+            *a.names, every=a.every, idle_seconds=a.idle_seconds, _tell=_tell, **_allocation(a)),
+        "Run on Slurm and stay until no decision asks for more. Start it again if it dies", names,
+        arg("--every", type=float, default=30, metavar="SECONDS", help="how often to look at the jobs"),
+        arg("--idle-seconds", type=int, default=120, help="how long the jobs wait for the next steps"),
+        *allocation)
     add("add", lambda s, a: s.add(a.pool, *a.names, fresh=a.fresh),
         "Give an existing worker pool more work", arg("pool"), arg("names", nargs="+"), fresh)
     add("close", lambda s, a: s.close_pool(a.pool), "Finish accepted work and stop waiting", arg("pool"))
@@ -329,8 +352,8 @@ def _view(study, a):
 def _unhappy(args, result):
     """Whether a script should stop here."""
     match args.command:
-        case "run":
-            return not result["succeeded"]
+        case "run" | "follow":
+            return not result["succeeded"] or bool(result.get("not_chosen"))
         case "collect":
             return any(not r["succeeded"] for r in result.values())
         case "check":

@@ -753,6 +753,7 @@ def _problems(name, report):
     for batch, part in [(name, report), *report.get("additions", {}).items()]:
         if part.get("worker_conflicts"):
             keys.update((batch, op, "worker conflict") for op in part["operations"])
+        keys.update((batch, op, "not followed") for op in part.get("not_followed", ()))
         for state in ("failed", "blocked", "unfinished"):
             # Each failed command carries the notice for its descendants.
             # Independent failures still have their own keys.
@@ -782,7 +783,7 @@ def summarize(report, *, pool_running=None):
                                              for state in batch["operations"].values()))
     report["succeeded"] = (
         not (running or report["failed"] or report["blocked"] or report["unfinished"]
-             or report.get("worker_conflicts") or report.get("missing_pool"))
+             or report.get("not_followed") or report.get("worker_conflicts") or report.get("missing_pool"))
         and all(part["succeeded"] for part in additions)
     )
 
@@ -940,7 +941,7 @@ def _report(state, pool, batch, manifest, bring_in, running, release, claims):
             for key in ("ran", "blocked"):
                 names = set(report[key]) | done.intersection(previous[key])
                 report[key] = [n for n in manifest["order"] if n in names]
-            for key in ("failed", "executions", "work_files"):
+            for key in ("failed", "executions", "work_files", "chosen", "not_followed"):
                 for name, value in previous.get(key, {}).items():
                     if name in done:
                         report.setdefault(key, {})[name] = value
