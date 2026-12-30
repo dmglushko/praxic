@@ -530,7 +530,7 @@ class Study(Graph):
 
     def _record_judgment(self, op, claim, who):
         inputs = self.inputs(op)
-        states = self.states([r["name"] for r in inputs.values()])
+        states = self._reported_states([r["name"] for r in inputs.values()])
         for row in inputs.values():
             state = states[row["name"]]["state"]
             if state not in FINE:
@@ -755,6 +755,7 @@ class Study(Graph):
             recipe = self.recipe(op)
             if op["name"] not in plan["fresh"] and (twin := twins.find(recipe, counted, frozenset(ignored))):
                 same[op["name"]] = {"of": twin, "wanted": wanted, "inputs": counted,
+                                    "declaration": self._attempt_basis(op),
                                     "recipe": recipe, "ignored": sorted(ignored), "fresh": False}
                 continue
             twins.add(op["name"], recipe, counted)
@@ -1222,36 +1223,72 @@ class Study(Graph):
         own = self.own_names(op)
         try:
             for port, source in op["inputs"].items():
+                # An unmet dependency supplied no bytes, even if an old result is still stored.
+                if "blocked_by" in failure and failure["inputs"][port] is None:
+                    continue
                 if exact(links.digest(source), own.get(port)) != failure["inputs"][port]:
                     return None
         except (Error, OSError):
             return None  # An optional mark must not make a check require more readable files.
         return failures.describe(self.home, failure)
 
-    def _observe(self, report, names, *, progress=None, links=None):
-        """Overlay one progress snapshot and matching collected failures on selected results."""
-        if progress is None:
-            progress = self.batches.progress()
-        pending = progress.pending
-        latest = failures.latest(self.home, report)
+    def _observe(self, report, names, *, progress=None, links=None, states=None, latest=None):
+        """Report activity separately from stored results. Label gaps with their known cause."""
+        pending = (progress or self.batches.progress()).pending
+        if latest is None:
+            latest = failures.latest(self.home, report)
         if not (pending or latest):
             return
         links = links or Links(self)
-        selected = {}
+        selected, matches = {}, {}
         for name in names:
             if maker := self.records.makers.get(name):
                 selected.setdefault(maker[0], []).append(name)
+
+        def outcome(operation):
+            if operation not in latest:
+                return None
+            if operation not in matches:
+                op = self.records.ops.get(operation)
+                entry = latest[operation]
+                matches[operation] = op and self._last_failure(op, entry, links, report)
+                if matches[operation] and (cause := entry.get("blocked_by")):
+                    # An earlier failure may already have been retried or edited.
+                    root = latest.get(cause)
+                    if not root or "blocked_by" in root or root["batch"] != entry["batch"] or not outcome(cause):
+                        matches[operation] = None
+            return matches[operation]
+
         for operation, results in selected.items():
-            # A matching name alone cannot establish what inputs are in use.
             if operation in pending:
                 report.setdefault("pending", {})[operation] = pending[operation]
-                for name in results:
-                    if problem := report.get("problems", {}).get(name):
-                        problem["pending"] = {"operation": operation, **pending[operation]}
-            if operation in latest:
-                op = self.records.ops[operation]
-                if failure := self._last_failure(op, latest[operation], links, report):
-                    report.setdefault("failures", {})[operation] = {"results": results, **failure}
+            attempt = outcome(operation)
+            if attempt:
+                key = "blocked" if "blocked_by" in attempt else "failures"
+                report.setdefault(key, {})[operation] = {"results": results, **attempt}
+            if states is None:
+                continue
+            for name in results:
+                entry = states.get(name)
+                if entry is None:
+                    continue
+                if operation in pending:
+                    entry["pending"] = {"operation": operation, **pending[operation]}
+                if attempt:
+                    entry["last_outcome"] = "blocked" if "blocked_by" in attempt else "failed"
+                    if entry.get("state") == NOT_RUN:
+                        entry["state"] = entry["last_outcome"]
+                for reason in entry.get("reasons", ()):
+                    if reason.get("which_is") == NOT_RUN and (maker := self.records.makers.get(reason["rests_on"])):
+                        if parent := outcome(maker[0]):
+                            reason["which_is"] = "blocked" if "blocked_by" in parent else "failed"
+
+    def _reported_states(self, names):
+        """Use collected outcomes for missing results in exports and diagnostics."""
+        states = self.states(names)
+        if any(state["state"] == NOT_RUN for state in states.values()):
+            self._observe({}, names, states=states)
+        return states
 
     def check(self, *names, levels=None):
         """Check collected results independently of work in progress or failed attempts."""
@@ -1259,24 +1296,38 @@ class Study(Graph):
 
     def _check(self, names, levels, *, progress=None):
         shown = {n: links.known[n] for n, links in self._checked(names, levels)}
-        report = self._check_report(shown)
-        self._observe(report, shown, progress=progress)
+        report = {}
+        self._observe(report, shown, progress=progress, states=shown)
+        return {**self._check_report(shown), **report}
+
+    def trace(self, name, *, levels=None):
+        report = super().trace(name, levels=levels)
+        if report.get("state") == NOT_RUN:
+            data = report["data"]
+            self._show_work(report, self.producer(data), [data])
+            report["state"] = report.get("last_outcome", NOT_RUN)
         return report
 
-    def _select(self, template, state, inputs, name, *, table=False):
-        if state is None and not table:
-            return super()._select(template, state, inputs, name)
-        pending = self.batches.progress().pending
+    def _select(self, template, state, inputs, name, *, table=False, report):
+        progress = self.batches.progress()
+        latest = failures.latest(self.home, report)
         only = None
         if state in ("pending", "queued", "running"):
-            only = {op for op, work in pending.items() if state in ("pending", work["state"])}
-            state = None
-        names, ops, states = super()._select(template, state, inputs, name, table=table, only=only)
-        for op in ops:
-            if op["name"] in pending:
-                for result in op["outputs"].values():
-                    if result in states:
-                        states[result]["pending"] = {"operation": op["name"], **pending[op["name"]]}
+            only = {op for op, work in progress.pending.items() if state in ("pending", work["state"])}
+        if state in ("failed", "blocked"):
+            only = {op for op, entry in latest.items() if ("blocked_by" in entry) == (state == "blocked")}
+        names, ops, states = super()._select(template, state if only is None else None, inputs, name,
+                                            table=table, only=only)
+        selected = [n for op in ops for n in op["outputs"].values()] if table else names
+        self._observe(report, selected, states=states, progress=progress, latest=latest)
+        if state in ("failed", "blocked", NOT_RUN):
+            field = "state" if state == NOT_RUN else "last_outcome"
+            names = [n for n in names if states[n].get(field) == state]
+            keep = {self.records.makers[n][0] for n in names}
+            ops = [op for op in ops if op["name"] in keep]
+            for key in ("failures", "blocked", "pending"):
+                if visible := {n: item for n, item in report.pop(key, {}).items() if n in keep}:
+                    report[key] = visible
         return names, ops, states
 
     @report_read_errors
@@ -1422,10 +1473,16 @@ class Study(Graph):
         return result
 
     def _show_work(self, result, op, names, links=None):
-        self._observe(result, names, links=links)
+        # Python show() exposes raw graph freshness separately from the last outcome.
+        state = {"reasons": result.get("reasons", [])}
+        self._observe(result, names, links=links, states={result.get("data"): state})
+        if blocked := result.pop("blocked", None):
+            result["last_outcome"] = "blocked"
+            result["last_blocked"] = blocked[op["name"]]
         if pending := result.pop("pending", None):
             result["pending"] = {"operation": op["name"], **pending[op["name"]]}
         if failed := result.pop("failures", None):
+            result["last_outcome"] = "failed"
             result["last_failure"] = failed[op["name"]]
 
     def status(self):
@@ -1455,7 +1512,7 @@ class Study(Graph):
             op = self.producer(name)
             if op and op["kind"] == "lean" and entry["state"] == OUT_OF_DATE:
                 proofs[name] = self.run_of(name)["facts"]
-        if not running and any(entry["state"] in (OUT_OF_DATE, NOT_RUN) and name not in proofs
+        if not running and any(entry["state"] in (OUT_OF_DATE, NOT_RUN, "failed", "blocked") and name not in proofs
                                for name, entry in check["problems"].items()):
             steps.append("praxic plan, then praxic run")
         for facts in {f["project"]: f for f in proofs.values()}.values():

@@ -3,13 +3,73 @@
 import json
 from unittest.mock import patch
 
-from praxic import Error
+from praxic import Error, view
 from praxic.workflow import engine
 from tests.unit.test_access import AccessCase
 from tests.workflow.helpers import SlurmCase
 
 
 class Attempts(AccessCase):
+    def test_collected_failure_and_blocked_descendants_are_distinct_from_unstarted_work(self):
+        s = self.study
+        s.template("solve", "false {x}", outputs=["x"])
+        s.use("solve", name="first")
+        s.clone("first", name="same")
+        self.upper("first.x", "child")
+        self.upper("child", "end")
+        s.clone("first", name="later")
+        run = s.run("end", "same")
+        failed, = run["failed"]
+        blocked = set(run["blocked"])
+        self.assertEqual(len(blocked), 3)
+        for args in (("status",), ("check",), ("plan",), ("list",)):
+            with self.subTest(args=args):
+                code = int(args[0] == "check")
+                report = self.report(*args, code=code)
+                if args[0] == "status":
+                    report = report["check"]
+                self.assertEqual(set(report["blocked"]), blocked)
+                self.assertEqual(set(report["failures"]), {failed})
+                self.assertIn(f"blocked by {failed}", self.cli(*args, code=code))
+        for name, state in ((f"{failed}.x", "failed"), ("end", "blocked")):
+            for args in (("check", name), ("show", name), ("trace", name)):
+                with self.subTest(args=args):
+                    for prefix in ((), ("--json",)):
+                        result = self.cli(*prefix, *args, code=int(args[0] == "check"))
+                        self.assertIn(state, result)
+                        self.assertNotIn("not run", result)
+        self.assertEqual(s.check()["counts"], {"failed": 1, "blocked": 3, "not run": 1})
+        self.assertEqual(s.show("end")["last_blocked"]["blocked_by"], failed)
+        states = {n["id"]: n["state"] for n in view.model(s)["nodes"] if n["type"] == "data"}
+        self.assertEqual((states[failed + ".x"], states["end"]), ("failed", "blocked"))
+        with self.assertRaisesRegex(Error, "blocked"):
+            s.lean_export("proof", {"x": "end"})
+        self.assertEqual([r["name"] for r in s.listing(state="not run")["data"]], ["later.x"])
+        self.assertEqual([r["name"] for r in s.listing(state="failed")["data"]], [failed + ".x"])
+        self.assertEqual({r["from"] for r in s.listing(state="blocked")["data"]}, blocked)
+        for option in ("--table", "--csv"):
+            table = self.cli("list", "--template", "solve", option, "--name", failed)
+            self.assertIn("failed", table)
+            self.assertNotIn("not run", table)
+            blocked_table = self.cli("list", "--template", "solve", option, "--state", "blocked")
+            self.assertIn("blocked", blocked_table)
+            self.assertNotIn("not run", blocked_table)
+        s.template("solve", "touch {x}", outputs=["x"])
+        self.assertNotIn("blocked", s.check())
+        self.assertTrue(s.run()["succeeded"])
+        self.assertNotIn("last_blocked", s.show("end"))
+
+    def test_blocked_command_never_received_its_parents_old_result(self):
+        s = self.study
+        s.template("solve", "touch {x}", outputs=["x"])
+        s.use("solve", name="first")
+        s.run()
+        self.upper("first.x", "child")
+        s.template("solve", "false {x}", outputs=["x"])
+        self.assertEqual(s.run()["blocked"], ["make-child"])
+        self.assertEqual(s.show("child")["last_blocked"]["blocked_by"], "first")
+        self.assertEqual(s.check("child")["counts"], {"blocked": 1})
+
     def test_shallow_check_does_not_visit_the_parent_inputs_for_a_failure(self):
         s = self.study
         s.file(self.write("seed", "a"))
@@ -121,6 +181,9 @@ class Attempts(AccessCase):
             self.assertIn("last collected attempt failed", text)
             self.assertIn(log, text)
         self.assertEqual(s.read("one"), b"ok\n")
+        self.assertIn("failed", self.cli("list", "--state", "current"))
+        row, = s.table("solve", state="failed")["rows"]
+        self.assertEqual((row["state.out"], row["last_outcome"]), ("current", "failed"))
         flag.unlink()
         self.cli("run", "one", "--fresh")
         self.assertNotIn("failures", s.check())

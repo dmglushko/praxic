@@ -972,7 +972,7 @@ class Graph:
             raise Error(f"Expected inputs to be a mapping from input names, for example {example}")
         return inputs
 
-    def _select(self, template, state, inputs, name, *, table=False, only=None):
+    def _select(self, template, state, inputs, name, *, table=False, only=None, report=None):
         """Filter declarations first. Compute freshness once, and only if needed."""
         spec = self.template_spec(template) if template is not None else None
         if state is not None and state not in _STATES:
@@ -1036,12 +1036,11 @@ class Graph:
     def listing(self, *, template=None, state=None, inputs=None, name=None):
         """List declarations, optionally filtering by template, state, input contents and name glob."""
         templates = self.templates()
+        report = {}
+        names, ops, states = self._select(template, state, inputs, name, report=report)
         if template is not None or state is not None or inputs or name is not None:
-            names, ops, states = self._select(template, state, inputs, name)
             used = {op["does"] for op in ops}
             templates = [t for t in templates if TEMPLATE + t in used]
-        else:
-            names, ops = self.names(), self.operations()
         data = []
         for name in names:
             row, maker = self.data(name), self.producer(name)
@@ -1050,6 +1049,7 @@ class Graph:
                 brief.update({k: v for k, v in states[name].items() if k != "reasons"})
             data.append({**brief, **({"from": maker["name"]} if maker else {})})
         return {
+            **report,
             "data": data,
             "templates": [self.template_spec(n) for n in templates],
             "operations": [

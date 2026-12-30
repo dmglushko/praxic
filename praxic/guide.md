@@ -157,17 +157,17 @@ Use explicit data names to drop bytes or withdraw or restore data.
 - `praxic check [NAMES...]` checks collected results. Exit 0 means all are
   `current` or `assumed` (a claim without support). Exit 1 means at least
   one is missing, withdrawn, unsupported, waiting on inputs, out of date,
-  needs review or has no collected result yet (JSON `not run`).
+  needs review or has no result (`failed`, `blocked` or `not run`).
 - `praxic plan [NAMES...]` previews commands and work files. `run` reuses
   earlier results and skips downstream work if reruns give identical bytes.
   `run NAME --fresh` repeats the command for **all** its outputs.
-- `status`, `check`, `plan` and `show` report work queued, running or awaiting
-  collection (`pending`) and the last collected failure with its log (`failures`,
-  `last_failure` in `show`). A result can be current while a failed repeat
-  is being retried. “Last collected attempt failed” can still appear after
-  a successful retry until you collect it. Changed inputs
-  or declarations hide it. Work in progress matches by name, so check again
-  after collection if inputs changed.
+- `status`, `check`, `plan`, `list` and `show` distinguish work awaiting collection
+  (`pending`), failures with logs and blocked steps with the failed ancestor.
+  An earlier result can stay current after a failed repeat. Collect a
+  successful retry to clear the mark. Changed inputs or declarations hide
+  it. Pending work matches by name. In Python, `study.show(name)` keeps
+  result freshness in `state`. Look for `last_outcome` and `last_failure`
+  or `last_blocked` for the collected attempt.
 - `praxic show RESULT` gives job details and the command that ran (JSON
   `run.argv`, null if unrecorded). JSON `run.input_digests` gives full input
   hashes from that run. `show OPERATION` gives today's declaration.
@@ -180,8 +180,7 @@ Use explicit data names to drop bytes or withdraw or restore data.
 - `assumptions` lists assumptions. `withdraw NAME "reason"` invalidates data
   until `restore NAME`. Use `remove NAME` for unused declarations and
   `remove --template NAME` to retire a template for new operations.
-- `praxic list` omits earlier failures. Use `check` to see them.
-  `praxic view graph.html` exports an interactive graph.
+- `praxic view graph.html` exports an interactive graph.
 - Freeze any notes or predictions declared as inputs so later edits do not
   invalidate earlier runs.
 
@@ -196,7 +195,8 @@ praxic --json list --template solve --table
 praxic list --template solve --csv --field timing:/seconds
 ```
 
-Filters combine. Use `--state` for freshness, `queued`, `running` or `pending`.
+Filters combine. Use `--state` for freshness, `failed`, `blocked`, `queued`,
+`running` or `pending`. Tables include `last_outcome` for failed or blocked work.
 `--name` matches a data or operation name using shell patterns.
 Use `--input PORT=TEXT` once per port. It compares current input contents,
 including a claim's Lean statement, removing a final line ending for value

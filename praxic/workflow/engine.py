@@ -278,8 +278,11 @@ def results(batch, manifest=None, *, final=False):
                 pass  # a collector's probe
         if final:
             _confirm_absent(directory / str(index))
-        if any(found.get(p, {}).get("status") in ("failed", "blocked") for p in _parents(task)):
-            found[name] = {"status": "blocked"}
+        for parent in sorted(_parents(task)):
+            cause = found.get(parent, {})
+            if cause.get("status") in ("failed", "blocked"):
+                found[name] = {"status": "blocked", "blocked_by": cause.get("blocked_by", parent)}
+                break
     return found
 
 

@@ -483,6 +483,14 @@ continue collecting. An archive scan cannot reliably
 rebuild collection order across overlapping pools. Revisit if we keep a
 searchable history of attempts.
 
+### Distinguish blocked steps from untouched work (2026-12-30)
+
+Record which failure blocked each descendant in the same index. When a
+result is absent, name the outcome in reports and counts. Keep an existing
+result's state even after a failed repeat. A table gains a `last_outcome`
+column only when needed. Relying on logs alone missed blocked steps, which
+never had logs. Revisit the column if exports need a fixed schema.
+
 ## R54. Keep the chosen proof inputs (2026-12-29)
 
 Only `export` records the choice of JSON fields in the Lean header. Use
@@ -540,9 +548,6 @@ Remove an entry when it is decided, and add a decision if it needs one.
   additions can starve a ready two-core command. Reserving idle cores also
   delayed useful work in tests. Pause additions until the wide job starts.
   Revisit how long to hold cores when comparing throughput and wait time.
-- **Failures in listings** (2026-12-30). A judge missed an earlier failure
-  in a table of current results. Use `check` alongside `list`. Revisit how
-  to expose the failure without changing the shape of exported tables.
 - **Worker interruption** (2026-12-29). A hard loss of the runner or node
   can leave incomplete execution evidence. Inspect the remaining logs and
   scheduler accounting until the need for separate attempt records is clear.

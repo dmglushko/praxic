@@ -45,6 +45,8 @@ def reason_line(reason):
     if "rests_on" in reason:
         if reason["which_is"] == NOT_RUN:
             return f"no collected result for {reason['rests_on']}"
+        if reason["which_is"] == "failed":
+            return f"{reason['rests_on']} failed"
         return f"rests on {reason['rests_on']}, which is {reason['which_is']}"
     if "used" in reason:
         return f"{reason['changed']} was {reason['used']}, now {reason['now']}"
@@ -103,6 +105,12 @@ def _attempts(r, limit=None):
         yield f"  {activity} ({', '.join(failure['results'])}): {_failure(failure)}"
     if limit is not None and len(failed) > limit:
         yield f"  {len(failed) - limit} more failed attempts. Use praxic check for details."
+    blocked = r.get("blocked", {})
+    for name in list(blocked)[:limit]:
+        cause = blocked[name]
+        yield f"  {name} blocked by {cause['blocked_by']} in batch {cause['batch']}"
+    if limit is not None and len(blocked) > limit:
+        yield f"  {len(blocked) - limit} more blocked operations. Use praxic check for details."
     remaining = [name for name in pending if name not in shown and name not in failed]
     if limit is None or len(remaining) <= limit:
         for name in remaining:
@@ -371,6 +379,9 @@ def listing(r):
             yield f"{item['name']} <- {_activity(item['from'], pending)}"
         else:
             yield (f"{item['name']} <- {item['from']}" if "from" in item else data_line(item))
+    if any("pending" in item for item in r["data"]):
+        r = {**r, "pending": {}}  # Already shown beside the result names.
+    yield from _attempts(r)
     for spec in r["templates"]:
         yield f"template {spec['name']}: {_short(' '.join(spec['argv']))}" + (
             "  REMOVED, kept for its operations" if spec.get("deleted") else "")
@@ -448,7 +459,9 @@ def show(result):
     yield from _warnings(result)
     result = dict(result)
     result.pop("warnings", None)
+    result.pop("last_outcome", None)
     failure = result.pop("last_failure", None)
+    blocked = result.pop("last_blocked", None)
     if pending := result.pop("pending", None):
         result["pending"] = _activity(pending["operation"], pending)
     if result.get("state") == NOT_RUN:
@@ -472,6 +485,8 @@ def show(result):
     yield from plain(result)
     if failure:
         yield _failure(failure)
+    if blocked:
+        yield f"blocked by {blocked['blocked_by']} in batch {blocked['batch']}"
 
 
 FORMATS = {
