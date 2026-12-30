@@ -1,5 +1,15 @@
 # What agents found using Praxic
 
+## Second adapter review, 31 December 2026
+
+Three reviewers each wrote a working adapter from the example alone.
+One ran a real user service through systemd. The implementation agent
+reproduced a missing warning on an automatic retry, a slot that accepted
+work after startup had been blocked and a copied Slurm script that could
+not wait for shared storage. The new tests cover all three. Checking every
+accounting name also exposed three promise tests that use placeholder
+job names. Those fixtures and the accounting change await review.
+
 ## Machine adapter trials, 30 December 2026
 
 The implementation agent ran two disposable studies through one workstation

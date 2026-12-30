@@ -702,9 +702,11 @@ we tried. Giving adapters the pool would duplicate safety checks at every
 site. Bound each external call in a separate process so a stuck query
 cannot prevent a worker stop request.
 
-Use the same evidence for every machine. Praxic can block a late start
-itself. Once a worker starts, an explicit terminal report can settle a
-silent slot with a warning. A queue omission never suffices. Requiring a
+Use the same evidence for every machine. A slot closed by Praxic cannot
+start, even after a crash. Once a worker starts, an explicit terminal
+report can settle a silent slot. Warn about the job and affected work
+when a caller tries to retry. An archive alone hid this doubt from the
+caller. A queue omission never suffices. Requiring a
 worker exit stranded a remote job that ran out of memory. Trusting only
 the built-in name broke identical Slurm code installed by a site.
 
@@ -731,23 +733,34 @@ Remove an entry when it is decided, and add a decision if it needs one.
   only failed files and results about to lose their names, and what cleans up the
   storage? Until then, choose a new operation name as well as new output names to keep
   both sets of results, and mirror diagnostics to stderr.
-- **Trust in machine adapters** (2026-12-30). The [prototype](#r65-prototype-machine-adapters-2026-12-30)
-  passed stand-in trials only. A false terminal record can release a silent
-  remote worker's operations too soon. A false active record vetoes even
-  confirmation. Should each site explicitly opt into terminal reports,
-  or provide independent proof? Should an operator be able to override a
-  false active record or replace a broken adapter on an open pool? The
-  study keeps its digest alone. Retain the installed source, test with a
-  [disposable study](../examples/machines/README.md), correct bad records
-  at the service and verify stalled jobs independently.
-- **Other machine policies** (2026-12-30). Try a second real scheduler
-  before choosing custom option types, call timeouts, multi-node launch,
-  device isolation and job facts. For now use `extra` for site arguments,
-  `check_options` for checks even on reuse, and Slurm steps for multiple
-  nodes. One setting still selects Slurm launch, device handling and
-  environment. The short timeout on installed calls favors recovery from
-  hung queries and could rule out a slow service. Keep
-  `machine-adapters` planned until we know what works on a real site.
+- **Trust in machine adapters** (2026-12-31). A false terminal record can
+  release a silent worker's operations too soon. Reviewers also found
+  that an adapter reporting a live job can block confirmation after the
+  worker exits. Moving the installed file aside allows manual confirmation
+  but disables polling and cancellation through that file for other pools.
+  Decide how to override a false report and how to accept a repaired
+  adapter while a pool is open. Until there is a way to verify a change,
+  retain the exact installed source and check every job directly before
+  confirming. The study keeps the digest alone.
+- **Machine call limits** (2026-12-31). All three reviewers want calls
+  outside the study lock. Even two calls within their individual time
+  limits can exceed the two-second lock wait. Starting Python per job
+  slows large submissions. Two reviewers suggest longer or adjustable
+  limits because 1.5 seconds including startup can be too short for a
+  scheduler. Try a slow real queue before choosing the limits and which
+  checks to repeat after reacquiring the lock. Until then try small pools
+  and check previous requests before resubmitting after a timeout.
+- **Other machine policies** (2026-12-31). Reviewers could adapt several
+  kinds of queues. Multi-node launch, GPU isolation and job facts still
+  share a Slurm setting, and options still use Slurm terms. Try a second
+  real scheduler before separating these. Until then use Slurm steps
+  for multiple nodes, `extra` for site arguments and `check_options` for
+  checks even on reuse. Keep `machine-adapters` planned.
+- **A spare can repeat finished work** (2026-12-31). A reviewer found that
+  a stale filesystem lookup can hide a result published before the spare
+  took over a claim. This also happens without adapters. Revisit claim
+  takeover separately with delayed metadata tests. For now use one worker
+  where repeats are costly and make commands safe to repeat.
 - **CPU time and elapsed time** (2026-12-30). One comparison used a
   second of CPU time in a minute on a busy core. Reserved cores times
   elapsed time measures allocation. Measuring work across child processes

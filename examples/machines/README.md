@@ -48,25 +48,38 @@ class Adapter(Slurm):
 
 The [default adapter](../../praxic/workflow/delftblue.py) instead requests
 tasks and rounded memory per CPU. It recognizes DelftBlue diagnostics.
-For another kind of machine, start from [bench.py](bench.py). Each call gets
-a fresh `Adapter` in a new Python process. Keep receipts in the service or
-shared storage. Prints are discarded. Raise an exception to report trouble.
+For another kind of machine, start from [bench.py](bench.py). Import the
+base class and the type returned by `poll` in your adapter file.
+
+```python
+from praxic.workflow.machines import Machine, Queue, Rejected
+```
+
+Each call gets a fresh `Adapter` in a new Python process. Keep receipts in
+the service or shared storage. You can import helpers next to your adapter.
+Praxic replaces `PYTHONPATH` to select its own installation. Install other
+dependencies in the Python environment. Only the adapter file is checked
+against its recorded digest. Prints are discarded. Raise an exception to
+report trouble.
 The prototype allows 65 seconds for submission and 1.5 seconds per other
 call, including import time. These limits can be too short for a real site.
 
 ### Prepare and submit
 
 `command(name, script, size, **options)` runs during preview and planning.
-It must have no side effects. Return an argument list. By default
+The request name is a string and `script` is a `pathlib.Path`. Use
+`str(script)` in a request. This method must have no side effects.
+Return an argument list. By default
 `submit(command)` runs it once and expects success and a single ticket on
 stdout. For a service with an API you can return a JSON object and implement
 `submit(request)` to send it. The preview shows the same object with
 `<POOL>` in place of the pool ID. Keep credentials out of previews.
 
-- `size` has nodes, minutes and per-node cores, GPUs and memory in MiB.
-  Praxic already multiplied cores by ranks. `memory(size, extra)` defaults
-  to the requested budget or 2048 MiB per core. Praxic handles `jobs`
-  and `python`.
+- The keys of `size` are `nodes`, `minutes`, `cores`, `gpus` and `memory`.
+  The last three are per node. Praxic already multiplied cores by ranks.
+  `memory(size, extra)` defaults to the requested MiB or 2048 MiB per
+  core. Slurm can return `None` if a site option sets the budget.
+  Praxic handles `jobs` and `python`.
 - Options include only the supplied `partition`, `account`, `constraint`,
   `qos` and `extra` (an argument list). Name only the ones you support in
   the signature. Override `check_options(options)` for value checks needed
@@ -75,7 +88,8 @@ stdout. For a service with an API you can return a JSON object and implement
 - Arrange one start of the supplied executable script on the shared
   filesystem. Preserve its exact request name and disable automatic restarts.
   Praxic sets `PYTHONPATH` and `PRAXIC_MACHINES`, and captures worker output
-  in `logs/worker-NAME`. Arrange access to your service from worker nodes too.
+  in `logs/worker-NAME`. If the directory is still invisible at startup,
+  output stays with the scheduler. Arrange service access from worker nodes too.
   Supply only the allocated devices in `CUDA_VISIBLE_DEVICES`. Outside Slurm,
   set `PRAXIC_JOB_PARTITION` to the actual partition when known. A requested
   partition might differ from where the worker ran.
@@ -93,11 +107,15 @@ to its ticket, or `None` if Praxic lost the reply. Report all matches with
 Omit unknowns, raise on failed queries, respect the timeout and change
 nothing. Never infer an end from absence. An end means the job and all its
 processes have stopped and can never restart. A false end for a silent
-remote worker can still release unfinished work twice. A false active
-report blocks release even with `--confirm-ended`.
+remote worker can let a retry overlap it. If Praxic has already blocked
+the worker from starting, the slot stays closed even if later listed as
+active. Otherwise a false active report blocks confirmation while the
+adapter keeps reporting it. If the file is unavailable, independent
+confirmation can still release the pool. Check all jobs and workers first.
 
-`cancel(jobs)` asks the machine to stop those tickets. Check that they
-still identify the same jobs before signalling. Praxic marks the pool for
+`cancel(jobs)` receives a dictionary mapping each ticket to the expected
+request name, for example `{"123[4].server": "praxic-20261230-090000-abc123"}`.
+Check that the names still match before signalling. Praxic marks the pool for
 workers first and checks for conflicting owners in the study and queue.
 Use one machine name per service. Two different names or separate studies
 do not share a ticket registry. Cancellation alone never proves a worker

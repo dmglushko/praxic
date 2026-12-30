@@ -212,8 +212,10 @@ were certainly never submitted. Collection takes one
 queue snapshot per machine and adapter digest before moving any selected batch.
 An ID on one machine says nothing about another. Submission and recovery
 check other active pools for that ticket on the same machine before saving
-it. A conflicting request name prevents signalling or using that receipt to
-conclude the job ended. Cancellation writes the pool stop marker first.
+it. Conflicting request names block signalling and release. Slurm's
+accounting lookup by ID currently compares only names starting with
+`praxic-`, a [known gap](limitations.md). Cancellation writes the pool
+stop marker first and passes the expected request name with each ticket.
 Unnamed collection can finish healthy pools before reporting adapter errors.
 Automatic collection before new work still checks all selected pools first.
 Slurm also consults accounting for unresolved names and known IDs missing from the queue.
@@ -229,13 +231,19 @@ each slot. An identified worker exit, a verified local process exit, a
 terminal record from the machine or explicit confirmation can end it.
 After a definite refusal or an end before startup, Praxic publishes a
 file at `started-N` in competition with the worker's exclusive directory
-creation. If Praxic wins, even a delayed invocation cannot start. A worker
-claim contradicts a refusal. A recent worker heartbeat contradicts a
-terminal record. A terminal record for a lost worker counts with a warning
-naming the job. An active queue entry or local process wins even after a
-previous worker signed off.
+creation. This applies to every poll that saves outcomes, including `add`
+and `cancel`. Praxic's complete marker proves that the worker can never
+start, even after a crash or if the machine later says the job is active.
+A worker claim contradicts a refusal. A recent claim without a registration
+also blocks manual confirmation. A recent heartbeat contradicts a terminal
+record. A terminal record for a silent worker counts with a warning naming
+the job. Automatic collection repeats the warning with the affected
+operations when reporting undelivered failures before a retry. An active
+queue entry or local process wins even after a previous worker signed off.
 Nonterminal accounting also keeps the pool alive, but cannot establish
 spare capacity and can be overridden after independent verification while the queue answers.
+In that case a recovered ID is still useful, but a stale state like `RUNNING`
+cannot become the final outcome.
 If the queue cannot be read, active accounting blocks confirmation. Without
 either, confirmation releases the pool and the report says nobody checked.
 A heartbeat from another host within a lease also refuses it, measured with

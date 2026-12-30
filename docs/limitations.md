@@ -125,11 +125,21 @@ limits on CPUs, memory and concurrent jobs per user.
   jobs are open. Praxic checks the external Python file only. Keep an exact
   copy to restore if it changes. External calls can time out after 1.5 seconds
   (65 for submission). A false end can release a silent remote worker's work
-  too early. Check the machine before retrying. A false active report vetoes
-  confirmation until corrected at the source. If an adapter is unavailable,
-  stop jobs directly, verify every worker stopped and use
-  `collect POOL --confirm-ended` on the submitting host. The worker stop
-  marker alone cannot stop a job waiting in the queue.
+  too early. Check the machine before retrying. A false active report can
+  veto confirmation while the adapter still reports it. If the file is
+  missing, including after moving it aside, stop jobs directly, verify
+  every worker stopped and use `collect POOL --confirm-ended` on the
+  submitting host. The worker stop marker alone cannot stop a job waiting
+  in the queue.
+- **Slurm job IDs can be reused.** If the queue is empty, Praxic can accept
+  an accounting record with the same ID and an unrelated name outside
+  Praxic. It can then release work too soon or signal a different job.
+  Compare job names and IDs in the queue and accounting before cancelling
+  or retrying. If they disagree, verify ownership and stop the right job
+  directly.
+- **A spare worker may repeat a command** if shared storage temporarily
+  hides a finished result. Make commands safe to repeat. Use a single
+  worker if a second execution is costly.
 - **A pool that Praxic cannot read** holds up the work it contains, and
   `collect` without a name ends with an error after collecting the others. Wait or
   restore the files. Otherwise verify that it stopped and use
