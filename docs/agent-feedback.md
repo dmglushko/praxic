@@ -556,7 +556,7 @@ installed `7c4bc26`. Times below are approximate seconds since opening the guide
 | 30 Dec, workflow judge | A CPU and GPU chain completed on a cluster. A failure in an addition blocked its child despite scheduler success. | Confirmed exit 1 and preserved logs. Separate cancellation retained completed results. |
 | 30 Dec, workflow judge | An old live pool elicited advice to retry. Old failures were absent from the current failure index. | Status directs collection with the submitting version. Save pool IDs and read old reports by name. |
 | 30 Dec, workflow judge | A finished retry still showed “last attempt failed”. Neither list view showed the earlier failure. | Label the last collected attempt. Use `check` alongside `list`. |
-| 30 Dec, workflow judge | A tied child followed a ready peer. Smaller additions kept a wide command waiting. | Clarified readiness and GPU priority. Pause additions to free enough cores. |
+| 30 Dec, workflow judge | A tied child followed a ready peer. Seven smaller additions kept a wide command waiting. | Clarified readiness and GPU priority. After one gap was filled, later arrivals left room for the wide command in the replay. |
 | 30 Dec, workflow judge | The guide example worked but gave little help during an upgrade. | Added checks for draining, backup and comparison on a copy. |
 | 29 Dec, refinement researcher | Remote status on the installed version suggested collecting a live local run. | Current status identifies the host. The delayed listing test protects the same case. |
 | 30 Dec, refinement worker | Finished operations looked unrun until the launcher collected them. | Use pending activity alongside collected state. |

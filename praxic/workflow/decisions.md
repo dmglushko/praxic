@@ -379,3 +379,13 @@ and fill gaps with smaller work. No new priority setting or wait for
 space. In an eight-core replay all three started in the first wave
 instead of the fourth. Limits are only estimates. Revisit if loose
 defaults delay measured long work or additions starve.
+
+### Leave room for a waiting command as work arrives (2026-12-30)
+
+In a two-core replay, each new one-core addition took the core that had
+just become free. Seven passed the older two-core request and the cycle
+could repeat. Protect one waiting request per worker against later arrivals.
+Already queued work can fill gaps, since that set is finite and holding back
+all smaller commands wasted cores. Later batches can use surplus resources.
+Check reuse and peer claims before reserving space. Revisit if sharing the
+same reservation across workers would materially improve throughput.

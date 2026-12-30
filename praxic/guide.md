@@ -110,8 +110,9 @@ reruns unless the program actually cares about the name:
   invalidates results because the program can observe them; memory and time
   limits do not. Among ready operations workers prefer longer limits, then
   larger requests. Ties follow readiness, then target order. In mixed pools
-  GPU work takes priority over CPU work another kind can run. Small additions
-  can delay a wide request indefinitely. Pause additions to let cores free up.
+  GPU work takes priority over CPU work another kind can run. When a ready
+  command must wait for space, existing work can fill gaps. Later additions
+  leave room for the waiting command.
   Local runs share GPUs offered through
   `CUDA_VISIBLE_DEVICES` across studies. CPU work continues when GPUs are busy.
 - **MPI:** several ranks start through `srun` on Slurm. On one machine without

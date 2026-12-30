@@ -186,8 +186,6 @@ limits on CPUs, memory and concurrent jobs per user.
   Poll `collect` from the submitting host. If Slurm forgot a job,
   independently verify every worker stopped before using
   `collect POOL --confirm-ended`.
-- **Wide requests can wait indefinitely** while smaller additions fill
-  the available cores. Pause additions or run the wide request separately.
 - **Partition memory limits** are not checked before submission. Compare
   `--mem-per-cpu` from `submit --dry-run` with the site limit. An unfamiliar refusal
   can leave the batch unconfirmed. [Resolve the batch and revise the

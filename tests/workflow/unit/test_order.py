@@ -1,4 +1,4 @@
-"""Observe actual starts with a single slot so process timing cannot reorder them."""
+"""Observe serial starts and test allocation order without relying on process timing."""
 
 from unittest.mock import Mock, patch
 
@@ -78,3 +78,65 @@ class Order(SlurmCase):
         pool = Mock()
         worker._dispatch(pool, {}, worker.cpus, [], worker.memory)
         self.assertEqual([call.args[1] for call in pool.submit.call_args_list], ["case1", "case3"])
+
+    def test_arriving_additions_cannot_keep_a_two_core_request_waiting_forever(self):
+        # Two incumbents, then a wide addition. Each time a core becomes
+        # free a new one-core addition would otherwise immediately take it.
+        s = self.study
+        self.commands("touch {o}", 5)
+        s.template("wide", "touch {o}", outputs=["o"], resources={"cores": 2})
+        s.use("wide", name="wide")
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "echo 11 RUNNING")
+        pool = s.submit("w0", "w1", cores=2)["pool"]
+        with patch("os.sched_getaffinity", return_value={0, 1}):
+            worker = engine.Worker(s.home / "batches" / pool, cores=2)
+        executor, running = Mock(), {}
+        executor.submit.side_effect = lambda *args: Mock()
+
+        def dispatch():
+            worker._receive()
+            used = {c for _, _, cores, _, _ in running.values() for c in cores}
+            free = [c for c in worker.cpus if c not in used]
+            for queue in worker.queues:
+                free, _, _ = queue._dispatch(executor, running, free, [], worker.memory)
+            return {name for _, name, *_ in running.values()}
+
+        self.assertEqual(dispatch(), {"w0", "w1"})
+        s.add(pool, "wide")
+        s.add(pool, "w2")
+        running.pop(next(iter(running)))
+        self.assertEqual(dispatch(), {"w1", "w2"})  # Use an existing gap.
+        s.add(pool, "w3")
+        running.pop(next(iter(running)))
+        self.assertEqual(dispatch(), {"w2"})
+        s.add(pool, "w4")
+        running.clear()
+        self.assertEqual(dispatch(), {"wide"})
+        running.clear()
+        self.assertEqual(dispatch(), {"w3", "w4"})
+
+    def test_new_work_can_use_surplus_and_a_peer_claim_releases_the_reservation(self):
+        s = self.study
+        self.commands("touch {o}", 2)
+        s.template("wide", "touch {o}", outputs=["o"], resources={"cores": 2})
+        s.use("wide", name="wide")
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "echo 11 RUNNING")
+        pool = s.submit("wide", cores=4)["pool"]
+        batch = s.home / "batches" / pool
+        with patch("os.sched_getaffinity", return_value=set(range(4))):
+            worker = engine.Worker(batch, cores=4)
+        executor, running = Mock(), {"busy": True}
+        worker._dispatch(executor, running, worker.cpus[:1], [], worker.memory)
+        s.add(pool, "w0", "w1")
+        worker._receive()
+        later = worker.queues[-1]
+        # A rotation brought the new batch to the front with three cores free.
+        free, _, _ = later._dispatch(executor, running, worker.cpus[:3], [], worker.memory)
+        self.assertEqual(len(free), 2)
+        engine.save(batch / "workers/peer", dict(engine._identity(), id="peer", beat=1))
+        engine.save(batch / "claims/0.0", {"id": "peer"})
+        worker._dispatch(executor, running, worker.cpus[:1], [], worker.memory)
+        later._dispatch(executor, running, worker.cpus[:1], [], worker.memory)
+        self.assertEqual([call.args[1] for call in executor.submit.call_args_list], ["w0", "w1"])

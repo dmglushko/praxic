@@ -478,6 +478,7 @@ class _Queue:
 
     def __init__(self, worker, batch, manifest):
         self.worker = worker
+        self.ordinal = 0 if self is worker else worker.next_slot
         self.batch = batch
         self.reuse = manifest["reuse"]
         self.reusable = {r["run"]: r["outputs"] for r in self.reuse.values()}
@@ -617,9 +618,19 @@ class _Queue:
             return True
         return time.monotonic() - since < LEASE
 
+    def _reserved(self):
+        """Only additions received after the first missed turn must leave room."""
+        if self.worker.waiting:
+            batch, name, cutoff = self.worker.waiting
+            if name in batch.results or name in batch.elsewhere:
+                self.worker.waiting = None
+            elif self.ordinal >= cutoff:
+                return batch.reservations[name]
+
     def _dispatch(self, pool, running, cpus, gpus, memory, *, gpu_pass=None):
         """Start ready work and return the resources still free on this worker."""
-        # Try long and large requests first. Never hold a free slot for them.
+        # Try long and large requests first. Existing queues can still fill gaps.
+        reserved = self._reserved()
         groups = sorted(self.ready.items(), reverse=True)
         if self.worker.mixed and gpus:
             groups.sort(key=lambda group: -group[0][2])
@@ -647,13 +658,23 @@ class _Queue:
                 if not need["gpus"] and any(not missing(need, peer) for peer in self.worker.cpu_alternatives):
                     break
                 whole = need["nodes"] > 1
+                if reserved and (
+                    whole or reserved["nodes"] > 1
+                    or need["cores"] + reserved["cores"] > len(cpus)
+                    or (need["gpus"] and need["gpus"] + reserved["gpus"] > len(gpus))
+                    or need["memory"] + reserved["memory"] > memory
+                ):
+                    break
+                waiting = self.worker.waiting
+                our_turn = waiting and waiting[:2] == (self, name)
                 if (
                     need["cores"] > len(cpus)
                     or need["gpus"] > len(gpus)
                     or need["memory"] > memory
                     or (whole and running)
                 ):
-                    if self.worker.mixed and 0 < need["gpus"] <= len(gpus):
+                    prefer_gpu = self.worker.mixed and 0 < need["gpus"] <= len(gpus)
+                    if prefer_gpu or (running and (not waiting or our_turn)):
                         if match := self._match(name):
                             queue.popleft()
                             self._accept(name, self._finish(name, match))
@@ -661,12 +682,17 @@ class _Queue:
                         if self._attempt(name) is None:
                             queue.popleft()
                             continue
+                        if running and not waiting:
+                            self.worker.waiting = (self, name, self.worker.next_slot)
+                    if prefer_gpu:
                         # Drain only CPU work another live kind can take.
                         self.worker.cpu_alternatives = [
                             self.worker.capacities[i] for i in self.worker._present()
                             if self.worker.capacities[i]["kind"] != self.worker.capacity["kind"]
                         ]
                     break
+                if our_turn:
+                    self.worker.waiting = None
                 with ExitStack() as held:
                     devices, locks = runner.reserve(gpus, need["gpus"], self.worker.slurm, held)
                     if len(devices) < need["gpus"]:
@@ -922,6 +948,7 @@ class Worker(_Queue):
         self.idle_seconds = manifest.get("idle_seconds", 0)
         self.closed = False
         self.next_slot = 1
+        self.waiting = None
         self.queues = [self]
 
     def _receive(self):
