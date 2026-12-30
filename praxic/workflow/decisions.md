@@ -293,7 +293,8 @@ Default to zero idle seconds to avoid charging unattended studies for
 waiting. Anyone who can write the study can add work or close a pool.
 Praxic has no separate user identities. The researcher confirmed these
 defaults on 2026-12-29 and chose to leave dynamic expansion and optional
-logs planned for now. Revisit after interactive use.
+logs planned for now. Revisit after interactive use. Optional logs were dropped
+on 2026-12-30, see [R59](../../docs/decisions.md#r59-promises-that-span-modules-belong-to-the-project-2026-12-30).
 
 ## R50. Order individual job departures with additions (2026-12-29)
 
@@ -430,7 +431,8 @@ What clients knew about pools was spread over nine files and a folder of markers
 each written by its own rules and repaired by its own code. A reviewer found that
 a lost or damaged one could block every other operation, and that two pools could
 claim the same one. The user approved moving this state into `study.db` before we
-build `add-dependent-work` and `one-writer`, which both need it.
+build `add-dependent-work` and `one-writer`, which both need it. Both are now
+broader [project promises](../../docs/decisions.md#r59-promises-that-span-modules-belong-to-the-project-2026-12-30).
 
 Clients now keep the pools, their batches, reserved operations, Slurm requests, delivered
 problems and last failures in tables. Workers still never open the database. They

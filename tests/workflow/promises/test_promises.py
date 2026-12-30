@@ -15,16 +15,6 @@ from praxic.workflow import engine
 from tests.workflow.helpers import CPU, GPU, SOURCE, EngineCase, MixedCase, SlurmCase
 
 
-class PortableOperations(SlurmCase):
-    """supported-environments and portable-operations. Slurm itself is a stand-in here."""
-
-    def test_one_description_runs_here_and_on_slurm(self):
-        self.commands("echo {n:value} > {o}", 2)
-        self.assertEqual(self.study.run("o0")["ran"], ["w0"])
-        self.assertEqual(self.finish(self.study.submit("o1")["batch"])["ran"], ["w1"])
-        self.assertEqual([self.study.read(f"o{n}") for n in range(2)], [b"0\n", b"1\n"])
-
-
 class DependencyOrder(EngineCase):
     """dependency-order"""
 
@@ -214,6 +204,29 @@ class WorkerFailover(EngineCase):
         self.assertEqual(self.worker(batch).wait(30), 0)
         self.assertLess(time.monotonic() - start, 4)
         self.assertEqual(self.study.collect()[batch.name]["ran"], ["w"])
+
+    def test_a_silent_worker_that_was_alive_adds_no_second_result(self):
+        """The first worker runs under another host name, so nobody here can see its process."""
+        starts, gate = self.root / "starts", self.root / "gate"
+        self.commands(f"echo x >> {starts}; if [ $(wc -l < {starts}) = 1 ]; then "
+                      f"while [ ! -e {gate} ]; do sleep 0.01; done; echo late > {{o}}; "
+                      "else echo second > {o}; fi", 1)
+        batch = self.batch()
+        code = ("import platform, runpy; platform.node = lambda: 'elsewhere'; "
+                "runpy.run_module('praxic.workflow', run_name='__main__')")
+        first = subprocess.Popen([sys.executable, "-c", code, str(batch)],
+                                 env={**os.environ, "PYTHONPATH": str(SOURCE)})
+        self.addCleanup(first.wait, 10)
+        self.addCleanup(first.kill)
+        self.wait_for(starts.exists)
+        with mock.patch.object(engine, "LEASE", 0.2):
+            engine.work(batch)
+        self.assertIsNone(first.poll())
+        gate.touch()
+        self.assertEqual(first.wait(10), 0)
+        self.assertEqual(starts.read_text(), "x\nx\n")
+        self.assertEqual(self.study.collect(batch.name)[batch.name]["ran"], ["w0"])
+        self.assertEqual(self.study.read("o0"), b"second\n")
 
     def test_preemptions_do_not_exhaust_attempt_limit(self):
         starts = self.root / "starts"
@@ -435,7 +448,7 @@ class ConcurrentBatches(SlurmCase):
 
 
 class ContainedAndReportedFailure(EngineCase):
-    """contained-failure and no-silent-failure"""
+    """contained-failure, and no-silent-failure of the project"""
 
     def test_failure_blocks_only_what_needs_it_and_persists_report(self):
         self.solver(threads=(4,))
@@ -587,7 +600,7 @@ class AddWhileRunning(SlurmCase):
         self.assertEqual(report["additions"][added]["unfinished"], ["w1"])
 
     def test_one_answer_covers_work_added_later(self):
-        """no-silent-failure"""
+        """no-silent-failure of the project"""
         self.commands("test {n:value} = 0 && touch {o}", 2)
         self.script("sbatch", "echo 42")
         self.script("squeue", "echo 42 PENDING")

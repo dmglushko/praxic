@@ -589,6 +589,36 @@ directly on a pool. We also dropped the idea of a promise that research goes on
 without anybody present. The new one covers it. Look at this again when we design
 how a study continues by itself.
 
+## R59. Promises that span modules belong to the project (2026-12-30)
+
+The user asked for a review of all promises: which conflict, repeat each other,
+cannot be kept, or stop two modules from being designed together. They approved
+these changes.
+
+- **`one-writer` became `safe-together`.** It prescribed refusing the second host.
+  That could lock a researcher out of a study that continues by itself on a
+  cluster. Refusing still keeps the new promise, but so does queueing or
+  forwarding the change. Until it is built, `open-assumptions` no longer says "at any time".
+- **`add-dependent-work` became `build-on-unfinished-work`.** It covered one pool and
+  tied new work to one attempt, so the planner could not use a corrected or
+  reused result.
+- **`no-silent-failure` and `supported-environments` moved up**, because they hold for
+  all of Praxic.
+- **`portable-operations` merged into `run-anywhere`.** It also promised declared inputs
+  and outputs, which R1 leaves open.
+- **`optional-run-logs` is gone.** It contradicted `run-logs` and the goal that runs can
+  be audited later. Look at it again if collecting logs has a measured cost.
+- **`queued-once` is about submission.** A worker on another host that is silent for a
+  minute may still be alive when another one takes over. Preventing a second run
+  would mean waiting forever for a dead worker. Only one result counts.
+- **`proven-end` is shorter.** It said that no missing message can block a pool, while
+  a missing one does until someone confirms the end. What other hosts block is in the
+  [limitations](limitations.md#running-work).
+- **Repeats are separate only if marked.** Two identical operations share one run.
+
+The workflow goal no longer says that planning knows nothing about execution, as
+R58 decided. Look at this again when `safe-together` is designed.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
@@ -619,7 +649,7 @@ Remove an entry when it is decided, and add a decision if it needs one.
 - **Concurrent writers on different hosts** (2026-12-29). A cluster
   granted the same file locks on two nodes. A visible foreign local run
   now blocks edits, but other writers can still overlap before publishing
-  anything. Complete protection needs ownership before SQLite opens,
+  anything. The planned promise `safe-together` covers this. Complete protection needs ownership before SQLite opens,
   recovery after host loss and a way to move copies. Until then make
   all changes from one host, including submission and collection.
 - **Earlier runs of a result** (2026-12-29). The researcher prefers to defer

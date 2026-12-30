@@ -104,7 +104,7 @@ class NoRepeatedWork(StudyCase):
 
 
 class RunAnywhere(SlurmCase):
-    """run-anywhere. Slurm itself is a stand-in here."""
+    """run-anywhere and supported-environments. Slurm itself is a stand-in here."""
 
     def test_the_same_study_here_and_on_slurm(self):
         self.solver()
@@ -115,6 +115,24 @@ class RunAnywhere(SlurmCase):
         self.assertEqual(self.finish(sent["batch"])["failed"], {})
         self.assertTrue(self.study.check()["current"])
         self.assertEqual(self.study.read("plot"), b"A BY 8")
+
+
+class NoSilentFailure(SlurmCase):
+    """no-silent-failure"""
+
+    def test_a_failure_is_reported_with_what_it_blocked_and_stays_readable(self):
+        self.commands("echo {n:value} > {o}; echo oh no >&2; test {n:value} = 0", 2)
+        self.upper("o1", "plot")
+        batch = self.study.submit()["batch"]
+        report = self.finish(batch)
+        self.assertEqual(report["ran"], ["w0"])
+        self.assertEqual(list(report["failed"]), ["w1"])
+        self.assertIn("Exit status 1", report["failed"]["w1"]["error"])
+        self.assertIn("oh no", report["failed"]["w1"]["log"])
+        self.assertEqual(report["blocked"], ["make-plot"])
+        self.assertFalse(report["succeeded"])
+        self.assertEqual(self.study.collect(batch)[batch]["failed"], report["failed"])
+        self.assertEqual((self.state("o1"), self.state("plot")), ("failed", "blocked"))
 
 
 class ProofsShowTheirBasis(StudyCase):

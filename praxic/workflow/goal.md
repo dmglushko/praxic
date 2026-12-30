@@ -6,9 +6,8 @@ step, losing finished work when a job dies, or rewriting scripts for each
 machine slows research down and wastes compute.
 
 The workflow manager exists to turn declared computational operations into
-results reliably and efficiently, wherever compute is available, so the rest of
-Praxic can focus on tracking dependencies, planning and reasoning without
-knowing how or where commands execute.
+results reliably and efficiently, wherever compute is available. The graph alone
+decides what is current and why. Planning and execution may share what they know.
 
 ## What it aims to make possible
 

@@ -3,7 +3,8 @@
 Why this module exists is in [its goal](goal.md).
 
 Serves: `complete-record`, `trace-both-ways`, `current-means-current`,
-`open-assumptions`.
+`open-assumptions`, and the planned `build-on-unfinished-work`, `safe-together`
+and `results-choose-next-steps`.
 
 ## Current
 

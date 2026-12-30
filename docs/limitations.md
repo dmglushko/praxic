@@ -133,6 +133,10 @@ limits on CPUs, memory and concurrent jobs per user.
   missing publications has been tested with simulated stale listings only.
   It depends on atomic exclusive creation and a scheduler that reports
   active jobs. Retry if the collector reports a stale listing.
+- **A silent worker can still be running.** If a worker on another host has not
+  reported for a minute, another one takes over its command. Both can then run at
+  once. Only one result counts, but a command that also writes outside its run
+  directory may do so twice. Declare those files as outputs instead.
 - **An addition cannot wait for an unfinished parent in another batch.**
   Wait for the parent to finish, then collect it. Other operations in
   that batch can keep running while you correct it or add a child.
