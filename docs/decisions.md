@@ -638,6 +638,32 @@ output names to keep both sets of results.
 We rejected a general promise to warn about problems, because nobody could check it.
 Warnings about runs that contradict a claim stay deferred.
 
+## R62. Link module docs from the project, lift presets, and plan discovery and isolation checks (2026-12-30)
+
+The researcher wanted one place to reach every goal, promise and decision across
+the repository without duplicating text, and approved three promise refinements
+and two new planned promises:
+
+- **Parent links and grouping:** [goal.md](goal.md) and [promises.md](promises.md)
+  now link down to the graph and workflow module files (with a brief scope note
+  for each module in `promises.md`), matching this decision log. Project promises
+  are grouped under short headings so they stay easy to scan.
+- **Level placement:** Audited all project, graph and workflow promises against
+  the ownership-and-scope rule. Workflow-specific user-facing promises (pools,
+  parallel work, failover, run inspection, failure files) stay in the workflow
+  module so the project list stays compact and unrelated agents are not distracted
+  by execution details.
+- **`machine-presets` moved up** from the workflow manager to the project promises,
+  because adapting Praxic to a site can span more than job submission.
+- **`open-assumptions`** now states at the project level that an assumption only
+  applies to the outputs, program and command it was made for, and never its own
+  evidence (matching `bounded-claims` in the graph).
+- **`no-silent-failure`** now refers to a submission rather than a pool, keeping
+  the project promise independent of any one execution method.
+- **`discover-outputs`** and **`verify-declared-inputs`** are added as planned
+  project promises, leaving the scheduling and isolation mechanisms open until
+  designed.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
@@ -647,7 +673,7 @@ Remove an entry when it is decided, and add a decision if it needs one.
   work on DelftBlue at first: the site wanted a task count and refused memory
   per node. The researcher wants anyone to be able to adapt Praxic to their own
   machine, with presets or plugins, instead of one Slurm solution for all sites.
-  The planned workflow promise `machine-presets` only says that it is possible.
+  The planned project promise `machine-presets` only says that it is possible.
   Decide whether settings are enough or a site can also supply code, and where a
   preset lives so that several studies can use it. Until then pass the site's
   options on each `submit`, with `--extra` for the ones Praxic does not know.
@@ -701,11 +727,13 @@ Remove an entry when it is decided, and add a decision if it needs one.
 - **Optional strict input isolation** (2026-12-29). The researcher does not
   want strict isolation (hiding undeclared files and environment variables) to
   be a mandatory default promise of the workflow manager, since Praxic is built
-  for honest agents; it belongs as an optional verification step instead.
+  for honest agents; it belongs as an optional verification step instead (now
+  the planned project promise `verify-declared-inputs`).
   Workers currently still isolate each operation in its own directory by
   default. Revisit when deciding how optional verification modes should work.
 - **Discovering outputs** (2026-12-29). The researcher wants to give a command
-  and its inputs, and have Praxic find the files it makes. New files in the
+  and its inputs, and have Praxic find the files it makes (now the planned
+  project promise `discover-outputs`). New files in the
   operation's directory are easy to list after a run. Files written elsewhere may
   need a container or another isolated system that shows every write. A study
   could test how much this finds. The open question is scheduling: outputs are

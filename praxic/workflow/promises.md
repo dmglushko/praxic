@@ -4,7 +4,8 @@ Why this module exists is in [its goal](goal.md).
 
 Serves: `current-means-current`, `no-repeated-work`, `run-anywhere`,
 `supported-environments`, `no-silent-failure`, `doubts-are-shown`, and the planned
-`build-on-unfinished-work`, `safe-together` and `results-choose-next-steps`.
+`build-on-unfinished-work`, `safe-together`, `results-choose-next-steps`,
+`machine-presets`, `discover-outputs` and `verify-declared-inputs`.
 
 ## Current
 
@@ -50,9 +51,6 @@ whether earlier work ended, it says what is missing, you can confirm the end
 yourself, and other work you name can continue meanwhile.
 
 ## Planned
-
-**machine-presets**: You can adapt Praxic to a specific machine or cluster, save
-that as a preset and use it in any study.
 
 **failure-files**: You can name files to keep when a command fails. They are
 returned with the failure and never count as results.
