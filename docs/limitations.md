@@ -101,6 +101,10 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## Running work
 
+- **Leaving an agent session** can kill local workers and collectors,
+  even in `tmux`. A submitted job may keep running. Use a user service
+  on the writer host where available. Check the service log and the
+  named pool before restarting. Services can stop at logout or shutdown.
 - **Before switching versions**, finish all active batches and collect
   reports with the submitting version. Earlier format 6 jobs may restart.
   Check for a terminal scheduler record. If Slurm forgot

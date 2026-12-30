@@ -420,17 +420,18 @@ terminal. In Python, use `study.submit(..., idle_seconds=120)["pool"]`,
   `additions` has its own `running`, `succeeded` and lists, as in `collect POOL.1`.
   If workers stop early, resubmit the `unfinished` targets.
 
-### Collect, check and save in one process
+### Keep a pool or collector running after an agent exits
 
-To avoid slow repeated CLI startups on shared storage, open the study once in
-Python:
+A session can take `tmux` and `nohup` with it. Where user services are
+available, save this as `collect.py` on the same host. Adjust the names.
 
 ```python
-import sys, praxic
+import sys, time, praxic
 
 with praxic.open_study(".") as study:
     pool = sys.argv[1]
-    report = study.collect(pool)[pool]
+    while (report := study.collect(pool)[pool])["running"]:
+        time.sleep(30)
     if not report["succeeded"]:
         raise SystemExit(report)
     names = ["summary.json", "plot"]
@@ -439,6 +440,20 @@ with praxic.open_study(".") as study:
         raise SystemExit(check["problems"])
     print(study.save("results", names)["folder"])
 ```
+
+From the study root, with the right Python environment active, run
+
+```bash
+unit=praxic-collect-$POOL
+systemd-run --user --unit="$unit" --working-directory="$PWD" --setenv=PATH \
+    "$(command -v python3)" collect.py "$POOL"
+journalctl --user -u "$unit"
+```
+
+For a local pool use a different unit name and replace the Python command
+with `"$(command -v praxic)" run coarse`. Pass GPU settings explicitly.
+Check the service before retrying a launch. A pool can take time to appear
+in `status`. Surviving logout requires the user manager to stay running.
 
 ### Revising a memory request
 

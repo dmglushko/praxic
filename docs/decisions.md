@@ -301,6 +301,14 @@ reuse a name and a merged list could hide the first failure. An addition
 can finish before its pool does. Revisit if a report ever needs to
 distinguish a successful retry from success on every attempt.
 
+### Let a user service own long runs and collectors (2026-12-30)
+
+Two collectors in terminal sessions died with the agent that started
+them. Finished work waited two and a half hours. Show how to start a
+service on the writer host and poll the named pool to completion.
+The host already manages service lifetime, logs and logout policy.
+Revisit a Praxic supervisor if sites without a service manager need it.
+
 ## R25. Report GPU reuse across partitions (2026-12-27)
 
 Asking for a different queue appeared to give a new timing, but submitted
