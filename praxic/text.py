@@ -439,8 +439,6 @@ def verify(r):
     if r["deleted"]:
         yield f"No bytes kept for {', '.join(r['deleted'])}"
         yield "Bring back a result with: praxic run NAME"
-
-
     yield from _gaps(r)
 
 
@@ -474,6 +472,24 @@ def _part(note):
     if "earlier" in note:
         yield "  That study was a part too:"
         yield from (f"  {line}" for line in _part(note["earlier"]))
+
+
+def imported(r):
+    yield f"Imported {r['data']} data under {r['imported']}/."
+    if older := r.get("older"):
+        yield (f"This version was taken at {older['taken']}, and the last import brought one from {older['last']}. "
+               "What changed in between is as it was before, including withdrawals")
+    for key, label in (("kept_from_here", "Changed here, so yours stays"),
+                       ("replaced_results", "Results of runs here that theirs replaced"),
+                       ("came_back", "Removed here, but there again now. Withdraw what should not count"),
+                       ("no_longer_there", "Gone there, but still here"),
+                       ("not_in_this_part", "From earlier imports, and not in this part")):
+        if r[key]:
+            yield f"{label}: {_few(r[key])}"
+    for name, maker in r["released"].items():
+        yield f"{maker} no longer makes {name} there"
+    if r["copies_missing_there"]:
+        yield f"{r['copies_missing_there']} stored copies are missing there"
 
 
 def extract(r):
@@ -557,7 +573,7 @@ FORMATS = {
     "status": status, "check": check, "trace": trace, "affects": affects, "withdraw": affects,
     "assumptions": assumptions, "run": run, "plan": plan, "list": listing, "compare": compare,
     "verify": verify, "extract": extract, "path": path, "save": save, "ignore": said, "depend": said, "map": map_,
-    "inherit": map_, "collect": collect, "add": add, "submit": submit, "show": show,
+    "inherit": map_, "import": imported, "collect": collect, "add": add, "submit": submit, "show": show,
 }
 
 

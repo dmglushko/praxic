@@ -7,6 +7,7 @@ import re
 import sqlite3
 import tempfile
 import time
+from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 
@@ -66,11 +67,28 @@ class Blobs:
 
     def __init__(self, directory):
         self.directory = Path(directory)
+        self.staged = None
 
     def path(self, key):
         if not re.fullmatch("[0-9a-f]{64}", key):
             raise Error(f"Invalid digest {key!r}")
-        return self.directory / key
+        return (self.staged or {}).get(key) or self.directory / key
+
+    @contextmanager
+    def staging(self):
+        """Only this object sees copies made in the block, until ``publish``. Otherwise they are gone after it."""
+        self.staged = {}
+        try:
+            yield
+        finally:
+            for temp in self.staged.values():
+                temp.unlink(missing_ok=True)
+            self.staged = None
+
+    def publish(self):
+        while self.staged:
+            key, temp = self.staged.popitem()
+            os.replace(temp, self.directory / key)
 
     def has(self, key):
         return self.path(key).exists()
@@ -97,10 +115,12 @@ class Blobs:
                     target.write(chunk)
                 os.fchmod(target.fileno(), 0o444)
             key = sha.hexdigest()
-            if expected in (None, key):
+            if expected not in (None, key) or key in (self.staged or ()):
+                os.unlink(temp)
+            elif self.staged is None:
                 os.replace(temp, self.path(key))
             else:
-                os.unlink(temp)
+                self.staged[key] = Path(temp)
             return key
         except BaseException:
             Path(temp).unlink(missing_ok=True)

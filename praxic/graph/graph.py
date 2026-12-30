@@ -216,12 +216,14 @@ class Graph:
             self.data(name)
             affected = self.affects(name)  # before the claims it carries stop counting
             self.records.put_data(name, withdrawn=reason)
+            self.records.decided_here(name)
         return affected
 
     @change
     def restore(self, name):
         self.data(name)
         self.records.put_data(name, withdrawn=None)
+        self.records.decided_here(name)
 
     # Templates and operations ------------------------------------------------
 

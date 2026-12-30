@@ -713,8 +713,9 @@ nothing new. Without names it copies the whole study. It keeps the promise
 - **`lacks` covers every known gap, and `data_complete` only the data.** The field was called
   `complete`, which readers took to mean that nothing is missing. Now one list has a
   line for each kind of gap, so nobody has to know the other fields. The
-  exit code follows `data_complete`, because almost every study uses some installed
-  program and would always fail.
+  exit code of `verify` follows `data_complete`, because almost every study uses some installed
+  program and would always fail. `extract` exits with 0 when it wrote the part, because
+  a part with gaps is still what was asked for.
 - **Logs and failures belong to what is copied**, also by `import`. Their files are
   stored by digest in `.praxic/logs`, apart from `blobs`, so that `drop` cannot delete a log
   that happens to equal a result.
@@ -723,11 +724,23 @@ nothing new. Without names it copies the whole study. It keeps the promise
 - **Every import records what it brought** (format 12), and a part takes that record along. The
   next import compares it with both studies. If one side changed something, that
   side counts. If both did, the import is refused as a whole. So a judgment taken back there no longer
-  supports its claim here, and what somebody judged here stays. Restoring a claim there also
-  restores it here, unless it was withdrawn here.
+  supports its claim here, and what somebody judged here stays.
+- **What belongs together is decided once.** An operation is compared with its outputs and rules, and a
+  claim with its text and judgment. We first compared each part by itself. Then Bob's
+  judgment of "A is faster" went on to support "B is faster", and a rule could end up on an
+  operation it was not made for. For the same reason an import is refused if a rule would
+  go on with a claim that says something else than when the rule was made. Deciding once refuses some imports that could be merged, but it never
+  makes a combination that nobody looked at.
+- **A withdrawal here is no side of a comparison.** It only ends with a restore here. Doubt should
+  not go away because somebody else had the same doubt and lost it.
+- **What was removed here comes back, and the report names it.** We considered keeping it away. But
+  removing yours is how you accept theirs after a refusal, and other imported results may need the
+  name. Who wants to reject a result can withdraw it, and that also says why.
 - **Results of commands are not refused.** If both sides ran an operation, the import keeps
-  yours while it is up to date, unless they have a new one that is up to date too. Both runs stay stored, so
-  nothing is lost and a plan can still reuse the other one.
+  yours while it is up to date, unless theirs changed since the last import and is up to date too. The other run
+  stays stored until `clean`, so a plan can still reuse it.
+- **A refused import leaves nothing behind**, not even copied bytes, because someone may have dropped
+  those on purpose.
 - **Earlier runs that a plan would reuse come along**, in their order, so finished work does not
   run again and the same repeat of a measurement is reused.
 - **A part is never written where it could change the original**: not into `.praxic`, where a declared

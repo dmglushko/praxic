@@ -239,13 +239,8 @@ def project_files(study, project):
     found = [name for name in (f"{MODULE}.lean", *_SETUP) if (folder / name).is_file()]
     # An export can import modules that no proof used when it was checked.
     spec = _header(folder / f"{MODULE}.lean") if f"{MODULE}.lean" in found else None
-    todo = list(spec["imports"]) if spec else []
-    while todo:
-        path = os.path.join(*todo.pop().split(".")) + ".lean"
-        if path not in found and (folder / path).is_file():
-            found.append(path)
-            todo += _imports((folder / path).read_text())
-    return found
+    own = _own_modules(folder, spec) if spec else {}
+    return found + [os.path.join(*m.split(".")) + ".lean" for m, there in own.items() if there and m != MODULE]
 
 
 def obstacle(study, op, facts, rendered):
@@ -265,6 +260,8 @@ def obstacle(study, op, facts, rendered):
                 if MODULE in _imports(text) else None)
     if (spec := _header(path)) is None:
         return None
+    if lost := _lost_modules(folder, spec, facts):
+        return f"{project} no longer has the module {', '.join(lost)} that {MODULE}.lean imports"
     if project not in rendered:
         try:
             _render(study, spec, folder)
@@ -285,6 +282,26 @@ def obstacle(study, op, facts, rendered):
                 and not (r["path"] or "").endswith(".lean")]
     return (f"{project}/{MODULE}.lean no longer exports {', '.join(lost)} as it did for this proof. "
             "Write it again with praxic export") if lost else None
+
+
+def _own_modules(folder, spec):
+    """Modules of the project that ``Praxic.lean`` imports, also through others. {module: whether it is there}"""
+    found, todo = {}, list(spec["imports"])
+    while todo:
+        if (module := todo.pop()) not in found:
+            path = folder / Path(*module.split(".")).with_suffix(".lean")
+            found[module] = path.is_file()
+            todo += _imports(path.read_text()) if found[module] else ()
+    return found
+
+
+def _lost_modules(folder, spec, facts):
+    now = _own_modules(folder, spec)
+    own = set(facts.get("export", {}).get("modules", ()))
+    if not any((folder / f).exists() for f in ("lakefile.lean", "lakefile.toml")):
+        # Without packages, whatever does not come with Lean has to be here.
+        own |= {m for m in now if m.partition(".")[0] not in ("Init", "Lean", "Std", "Lake")}
+    return sorted(m for m, there in now.items() if m in own and not there)
 
 
 def packages(study, facts):
@@ -390,7 +407,8 @@ def check(study, folder, *, proves=None):
     theorems = [t for t in theorems if t["name"] not in unfinished]
     facts = {"lean": version, "project": _relative(study, folder),
              "seconds": round(time.monotonic() - start, 3),
-             **({"export": {"names": spec["names"], "imports": spec["imports"]}} if spec else {})}
+             **({"export": {"names": spec["names"], "imports": spec["imports"], "modules": sorted(
+                 m for m, there in _own_modules(folder, spec).items() if there)}} if spec else {})}
     with study.edit():
         if spec and _render(study, spec, folder) != (texts[MODULE].decode(), names):
             raise Error("Something that the proofs use changed during the check. Try again")

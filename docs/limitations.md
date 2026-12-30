@@ -90,14 +90,18 @@ limits on CPUs, memory and concurrent jobs per user.
   point to the original files, or to those of the part you imported. Keep that
   folder when moving a copy. Import again for graph changes. Names that are gone there
   stay here and are listed.
-- **An import cannot merge two changes to one thing.** If a declaration, a
-  value or a judgment changed on both sides since the last import, the import is refused
-  and changes nothing. Undo or remove yours, or give it a name outside the prefix.
-  The same happens if a template changed there and no longer fits an operation
-  here that the import does not bring.
-- **Imports from before format 12** were not recorded. The next import works
-  out from the runs what they brought. It can take something you added under the
-  prefix for imported, or miss a change you made to an imported declaration.
+- **An import cannot merge two changes to one thing.** If an operation or claim changed on
+  both sides since the last import, the import is refused and changes nothing, even if you
+  changed a rule and they changed an input. Undo or remove yours, or give it a
+  name outside the prefix. An import is also refused if operations that it does not
+  bring no longer fit a changed template or use a name that is gone there. Remove those first.
+- **What you remove from an import comes back** with the next one, and the report
+  names it. Withdraw it instead.
+- **Editing a file of another study in place** is no change here. Imported files stay in the folder they
+  came from, so the next part brings its own version of the file.
+- **Imports from before format 12** were not recorded. The next import takes everything
+  under its prefix for imported, except what has local runs or judgments. So it can replace
+  something you added or changed there without asking. Withdrawals count as yours.
 - **Imported proofs** can only be checked again in their own study. Take a part
   out of that study, not out of the one that imported it, if a reviewer
   should check a proof. `verify` names the proofs this is about.

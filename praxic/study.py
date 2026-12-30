@@ -239,7 +239,7 @@ class Study(Graph):
                 raise Error(f"{key} takes its amount from an unknown input {amount!r}")
         environment = engine.environment(env)
         with self.edit():
-            for op in self._other_ports(TEMPLATE + name, ports, outputs):
+            for op in self._other_ports({TEMPLATE + name: (ports, outputs)}):
                 raise Error(f"{op['name']!r} uses other inputs or outputs of {name!r}. "
                             "Use a new template name and new output names to keep the existing results. "
                             "If you set --name, choose a new operation name too.")
@@ -252,20 +252,24 @@ class Study(Graph):
             self._drop_rules(TEMPLATE + name, ports, outputs)
         return name
 
-    def _other_ports(self, template, ports, outputs):
-        """The operations that do not fit a template with these inputs and outputs."""
+    def _other_ports(self, templates):
+        """The operations that do not fit their template, if that would have these {name: (inputs, outputs)}."""
         for op in self.operations("execute"):
-            if op["does"] == template and ({_slot(ports, p) for p in op["inputs"]} != ports.keys()
-                                           or not op["outputs"].keys() <= outputs.keys()):
-                yield op
+            if op["does"] in templates:
+                ports, outputs = templates[op["does"]]
+                if {_slot(ports, p) for p in op["inputs"]} != ports.keys() or not op["outputs"].keys() <= outputs.keys():
+                    yield op
 
-    def _require_ports(self, template):
-        """An import can change a template that operations from an earlier import still use."""
-        spec = self._spec(self.records.data[template])
-        for op in self._other_ports(template, spec["inputs"], spec["outputs"]):
-            raise Error(f"The template {template.removeprefix(TEMPLATE)!r} changed, and does not fit {op['name']!r}, "
-                        "which this import does not bring. Import a version that has both, or remove "
-                        f"{op['name']!r} here first. Nothing was imported")
+    def _require_ports(self, templates):
+        """An import can change a template that operations from here or from an earlier import still use."""
+        specs = {name: self._spec(self.records.data[name]) for name in templates}
+        misfits = {}
+        for op in self._other_ports({name: (spec["inputs"], spec["outputs"]) for name, spec in specs.items()}):
+            misfits.setdefault(op["does"], []).append(repr(op["name"]))
+        for template, ops in misfits.items():
+            raise Error(f"The template {template.removeprefix(TEMPLATE)!r} changed, here or there, and does not fit "
+                        f"{', '.join(ops)}. Nothing was imported. Import a version that has these operations too, or "
+                        "remove all of them here first")
 
     @staticmethod
     def _parameters(argv, outputs, old):
@@ -1151,10 +1155,11 @@ class Study(Graph):
         here reaches everything that rests on it. Logs come along. Files stay
         where they are.
 
-        Import again after the other study changed. What was done here since stays. If the same
-        thing changed on both sides, nothing is imported. The report names results
-        that lost their operation (``released``), results of runs here that newer ones
-        replaced, and names where what was done here still counts.
+        Import again after the other study changed. What changed only there changes here, and
+        what changed only here stays (``kept_from_here``). If the same thing changed on both
+        sides, nothing is imported. An operation is one thing with its outputs and
+        rules, and a claim with its judgment. What was removed here comes back
+        (``came_back``), but what was withdrawn here stays withdrawn.
         """
         return parts.bring(self, folder, prefix)
 
@@ -1613,26 +1618,31 @@ class Study(Graph):
                 sources[name] = path
                 if not (self.root / path).is_file():
                     missing[name] = path
-        damaged, deleted = [], []
+        damaged, deleted, keys = [], [], set()
         for key, name in copies.items():
             path = self.blobs.path(key)
             if not path.exists():
                 deleted.append(name)
+                keys.add(key)
             elif hash_file(path) != key:
                 damaged.append({"data": name, "copy": str(path)})
         report = {"intact": not damaged, "data_complete": not (deleted or missing or damaged),
                   "checked": len(copies) - len(deleted), "damaged": damaged, "deleted": deleted,
                   "sources": sources, "missing_sources": missing, **parts.gaps(self)}
-        return {"lacks": parts.lacks(report), **report}
+        return {"lacks": parts.lacks(report, keys), **report}
 
     def _stored_copies(self):
         """{digest: what it is}, for all bytes that the results rest on."""
         copies = {r["content"]: name for name, r in self.records.data.items() if r["content"]}
-        for name in self.names():
-            if run := self.run_of(name):
-                copies.setdefault(run["digest"], name)
-                for port, ref in run["inputs"].items():
-                    copies.setdefault(split(ref)[0], f"{port} of {name}")
+        used = [(name, run, run["digest"]) for name in self.names() if (run := self.run_of(name))]
+        # A result can be out of date, and a plan still know where to get it from.
+        made = [d for op in self.operations("execute") for d in op["outputs"].values()]
+        for name, run in parts.reusable(self, made).items() if made else ():
+            used.append((name, run, run["outputs"][self.producer(name)["port"]]))
+        for name, run, key in used:
+            copies.setdefault(key, name)
+            for port, ref in run["inputs"].items():
+                copies.setdefault(split(ref)[0], f"{port} of {name}")
         return copies
 
     def _ignored_differences(self, key, run):

@@ -247,6 +247,15 @@ class Missing(PartCase):
         self.assertEqual(part.verify()["missing_logs"], ["solution4", "timing4"])
         self.assertTrue(part.show("solution4")["run"]["log_unavailable"])
 
+    def test_the_interpreter_of_a_script_is_named(self):
+        script = self.root / self.write("tool", "#!/usr/bin/env python3\nimport sys\nopen(sys.argv[1], 'w').write('1')\n")
+        script.chmod(0o755)
+        self.study.file("tool")
+        self.study.template("t", "{tool:path} {o}", outputs=["o"])
+        self.study.use("t", inputs={"tool": "tool"}, outputs={"o": "out"})
+        self.study.run()
+        self.assertRegex(str(self.take("out").verify()["installed_programs"]), "/usr/bin/env python3")
+
     def test_the_text_names_what_is_missing(self):
         self.solver(threads=(4,))
         self.study.run()
@@ -301,6 +310,10 @@ class Unfinished(PartCase, SlurmCase):
         self.assertEqual(part.run()["ran"], [])
         self.assertNotIn("unfinished", self.take("o1", to="other").verify()["part"])
         self.assertIn("Operations that were unfinished when this part was taken: 1", part.verify()["lacks"])
+        again = self.take("plot", study=part, to="again")
+        self.assertIn("Operations that were unfinished when this part was taken: 1", again.verify()["lacks"])
+        again.run("o0", fresh=True)
+        self.assertNotIn("unfinished", str(again.verify()["lacks"]))
         self.assertEqual(part.run("o0", fresh=True)["ran"], ["w0"])
         self.assertNotIn("unfinished", part.verify()["part"])
 
@@ -312,8 +325,16 @@ class Unfinished(PartCase, SlurmCase):
         self.study.value("w0.n", 0)
         part = self.take("o0")
         self.assertEqual(part.show("o0")["state"], "out of date")
+        self.assertTrue(part.verify()["data_complete"])
         self.assertEqual(part.run()["ran"], [])
         self.assertEqual(part.read("o0"), b"0\n")
+        # Its bytes can be damaged like those of any other result.
+        path = self.study.blobs.path(praxic.store.digest("0\n"))
+        path.chmod(0o644)
+        path.write_text("damaged")
+        self.assertEqual([d["data"] for d in self.study.verify()["damaged"]], ["o0"])
+        damaged = self.take("o0", to="damaged").verify()
+        self.assertIn("Stored copies that were damaged when this part was taken: 1", damaged["lacks"])
 
 
 class NothingIsForgotten(PartCase):
@@ -324,7 +345,7 @@ class NothingIsForgotten(PartCase):
         "operation": "id name does inputs outputs happened",
         "rule": "id owner output input depends claim given pinned marked",
         "failure": "operation entry",
-        "imported": "name prefix was",
+        "imported": "name prefix was withdrew taken",
         # Work in progress stays with the study that started it. See part.json.
         "pool": "name archived owner submitter jobs request outcomes problems delivered",
         "batch": "name pool number admitted operations report",
@@ -419,8 +440,8 @@ class NothingIsForgotten(PartCase):
         again = self.take(study=mine, to="again")
         self.assertEqual(self.rows(again), {**self.rows(mine), "data": [
             {**r, "path": again.data(r["name"])["path"] if r["path"] else None} for r in self.rows(mine)["data"]]})
-        self.assertEqual({n: was["is"][0] for n, (_, was) in again.records.imported().items()},
-                         {n: was["is"][0] for n, (_, was) in mine.records.imported().items()})
+        self.assertEqual({n: row["was"]["is"][0] for n, row in again.records.imported().items()},
+                         {n: row["was"]["is"][0] for n, row in mine.records.imported().items()})
 
 
 class ComingBack(PartCase):
@@ -521,7 +542,6 @@ class ComingBack(PartCase):
         self.mine.run()
         self.assertEqual(self.mine.read("p/solution8"), b"A")
 
-
     # What was done here
 
     def test_a_damaged_copy_there_takes_nothing_away_here(self):
@@ -566,7 +586,9 @@ class ComingBack(PartCase):
         self.assertEqual(self.mine.show("p/made")["state"], "current")
         s.value("n", 2)
         s.run("made")
-        self.bring("made")
+        report = self.mine.import_study(self.take("made", to="failed").root, "p")
+        self.assertEqual((self.state("made"), self.mine.show("p/made")["state"]), ("failed", "out of date"))
+        self.assertEqual(report["kept_from_here"], ["p/made"])  # there is nothing to put in its place
         self.assertIn("last_failure", self.mine.show("p/made"))
         # Cleared there, so cleared here.
         s.value("n", 3)
@@ -593,7 +615,7 @@ class ComingBack(PartCase):
         self.study.judge("open", evidence="solution8", who="Ada", reasoning="Me too")
         part = self.take("open", to="both")
         before = self.rows()
-        with self.assertRaisesRegex(Error, "p/open.*made here"):
+        with self.assertRaisesRegex(Error, "p/open.*also here.*praxic remove judge:p/open"):
             self.mine.import_study(part.root, "p")
         self.assertEqual(self.rows(), before)
         self.mine.remove("judge:p/open")
@@ -660,13 +682,7 @@ class ComingBack(PartCase):
         self.mine.import_study(self.root, "p")
         self.mine.judge("mine", "All fine", evidence="p/good", who="Bob", reasoning="Yes")
         self.mine.withdraw("p/matrix", "I doubt it")
-        downgrade(self.mine, 11)
-        for sql in ("CREATE TABLE failure (operation TEXT PRIMARY KEY, entry TEXT NOT NULL) STRICT",
-                    "CREATE TABLE pool (name TEXT PRIMARY KEY, archived INTEGER, owner TEXT, submitter TEXT, jobs TEXT, "
-                    "request TEXT, outcomes TEXT, problems TEXT, delivered TEXT)",
-                    "CREATE TABLE batch (name TEXT, pool TEXT, number INTEGER, admitted INTEGER, operations TEXT, report TEXT)",
-                    "CREATE TABLE reservation (operation TEXT, batch TEXT)"):
-            self.mine.records.db.execute(sql)
+        downgrade(self.mine, 11, keep_pools=True)
         self.study.remove("judge:good")
         self.study.value("solve8.threads", 9)
         part = self.take(study=self.mine, to="old")
@@ -704,6 +720,282 @@ class ComingBack(PartCase):
         self.assertEqual((part.run("side")["ran"], part.run()["ran"], part.read("roll")), ([], [], last))
         self.mine.import_study(self.take("roll", to="unused").root, "p")
         self.assertEqual((self.mine.run("p/roll")["ran"], self.mine.read("p/roll")), ([], last))
+
+
+class BothSides(PartCase):
+    """Changes there and here that meet in an import."""
+
+    def setUp(self):
+        super().setUp()
+        s = self.study
+        self.write("prog", "1")
+        s.file("prog")
+        s.template("copy", ["sh", "-c", "cat {a:path} > {o}; echo {n:value} > {side}"], outputs=["o", "side"])
+        s.use("copy", inputs={"a": "prog", "n": 1}, outputs={"o": "x", "side": "x-side"}, name="A")
+        s.claim("faster", "A is faster")
+        self.mine = self.fresh()
+        self.turn = 0
+
+    def bring(self, *names):
+        self.turn += 1
+        part = self.take(*names, to=f"v{self.turn}")
+        return self.mine.import_study(part.root, "b")
+
+    def everything(self):
+        db = self.mine.records.db
+        rows = [tuple(r) for t in ("data", "operation", "rule", "failure", "imported") for r in db.execute(f"SELECT * FROM {t}")]
+        return rows, {str(p) for d in ("blobs", "logs") for p in (self.mine.home / d).glob("*")}
+
+    def refused(self, pattern, *names):
+        before = self.everything()
+        with self.assertRaisesRegex(Error, pattern) as caught:
+            self.bring(*names)
+        self.assertIn("Nothing was imported", str(caught.exception))
+        self.assertEqual(self.everything(), before)
+
+    def ignored(self):
+        self.study.ignore("n", because="faster", given={}, operation="A", outputs=["o"])
+
+    # Withdrawals
+
+    def test_a_withdrawal_here_outlives_one_there(self):
+        for reasons in (("Doubt there", "Doubt here"), ("Same", "Same")):
+            for first in ("here", "there"):
+                with self.subTest(reasons=reasons, first=first):
+                    mine = self.mine = self.fresh(f"{first}-{reasons[0]}")
+                    self.bring("faster")
+                    if first == "here":
+                        mine.withdraw("b/faster", reasons[1])
+                    self.study.withdraw("faster", reasons[0])
+                    self.bring("faster")
+                    if first == "there":
+                        mine.withdraw("b/faster", reasons[1])
+                    self.bring("faster")
+                    self.study.restore("faster")
+                    twin = self.take(study=mine, to=f"twin-{first}-{reasons[0]}")
+                    self.bring("faster")
+                    twin.import_study(self.away / f"v{self.turn}", "b")
+                    for study in (mine, twin):
+                        self.assertEqual(study.data("b/faster")["withdrawn"], reasons[1])
+
+    # Judgments
+
+    def test_a_judgment_is_not_carried_to_another_statement(self):
+        self.study.value("seen", 1)
+        self.bring("faster", "seen")
+        self.mine.judge("b/faster", evidence="b/seen", who="Bob", reasoning="I looked")
+        self.study.claim("faster", "B is faster")
+        self.refused("b/faster.*changed there and also here", "faster")
+        self.mine.remove("judge:b/faster")
+        self.bring("faster")
+        self.assertEqual((self.mine.read("b/faster"), self.mine.show("b/faster")["state"]), (b"B is faster", "assumed"))
+
+    def test_a_statement_changed_here_does_not_get_a_judgment_from_there(self):
+        self.study.value("seen", 1)
+        self.bring("faster")
+        self.mine.claim("b/faster", "C is faster")
+        self.study.judge("faster", evidence="seen", who="Ada", reasoning="I looked")
+        self.refused("b/faster", "faster")
+
+    def test_a_rule_is_not_carried_to_another_statement(self):
+        self.bring("faster", "x")
+        s = self.mine
+        s.template("mine", "cp {x:path} {o}", outputs=["o"])
+        s.use("mine", inputs={"x": "b/prog"}, outputs={"o": "z"}, name="mine")
+        s.ignore("x", because="b/faster", given={}, operation="mine")
+        self.study.claim("faster", "B is faster")
+        self.refused("b/faster.*'mine' relies on it here", "faster")
+        s.inherit("x", operation="mine")
+        self.bring("faster")
+        s.claim("b/faster", "C is faster")
+        self.ignored()
+        self.refused("b/faster.*says something else here, but 'b/A' there relies on it", "x")
+
+    def test_what_was_removed_here_comes_back_and_is_named(self):
+        self.study.value("seen", 1)
+        self.study.judge("faster", evidence="seen", who="Ada", reasoning="I looked")
+        self.bring("faster")
+        self.assertEqual(self.bring("faster")["came_back"], [])
+        self.mine.remove("judge:b/faster")
+        self.assertEqual(self.bring("faster")["came_back"], ["judge:b/faster"])
+        self.assertEqual(self.mine.show("b/faster")["state"], "current")
+        self.mine.remove("b/seen", cascade=True)
+        self.assertEqual(self.bring("faster")["came_back"], ["b/seen", "judge:b/faster"])
+
+    # Rules
+
+    def test_a_rule_here_on_an_operation_that_was_replaced_there(self):
+        self.ignored()
+        self.study.run()
+        self.bring("x")
+        self.mine.depend("n", operation="b/A", outputs=["o"])
+        self.study.remove("A", cascade=True)
+        self.study.use("copy", inputs={"a": "prog", "n": 2}, outputs={"o": "x", "side": "x-side"}, name="B")
+        self.study.ignore("n", because="faster", given={}, operation="B", outputs=["o"])
+        self.refused("b/A", "x")
+
+    def test_a_rule_that_changed_there_on_an_operation_changed_here(self):
+        self.ignored()
+        self.study.run()
+        self.bring("x")
+        self.mine.use("b/copy", inputs={"a": "b/prog", "n": "b/prog"}, outputs={"o": "b/x", "side": "b/x-side"}, name="b/A")
+        self.study.depend("n", operation="A", outputs=["o"])
+        self.refused("b/A.*changed there and also here", "x")
+        self.mine.remove("b/x", cascade=True)
+        self.bring("x")
+        self.assertTrue(self.mine.map("b/x")["map"]["o"]["n"]["depends"])
+
+    def test_an_operation_that_lost_an_output_can_come_back(self):
+        self.ignored()
+        self.study.run()
+        self.bring("x")
+        self.study.template("other", "cp {a:path} {o}", outputs=["o"])
+        self.study.remove("A", cascade=True)
+        self.study.use("other", inputs={"a": "prog"}, outputs={"o": "x"}, name="C")
+        self.assertEqual(self.bring("x")["released"], {"b/x": "b/A"})
+        self.assertEqual(self.mine.producer("b/x-side")["name"], "b/A")
+        self.study.remove("C", cascade=True)
+        self.study.use("copy", inputs={"a": "prog", "n": "A.n"}, outputs={"o": "x", "side": "x-side"}, name="A")
+        self.study.claim("other", "Another reason")
+        self.study.ignore("n", because="other", given={}, operation="A", outputs=["o"])
+        self.assertEqual(self.bring("x")["kept_from_here"], [])
+        self.assertEqual(self.mine.producer("b/x")["name"], "b/A")
+
+    # Names
+
+    def rename(self):
+        self.study.remove("A", cascade=True)
+        self.study.use("copy", inputs={"a": "prog", "n": "A.n"}, outputs={"o": "y", "side": "x-side"}, name="A")
+
+    def test_a_result_that_got_another_name_there(self):
+        self.bring("x")
+        self.mine.run()
+        self.rename()
+        self.assertEqual(self.bring("y")["released"], {"b/x": "b/A"})
+        self.assertNotIn("b/x", self.mine.names())
+        self.assertEqual(self.mine.run("b/y")["ran"], [])
+        self.assertEqual((self.mine.read("b/y"), self.mine.show("b/x-side")["state"]), (b"1", "current"))
+
+    def test_the_old_name_is_still_needed_here(self):
+        self.bring("x")
+        self.mine.template("mine", "cp {x:path} {o}", outputs=["o"])
+        self.mine.use("mine", inputs={"x": "b/x"}, outputs={"o": "z"}, name="mine")
+        self.rename()
+        self.refused("'b/x' .*'mine'", "y")
+        self.mine.remove("mine", cascade=True)
+        self.mine.withdraw("b/x", "Looks wrong")
+        self.refused("'b/x' .*withdr", "y")
+
+    def test_a_name_that_became_something_else(self):
+        s = self.study
+        s.value("a/x", 1)
+        makers = {
+            "file": lambda: s.file("a/x", "prog"), "claim": lambda: s.claim("a/x", "Yes"),
+            "operation": lambda: s.use("copy", inputs={"a": "prog", "n": "A.n"}, outputs={"o": "a/x1"}, name="a/x"),
+            "result": lambda: s.use("copy", inputs={"a": "prog", "n": "A.n"}, outputs={"o": "a/x"}, name="by"),
+        }
+        s.remove("a/x")
+        for old in makers:
+            for new in makers:
+                if old == new:
+                    continue
+                with self.subTest(old=old, new=new):
+                    mine = self.mine = self.fresh(f"{old}-{new}")
+                    makers[old]()
+                    self.bring("a/x")
+                    s.remove("by" if old == "result" else "a/x", cascade=True)
+                    makers[new]()
+                    self.bring("a/x")
+                    target = "b/a/x1" if new == "operation" else "b/a/x"
+                    self.assertIn(target, mine.names())
+                    mine.run()
+                    s.remove("by" if new == "result" else "a/x", cascade=True)
+                    makers[old]()
+                    mine.template("mine", "cp {x:path} {o}", outputs=["o"])
+                    mine.use("mine", inputs={"x": target}, outputs={"o": "z"}, name="mine")
+                    if {old, new} == {"file", "result"}:
+                        self.bring("a/x")  # my operation goes on with what the name stands for now
+                    else:
+                        self.refused("'mine'", "a/x")
+                    s.remove("by" if old == "result" else "a/x", cascade=True)
+
+    def test_a_name_that_now_comes_from_an_operation_changed_here(self):
+        self.bring("x")
+        self.study.remove("A", cascade=True)
+        self.study.file("x", "prog")
+        self.mine.use("b/copy", inputs={"a": "b/prog", "n": 7}, outputs={"o": "own", "side": "own-side"}, name="b/A")
+        self.bring("x")
+        self.study.remove("x")
+        self.study.remove("A.n")
+        self.study.use("copy", inputs={"a": "prog", "n": 1}, outputs={"o": "x", "side": "x-side"}, name="A")
+        self.refused("'b/A' changed here, but 'b/x' comes from it there now", "x")
+
+    # Smaller things
+
+    def test_a_refused_import_does_not_store_anything(self):
+        self.write("prog", "something else")
+        self.study.run()
+        self.bring("x")
+        self.write("prog", "1")
+        self.mine.drop("b/x-side")
+        self.study.value("new", "never seen")
+        self.study.value("clash", 1)
+        self.mine.value("b/clash", 2)
+        self.refused("b/clash.*made here", "x", "new", "clash")
+
+    def test_notes_changed_on_both_sides(self):
+        self.bring("faster")
+        self.study.claim("faster", "A is faster", about="theirs")
+        self.mine.claim("b/faster", "A is faster", about="mine")
+        self.assertEqual(self.bring("faster")["kept_from_here"], ["b/faster"])
+        self.assertEqual(self.mine.data("b/faster")["about"], "mine")
+
+    def test_a_file_changed_here_and_another_place_there(self):
+        outside = self.away / "data.txt"
+        outside.write_text("theirs")
+        self.study.file("out", outside)
+        self.bring("out", "prog")
+        own = self.away / "mine.txt"
+        own.write_text("mine")
+        for name in ("b/out", "b/prog"):
+            self.mine.file(name, own)
+        self.assertEqual(self.bring("out", "prog")["kept_from_here"], ["b/out", "b/prog"])
+        outside.write_text("theirs again")
+        self.refused("b/out", "out")
+
+    def test_an_import_from_before_this_was_recorded_that_brought_no_runs(self):
+        self.study.value("v", 1)
+        self.bring("x", "v", "faster")
+        self.mine.value("seen", 1)
+        self.mine.judge("b/faster", evidence="seen", who="Bob", reasoning="I looked")
+        downgrade(self.mine, 11, keep_pools=True)
+        self.study.value("v", 2)
+        self.study.use("copy", inputs={"a": "prog", "n": 5}, outputs={"o": "x", "side": "x-side"}, name="A")
+        self.assertEqual(self.bring("x", "v", "faster")["kept_from_here"], ["b/faster"])
+        self.assertEqual((self.mine.read("b/v"), self.mine.read("b/A.n")), (b"2", b"5"))
+        self.assertEqual(self.mine.producer("b/faster")["name"], "judge:b/faster")
+
+    def test_the_text_of_the_report(self):
+        self.study.value("v", 1)
+        self.bring("x", "v")
+        self.mine.value("b/v", 2)
+        self.mine.remove("b/x", cascade=True)
+        part = self.take("x", "v", to="again")
+        with mock.patch("builtins.print") as out:
+            self.assertEqual(main(["--root", str(self.mine.root), "import", str(part.root), "b"]), 0)
+        self.assertRegex(out.call_args.args[0], "(?s)yours stays: b/v.*there again now.*b/x")
+
+    def test_an_older_part_is_named_and_names_outside_a_part_are_not_called_gone(self):
+        self.bring("x", "faster")
+        with mock.patch("praxic.parts.time.strftime", return_value="2999-01-01 00:00:00"):
+            self.assertNotIn("older", self.bring("faster"))
+        report = self.bring("faster")
+        self.assertEqual(report["older"]["last"], "2999-01-01 00:00:00")
+        self.assertEqual(report["no_longer_there"], [])
+        self.assertIn("b/x", report["not_in_this_part"])
+        self.study.remove("faster")
+        report = self.mine.import_study(self.root, "b")
+        self.assertEqual((report["no_longer_there"], report["not_in_this_part"]), (["b/faster"], []))
 
 
 @unittest.skipUnless(HAVE_LEAN, "needs Lean")
@@ -768,10 +1060,27 @@ class Proofs(PartCase):
         self.study.lean_export("proof", {"x": "x", "y": "y", "small": "small"}, imports=["MyDefs"])
         part = self.take("small")
         self.assertTrue((part.root / "proof/MyDefs.lean").is_file() and (part.root / "proof/Deep.lean").is_file())
+        deep = part.root / "proof/Deep.lean"
+        deep.rename(part.root / "Deep")
+        self.assertIn("Deep", part.verify()["unchecked_proofs"]["small"])
+        (part.root / "Deep").rename(deep)
+        self.assertEqual(part.verify()["unchecked_proofs"], {})
         (part.root / "proof/Main.lean").write_text((part.root / "proof/Main.lean").read_text().replace(
             "unfold small", "unfold small two"))
         part.lean_check("proof")
         self.assertEqual(part.show("small")["state"], "current")
+
+    def test_a_proof_stays_the_same_in_every_part_and_can_be_taken_back(self):
+        self.prove("proof")
+        mine = self.fresh()
+        for turn in range(3):
+            report = mine.import_study(self.take("small", to=f"v{turn}").root, "p")
+            self.assertEqual((report["kept_from_here"], report["released"], report["came_back"]), ([], {}, []))
+        runs = "SELECT COUNT(*) FROM operation WHERE does = 'lean' AND happened IS NOT NULL"
+        self.assertEqual(mine.records.db.execute(runs).fetchone()[0], 1)
+        self.study.remove("lean:t")
+        report = mine.import_study(self.take("small", to="without").root, "p")
+        self.assertEqual((report["released"], mine.show("p/small")["state"]), ({"p/small": "p/lean:t"}, "assumed"))
 
     def test_a_proof_that_cannot_be_checked_there_is_named(self):
         self.prove("proof")
@@ -783,6 +1092,9 @@ class Proofs(PartCase):
         part = self.take("up/small", to="again", study=mine)
         self.assertTrue(part.check()["current"])
         self.assertIn(str(self.root), part.verify()["unchecked_proofs"]["up/small"])
+        last = self.fresh("last")
+        last.import_study(mine.root, "on")
+        self.assertIn(str(self.root), last.verify()["unchecked_proofs"]["on/up/small"])
 
 
 class RandomHistories(PartCase):

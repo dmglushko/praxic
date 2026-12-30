@@ -543,6 +543,8 @@ or judge things there. Your study stays as it is. Without names you get the whol
   has the bytes that the run used. Files from outside the study go under `outside/`.
 - An operation brings all its results. A proof brings everything that its `Praxic.lean` exports, since it
   does not compile without them. Then `praxic prove` works in the part too.
+- `extract` exits with 0 once the folder is written, even if something is missing. For a script, use the
+  exit code of `verify` in the new folder.
 - If the program that Praxic started was installed on the machine, `verify` names it. It is not
   copied. What it loads or starts itself is unknown to Praxic.
 - To bring a part into another study, use `praxic import /tmp/review checked`. Keep the
@@ -580,13 +582,25 @@ runs that can be reused. Import again to propagate changes and withdrawals. You 
 
 - What changed only there is updated here, and what changed only here stays. The report lists
   yours under `kept_from_here`.
-- What changed on both sides is refused, for example two different judgments of a
-  claim. Nothing is imported then, and the message names it.
+- What changed on both sides is refused. An operation counts as one thing, together with its
+  outputs and rules. So does a claim with its statement and its judgment or proof. If you judged
+  a claim, or named it as the reason of a rule, and they changed its text, you have to look again. Nothing is
+  imported then, and the message says what to do.
+- What you withdrew stays withdrawn until you restore it, whatever happens there.
+- What you removed comes back if it is still there, and `came_back` names it. That is also how
+  you take theirs after a refusal: remove yours and import again. To reject something
+  for good, withdraw it.
 - If you ran an imported operation yourself, your result stays while it is up to date, unless
-  they have a new one that is up to date too. If theirs replaces yours, it is listed
-  under `replaced_results`.
+  theirs changed since the last import and is up to date too. This is not about which run is later. If theirs
+  replaces yours, it is listed under `replaced_results`.
+- If a note changed on both sides, yours stays and is listed under `kept_from_here`.
 - `released` lists results that lost the operation behind them, because it no longer
-  makes them there. `no_longer_there` lists names that are gone there. They stay here.
+  makes them there. If it got another name there, the old one is removed here, unless you still use it.
+  Then the import is refused.
+- `no_longer_there` lists names that are gone there. They stay here. After importing a
+  part, `not_in_this_part` lists names that earlier imports brought and this one does not have.
+- `older` appears if you import a version that was taken before the last one you imported. It
+  puts everything back as it was then, also claims that they withdrew since.
 
 Source files stay in place. To move
 the combined study, preserve paths such as `upstream/inputs/source.py`.

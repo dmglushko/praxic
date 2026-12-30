@@ -112,7 +112,9 @@ IMPORTED = """
 CREATE TABLE imported (
     name TEXT PRIMARY KEY,              -- of data, a template or an operation. '' if earlier imports left no record
     prefix TEXT NOT NULL,
-    was TEXT NOT NULL
+    was TEXT NOT NULL,
+    withdrew INTEGER NOT NULL DEFAULT 0,  -- 1 if the import withdrew it here, 0 if that or its end was done here
+    taken TEXT NOT NULL DEFAULT ''        -- when the other study was like this
 ) STRICT
 """
 POOLS_SINCE = 11
@@ -173,7 +175,7 @@ class Records:
                     if self.version < POOLS_SINCE:
                         self._create(POOLS)
                     self._create(IMPORTED)
-                    self.db.execute("INSERT INTO imported VALUES ('', '', '{}')")
+                    self.db.execute("INSERT INTO imported (name, prefix, was) VALUES ('', '', '{}')")
                     self.db.execute(f"PRAGMA user_version = {VERSION}")
 
     def _load(self):
@@ -371,18 +373,25 @@ class Records:
     # Imports
 
     def imported(self):
-        """{name: (prefix, what it was there)}, or None from before this was recorded."""
+        """{name: what the last import brought}, or None from before this was recorded."""
         if self.version != VERSION:
             return None
-        found = {row["name"]: (row["prefix"], json.loads(row["was"]))
+        found = {row["name"]: {"prefix": row["prefix"], "was": json.loads(row["was"]),
+                               "withdrew": bool(row["withdrew"]), "taken": row["taken"]}
                  for row in self.db.execute("SELECT * FROM imported")}
         return None if "" in found else found
 
     def put_imported(self, rows):
-        """Replace what is recorded about these names."""
-        self._change("DELETE FROM imported WHERE name = ''")
-        for name, (prefix, was) in rows.items():
-            self._change("INSERT OR REPLACE INTO imported VALUES (?, ?, ?)", name, prefix, json.dumps(was))
+        """Replace all that is recorded."""
+        self._change("DELETE FROM imported")
+        for name, row in rows.items():
+            self._change("INSERT INTO imported VALUES (?, ?, ?, ?, ?)",
+                         name, row["prefix"], json.dumps(row["was"]), int(row["withdrew"]), row["taken"])
+
+    def decided_here(self, name):
+        """Whether this data counts was decided here, so no import may change that."""
+        if self.version == VERSION:
+            self._change("UPDATE imported SET withdrew = 0 WHERE name = ?", name)
 
     def drop_unused_runs(self):
         used = {row["run"] for row in self.data.values()}
