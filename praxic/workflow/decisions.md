@@ -337,6 +337,7 @@ A final heartbeat can precede a requeue. Prefer live registrations and
 use occasional read-only queue checks after three leases without progress.
 A fixed start timeout would abandon jobs pending for hours. Asking the
 login client alone left allocations waiting until walltime after a crash.
+New jobs no longer restart, see "Start each Slurm worker once" below.
 
 ### Require evidence for each planned worker (2026-12-30)
 
