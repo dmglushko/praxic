@@ -223,6 +223,19 @@ class Batches:
             held.setdefault(batch, (self.path(pool), set()))[1].add(operation)
         return dict(sorted(held.items()))
 
+    def under_way(self):
+        """(operation, its command, the results of its batch so far) for all that a pool still holds."""
+        for name, record in self.state.active().items():
+            try:
+                parts = self._read(self.path(name))
+            except Error:
+                continue  # Its operations stay reserved under their own names.
+            for folder, manifest in parts.items():
+                held = record.batches[folder.name].reserved if folder.name in record.batches else ()
+                results = engine.results(folder, manifest) if held else {}
+                for operation in held:
+                    yield operation, manifest["tasks"].get(operation) or manifest["twins"][operation], results
+
     def pool(self, name):
         pool = self.path(name)
         if name not in self.state.owners():
@@ -347,10 +360,11 @@ class Batches:
         try:
             yield lambda slots: slurm.submit(batch, slots, known, self.state)
         except Error as exc:
+            refused = isinstance(exc, slurm._Rejected)
             if known:
-                raise Error(f"{exc}. Already submitted {', '.join(known)}. "
-                            f"Run praxic collect {batch.name}") from None
-            if not isinstance(exc, slurm._Rejected):
+                told = f"{exc}. Already submitted {', '.join(known)}. Run praxic collect {batch.name}"
+                raise (slurm.Refused(told, later=exc.later) if refused else Error(told)) from None
+            if not refused:
                 raise
             # A definite refusal of the first request ends the entire allocation.
             # Keep the report and deliver the error now, before anyone else collects it.
@@ -359,7 +373,7 @@ class Batches:
                 self.state.update(batch.name, submitter=None)
                 report = self._collect(bring_in, {batch: self._read(batch)})[batch.name]
                 self._acknowledge(batch.name, _problems(batch.name, report))
-            raise slurm.Refused(f"{exc}. See praxic collect {batch.name}") from None
+            raise slurm.Refused(f"{exc}. See praxic collect {batch.name}", later=exc.later) from None
         finally:
             done()
             self.state.update(batch.name, submitter=None)
@@ -961,6 +975,8 @@ def _report(state, pool, batch, manifest, bring_in, running, release, claims):
                               if name in report["failed"] or name in missing}
             report["worker_logs"] = logs.get("slurm", [])
         if not running and report["unfinished"]:
+            begun = {claim.partition(".")[0] for claim in os.listdir(batch / "claims")}
+            report["interrupted"] = [n for i, n in enumerate(manifest["tasks"]) if n in missing and str(i) in begun]
             if (pool / "cancel").exists():
                 report["stopped"] = "A cancellation was requested before all results arrived"
             else:

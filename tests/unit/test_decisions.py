@@ -2,7 +2,7 @@
 
 import json
 
-from praxic import Error, choices, irrelevant, view
+from praxic import Error, irrelevant, view
 from tests.helpers import StudyCase
 
 
@@ -86,6 +86,49 @@ class Owners(DecisionCase):
         self.assertIn("inner", s.run()["not_followed"])
         self.consistent()
 
+    def test_decisions_can_exchange_their_steps(self):
+        s = self.study
+        for turn in (("a", "b", "c"), ("b", "c", "a"), ("c", "a", "b"), ("a", "c", "b")):
+            for name, one in zip(("d", "e", "f"), turn):
+                (self.says if name in s.records.ops else self.decide)(name, step(one, "one"))
+            report = s.run()
+            self.assertTrue(report["succeeded"], report)
+            self.assertEqual([s.show(f"{one}.out")["chosen_by"] for one in turn], ["d.next", "e.next", "f.next"])
+            self.consistent()
+
+    def test_a_withdrawn_result_does_not_keep_its_name_from_others(self):
+        s = self.study
+        self.decide("d", step("a", "one"))
+        s.run()
+        s.withdraw("a.out", "wrong")
+        self.says("d")
+        self.decide("e", step("a", "one"))
+        report = s.run()
+        self.assertEqual((report["succeeded"], self.state("a.out")), (False, "withdrawn"))
+        self.assertNotIn("not_followed", report)
+        s.restore("a.out")
+        self.assertTrue(s.run()["succeeded"])
+        self.assertEqual(s.show("a.out")["chosen_by"], "e.next")
+        s.withdraw("e.next", "wrong")
+        self.decide("f", step("a", "one"))
+        self.assertIn("e.next, which is withdrawn", s.run()["not_followed"]["f"])
+
+    def test_steps_of_a_withdrawn_decision_do_not_run(self):
+        s = self.study
+        self.decide("d", step("a", "one"))
+        s.run()
+        s.withdraw("d-steps", "I was wrong")
+        s.value("one", 2)
+        self.copy("b", "a.out")
+        for targets in ((), ("b",)):
+            report = s.run(*targets)
+            self.assertEqual((report["ran"], report["succeeded"]), ([], False))
+        s.restore("d-steps")
+        self.assertEqual(s.run()["ran"], ["a", "b"])
+        s.withdraw("d.next", "I was wrong")
+        s.value("one", 3)
+        self.assertEqual(s.run()["ran"], [])
+
 
 class Circles(DecisionCase):
     def test_a_rule_cannot_read_a_value_of_the_step_it_chooses(self):
@@ -110,18 +153,6 @@ class Circles(DecisionCase):
                 report = s.run()
                 self.assertIn("rests on", report["not_followed"]["d"])
                 self.assertFalse(report["succeeded"])
-
-
-    def test_the_same_choice_is_not_followed_forever(self):
-        """No study we know of gets here since circles are refused. If one does, it has to end."""
-        s = self.study
-        self.decide("d", step("a", "one"))
-        with s._counting():
-            for _ in range(choices.REPEATS):
-                self.assertTrue(s.run()["succeeded"])
-                s.remove("a", cascade=True)
-            self.assertIn("go on forever", s.run()["not_followed"]["d"])
-        self.assertTrue(s.run()["succeeded"])
 
 
 class Values(DecisionCase):
@@ -151,6 +182,30 @@ class Values(DecisionCase):
             report = s.run()
             self.assertTrue(report["current"], report)
         self.assertNotIn("a.x", s.names())
+
+    def test_a_step_cannot_turn_its_value_into_independent_data(self):
+        s = self.study
+        self.decide("d", step("a", x=7))
+        s.run()
+        self.copy("b", "a.x")
+        s.run()
+        self.says("d", step("a", "a.x"))
+        self.assertIn("a.x", s.run()["not_followed"]["d"])
+        self.says("d")
+        s.run()
+        self.assertEqual((self.state("a.x"), self.state("b.out")), ("no longer chosen", "unsupported"))
+        self.assertEqual(s.trace("b.out")["steps"]["a.x"]["chosen_by"], "d.next")
+
+    def test_a_value_as_the_target_asks_its_decision_again(self):
+        s = self.study
+        self.decide("d", step("a", x=1), step("c", "one"))
+        s.run()
+        self.says("d", step("a", x=2), step("c2", "one"))
+        report = s.run("a.x")
+        self.assertEqual((report["ran"], report["succeeded"]), (["d"], True))
+        self.assertEqual(s.read("a.x"), b"2")
+        self.says("d")
+        self.assertEqual(s.run("a.x")["not_chosen"], ["a.x"])
 
 
 class Declared(DecisionCase):
@@ -195,6 +250,9 @@ class Contents(DecisionCase):
         s.template("raw", "cp {x:path} {next}", outputs=["next"], chooses="next")
         s.file(self.write("bytes", ""))
         s.use("raw", name="r", inputs={"x": "bytes"}, outputs={"next": "r.next"})
+        (self.root / "bytes").write_bytes(b'[{"use": "copy", "name": "a", "values": {"x": "\xff"}}]')
+        self.assertIn("UTF-8", s.run()["not_followed"]["r"])
+        self.assertNotIn("a", s.records.ops)
         for text in ('[{"use": "copy", "name": "a", "values": {"x": "\\ud800"}}]',
                      '[{"use": "copy", "name": "\\ud800", "values": {"x": 1}}]', "[" * 100_000,
                      '[{"use": "copy", "name": "a", "values": {"x": NaN}}]', '[{"use": "copy", "name": ""}]',
@@ -258,6 +316,38 @@ class Outcomes(DecisionCase):
         report = s.run()
         self.assertEqual((report["succeeded"], report["current"], report["not_chosen"]), (False, False, ["b.out"]))
         self.assertEqual(list(report["problems"]), ["b.out"])
+
+    def test_only_what_is_up_to_date_is_a_success(self):
+        """The same answer as ``follow``, see ``Answers`` in its tests."""
+        s = self.study
+        self.copy("b", "one")
+        s.run()
+        s.judge("fine", "All is well", evidence=["b.out"], who="Ada", reasoning="I looked")
+        self.copy("c", "b.out")
+        self.assertTrue(s.run()["succeeded"] and s.run("fine", "c")["succeeded"])
+        s.value("one", 2)
+        for targets, good in ((("fine",), False), (("c",), True), ((), False)):
+            report = s.run(*targets)
+            self.assertEqual((report["succeeded"], report["current"]), (good, good), targets)
+        s.confirm("fine", who="Ada")
+        self.assertTrue(s.run()["succeeded"])
+        for name, target in (("fine", "fine"), ("one", "c"), ("b.out", "c")):
+            s.withdraw(name, "wrong")
+            for targets in ((target,), ()):
+                report = s.run(*targets)
+                self.assertEqual((report["succeeded"], report["current"]), (False, False), (name, targets))
+            s.restore(name)
+        self.assertTrue(s.run()["succeeded"])
+
+    def test_a_command_that_failed_is_not_tried_under_another_name(self):
+        s = self.study
+        s.template("bad", ["sh", "-c", f"echo x >> {self.root}/tries; cat {{x:path}} > {{o}}; exit 3"], outputs=["o"])
+        self.decide("d", step("a", "one", use="bad"), self.chooser("e", ["e", step("b", "one", use="bad")]))
+        report = s.run()
+        self.assertEqual((self.root / "tries").read_text(), "x\n")
+        self.assertEqual((list(report["failed"]), report["blocked"], report["succeeded"]), (["a"], ["b"], False))
+        s.run("a")  # each call is a new try
+        self.assertEqual((self.root / "tries").read_text(), "x\nx\n")
 
     def test_idle_seconds_that_do_nothing_are_mentioned(self):
         self.decide("d", step("a", "one"))

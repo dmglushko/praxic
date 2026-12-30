@@ -14,21 +14,22 @@ compared by the graph on request, see ``Links.steps``.
 """
 
 import json
-from collections import Counter
 
-from .graph import TEMPLATE, UNCHOSEN, UNFOLLOWED, text_of
+from .graph import CURRENT, FINE, TEMPLATE, UNCHOSEN, UNFOLLOWED, text_of
 from .store import Error, digest
 
 LIMIT = 100  # steps that may follow from one declared decision, unless its template says otherwise
-REPEATS = 3  # times that one plan or run may come back to the same choice
 _FIELDS = {"use": str, "name": str, "inputs": dict, "values": dict, "outputs": dict}
 
 
-def _read(text, scope):
-    """The steps in a decision. ``scope`` is the prefix of an imported study."""
+def _read(study, decision):
+    """The steps in the contents of a decision."""
+    scope = study.spec_of(study.producer(decision)).get("scope", "")  # the prefix of an imported study
     try:
-        steps = json.loads(text)
+        steps = json.loads(study.blobs.read(_digest(study, decision)).decode())
         json.dumps(steps, ensure_ascii=False).encode()
+    except UnicodeDecodeError as exc:
+        raise Error(f"it is not UTF-8 text ({exc.reason} at byte {exc.start})") from None
     except UnicodeEncodeError:
         raise Error("it contains half of a surrogate pair, which is not text") from None
     except ValueError as exc:
@@ -102,12 +103,7 @@ def _before(study, decision):
 
 def _declare_all(study, decision):
     records, key = study.records, _digest(study, decision)
-    recent = study.recent if study.recent is not None else Counter()
-    if recent[decision, key] >= REPEATS:
-        raise Error(f"it came back to the same choice {REPEATS} times, so this would go on forever. "
-                    "Something changes what the rule reads after each choice")
-    spec = study.spec_of(study.producer(decision))
-    steps, made = _read(study.blobs.read(key).decode(errors="replace"), spec.get("scope", "")), []
+    steps, made = _read(study, decision), []
     basis = {op["name"] for data in study._upstream([decision]) if (op := study.producer(data))}
     before = _before(study, decision)
     # Let go of the earlier steps first. Another decision may have named one of the new ones until now.
@@ -126,7 +122,6 @@ def _declare_all(study, decision):
     if limit is not None:
         raise Error(f"more than {limit} steps would follow from {root}. If that is right, declare its "
                     "template again with a higher limit")
-    recent[decision, key] += 1
     changed = [n for n in made if n in before and before[n] != study.declaration(records.ops[n])]
     dropped = [n for n in before if n not in made and records.ops.get(n, {}).get("chosen") == decision]
     return {"steps": made, **({"changed": changed} if changed else {}), **({"dropped": dropped} if dropped else {})}
@@ -142,10 +137,10 @@ def _declare(study, decision, step):
             raise Error(f"{name!r} was declared by hand with other inputs or outputs. Choose another name")
         return
     if by and by != decision:
-        out = next(iter(old["outputs"].values()))
-        if study.states([out])[out]["state"] != UNCHOSEN:
-            raise Error(f"{name!r} is already a step of {by}. Give each step its own name. "
-                        "Equal work is reused under any name")
+        state = study.states([by])[by]["state"]
+        if state != UNCHOSEN and not (state in (CURRENT, UNFOLLOWED) and _lets_go(study, by, name)):
+            raise Error(f"{name!r} is already a step of {by}{'' if state in FINE else f', which is {state}'}. "
+                        "Give each step its own name. Equal work is reused under any name")
     if by:
         kept = _outputs(study, step).values()
         if lost := [out for out in old["outputs"].values() if out not in kept and study.run_of(out)]:
@@ -154,6 +149,14 @@ def _declare(study, decision, step):
     values = {p: _literal(v) for p, v in step["values"].items()}
     study._use(step["template"], name=name, inputs={**step["inputs"], **values},
                outputs=step["outputs"], chosen=decision)
+
+
+def _lets_go(study, decision, name):
+    """Whether what an up-to-date decision says now leaves out this step, even if nobody read it yet."""
+    try:
+        return all(step["name"] != name for step in _read(study, decision))
+    except Error:
+        return False
 
 
 def _outputs(study, step):

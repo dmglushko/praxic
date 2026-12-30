@@ -1,8 +1,10 @@
 """``praxic follow`` when Slurm, the study or the follower itself fails. Slurm is a stand-in."""
 
+import contextlib
+import io
 from unittest import mock
 
-from praxic import Error, unattended
+from praxic import Error, cli, unattended
 from praxic.unattended import Follower
 from praxic.workflow import engine, slurm
 from praxic.workflow.batches import Batches
@@ -93,6 +95,94 @@ class Answers(FollowCase):
         s.template("say", ["sh", "-c", "echo no idea >&2; cat {x:path} > {next}; exit 3"], outputs=["next"],
                    chooses="next")
         self.refused("b.out", failed="root")
+
+
+    def test_a_decision_that_was_withdrawn(self):
+        self.decide("d", step("a", "one"))
+        self.follow()
+        self.study.withdraw("d.next", "I was wrong")
+        self.study.value("one", 2)
+        self.refused("a.out", problems="withdrawn")
+        self.assertEqual(self.jobs(), 1)
+
+    def test_a_command_that_failed_is_not_tried_under_another_name(self):
+        self.study.template("bad", ["sh", "-c", f"echo x >> {self.root}/tries; cat {{x:path}} > {{o}}; exit 3"],
+                            outputs=["o"])
+        self.decide("d", step("a", "one", use="bad"), self.chooser("e", ["e", step("b", "one", use="bad")]))
+        self.refused("d", blocked="b", failed="Exit status 3")
+        self.assertEqual((self.root / "tries").read_text(), "x\n")
+        self.assertIn("FAILED b: a does the same work and failed", self.lines)
+
+
+class Allocations(FollowCase):
+    """Jobs end before their work does."""
+
+    def deadly(self, when):
+        """A template whose command kills its own job if ``when`` holds for {x} or the number of starts."""
+        tries = self.root / "tries"
+        self.study.template("work", ["sh", "-c", f"echo {{x:value}} >> {tries}; n=$(wc -l < {tries}); if {when}; then "
+                                     f"for f in {self.home}/*.pid; do kill -9 $(cat $f); done; sleep 9; fi; echo {{x:value}} > {{o}}"],
+                            outputs=["o"])
+
+    def started(self):
+        return (self.root / "tries").read_text().split()
+
+    def test_steps_that_never_started_do_not_count(self):
+        self.deadly("test $((n % 4)) = 0")
+        self.decide("d", *(step(f"a{i}", x=i, use="work") for i in range(14)))
+        report = self.follow("d", cores=1)
+        self.assertTrue(report["succeeded"], (report, self.lines))
+        self.assertEqual((len(self.started()), self.jobs()), (18, 5))
+
+    def test_a_step_that_ends_every_job_is_given_up(self):
+        self.deadly("test {x:value} = 3")
+        self.decide("d", *(step(f"a{i}", x=i, use="work") for i in range(6)), step("twin", x=3, use="work"))
+        report = self.follow("d", cores=1)
+        self.assertFalse(report["succeeded"])
+        self.assertEqual(self.started().count("3"), 3, self.lines)
+        self.assertEqual(set(report["unfinished"]), {"a3", "twin"})
+        self.assertEqual([self.state(f"a{i}.out") for i in (0, 1, 2, 4, 5)], ["current"] * 5)
+        self.assertNotIn("a5 did", " ".join(self.lines))
+
+    def test_a_changed_step_starts_counting_again(self):
+        self.deadly("test {x:value} = 3")
+        self.study.use("work", name="a", inputs={"x": 3}, outputs={"o": "a.out"})
+
+        def tell(line):
+            self.lines.append(line)
+            if "allocation 2" in line:
+                self.deadly("test {x:value} = 3 -a $n -lt 4")
+
+        self.assertTrue(self.follow("a", _tell=tell)["succeeded"], self.lines)
+
+    def test_jobs_that_never_start_anything_end_too(self):
+        self.script("sbatch", f"n=$(ls {self.home}/*.args 2>/dev/null | wc -l); touch {self.home}/$n.args; echo $n")
+        self.script("sacct", f"for f in {self.home}/*.args; do n=$(basename $f .args); "
+                             "echo \"$n|$(grep -l x $f >/dev/null || echo job)|NODE_FAIL\"; done")
+        self.study.use("copy", name="b", inputs={"x": "one"}, outputs={"o": "b.out"})
+        report = self.follow("b")
+        self.assertEqual((report["succeeded"], report["unfinished"]), (False, ["b"]))
+        self.assertEqual(len(list(self.home.glob("*.args"))), 3)
+
+    def test_a_pool_cancelled_before_does_not_stop_a_new_follower(self):
+        self.slow()
+        self.study.use("slow", name="s", inputs={"x": "one"}, outputs={"o": "s.out"})
+        first = self.study.submit("s")["pool"]
+        # Without sacct only a worker that began can be seen to end.
+        self.wait_for(lambda: self.study.status()["pools"][first]["workers"][0]["state"] == "working")
+        self.study.cancel(first)
+        self.go()
+        report = self.follow("s")
+        self.assertTrue(report["succeeded"], (report, self.lines))
+        (self.root / "go-slow").unlink()
+        self.study.value("one", 2)
+
+        def tell(line):
+            self.lines.append(line)
+            if line.startswith("Submitted"):
+                self.study.cancel(line.partition("pool ")[2].partition(",")[0])
+
+        self.assertIn("was cancelled", self.follow("s", _tell=tell)["stopped"])
 
 
 class Trouble(FollowCase):
@@ -201,6 +291,129 @@ done""")
         self.assertIn("needs 8 cores", report["failed"]["w"]["error"])
         self.assertFalse(report["succeeded"])
 
+    def test_a_step_that_cannot_be_prepared_does_not_stop_the_others(self):
+        s = self.study
+        s.template("absent", "no-such-program {x:path} {o}", outputs=["o"])
+        s.file(self.write("gone", "1"))
+        self.decide("d", step("p", "one", use="absent"), step("after", "p.out"), step("q", "gone"), step("a", "one"))
+        (self.root / "gone").unlink()
+        report = self.follow("d")
+        self.assertEqual((self.state("a.out"), set(report["failed"])), ("current", {"p", "q"}))
+        self.assertIn("not installed", report["failed"]["p"]["error"])
+        self.assertIn("gone", report["failed"]["q"]["error"])
+        self.assertFalse(report["succeeded"])
+
+    def test_a_lost_submission_that_nobody_needs_any_more_ends_too(self):
+        self.patience(0.2)
+        good = (self.home / "sbatch").read_text()
+        for number, change in enumerate(("choice", "removal")):
+            with self.subTest(change):
+                self.study.value("one", number)
+                self.decide("d", step("a", "one"))
+                self.study.run("d.next")
+                self.study.value("one", f"{number} again")
+                self.script("sbatch", "echo 'sbatch: error: Socket timed out' >&2; exit 1")
+                stopped = self.follow("d")["stopped"]
+                pool, = self.study.status()["running"]
+                self.assertIn(pool, stopped)
+                (self.home / "sbatch").write_text(good)
+                self.says("d")
+                if change == "removal":
+                    self.study.remove("a", cascade=True)
+                report = self.follow("d")
+                self.assertFalse(report["succeeded"])
+                self.assertIn(f"praxic collect {pool} --confirm-ended", report["stopped"])
+                self.study.collect(pool, confirm_ended=True)
+                self.assertTrue(self.follow("d")["succeeded"])
+
+    def test_a_full_disk_is_waited_for(self):
+        self.chain()
+        create, full = engine.create, [OSError(28, "No space left on device")] * 2
+
+        def sometimes(*args, **options):
+            if full:
+                raise full.pop()
+            return create(*args, **options)
+
+        with mock.patch.object(engine, "create", sometimes):
+            self.assertTrue(self.follow("first")["succeeded"])
+        self.assertIn("No space left", " ".join(self.lines))
+        self.study.value("one", 2)
+        self.patience(0.1)
+        with mock.patch.object(engine, "create", side_effect=OSError(28, "No space left on device")):
+            with self.assertRaisesRegex(Error, "No space left.*Start praxic follow again"):
+                self.follow("first")
+
+    def test_a_crash_does_not_look_like_an_answer(self):
+        self.chain()
+        for problem, said in ((RuntimeError("a bug"), "Traceback"), (OSError(28, "No space left"), "Error: ")):
+            with mock.patch.object(Follower, "run", side_effect=problem), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(cli.main(["--root", str(self.root), "follow", "first"]), 2)
+            self.assertIn(said, err.getvalue())
+
+    def test_an_sbatch_that_cannot_start_submitted_nothing(self):
+        self.chain()
+        (self.home / "sbatch").write_text("not a program")
+        with mock.patch.dict("os.environ", PATH=f"{self.home}:/usr/bin:/bin"):
+            with self.assertRaisesRegex(Error, "sbatch cannot be started"):
+                self.follow("first")
+        self.assertEqual(self.study.status()["pools"], {})
+
+    def test_a_refusal_of_a_later_job_ends_it(self):
+        good = (self.home / "sbatch").rename(self.home / "real")
+        self.study.template("wide", "cp {x:path} {o}", outputs=["o"], resources={"cores": 2})
+        self.study.use("wide", name="w", inputs={"x": "one"}, outputs={"o": "w.out"})
+        self.copy("b", "one")
+        for target in ("b", "w"):  # the first worker can do it, or only the refused one
+            with self.subTest(target):
+                (self.home / "used").unlink(missing_ok=True)
+                before = self.jobs()
+                self.script("sbatch", f"test ! -e {self.home}/used || {{ echo 'sbatch: error: No such partition' >&2; exit 1; }}\n"
+                                      f"touch {self.home}/used; {good} \"$@\"")
+                with self.assertRaisesRegex(Error, "No such partition.*Already submitted"):
+                    self.follow(target, workers=[{"cores": 1}, {"cores": 2}])
+                self.assertEqual(self.jobs(), before + 1)
+                pool, = self.study.status()["pools"]
+                self.finish(pool)
+
+    def test_a_submit_limit_may_pass(self):
+        self.chain()
+        good = (self.home / "sbatch").rename(self.home / "real")
+        self.script("sbatch", f"""echo x >> {self.home}/asked
+if test $(wc -l < {self.home}/asked) -lt 4; then
+  echo 'sbatch: error: QOSMaxSubmitJobPerUserLimit' >&2
+  echo "sbatch: error: Batch job submission failed: Job violates accounting/QOS policy (job submit limit, user's size and/or time limits)" >&2
+  exit 1
+fi
+{good} "$@\"""")
+        report = self.follow("first")
+        self.assertTrue(report["succeeded"], (report, self.lines))
+        self.assertIn("QOS policy", " ".join(self.lines))
+        self.assertFalse(slurm._refused("sbatch: error: QOSMaxSubmitJobPerUserLimit"))  # alone it proves nothing
+        self.assertEqual(self.study.status()["pools"], {})
+
+    def test_every_pool_is_closed_even_if_one_cannot(self):
+        self.chain()
+        close, tried = Batches.close_pool, []
+
+        def first_fails(batches, pool):
+            tried.append(pool)
+            if len(tried) == 1:
+                raise Error("Cannot confirm closure")
+            return close(batches, pool)
+
+        with mock.patch.object(Follower, "_own", return_value=["p", "q"]), \
+                mock.patch.object(Batches, "close_pool", first_fails):
+            Follower(self.study, ["first"], [{}], True, 1, self.lines.append)._close()
+        self.assertEqual(tried, ["p", "q"])
+
+    def test_an_interval_has_to_be_a_time(self):
+        self.chain()
+        for every in (float("nan"), float("inf"), 0, -1, True, "1"):
+            with self.subTest(every), self.assertRaisesRegex(Error, "every"):
+                self.follow("first", every=every)
+        self.assertEqual(self.jobs(), 0)
+
     def test_an_addition_that_stops_halfway_is_not_submitted_as_well(self):
         self.chain()
         admit, failed = Batches.admit, []
@@ -243,6 +456,43 @@ class Pools(FollowCase):
         self.assertFalse(self.study.status()["pools"][pool]["closed"])
         report = self.follow("first")
         self.assertEqual((report["succeeded"], self.study.status()["pools"]), (True, {}))
+
+    def test_work_under_way_wins_whatever_was_declared_first(self):
+        s = self.study
+        self.slow()
+        for name in ("b", "a", "z"):
+            s.use("slow", name=name, inputs={"x": "one"}, outputs={"o": f"{name}.out"})
+        for by in ("researcher", "follower"):
+            with self.subTest(by):
+                s.value("one", by)
+                (self.root / "go-slow").unlink(missing_ok=True)
+                before = self.jobs()
+                if by == "researcher":
+                    s.submit("a")
+                else:
+                    other = self.start("follow", "a", "--every", "0.02", "--idle-seconds", "1")
+                    self.wait_for(lambda before=before: self.jobs() > before)
+
+                def tell(line):
+                    self.lines.append(line)
+                    self.go()
+
+                self.lines.clear()
+                report = self.follow("b", "z", _tell=tell)
+                self.assertTrue(report["succeeded"], (report, self.lines))
+                self.assertIn("b waits for a, which does the same work", self.lines)
+                self.assertEqual(self.jobs(), before + 1)
+                if by == "follower":
+                    self.assertEqual(other.wait(10), 0)
+                self.assertEqual({self.state(f"{n}.out") for n in "abz"}, {"current"})
+
+    def test_a_pool_is_known_by_the_operation_as_well_as_its_output(self):
+        self.chain()
+        with mock.patch.object(Follower, "_close"), mock.patch.object(Batches, "close_pool", side_effect=Killed):
+            with self.assertRaises(Killed):
+                self.follow("first.next")
+        self.assertTrue(self.follow("first")["succeeded"])
+        self.assertEqual(self.study.status()["pools"], {})
 
     def test_equal_work_under_another_name_waits_for_the_first(self):
         self.slow()

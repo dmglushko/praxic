@@ -27,6 +27,8 @@ _INVALID_REQUEST = re.compile(
     re.escape(_CONTROLLER) +
     rf"(?:Invalid {_FIELD} (?:specification|specified)|{_FIELD} specification invalid|"
     rf"Requested {_FIELD} is invalid(?: \(missing or exceeds some limit\))?)", re.ASCII | re.IGNORECASE)
+_LIMIT = re.compile(  # of the user or account. It may pass when other jobs end.
+    re.escape(_CONTROLLER) + r"Job violates accounting/QOS policy(?: \([^)]*\))?")
 _REFUSALS = {
     _MEMORY_REFUSAL, _SIZE_REFUSAL,
     "sbatch: error: No such partition", "sbatch: error: no such partition",
@@ -42,9 +44,13 @@ _SIZE_DETAILS = {
 class _Rejected(Error):
     """The controller refused this request before accepting a job."""
 
+    def __init__(self, message, *, later=False):
+        super().__init__(message)
+        self.later = later
 
-class Refused(Error):
-    """No job of a pool exists, because Slurm refused the request itself. Asking again would not help."""
+
+class Refused(_Rejected):
+    """Slurm refused a job, so that one does not exist. Asking again only helps if it may be accepted ``later``."""
 
 
 class _UnconfirmedReply(Error):
@@ -71,6 +77,8 @@ def _refused(stderr):
     # These details accompany a specific refusal. Alone they prove nothing.
     if _SIZE_REFUSAL in messages:
         messages -= _SIZE_DETAILS
+    if any(map(_LIMIT.fullmatch, messages)):
+        messages = {line for line in messages if not re.fullmatch(r"sbatch: error: (?:QOS|Assoc)\w+", line)}
     if _PARTITION_REFUSAL in messages:
         detail = (r"sbatch: error: (invalid partition specified: \S+|"
                   r"This job submission specifies an invalid partition: '[^']+'\. For a list of partitions, "
@@ -84,7 +92,7 @@ def _refused(stderr):
                   r"the total memory\)\.)?")
         messages = {line for line in messages if not re.fullmatch(detail, line)}
     return bool(messages) and all(
-        line in _REFUSALS or _INVALID_REQUEST.fullmatch(line)
+        line in _REFUSALS or _LIMIT.fullmatch(line) or _INVALID_REQUEST.fullmatch(line)
         or re.fullmatch(r"sbatch: unrecognized option '--[^'\s]+'", line)
         for line in messages
     )
@@ -95,6 +103,8 @@ def _call(*argv, timeout=60):
         done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError:
         raise _NotInstalled(f"{argv[0]} is not installed here") from None
+    except OSError as exc:
+        raise _NotInstalled(f"{argv[0]} cannot be started: {exc}") from None
     except subprocess.TimeoutExpired as exc:
         if argv[0] == "sbatch" and exc.stdout:
             raise _UnconfirmedReply("sbatch did not answer", exc.stdout.decode(errors="replace")) from None
@@ -106,7 +116,7 @@ def _call(*argv, timeout=60):
             if done.stdout:
                 raise _UnconfirmedReply(message, done.stdout)
             if done.returncode > 0 and _refused(done.stderr):
-                raise _Rejected(message)
+                raise _Rejected(message, later=any(map(_LIMIT.fullmatch, map(str.strip, done.stderr.splitlines()))))
         raise Error(message)
     return done.stdout
 
@@ -321,7 +331,7 @@ def submit(batch, slots, known, state):
             # for their final report without leaving a pending submission.
             state.update(pool, request={**request, "refused": True})
             announce(batch, known, {**request, "refused": True})
-            raise _Rejected(f"{exc}. {_revision_hint(request)}") from None
+            raise _Rejected(f"{exc}. {_revision_hint(request)}", later=getattr(exc, "later", False)) from None
         except Error as exc:
             request["reason"] = str(exc)
             if isinstance(exc, _UnconfirmedReply) and exc.stdout:

@@ -6,6 +6,7 @@ import os
 import signal
 import sqlite3
 import sys
+import traceback
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -392,8 +393,19 @@ def main(argv=None):
         if args.command == "guide":
             print(Path(__file__).with_name("guide.md").read_text(), end="")
             return 0
-    with ExitStack() as opened:
-        return _answer(args, opened, standalone=argv is None)
+    standalone = argv is None
+    try:
+        with ExitStack() as opened:
+            return _answer(args, opened, standalone=standalone)
+    except BrokenPipeError:
+        raise
+    except OSError as exc:
+        with _output(standalone):
+            print(json.dumps({"error": str(exc)}) if args.json else f"Error: {exc}", file=sys.stderr)
+    except Exception:
+        with _output(standalone):
+            traceback.print_exc()
+    return 2  # Python would exit with 1, which stands for an answer here.
 
 
 def _answer(args, opened, *, standalone):

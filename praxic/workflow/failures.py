@@ -8,6 +8,17 @@ worker or scheduler. The graph decides if the declaration and inputs still match
 from ..graph import exact
 
 
+def inputs(task, results):
+    """{port: what the command gets}, None if another command of its batch has not made it."""
+    found = {}
+    for port, ref in task["inputs"].items():
+        key = ref.get("blob")
+        if "task" in ref:
+            key = results.get(ref["task"], {}).get("outputs", {}).get(ref["output"])
+        found[port] = exact(key, ref["name"])
+    return found
+
+
 def update(state, pool, batch, manifest, pending, results, report):
     """Only newly collected commands count. Earlier polls can be in this report too."""
     for name in pending:
@@ -17,16 +28,9 @@ def update(state, pool, batch, manifest, pending, results, report):
             state.clear_failure(name)
         elif outcome in ("failed", "blocked") and "declaration" in task:
             result = results[task.get("of", name)]
-            # Resolve inputs made earlier in this same batch from its publications.
-            inputs = {}
-            for port, ref in task["inputs"].items():
-                key = ref.get("blob")
-                if "task" in ref:
-                    key = results.get(ref["task"], {}).get("outputs", {}).get(ref["output"])
-                inputs[port] = exact(key, ref["name"])
             entry = {
                 "pool": pool.name, "batch": batch.name, "directory": str(batch.relative_to(pool)),
-                "declaration": task["declaration"], "inputs": inputs, "logs": [],
+                "declaration": task["declaration"], "inputs": inputs(task, results), "logs": [],
             }
             if outcome == "blocked":
                 entry["blocked_by"] = result.get("blocked_by") or task["of"]

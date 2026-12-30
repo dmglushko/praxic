@@ -12,12 +12,10 @@ import sqlite3
 import time
 from collections import Counter
 
-from .graph import FINE, Links, exact
-from .store import Error
-from .workflow import slurm
-from .workflow.batches import summarize
+from .store import Error, dumps
+from .workflow import engine, failures, slurm
 
-TRIES = 3  # allocations that may end under one operation before we give up on it
+TRIES = 3  # allocations that may end while a command runs before we give up on it
 PATIENCE = 600  # seconds in which the queue, a lock or a job may stay out of reach
 
 
@@ -31,12 +29,16 @@ class Follower:
         self.sizes = dict(profiles=profiles, automatic=automatic)
         self.idle_seconds = idle_seconds
         self.partition = study._partitions(profiles, automatic)
-        self.key = sorted(set(targets))  # a pool with these belongs to us, whichever process started it
+        # A pool with these belongs to us, whichever process started it. An operation and its output are the same here.
+        self.key = sorted({maker["name"] if (maker := study.producer(name)) else name for name in study._targets(targets)})
         self.reports = {}  # {pool: its last report}
         self.others = set()  # pools that do work equal to ours, whoever asked for it
         self.unclear = {}  # {pool of unknown state: (what we last saw of it, since when)}
-        self.tries = Counter()  # {operation: allocations that ended before it did}
-        self.unfit = {}  # {operation: (its declaration, why no job of ours can run it)}
+        self.cancelled = {name for name in study.batches.state.active()  # before us, so that does not mean us
+                          if (study.batches.path(name) / "cancel").exists()}
+        self.lost = []  # (name, command, inputs) of all that an allocation did not finish
+        self.unfit = {}  # {operation: why no job of ours can run it}, at the last look
+        self.fails = {}  # {operation: the one like it that failed}, at the last look
         self.chosen, self.reused, self.said = {}, {}, set()
         self.warnings = {}
         self.stopped = None
@@ -51,7 +53,7 @@ class Follower:
                     since = None
                 except _Fatal as exc:
                     raise exc.__cause__ from None
-                except (Error, sqlite3.OperationalError) as exc:
+                except (Error, OSError, sqlite3.OperationalError) as exc:
                     now = time.monotonic()
                     since = since or now
                     if now - since > PATIENCE:
@@ -71,12 +73,15 @@ class Follower:
 
     def _close(self):
         """Nobody gives more work to our pools once we are gone, so their workers need not wait for it."""
-        try:
-            for pool in self._own():
-                self.study.close_pool(pool)
-        except (Error, OSError, sqlite3.Error) as exc:
-            self._say(f"Could not close every pool ({exc}). The jobs end by themselves "
-                      f"{self.idle_seconds} seconds after their last work")
+        def attempt(action, *args):
+            try:
+                return action(*args)
+            except (Error, OSError, sqlite3.Error) as exc:
+                self._say(f"Could not close every pool ({exc}). The jobs end by themselves "
+                          f"{self.idle_seconds} seconds after their last work")
+
+        for pool in attempt(self._own) or ():
+            attempt(self.study.close_pool, pool)
 
     def _related(self):
         """Active pools that we have to hear from: our own, and all with work that we need."""
@@ -100,6 +105,8 @@ class Follower:
         try:
             report = study._launch(once, idle_seconds=self.idle_seconds, follower=self.key, **self.sizes)
         except slurm.Refused as exc:
+            if exc.later:
+                raise  # Other jobs have to end first, so we wait as for anything else that may pass.
             raise _Fatal from exc
         except Error as exc:
             if not plans or not plans[0]:
@@ -128,22 +135,22 @@ class Follower:
             self._collected(pool, study.batches.collect(study._import, pool)[pool])
         if self.stopped:
             return None
-        records = study.batches.state.active()
-        held = {op: pool for pool, record in records.items() for op in record.reserved}
-        plan, equal = self._plan(held)
+        held = {op: pool for pool, record in study.batches.state.active().items() for op in record.reserved}
+        study._restore_inputs(self.targets)
+        plan, commands, waits, self.fails = self._plan(held)
+        self.others = {held[op] for op in waits.values()}
         if not plan["run"]:
-            waiting = {held[op] for op in held.keys() & self._operations(plan["inspected"])} | {
-                held[op] for op in equal.values()}
+            waiting = {held[op] for op in held.keys() & self._operations(plan["inspected"])} | self.others
             if not waiting:
                 self.idle = True
                 for pool in self._own():
                     study.batches.close_pool(pool)
-            elif waiting <= self._lost():
-                self._give_up(sorted(waiting))
+            # A pool of ours can also stay unknown when nobody needs its work any more.
+            if (left := waiting or set(self._own())) and left <= self._lost():
+                self._give_up(sorted(left))
             return None
-        study._restore_inputs(self.targets)
         for pool in reversed(self._own()):
-            if added := self._add(pool, plan):
+            if added := self._add(pool, plan, commands):
                 self._say(f"Added {', '.join(op['name'] for op in plan['run'])} to pool {pool} as {added}")
                 return None
         # An addition that failed halfway keeps its operations until the next look settles it.
@@ -152,79 +159,58 @@ class Follower:
         # So ask for the queue first. Without it we can still wait, as nothing is reserved yet.
         if shutil.which("squeue") and (error := slurm.Scheduler(()).error):
             raise Error(error)
-        return plan
+        return {**plan, "commands": commands}
 
     def _plan(self, held):
-        """What can start now, and {operation: one at work that will give the same result}."""
-        study, equal = self.study, {}
-        while True:
-            plan = study._plan_and_reuse(*self.targets, pending=held.keys() | equal.keys(), failed=self._failed())
+        """What can start now. What cannot be prepared or fits no job of ours counts as failed."""
+        study, self.unfit = self.study, {}
+        known = study._known_failures(study.batches.state.failures())
+        for name, task, inputs in self._given_up():
+            known.fail(name, task["recipe"], task["resources"], inputs)
+        for name, task, results in study.batches.under_way():
+            known.hold(name, task, results)
+
+        def told(plan):
             self._note(plan)
             self.reused |= dict.fromkeys(plan["reused"])
             report = {}
             study._warn_gpu_reuse(report, self.partition, (k for k in plan["goals"] if k in plan["available"]))
             self._warn(report)
-            found = self._equal(plan, held)
-            large = [] if found else [op for op in plan["run"] if not self._fits(op)]
-            if not found and not large:
-                self.others = {held[op] for op in equal.values()}
-                return plan, equal
-            for name, twin in found.items():
-                self._say(f"{name} waits for {twin}, which does the same work")
-            equal |= found
 
-    def _equal(self, plan, held):
-        """Work of this plan that a pool already does under another name."""
-        from .study import _Twins
+        def spoilt(name, why):
+            self.unfit[name] = why
+            self._say(f"FAILED {name}: {why}")
 
-        study, links, twins, found = self.study, Links(self.study), _Twins(), {}
-        busy = [study.records.ops[name] for name in held if name in study.records.ops]
-        starts = {op["name"] for op in plan["run"]}
-        makes = {name: op for op in (*busy, *plan["run"]) for name in op["outputs"].values()}
-        same = {}  # {operation: the first one like it}
-        for name in study._order(study._upstream(makes, links), links):
-            op = makes.get(name)
-            if op is None or op["name"] in same:
-                continue
-            own, inputs = study.own_names(op), {}
-            for port, source in op["inputs"].items():
-                if maker := makes.get(source):
-                    made = next(p for p, d in maker["outputs"].items() if d == source)
-                    inputs[port] = [same.get(maker["name"], maker["name"]), made, own.get(port)]
-                else:
-                    inputs[port] = exact(links.digest(source), own.get(port))
-            ignored = frozenset.intersection(*(
-                frozenset(e.port for e in links.edges(d) if e.ignored and not any(
-                    op["inputs"][p] in makes for p in e.given)) for d in op["outputs"].values()))
-            recipe = study.recipe(op)
-            twin = twins.find(recipe, inputs, ignored)
-            same[op["name"]] = twin or op["name"]
-            if twin is None:
-                twins.add(op["name"], recipe, inputs)
-            elif op["name"] in starts and twin in held:
-                found[op["name"]] = twin
-        return found
+        work = study._new_work(self.targets, known, told=told, spoilt=spoilt, pending=held, fits=lambda task: (
+            slurm.requests(study.home / "batches" / "<POOL>", [task], **self.sizes)))
+        for name, twin in work.waits.items():
+            self._say(f"{name} waits for {twin}, which does the same work")
+        given_up = {name for name, _, _ in self._given_up()}
+        for name, twin in work.fails.items():
+            if twin in given_up:
+                self._say(f"FAILED {name}: {TRIES} allocations ended while {'it' if twin == name else twin} ran")
+            elif twin != name:
+                self._say(f"FAILED {name}: {twin} does the same work and failed")
+        return work
 
-    def _fits(self, op):
-        """Whether a job as we would submit it can run this. If not, it counts as failed."""
-        study = self.study
-        try:
-            task = {"name": op["name"], "resources": study._resources(op)}
-            slurm.requests(study.home / "batches" / "<POOL>", [task], **self.sizes)
-        except Error as exc:
-            self.unfit[op["name"]] = study._attempt_basis(op), str(exc)
-            self._say(f"FAILED {op['name']}: {exc}")
-            return False
-        return True
-
-    def _add(self, pool, plan):
+    def _add(self, pool, plan, commands):
         """Try to use an allocation that we already have."""
         study = self.study
         try:
             root, parts, capacity = study.batches.open_pool(pool)
-            return study._extend(root, parts, capacity, plan, study._tasks(plan))
+            return study._extend(root, parts, capacity, plan, commands)
         except Error:
             return None  # It closed, is ending or is too small.
+
+    def _given_up(self):
+        """Commands during which too many allocations ended."""
+        counts = Counter(self._work(*one) for one in self.lost)
+        return {self._work(*one): one for one in self.lost if counts[self._work(*one)] >= TRIES}.values()
+
+    @staticmethod
+    def _work(name, task, inputs):
+        """The same after a restart of the command, but not after a change to it."""
+        return dumps([task["recipe"], task["resources"], inputs])
 
     def _lost(self):
         """Pools of which nobody could tell for a while whether they still work."""
@@ -242,18 +228,39 @@ class Follower:
             self._warn(part, keep=False)
             for name, failure in part["failed"].items():
                 self._say(f"FAILED {name}: {failure['error']}. Its log is in praxic collect {pool}")
-            if not report["running"] and report.get("job_ids"):
-                for name in part["unfinished"]:
-                    self.tries[name] += 1
-                    self._say(f"Pool {pool} ended before {name} did (allocation {self.tries[name]} of {TRIES})")
+        if not report["running"] and report.get("job_ids"):
+            self._ended(pool, report)
         if report["running"] and "unknown" in report:
             sight = [report["unknown"], *(part["operations"] for part in (report, *report.get("additions", {}).values()))]
             if self.unclear.get(pool, (None,))[0] != sight:
                 self.unclear[pool] = sight, time.monotonic()
         else:
             self.unclear.pop(pool, None)
-        if report.get("cancelled"):
+        if report.get("cancelled") and pool not in self.cancelled:
             self.stopped = f"Pool {pool} was cancelled. Start praxic follow again to continue"
+
+    def _ended(self, pool, report):
+        """Remember what an allocation did not finish.
+
+        Only a command that it was running counts, or one could give up on
+        steps that never had a turn. If it neither ran nor finished anything, all count.
+        """
+        parts = [(report, "."), *((part, part["directory"]) for part in report.get("additions", {}).values())]
+        begun = [name for part, _ in parts for name in part.get("interrupted", ())]
+        progress = any(state != "unfinished" for part, _ in parts for state in part["operations"].values())
+        for part, folder in parts:
+            counted = part.get("interrupted", ()) if begun or progress else part["unfinished"]
+            if not counted:
+                continue
+            folder = self.study.root / report["archive"] / folder
+            manifest = engine.load(folder)
+            results = engine.results(folder, manifest)
+            for name in counted:
+                if task := manifest["tasks"].get(name):
+                    one = name, task, failures.inputs(task, results)
+                    self.lost.append(one)
+                    count = sum(self._work(*other) == self._work(*one) for other in self.lost)
+                    self._say(f"Pool {pool} ended before {name} did (allocation {count} of {TRIES})")
 
     # What we tell -----------------------------------------------------------------
 
@@ -270,18 +277,6 @@ class Follower:
             if keep:
                 self.warnings[warning] = None
 
-    def _failed(self):
-        """What not to try again: the same work already failed, outlived several allocations or fits none."""
-        study, links = self.study, Links(self.study)
-        failed = {name for name, count in self.tries.items() if count >= TRIES}
-        for name, entry in study.batches.state.failures().items():
-            op = study.records.ops.get(name)
-            if op and "blocked_by" not in entry and study._last_failure(op, entry, links):
-                failed.add(name)
-        self.unfit = {name: (basis, why) for name, (basis, why) in self.unfit.items()
-                      if name in study.records.ops and study._attempt_basis(study.records.ops[name]) == basis}
-        return failed | self.unfit.keys()
-
     def _say(self, line):
         if self.tell and line not in self.said:
             self.said.add(line)
@@ -290,34 +285,32 @@ class Follower:
     def _result(self):
         """How everything stands now. A new process gives the same answer, because it comes from the study."""
         study = self.study
-        study.records.refresh(now=True)
-        found = study._standing(self.targets)
-        states = found["states"]
-        check = study.check(*study._ranked(found["above"])) if found["above"] else {"problems": {}}
-
-        def lacking(name):
-            op = study.records.ops.get(name)
-            return op and any(states.get(d, {"state": "current"})["state"] not in FINE for d in op["outputs"].values())
-
         parts = [p for r in self.reports.values() for p in (r, *r.get("additions", {}).values())]
-        last = dict.fromkeys(w for part in parts for w in part.get("warnings", ()))
+        warnings = dict.fromkeys([*self.warnings, *(w for part in parts for w in part.get("warnings", ()))])
         conflicts = [c for part in self.reports.values() for c in part.get("worker_conflicts", ())]
+        given_up = {name for name, _, _ in self._given_up()}
+        lost = {name for part in parts for name in part["unfinished"]} | {
+            name for name, twin in self.fails.items() if twin in given_up}
         report = {
             "pools": list(self.reports),
             "ran": list(dict.fromkeys(name for part in parts for name in part["ran"])),
             "reused": list(dict.fromkeys([*self.reused, *(name for part in parts for name in part["reused"])])),
-            "failed": {**{name: f for name, f in check.get("failures", {}).items() if lacking(name)},
-                       **{name: {"error": why} for name, (_, why) in self.unfit.items() if lacking(name)}},
-            "blocked": [name for name in check.get("blocked", {}) if lacking(name)],
-            "unfinished": [name for name in self.tries if lacking(name)],
             **({"chosen": self.chosen} if self.chosen else {}),
-            **{key: found[key] for key in ("not_followed", "not_chosen") if found[key]},
-            **({"warnings": [*self.warnings, *last]} if self.warnings or last else {}),
+            **({"warnings": list(warnings)} if warnings else {}),
             **({"worker_conflicts": conflicts} if conflicts else {}),
             **({"stopped": self.stopped} if self.stopped else {}),
         }
-        summarize(report)
-        named = set(found["names"])
-        report["succeeded"] = report["succeeded"] and found["current"] and not self.stopped
-        return {**report, "current": found["current"],
-                "problems": {name: entry for name, entry in check["problems"].items() if name in named}}
+
+        def add(check):
+            def lacking(names):
+                return [name for name in names if (op := study.records.ops.get(name))
+                        and not check["problems"].keys().isdisjoint(op["outputs"].values())]
+
+            failed = {**check.get("failures", {}), **{name: {"error": why} for name, why in self.unfit.items()}}
+            report["failed"] = {name: failed[name] for name in lacking(failed)}
+            report["unfinished"] = lacking(sorted(lost))
+            report["blocked"] = [name for name in lacking(dict.fromkeys([*check.get("blocked", {}), *self.fails]))
+                                 if name not in report["failed"] and name not in lost]
+
+        result = study._conclude(self.targets, report, add)
+        return {**result, "succeeded": result["succeeded"] and not self.stopped}

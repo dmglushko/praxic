@@ -6,7 +6,6 @@ import re
 import shlex
 import shutil
 import time
-from collections import Counter
 from contextlib import ExitStack, contextmanager
 from functools import wraps
 from graphlib import TopologicalSorter
@@ -22,6 +21,8 @@ from .graph import (
     TEMPLATE,
     UNCHOSEN,
     UNFOLLOWED,
+    UNSUPPORTED,
+    WITHDRAWN,
     Graph,
     Links,
     change,
@@ -31,14 +32,33 @@ from .graph import (
     split,
 )
 from .store import Error, argument, digest, dumps, hash_file, report_read_errors
+from .twins import Known, Twins
+from .twins import key as same_inputs
 from .workflow import engine, failures, slurm
 from .workflow.batches import Batches, summarize
 
 _HOLE = engine.HOLE
 _PLAIN = re.compile(r"[\w.+@%=,:][\w.+@%=,:-]*")
 _RESOURCES = {"cores": 1, "memory": 0, "gpus": 0, "nodes": 1, "ranks": 1, "seconds": 3600}
+_LONGEST = 86400  # seconds between two looks of ``follow``
 _SHELL_OPERATORS = {"&&", "||", ";", "|", "|&", "&", "&>", "&>>"}
 _REDIRECTION = re.compile(r"[0-9]*(?:>|>>|<|<<|<<<|<<-|<>|>\||[<>]&(?:[0-9]+|-)?)")
+
+
+class _Unprepared(Error):
+    """One command cannot be prepared, which says nothing about the others."""
+
+    def __init__(self, message, operation):
+        super().__init__(message)
+        self.operation = operation
+
+
+@contextmanager
+def _preparing(op):
+    try:
+        yield
+    except (Error, FileNotFoundError, PermissionError) as exc:
+        raise _Unprepared(str(exc), op["name"]) from exc
 
 
 def open_study(root=".", *, create=False, read_only=False):
@@ -165,7 +185,6 @@ class Study(Graph):
     def __init__(self, root, *, create=False, read_only=False):
         super().__init__(root, create=create, read_only=read_only)
         self.batches = Batches(self.home, self.records)
-        self.recent = None  # {(decision, digest): times it was followed}, during one plan or run
 
     def _check_edit(self):
         if not self.batches.locked:
@@ -394,8 +413,9 @@ class Study(Graph):
         given = any(value in rule["given"].values() for rule in self.records.rules.values())
         if not self.records.users.get(value) and not given:
             self.records.drop_data(value)
-        elif "chosen" in op and op["name"] not in self.records.users[value]:
-            raise Error(f"{value!r} would lose the step that it belongs to, but other operations use it")
+        elif "chosen" in op:  # as independent data it would no longer rest on the decision
+            raise Error(f"{value!r} was written in {op['name']!r}, which would not contain it any more, "
+                        f"but {', '.join(sorted(self.records.users[value])) or 'a claim'} would still use it")
 
     def _write_marks(self, name, marks):
         """Turn marked inputs into rules of this operation, and drop those of earlier marks."""
@@ -604,8 +624,8 @@ class Study(Graph):
                 table = index[recipe, output, skip] = {}
                 for run in self.records.runs(recipe):
                     if output in run["outputs"]:
-                        table[_key(run["inputs"], skip)] = run, run["outputs"][output]
-            if found := table.get(_key(wanted, skip)):
+                        table[same_inputs(run["inputs"], skip)] = run, run["outputs"][output]
+            if found := table.get(same_inputs(wanted, skip)):
                 return found
         return None
 
@@ -637,13 +657,15 @@ class Study(Graph):
             report["unknown_pools"] = unknown
         return report
 
-    def _standing(self, targets):
-        """Whether these are up to date and what stands in the way, also far above them.
+    def _conclude(self, targets, report, add=lambda check: None):
+        """Complete the report of ``run`` or ``follow``: did everything asked for end up to date?
 
-        ``run`` and ``follow`` both answer with this, so neither can overlook
-        what the graph knows. Without targets it looks at everything except
-        steps that are no longer chosen themselves. Nobody asks for those.
+        The answer comes from the graph as it is now, so neither can overlook
+        what stands in the way, also far above. ``add`` can put failures
+        among all that the targets rest on into the report. Without targets this looks at
+        everything except steps that are no longer chosen themselves. Nobody asks for those.
         """
+        self.records.refresh(now=True)
         links = Links(self)
         names = choices.goals(self, self._targets(targets), links) if targets else [
             d for op in self.operations() for d in op["outputs"].values()]
@@ -655,19 +677,25 @@ class Study(Graph):
             if states[name]["state"] == UNCHOSEN or any(
                     reason.get("rests_on") in dropped for reason in states[name]["reasons"]):
                 dropped.add(name)
-        return {
-            "names": names, "above": above, "states": states,
-            "current": all(states[n]["state"] in FINE for n in names),
-            "not_followed": {self.producer(n)["name"]: f"{n} cannot be followed: {links.steps(n)[1]}"
-                             for n in self._ranked(above) if states[n]["state"] == UNFOLLOWED},
-            "not_chosen": [n for n in names if n in dropped],
-        }
+        above = sorted(above, key=lambda n: self.records.data[n]["rank"])
+        check = self.check(*above) if above else {"problems": {}}
+        add(check)
+        if refused := {self.producer(n)["name"]: f"{n} cannot be followed: {links.steps(n)[1]}"
+                       for n in above if states[n]["state"] == UNFOLLOWED}:
+            report["not_followed"] = refused
+        if unwanted := [n for n in names if n in dropped]:
+            report["not_chosen"] = unwanted
+        summarize(report)
+        current = all(states[n]["state"] in FINE for n in names)
+        asked = set(names)
+        return {**report, "succeeded": report["succeeded"] and current, "current": current,
+                "problems": {n: entry for n, entry in check["problems"].items() if n in asked}}
 
-    def _ranked(self, names):
-        return sorted(names, key=lambda n: self.records.data[n]["rank"])
+    def _goals(self, targets, links=None, asks=None):
+        """The named results. For a claim, the results that its evidence consists of.
 
-    def _goals(self, targets, links=None):
-        """The named results. For a claim, the results that its evidence consists of."""
+        ``asks`` collects the decisions behind values that were written in their steps.
+        """
         links = links or Links(self)
         goals, seen, todo = [], set(), self._targets(targets)[::-1]
         while todo:
@@ -679,6 +707,8 @@ class Study(Graph):
                 goals.append(key)
             elif op:
                 todo += sorted(links.above(key), key=lambda n: self.data(n)["rank"], reverse=True)
+            elif asks is not None and (step := links.step(key)):
+                asks[step["chosen"]] = None
         return goals
 
     def _plan(self, *targets, fresh=False, repeated=(), pending=(), failed=()):
@@ -693,12 +723,8 @@ class Study(Graph):
         if fresh and not targets:
             raise Error("Name what to run afresh")
         links = Links(self)
-        if targets:
-            named = self._goals(targets, links)
-            goals = choices.goals(self, named, links)
-        else:
-            named = goals = [d for op in self.operations("execute") for d in op["outputs"].values()]
-        again = {d for d in named if self.producer(d)["name"] not in repeated} if fresh else set()
+        goals = self._goals_and_steps(targets, links)
+        again = {d for d in self._goals(targets, links) if self.producer(d)["name"] not in repeated} if fresh else set()
         order = self._order(self._upstream(goals, links), links) if goals else []
         index, rerun = {}, {}
         while True:
@@ -741,16 +767,17 @@ class Study(Graph):
         The third answer names data that cannot be computed now, and why:
 
         - ``dropped``: its step is no longer chosen, or it needs one that is not
+        - ``unsupported``: the decision that chose it was withdrawn, or rests on something withdrawn
         - ``held``: its operation is pending, or failed
         - ``undecided``: the decision that chose it has to be made first
-        - ``stuck``, ``waits``: it needs something ``held``, or something ``undecided``
+        - ``stuck``, ``waits``: it needs something ``held`` or ``unsupported``, or something ``undecided``
         """
         settled, found, held = {}, {}, {}
 
         def hold(sources):
             """The most lasting reason among these sources, if any."""
             reasons = {held.get(s) for s in sources}
-            return ("dropped" if "dropped" in reasons else "stuck" if reasons & {"held", "stuck"}
+            return ("dropped" if "dropped" in reasons else "stuck" if reasons & {"held", "stuck", "unsupported"}
                     else "waits" if reasons & {"undecided", "waits"} else None)
 
         def choice(step):
@@ -759,6 +786,8 @@ class Study(Graph):
             steps, unread = links.steps(by)
             if held.get(by) == "dropped":
                 return "dropped"
+            if links.state(by) in (WITHDRAWN, UNSUPPORTED):
+                return "unsupported"
             if by in held or settled[by] is None or settled[by] != links.digest(by) or unread:
                 return "undecided"
             return None if step["name"] in steps else "dropped"
@@ -788,7 +817,7 @@ class Study(Graph):
                     if (
                         run
                         and run["recipe"] == recipe
-                        and _key(run["inputs"], ignored) == _key(now, ignored)
+                        and same_inputs(run["inputs"], ignored) == same_inputs(now, ignored)
                     ):
                         settled[key] = run["digest"]
                     elif hit := self._reusable(recipe, op["port"], now, ignored, index):
@@ -819,7 +848,7 @@ class Study(Graph):
         """
         plan, loads = self._plan(*targets, **options), self.records.loads
         reused, chosen = {}, {}
-        with self.edit(), self._counting():
+        with self.edit():
             if self.records.loads != loads:  # someone changed it since, perhaps a claim that allowed a run
                 plan = self._plan(*targets, **options)
             while True:
@@ -834,16 +863,6 @@ class Study(Graph):
         earlier = {self.producer(k)["name"] for k in reused.keys() - plan["reused"].keys() if self.producer(k)}
         return {**plan, "reused": reused, "chosen": chosen, "not_followed": refused,
                 "unchanged": max(0, plan["unchanged"] - len(earlier))}
-
-    @contextmanager
-    def _counting(self):
-        """Notice a decision that keeps going back to an earlier choice."""
-        outer = self.recent
-        self.recent = Counter() if outer is None else outer
-        try:
-            yield
-        finally:
-            self.recent = outer
 
     @staticmethod
     def _choices_made(plan):
@@ -886,6 +905,47 @@ class Study(Graph):
                 place.setdefault(op["name"], i)
         return dict(sorted(needed.items(), key=lambda item: place[item[0]])), wanted
 
+    def _new_work(self, targets, known, *, plan=None, told=lambda plan: None, fits=None, spoilt=None,
+                  failed=(), pending=(), **options):
+        """A plan and its commands, without work that is ``known`` to be under way or to fail under another name.
+
+        ``told`` hears of every plan that was carried out on the way. With
+        ``spoilt``, a step that cannot be prepared, or for which ``fits``
+        raises an error, does not hold up the others. It gets the name and the reason.
+        """
+        failed, waits, fails = set(failed), {}, {}
+        while True:
+            if plan is None:
+                plan = self._plan_and_reuse(*targets, failed=failed | fails.keys(),
+                                            pending={*pending, *waits}, **options)
+            told(plan)
+            try:
+                commands = self._tasks(plan)
+                more = known.among(commands)
+                for task in commands[0] if fits and not any(more) else ():
+                    with _preparing(task):
+                        fits(task)
+            except _Unprepared as exc:
+                if not spoilt:
+                    raise
+                spoilt(exc.operation, str(exc))
+                failed.add(exc.operation)
+            else:
+                if not any(more):
+                    return _Work(plan, commands, waits, fails)
+                waits |= more[0]
+                fails |= more[1]
+            plan = None
+
+    def _known_failures(self, names):
+        """Commands of these operations that failed and would fail again."""
+        known, links = Known(), Links(self)
+        for name, entry in self.batches.state.failures().items():
+            op = self.records.ops.get(name)
+            if name in names and op and "blocked_by" not in entry and self._last_failure(op, entry, links):
+                known.fail(name, self.recipe(op), self._resources(op), entry["inputs"])
+        return known
+
     def _tasks(self, plan, *, dry_run=False):
         """Turn operations into commands on stored copies and on each other's outputs.
 
@@ -893,66 +953,67 @@ class Study(Graph):
         the inputs and requested outputs of operations sharing a command.
         """
         running = {op["name"] for op in plan["run"]}
-        tasks, reuse, same, twins, links = [], {}, {}, _Twins(), Links(self)
+        tasks, reuse, same, twins, links = [], {}, {}, Twins(), Links(self)
         for op in plan["run"]:
-            spec, own = self.spec_of(op), self.own_names(op)
-            names, files = self._layout(op, spec)
-            stage, values, counted, fixed = {}, {}, {}, {}
-            wanted = plan["wanted"][op["name"]]
-            outs = [d for p, d in op["outputs"].items() if p in wanted]
-            making = {p for p, k in op["inputs"].items() if (maker := links.maker(k)) and maker["name"] in running}
-            # What a claim was made for must not change during this run.
-            ignored = set.intersection(*(
-                {e.port for e in links.edges(k) if e.ignored and not making & set(e.given)} for k in outs))
-            for port, row in self.inputs(op).items():
-                source = links.maker(row["name"])
-                if source and source["name"] in running:
-                    maker = source["name"]
-                    ref = {"task": same[maker]["of"] if maker in same else maker, "output": source["port"]}
-                else:
-                    # The plan already knows digests, including those of
-                    # reused results that a dry run must not bind or copy.
-                    key = plan["available"].get(row["name"]) if dry_run else self._keep(row)
-                    if key is None:
-                        raise Error(f"Missing input {row['name']!r}")
-                    ref = {"blob": key}
-                    fixed[port] = exact(ref["blob"], own.get(port))
-                if port in files:
-                    stage[files[port]] = ref
-                elif spec["inputs"].get(port) == "value":
-                    values[port] = {**ref, "name": row["name"]}
-                counted[port] = {**ref, "name": own.get(port)}
-            recipe = self.recipe(op)
-            if op["name"] not in plan["fresh"] and (twin := twins.find(recipe, counted, frozenset(ignored))):
-                same[op["name"]] = {"of": twin, "wanted": wanted, "inputs": counted,
-                                    "declaration": self._attempt_basis(op),
-                                    "recipe": recipe, "ignored": sorted(ignored), "fresh": False}
-                continue
-            twins.add(op["name"], recipe, counted)
-            program = engine.fill(spec["argv"][0], names)
-            if program not in stage:
-                program = self._program(op, program)
-            tasks.append({
-                "name": op["name"], "program": program, "argv": spec["argv"],
-                "declaration": self._attempt_basis(op),
-                "names": names, "values": values, "stage": stage,
-                "outputs": spec["outputs"], "inputs": counted, "ignored": sorted(ignored),
-                "wanted": wanted, "fresh": op["name"] in plan["fresh"],
-                "recipe": recipe, "resources": self._resources(op), "env": spec.get("env", {}),
-            })
-            if not dry_run and fixed.keys() != counted.keys():
-                # The bytes of some inputs appear only during the run. Take along
-                # earlier results that would fit, so unchanged bytes stop the rerun.
-                for run in self.records.runs(recipe):
-                    used, made = run["inputs"], run["outputs"]
-                    if (
-                        used.keys() == counted.keys()
-                        and made.keys() == spec["outputs"].keys()
-                        and all(used[p] == k for p, k in fixed.items() if p not in ignored)
-                        and all(map(self.blobs.has, made.values()))
-                    ):
-                        key = engine.reuse_key(recipe, used, ignored)
-                        reuse[key] = {"run": run["id"], "outputs": made}
+            with _preparing(op):
+                spec, own = self.spec_of(op), self.own_names(op)
+                names, files = self._layout(op, spec)
+                stage, values, counted, fixed = {}, {}, {}, {}
+                wanted = plan["wanted"][op["name"]]
+                outs = [d for p, d in op["outputs"].items() if p in wanted]
+                making = {p for p, k in op["inputs"].items() if (maker := links.maker(k)) and maker["name"] in running}
+                # What a claim was made for must not change during this run.
+                ignored = set.intersection(*(
+                    {e.port for e in links.edges(k) if e.ignored and not making & set(e.given)} for k in outs))
+                for port, row in self.inputs(op).items():
+                    source = links.maker(row["name"])
+                    if source and source["name"] in running:
+                        maker = source["name"]
+                        ref = {"task": same[maker]["of"] if maker in same else maker, "output": source["port"]}
+                    else:
+                        # The plan already knows digests, including those of
+                        # reused results that a dry run must not bind or copy.
+                        key = plan["available"].get(row["name"]) if dry_run else self._keep(row)
+                        if key is None:
+                            raise Error(f"Missing input {row['name']!r}")
+                        ref = {"blob": key}
+                        fixed[port] = exact(ref["blob"], own.get(port))
+                    if port in files:
+                        stage[files[port]] = ref
+                    elif spec["inputs"].get(port) == "value":
+                        values[port] = {**ref, "name": row["name"]}
+                    counted[port] = {**ref, "name": own.get(port)}
+                recipe = self.recipe(op)
+                if op["name"] not in plan["fresh"] and (twin := twins.find(recipe, counted, frozenset(ignored))):
+                    same[op["name"]] = {"of": twin, "wanted": wanted, "inputs": counted,
+                                        "declaration": self._attempt_basis(op),
+                                        "recipe": recipe, "ignored": sorted(ignored), "fresh": False}
+                    continue
+                twins.add(op["name"], recipe, counted)
+                program = engine.fill(spec["argv"][0], names)
+                if program not in stage:
+                    program = self._program(op, program)
+                tasks.append({
+                    "name": op["name"], "program": program, "argv": spec["argv"],
+                    "declaration": self._attempt_basis(op),
+                    "names": names, "values": values, "stage": stage,
+                    "outputs": spec["outputs"], "inputs": counted, "ignored": sorted(ignored),
+                    "wanted": wanted, "fresh": op["name"] in plan["fresh"],
+                    "recipe": recipe, "resources": self._resources(op), "env": spec.get("env", {}),
+                })
+                if not dry_run and fixed.keys() != counted.keys():
+                    # The bytes of some inputs appear only during the run. Take along
+                    # earlier results that would fit, so unchanged bytes stop the rerun.
+                    for run in self.records.runs(recipe):
+                        used, made = run["inputs"], run["outputs"]
+                        if (
+                            used.keys() == counted.keys()
+                            and made.keys() == spec["outputs"].keys()
+                            and all(used[p] == k for p, k in fixed.items() if p not in ignored)
+                            and all(map(self.blobs.has, made.values()))
+                        ):
+                            key = engine.reuse_key(recipe, used, ignored)
+                            reuse[key] = {"run": run["id"], "outputs": made}
         # Keep reuse and import decisions independent of dispatch order.
         # Ties go to the first requested target, including its prerequisites.
         priority = {}
@@ -1003,12 +1064,10 @@ class Study(Graph):
 
         ``ran`` lists operations and ``reused`` lists results. ``unchanged``
         counts the operations that already had what the graph asks for.
+        ``succeeded`` means that nothing failed and everything asked for is up
+        to date, also claims, which may need your review.
         """
         _check_idle(idle_seconds)
-        with self._counting():
-            return self._run(targets, fresh, cores, memory, idle_seconds, _announce)
-
-    def _run(self, targets, fresh, cores, memory, idle_seconds, announce):
         with self._batch_lock():
             warnings = self._settle_batches(targets)
         report = _Rounds(warnings)
@@ -1021,19 +1080,21 @@ class Study(Graph):
                     report.plan(plan)
                     plan = self._plan_and_reuse(*targets, **options)
                 self._restore_inputs(targets)
+                work = self._new_work(targets, self._known_failures(report.lost), plan=plan, told=report.plan, **options)
+                plan = work.plan
+                report.same(work.fails)
                 if plan["run"]:
                     # Waiting for additions would only delay the steps that a decision asks for.
                     decides = plan["undecided"] or any(self.spec_of(op).get("chooses") for op in plan["run"])
-                    batch = self._batch(plan, idle_seconds=0 if decides else idle_seconds)
+                    batch = self._batch(plan, work.commands, idle_seconds=0 if decides else idle_seconds)
                     if decides and idle_seconds:
                         report.warn("Did not wait idle_seconds in a round with a decision, because its steps "
                                     "come next. Add work once praxic run is in its last round")
-            report.plan(plan)
             if not plan["run"]:
                 break
             try:
                 start = time.monotonic()
-                engine.work(batch, cores=cores, memory=memory, announce=announce)
+                engine.work(batch, cores=cores, memory=memory, announce=_announce)
                 seconds = round(time.monotonic() - start, 3)
                 at_once = _most_at_once(engine.results(batch).values())
             finally:
@@ -1042,14 +1103,11 @@ class Study(Graph):
             report.batch(part, seconds, at_once)
             if part.get("cancelled") or not (plan["undecided"] or part.get("chosen")):
                 break
-        self.records.refresh(now=True)
-        found = self._standing(targets)
-        state = self.check(*found["names"]) if found["names"] else {"current": True, "problems": {}}
-        result = report.result(found)
+        result = self._conclude(targets, report.report)
         for part in report.parts:
             if "archive" in part:
                 self.batches.deliver_report(part["pool"], part)
-        return {**result, "current": state["current"], "problems": state["problems"]}
+        return result
 
     @contextmanager
     def _batch_lock(self, *, wait=False, only=None, confirmed=False):
@@ -1071,10 +1129,10 @@ class Study(Graph):
                     if used and not self.blobs.has(used) and self.digest_of(row) == used:
                         self._keep(row)
 
-    def _batch(self, plan, *, partition=None, idle_seconds=0):
+    def _batch(self, plan, commands=None, *, partition=None, idle_seconds=0):
         """A new pool that this process owns."""
         self.batches.refuse_overlap({op["name"] for op in plan["run"]})
-        return self._new_pool(plan, self._tasks(plan), partition, idle_seconds=idle_seconds)
+        return self._new_pool(plan, commands or self._tasks(plan), partition, idle_seconds=idle_seconds)
 
     def _new_pool(self, plan, commands, partition, *, follower=None, **options):
         self.records.require_current()
@@ -1145,7 +1203,7 @@ class Study(Graph):
                 self._warn_gpu_reuse(report, partition, (k for k in plan["goals"] if k in plan["available"]))
                 if not plan["run"]:
                     return report
-                commands = self._tasks(plan)
+                commands = plan.get("commands") or self._tasks(plan)
                 batch = engine.new_pool(self.home)
                 slots, capacities = slurm.requests(batch, commands[0], profiles=profiles, automatic=automatic)
                 self._new_pool(plan, commands, partition, idle_seconds=idle_seconds,
@@ -1166,23 +1224,25 @@ class Study(Graph):
 
         ``succeeded`` means that everything you named is up to date. An
         operation that failed is not tried again until something about it changes
-        or you ``submit`` it. One whose job ended first is, up to three times by
-        one process. If nobody can tell for ten minutes whether a job still
+        or you ``submit`` it. One that was running when its job ended is, up to three
+        times by one process. If nobody can tell for ten minutes whether a job still
         works, this returns and ``stopped`` says what to check.
         """
         _check_idle(idle_seconds)
-        if isinstance(every, bool) or not isinstance(every, (int, float)) or every <= 0:
-            raise Error("every must be a positive number of seconds")
+        if isinstance(every, bool) or not isinstance(every, (int, float)) or not 0 < every <= _LONGEST:
+            raise Error(f"every must be a positive number of seconds, at most {_LONGEST}")
         profiles = slurm.profiles(workers, **allocation)
         self._goals(targets)  # a wrong name is not worth waiting for
         self.batches.check_format()
 
         return unattended.Follower(self, targets, profiles, workers is None, idle_seconds, _tell).run(every)
 
-    def _goals_and_steps(self, targets):
+    def _goals_and_steps(self, targets, links=None):
         """What was asked for, with the steps chosen for it so far. Everything without targets."""
         if targets:
-            return choices.goals(self, self._goals(targets), Links(self))
+            links, asks = links or Links(self), {}
+            goals = choices.goals(self, self._goals(targets, links, asks), links)
+            return list(dict.fromkeys([*goals, *asks]))
         return [d for op in self.operations("execute") for d in op["outputs"].values()]
 
     def close_pool(self, pool):
@@ -1983,6 +2043,14 @@ class Study(Graph):
         return {"runs": runs, "bytes": freed}
 
 
+class _Work(NamedTuple):
+    """What can start now."""
+    plan: dict
+    commands: tuple
+    waits: dict  # {operation: the one under way that does the same work}
+    fails: dict  # {operation: the one that did the same work and failed}
+
+
 class _Rounds:
     """One report for a run, which starts another batch whenever a decision asks for more."""
 
@@ -1996,6 +2064,10 @@ class _Rounds:
         self._add(plan, reused=sorted(plan["reused"]))
         if self.report["unchanged"] is None:
             self.report["unchanged"] = plan["unchanged"]
+
+    def same(self, fails):
+        """These would only repeat a command that failed in an earlier round."""
+        self.report["blocked"] = list(dict.fromkeys([*self.report["blocked"], *fails]))
 
     def warn(self, warning):
         self.report["warnings"] = list(dict.fromkeys([*self.report.get("warnings", ()), warning]))
@@ -2032,12 +2104,6 @@ class _Rounds:
         for name, choice in part.get("chosen", {}).items():
             self.report.setdefault("chosen", {})[name] = choice
 
-    def result(self, found):
-        """The whole report. Earlier rounds only matter as far as the graph still shows it."""
-        self.report |= {key: found[key] for key in ("not_followed", "not_chosen") if found[key]}
-        summarize(self.report)
-        return self.report
-
 
 def _name_logs(report, archive):
     if archive and "logs" in report:
@@ -2069,28 +2135,3 @@ def _unmark(inputs, marks):
     marks |= {port: source for port, source in inputs.items() if isinstance(source, Irrelevant)}
     return {port: source.source if isinstance(source, Irrelevant) else source
             for port, source in inputs.items()}
-
-
-def _key(inputs, ignored):
-    return dumps({p: d for p, d in inputs.items() if p not in ignored})
-
-
-class _Twins:
-    """Finds a command of the same batch that differs only in ignored inputs."""
-
-    def __init__(self):
-        self.tasks = {}  # recipe -> [(name, inputs)]
-        self.index = {}  # recipe -> {ignored: {key: name}}
-
-    def add(self, name, recipe, inputs):
-        self.tasks.setdefault(recipe, []).append((name, inputs))
-        for ignored, table in self.index.setdefault(recipe, {}).items():
-            table.setdefault(_key(inputs, ignored), name)
-
-    def find(self, recipe, inputs, ignored):
-        tables = self.index.setdefault(recipe, {})
-        if ignored not in tables:
-            tables[ignored] = table = {}
-            for name, other in self.tasks.get(recipe, ()):
-                table.setdefault(_key(other, ignored), name)
-        return tables[ignored].get(_key(inputs, ignored))
