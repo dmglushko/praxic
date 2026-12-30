@@ -894,9 +894,7 @@ class Study(Graph):
             report = {"ran": [], "reused": sorted(plan["reused"]), "failed": {}, "blocked": [], "unfinished": [],
                       "unchanged": plan["unchanged"], **({"warnings": warnings} if warnings else {})}
             if plan["run"]:
-                commands = self._commands(plan, targets)
-                self._mention(report, commands)
-                batch = self._new_pool(plan, commands, None, idle_seconds=idle_seconds)
+                batch = self._batch(plan, targets, report, idle_seconds=idle_seconds)
         if plan["run"]:
             try:
                 start = time.monotonic()
@@ -941,9 +939,11 @@ class Study(Graph):
                     if used and not self.blobs.has(used) and self.digest_of(row) == used:
                         self._keep(row)
 
-    def _batch(self, plan, *, partition=None, idle_seconds=0):
+    def _batch(self, plan, targets=(), report=None, *, partition=None, **options):
         """A new pool that this process owns."""
-        return self._new_pool(plan, self._commands(plan, ()), partition, idle_seconds=idle_seconds)
+        commands = self._commands(plan, targets)
+        self._mention({} if report is None else report, commands)
+        return self._new_pool(plan, commands, partition, **options)
 
     def _new_pool(self, plan, commands, partition, **options):
         self.records.require_current()

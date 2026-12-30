@@ -470,10 +470,12 @@ class Batches:
         found, records = {}, self.state.active()
         for pool in sorted({entry["pool"] for entry in commands.awaits}):
             record = records[pool]
-            if record.owner or not record.jobs or record.request or submitting(record):
+            # Slurm may refuse to wait for a job that ended long ago.
+            jobs = [job for slot, job in enumerate(record.jobs or ()) if str(slot) not in record.outcomes]
+            if record.owner or not jobs or record.request or submitting(record):
                 return {}
             idle = engine.load(self.path(pool)).get("idle_seconds", 0)
-            found[pool] = ":".join(["after" if idle else "afterany", *record.jobs])
+            found[pool] = ":".join(["after" if idle else "afterany", *jobs])
         return {} if self._stuck(batch.name, commands, found) else found
 
     def require_startable(self, pool, commands):

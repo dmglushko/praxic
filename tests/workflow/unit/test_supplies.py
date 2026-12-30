@@ -263,6 +263,14 @@ echo "$n" """)
         s.submit("plot", "other")  # Something can start at once.
         self.assertNotIn("--dependency", "".join(self.args(3)))
 
+    def test_only_jobs_that_can_still_end_are_a_condition(self):
+        s = self.study
+        a = s.submit("mesh", jobs=2)["pool"]
+        self.gone("1")
+        s.collect(a)
+        s.submit("solve")
+        self.assertIn("--dependency=afterany:2", self.args(3))
+
     def test_jobs_never_wait_for_each_other_in_a_circle(self):
         s = self.study
         a, b = s.submit("mesh")["pool"], s.submit("solve")["pool"]
