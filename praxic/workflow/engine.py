@@ -805,7 +805,12 @@ class _Queue:
                     break
         if problem and self.worker.stop:
             raise _Stopped
-        allocation = os.environ if self.worker.slurm or not self.worker.machine else {}
+        if self.worker.slurm or not self.worker.machine:
+            partition = os.environ.get("SLURM_JOB_PARTITION")
+            job_id = os.environ.get("SLURM_JOB_ID")
+        else:
+            partition = os.environ.get("PRAXIC_JOB_PARTITION")
+            job_id = None
         facts = {
             **({"env": {k: environment[k] for k in task["env"]}} if task.get("env") else {}),
             "host": platform.node(),
@@ -824,8 +829,8 @@ class _Queue:
             # A launcher cannot report the peak memory of all ranks.
             **({"max_process_rss_mib": outcome["peak"]} if argv[0] == program else {}),
             **({"gpus": devices} if devices else {}),
-            **({"partition": allocation["SLURM_JOB_PARTITION"]} if "SLURM_JOB_PARTITION" in allocation else {}),
-            **({"job_id": allocation["SLURM_JOB_ID"]} if "SLURM_JOB_ID" in allocation else {}),
+            **({"partition": partition} if partition else {}),
+            **({"job_id": job_id} if job_id else {}),
             **({"nodes": need["nodes"]} if need["nodes"] > 1 else {}),
         }
         if not problem:
@@ -1239,13 +1244,19 @@ def _at_start(until, action, *args, **kwargs):
             time.sleep(min(POLL, remaining))
 
 
+def prevent_start(batch, slot):
+    """Race the worker's mkdir. A file means Praxic won, a directory means a worker won."""
+    path = batch / f"started-{slot}"
+    return _publish(path, {"closed": True}) or path.is_file()
+
+
 def _claim_slot(batch, slot, until):
     """Only the winner can register a worker, even a failed startup."""
     try:
         # The mkdir utility can report success to multiple racers.
         _at_start(until, os.mkdir, batch / f"started-{slot}")
     except FileExistsError:
-        raise SystemExit(f"Worker slot {slot + 1} of pool {batch.name} already started") from None
+        raise SystemExit(f"Worker slot {slot + 1} of pool {batch.name} already started or closed") from None
     except OSError as exc:
         raise SystemExit(f"Cannot claim worker slot {slot + 1} of pool {batch.name}: {exc}") from None
 

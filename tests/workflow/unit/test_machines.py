@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from unittest.mock import patch
 
 from praxic import Error, open_study, text
@@ -153,26 +154,245 @@ class Adapters(SlurmCase):
         report = study.collect(pool)[pool]
         return not report["running"] and report
 
-    def test_false_end_cannot_release_an_unstarted_or_remote_worker(self):
+    def test_false_end_loses_the_race_for_an_unused_slot(self):
+        (self.installed / "delayed.py").write_text(DELAYED + '''
+    def submit(self, command):
+        return "12" if command[4].endswith("-2") else "11"
+''')
+        s = self.study
+        pool = s.submit("o0", machine="delayed", jobs=2)["pool"]
+        batch = s.batches.path(pool)
+        self.listing.write_text(f"praxic-{pool} 11 down\npraxic-{pool}-2 12 up\n")
+        report = s.collect(pool)[pool]
+        self.assertTrue(report["running"])
+        self.assertEqual(report["workers"][0]["lifetime"], "ended")
+        self.assertEqual(json.loads((batch / "started-0").read_bytes()), {"closed": True})
+        self.assertNotEqual(subprocess.run([batch / "job.sh"], timeout=10).returncode, 0)
+        self.assertFalse(any((batch / "workers").iterdir()))
+        subprocess.run([batch / "job-1.sh"], check=True, timeout=10)
+        self.listing.write_text("")
+        self.assertTrue(s.collect(pool)[pool]["succeeded"])
+        self.assertEqual(s.read("o0"), b"result-0\n")
+
+    def test_empty_listing_and_fresh_remote_heartbeat_hold_work(self):
         s = self.study
         pool = s.submit("o0", machine="delayed")["pool"]
         batch = s.batches.path(pool)
-        self.listing.write_text(f"praxic-{pool} 11 down\n")
-        report = s.collect(pool)[pool]
-        self.assertTrue(report["running"])
-        self.assertIn("without a verified worker exit", str(report["warnings"]))
+        self.assertTrue(s.collect(pool)[pool]["running"])
+        self.assertFalse((batch / "started-0").exists())
         with self.assertRaisesRegex(Error, "unknown"):
             s.submit("o0", machine="delayed")
         self.assertEqual((self.installed / "calls").read_text(), f"praxic-{pool}\n")
+        self.listing.write_text(f"praxic-{pool} 11 down\n")
         beat = batch / "workers" / "remote"
+        (batch / "started-0").mkdir()
         engine.save(beat, dict(id="remote", host="elsewhere", slot=0, beat=1))
-        self.assertTrue(s.collect(pool)[pool]["running"])
+        report = s.collect(pool)[pool]
+        self.assertTrue(report["running"])
+        self.assertIn("heartbeat", str(report["warnings"]))
         with self.assertRaisesRegex(Error, "active work"):
             s.collect(pool, confirm_ended=True)
-        beat.unlink()
-        subprocess.run(["sh", batch / "job.sh"], check=True, timeout=10)
-        self.assertTrue(s.collect(pool)[pool]["succeeded"])
+        os.utime(beat, (0, 0))
+        report = s.collect(pool)[pool]
+        self.assertFalse(report["running"])
+        self.assertIn("no verified worker exit", str(report["warnings"]))
+        self.assertEqual(report, s.collect(pool)[pool])
+
+    def test_installed_slurm_remote_supplier_and_queued_cancellation(self):
+        (self.installed / "site.py").write_text("from praxic.workflow.delftblue import Adapter\n")
+        self.script("sbatch", f"echo x >> {self.home}/jobs; wc -l < {self.home}/jobs")
+        self.script("squeue", "echo 2 RUNNING")
+        self.script("sacct", "")
+        # Simulate another host and a lost final sign-off, running the real worker.
+        node = self.home / "compute-node"
+        node.write_text(f"""#!{sys.executable}
+import os, sys
+from praxic.workflow import engine
+assert os.environ["PRAXIC_MACHINES"] == {str(self.installed)!r}
+engine.platform.node = lambda: "compute-node"
+beat = engine.Worker._beat
+engine.Worker._beat = lambda w, n, **kw: None if kw.get("left") else beat(w, n, **kw)
+sys.argv = sys.argv[3:]
+engine.main()
+""")
+        node.chmod(0o700)
+        s = self.study
+        pool = s.submit("o0", machine="site", workers=[{"python": str(node)}, {"gpus": 1}])["pool"]
+        batch = s.batches.path(pool)
+        subprocess.run([batch / "job.sh"], env={}, check=True, timeout=10)
+        beat, = (batch / "workers").iterdir()
+        self.assertEqual(json.loads(beat.read_bytes())["host"], "compute-node")
+        os.utime(beat, (0, 0))
+        with patch.dict(os.environ, CUDA_VISIBLE_DEVICES="0"):
+            gpu = engine.Worker(batch, slot=1, cores=1, gpus=1)
+        gpu.next_query = 0
+        self.assertEqual(len(gpu._suppliers()), 2)
+        self.script("sacct", "echo '1|worker|OUT_OF_MEMORY'")
+        gpu.next_query = 0
+        self.assertEqual(gpu._suppliers(), [gpu.capacity])
+        self.assertTrue(s.collect(pool)[pool]["running"])
+        self.assertIn("OUT_OF_MEMORY", str(s.status()["warnings"]))
         self.assertEqual(s.read("o0"), b"result-0\n")
+        self.assertEqual(s.show("o0")["run"]["host"], "compute-node")
+        self.script("squeue", "echo 2 CANCELLED")
+        self.script("sacct", "")
+        report = s.collect(pool)[pool]
+        self.assertFalse(report["running"])
+        self.assertEqual(report["job_outcomes"], {"1": "OUT_OF_MEMORY", "2": "CANCELLED"})
+        self.assertIn("OUT_OF_MEMORY", str(report["warnings"]))
+        self.assertTrue((self.root / report["archive"] / "started-1").is_file())
+
+    def test_duplicate_ticket_is_neither_accepted_nor_recovered_nor_cancelled(self):
+        s = self.study
+        first = s.submit("o0", machine="delayed")["pool"]
+        with self.assertRaisesRegex(Error, "Duplicate job ID 11.*uncertain"):
+            s.submit("o1", machine="delayed")
+        second, = [b.name for b in s.batches.active() if b.name != first]
+        for label in (first, second):
+            self.listing.write_text(f"praxic-{label} 11 up")
+            self.assertEqual(s.collect(second)[second]["job_ids"], [])
+            self.assertIn("unknown", str(s.cancel(second)["warnings"]))
+            self.assertFalse((self.installed / "stopped").exists())
+        # The service even contradicts a ticket already saved by the client.
+        self.assertIn("conflicting ownership", str(s.cancel(first)["warnings"]))
+        self.assertFalse((self.installed / "stopped").exists())
+        self.listing.write_text(f"praxic-{first} 11 up")
+        s.cancel(first)
+        self.assertEqual((self.installed / "stopped").read_text(), "11")
+
+    def test_accounting_cannot_cancel_another_praxic_request(self):
+        self.script("sbatch", "echo 48")
+        self.script("squeue", "")
+        self.script("sacct", "echo '48|praxic-other|RUNNING'")
+        self.script("scancel", f'touch {self.home}/stopped')
+        pool = self.study.submit("o0")["pool"]
+        self.assertIn("conflicting ownership", str(self.study.cancel(pool)["warnings"]))
+        self.assertFalse((self.home / "stopped").exists())
+
+    def test_installed_slurm_recovers_from_accounting_and_vetoes_a_live_job(self):
+        (self.installed / "site.py").write_text("from praxic.workflow.delftblue import Adapter\n")
+        self.script("sbatch", "exit 1")
+        with self.assertRaisesRegex(Error, "uncertain"):
+            self.study.submit("o0", machine="site")
+        batch, = self.study.batches.active()
+        self.script("squeue", "exit 1")
+        self.script("sacct", f"echo '91|praxic-{batch.name}|RUNNING'")
+        with self.assertRaisesRegex(Error, "still has active jobs: 91"):
+            self.study.collect(batch.name, confirm_ended=True)
+        self.script("squeue", "")
+        self.script("sacct", f"echo '91|praxic-{batch.name}|CANCELLED'")
+        report = self.study.collect(batch.name)[batch.name]
+        self.assertEqual(report["job_ids"], ["91"])
+        self.assertFalse(report["running"])
+
+    def test_cancel_slurm_with_only_a_unique_name(self):
+        self.script("sbatch", "echo 48")
+        s = self.study
+        pool = s.submit("o0")["pool"]
+        s.batches.state.update(pool, jobs=None)
+        self.script("squeue", f"echo 48 RUNNING praxic-{pool}")
+        self.script("scancel", f'echo "$@" > {self.home}/stopped')
+        s.cancel(pool)
+        self.assertEqual((self.home / "stopped").read_text(), "48\n")
+
+    def test_noisy_and_exiting_adapter_cannot_break_json_or_cancel(self):
+        source = 'print("notice")\n' + DELAYED.replace("queue = Queue()", "raise SystemExit(9)")
+        (self.installed / "bad.py").write_text(source)
+        pool = self.cli("submit", "o0", "--machine", "bad")["pool"]
+        process = self.start("cancel", pool)
+        out, err = process.communicate(timeout=10)
+        self.assertEqual(process.returncode, 2)
+        self.assertEqual(out, "")
+        self.assertIn("SystemExit", json.loads(err)["error"])
+        self.assertTrue((self.study.batches.path(pool) / "cancel").exists())
+        self.assertTrue(self.study.run("o1")["succeeded"])
+
+    def test_stuck_poll_sees_stop_file_first_and_cannot_hold_study_lock(self):
+        source = DELAYED.replace("queue = Queue()", """
+        (home / "polling").touch()
+        import signal
+        signal.pause()""")
+        (self.installed / "bad.py").write_text(source)
+        pool = self.study.submit("o0", machine="bad")["pool"]
+        process = self.start("cancel", pool)
+        self.wait_for((self.installed / "polling").exists)
+        self.assertTrue((self.study.batches.path(pool) / "cancel").exists())
+        self.assertTrue(self.study.run("o1")["succeeded"])
+        _, err = process.communicate(timeout=10)
+        self.assertIn("timed out", json.loads(err)["error"])
+
+    def test_failed_adapter_does_not_prevent_collecting_another_machine(self):
+        s = self.study
+        damaged = s.submit("o0", machine="delayed")["pool"]
+        self.script("sbatch", 'for last do :; done; sh "$last"; echo 11')
+        self.script("squeue", "echo 11 COMPLETED")
+        good = s.submit("o1")["pool"]
+        (self.installed / "delayed.py").unlink()
+        with self.assertRaisesRegex(Error, damaged):
+            s.collect()
+        self.assertEqual(s.read("o1"), b"result-1\n")
+        self.assertEqual(s.batches.active(), [s.batches.path(damaged)])
+        self.assertTrue(s.collect(good)[good]["succeeded"])
+        self.assertIsNone(s.run_of("o0"))
+
+    def test_worker_boot_failure_has_a_log_with_no_adapter_help(self):
+        pool = self.study.submit("o0", machine="delayed", python="/no-such-python")["pool"]
+        script = self.study.batches.path(pool) / "job.sh"
+        self.assertTrue(os.access(script, os.X_OK))
+        self.assertNotEqual(subprocess.run([script], env={}, timeout=10).returncode, 0)
+        self.listing.write_text(f"praxic-{pool} 11 down")
+        report = self.study.collect(pool)[pool]
+        log, = report["worker_logs"]
+        self.assertIn("/no-such-python", (self.root / report["archive"] / log).read_text())
+
+    def test_gpu_reuse_compares_machine_and_observed_partition(self):
+        self.commands("echo ok > {o}", 1, gpus=1)
+        (self.installed / "gpu.py").write_text(DELAYED.replace("script, size)", "script, size, partition)"))
+        s = self.study
+        with patch.dict(os.environ, SLURM_JOB_PARTITION="same", CUDA_VISIBLE_DEVICES="0"):
+            self.finish(s.submit("o0", partition="same")["pool"])
+        options = dict(machine="gpu", partition="same")
+        warning, = s.submit("o0", **options)["warnings"]
+        for phrase in ("slurm", "gpu", "o0"):
+            self.assertIn(phrase, warning)
+        pool = s.submit("o0", **options, fresh=True)["pool"]
+        script = s.batches.path(pool) / "job.sh"
+        subprocess.run([script], check=True, timeout=10,
+                       env={"CUDA_VISIBLE_DEVICES": "0", "PRAXIC_JOB_PARTITION": "same"})
+        self.assertTrue(s.collect(pool)[pool]["succeeded"])
+        self.assertEqual(s.show("o0")["run"]["partition"], "same")
+        self.assertNotIn("warnings", s.submit("o0", **options))
+        self.assertIn("gpu", str(s.submit("o0", partition="same")["warnings"]))
+        with self.assertRaisesRegex(Error, "unexpected keyword"):
+            s.submit("o0", machine="delayed", partition="invalid")
+
+    def test_structured_preview_opaque_ticket_and_dataclass(self):
+        source = '''from __future__ import annotations
+from dataclasses import dataclass
+
+@dataclass
+class Job:
+    label: str
+''' + DELAYED + '''
+    preview_key = "qsub"
+
+    def command(self, name, script, size):
+        return dict(label=Job(name).label, executable=str(script))
+
+    def submit(self, request):
+        (home / "label").write_text(request["label"])
+        return "123[4].server"
+'''
+        (self.installed / "api.py").write_text(source)
+        preview = self.study.submit("o0", machine="api", dry_run=True)
+        self.assertIn("praxic-<POOL>", text.render("submit", preview))
+        self.assertFalse((self.installed / "label").exists())
+        sent = self.study.submit("o0", machine="api")
+        self.assertEqual(sent["jobs"], ["123[4].server"])
+        label = (self.installed / "label").read_text()
+        self.listing.write_text(f"{label} 123[4].server up")
+        self.study.cancel(sent["pool"])
+        self.assertEqual((self.installed / "stopped").read_text(), "123[4].server")
 
     def test_ambiguous_receipt_and_matching_names_cannot_cause_a_retry(self):
         (self.installed / "reply").write_text("a\nb\n")
@@ -200,8 +420,8 @@ class Adapters(SlurmCase):
         self.study.cancel(batch.name)
         self.assertEqual((self.installed / "stopped").read_text(), "a")
         self.listing.write_text(f"{label} a down")
-        self.assertTrue(self.study.collect(batch.name)[batch.name]["running"])
-        final = self.study.collect(batch.name, confirm_ended=True)[batch.name]
+        final = self.study.collect(batch.name)[batch.name]
+        self.assertFalse(final["running"])
         self.assertEqual(final["unfinished"], ["w0"])
 
     def test_machine_change_is_detected_before_loading_code_even_for_cancellation(self):
@@ -241,10 +461,14 @@ class Adapters(SlurmCase):
         s.cancel(one)
         self.assertEqual((self.installed / "stopped").read_text(), "11")
 
-    def test_a_site_refusal_cannot_release_an_uncertain_request(self):
+    def test_installed_and_builtin_slurm_agree_on_refusals_and_conflicting_replies(self):
         (self.installed / "site.py").write_text("from praxic.workflow.delftblue import Adapter\n")
         self.script("sbatch", "echo 'sbatch: error: No such partition' >&2; exit 1")
         self.script("squeue", "")
+        with self.assertRaisesRegex(Error, "No such partition.*See praxic collect"):
+            self.study.submit("o0", machine="site")
+        self.assertFalse(self.study.batches.active())
+        self.script("sbatch", "echo 42; echo 'sbatch: error: No such partition' >&2; exit 1")
         with self.assertRaisesRegex(Error, "No such partition.*uncertain"):
             self.study.submit("o0", machine="site")
         batch, = self.study.batches.active()

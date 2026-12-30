@@ -16,8 +16,8 @@ def main(action, *args):
     home = Path(os.environ["BENCH_HOME"])
     if action == "start":
         name, script = args
-        with (home / name).open("x") as receipt, (Path(script).parent / "logs" / f"worker-{name}").open("w") as log:
-            worker = subprocess.Popen(["sh", script], stdin=subprocess.DEVNULL, stdout=log,
+        with (home / name).open("x") as receipt:
+            worker = subprocess.Popen([script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                       stderr=subprocess.STDOUT, start_new_session=True)
             _, ticks = process(worker.pid)
             ticket = f"pid.{worker.pid}.{ticks}"

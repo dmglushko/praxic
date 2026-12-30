@@ -12,10 +12,6 @@ from .state import Record
 _MARGIN = 60  # seconds to hand back unfinished commands before the allocation ends
 
 
-class Rejected(Error):
-    """The built-in adapter has evidence of a refusal."""
-
-
 def add_submission_details(request, report):
     """Keep the original reply separate from IDs confirmed by the scheduler."""
     if "reason" in request:
@@ -55,13 +51,14 @@ def profiles(adapter, workers, **allocation):
                 if not isinstance(value, (list, tuple)) or not all(
                         isinstance(v, str) and "\0" not in v for v in value):
                     raise Error("Worker extra must be a list of arguments")
-                try:
-                    adapter.check_extra(value)
-                except Exception as exc:
-                    raise Error(f"Invalid machine option: {exc}") from None
             else:
                 raise Error(f"Unknown worker option {key!r}. Choose cores, memory, nodes, gpus, "
                             "minutes, jobs, partition, account, constraint, qos, python or extra")
+        options = {k: v for k, v in spec.items() if k in ("account", "partition", "constraint", "qos", "extra")}
+        try:
+            adapter.check_options(options)
+        except Exception as exc:
+            raise Error(f"Invalid machine option: {exc}") from None
         result.append(dict(spec))
     return result
 
@@ -109,11 +106,13 @@ def requests(adapter, batch, tasks, *, profiles, automatic):
                 name = machines.job_name(batch, slot)
                 script = script_path(batch, slot)
                 command = adapter.command(name, script, dict(size), **options)
-                if (not isinstance(command, list) or not command or not command[0]
-                        or not all(isinstance(a, str) and "\0" not in a for a in command)):
-                    raise Error("Machine command must be a nonempty argument list")
+                argv = (isinstance(command, list) and command and command[0]
+                        and all(isinstance(a, str) and "\0" not in a for a in command))
+                if not argv and not isinstance(command, dict):
+                    raise Error("Expected a nonempty argument list or a JSON object")
+                key = "sbatch" if argv and command[0] == "sbatch" else "command"
                 capacities.append({**size, "memory": budget or 0, "kind": kind, "partition": options.get("partition")})
-                slots.append({"name": name, "allocation": size, adapter.preview_key: command,
+                slots.append({"name": name, "allocation": size, key: command,
                               "worker": _worker(batch, size, python, slot)})
         except Exception as exc:
             raise Error(f"Cannot plan worker kind {kind}: {exc}") from None
@@ -140,6 +139,13 @@ def announced(batch):
         return Record()
 
 
+def other_tickets(records, machine, pool):
+    """A ticket is unique across active pools on the machine, even across adapter edits."""
+    return {job for name, record in records.items()
+            if name != pool and record.machine and record.machine["name"] == machine["name"]
+            for job in record.jobs or ()}
+
+
 def submit(adapter, ref, batch, slots, known, state):
     """IDs follow the capacities of the pool in submission order."""
     source = Path(__file__).resolve().parents[2]
@@ -148,9 +154,12 @@ def submit(adapter, ref, batch, slots, known, state):
         capacity = job["allocation"]
         script = script_path(batch, slot)
         command = shlex.join(job["worker"])
-        script.write_text(
-            f"#!/bin/sh\nexport PYTHONPATH={shlex.quote(str(source))}\nexec {command}\n"
-        )
+        log = batch / "logs" / f"worker-{job['name']}"
+        environment = f"export PYTHONPATH={shlex.quote(str(source))}\n"
+        if "sha256" in ref:
+            environment += f"export PRAXIC_MACHINES={shlex.quote(str(adapter.path.parent))}\n"
+        script.write_text(f"#!/bin/sh\nexec >>{shlex.quote(str(log))} 2>&1\n{environment}exec {command}\n")
+        script.chmod(0o700)
         # Only one request can be in flight. Without it in the database, no job of this slot exists.
         request = {"name": job["name"], "slot": slot, "cores": capacity["cores"], "memory": capacity["memory"] or None}
         if (batch / "cancel").exists():
@@ -160,9 +169,12 @@ def submit(adapter, ref, batch, slots, known, state):
             raise Error(f"Batch {pool} was cancelled during submission")
         state.update(pool, request=request)
         try:
-            job_id = machines.ticket(adapter.submit(job[adapter.preview_key]))
-            if job_id in known:
-                raise Error(f"Duplicate job ID {job_id}")
+            payload = job.get("sbatch") or job["command"]
+            job_id = machines.ticket(adapter.submit(payload))
+            with state.edit():
+                if job_id in known or job_id in other_tickets(state.active(), ref, pool):
+                    raise Error(f"Duplicate job ID {job_id} on {ref['name']}")
+                state.update(pool, jobs=[*known, job_id], request=None)
         except Exception as exc:
             request["reason"] = str(exc) or type(exc).__name__
             if isinstance(exc, machines.UnconfirmedReply) and exc.stdout:
@@ -171,10 +183,9 @@ def submit(adapter, ref, batch, slots, known, state):
                 request["hint"] = str(adapter.hint(dict(request)))
             except Exception:
                 request["hint"] = "Check the submission with the machine before retrying"
-            refused = isinstance(exc, Rejected) and ref["name"] == "slurm"
-            if refused:
+            if isinstance(exc, machines.Rejected):
                 # A worker contradicts even a recognized controller refusal.
-                reached = (batch / f"started-{slot}").exists() or any(
+                reached = not engine.prevent_start(batch, slot) or any(
                     engine._claim_owner(path).get("slot") == slot for path in (batch / "workers").iterdir())
                 if reached or (not known and any(any((batch / d).iterdir())
                                                  for d in ("workers", "results", "claims", "logs"))):
@@ -184,14 +195,20 @@ def submit(adapter, ref, batch, slots, known, state):
             state.update(pool, request=request)
             announce(batch, known, request)
             if request.get("refused"):
-                raise Rejected(f"{exc}. {request['hint']}") from None
+                raise machines.Rejected(f"{exc}. {request['hint']}") from None
             raise Error(f"{request['reason']}. Submission uncertain. Run praxic collect {pool}. "
                         f"Resolve the batch before retrying. {request['hint']}") from None
         known.append(job_id)
-        state.update(pool, jobs=known, request=None)
         if (batch / "cancel").exists():
             announce(batch, known)
-            machines.cancel(ref, known)
+            selected = machines.requests(batch, known)
+            queue = machines.poll(ref, selected)
+            others = other_tickets(state.active(), ref, pool)
+            safe = [ticket for name, ticket in selected.items()
+                    if ticket not in others and not queue.conflicts(name, ticket)
+                    and (queue.cancel_by_receipt or ticket in queue.live)]
+            if safe:
+                machines.cancel(ref, safe)
             raise Error(f"Batch {pool} was cancelled during submission")
     announce(batch, known)
     return known

@@ -1,19 +1,24 @@
 """What an allocation service can tell Praxic. See the machine example in the guide."""
 
+import inspect
 import os
 import re
 import subprocess
 from abc import ABC, abstractmethod
 from pathlib import Path
-from types import ModuleType
 
 from ..store import Error, digest
+
+
+class Rejected(Error):
+    """Raise only if the service definitively refused the request without accepting it."""
 
 
 class UnconfirmedReply(Error):
     """Keep the original reply separate from the ID confirmed by a later poll."""
 
     def __init__(self, message, stdout, program):
+        self.message = message
         self.stdout = stdout
         self.program = program
         super().__init__(f"{message}. Unconfirmed {program} stdout: {stdout!r}")
@@ -23,7 +28,12 @@ class Machine(ABC):
     """One single-start worker per request. A job ID is meaningful only on this machine."""
 
     slurm_steps = False  # srun, Slurm environment and GPU placement inside an allocation
-    preview_key = "command"
+
+    def check_options(self, options):
+        """Check the supplied keywords even when there is no work left to size."""
+        inspect.signature(self.command).bind(None, None, None, **options)
+        if "extra" in options:
+            self.check_extra(options["extra"])
 
     def check_extra(self, extra):
         """Check site options even if every result can be reused."""
@@ -35,10 +45,10 @@ class Machine(ABC):
 
     @abstractmethod
     def command(self, name, script, size, **options):
-        """Pure. Return argv to arrange one execution of 'sh SCRIPT'."""
+        """Pure. Return argv, or a JSON object for submit, to start the supplied script once."""
 
     def submit(self, command):
-        """Ask once and return the exact ticket. Any exception leaves the request open."""
+        """Ask once and return the exact ticket. Only Rejected signals a definite refusal."""
         try:
             done = subprocess.run(command, timeout=60, text=True, capture_output=True)
         except subprocess.TimeoutExpired as exc:
@@ -65,7 +75,7 @@ class Machine(ABC):
 
 
 def ticket(value):
-    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:@/+\-]*", value):
+    if not isinstance(value, str) or not value.isprintable() or not re.fullmatch(r"[^\s-]\S*", value):
         raise Error(f"Expected a single job ID, got {value!r}")
     return value
 
@@ -78,7 +88,10 @@ class Queue:
         self.outcomes = {}
         self.accounting = {}  # possibly stale evidence of life, insufficient for new work
         self.names = {}
+        self.cancel_by_receipt = False  # Some services can cancel known IDs even if their listing failed.
         self.error = None
+        self.recovered = {}
+        self.blocked = None
 
     def _record(self, name, job, state):
         ticket(job)
@@ -96,11 +109,16 @@ class Queue:
         self._record(name, job, state)
         self.outcomes[job] = state
 
+    def conflicts(self, name, job):
+        """A missing label proves nothing. A different label contradicts this receipt."""
+        return (any(job in jobs for other, jobs in self.names.items() if other != name)
+                or bool(self.names.get(name, set()) - {job}))
+
     def recover(self, batch, name, *, confirm):
         matches = self.names.get(name, ())
         if len(matches) == 1:
             job = next(iter(matches))
-            if all(job not in jobs for other, jobs in self.names.items() if other != name):
+            if not self.conflicts(name, job):
                 return job
 
     def active_jobs(self, batch):
@@ -131,19 +149,17 @@ def load(name, expected=None):
     if not directory.is_absolute():
         raise Error("PRAXIC_MACHINES must be an absolute path")
     path = directory / f"{name}.py"
+    from .adapter_process import Client
+
     try:
-        source = path.read_bytes()
-        ref = {"name": name, "sha256": digest(source)}
-        if expected is not None and ref != expected:
-            raise Error(f"Machine {name} changed. Restore {path} with SHA-256 {expected.get('sha256')}")
-        module = ModuleType(name)
-        module.__file__ = str(path)
-        # Execute exactly the bytes checked above, even after a same-size edit within one second.
-        exec(compile(source, str(path), "exec"), module.__dict__)
-        adapter = module.Adapter()
-        if not isinstance(adapter, Machine):
-            raise Error("Adapter must inherit from Machine")
-        return adapter, ref
+        if expected is not None:
+            return Client(path, expected), expected
+        ref = {"name": name, "sha256": digest(path.read_bytes())}
+        client = Client(path, ref)
+        client.slurm_steps = client.call("slurm_steps")
+        if type(client.slurm_steps) is not bool:
+            raise Error("slurm_steps must be a boolean")
+        return client, ref
     except Exception as exc:
         raise Error(f"Cannot load machine {name} from {path}: {exc}") from None
 
@@ -153,14 +169,37 @@ def installed(ref):
     return adapter
 
 
-def poll(ref, selected, *, timeout=60):
+def observe(adapter, selected, timeout, recover, check):
+    """Do any extra accounting queries in the same process as the queue query."""
+    queue = adapter.poll(selected, timeout=timeout)
+    if not isinstance(queue, Queue):
+        raise Error("poll must return a Queue")
+    if queue.error and check:
+        queue.accounting.update(queue.active_jobs(Path(check)))
+    if not queue.error:
+        for name, (batch, confirm) in recover.items():
+            try:
+                queue.recovered[name] = queue.recover(Path(batch), name, confirm=confirm)
+            except Error as exc:
+                if not confirm:
+                    raise
+                queue.blocked = str(exc)
+    return queue
+
+
+def poll(ref, selected, *, timeout=60, recover=None, check=None):
     try:
-        queue = installed(ref).poll(selected, timeout=timeout)
-        if not isinstance(queue, Queue):
-            raise Error("poll must return a Queue")
+        adapter = installed(ref)
+        args = selected, timeout, recover or {}, str(check) if check else None
+        if isinstance(adapter, Machine):
+            queue = observe(adapter, *args)
+        else:
+            queue = adapter.observe(*args)
     except Exception as exc:
         queue = Queue()
         queue.error = f"Cannot check {ref['name']} jobs: {exc}"
+    if queue.blocked:
+        raise Error(queue.blocked)
     return queue
 
 

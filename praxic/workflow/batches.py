@@ -174,6 +174,8 @@ class Batches:
                     pools[batch.name]["machine"] = view.machine
                 if view.conflicts:
                     pools[batch.name]["worker_conflicts"] = list(view.conflicts.values())
+                if view.doubts:
+                    pools[batch.name]["warnings"] = view.doubts
                 if remote:
                     pools[batch.name]["remote_host"] = view.owner["host"]
                 elif view.problem or view.pending:
@@ -351,7 +353,7 @@ class Batches:
             if known:
                 raise Error(f"{exc}. Already submitted {', '.join(known)}. "
                             f"Run praxic collect {batch.name}") from None
-            if not isinstance(exc, submission.Rejected):
+            if not isinstance(exc, machines.Rejected):
                 raise
             # A definite refusal of the first request ends the entire allocation.
             # Keep the report and deliver the error now, before anyone else collects it.
@@ -383,27 +385,29 @@ class Batches:
             damage = f"Cannot read the manifest ({exc})"
         else:
             damage = None
+        if batch.exists():
+            engine.cancel(batch)  # Tell workers before relying on any adapter call.
         view = Pool(batch, manifest, record=record)
         try:
             poll([view], self.state)
         except Error:
             pass  # Stop what we know about. The report says what is unclear.
-        if not view.running:
-            raise Error(f"Pool {name} has ended. Run praxic collect {name}")
-        if batch.exists():
-            engine.cancel(batch)  # Workers also look for this themselves.
+        # A worker may already have seen the marker and exited while we polled.
         if view.submitting:
             raise Error(f"Cancellation marked. Submission in progress, retry praxic cancel {name} after the reply")
         # Multiple live matches for an uncertain name veto confirmation but do
         # not tell us which jobs we own. Only stop identified jobs.
-        jobs = sorted({*view.cancellable, *(view.ids if view.unchecked else ())})
+        if view.unchecked and not view.cancellable:
+            raise Error(f"Cancellation marked for the workers, but {view.unchecked}. Retry praxic cancel {name}")
+        jobs = sorted(view.cancellable)
         if jobs:
             try:
                 machines.cancel(view.machine, jobs)
             except Error as exc:
                 raise Error(f"Cancellation marked for the workers, but {exc}. Retry praxic cancel {name}") from None
         report = {"cancelled": name}
-        if warnings := [w for w in (damage, view.unknown, self._unread_warning({name})) if w]:
+        ended = None if view.running else f"Pool {name} has ended. Run praxic collect {name}"
+        if warnings := [w for w in (damage, ended, view.unknown, *view.doubts, self._unread_warning({name})) if w]:
             report["warnings"] = warnings
         return report
 
@@ -415,7 +419,7 @@ class Batches:
             raise Error("Name the batch whose submission you checked")
         if name is None:
             batches = self._readable()
-            reports = {**self._unread(), **self._collect(bring_in, batches)}
+            reports = {**self._unread(), **self._collect(bring_in, batches, independent=True)}
             if self._issues:  # Only now, so that one damaged pool cannot hold up the others.
                 raise self._interrupted(reports, Error(". ".join(self._issues.values())))
         else:
@@ -579,13 +583,13 @@ class Batches:
             raise Error(f"Another process is still submitting {pool.name}. Retry afterwards")
         ids = set(record.jobs or ())
         selected = machines.requests(pool, record.jobs or (), (record.request or {}).get("name"))
-        queue = machines.poll(record.machine, selected) if record.machine else machines.Queue()
+        queue = machines.poll(record.machine, selected, check=pool) if record.machine else machines.Queue()
         prefix = machines.job_name(pool, 0)
         named = {job for name, jobs in queue.names.items()
                  if name == prefix or name.startswith(prefix + "-") for job in jobs}
         live = queue.live.keys() & (named | ids)
         if queue.error:
-            live |= queue.active_jobs(pool).keys()
+            live |= queue.accounting.keys()
         if live:
             raise Error(f"Pool {pool.name} still has active jobs: {', '.join(sorted(live))}")
         if queue.live.keys() - set().union(*queue.names.values()):
@@ -630,7 +634,7 @@ class Batches:
                 pass  # It is among the issues now.
         return batches
 
-    def _collect(self, bring_in, batches, *, confirm_ended=False, automatic=False):
+    def _collect(self, bring_in, batches, *, confirm_ended=False, automatic=False, independent=False):
         records = self.state.active()
         for batch in batches:
             if automatic and submitting(records[batch.name]):
@@ -639,8 +643,12 @@ class Batches:
         try:
             views = {b: Pool(b, parts[b], parts.departed, records[b.name], confirmed=confirm_ended)
                      for b, parts in batches.items()}
-            poll(views.values(), self.state, collecting=True)
-            for view in views.values():
+            poll(views.values(), self.state, collecting=True, independent=independent)
+            for batch, view in list(views.items()):
+                if independent and view.problem:
+                    self._issues[batch] = view.unknown or view.problem
+                    del views[batch]
+                    continue
                 if automatic and not view.pending:
                     view.require_known()
         except Error as exc:
@@ -651,6 +659,9 @@ class Batches:
                 report = _pool_report(self.state, batch, parts, bring_in, view.running,
                                       release=not view.submitting and not view.unknown)
                 report.update(jobs=view.jobs, job_ids=view.ids, running=view.running)
+                if view.doubts:
+                    for part in _reports(report):
+                        part.setdefault("warnings", []).extend(view.doubts)
                 if view.conflicts:
                     for part in _reports(report):
                         part["worker_conflicts"] = list(view.conflicts.values())

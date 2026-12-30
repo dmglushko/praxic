@@ -5,7 +5,7 @@ import subprocess
 
 from ..store import Error
 from . import machines
-from .submission import Rejected
+from .machines import Rejected
 
 ENDED = {"BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "NODE_FAIL",
           "OUT_OF_MEMORY", "PREEMPTED", "REVOKED", "TIMEOUT"}
@@ -95,7 +95,6 @@ class Slurm(machines.Machine):
     """Shared scheduler commands. Sites can specialize resource flags and diagnostics."""
 
     slurm_steps = True
-    preview_key = "sbatch"
     check_extra = staticmethod(check_extra)
 
     def memory(self, size, extra):
@@ -156,7 +155,7 @@ def active_jobs(batch):
     return {job: state for job, state in states.items() if state.partition(" ")[0] not in ENDED}
 
 
-def _sacct(option, value, *, name=None, timeout=60):
+def _sacct(option, value, *, name=None, timeout=60, labels=None):
     """Keep the full state. A terminal row cannot erase an active one."""
     try:
         listing = _call("sacct", "-nP", "-X", option, value, "-o", "JobIDRaw,JobName,State", timeout=timeout)
@@ -168,6 +167,9 @@ def _sacct(option, value, *, name=None, timeout=60):
         if len(fields) != 3 or not fields[0].isdigit():
             continue
         job, label, state = fields
+        # A reused ID can refer to another Praxic request in accounting too.
+        if labels is not None and label.startswith("praxic-"):
+            labels.setdefault(label, set()).add(job)
         if state and (name is None or name(label)) and (job not in states or states[job].partition(" ")[0] in ENDED):
             states[job] = state
     return states
@@ -178,6 +180,7 @@ class Scheduler(machines.Queue):
 
     def __init__(self, ids, *, timeout=60):
         super().__init__()
+        self.cancel_by_receipt = True
         try:
             listed = _call("squeue", "--me", "--noheader", "--format=%i %T %j", timeout=timeout)
         except (Error, OSError) as exc:
@@ -202,7 +205,7 @@ class Scheduler(machines.Queue):
             elif job == parent:
                 self.outcomes[parent] = state
         if missing:
-            states = _sacct("-j", ",".join(sorted(missing)), timeout=timeout)
+            states = _sacct("-j", ",".join(sorted(missing)), timeout=timeout, labels=self.names)
             for job in missing & states.keys():
                 target = self.outcomes if states[job].partition(" ")[0] in ENDED else self.accounting
                 target[job] = states[job]
@@ -214,7 +217,7 @@ class Scheduler(machines.Queue):
         """Recover exactly one interrupted submission, never guess an ID from its position."""
         matches = self.names.get(name)
         if matches:
-            return next(iter(matches)) if len(matches) == 1 else None
+            return super().recover(batch, name, confirm=confirm)
         date = batch.name[:8]
         found = _sacct("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}", name=name.__eq__)
         if confirm and self.live.keys() & found.keys():

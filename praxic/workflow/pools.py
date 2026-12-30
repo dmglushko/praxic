@@ -4,6 +4,7 @@ import os
 import platform
 import secrets
 from collections import defaultdict
+from contextlib import nullcontext
 from typing import NamedTuple
 
 from ..store import Error
@@ -66,6 +67,9 @@ class Pool:
         self.runner = ""
         self.jobs = {}
         self.cancellable = set()
+        self.other_tickets = set()
+        self.doubts = []
+        self.heartbeats = defaultdict(list)
         self.outcomes = {}
         self.changes = {}  # what a poll found out about the submission
         self.workers = defaultdict(list)
@@ -93,6 +97,8 @@ class Pool:
                     self.problem = "invalid worker slot"
                     slot = 0  # still check for a live local process before recovery
                 self.workers[slot].append(info)
+                if info.get("host") != platform.node() and not info.get("left") and "beat" in info:
+                    self.heartbeats[slot].append(path)
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             self.problem = f"cannot read workers ({exc})"
         self.conflicts = {
@@ -104,6 +110,8 @@ class Pool:
 
     @property
     def requests(self):
+        if not self.known:
+            return {machines.job_name(self.batch, i): None for i in range(len(self.sizes))}
         return machines.requests(self.batch, self.ids, self.pending)
 
     def _processes(self, i, collecting):
@@ -142,13 +150,23 @@ class Pool:
         """A missing ID is a gap unless submission positively stopped before that slot."""
         live = {}
         if scheduler:
+            name = machines.job_name(self.batch, i)
             if job:
+                if job in self.other_tickets or scheduler.conflicts(name, job):
+                    return None, None, f"conflicting ownership of job {job}"
                 live = scheduler.live.get(job, {})
                 self.cancellable.update(live)
+                if scheduler.error and scheduler.cancel_by_receipt:
+                    # Even during a queue outage Slurm accepts a job's original receipt.
+                    self.cancellable.add(job)
             else:
-                # A known live job by name must also veto --confirm-ended.
-                for match in scheduler.names.get(machines.job_name(self.batch, i), ()):
+                # All matches veto confirmation. Only an unambiguous one can be stopped.
+                matches = scheduler.names.get(name, ())
+                for match in matches:
                     live.update(scheduler.live.get(match, {}))
+                    if (len(matches) == 1 and match not in self.other_tickets and match not in self.ids
+                            and not scheduler.conflicts(name, match)):
+                        self.cancellable.update(scheduler.live.get(match, {}))
         self.jobs.update(live)
         queued = next(iter(live.values()), None)
         if job:
@@ -171,12 +189,33 @@ class Pool:
             return queued, "refused " + self.request["reason"], None
         return queued, "not submitted", None
 
+    def _terminal_issue(self, slot, job, terminal, collecting):
+        """Check a terminal report when the worker did not report its own exit."""
+        if any(engine._fresh(path) for path in self.heartbeats[slot]):
+            return f"recent worker heartbeat conflicts with {terminal}"
+        if self.confirmed:
+            return None
+        if not self.workers[slot]:
+            marker = self.batch / f"started-{slot}"
+            if collecting:
+                # A late worker must lose its mkdir even while another slot stays open.
+                if engine.prevent_start(self.batch, slot):
+                    return None
+                if engine._fresh(marker):
+                    return f"worker just claimed slot despite {terminal}"
+            elif not marker.is_dir():
+                return None
+        self.doubts.append(f"Pool {self.batch.name}, slot {slot + 1} has no verified worker exit. "
+                           f"Relying on {self.machine['name']} job {job} reporting {terminal}. "
+                           "Check the job before retrying unfinished work.")
+
     def resolve(self, scheduler=None, *, recover=False, collecting=False):
         if scheduler and scheduler.error:
             self.problem = self.unchecked = scheduler.error
         if recover and scheduler and self.pending and not self.problem and not self.elsewhere:
-            job = scheduler.recover(self.batch, self.pending, confirm=self.confirmed)
-            if job and job not in self.ids:
+            job = scheduler.recovered.get(self.pending)
+            if (job and job not in self.ids and job not in self.other_tickets
+                    and not scheduler.conflicts(self.pending, job)):
                 self.ids.append(job)
                 self.changes["jobs"] = self.ids
                 self.pending = None
@@ -196,12 +235,11 @@ class Pool:
             processes = self._processes(i, collecting)
             if not self.known and (processes["left"] or processes["gone"]):
                 unknown = None  # a slot starts once, and this worker is done
-            # A third-party adapter can be mistaken about a terminal state. Only
-            # independent evidence from the single-use worker can release its slot.
-            if self.external and job and terminal and not (processes["left"] or processes["gone"]):
-                terminal = None
-                if not (queued or processes["here"]):
-                    unknown = "machine reported an end without a verified worker exit"
+            # Silence alone proves nothing. An explicit terminal record counts for
+            # every machine, unless a worker still reports or another source disagrees.
+            if (job and terminal and not (queued or self.problem or unknown or self.jobs.get(job)
+                                          or processes["here"] or processes["left"] or processes["gone"])):
+                unknown = self._terminal_issue(i, job, terminal, collecting)
             decision = _decide(**processes, queued=queued, terminal=terminal, confirmed=self.confirmed,
                                accounting=self.jobs.get(job),
                                polled=scheduler is not None,
@@ -267,7 +305,7 @@ def submitting(record):
     return engine._running(process) is not False
 
 
-def poll(pools, state, *, collecting=False):
+def poll(pools, state, *, collecting=False, independent=False):
     """Check all selected jobs before importing or moving any batch."""
     scheduled = {p for p in pools if not p.owner and not p.submitting
                  and (p.problem or p.ids or p.pending or not p.known)}
@@ -278,13 +316,23 @@ def poll(pools, state, *, collecting=False):
     queues = {}
     for group in groups.values():
         selected = {name: job for pool in group for name, job in pool.requests.items()}
-        queue = machines.poll(group[0].machine, selected)
+        recover = {p.pending: (str(p.batch), p.confirmed) for p in group if p.pending and not p.elsewhere}
+        queue = machines.poll(group[0].machine, selected, recover=recover)
         queues.update(dict.fromkeys(group, queue))
+    records = state.active()
     for pool in pools:
-        pool.resolve(queues.get(pool), recover=True, collecting=collecting)
-        if pool.changes:
-            state.update(pool.batch.name, **pool.changes)
+        # Saving a recovered ticket races the submitter of another pool. Check
+        # and record ownership in one transaction, after all adapter calls.
+        with state.edit() if pool.pending else nullcontext():
+            if pool.pending:
+                records = state.active()
+            if pool.machine:
+                pool.other_tickets = submission.other_tickets(records, pool.machine, pool.batch.name)
+            pool.resolve(queues.get(pool), recover=True, collecting=collecting)
+            if pool.changes:
+                state.update(pool.batch.name, **pool.changes)
+                records[pool.batch.name] = records[pool.batch.name]._replace(**pool.changes)
         if pool.known and pool.sizes and not (pool.submitting or pool.elsewhere or pool.problem):
             submission.announce(pool.batch, pool.ids, pool.request, pool.changes.get("outcomes", pool.saved))
-        if pool.problem and not pool.confirmed:
+        if pool.problem and not (pool.confirmed or independent):
             raise Error(pool.unknown or pool.problem)

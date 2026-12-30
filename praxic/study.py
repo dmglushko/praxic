@@ -957,7 +957,7 @@ class Study(Graph):
                 plan = self._plan_and_reuse(*targets, fresh=fresh)
                 report = {"batch": None, "pool": None, "reused": sorted(plan["reused"]), "jobs": [],
                           "unchanged": plan["unchanged"], **({"warnings": warnings} if warnings else {})}
-                self._warn_gpu_reuse(report, partition, (k for k in plan["goals"] if k in plan["available"]))
+                self._warn_gpu_reuse(report, partition, ref, (k for k in plan["goals"] if k in plan["available"]))
                 if not plan["run"]:
                     return report
                 self.batches.refuse_overlap({op["name"] for op in plan["run"]})
@@ -984,6 +984,7 @@ class Study(Graph):
             raise Error("Name the results to add")
         root, parts, capacity = self.batches.open_pool(pool)
         partition = parts[root].get("partition")
+        machine = parts[root].get("machine")
         with self.edit():
             goals = self._goals(targets)
             upstream = {op["name"] for key in self._upstream(goals) if (op := self.producer(key))}
@@ -994,7 +995,7 @@ class Study(Graph):
             names = [op["name"] for op in plan["run"]]
             report = {"pool": pool, "batch": None, "operations": names,
                       "reused": sorted(plan["reused"]), "unchanged": plan["unchanged"]}
-            self._warn_gpu_reuse(report, partition, (k for k in plan["goals"] if k in plan["available"]))
+            self._warn_gpu_reuse(report, partition, machine, (k for k in plan["goals"] if k in plan["available"]))
             if queued := self.batches.check_add(root, parts, upstream, requested, tasks, twins):
                 return {**report, "batch": queued, "state": "already queued"}
             self._restore_inputs(targets)
@@ -1004,13 +1005,13 @@ class Study(Graph):
         number = parts.next_slot
         folder = engine.addition(root, number)
         self.batches.stage(folder)
-        self._write_batch(plan, commands, partition, folder=folder, addition=True)
+        self._write_batch(plan, commands, partition, folder=folder, addition=True, machine=machine)
         self.batches.add(root, folder, number, names)
         return {**report, "batch": folder.name, "state": "added"}
 
-    def _warn_gpu_reuse(self, report, partition, names):
+    def _warn_gpu_reuse(self, report, partition, machine, names):
         """A queue choice cannot tell us whether two measurements are comparable."""
-        if not partition:
+        if not partition and not machine:
             return
         if isinstance(partition, str):
             partition = [partition]
@@ -1019,12 +1020,20 @@ class Study(Graph):
             run = self.run_of(name)
             if run and run["facts"].get("gpus"):
                 where = run["facts"].get("partition")
-                if where not in partition:
-                    other.setdefault(where or "unknown", []).append(name)
+                origin = run["facts"].get("machine")
+                # A local run inside Slurm may have a partition but no submitted pool.
+                source = origin["name"] if origin else "slurm" if where else "local"
+                across = machine and source != machine["name"]
+                if across or (partition and where not in partition):
+                    label = f"partition {where or 'unknown'}" + (f" on {source}" if across else "")
+                    other.setdefault(label, []).append(name)
         if other:
+            requested = ", ".join(partition or ())
+            if machine:
+                requested = f"{requested} on {machine['name']}" if requested else machine["name"]
             report.setdefault("warnings", []).extend(
-                f"Using GPU results from partition {where} for {', '.join(outputs)}. "
-                f"Requesting {', '.join(partition)} only places new work. For timings, declare the GPU "
+                f"Using GPU results from {where} for {', '.join(outputs)}. "
+                f"Requesting {requested} only places new work. For timings, declare the GPU "
                 "model, slice and repeat as inputs or submit a named result with --fresh."
                 for where, outputs in other.items()
             )
@@ -1089,7 +1098,7 @@ class Study(Graph):
                 elif bound:
                     report["reused"] += bound
                 runs[name] = run, result["outputs"]
-        self._warn_gpu_reuse(report, manifest.get("partition"), report["reused"])
+        self._warn_gpu_reuse(report, manifest.get("partition"), manifest.get("machine"), report["reused"])
         return report
 
     def _bind_all(self, name, run, made):
@@ -1552,7 +1561,8 @@ class Study(Graph):
         running = sorted([*pools, *unreadable])
         steps = [f"praxic collect {name}" for name in self.batches.unreported()]
         remote = {name: info["remote_host"] for name, info in pools.items() if "remote_host" in info}
-        warnings = [warning for info in pools.values() for warning in info.get("worker_conflicts", ())]
+        warnings = [warning for info in pools.values() for key in ("worker_conflicts", "warnings")
+                    for warning in info.get(key, ())]
         if remote:
             warnings.append(f"Remote progress of {', '.join(remote)} may lag. Delayed files or a recent worker "
                             "exit can make queued and running counts inaccurate. Verify on the host running the pool.")

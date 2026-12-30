@@ -1,0 +1,125 @@
+"""Run one call in a separate process with a timeout and the caller's permissions."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+from types import ModuleType
+
+from ..store import Error, digest
+from . import machines
+
+_TIMEOUT = 1.5  # Shorter than the study lock wait. Submission runs outside that lock.
+
+
+class Client:
+    def __init__(self, path, ref):
+        self.path = path
+        self.ref = ref
+
+    def call(self, method, *args):
+        timeout = 65 if method == "submit" else _TIMEOUT
+        source = Path(__file__).resolve().parents[2]
+        payload = json.dumps([str(self.path), self.ref, method, args], allow_nan=False).encode()
+        with subprocess.Popen([sys.executable, "-P", "-m", "praxic.workflow.adapter_process"],
+                              env={**os.environ, "PYTHONPATH": str(source)},
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, start_new_session=True) as process:
+            try:
+                reply, _ = process.communicate(payload, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                raise Error(f"Machine {self.ref['name']} {method} timed out after {timeout} seconds") from None
+        if process.returncode or not reply:
+            raise Error(f"Machine {self.ref['name']} {method} exited without a reply")
+        response = json.loads(reply)
+        if "rejected" in response:
+            raise machines.Rejected(response["rejected"])
+        if "unconfirmed" in response:
+            raise machines.UnconfirmedReply(*response["unconfirmed"])
+        if "error" in response:
+            raise Error(response["error"])
+        return response["result"]
+
+    def check_options(self, options):
+        self.call("check_options", options)
+
+    def memory(self, size, extra):
+        return self.call("memory", size, extra)
+
+    def command(self, name, script, size, **options):
+        return self.call("command", name, str(script), size, options)
+
+    def submit(self, command):
+        return self.call("submit", command)
+
+    def hint(self, request):
+        return self.call("hint", request)
+
+    def observe(self, selected, timeout, recover, check):
+        data = self.call("observe", selected, min(timeout, _TIMEOUT), recover, check)
+        queue = machines.Queue()
+        for key in vars(queue):
+            setattr(queue, key, data[key])
+        queue.names = {name: set(jobs) for name, jobs in queue.names.items()}
+        return queue
+
+    def cancel(self, jobs):
+        self.call("cancel", jobs)
+
+
+def _load(path, ref):
+    try:
+        source = path.read_bytes()
+    except OSError as exc:
+        raise Error(f"Cannot load machine {ref['name']} from {path}: {exc}") from None
+    if digest(source) != ref["sha256"]:
+        raise Error(f"Machine {ref['name']} changed. Restore {path} with SHA-256 {ref['sha256']}")
+    module = ModuleType("_praxic_machine")
+    sys.modules[module.__name__] = module  # Needed by dataclasses with postponed annotations.
+    module.__file__ = str(path)
+    exec(compile(source, str(path), "exec"), module.__dict__)
+    adapter = module.Adapter()
+    if not isinstance(adapter, machines.Machine):
+        raise Error("Adapter must inherit from Machine")
+    return adapter
+
+
+def _invoke(path, ref, method, args):
+    adapter = _load(Path(path), ref)
+    if method == "slurm_steps":
+        return adapter.slurm_steps
+    if method == "command":
+        name, script, size, options = args
+        request = adapter.command(name, Path(script), size, **options)
+        if isinstance(request, dict) and type(adapter).submit is machines.Machine.submit:
+            raise Error("Provide submit(request) to handle a structured request")
+        return request
+    if method == "observe":
+        queue = machines.observe(adapter, *args)
+        return {**{k: getattr(queue, k) for k in vars(machines.Queue())},
+                "names": {name: sorted(ids) for name, ids in queue.names.items()}}
+    return getattr(adapter, method)(*args)
+
+
+def main():
+    # Keep one private reply descriptor. Even a command run by the adapter may print.
+    with os.fdopen(os.dup(1), "w") as reply:
+        os.dup2(2, 1)
+        try:
+            result = _invoke(*json.load(sys.stdin))
+            response = json.dumps({"result": result}, allow_nan=False)
+        except machines.Rejected as exc:
+            response = json.dumps({"rejected": str(exc)})
+        except machines.UnconfirmedReply as exc:
+            response = json.dumps({"unconfirmed": [exc.message, exc.stdout, exc.program]})
+        except BaseException as exc:
+            response = json.dumps({"error": f"{type(exc).__name__}: {exc}" if isinstance(exc, SystemExit)
+                                   else str(exc) or type(exc).__name__})
+        reply.write(response)
+
+
+if __name__ == "__main__":
+    main()

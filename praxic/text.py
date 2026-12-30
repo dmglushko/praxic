@@ -1,6 +1,7 @@
 """Short text for people and agents. ``--json`` prints everything instead."""
 
 import csv
+import json
 import shlex
 from collections import Counter
 
@@ -367,7 +368,8 @@ def submit(r):
         memory = f"{size['memory']} MiB" if size["memory"] is not None else "site memory option"
         yield (f"{size['nodes']} {'node' if size['nodes'] == 1 else 'nodes'} for {size['minutes']} minutes. "
                f"Per node, {size['cores']} cores, {memory}, {size['gpus']} GPUs.")
-        yield shlex.join(job.get("sbatch") or job["command"])
+        command = job.get("sbatch") or job["command"]
+        yield json.dumps(command, ensure_ascii=False, indent=2) if isinstance(command, dict) else shlex.join(command)
 
 
 def _cell(value, *, csv=False):
