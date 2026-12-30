@@ -246,7 +246,7 @@ echo 1
         self.wait_for(lambda: (self.home / "started").exists())
         gpu.terminate()
         self.assertEqual(gpu.wait(10), 0)
-        # The old job is still finishing. PENDING would mean a requeue.
+        # A finishing job cannot take an addition.
         (self.home / "queue").write_text("1 PENDING\n2 COMPLETING\n")
         with self.assertRaisesRegex(Error, "gpus"):
             self.study.add(pool, "o1")
@@ -314,26 +314,22 @@ echo 1
             self.assertEqual(self.study.status()["pools"][pool]["workers"][0]["state"], "working")
             self.assertEqual(self.study.add(pool, "o1")["state"], "added")
 
-    def test_requeue_pending_then_missing_without_collector(self):
+    def test_peer_can_use_a_final_exit_without_polling_for_a_replacement(self):
         self.chain()
         pool = self.study.submit("post", workers=[CPU, GPU])["pool"]
         root = self.study.home / "batches" / pool
         engine.save(root / "workers/old", dict(engine._identity(), id="old", slot=1, left=True))
         cpu = engine.Worker(root, slot=0, cores=1, memory=4096)
-        with patch.object(engine, "LEASE", 0):
-            self.assertEqual(len(cpu._suppliers()), 2)
-            (self.home / "queue").write_text("1 RUNNING\n")
+        with patch("praxic.workflow.slurm._call", side_effect=AssertionError):
             self.assertEqual(len(cpu._suppliers()), 1)
-            (self.home / "queue").write_text("1 RUNNING\n2 PENDING\n")
-            self.assertEqual(len(cpu._suppliers()), 2)
 
     def test_unknown_supplier_without_collector_waits_for_terminal_evidence(self):
         self.chain()
         pool = self.study.submit("post", workers=[CPU, GPU])["pool"]
         root = self.study.home / "batches" / pool
-        cpu = engine.Worker(root, slot=0, cores=1, memory=4096)
         (self.home / "queue").write_text("1 RUNNING\n")
         with patch.object(engine, "LEASE", 0):
+            cpu = engine.Worker(root, slot=0, cores=1, memory=4096)
             self.assertEqual(len(cpu._suppliers()), 2)
             self.script("sacct", "echo '2|gpu|TIMEOUT'")
             self.assertEqual(len(cpu._suppliers()), 1)
@@ -549,16 +545,18 @@ echo 1
         with self.assertRaisesRegex(Error, "GPU job 2 has left"):
             self.study.add(pool, "solve.out")
 
-    def test_restarting_job_can_take_additions(self):
-        self.commands("touch {o}", 3, gpus=1)
+    def test_interrupted_job_cannot_take_additions_while_still_in_queue(self):
+        self.commands("touch {o}", 2, gpus=1)
         pool = self.study.submit("o0", workers=[CPU, GPU])["pool"]
         beat = self.study.home / "batches" / pool / "workers/old"
-        for n, state in enumerate(("REQUEUE_HOLD", "RUNNING"), 1):
-            engine.save(beat, dict(id="old", host="remote", slot=1, beat=1, left=n == 2, reason="interrupted"))
+        engine.save(beat, dict(id="old", host="remote", slot=1, beat=1, left=True, reason="interrupted"))
+        for state in ("REQUEUE_HOLD", "RUNNING"):
             (self.home / "queue").write_text(f"1 RUNNING\n2 {state}\n")
             report = self.study.collect(pool)[pool]
-            self.assertIn("restart", report["waiting"]["w0"])
-            self.assertEqual(self.study.add(pool, f"o{n}")["state"], "added")
+            self.assertTrue(report["running"])
+            self.assertIn("interrupted", report["waiting"]["w0"])
+            with self.assertRaisesRegex(Error, "GPU job 2 has left"):
+                self.study.add(pool, "o1")
 
     def test_lost_logs_are_summarized(self):
         from praxic import text

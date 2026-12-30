@@ -101,11 +101,18 @@ class PoolEnd(SlurmCase):
         self.script("squeue", "")
         self.assertTrue(s.collect(name, confirm_ended=True)[name]["succeeded"])
 
-    def test_requeued_job_with_only_the_first_signoff_visible(self):
+    def test_old_pool_requeued_job_with_only_the_first_signoff_visible(self):
         self.commands("echo 211 > {o}", 1)
         self.script("sbatch", "echo 71")
         pool = self.study.submit(idle_seconds=120)["pool"]
         batch, = self.study.batches.active()
+        # A format 6 pool submitted before Praxic disabled requeue.
+        capacity = json.loads((batch / "capacity.json").read_text())
+        capacity[0].pop("requeue", None)
+        engine.save(batch / "capacity.json", capacity)
+        script = batch / "job.sh"
+        script.write_text("".join(line for line in script.read_text().splitlines(True)
+                                  if not line.startswith("mkdir ")))
 
         def start():
             worker = subprocess.Popen(["sh", batch / "job.sh"], cwd=self.root,
@@ -138,10 +145,31 @@ class PoolEnd(SlurmCase):
                 self.assertIsNone(second.poll())
                 self.assertEqual(answer[pool]["jobs"], {"71": "RUNNING"})
                 self.assertEqual(answer[pool]["workers"][0]["lifetime"], "alive")
+            for response in ("", "exit 1"):
+                self.script("sacct", response)
+                with patch.object(Path, "iterdir", cached):
+                    code, answer = self.collect_cli(batch)
+                self.assertEqual(code, 1)
+                self.assertTrue(batch.exists())
+                self.assertIsNone(second.poll())
+                self.assertEqual(answer[pool]["workers"][0]["lifetime"], "unknown")
         second.terminate()
         self.assertEqual(second.wait(10), 0)
         self.script("sacct", f"echo '71|praxic-{pool}|COMPLETED'")
         self.assertEqual(self.collect_cli(batch)[0], 0)
+
+    def test_job_script_can_start_only_one_worker_even_if_replayed(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "")
+        pool = self.study.submit()["pool"]
+        batch, = self.study.batches.active()
+        script = ["sh", batch / "job.sh"]
+        subprocess.run(script, check=True, timeout=10)
+        again = subprocess.run(script, capture_output=True, timeout=10)
+        self.assertNotEqual(again.returncode, 0)
+        self.assertEqual(len(list(engine._registrations(batch))), 1)
+        self.assertTrue(self.study.collect(pool)[pool]["succeeded"])
 
     def test_job_failure_before_registration_is_visible_in_history(self):
         self.commands("echo ok > {o}", 1)
@@ -176,6 +204,8 @@ class PoolEnd(SlurmCase):
             ("slurm", "left", "", "", "ended"),
             ("slurm", "left", "PENDING", "", "alive"),
             ("slurm", "left", "", "RUNNING", "alive"),
+            ("slurm", "left", "", "RUNNING\n11|name|COMPLETED", "alive"),
+            ("slurm", "left", "RUNNING\n11 COMPLETED", "", "alive"),
             ("slurm", "gone", "", "CONFIGURING", "alive"),
             ("slurm", "here", "", "COMPLETED", "alive"),
             ("mixed", "absent", "", "", "unknown"),
@@ -240,16 +270,22 @@ class PoolEnd(SlurmCase):
                     final = s.collect(batch.name, confirm_ended=True)[batch.name]
                     self.assertTrue(final["succeeded"])
 
-    def test_requeued_id_overrides_a_previous_exit_even_after_a_long_wait(self):
+    def test_older_pool_can_still_have_a_replacement_after_a_long_wait(self):
         self.commands("echo ok > {o}", 1)
         s = self.study
         with patch.object(slurm, "_call", side_effect=["11", "12"]):
             name = s.submit(workers=[{}, {"gpus": 1}])["pool"]
         batch, = s.batches.active()
         engine.work(batch, slot=0, cores=1)
+        capacity = json.loads((batch / "capacity.json").read_text())
+        for size in capacity:
+            del size["requeue"]
+        engine.save(batch / "capacity.json", capacity)
+        engine.save(batch / "ended.json", {"1": "NODE_FAIL"})
         engine.save(batch / "workers/first", dict(id="first", host="remote", slot=1,
                                                   left=True, reason="interrupted"))
         cpu = engine.Worker(batch, slot=0, cores=1)
+        self.assertIn(cpu.capacities[1], cpu._suppliers())
         with patch.object(engine.time, "monotonic", return_value=1000) as clock:
             for state in ("PENDING", "RUNNING"):
                 self.script("squeue", f"echo 12 {state}")
@@ -261,7 +297,7 @@ class PoolEnd(SlurmCase):
                     s.collect(name, confirm_ended=True)
                 clock.return_value += 1200
         self.script("squeue", "")
-        self.script("sacct", "echo '12|worker|COMPLETED'")
+        self.script("sacct", "echo '11|worker|COMPLETED'; echo '12|worker|COMPLETED'")
         self.assertTrue(s.collect(name)[name]["succeeded"])
 
     def test_unseen_job_keeps_work_reserved_until_named_confirmation(self):

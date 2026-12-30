@@ -163,8 +163,10 @@ runs of the same operation.
 
 For Slurm, format 6 publishes a capacity per planned job in `capacity.json`
 before the manifest. This fixes the slot count even if `jobs.json` lags.
-Each job script selects a slot by index. The heartbeat carries that slot,
-so a job can start before its ID arrives. A fit uses cores times ranks,
+New slots record `requeue: false`. Before starting Python the script
+exclusively creates `started-N` for its slot, even if a site overrides
+`--no-requeue`. The heartbeat carries the slot, so a job can start
+before its ID arrives. A fit uses cores times ranks,
 memory and GPUs per node, plus the node count. Submission, additions
 and dispatch use the same test. A local run has one measured capacity.
 
@@ -190,9 +192,10 @@ work. Only known available capacity accepts additions. Status reads files
 only. Collection checks the queue before it can archive all slots together.
 
 In mixed pools the login client remembers terminal Slurm states in
-`ended.json`. Waiting workers check the scheduler after three leases
-without submission progress or on seeing an exit, at most once per lease
-with a five-second timeout per call. A long wait cannot rule out a requeue.
+`ended.json`. Older format 6 slots may restart. Only a fresh terminal
+Slurm state or explicit confirmation settles a submitted job there.
+Waiting workers check the scheduler after three leases, at most once
+per lease with a five-second timeout per call.
 Only login clients register job IDs, resolve lost replies and archive results.
 
 Collection writes the final report, including each addition's own report,

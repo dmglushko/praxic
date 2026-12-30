@@ -101,9 +101,10 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## Running work
 
-- **Batch format 6** records ownership, job sizes and departures. Finish active
-  batches and collect outstanding reports with the version that submitted
-  them before updating. Named archived reports remain readable with `collect ID`.
+- **Before batch format 6**, finish active batches and collect outstanding
+  reports with the submitting version. Earlier format 6 jobs may restart.
+  Collect them in place with a terminal scheduler record. If Slurm forgot
+  the job, verify its end independently before using `--confirm-ended`.
 - **Progress can change during a poll.** A remote claim can look live after a
   worker disappears. Starts and finishes during a scan can make the running
   count exceed the available cores. Use execution logs or scheduler accounting
@@ -119,7 +120,8 @@ limits on CPUs, memory and concurrent jobs per user.
   names. A damaged admission record needs inspection. Keep a copy and
   check both the numbered entry and its addition manifest. Work on
   unrelated named targets while resolving the affected pool.
-- **Open pools can lose their workers.** After a crash or walltime expiry,
+- **Open pools can lose their workers.** Jobs cannot restart. After a
+  crash, preemption or walltime expiry,
   collect the pool and submit the unfinished targets again. Waiting costs
   allocation. NFS can cache a missing file for 30 to 60 seconds. Allow
   time for pickup. Additions have worked on a real Slurm cluster. Try

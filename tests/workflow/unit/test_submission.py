@@ -52,6 +52,16 @@ echo "$id"
             self.assertEqual([arg.replace("<POOL>", sent["pool"]) for arg in request["sbatch"]],
                              ["sbatch", *actual])
             self.assertIn("--memory", request["worker"])
+            self.assertIn("--no-requeue", actual)
+
+    def test_requeue_cannot_be_requested_through_extra(self):
+        self.commands("echo ok > {o}", 1)
+        for flag in ("--requeue", "--requeue=expedite", "--requ"):
+            for options in (dict(extra=[flag]), dict(workers=[{}, dict(extra=[flag])])):
+                for preview in (True, False):
+                    with self.subTest(flag=flag, preview=preview), self.assertRaisesRegex(Error, "requeue"):
+                        self.study.submit(dry_run=preview, **options)
+        self.assertFalse(self.study.batches.active())
 
     def test_preview_does_not_collect_or_bind_an_existing_result(self):
         self.commands("echo {n:value} > {o}", 2)
@@ -439,6 +449,7 @@ echo 61""")
             self.study.submit()
         self.assertCountEqual(engine.batches(self.study.home), batches)
         self.script("squeue", f"echo one >> {self.home}/calls")
+        self.script("sacct", "echo '1|worker|COMPLETED'; echo '2|worker|COMPLETED'")
         with self.assertRaisesRegex(Error, "Earlier work failed"):
             self.study.submit()
         self.assertEqual((self.home / "calls").read_text(), "one\n")

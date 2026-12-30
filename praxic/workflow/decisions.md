@@ -345,6 +345,22 @@ accounting state a veto on archival. Accounting can lag, so keep named
 confirmation for stale records and do not admit work on this evidence
 alone. Revisit if accounting can establish current availability.
 
+### Start each Slurm worker once (2026-12-30)
+
+An old sign-off and an invisible replacement look exactly like a finished
+job when Slurm is silent. Request [`--no-requeue`](https://slurm.schedmd.com/sbatch.html#OPT_no-requeue)
+and refuse conflicting extra flags. The job script claims its slot once
+by exclusive directory creation, so a site override or replay cannot start
+a second worker. No grace period can establish that a replacement is absent.
+For earlier format 6 submissions require a fresh final scheduler state or
+independent confirmation. Keep the existing workers and reports readable.
+
+On a [preempting partition](https://slurm.schedmd.com/preempt.html)
+REQUEUE can now cancel the job. Suspension and resumption still work.
+Other workers can take over, and resubmitting unfinished targets preserves
+completed results. Revisit if losing the allocation's place after a node
+failure or preemption outweighs the cost of tracking each restart.
+
 ### Keep requested idle time for the whole pool (2026-12-29)
 
 The researcher chose to keep the worker-pool promise. Timing each job

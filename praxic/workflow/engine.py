@@ -896,10 +896,8 @@ class Worker(_Queue):
         self.id = secrets.token_hex(8)
         self.me = {"id": self.id, **_identity()}
         self.gone = set()  # only ordered departures are irrevocable
-        self.last_progress = time.monotonic()
-        self.last_ids = None
         self.observed = {}
-        self.next_query = 0
+        self.next_query = time.monotonic() + 3 * LEASE
         self.queued = None
         self.cpu_alternatives = ()
         self.slot = slot
@@ -953,11 +951,10 @@ class Worker(_Queue):
                 if _alive_here(info):
                     active.add(slot)
                 continue
-            workers = self.observed.setdefault(slot, {})
             identity = info["id"]
-            if identity not in workers or workers[identity][0] != info.get("beat"):
-                workers[identity] = info.get("beat"), now
-            if now - workers[identity][1] < 3 * LEASE:
+            if identity not in self.observed or self.observed[identity][0] != info.get("beat"):
+                self.observed[identity] = info.get("beat"), now
+            if now - self.observed[identity][1] < 3 * LEASE:
                 active.add(slot)
         return active
 
@@ -967,12 +964,7 @@ class Worker(_Queue):
 
         view = pools.Pool(self.batch, None, self.gone, capacities=self.capacities)
         now = time.monotonic()
-        if view.ids != self.last_ids:
-            self.last_ids, self.last_progress = view.ids, now
-            self.queued = None
-        # A previous incarnation may have signed off just before a requeue.
-        # Check that exit before giving up, even inside the initial grace.
-        if now >= self.next_query and (now - self.last_progress >= 3 * LEASE or view.exits):
+        if now >= self.next_query:
             self.next_query = now + LEASE
             self.queued = slurm.Scheduler(view.ids, timeout=5)
         view.resolve(self.queued)

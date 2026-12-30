@@ -536,11 +536,6 @@ Remove an entry when it is decided, and add a decision if it needs one.
   when we can record each binding and output port in the same transaction
   as reuse, including imports, with clear retention rules for `clean` and
   missing bytes after `drop`. Until then use `save` before rerunning.
-- **Requeued Slurm workers** (2026-12-30). Multiple registrations can
-  describe the same job ID. An older heartbeat can still mislead progress
-  and admission while the queue lists the job. Consider recording the start
-  of each incarnation when we see real requeues. Until then collect and
-  resubmit unfinished targets.
 - **Wide requests and small additions** (2026-12-30). A steady stream of
   additions can starve a ready two-core command. Reserving idle cores also
   delayed useful work in tests. Pause additions until the wide job starts.

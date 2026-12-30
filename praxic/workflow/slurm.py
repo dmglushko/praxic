@@ -105,6 +105,8 @@ def check_extra(extra):
             raise Error(f"Use cores, gpus, nodes and minutes directly instead of {flag}")
         if flag.startswith("-a") or key in ("--ar", "--arr", "--arra", "--array"):
             raise Error("Slurm job arrays are unsupported. Use --jobs for multiple workers")
+        if key.startswith("--req") and "--requeue".startswith(key):
+            raise Error("Praxic workers use --no-requeue. Collect and resubmit unfinished targets")
         if flag.startswith("-J") or key == "--job-name":
             raise Error("Praxic needs the Slurm job name to recover interrupted submissions")
         if flag.startswith("-p") or key == "--partition":
@@ -238,8 +240,8 @@ def requests(batch, tasks, *, profiles, automatic):
             slot = len(slots)
             name = job_name(batch, slot)
             script = batch / (f"job-{slot}.sh" if slot else "job.sh")
-            command = ["sbatch", "--parsable", *flags, f"--job-name={name}", str(script)]
-            capacities.append({**capacity, "kind": kind})
+            command = ["sbatch", "--parsable", *flags, "--no-requeue", f"--job-name={name}", str(script)]
+            capacities.append({**capacity, "kind": kind, "requeue": False})
             allocation = {**size, "memory": capacity["memory"] or None, "minutes": capacity["minutes"]}
             slots.append({"name": name, "allocation": allocation, "sbatch": command,
                           "worker": [*worker, "--slot", str(slot)]})
@@ -256,8 +258,11 @@ def submit(batch, slots, known):
         capacity = job["allocation"]
         script = Path(job["sbatch"][-1])
         command = shlex.join(job["worker"])
+        # A site can override --no-requeue. Consume the slot before the
+        # worker touches the pool, even when the script is launched twice.
         script.write_text(
-            f"#!/bin/sh\nexport PYTHONPATH={shlex.quote(str(source))}\nexec {command}\n"
+            f"#!/bin/sh\nmkdir {shlex.quote(str(batch / f'started-{slot}'))} || exit 1\n"
+            f"export PYTHONPATH={shlex.quote(str(source))}\nexec {command}\n"
         )
         # Only one request can be in flight. Its slot distinguishes a lost
         # reply from an interruption just after the ID was saved.
@@ -301,42 +306,21 @@ def submit(batch, slots, known):
     return known
 
 
-def _sacct(option, value, timeout=60):
-    """Accounting may lag or be unavailable. Keep the full state for reports."""
+def _sacct(option, value, *, name=None, timeout=60):
+    """Keep the full state. A terminal row cannot erase an active one."""
     try:
         listing = _call("sacct", "-nP", "-X", option, value, "-o", "JobIDRaw,JobName,State", timeout=timeout)
     except (Error, OSError):
-        return
+        return {}
+    states = {}
     for line in listing.splitlines():
         fields = line.split("|")
-        if len(fields) == 3 and fields[0].isdigit():
-            yield fields
-
-
-def _accounting(batch, name):
-    """Try the accounting log for a job that already left the queue."""
-    date = batch.name[:8]
-    start = f"{date[:4]}-{date[4:6]}-{date[6:]}"
-    return {job: state.partition(" ")[0] for job, label, state in _sacct("-S", start) if label == name}
-
-
-def _queue(timeout=60):
-    queue, names, parents = {}, {}, {}
-    listed = _call("squeue", "--me", "--noheader", "--format=%i %T %j", timeout=timeout)
-    for line in listed.splitlines():
-        if line.strip():
-            fields = line.split(None, 2)
-            # Array elements and heterogeneous components belong to
-            # their parent job. Preserve the full ID for scancel.
-            parent = re.split(r"[_+]", fields[0], maxsplit=1)[0]
-            if len(fields) < 2 or not parent.isdigit():
-                raise Error(f"Unexpected reply from squeue: {line!r}")
-            job, state, *name = fields
-            queue[job] = state
-            parents[job] = parent
-            if name:
-                names[job] = name[0]
-    return queue, names, parents
+        if len(fields) != 3 or not fields[0].isdigit():
+            continue
+        job, label, state = fields
+        if state and (name is None or label == name) and (job not in states or states[job].partition(" ")[0] in ENDED):
+            states[job] = state
+    return states
 
 
 class Scheduler:
@@ -346,22 +330,32 @@ class Scheduler:
         self.live, self.outcomes, self.names = {}, {}, {}
         self.error = None
         try:
-            queue, names, parents = _queue(timeout=timeout)
+            listed = _call("squeue", "--me", "--noheader", "--format=%i %T %j", timeout=timeout)
         except (Error, OSError) as exc:
             self.error = str(exc)
             return
-        for job, state in queue.items():
-            parent = parents[job]
-            if job in names:
-                self.names.setdefault(names[job], set()).add(parent)
+        missing = set(ids)
+        for line in listed.splitlines():
+            if not line.strip():
+                continue
+            fields = line.split(None, 2)
+            # Array elements and heterogeneous components belong to
+            # their parent job. Preserve the full ID for scancel.
+            parent = re.split(r"[_+]", fields[0], maxsplit=1)[0]
+            if len(fields) < 2 or not parent.isdigit():
+                self.error = f"Unexpected reply from squeue: {line!r}"
+                return
+            job, state, *name = fields
+            missing.discard(parent)
+            if name:
+                self.names.setdefault(name[0], set()).add(parent)
             if state not in ENDED:
                 self.live.setdefault(parent, {})[job] = state
             elif job == parent:
                 self.outcomes[parent] = state
-        missing = set(ids) - set(parents.values())
         if missing:
-            self.outcomes.update({job: state for job, _, state in _sacct("-j", ",".join(sorted(missing)), timeout)
-                                  if job in missing})
+            states = _sacct("-j", ",".join(sorted(missing)), timeout=timeout)
+            self.outcomes.update({job: states[job] for job in missing & states.keys()})
 
     def recover(self, batch, name, *, confirm):
         """Recover exactly one interrupted submission, never guess an ID from its position."""
@@ -370,8 +364,11 @@ class Scheduler:
         matches = self.names.get(name)
         if matches:
             return next(iter(matches)) if len(matches) == 1 else None
-        found = _accounting(batch, name)
-        if len(found) == 1 and (confirm or next(iter(found.values())) in ENDED):
+        date = batch.name[:8]
+        found = _sacct("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}", name=name)
+        if confirm and self.live.keys() & found.keys():
+            raise Error(f"Batch {batch.name} still has active jobs matching {name}")
+        if len(found) == 1 and (confirm or next(iter(found.values())).partition(" ")[0] in ENDED):
             self.outcomes.update(found)
             return next(iter(found))
 
@@ -392,7 +389,7 @@ def waiting(manifest, operations, rows):
         fits = [row for row in rows if not engine.missing(need, row)]
         if any(row["state"] == "working" for row in fits):
             continue
-        starting = [r for r in fits if r["state"].startswith("restarting") or r["state"] in {
+        starting = [r for r in fits if r["state"] in {
             "PENDING", "RUNNING", "REQUEUED", "REQUEUE_HOLD", "CONFIGURING", "awaiting worker", "submitting"}]
         if starting:
             kinds = ", ".join(dict.fromkeys(str(r["kind"]) for r in starting))

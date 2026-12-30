@@ -166,6 +166,22 @@ class Polling(SlurmCase):
         self.assertEqual(report["job_ids"], ["92"])
         self.assertNotIn("unconfirmed", report)
 
+    def test_confirm_ended_needs_a_queue_reply_and_no_live_candidate(self):
+        self.commands("true > {o}", 1)
+        self.script("sbatch", "exit 1")
+        with self.assertRaisesRegex(Error, "uncertain"):
+            self.study.submit()
+        batch, = self.study.status()["running"]
+        self.script("squeue", "echo offline >&2; exit 1")
+        with self.assertRaisesRegex(Error, "offline"):
+            self.study.collect(batch, confirm_ended=True)
+        self.script("squeue", "echo 11 RUNNING")
+        self.script("sacct", f"echo '11|praxic-{batch}|RUNNING'; echo '12|praxic-{batch}|FAILED'")
+        with self.assertRaisesRegex(Error, "still has active"):
+            self.study.collect(batch, confirm_ended=True)
+        self.script("squeue", "")
+        self.assertTrue(self.study.collect(batch, confirm_ended=True)[batch]["confirmed_ended"])
+
     def test_named_work_warns_once_per_call_without_acknowledging_other_failures(self):
         self.commands("test {n:value} -gt 1 || exit 1; echo ok > {o}", 4)
         bad = [self.study._batch(self.study._plan(t)) for t in ("o0", "o1")]

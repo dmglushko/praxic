@@ -297,7 +297,8 @@ Real submission collects first and may skip or refuse work. It reserves
 operations before calling Slurm. Save the ID for `praxic --json collect POOL`.
 Workers stop one minute before walltime. Spares stay for compatible work
 in case another worker dies, at the cost of the allocation. Three vanished
-workers fail an operation. Clean stops do not count.
+workers fail an operation. Clean stops do not count. Jobs use `--no-requeue`.
+After preemption or node failure, collect and resubmit unfinished targets.
 
 - `collect POOL` reports `succeeded: true` only once workers have stopped and
   **all operations, including additions**, succeeded. Slurm's `COMPLETED`
@@ -325,8 +326,9 @@ workers fail an operation. Clean stops do not count.
   even inside an allocation. Elsewhere use `status` or
   `praxic.open_study(".", read_only=True)`. Remote progress can lag.
 - `running: true` includes workers whose end is unknown. Check `warnings`
-  and Slurm `workers[].lifetime`. Retry after delayed files appear. An empty
-  queue alone cannot establish that a job ended. Only after independently
+  and Slurm `workers[].lifetime`. Each job needs a terminal scheduler state
+  or a single-use worker exit. A live process or active scheduler state
+  keeps the pool open. Only after independently
   verifying **every** worker stopped, use `collect POOL --confirm-ended`.
   It can archive a live pool if its workers are invisible.
 - By default each job requests one task per node with enough cores, GPUs, and host memory
@@ -478,7 +480,9 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
 
 ## Hand over and combine
 
-Before copying or upgrading to batch format 6, stop new work and edits in
+Earlier format 6 pools work in place. Their jobs could restart, so an exit
+alone is insufficient. Collect with a final scheduler state.
+Before copying or upgrading **from an older format**, stop new work and edits in
 every study, including nested ones. Keep both versions installed separately.
 
 1. On the original host, use the submitting version. Save `--json status`

@@ -28,13 +28,8 @@ def _decide(*, here, queued, accounting, terminal, left, gone, confirmed, unknow
             return Slot("alive", "departed")
         if here:
             return Slot("alive", "working", True)
-        if left in ("finished", "walltime"):
-            return Slot("alive", left)
-        if (left or gone or present) and (queued in ("PENDING", "REQUEUED", "REQUEUE_HOLD", "CONFIGURING")
-                                         or (queued == "RUNNING" and not present)):
-            return Slot("alive", f"restarting ({queued})", True)
-        if left:
-            return Slot("alive", left)
+        if left or gone:
+            return Slot("alive", left or "worker exited")
         return Slot("alive", "working" if present else queued, True)
     if confirmed:
         return Slot("ended", terminal or left or "confirmed ended")
@@ -131,13 +126,8 @@ class Pool:
         self.problem = f"unreadable {name}"
         return kind()
 
-    @property
-    def exits(self):
-        return any(info.get("left") for i, workers in self.workers.items() if i not in self.departed
-                   for info in workers)
-
     def _processes(self, i, collecting):
-        """Check every registration. An older exit cannot overrule a replacement."""
+        """A process exit is final only when the slot cannot be reused."""
         here = present = gone = False
         left = None
         for info in self.workers[i]:
@@ -164,7 +154,13 @@ class Pool:
                 here = True
             else:
                 gone = True
-        return dict(here=here, present=present, left=None if present else left, gone=gone and not present)
+        if present or (self.owner is None and not self._single_use(i)):
+            left, gone = None, False
+        return dict(here=here, present=present, left=left, gone=gone)
+
+    def _single_use(self, i):
+        # Older format 6 submissions allowed multiple workers under one ID.
+        return i < len(self.sizes) and self.sizes[i].get("requeue") is False
 
     def _job(self, i, job, scheduler):
         """A missing ID is a gap unless submission positively stopped before that slot."""
@@ -183,7 +179,7 @@ class Pool:
             if state and state.partition(" ")[0] not in slurm.ENDED:
                 self.jobs[job] = state
                 return queued, None, None
-            terminal = state or self.saved.get(str(i))
+            terminal = state or (self.saved.get(str(i)) if self._single_use(i) else None)
             if isinstance(terminal, str) and terminal.partition(" ")[0] in slurm.ENDED:
                 return queued, terminal, None
             return queued, None, None
@@ -199,6 +195,8 @@ class Pool:
 
     def resolve(self, scheduler=None, *, write=False, collecting=False):
         if scheduler and scheduler.error:
+            if self.confirmed:
+                raise Error(scheduler.error)
             self.problem = scheduler.error
         if scheduler and self.pending and write and not self.problem:
             job = scheduler.recover(self.batch, self.pending, confirm=self.confirmed)
