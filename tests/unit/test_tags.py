@@ -547,11 +547,57 @@ class Accounting(AccessCase):
         s = self.study
         for args in (("save", "out"), ("save", "out", "--check"), ("save", "new"), ("save", "out", "-s", "current")):
             with self.subTest(args=args):
-                self.assertRegex(self.cli(*args, code=2), "'score' and 'score.txt' would both be.*hides 'score' .old.")
+                self.assertRegex(self.cli(*args, code=2), "'score.txt' and 'score' would both be.*hides 'score' .old.*score.txt=FILE")
         self.assertEqual((self.root / "out/score.txt").read_text(), "1")
         self.assertFalse((self.root / "new").exists())
-        s.save("out", {"score": "score.txt", "score.txt": "two.txt"})
+        # The way out that the message gives, and a condition without a clash.
+        self.cli("save", "out", "score.txt=two.txt", "score=score.txt")
+        self.assertEqual((self.root / "out/two.txt").read_text(), "2")
         self.assertEqual(s.save("out", select="current and not old and not name:score.txt")["differ"], [])
+
+    def test_a_condition_cannot_replace_the_file_of_a_hidden_result_that_it_misses(self):
+        self.clash()
+        s = self.study
+        s.tag("publish", "score.txt")
+        self.write("f", "3")  # the hidden score is stale, so "current" does not match it
+        for select in ("current", "publish", "not hidden", "name:score.txt"):
+            for more in ((), ("--check",), ("--include-hidden",)):
+                with self.subTest(select=select, more=more):
+                    self.assertIn("would both be", self.cli("save", "out", "-s", select, *more, code=2))
+        self.assertEqual((self.root / "out/score.txt").read_text(), "1")
+        self.assertEqual(s.save("out", select="current and not publish")["selected"], 2)
+
+    def test_a_save_passes_its_own_check_whichever_result_is_hidden(self):
+        self.clash()
+        s = self.study
+        for hidden, refused in (((), True), (("score",), True), (("score.txt",), True), (("score", "score.txt"), False)):
+            with self.subTest(hidden=hidden):
+                s.untag("old", "score", "score.txt")
+                if hidden:
+                    s.tag("old", *hidden)
+                self.cli("save", "out", code=2 if refused else 0)
+                self.cli("save", "out", "--check", code=2 if refused else 0)
+        self.assertEqual((self.root / "out/score.txt").read_text(), "1")
+        report = s.save("out", check=True)  # the file is of score, whatever comes first
+        self.assertEqual((report["not_checked"], "score" in report["files"]), (["score.txt"], True))
+        self.write("out/score.txt", "damaged")
+        self.assertEqual(len(self.report("save", "out", "--check", code=1)["differ"]), 1)
+        s.remove_tag("old")
+        s.use("copy", name="c", inputs={"x": "two"}, outputs={"o": "plain"})
+        s.run()
+        self.cli("save", "fresh")
+        self.assertEqual(len(self.report("save", "fresh", "--check")["files"]), 4)
+
+    def test_a_check_that_compares_no_file_is_no_success(self):
+        s = self.study
+        s.tag("final", "f")
+        self.cli("save", "out", "-s", "final")
+        text = self.cli("save", "out", "--check", "-s", "final", code=1)
+        self.assertIn("not stored results: f\nNo file was checked.", text)
+        self.assertTrue(self.report("save", "out", "--check", "-s", "withdrawn", code=1)["nothing_checked"])
+        s.tag("final", "figure")
+        s.save("out", select="final")
+        self.assertEqual(self.report("save", "out", "--check", "-s", "final")["not_stored_results"], ["f"])
 
     def test_text_says_what_it_found_in_hidden_matches(self):
         s = self.study
@@ -564,7 +610,7 @@ class Accounting(AccessCase):
         self.assertIn("Everything that matches is hidden by a tag", text)
         self.assertNotIn("Nothing matches", text)
         (self.root / "out/mesh").unlink()
-        self.assertIn("so not checked: mesh", self.cli("save", "out", "--check", "-s", "chosen"))
+        self.assertIn("so not checked: mesh", self.cli("save", "out", "--check", "-s", "chosen", code=1))
         self.assertIn("All results are up to date", self.cli("check", "-s", "chosen"))
         self.assertIn("Everything that matches is hidden", self.cli("list", "-s", "chosen"))
         self.write("f", "2")

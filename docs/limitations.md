@@ -280,7 +280,9 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Removing an operation leaves the values given inside it**, such as `solve-17.panels`. They
   show up in views again even if a hidden tag was on the results. Remove them by name.
 - **Notes on imported tags do not follow the other study.** The first one is kept, so that your own is
-  never replaced. Use `tag base/TAG --about` to change it.
+  never replaced. Use `tag base/TAG --about` to change it. If you clear it, the next import brings theirs.
+- **A result whose copy you dropped still counts as stored** in `save` and `drop`. Saving it fails, and
+  dropping it again frees nothing. Run it again first.
 - **An imported tag comes back.** If you take one off, the next import puts it on again while the
   other study has it. Change it there, or use a tag of your own.
 - **A missing copy of a hidden result does not fail `save --check`.** A plain `save` does not write

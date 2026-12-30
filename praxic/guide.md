@@ -270,9 +270,13 @@ means the same in all of them. Give it as one text, quoted if it has spaces.
 - `remove` refuses to take hidden data along that you did not ask for.
 - `save --check` also compares files of hidden results that are in the folder.
   `not_checked` lists those without a file, since a plain `save` does not write them.
-  Both refuse if a hidden result and a visible one would be the same file.
+  If hidden results share a file name, the file counts for the one it matches.
+- `save` without names, also with a condition, refuses if a result would be the same file as
+  a hidden one, even one that the condition does not match. Then name what to
+  save and give it another file: `save out sample.csv=other.csv`.
 - `save` and `drop` with a condition take only stored results. `not_stored_results`
   lists what else matches, such as source files, claims and results that never ran.
+  `save --check` with a condition exits `1` if it found no file to check.
 - What `trace` and `affects` find is never shortened. With `-s`, hidden data are left out
   as starting points, and `hidden` says so. `assumptions`, `verify` and `collect` hide nothing.
 

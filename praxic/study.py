@@ -78,9 +78,13 @@ def _check_amount(key, amount):
         raise Error(f"{key} must be a whole number from {least}, not {amount!r}")
 
 
-def _file_name(name):
+def _is_file_name(name):
     path = PurePosixPath(name)
-    if not name or path.is_absolute() or ".." in path.parts or str(path) != name:
+    return bool(name) and not path.is_absolute() and ".." not in path.parts and str(path) == name
+
+
+def _file_name(name):
+    if not _is_file_name(name):
         raise Error(f"Invalid file name {name!r}. Use a relative path without '..'")
     return name
 
@@ -1461,15 +1465,18 @@ class Study(Graph):
         expected SHA-256 of the exported bytes, also when checking.
         A check covers files of hidden results too. ``not_checked`` lists hidden
         results that have no file there, because a plain save leaves them out.
-        Both modes refuse if a hidden result would be the same file as a visible one.
+        Without ``names``, both modes refuse if a saved result would be the same file as
+        a hidden one, also if the condition does not match that one. A check with a
+        condition that finds no file to compare says ``nothing_checked``.
         """
         folder = self.root / folder  # an absolute folder stays as it is
-        aim, others = Aim([]), []
+        aim, others, hidden = Aim([]), [], []
         if names is None or select is not None:
             made = {n for n in self.names() if self.data(n)["run"] and self.data(n)["kind"] == "file"}
             aim = self._only(self._aim(names or (), select, include_hidden, acting=True), made)
             names = [n for n in aim.names if n in made]
-            others = [n for n in aim.names if n not in made]
+            others, chosen = [n for n in aim.names if n not in made], set(names)
+            hidden = [n for n in self.names() if n in made and self._hiding(n) and n not in chosen]
         if not isinstance(names, dict):
             names = {n: None for n in names}
         report = {"folder": str(folder), "files": {}, "digests": {}, "differ": [], "missing": [], "not_current": []}
@@ -1477,9 +1484,6 @@ class Study(Graph):
         todo = {}
         expanded = {n: file for name, file in names.items()
                     for n in (self._results(name) if file is None else [self._result(name)])}
-        chosen, absent = set(expanded), []
-        # A tag must not turn a damaged file into a good one, or let another result replace a file.
-        expanded.update(dict.fromkeys(n for n in aim.hidden if n not in chosen and n in made))
         for name, file in expanded.items():
             row = self.data(name)
             if file is None:
@@ -1490,15 +1494,7 @@ class Study(Graph):
             if key is None:
                 raise Error(f"{name!r} has no bytes to save. Run it first")
             if target in todo:
-                hint = "" if name in chosen else (
-                    f". A tag hides {name!r} ({', '.join(self._hiding(name))}). To save both, give one another file name")
-                raise Error(f"{name!r} and {todo[target][0]!r} would both be the file {file!r}{hint}")
-            if name not in chosen:
-                if not check:
-                    continue
-                if not target.is_file():
-                    absent.append(name)  # a plain save leaves these out, so nobody can tell if one is lost
-                    continue
+                raise Error(f"{name!r} and {todo[target][0]!r} would both be the file {file!r}")
             now = hash_file(target) if target.is_file() else None
             if not check and now != key:
                 # Never lose something that has no copy here.
@@ -1507,6 +1503,28 @@ class Study(Graph):
             todo[target] = name, row, key, now
             report["files"][name] = file
             report["digests"][name] = key
+        # A tag must not let another result replace a file, or turn a damaged file into a good one.
+        rivals, absent, matched = {}, [], set(aim.hidden)
+        for name in hidden:
+            row = self.data(name)
+            file = _with_suffix(name, PurePosixPath(self.own_file_name(row) or "").suffix)
+            if (target := folder / file) in todo:
+                other = todo[target][0]
+                raise Error(f"{other!r} and {name!r} would both be the file {file!r}, and a tag hides {name!r} "
+                            f"({', '.join(self._hiding(name))}). Name what to save and give {other!r} another file: "
+                            f"praxic save {report['folder']} {other}=FILE")
+            if check and name in matched:
+                if _is_file_name(file) and target.is_file():
+                    rivals.setdefault(target, []).append((name, row, self.digest_of(row), file))
+                else:
+                    absent.append(name)  # a plain save leaves these out, so nobody can tell if one is lost
+        for target, found in rivals.items():
+            # Hidden results can share a file name. The file is of the one it matches, if any.
+            now = hash_file(target)
+            name, row, key, file = next((one for one in found if one[2] == now), found[0])
+            absent += [n for n, *_ in found if n != name]
+            todo[target] = name, row, key, now
+            report["files"][name], report["digests"][name] = file, key
         states = self.states([name for name, *_ in todo.values()])
         for target, (name, row, key, now) in todo.items():
             if states[name]["state"] not in FINE:
@@ -1527,6 +1545,8 @@ class Study(Graph):
             report["not_stored_results"] = others
         if absent:
             report["not_checked"] = absent
+        if check and select is not None and not todo:
+            report["nothing_checked"] = True
         return self._mention(report, aim, report["files"])
 
     def show(self, name, *, kind=None):

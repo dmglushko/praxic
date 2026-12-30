@@ -361,7 +361,7 @@ def _unhappy(args, result):
         case "verify":
             return not (result["intact"] and result["complete"])
         case "save":
-            return bool(result["differ"] or result["missing"])
+            return bool(result["differ"] or result["missing"] or result.get("nothing_checked"))
     return False
 
 

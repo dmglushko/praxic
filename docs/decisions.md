@@ -716,7 +716,8 @@ states, in queries, views and actions.
   A tag on the operation itself would need rules for outputs that differ from it.
 - **Hiding shortens lists and never makes a problem look solved.** `check` still fails for a hidden
   problem, and says how many there are. `save --check` still fails for a damaged file. Only a hidden
-  result without a file does not fail it, since a plain `save` leaves hidden results out. Views show hidden data with a problem if something
+  result without a file does not fail it, since a plain `save` leaves hidden results out. For the
+  same reason `save` never lets a result take the file name of a hidden one, whatever the condition. Views show hidden data with a problem if something
   visible rests on them. An input that a claim excuses does not count, as in `affects`.
 - **Showing is not permission.** Actions leave those same data alone and name them. Hidden data
   are touched only if named, asked for by their tag, included with the option, or needed by

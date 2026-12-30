@@ -497,10 +497,13 @@ def save(r):
             yield f"{label}: {', '.join(r['files'][n] for n in r[key])}"
     if others := r.get("not_stored_results"):
         more = f" and {len(others) - _FEW} more" if len(others) > _FEW else ""
-        yield f"Not saved, because they are not stored results: {', '.join(others[:_FEW])}{more}"
+        yield f"Left out, because they are not stored results: {', '.join(others[:_FEW])}{more}"
     if absent := r.get("not_checked"):
         more = f" and {len(absent) - _FEW} more" if len(absent) > _FEW else ""
-        yield f"Hidden and without a file here, so not checked: {', '.join(absent[:_FEW])}{more}"
+        yield f"Hidden and without a file of their own here, so not checked: {', '.join(absent[:_FEW])}{more}"
+    if r.get("nothing_checked"):
+        yield "No file was checked."
+        return
     good = len(r["files"]) - len(r["differ"]) - len(r["missing"])
     yield f"{good} of {len(r['files'])} files in {r['folder']} match the study."
 
