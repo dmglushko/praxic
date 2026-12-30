@@ -9,10 +9,10 @@ import time
 from contextlib import ExitStack, contextmanager
 from functools import wraps
 from graphlib import TopologicalSorter
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from typing import NamedTuple
 
-from . import lean, sweep
+from . import lean, parts, sweep
 from .graph import (
     FINE,
     NOT_RUN,
@@ -27,7 +27,7 @@ from .graph import (
     exact,
     split,
 )
-from .store import Error, argument, digest, dumps, hash_file, report_read_errors
+from .store import Blobs, Error, argument, digest, dumps, hash_file, report_read_errors
 from .workflow import engine, failures, slurm
 from .workflow.batches import Batches, summarize
 
@@ -156,12 +156,13 @@ class Study(Graph):
         "collect", "cancel",
         "status", "check", "trace", "affects", "compare", "assumptions", "show",
         "listing", "table", "names", "operations", "templates", "template_spec", "read", "path",
-        "save", "import_study", "verify", "drop", "clean", "lean_export", "lean_check",
+        "save", "import_study", "extract", "verify", "drop", "clean", "lean_export", "lean_check",
     )
 
     def __init__(self, root, *, create=False, read_only=False):
         super().__init__(root, create=create, read_only=read_only)
         self.batches = Batches(self.home, self.records)
+        self.logs = Blobs(self.home / "logs")  # of runs that were copied from another study
 
     def _check_edit(self):
         if not self.batches.locked:
@@ -238,14 +239,10 @@ class Study(Graph):
                 raise Error(f"{key} takes its amount from an unknown input {amount!r}")
         environment = engine.environment(env)
         with self.edit():
-            for op in self.operations("execute"):
-                if op["does"] != TEMPLATE + name:
-                    continue
-                used = {_slot(ports, p) for p in op["inputs"]}, op["outputs"].keys()
-                if used[0] != ports.keys() or not used[1] <= outputs.keys():
-                    raise Error(f"{op['name']!r} uses other inputs or outputs of {name!r}. "
-                                "Use a new template name and new output names to keep the existing results. "
-                                "If you set --name, choose a new operation name too.")
+            for op in self._other_ports(TEMPLATE + name, ports, outputs):
+                raise Error(f"{op['name']!r} uses other inputs or outputs of {name!r}. "
+                            "Use a new template name and new output names to keep the existing results. "
+                            "If you set --name, choose a new operation name too.")
             spec = {"argv": argv, "inputs": ports, "files": files, "outputs": outputs, "resources": resources}
             if environment:
                 spec["env"] = environment
@@ -254,6 +251,21 @@ class Study(Graph):
                                   about=about)
             self._drop_rules(TEMPLATE + name, ports, outputs)
         return name
+
+    def _other_ports(self, template, ports, outputs):
+        """The operations that do not fit a template with these inputs and outputs."""
+        for op in self.operations("execute"):
+            if op["does"] == template and ({_slot(ports, p) for p in op["inputs"]} != ports.keys()
+                                           or not op["outputs"].keys() <= outputs.keys()):
+                yield op
+
+    def _require_ports(self, template, *, except_for):
+        """An import can change a template that operations from an earlier import still use."""
+        spec = self._spec(self.records.data[template])
+        for op in self._other_ports(template, spec["inputs"], spec["outputs"]):
+            if op["name"] not in except_for:
+                raise Error(f"{op['name']!r} is no longer there, and the changed template "
+                            f"{template.removeprefix(TEMPLATE)!r} does not fit it. Remove it here first")
 
     @staticmethod
     def _parameters(argv, outputs, old):
@@ -1136,93 +1148,23 @@ class Study(Graph):
         """Copy another study into this graph, with ``prefix/`` before every name.
 
         Results, claims and maps keep their meaning, so a withdrawal there or
-        here reaches everything that rests on it. Files stay where they are.
-        Import again after the other study changed.
+        here reaches everything that rests on it. Logs come along. Files stay
+        where they are. Import again after the other study changed.
         """
-        check_name(prefix)
-        if self.read_only:
-            raise Error("This study was opened read-only")
-        self.batches.check_host()
-        source = Path(folder) if Path(folder).is_absolute() else self.root / folder
-        with Study(source, read_only=True) as other, other.looking():
-            if other.root == self.root:
-                raise Error("A study cannot import itself")
-            if other.batches.active():
-                raise Error(f"{other.root} has unfinished batches. Collect them there first")
-            rows = list(other.records.data.values())
-            runs = {r["name"]: run for r in rows if (run := other.run_of(r["name"]))}
-            lacking = set()
-            copies = {r["content"] for r in rows if r["content"]}
-            for run in runs.values():
-                copies |= {split(k)[0] for k in (*run["inputs"].values(), *run["outputs"].values())}
-            for key in copies:
-                if not self.blobs.has(key):
-                    if not other.blobs.has(key):
-                        lacking.add(key)
-                    elif self.blobs.put_file(other.blobs.path(key)) != key:
-                        raise Error(f"A stored copy in {other.root} is damaged. Run praxic verify there")
-            with self.edit():
-                names = self._import_graph(other, prefix, rows, runs)
-        old = [n for n in self.names() if n.startswith(f"{prefix}/") and n not in names]
-        return {"imported": prefix, "data": len(names), "copies_missing_there": len(lacking),
-                "no_longer_there": sorted(old)}
+        return parts.bring(self, folder, prefix)
 
-    def _import_graph(self, other, prefix, rows, runs):
-        def renamed(name):
-            if name.startswith(TEMPLATE):
-                return f"{TEMPLATE}{prefix}/{name.removeprefix(TEMPLATE)}"
-            return f"{prefix}/{name}"
+    def extract(self, folder, names=None):
+        """Write some results, with everything they rest on, as a study of their own.
 
-        def copied(run):
-            """The same operation that happened there, as one that happened here."""
-            facts = run["facts"]
-            if "project" in facts:  # its proofs are checked there, not here
-                facts = {**facts, "project": f"{prefix}: {facts['project']}", "imported": str(other.root)}
-            content = [run["recipe"], run["inputs"], run["outputs"], facts]
-            return self.record(*content, origin=f"import {digest(dumps([*content, run['finished']]))}",
-                               finished=run["finished"])
+        ``names`` lists data or operations. Leave it out to take the whole study.
+        ``folder`` must be new. A relative one starts at the study directory.
+        Names and relative paths stay the same, and files from outside the study
+        go under ``outside/``. This study does not change.
 
-        for row in rows:
-            name = renamed(row["name"])
-            if row["kind"] == "template":
-                # Removed ones too, but only for good once their operations are here.
-                spec = {k: v for k, v in other._spec(row).items() if k not in ("recipe", "deleted")}
-                self.records.put_data(name, kind="template", command=json.dumps(spec),
-                                      about=row["about"])
-                continue
-            if row["path"]:
-                path = Path(row["path"])
-                path = self._stored(other.root / path, path.is_absolute())
-                self._put(name, "file", path=path, about=row["about"])
-            elif not row["content"]:
-                if self._find(name) is None:
-                    self._put(name, "file")
-            else:
-                self._put(name, row["kind"], content=row["content"], lean=row["lean"], about=row["about"])
-            if row["withdrawn"]:
-                self.records.put_data(name, withdrawn=row["withdrawn"])
-        ops = {}
-        for op in other.operations():
-            inputs, outputs = ({p: renamed(d) for p, d in op[k].items()} for k in ("inputs", "outputs"))
-            # Later judgments of the claim look for this name.
-            ops[op["name"]] = f"judge:{outputs['claim']}" if op["kind"] == "judgment" else renamed(op["name"])
-            does = renamed(op["does"]) if op["kind"] == "execute" else op["does"]
-            self._connect(ops[op["name"]], does, inputs, outputs, inline=op.get("inline", ()))
-        for row in rows:
-            if row["kind"] == "template":
-                self.records.put_data(renamed(row["name"]), command=row["command"])
-        owners = {**ops, **{r["name"]: renamed(r["name"]) for r in rows if r["kind"] == "template"}}
-        for there, here in owners.items():
-            for one in self.records.rules_of(here):
-                self.records.drop_rule(one["id"])
-            for one in other.records.rules_of(there):
-                self.records.put_rule(**{**one, "id": None, "owner": here, "claim": one["claim"] and renamed(one["claim"]),
-                                         "given": {p: renamed(d) for p, d in one["given"].items()}})
-        for name, run in runs.items():
-            self.bind(renamed(name), copied(run), {p: renamed(c) for p, c in run["because"].items()})
-        names = {renamed(r["name"]) for r in rows if r["kind"] != "template"}
-        self._require_acyclic(names)
-        return names
+        The report has ``not_current`` for the results you named, and what
+        ``verify`` says in the new study about anything missing.
+        """
+        return parts.extract(self, folder, names)
 
     # Looking at results --------------------------------------------------------
 
@@ -1517,12 +1459,25 @@ class Study(Graph):
                     "inputs": {p: self._show_digest(d) for p, d in digests.items()},
                     "input_digests": digests,
                     **({"argv": None} if op["kind"] == "execute" else {}),
-                    **run["facts"],
+                    **{k: v for k, v in run["facts"].items() if k != "log_copy"},
+                    **({} if op["kind"] != "execute" else {"log": os.path.relpath(log, self.root)}
+                       if (log := self.log_of(run)) else {"log_unavailable": True}),
                     "finished": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(run["finished"])),
                     **({"reused_despite": differs} if differs else {}),
                 }
                 result["bytes_available"] = self.blobs.has(run["digest"])
         return result
+
+    def log_of(self, run):
+        """The log of a command that ran, or None if it is lost."""
+        if key := run["facts"].get("log_copy"):
+            path = self.logs.path(key)
+            return path if path.is_file() else None
+        file, origin = run["facts"].get("log_file"), run["origin"]
+        if not (file and origin):
+            return None
+        batch = origin.removeprefix("run ").partition("/")[0]
+        return failures.log(self.home, failures.place(batch), file)
 
     def _show_work(self, result, op, names, links=None):
         state = {"reasons": result.get("reasons", [])}
@@ -1595,6 +1550,7 @@ class Study(Graph):
                      "templates": len(self.templates())},
             "running": running, "pools": pools, "operations": progress.operations, "unreadable": unreadable,
             "check": check, "unsupported_claims": bare, "next": steps,
+            **({"part": note} if (note := parts.read_note(self)) else {}),
             **({"warnings": warnings} if warnings else {}),
         }
 
@@ -1639,8 +1595,13 @@ class Study(Graph):
                 "same_content": None if None in keys else keys[0] == keys[1]}
 
     def verify(self):
-        """Check stored digests and the presence of declared source files."""
-        copies = {r["content"]: name for name, r in self.records.data.items() if r["content"]}
+        """Check stored digests and the presence of declared source files.
+
+        ``complete`` is about these two. Lost logs and commands, programs that are
+        installed on the machine and proofs that cannot be checked again here are
+        listed on their own.
+        """
+        copies = self._stored_copies()
         sources, missing = {}, {}
         for name in self.names():
             path = self.data(name)["path"]
@@ -1648,10 +1609,6 @@ class Study(Graph):
                 sources[name] = path
                 if not (self.root / path).is_file():
                     missing[name] = path
-            if run := self.run_of(name):
-                copies.setdefault(run["digest"], name)
-                for port, ref in run["inputs"].items():
-                    copies.setdefault(split(ref)[0], f"{port} of {name}")
         damaged, deleted = [], []
         for key, name in copies.items():
             path = self.blobs.path(key)
@@ -1661,7 +1618,17 @@ class Study(Graph):
                 damaged.append({"data": name, "copy": str(path)})
         return {"intact": not damaged, "complete": not deleted and not missing,
                 "checked": len(copies) - len(deleted), "damaged": damaged, "deleted": deleted,
-                "sources": sources, "missing_sources": missing}
+                "sources": sources, "missing_sources": missing, **parts.gaps(self)}
+
+    def _stored_copies(self):
+        """{digest: what it is}, for all bytes that the results rest on."""
+        copies = {r["content"]: name for name, r in self.records.data.items() if r["content"]}
+        for name in self.names():
+            if run := self.run_of(name):
+                copies.setdefault(run["digest"], name)
+                for port, ref in run["inputs"].items():
+                    copies.setdefault(split(ref)[0], f"{port} of {name}")
+        return copies
 
     def _ignored_differences(self, key, run):
         """Where a reused result came from other inputs than the graph asks for."""
@@ -1720,9 +1687,13 @@ class Study(Graph):
             for name in self.names():
                 if run := self.run_of(name):
                     keep |= {split(k)[0] for k in (*run["inputs"].values(), *run["outputs"].values())}
+            logs = {run["facts"].get("log_copy") for name in self.names() if (run := self.run_of(name))}
+            for entry in self.batches.state.failures().values():
+                logs |= set(entry.get("copies", {}).values())
             freed = 0
-            for path in self.blobs.directory.glob("*"):
-                if path.name not in keep and not _being_written(path):
+            for path in (*self.blobs.directory.glob("*"), *self.logs.directory.glob("*")):
+                used = keep if path.parent == self.blobs.directory else logs
+                if path.name not in used and not _being_written(path):
                     freed += path.stat().st_size
                     path.unlink()
         return {"runs": runs, "bytes": freed}

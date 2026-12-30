@@ -25,6 +25,7 @@ CHECKER = "lean-is-sound"
 STANDARD = {"propext", "Classical.choice", "Quot.sound"}
 _HEADER = "-- praxic export "
 _ALIAS = re.compile(r"[A-Za-z][A-Za-z0-9_']*")
+_SETUP = ("lakefile.lean", "lakefile.toml", "lake-manifest.json", "lean-toolchain")
 _INSPECT = Path(__file__).with_name("Inspect.lean")
 
 
@@ -221,6 +222,44 @@ def _sources(folder):
     if not found:
         raise Error(f"No Lean files in {folder}")
     return found
+
+
+def exported(study, project):
+    """The data that ``Praxic.lean`` names now. Without them the project does not compile."""
+    path = _folder(study, project) / f"{MODULE}.lean"
+    spec = _header(path) if path.is_file() else None
+    # A name with a pointer can mean either, see _selected_fields.
+    return [name for source in (spec["names"].values() if spec else ())
+            for name in {source, _split(source)[0]} if study._find(name)]
+
+
+def project_files(study, project):
+    """Files that a check reads besides the sources, which are inputs of each proof."""
+    return [name for name in (f"{MODULE}.lean", *_SETUP) if (_folder(study, project) / name).is_file()]
+
+
+def obstacle(study, op, project):
+    """Why a proof cannot be checked again here, or None. The sources are declared files."""
+    folder = _folder(study, project)
+    if (folder / f"{MODULE}.lean").is_file():
+        return None
+    for row in study.inputs(op).values():
+        path = study.root / row["path"] if row["path"] else None
+        if path and path.is_relative_to(folder) and path.is_file() and MODULE in _imports(path.read_text()):
+            return f"{project}/{MODULE}.lean is missing. Write it again with praxic export"
+    return None
+
+
+def packages(study, facts):
+    """Lake downloads these, so a study only says which ones."""
+    manifest = _folder(study, facts["project"]) / "lake-manifest.json"
+    if "imported" in facts or not manifest.is_file():
+        return None
+    try:
+        names = [p["name"] for p in json.loads(manifest.read_bytes())["packages"]]
+    except (ValueError, KeyError, TypeError):
+        names = ["see lake-manifest.json"]
+    return f"Lean packages of {facts['project']}: {', '.join(names)}" if names else None
 
 
 def _imports(text):

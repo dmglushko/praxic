@@ -362,7 +362,7 @@ def _declared(name, does, inputs, outputs):
 
 def _happened(row):
     facts = json.loads(row["happened"])
-    return {"id": row["id"], "recipe": row["does"], "inputs": json.loads(row["inputs"]),
+    return {"id": row["id"], "origin": row["name"], "recipe": row["does"], "inputs": json.loads(row["inputs"]),
             "outputs": json.loads(row["outputs"]), "facts": facts, "finished": facts.pop("finished")}
 
 

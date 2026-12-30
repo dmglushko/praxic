@@ -3,13 +3,15 @@
 import importlib.util
 import os
 import shutil
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import StudyCase
+import praxic
 from praxic import Text
 from praxic.workflow import engine
+from tests.helpers import StudyCase
 from tests.workflow.helpers import SlurmCase
 
 ROD = Path(__file__).resolve().parents[2] / "examples" / "rod"
@@ -419,6 +421,93 @@ class ProofsShowTheirBasis(StudyCase):
             roots = {a["name"] for a in s.trace("safe")["assumptions"]}
             self.assertLessEqual({"model-holds", "limit", "mesh-error.reasoning"}, roots)
             self.assertEqual(s.show("safe")["state"], "current")
+
+
+class PartsStandAlone(StudyCase):
+    """parts-stand-alone"""
+
+    def setUp(self):
+        super().setUp()
+        self.solver(threads=(4, 8, 16))
+        self.write("unrelated.txt", "nothing to do with it")
+        self.study.file("unrelated.txt")
+        self.upper()
+        self.study.run("solution4")
+        self.study.judge("no-threads", "Threads do not matter", evidence=["solution4"], who="Ada",
+                         reasoning="I compared runs")
+        self.study.ignore("threads", template="solve", outputs=["solution"], because="no-threads",
+                          given={"code": "solver.py"})
+        self.study.run()
+        self.study.judge("shouted", "The plot is upper case", evidence=["plot"], who="Ada", reasoning="I looked")
+
+    def take(self, *names, to="part"):
+        """Take a part out, and put the original where nothing can find it."""
+        away = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        report = self.study.extract(away / to, list(names))
+        part = praxic.open_study(report["folder"])
+        self.addCleanup(part.close)
+        return part, report
+
+    def test_a_reviewer_checks_one_conclusion_without_the_original_study(self):
+        s, names = self.study, ("shouted", "plot", "solution8", "timing8", "no-threads", "solution4")
+        s.withdraw("solver.py", "Not reviewed")
+        s.restore("solver.py")
+        answers = {n: (s.trace(n), s.show(n)["state"], s.show(n).get("run", {}).get("argv")) for n in names}
+        log = (self.root / s.show("solution4")["run"]["log"]).read_bytes()
+        part, report = self.take("shouted")
+        s.close()
+        self.root.rename(gone := self.root.with_name(self.root.name + "-gone"))
+        self.addCleanup(gone.rename, self.root)
+
+        self.assertEqual((report["not_current"], report["missing_sources"], report["deleted"], report["missing_logs"]),
+                         ({}, {}, [], []))
+        self.assertTrue(part.verify()["complete"])
+        self.assertTrue(part.check()["current"])
+        self.assertEqual({n: (part.trace(n), part.show(n)["state"], part.show(n).get("run", {}).get("argv"))
+                          for n in names}, answers)
+        self.assertEqual((part.root / part.show("solution4")["run"]["log"]).read_bytes(), log)
+        self.assertFalse({"unrelated.txt", "solution16"} & set(part.names()))
+        self.assertFalse((part.root / "unrelated.txt").exists())
+        self.assertRegex(str(part.verify()["installed_programs"]), "python3")
+
+        # It can go on from there. Only what changes runs again.
+        self.assertEqual(part.run()["ran"], [])
+        self.assertCountEqual(part.run("solution8", fresh=True)["ran"], ["solve8"])
+        (part.root / "matrix.txt").write_text("B")
+        self.assertIn("matrix", str(part.check()["problems"]))
+        part.run("solution4")
+        part.confirm("no-threads", who="Bob")
+        part.run("plot")
+        self.assertEqual(part.read("plot"), b"B BY 4")
+
+    def test_a_part_says_what_is_missing(self):
+        s = self.study
+        s.drop("solution4", "solution8", "solution16")
+        shutil.rmtree(self.root / ".praxic" / "history")
+        (self.root / "matrix.txt").unlink()
+        part, report = self.take("plot")
+        for found in (report, part.verify()):
+            self.assertFalse(found["complete"])
+            self.assertTrue(found["deleted"])
+            self.assertEqual(found["missing_sources"], {"matrix": "matrix.txt"})
+            self.assertIn("plot", found["missing_logs"])
+        self.assertEqual(report["not_current"], {"plot": self.state("plot")})
+        self.assertEqual(part.check()["problems"].keys(), {n for n in s.check()["problems"] if n in part.names()})
+
+    def test_a_newer_version_of_a_part_reaches_a_study_that_has_the_older_one(self):
+        self.study.value("solve8.threads", 9)  # the plot stays current only because of the claim
+        first, _ = self.take("shouted", to="first")
+        mine = praxic.open_study(self.enterContext(tempfile.TemporaryDirectory()), create=True)
+        self.addCleanup(mine.close)
+        mine.import_study(first.root, "review")
+        self.assertTrue(mine.check("review/shouted")["current"])
+        mine.judge("fine", "I agree", evidence=["review/shouted"], who="Bob", reasoning="I checked it")
+        self.study.withdraw("no-threads", "Two runs differ")
+        second, _ = self.take("shouted", to="second")
+        mine.import_study(second.root, "review")
+        self.assertEqual(mine.show("review/no-threads")["state"], "withdrawn")
+        self.assertNotIn(mine.show("fine")["state"], ("current", "assumed"))
+        self.assertEqual(mine.show("review/plot")["state"], self.state("plot"))
 
 
 if __name__ == "__main__":

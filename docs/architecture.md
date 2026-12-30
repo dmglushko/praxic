@@ -8,6 +8,7 @@ promise to the other modules lives next to their code, along with their goals
 | --- | --- |
 | [`graph/`](../praxic/graph/architecture.md) | What was declared, what happened, and what depends on what |
 | `study.py` | Templates, judgments, planning, reuse and import of results |
+| `parts.py` | Copies records between studies: a part as its own study, and imports |
 | `sweep.py` | Matching operations as rows with optional JSON fields |
 | `workflow/engine.py` | Workers, and the files of a batch |
 | `workflow/runner.py` | Launch commands and stop them if their worker dies |
@@ -262,6 +263,22 @@ removes any left by an interrupted probe. A publisher that meets a probe
 removes the empty directory and retries the link. A damaged result
 counts as a failed operation. Import intact results and archive the damaged
 file with the failure report when workers have ended.
+
+## Copying between studies
+
+`parts.py` has one way to copy records, used by `extract` and `import_study`. They differ
+in names, paths and which records they take. `extract` starts at the named data and follows inputs, all outputs
+of each operation, templates, rules with their claims and what those were made for. It
+builds the part in a hidden folder next to the target, compares all states with the
+original, and then renames the folder. It opens the original for reading only.
+
+A copied run is named by the digest of its contents, so it stays one run however
+often and whichever way it arrives. It cannot find its log by batch any more. The log is stored in
+`.praxic/logs` by digest, and the run or failure names it (`log_copy`, `copies`).
+A failure is tied to its new declaration.
+
+`verify` works out what is missing from the records, in any study. `.praxic/part.json`
+has what the records cannot show.
 
 ## Lean
 

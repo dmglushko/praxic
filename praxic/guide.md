@@ -157,7 +157,9 @@ For a single file or one side of a comparison, choose one output.
 Data names take precedence over template names.
 Use explicit data names to drop bytes or withdraw or restore data.
 
-- `praxic verify` checks distinct stored copies and looks for missing sources.
+- `praxic verify` checks distinct stored copies and says what the study does not
+  hold: missing sources, deleted bytes, lost logs, installed programs and proofs
+  that cannot be checked again here. Exit 1 only means that sources or bytes are missing or damaged.
   `praxic check [NAMES...]` counts data names. Exit 0 means all are
   `current` or `assumed` (a claim without support). Exit 1 means at least
   one is missing, withdrawn, unsupported, waiting on inputs, out of date,
@@ -517,6 +519,38 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
 
 ## Hand over and combine
 
+### Give someone a part of a study
+
+```bash
+praxic extract /tmp/review safe        # a claim, a result or an operation, or several
+praxic --root /tmp/review status
+praxic --root /tmp/review verify       # what it lacks
+praxic --root /tmp/review trace safe
+```
+
+The new folder is an ordinary study with the same names. It holds everything `safe`
+rests on: files, programs, runs with their commands and logs, claims, judgments and
+their evidence. The reviewer needs neither your study nor your files, and can change, run
+or judge things there. Your study stays as it is. Without names you get the whole study.
+
+- `praxic extract DIR` starts relative folders at the study, like `save`. The folder must be new.
+- Results can be out of date, failed or never run. The report lists
+  those under `not_current`, and the part gives the same states and reasons.
+  Work still running is noted, but its results are not included.
+- Your files are copied as they are now. If one changed after the run, the part also
+  has the bytes that the run used. Files from outside the study go under `outside/`.
+- An operation brings all its results. A proof brings everything that its `Praxic.lean` exports, since it
+  does not compile without them. Then `praxic prove` works in the part too.
+- Installed programs are named, not copied. Libraries they load are unknown to Praxic.
+- To bring a part into another study, use `praxic import /tmp/review checked`. Keep the
+  folder, because the files stay there. For a newer version, extract to
+  another folder and import that under the same prefix. Changes and withdrawals then reach what you
+  built on it.
+
+In Python: `study.extract("/tmp/review", ["safe"])`.
+
+### Switch to another version of Praxic
+
 **Close and collect every pool with the old version before switching.** A first listing can miss an older pool that has
 no recorded ID. Stop edits and new work in all studies, including nested
 ones. Keep both versions installed separately.
@@ -535,7 +569,9 @@ ones. Keep both versions installed separately.
    switching. Use `collect ID` for old failures. Upgrading does not rebuild
    the failure history used by `check`.
 
-`praxic import upstream base` copies the graph under `base/`. Import again
+### Import a study
+
+`praxic import upstream base` copies the graph under `base/`, with logs and failures. Import again
 to propagate changes and withdrawals. Source files stay in place. To move
 the combined study, preserve paths such as `upstream/inputs/source.py`.
 The imported graph needs no second copy of `upstream/.praxic` for checks.

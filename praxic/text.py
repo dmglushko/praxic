@@ -135,6 +135,9 @@ def _workers(info):
 
 def status(r):
     yield f"{r['study']}: " + ", ".join(f"{n} {k}" for k, n in r["size"].items())
+    if "part" in r:
+        yield from _part(r["part"])
+        yield "  Use praxic verify to see what it lacks"
     yield from _warnings(r)
     for batch, reason in r["unreadable"].items():
         yield f"Batch {batch} is unreadable: {reason}"
@@ -435,6 +438,49 @@ def verify(r):
         yield "Bring back a result with: praxic run NAME"
 
 
+    yield from _gaps(r)
+
+
+def _few(names):
+    return ", ".join(names[:_FEW]) + (f" and {len(names) - _FEW} more" if len(names) > _FEW else "")
+
+
+def _gaps(r):
+    if r["missing_logs"]:
+        yield f"No log is kept for {_few(r['missing_logs'])}"
+    if r["missing_commands"]:
+        yield f"The final command was not recorded for {_few(r['missing_commands'])}"
+    if r["installed_programs"]:
+        yield "Not in the study, because they were installed on the machine:"
+        yield from (f"  {label}: {_few(names)}" for label, names in r["installed_programs"].items())
+    for name, why in r["unchecked_proofs"].items():
+        yield f"Proof of {name}: {why}"
+    if "part" in r:
+        yield from _part(r["part"])
+
+
+def _part(note):
+    what = _few(note["results"]) if "results" in note else "the whole study"
+    yield f"Taken from {note['from']} on {note['host']} at {note['taken']}: {what}"
+    for name, work in note.get("unfinished", {}).items():
+        yield f"  {name} was {work['state']} there in batch {work['batch']}. Its result is not here"
+    for pool in note.get("unknown_pools", ()):
+        yield f"  Pool {pool} could not be read there. It may hold newer results"
+    if damaged := note.get("damaged"):
+        yield f"  Left out because the copy there was damaged: {_few(damaged)}"
+    if "earlier" in note:
+        yield "  That study was a part too:"
+        yield from (f"  {line}" for line in _part(note["earlier"]))
+
+
+def extract(r):
+    yield f"Wrote {r['folder']} with {r['data']} data and {r['operations']} operations."
+    if r["not_current"]:
+        yield "Not up to date, as in this study:"
+        yield from (f"  {name}: {state}" for name, state in r["not_current"].items())
+    yield from verify(r)
+
+
 def path(r):
     yield r["path"]
 
@@ -507,7 +553,7 @@ def show(result):
 FORMATS = {
     "status": status, "check": check, "trace": trace, "affects": affects, "withdraw": affects,
     "assumptions": assumptions, "run": run, "plan": plan, "list": listing, "compare": compare,
-    "verify": verify, "path": path, "save": save, "ignore": said, "depend": said, "map": map_,
+    "verify": verify, "extract": extract, "path": path, "save": save, "ignore": said, "depend": said, "map": map_,
     "inherit": map_, "collect": collect, "add": add, "submit": submit, "show": show,
 }
 
