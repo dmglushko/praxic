@@ -1019,12 +1019,15 @@ class Study(Graph):
                 for where, outputs in other.items()
             )
 
-    def collect(self, batch=None, *, confirm_ended=False):
+    def collect(self, batch=None, *, confirm_ended=False, set_aside=False):
         """Import active batches or read a named report. For a pool, ``succeeded``
         requires the workers to have ended and all work, including additions, to have succeeded.
+        ``confirm_ended`` says that you verified a pool's workers stopped. ``set_aside`` says
+        the same of a pool that cannot be collected, and moves its files away.
         """
-        with self._batch_lock(only=batch if confirm_ended else None, confirmed=confirm_ended):
-            return self.batches.collect(self._import, batch, confirm_ended=confirm_ended)
+        confirmed = confirm_ended or set_aside
+        with self._batch_lock(only=batch if confirmed else None, confirmed=confirmed):
+            return self.batches.collect(self._import, batch, confirm_ended=confirm_ended, set_aside=set_aside)
 
     def cancel(self, batch):
         """Stop a pool. This works even if Praxic cannot tell what its workers are doing."""

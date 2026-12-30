@@ -406,21 +406,61 @@ def _wait_for_cleanup(pid):
         os.close(fd)
 
 
-def runs_here(info):
-    """Whether this registration is a live process on this host."""
-    return info.get("host") == platform.node() and {"pid", "start_ticks"} <= info.keys() and _running(info) is not False
-
-
-def beating(batch, info):
-    """Whether another host refreshed this heartbeat within a lease, by the clock of the shared storage."""
-    if info.get("left") or info.get("host") == platform.node() or "beat" not in info or "id" not in info:
-        return False
+def seen_alive(batch):
+    """Say which worker still shows signs of life, or None. An unreadable file must not hide the others."""
     try:
-        seen = (batch / "workers" / info["id"]).stat().st_mtime
-        with tempfile.TemporaryFile(prefix=".", dir=batch / "workers") as now:
-            return os.fstat(now.fileno()).st_mtime - seen < LEASE
+        names = [n for n in os.listdir(batch / "workers") if not n.startswith(".")]
     except OSError:
+        return None
+    for name in names:
+        path = batch / "workers" / name
+        try:
+            info = json.loads(path.read_bytes())
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            info = None
+        if not isinstance(info, dict):
+            if _fresh(path):
+                return f"Cannot read {name}, a worker file from the last {LEASE} s"
+        elif info.get("left"):
+            continue
+        elif info.get("host") != platform.node():
+            if "beat" in info and _fresh(path):
+                return f"A worker on {info.get('host')} reported within the last {LEASE} s"
+        elif pid := _seen_here(info):
+            return f"Worker or command runner PID {pid} on {info['host']} is still active"
+    return None
+
+
+def _seen_here(worker):
+    try:
+        if _running(worker):
+            return worker["pid"]
+        runner = worker.get("runner")
+        if runner and _running(runner):
+            _wait_for_cleanup(runner["pid"])
+            if _running(runner):
+                return runner["pid"]
+    except (OSError, KeyError, TypeError, ValueError, IndexError):
+        pass  # Damaged facts show nothing, so the confirmation counts.
+    return None
+
+
+def _fresh(path):
+    """Changed within a lease, by the clock of the shared storage."""
+    try:
+        changed = path.stat().st_mtime
+    except FileNotFoundError:
         return False
+    except OSError:
+        return True
+    try:
+        with tempfile.TemporaryFile(prefix=".", dir=path.parent) as probe:
+            now = os.fstat(probe.fileno()).st_mtime
+    except OSError:
+        now = time.time()  # A full disk must not prevent the release.
+    return now - changed < LEASE
 
 
 def _registrations(batch):

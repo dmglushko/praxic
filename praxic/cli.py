@@ -231,11 +231,13 @@ def _parser():
     add("add", lambda s, a: s.add(a.pool, *a.names, fresh=a.fresh),
         "Give an existing worker pool more work", arg("pool"), arg("names", nargs="+"), fresh)
     add("close", lambda s, a: s.close_pool(a.pool), "Finish accepted work and stop waiting", arg("pool"))
-    add("collect", lambda s, a: s.collect(a.batch, confirm_ended=a.confirm_ended),
+    add("collect", lambda s, a: s.collect(a.batch, confirm_ended=a.confirm_ended, set_aside=a.set_aside),
         "Import results. Exit 1 while work remains or if anything failed",
         arg("batch", nargs="?", help="one batch, including a previously collected one"),
         arg("--confirm-ended", action="store_true",
-            help="only after verifying all work stopped. Can archive a live pool or release a missing pool's ID"))
+            help="only after verifying all work stopped. Can archive a live pool or release a missing pool's ID"),
+        arg("--set-aside", action="store_true",
+            help="the same for a pool that cannot be collected. Moves its files away and imports nothing"))
     add("cancel", lambda s, a: s.cancel(a.batch), "Stop submitted work", arg("batch"))
     add("check", lambda s, a: s.check(*a.names, levels=a.levels),
         "Say which results are up to date, and why not. Exits with 1 if any is not", names, levels)

@@ -371,9 +371,10 @@ silent, because it is then the only sign of a live job. So does a heartbeat
 less than a minute old. A reviewer showed that a user could go in circles when
 one of two jobs was unknown: `cancel` asked for confirmation, which the other job
 refused. Cancelling and closing only ever stop work, so they always go ahead.
-Damaged pools are set aside rather than repaired. We rejected releasing
-pools after a timeout, since a job can wait in the queue for days. Revisit
-if someone releases a live pool this way.
+Damaged pools are set aside rather than repaired. That has its own option,
+because a file that is only hidden for a moment must not cost finished
+results. We rejected releasing pools after a timeout, since a job can wait in
+the queue for days. Revisit if someone releases a live pool this way.
 
 ### Start each Slurm worker once (2026-12-30)
 

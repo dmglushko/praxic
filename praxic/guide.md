@@ -344,8 +344,8 @@ and resubmit unfinished targets.
   verifying **every** worker stopped, use `collect POOL --confirm-ended`.
   This also works while Slurm cannot be reached, with a warning that nobody
   checked. It can archive a live pool. A job or worker that Praxic can see
-  still refuses it, so stop that first. If a pool's files are damaged, wait or
-  restore them. Confirming moves such a pool to `.praxic/set-aside` without
+  still refuses it, so stop that first. If a pool still cannot be collected,
+  `collect POOL --set-aside` moves it to `.praxic/set-aside` without
   importing results, and its work can run again (exit `1`).
 - By default each job requests one task per node with enough cores, GPUs, and host memory
   for the largest operation (default 2048 MiB/CPU). Pass `--cores`, `--memory`

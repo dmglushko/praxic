@@ -401,7 +401,8 @@ class ProvenEnd(SlurmCase):
     def test_confirmation_does_not_override_a_job_that_is_seen_running(self):
         pool = self.silent()
         for queue, accounting in (("echo 11 RUNNING", ""), ("exit 1", "echo '11|job|RUNNING'"),
-                                  ("echo Maintenance tonight; echo 11 RUNNING", "")):
+                                  ("echo Maintenance tonight; echo 11 RUNNING", ""),
+                                  ("exit 1", f"echo '12|praxic-{pool}|RUNNING'")):
             self.script("squeue", queue)
             self.script("sacct", accounting)
             with self.subTest(queue=queue), self.assertRaisesRegex(Error, pool):

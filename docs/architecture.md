@@ -204,9 +204,10 @@ spare capacity and can be overridden after independent verification while the qu
 If the queue cannot be read, active accounting blocks confirmation. Without
 either, confirmation releases the pool and the report says nobody checked.
 A heartbeat from another host within a lease also refuses it, measured with
-the clock of the shared storage. A pool with unreadable records moves to
-`.praxic/set-aside` on confirmation. Cancelling and closing never need a known
-worker. Only additions do.
+the clock of the shared storage. One check looks for such signs before every
+confirmation. `--set-aside` moves a pool that cannot be collected to
+`.praxic/set-aside`. Cancelling and closing never need a known worker. Only
+additions do.
 Missing IDs, failed polls and silence leave the outcome unknown. A slot
 with unknown status keeps its reservation and may still supply existing
 work. Only known available capacity accepts additions. Status reads files

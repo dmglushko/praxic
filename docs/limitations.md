@@ -111,12 +111,12 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Before switching versions**, finish all active batches and collect
   reports with the submitting version. An open pool from another version
   blocks all other work. If that version is gone, verify that the pool has
-  stopped and use `collect POOL --confirm-ended` to set it aside.
+  stopped and use `collect POOL --set-aside`.
 - **A pool that Praxic cannot read blocks all other work**, because nobody
   can tell which operations it holds. This covers a missing folder, a damaged
   main manifest and a local run on another host. Wait or restore the files.
-  Otherwise verify that it stopped and confirm it by name, which keeps
-  its files in `.praxic/set-aside`.
+  Otherwise verify that it stopped and use `collect POOL --set-aside`, which
+  keeps its files.
 - **A job stuck in `COMPLETING`** still counts as running, so even
   `--confirm-ended` waits until Slurm clears it.
 - **Colliding pools.** If two pools claim one operation, verify both

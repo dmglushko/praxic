@@ -176,9 +176,9 @@ class Polling(SlurmCase):
         batch, = self.study.status()["running"]
         self.script("squeue", "echo offline >&2; exit 1")
         self.script("sacct", f"echo '11|praxic-{batch}|RUNNING'")
-        with self.assertRaisesRegex(Error, "offline.*sacct still lists.*11"):
+        with self.assertRaisesRegex(Error, "still has active jobs: 11"):
             self.study.collect(batch, confirm_ended=True)
-        self.script("squeue", "echo 11 RUNNING")
+        self.script("squeue", f"echo 11 RUNNING praxic-{batch}")
         self.script("sacct", f"echo '11|praxic-{batch}|RUNNING'; echo '12|praxic-{batch}|FAILED'")
         with self.assertRaisesRegex(Error, "still has active"):
             self.study.collect(batch, confirm_ended=True)
