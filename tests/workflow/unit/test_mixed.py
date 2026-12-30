@@ -3,100 +3,17 @@
 import json
 import os
 import select
-import shlex
 import subprocess
 import sys
-import time
 from pathlib import Path
 from unittest.mock import patch
 
 from praxic import Error
 from praxic.workflow import engine
-from tests.workflow.helpers import SOURCE, SlurmCase
-
-CPU = dict(cores=1, memory=4096, partition="cpu", extra=["--exclusive"])
-GPU = dict(cores=1, memory=2048, gpus=1, minutes=5, partition="gpu", account="lab")
+from tests.workflow.helpers import CPU, GPU, SOURCE, MixedCase
 
 
-class Mixed(SlurmCase):
-    def setUp(self):
-        super().setUp()
-        self.script("sbatch", f"""
-cd {self.home}
-n=$(($(ls *.args 2>/dev/null | wc -l)+1))
-printf '%s\\n' "$@" > "$n.args"
-echo "$n PENDING" >> queue
-echo "$n"
-""")
-        self.script("squeue", f"cat {self.home}/queue")
-        env = patch.dict(os.environ, CUDA_VISIBLE_DEVICES="7")
-        env.start()
-        self.addCleanup(env.stop)
-
-    def script(self, name, body):
-        (self.home / name).write_text("#!/bin/sh\n" + body)
-
-    def chain(self):
-        for name, parent, resources in [
-            ("mesh", None, {"memory": 3000}), ("solve", "mesh", {"gpus": 1}),
-            ("post", "solve", {"memory": 3000}),
-        ]:
-            cmd = ("cat {src:path} > {out}" if parent else "echo mesh > {out}")
-            self.study.template(name, ["sh", "-c", cmd + "; echo $CUDA_VISIBLE_DEVICES >> {out}"],
-                                outputs=["out"], resources=resources)
-            self.study.use(name, name="do-" + name, inputs={"src": parent} if parent else {}, outputs={"out": name})
-
-    def start(self, n, *, pause=False):
-        args = (self.home / f"{n}.args").read_text().splitlines()
-        command = ["sh", args[-1]]
-        if pause:
-            command = [sys.executable, "-c", """
-import sys
-from praxic.workflow import engine
-publish = engine._publish
-def hold(path, value, **kw):
-    if path.parent.name == 'entries':
-        print('leaving', flush=True)
-        input()
-    return publish(path, value, **kw)
-engine._publish = hold
-engine.main()
-""", *shlex.split(Path(args[-1]).read_text().split("praxic.workflow ")[1])]
-        p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             env={**os.environ, "PYTHONPATH": str(SOURCE), "SLURM_JOB_ID": str(n)})
-        self.addCleanup(p.stdin.close)
-        self.addCleanup(p.stdout.close)
-        self.addCleanup(p.wait, 10)
-        self.addCleanup(p.kill)
-        return p
-
-    def wait_for(self, condition):
-        until = time.monotonic() + 10
-        while not condition():
-            self.assertLess(time.monotonic(), until)
-            os.sched_yield()
-
-    def end(self, pool):
-        (self.home / "queue").write_text("")
-        return self.study.collect(pool)[pool]
-
-    def test_reverse_start_and_close_keep_both_descendants(self):
-        self.chain()
-        pool = self.study.submit("post", workers=[CPU, GPU], idle_seconds=60)["pool"]
-        gpu = self.start(2)
-        root = self.study.home / "batches" / pool
-        self.wait_for(lambda: any((root / "workers").glob("[!.]*")))
-        self.study.close_pool(pool)
-        cpu = self.start(1)
-        for job in (cpu, gpu):
-            self.assertEqual(job.wait(10), 0)
-        report = self.end(pool)
-        self.assertEqual(report["ran"], ["do-mesh", "do-solve", "do-post"])
-        self.assertEqual(self.study.read("post"), b"mesh\n-1\n7\n-1\n")
-        self.assertIn("--exclusive", (self.home / "1.args").read_text())
-        for flag in ("--account=lab", "--partition=gpu", "--time=5", "--gpus-per-node=1"):
-            self.assertIn(flag, (self.home / "2.args").read_text())
-
+class Mixed(MixedCase):
     def test_never_started_and_partial_refusal(self):
         self.commands("echo ok > {o}", 1, gpus=1)
         self.script("sbatch", """
@@ -131,48 +48,6 @@ echo 1
         self.assertIn("solve", self.study.status()["pools"][pool]["waiting"])
         self.assertEqual(self.start(2).wait(10), 0)
         self.assertEqual(self.end(pool)["additions"][added]["ran"], ["w0"])
-
-    def test_gpu_loss_while_claimed(self):
-        self.commands(f"if mkdir {self.home}/first; then sleep 120; fi; echo yes > {{o}}", 1, gpus=1)
-        pool = self.study.submit(workers=[CPU, dict(GPU, jobs=2)])["pool"]
-        first = self.start(2)
-        self.wait_for(lambda: (self.home / "first").exists())
-        first.kill()
-        first.wait(10)
-        self.assertEqual(self.start(3).wait(10), 0)
-        self.assertEqual(self.end(pool)["ran"], ["w0"])
-
-    def test_needs_one_fit(self):
-        self.commands("touch {o}", 1, cores=2, nodes=2, gpus=1, memory=3000)
-        with self.assertRaises(Error) as error:
-            self.study.submit(workers=[CPU, GPU])
-        for shortage in ("2 cores", "2 nodes", "1 gpus", "3000 MiB"):
-            self.assertIn(shortage, str(error.exception))
-        self.assertFalse((self.home / "1.args").exists())
-
-    def test_expired_supplier_releases_downstream_worker(self):
-        self.chain()
-        pool = self.study.submit("post", workers=[CPU, GPU])["pool"]
-        cpu = self.start(1)
-        root = self.study.home / "batches" / pool
-        self.wait_for(lambda: (root / "results" / "0").exists())
-        (self.home / "queue").write_text("1 RUNNING\n")
-        self.script("sacct", "echo '2|gpu|TIMEOUT'")
-        report = self.study.collect(pool)[pool]
-        self.assertIn("TIMEOUT", report["waiting"]["do-solve"])
-        self.assertEqual(cpu.wait(5), 0)
-        final = self.end(pool)
-        self.assertEqual(final["unfinished"], ["do-solve", "do-post"])
-        self.assertIn("TIMEOUT", final["waiting"]["do-post"])
-        mesh = self.study.run_of("mesh")["id"]
-        retry = self.study.submit("post", workers=[CPU, GPU])
-        self.assertEqual(retry["operations"], ["do-solve", "do-post"])
-        cpu, gpu = self.start(3), self.start(4)
-        for job in (cpu, gpu):
-            self.assertEqual(job.wait(10), 0)
-        self.assertEqual(self.end(retry["pool"])["ran"], ["do-solve", "do-post"])
-        self.assertEqual(self.study.run_of("mesh")["id"], mesh)
-        self.assertEqual(self.study.read("post"), b"mesh\n-1\n7\n-1\n")
 
     def test_uncertain_gpu_reply_recovers_slot_before_add(self):
         self.commands("echo {n:value} > {o}", 2, gpus=1)
@@ -270,17 +145,6 @@ echo 1
         with patch.dict(os.environ, CUDA_VISIBLE_DEVICES="-1"):
             self.assertNotEqual(self.start(2).wait(10), 0)
         self.assertIn("Expected 1 GPUs", self.end(pool)["waiting"]["w0"])
-
-    def test_idle_cpu_does_not_close_pending_gpu_for_everyone(self):
-        self.commands("echo {n:value} > {o}", 1, memory=3000)
-        self.study.template("gpu", "touch {out}", outputs=["out"], resources={"gpus": 1})
-        self.study.use("gpu", name="solve")
-        pool = self.study.submit("o0", workers=[CPU, GPU])["pool"]
-        self.assertEqual(self.start(1).wait(10), 0)
-        added = self.study.add(pool, "solve.out")["batch"]
-        self.assertEqual(self.start(2).wait(10), 0)
-        self.assertTrue(self.study.status()["pools"][pool]["closed"])
-        self.assertEqual(self.end(pool)["additions"][added]["ran"], ["solve"])
 
     def test_invisible_departure_cannot_hide_a_later_addition(self):
         self.commands("echo {n:value} > {o}", 2, gpus=1)

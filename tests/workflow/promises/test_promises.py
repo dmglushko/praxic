@@ -13,7 +13,7 @@ from unittest import mock
 from praxic import Error, Text
 from praxic.workflow import engine
 from tests.helpers import StudyCase
-from tests.workflow.helpers import SOURCE, EngineCase, SlurmCase
+from tests.workflow.helpers import CPU, GPU, SOURCE, EngineCase, MixedCase, SlurmCase
 
 
 class PortableOperations(SlurmCase):
@@ -486,6 +486,80 @@ class AddWhileRunning(SlurmCase):
         report = self.study.collect(pool)[pool]
         self.assertEqual(report["unfinished"], ["w0"])
         self.assertEqual(report["additions"][added]["unfinished"], ["w1"])
+
+
+class MixedWorkerSizes(MixedCase):
+    """mixed-worker-sizes"""
+
+    def test_cpu_and_gpu_jobs_share_one_workflow(self):
+        self.chain()
+        pool = self.study.submit("post", workers=[CPU, GPU], idle_seconds=60)["pool"]
+        gpu = self.start(2)
+        root = self.study.home / "batches" / pool
+        self.wait_for(lambda: any((root / "workers").glob("[!.]*")))
+        self.study.close_pool(pool)
+        cpu = self.start(1)
+        for job in (cpu, gpu):
+            self.assertEqual(job.wait(10), 0)
+        report = self.end(pool)
+        self.assertEqual(report["ran"], ["do-mesh", "do-solve", "do-post"])
+        self.assertEqual(self.study.read("post"), b"mesh\n-1\n7\n-1\n")
+        self.assertIn("--exclusive", (self.home / "1.args").read_text())
+        for flag in ("--account=lab", "--partition=gpu", "--time=5", "--gpus-per-node=1"):
+            self.assertIn(flag, (self.home / "2.args").read_text())
+
+    def test_work_that_fits_no_worker_is_refused_before_queueing(self):
+        self.commands("touch {o}", 1, cores=2, nodes=2, gpus=1, memory=3000)
+        with self.assertRaises(Error) as error:
+            self.study.submit(workers=[CPU, GPU])
+        for shortage in ("2 cores", "2 nodes", "1 gpus", "3000 MiB"):
+            self.assertIn(shortage, str(error.exception))
+        self.assertFalse((self.home / "1.args").exists())
+
+    def test_another_gpu_job_takes_over_from_a_lost_one(self):
+        self.commands(f"if mkdir {self.home}/first; then sleep 120; fi; echo yes > {{o}}", 1, gpus=1)
+        pool = self.study.submit(workers=[CPU, dict(GPU, jobs=2)])["pool"]
+        first = self.start(2)
+        self.wait_for(lambda: (self.home / "first").exists())
+        first.kill()
+        first.wait(10)
+        self.assertEqual(self.start(3).wait(10), 0)
+        self.assertEqual(self.end(pool)["ran"], ["w0"])
+
+    def test_pool_stays_open_for_a_gpu_job_still_in_the_queue(self):
+        self.commands("echo {n:value} > {o}", 1, memory=3000)
+        self.study.template("gpu", "touch {out}", outputs=["out"], resources={"gpus": 1})
+        self.study.use("gpu", name="solve")
+        pool = self.study.submit("o0", workers=[CPU, GPU])["pool"]
+        self.assertEqual(self.start(1).wait(10), 0)
+        added = self.study.add(pool, "solve.out")["batch"]
+        self.assertEqual(self.start(2).wait(10), 0)
+        self.assertTrue(self.study.status()["pools"][pool]["closed"])
+        self.assertEqual(self.end(pool)["additions"][added]["ran"], ["solve"])
+
+    def test_lost_gpu_worker_is_reported_and_retry_keeps_finished_work(self):
+        self.chain()
+        pool = self.study.submit("post", workers=[CPU, GPU])["pool"]
+        cpu = self.start(1)
+        root = self.study.home / "batches" / pool
+        self.wait_for(lambda: (root / "results" / "0").exists())
+        (self.home / "queue").write_text("1 RUNNING\n")
+        self.script("sacct", "echo '2|gpu|TIMEOUT'")
+        report = self.study.collect(pool)[pool]
+        self.assertIn("TIMEOUT", report["waiting"]["do-solve"])
+        self.assertEqual(cpu.wait(5), 0)
+        final = self.end(pool)
+        self.assertEqual(final["unfinished"], ["do-solve", "do-post"])
+        self.assertIn("TIMEOUT", final["waiting"]["do-post"])
+        mesh = self.study.run_of("mesh")["id"]
+        retry = self.study.submit("post", workers=[CPU, GPU])
+        self.assertEqual(retry["operations"], ["do-solve", "do-post"])
+        cpu, gpu = self.start(3), self.start(4)
+        for job in (cpu, gpu):
+            self.assertEqual(job.wait(10), 0)
+        self.assertEqual(self.end(retry["pool"])["ran"], ["do-solve", "do-post"])
+        self.assertEqual(self.study.run_of("mesh")["id"], mesh)
+        self.assertEqual(self.study.read("post"), b"mesh\n-1\n7\n-1\n")
 
 
 if __name__ == "__main__":

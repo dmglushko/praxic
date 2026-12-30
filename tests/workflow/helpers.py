@@ -1,4 +1,5 @@
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -100,3 +101,72 @@ class SlurmCase(EngineCase):
                 return report
             time.sleep(0.01)
         self.fail("The jobs did not end")
+
+
+CPU = dict(cores=1, memory=4096, partition="cpu", extra=["--exclusive"])
+GPU = dict(cores=1, memory=2048, gpus=1, minutes=5, partition="gpu", account="lab")
+
+
+class MixedCase(SlurmCase):
+    """A private Slurm queue whose CPU and GPU jobs each test starts by hand."""
+
+    def setUp(self):
+        super().setUp()
+        self.script("sbatch", f"""
+cd {self.home}
+n=$(($(ls *.args 2>/dev/null | wc -l)+1))
+printf '%s\\n' "$@" > "$n.args"
+echo "$n PENDING" >> queue
+echo "$n"
+""")
+        self.script("squeue", f"cat {self.home}/queue")
+        env = mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="7")
+        env.start()
+        self.addCleanup(env.stop)
+
+    def script(self, name, body):
+        (self.home / name).write_text("#!/bin/sh\n" + body)
+
+    def chain(self):
+        for name, parent, resources in [
+            ("mesh", None, {"memory": 3000}), ("solve", "mesh", {"gpus": 1}),
+            ("post", "solve", {"memory": 3000}),
+        ]:
+            cmd = ("cat {src:path} > {out}" if parent else "echo mesh > {out}")
+            self.study.template(name, ["sh", "-c", cmd + "; echo $CUDA_VISIBLE_DEVICES >> {out}"],
+                                outputs=["out"], resources=resources)
+            self.study.use(name, name="do-" + name, inputs={"src": parent} if parent else {}, outputs={"out": name})
+
+    def start(self, n, *, pause=False):
+        args = (self.home / f"{n}.args").read_text().splitlines()
+        command = ["sh", args[-1]]
+        if pause:
+            command = [sys.executable, "-c", """
+import sys
+from praxic.workflow import engine
+publish = engine._publish
+def hold(path, value, **kw):
+    if path.parent.name == 'entries':
+        print('leaving', flush=True)
+        input()
+    return publish(path, value, **kw)
+engine._publish = hold
+engine.main()
+""", *shlex.split(Path(args[-1]).read_text().split("praxic.workflow ")[1])]
+        p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             env={**os.environ, "PYTHONPATH": str(SOURCE), "SLURM_JOB_ID": str(n)})
+        self.addCleanup(p.stdin.close)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait, 10)
+        self.addCleanup(p.kill)
+        return p
+
+    def wait_for(self, condition):
+        until = time.monotonic() + 10
+        while not condition():
+            self.assertLess(time.monotonic(), until)
+            os.sched_yield()
+
+    def end(self, pool):
+        (self.home / "queue").write_text("")
+        return self.study.collect(pool)[pool]

@@ -37,6 +37,14 @@ first. You can correct and rerun a collected operation while others continue.
 If the workers stop early, collection tells you which accepted operations did
 not finish.
 
+**mixed-worker-sizes**: One Slurm submission can combine workers of different
+sizes, such as CPU and GPU jobs, so different kinds of operations share one
+workflow. An operation runs only on a worker with enough cores, memory, GPUs and
+nodes. If no single worker could run it, the request is refused before any job
+is queued and says what is missing. If all suitable workers are lost, collecting
+shows which operations did not run and why. Once the pool has ended, you can
+submit them again without repeating finished work.
+
 **parallel-within-resources**: Independent operations run in parallel when
 resources allow. Operations running together never reserve more cores, memory
 or GPUs than their worker has; each worker assigns its cores and GPUs
@@ -84,10 +92,6 @@ the error and the log of each failure, and those reports are not lost when a
 batch ends.
 
 ## Planned
-
-**mixed-worker-sizes**: One pool can combine workers of different resource
-sizes (for example, CPU workers alongside GPU workers) so heterogeneous
-operations share one workflow instead of needing separate submissions.
 
 **dynamic-expansion**: Running workflows can introduce follow-up operations
 based on intermediate results, enabling adaptive loops (such as mesh
