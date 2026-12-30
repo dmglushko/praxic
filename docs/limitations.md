@@ -122,11 +122,14 @@ limits on CPUs, memory and concurrent jobs per user.
   and Praxic installation, and shared storage. Multiple nodes still require
   Slurm steps. Try a [small study](../examples/machines/README.md) first.
   Keep the adapter, its dependencies and the same machine environment while
-  jobs are open. Praxic checks the external Python file only. A never-started
-  job or a lost remote worker can keep a pool open even if the adapter reports
-  an end. Restore the matching adapter to poll or cancel. If that is impossible,
+  jobs are open. Praxic checks the external Python file only. Keep an exact
+  copy to restore if it changes. External calls can time out after 1.5 seconds
+  (65 for submission). A false end can release a silent remote worker's work
+  too early. Check the machine before retrying. A false active report vetoes
+  confirmation until corrected at the source. If an adapter is unavailable,
   stop jobs directly, verify every worker stopped and use
-  `collect POOL --confirm-ended` on the submitting host.
+  `collect POOL --confirm-ended` on the submitting host. The worker stop
+  marker alone cannot stop a job waiting in the queue.
 - **A pool that Praxic cannot read** holds up the work it contains, and
   `collect` without a name ends with an error after collecting the others. Wait or
   restore the files. Otherwise verify that it stopped and use

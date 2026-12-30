@@ -1,14 +1,23 @@
 # What agents found using Praxic
 
-## Machine adapter trial, 30 December 2026
+## Machine adapter trials, 30 December 2026
 
 The implementation agent ran two disposable studies through one workstation
-adapter. A missing submission reply was recovered from a process receipt
-after the worker finished. A false end report before startup left the work
-reserved and the delayed worker's result was collected. Two live tickets
-for one uncertain name showed why cancellation needs an identified job.
-Praxic now marks the pool cancelled without signalling either candidate.
-The trial used Linux processes and Slurm stand-ins only.
+adapter. A missing reply was recovered from a process receipt after the
+worker finished. Three reviewers tried a spool folder, an HTTP queue and
+a PBS-like farm. The workstation hid a problem with remote workers. An
+installed copy of Praxic's Slurm adapter could leave a lost worker's work
+reserved forever. The implementation agent reproduced this with a simulated
+compute node. Its result now survives a reported memory failure and a
+waiting GPU worker can see the supplier ended.
+
+The implementation agent also reproduced a cancellation that signalled a
+different pool, a query that hung before workers were told to stop, and
+an unavailable adapter blocking collection from other machines. Praxic now
+checks ticket ownership, marks the stop before a bounded query and imports
+independent results. A false end before startup prevents the delayed script
+from running. A silent worker that already started still requires an accurate
+terminal report. All tests used stand-ins.
 
 ## Graph access, 29 December 2026
 

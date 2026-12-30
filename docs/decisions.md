@@ -695,17 +695,23 @@ Look at the wording again once each has been built or tried.
 
 ## R65. Prototype machine adapters (2026-12-30)
 
-Let one installed Python file request workers, read tickets, poll jobs and
-cancel them for any study. Keep resource checks, single starts, recovery and
-release in Praxic. Presets alone cannot start workers on the workstation
-we tried. Giving a plugin the whole pool would make every site implement
-the same safeguards. The Slurm default uses DelftBlue's policy.
+One installed Python file prepares requests, submits, reads jobs and
+cancels them across studies. Praxic owns sizing, worker launch scripts,
+logs, reservations and recovery. Presets could not handle the workstation
+we tried. Giving adapters the pool would duplicate safety checks at every
+site. Bound each external call in a separate process so a stuck query
+cannot prevent a worker stop request.
 
-Save the adapter name and, for user files, the source digest as run facts.
-Study format 12 keeps the identity even if the pool folder vanishes. Batch
-format 9 tells workers how to launch ranks. Finish active pools and collect
-unread reports before switching. Revisit after a second real scheduler,
-especially which evidence of a refusal or job end to trust.
+Use the same evidence for every machine. Praxic can block a late start
+itself. Once a worker starts, an explicit terminal report can settle a
+silent slot with a warning. A queue omission never suffices. Requiring a
+worker exit stranded a remote job that ran out of memory. Trusting only
+the built-in name broke identical Slurm code installed by a site.
+
+Study format 12 records the name and external file digest even if the pool
+folder disappears. Batch format 9 tells workers how to launch ranks.
+Finish active pools and collect unread reports before switching. Revisit
+trust and timeouts after trying a second real scheduler.
 
 ## Deferred
 
@@ -725,16 +731,23 @@ Remove an entry when it is decided, and add a decision if it needs one.
   only failed files and results about to lose their names, and what cleans up the
   storage? Until then, choose a new operation name as well as new output names to keep
   both sets of results, and mirror diagnostics to stderr.
-- **Trust in machine adapters** (2026-12-30). The researcher wants to adapt
-  submission and job checks across studies. DelftBlue required task counts and
-  refused memory per node. The [prototype](#r65-prototype-machine-adapters-2026-12-30)
-  handles that and a workstation without a queue. Only stand-ins have tested
-  the new boundary. Should sites be able to certify a refusal or an end without
-  a worker exit? Should the study keep the adapter source, and should adapters
-  also choose multi-node launchers? Try another real site before making
-  `machine-adapters` current. Meanwhile retain the installed file, use
-  [a disposable study](../examples/machines/README.md), and verify stalled
-  jobs independently before confirming an end.
+- **Trust in machine adapters** (2026-12-30). The [prototype](#r65-prototype-machine-adapters-2026-12-30)
+  passed stand-in trials only. A false terminal record can release a silent
+  remote worker's operations too soon. A false active record vetoes even
+  confirmation. Should each site explicitly opt into terminal reports,
+  or provide independent proof? Should an operator be able to override a
+  false active record or replace a broken adapter on an open pool? The
+  study keeps its digest alone. Retain the installed source, test with a
+  [disposable study](../examples/machines/README.md), correct bad records
+  at the service and verify stalled jobs independently.
+- **Other machine policies** (2026-12-30). Try a second real scheduler
+  before choosing custom option types, call timeouts, multi-node launch,
+  device isolation and job facts. For now use `extra` for site arguments,
+  `check_options` for checks even on reuse, and Slurm steps for multiple
+  nodes. One setting still selects Slurm launch, device handling and
+  environment. The short timeout on installed calls favors recovery from
+  hung queries and could rule out a slow service. Keep
+  `machine-adapters` planned until we know what works on a real site.
 - **CPU time and elapsed time** (2026-12-30). One comparison used a
   second of CPU time in a minute on a busy core. Reserved cores times
   elapsed time measures allocation. Measuring work across child processes

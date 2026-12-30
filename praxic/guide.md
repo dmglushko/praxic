@@ -310,8 +310,11 @@ class Adapter(Slurm):
 Check `praxic submit result --machine lab --dry-run` first. For another
 scheduler, implement `command`, `poll` and `cancel` on
 `praxic.workflow.machines.Machine`. The default submission reads one job ID
-from stdout. See the [complete workstation example and trial](../examples/machines/README.md).
-Multiple nodes still need Slurm steps. All workers must see the same paths.
+from stdout. You can also prepare a JSON object and implement `submit` for
+a service API. See the [workstation example and trial](../examples/machines/README.md)
+for available options, environment and checks. Each external call starts a
+new process with a timeout. Multiple nodes still need Slurm steps. All
+workers must see the same paths.
 
 Keep the adapter and its environment installed until the pool ends. Adapter
 code runs with your permissions, including during preview. `collect`, `add`
@@ -320,11 +323,22 @@ and `cancel` use the recorded machine and check the external file's digest.
 index in `collect POOL`'s `job_ids` to find the ticket. An adapter change
 alone leaves results current. Declare machine-sensitive inputs explicitly.
 
-After a lost reply Praxic searches by exact request name. An ambiguous
-match keeps the work reserved. An external adapter reporting a refusal or
-a job end cannot release work by itself. A worker exit or your independent
-confirmation may be needed. Check every job and worker before using
-`collect POOL --confirm-ended`. Never rerun a launch script to recover a job.
+After a lost reply Praxic searches by exact request name. An empty listing,
+an ambiguous match or a conflicting ticket keeps the work reserved. A
+definite refusal or end can close a slot before any worker starts. A live
+queue entry, local process or recent worker heartbeat takes precedence.
+If a worker vanishes and only the machine reports an end, collection warns
+which job it relied on. A wrong report could let old work overlap a retry.
+Check every job and worker before using `collect POOL --confirm-ended`.
+Never rerun a launch script to recover a job.
+
+`cancel POOL` marks the pool first, even if polling fails. If workers have
+already stopped by the time the poll finishes, you get a warning to collect.
+If the machine cannot be reached, check and stop its jobs directly. When a machine fails,
+`collect` without a name collects the other readable pools before reporting
+the error. For GPU comparisons, Praxic warns on reuse across machine names.
+Outside Slurm the adapter can report the actual partition by setting
+`PRAXIC_JOB_PARTITION` for the worker.
 
 ## Slurm
 

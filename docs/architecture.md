@@ -17,6 +17,7 @@ promise to the other modules lives next to their code, along with their goals
 | `workflow/failures.py` | Last collected failures and where their logs are |
 | `workflow/submission.py` | Sizes slots, writes launch scripts and records each request before submitting |
 | `workflow/machines.py` | Loads installed adapters and represents what the machine reported |
+| `workflow/adapter_process.py` | Runs each installed adapter call with a time limit and a private reply channel |
 | `workflow/slurm.py`, `workflow/delftblue.py` | Slurm commands and the default site's resource and refusal rules |
 | `lean.py`, `Inspect.lean` | Results into Lean, theorems into the graph |
 | `store.py` | Copies of bytes, named by SHA-256 |
@@ -134,8 +135,10 @@ options. External adapters come from a directory chosen by the caller.
 The pool row and manifest identify the machine so cancellation can still
 reach it with a damaged manifest and workers can poll without SQLite.
 Clients and polling workers check an external file's SHA-256 before executing
-its bytes. Status and archived reports need no adapter. The machine, pool and
-slot are execution facts. They do not enter a recipe.
+its bytes in a fresh process. The script records the adapter directory for
+workers and redirects output into the pool's logs. Status and archived reports
+need no adapter. The machine, pool and slot are execution facts. They do
+not enter a recipe.
 
 `collect` imports results into the database. Importing twice is harmless, and a
 late result does not replace one that fits the graph better. A poll reads
@@ -207,8 +210,13 @@ replaces this request with the job ID in one step.
 After a crash, a request without a reply keeps the batch open. Later slots
 were certainly never submitted. Collection takes one
 queue snapshot per machine and adapter digest before moving any selected batch.
-An ID on one machine says nothing about another. Slurm also consults
-accounting for unresolved names and known IDs missing from the queue.
+An ID on one machine says nothing about another. Submission and recovery
+check other active pools for that ticket on the same machine before saving
+it. A conflicting request name prevents signalling or using that receipt to
+conclude the job ended. Cancellation writes the pool stop marker first.
+Unnamed collection can finish healthy pools before reporting adapter errors.
+Automatic collection before new work still checks all selected pools first.
+Slurm also consults accounting for unresolved names and known IDs missing from the queue.
 Array elements and heterogeneous components share the parent ID.
 A definite refusal keeps its request and diagnostic,
 ending that slot and those never attempted. Earlier jobs keep their IDs.
@@ -218,11 +226,14 @@ and cannot read the database.
 
 Status, controls, collection and waiting workers use the same test for
 each slot. An identified worker exit, a verified local process exit, a
-terminal state from the built-in adapter or explicit confirmation can end it.
-For external adapters, an end report without an independently observed
-worker exit cannot release a slot. Even an apparent refusal keeps the
-request until recovery or confirmation. An active queue
-entry or local process wins even after a previous worker signed off.
+terminal record from the machine or explicit confirmation can end it.
+After a definite refusal or an end before startup, Praxic publishes a
+file at `started-N` in competition with the worker's exclusive directory
+creation. If Praxic wins, even a delayed invocation cannot start. A worker
+claim contradicts a refusal. A recent worker heartbeat contradicts a
+terminal record. A terminal record for a lost worker counts with a warning
+naming the job. An active queue entry or local process wins even after a
+previous worker signed off.
 Nonterminal accounting also keeps the pool alive, but cannot establish
 spare capacity and can be overridden after independent verification while the queue answers.
 If the queue cannot be read, active accounting blocks confirmation. Without
@@ -237,9 +248,10 @@ with unknown status keeps its reservation and may still supply existing
 work. Only known available capacity accepts additions. Status reads files
 only. Collection checks the queue before it can archive all slots together.
 
-The database remembers terminal Slurm states, because Slurm forgets old jobs.
-Waiting workers check the scheduler after three leases, at most once
-per lease with a five-second timeout per call.
+The database remembers terminal states, because machines forget old jobs.
+Waiting workers check the scheduler after three leases, at most once per lease.
+Built-in worker queries have a five-second timeout per command. External
+calls have a 1.5-second limit, except for 65 seconds for submission.
 Only login clients register job IDs, resolve lost replies and archive results.
 
 Collection writes the final report, including each addition's own report,

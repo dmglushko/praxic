@@ -48,28 +48,66 @@ class Adapter(Slurm):
 
 The [default adapter](../../praxic/workflow/delftblue.py) instead requests
 tasks and rounded memory per CPU. It recognizes DelftBlue diagnostics.
-For another kind of machine, start from `bench.py` and implement three methods
-on [Machine](../../praxic/workflow/machines.py).
+For another kind of machine, start from [bench.py](bench.py). Each call gets
+a fresh `Adapter` in a new Python process. Keep receipts in the service or
+shared storage. Prints are discarded. Raise an exception to report trouble.
+The prototype allows 65 seconds for submission and 1.5 seconds per other
+call, including import time. These limits can be too short for a real site.
 
-* `command(name, script, size, **options)` returns a list of arguments.
-  Validate or refuse unsupported resources here. Never submit in this method.
-  Size has nodes, minutes and per-node cores, GPUs and memory in MiB.
-  Praxic already multiplied cores by ranks. The request must run
-  `sh SCRIPT` once with access to the same paths. Preserve the exact request
-  name so that a lost reply can be recovered. The default `submit(command)`
-  expects a successful exit and one ticket on stdout. Override it for other
-  protocols. Never retry a request after a timeout.
-* `poll(requests, *, timeout)` returns a `Queue`. Requests maps each exact
-  name to its ticket, or `None` if the reply was lost. Report all matches
-  with `queue.active(name, ticket, state)` or `queue.ended(name, ticket, state)`.
-  Only report active capacity if work can still run there. Omit unknowns,
-  raise on failed queries, respect the timeout, and change nothing. Workers
-  can also poll. A ticket must stay unique for this machine.
-* `cancel(jobs)` asks the machine to stop those tickets. Cancellation
-  alone never proves a worker stopped.
+### Prepare and submit
 
-Run the preview first. Before trusting a site, test an actual disposable job,
-compare the request and placement, cancel during a command, and simulate a
-lost receipt and an incorrect end report with local stand-ins. See
-[the tests](../../tests/workflow/unit/test_machines.py) for those probes.
-A successful trial cannot establish that the real site handles every failure.
+`command(name, script, size, **options)` runs during preview and planning.
+It must have no side effects. Return an argument list. By default
+`submit(command)` runs it once and expects success and a single ticket on
+stdout. For a service with an API you can return a JSON object and implement
+`submit(request)` to send it. The preview shows the same object with
+`<POOL>` in place of the pool ID. Keep credentials out of previews.
+
+- `size` has nodes, minutes and per-node cores, GPUs and memory in MiB.
+  Praxic already multiplied cores by ranks. `memory(size, extra)` defaults
+  to the requested budget or 2048 MiB per core. Praxic handles `jobs`
+  and `python`.
+- Options include only the supplied `partition`, `account`, `constraint`,
+  `qos` and `extra` (an argument list). Name only the ones you support in
+  the signature. Override `check_options(options)` for value checks needed
+  even if all results are reused. Call `super().check_options(options)`
+  for the signature and `check_extra` checks.
+- Arrange one start of the supplied executable script on the shared
+  filesystem. Preserve its exact request name and disable automatic restarts.
+  Praxic sets `PYTHONPATH` and `PRAXIC_MACHINES`, and captures worker output
+  in `logs/worker-NAME`. Arrange access to your service from worker nodes too.
+  Supply only the allocated devices in `CUDA_VISIBLE_DEVICES`. Outside Slurm,
+  set `PRAXIC_JOB_PARTITION` to the actual partition when known. A requested
+  partition might differ from where the worker ran.
+- A ticket is one printable string without whitespace or a leading hyphen.
+  `123[4].server` works. It must identify this one request until collection.
+  Raise `praxic.workflow.machines.Rejected` only for an unambiguous refusal.
+  For every uncertain reply, including a timeout, raise another exception.
+  Never retry a submission in the adapter.
+
+### Poll and cancel
+
+`poll(requests, *, timeout)` returns a `Queue`. Each exact request name maps
+to its ticket, or `None` if Praxic lost the reply. Report all matches with
+`queue.active(name, ticket, state)` or `queue.ended(name, ticket, state)`.
+Omit unknowns, raise on failed queries, respect the timeout and change
+nothing. Never infer an end from absence. An end means the job and all its
+processes have stopped and can never restart. A false end for a silent
+remote worker can still release unfinished work twice. A false active
+report blocks release even with `--confirm-ended`.
+
+`cancel(jobs)` asks the machine to stop those tickets. Check that they
+still identify the same jobs before signalling. Praxic marks the pool for
+workers first and checks for conflicting owners in the study and queue.
+Use one machine name per service. Two different names or separate studies
+do not share a ticket registry. Cancellation alone never proves a worker
+stopped.
+
+### Check the adapter
+
+Run the preview first. Before trusting a site, test a disposable job,
+compare the request and placement, cancel during a command, and simulate
+a lost receipt and an incorrect end report with local stand-ins. See
+[the tests](../../tests/workflow/unit/test_machines.py), including the
+queued Slurm site with a simulated remote worker. A successful trial
+cannot establish that the real site handles every failure.
