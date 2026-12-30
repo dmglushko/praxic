@@ -155,9 +155,9 @@ engine.work(sys.argv[1], cores=1)
         part = s.add(pool, "o1")["batch"]
         batch = s.home / "batches" / pool
         worker = self.pause_worker(batch, "w1")
+        stranded = s.add(pool, "o2")["batch"]
         worker.kill()
         worker.wait(10)
-        stranded = s.add(pool, "o2")["batch"]
         engine.work(batch, walltime=0)
         (self.home / "squeue").write_text("#!/bin/sh\n")
         # Two manual starts bypassed the slot guard. One worker leaving
