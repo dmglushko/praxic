@@ -93,16 +93,28 @@ def table(study, template, *, state, inputs, name, fields):
         if re.search("~(?![01])", path):
             raise Error(f"Invalid JSON pointer in {field!r}. Escape ~ as ~0 and / as ~1")
         pointers.setdefault(port, {})[field] = "/" + path
-    _, ops, states = study._select(template, state, inputs, name, table=True)
+    report = {}
+    _, ops, states = study._select(template, state, inputs, name, table=True, report=report)
     # A folder can have different members in every operation.
     ports = dict.fromkeys(p for op in ops for p in op["inputs"]) or spec["inputs"]
     columns = ["operation", *("in." + p for p in ports)]
+    pending = report.get("pending", {})
+    if pending:
+        columns.append("pending")
+    outcomes = {op: state for key, state in (("failures", "failed"), ("blocked", "blocked"))
+                for op in report.get(key, {})}
+    if outcomes:
+        columns.append("last_outcome")
     for p in spec["outputs"]:
         columns.extend(["out." + p, "state." + p, *pointers.get(p, {})])
-    rows, warnings = [], []
+    rows, warnings = [], report.get("warnings", [])
     for op in ops:
         row = dict.fromkeys(columns)
         row["operation"] = op["name"]
+        if pending:
+            row["pending"] = pending.get(op["name"], {}).get("state")
+        if outcomes:
+            row["last_outcome"] = outcomes.get(op["name"])
         for p, source in op["inputs"].items():
             row["in." + p] = _cell(study, source, value=spec["inputs"].get(p) == "value")
         for p, result in op["outputs"].items():

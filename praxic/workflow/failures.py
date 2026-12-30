@@ -1,4 +1,4 @@
-"""The last collected failure of each command, independent of delivery notices.
+"""Collected failures and the operations they blocked, independent of delivery notices.
 
 Collection updates one small file under the batch lock. Looking up a result
 does not scan archives or need a worker or scheduler. The graph decides if
@@ -33,7 +33,8 @@ def _valid(entry):
             and isinstance(entry["inputs"], dict)
             and all(key is None or re.fullmatch(r"[0-9a-f]{64}(?:/[^/]+)?", key)
                     for key in entry["inputs"].values())
-            and isinstance(entry["error"], str) and entry["error"].encode()
+            and (isinstance(entry["blocked_by"], str) and entry["blocked_by"] if "blocked_by" in entry
+                 else isinstance(entry["error"], str) and entry["error"].encode())
             and isinstance(entry["logs"], list)
             and all(isinstance(log, str) and re.fullmatch(rb"logs/[^/\x00]+", log.encode())
                     and log not in ("logs/.", "logs/..")
@@ -62,13 +63,12 @@ def update(pool, batch, manifest, pending, results, report):
     previous = latest(home, report)
     failures = previous.copy()
     for name in pending:
-        task = manifest["tasks"].get(name)
-        if not task:
-            continue  # twins have no attempt of their own
-        result = results.get(name, {})
-        if result.get("status") in ("ran", "reused"):
+        task = manifest["tasks"].get(name) or manifest["twins"][name]
+        state = report["operations"][name]
+        if state == "finished":
             failures.pop(name, None)
-        elif result.get("status") == "failed" and "declaration" in task:
+        elif state in ("failed", "blocked") and "declaration" in task:
+            result = results[task.get("of", name)]
             # Resolve inputs made earlier in this same batch from its publications.
             inputs = {}
             for port, ref in task["inputs"].items():
@@ -76,12 +76,15 @@ def update(pool, batch, manifest, pending, results, report):
                 if "task" in ref:
                     key = results.get(ref["task"], {}).get("outputs", {}).get(ref["output"])
                 inputs[port] = exact(key, ref["name"])
-            log = result.get("facts", {}).get("log_file")
-            failures[name] = {
+            entry = failures[name] = {
                 "pool": pool.name, "batch": batch.name, "directory": str(batch.relative_to(pool)),
-                "declaration": task["declaration"], "inputs": inputs, "error": result["error"],
-                "logs": [log] if log else report["logs"][name],
+                "declaration": task["declaration"], "inputs": inputs, "logs": [],
             }
+            if state == "blocked":
+                entry["blocked_by"] = result.get("blocked_by") or task["of"]
+            else:
+                log = result.get("facts", {}).get("log_file")
+                entry.update(error=result["error"], logs=[log] if log else report["logs"][name])
     if failures != previous:
         try:
             engine.save(home / "last-failures.json", failures)
@@ -91,6 +94,8 @@ def update(pool, batch, manifest, pending, results, report):
 
 def describe(home, failure):
     """The same publication moves from an active pool to its archive."""
+    if "blocked_by" in failure:
+        return {"batch": failure["batch"], "blocked_by": failure["blocked_by"]}
     pool = failure["pool"]
     logs = []
     for path in failure["logs"]:

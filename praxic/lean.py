@@ -118,7 +118,7 @@ def _selected_fields(study, spec, fields=()):
 def _contents(study, row):
     name = row["name"]
     if row["kind"] != "claim":
-        state = study.states([name])[name]["state"]
+        state = study._reported_states([name])[name]["state"]
         if state != CURRENT:
             raise Error(f"{name!r} is {state}. Bring it up to date before you use it in Lean")
     return study.read(name)

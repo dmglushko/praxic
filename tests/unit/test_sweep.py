@@ -9,6 +9,23 @@ from tests.unit.test_access import AccessCase
 
 
 class Selection(AccessCase):
+    def test_literal_text_means_the_same_in_values_bindings_and_filters(self):
+        s = self.study
+        token = praxic.Text("identity")
+        s.value("identity", token)
+        self.assertEqual(s.read("identity"), b"identity")
+        s.value("metadata", {"key": token})
+        self.assertEqual(json.loads(s.read("metadata")), {"key": "identity"})
+        s.template("copy", "cp {x:path} {out}", outputs=["out"])
+        s.use("copy", name="named", inputs={"x": "identity"})
+        s.use("copy", name="literal", inputs={"x": token})
+        expected = self.report("list", "--input", 'x:="identity"')
+        self.assertEqual(s.listing(inputs={"x": token}), expected)
+        self.assertCountEqual([r["name"] for r in expected["operations"]], ["literal", "named"])
+        s.value("identity", "changed")
+        self.assertEqual(s.read("literal.x"), b"identity")
+        self.assertEqual(s.show("named")["inputs"]["x"], "identity")
+
     def test_plain_list_keeps_its_text_and_json(self):
         s = self.study
         s.template("cp", "cp {d:path} {x}", outputs=["x"])

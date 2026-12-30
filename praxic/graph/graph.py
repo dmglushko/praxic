@@ -10,12 +10,15 @@ import os
 import re
 import time
 from collections import defaultdict
+from collections.abc import Mapping
+from contextlib import contextmanager
 from difflib import get_close_matches
 from fnmatch import fnmatchcase
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 
 from ..store import Blobs, Digests, Error, digest, dumps, report_read_errors
+from ..workflow import engine
 from .links import Links
 from .records import TEMPLATE, Records, change, consistent, split
 
@@ -58,19 +61,35 @@ def _suggest(name, candidates):
 class Graph:
     FINE = FINE
 
-    def __init__(self, root, *, create=False):
+    def __init__(self, root, *, create=False, read_only=False):
         self.root = Path(root).resolve()
         self.home = self.root / ".praxic"
         path = self.home / "study.db"
+        if create and read_only:
+            raise Error("Cannot create a read-only study")
         if create:
             self.home.mkdir(parents=True, exist_ok=True)
         elif not path.exists():
             raise Error(f"No study in {self.root}. Create one with: praxic init")
         self.blobs = Blobs(self.home / "blobs")
-        self.records = Records(path)
-        self.edit, self.looking = self.records.edit, self.records.looking
-        self.digests = Digests(self.home / "digests.db", create=create)
+        self.records = Records(path, read_only=read_only)
+        self.read_only = read_only
+        self.looking = self.records.looking
+        self.digests = Digests(self.home / "digests.db", create=create, read_only=read_only)
         self._specs = {}  # {command: the same, parsed}
+
+    @contextmanager
+    def edit(self, *, pretend=False):
+        if self.read_only:
+            raise Error("This study was opened read-only")
+        if not self.records.db.in_transaction:
+            self._check_edit()
+        with self.records.edit(pretend=pretend):
+            yield
+
+    def _check_edit(self):
+        if engine.batches(self.home):
+            raise Error("This study has active pools. Use open_study to coordinate edits with workers")
 
     def close(self):
         self.records.db.close()
@@ -946,12 +965,20 @@ class Graph:
             "problems": {k: v for k, v in shown.items() if v["state"] not in FINE},
         }
 
-    def _select(self, template, state, inputs, name, *, table=False):
+    @staticmethod
+    def _input_mapping(inputs, example='inputs={"threads": 4}'):
+        if inputs is None:
+            return {}
+        if not isinstance(inputs, Mapping) or not all(isinstance(k, str) for k in inputs):
+            raise Error(f"Expected inputs to be a mapping from input names, for example {example}")
+        return inputs
+
+    def _select(self, template, state, inputs, name, *, table=False, only=None, report=None):
         """Filter declarations first. Compute freshness once, and only if needed."""
         spec = self.template_spec(template) if template is not None else None
         if state is not None and state not in _STATES:
             raise Error(f"Unknown state {state!r}. Choose from " + ", ".join(_STATES))
-        wanted = {p: text_of(v).encode() for p, v in (inputs or {}).items()}
+        wanted = {p: text_of(v).encode() for p, v in self._input_mapping(inputs).items()}
         for port in wanted:
             if spec and port not in spec["inputs"] and port.partition("/")[0] + "/" not in spec["inputs"]:
                 raise Error(f"{template!r} has no input {port!r}")
@@ -969,6 +996,8 @@ class Graph:
 
         ops, made = [], set()
         for op in self.operations():
+            if only is not None and op["name"] not in only:
+                continue
             if spec and op["does"] != TEMPLATE + template:
                 continue
             outputs = op["outputs"].values()
@@ -978,11 +1007,11 @@ class Graph:
                 ops.append(op)
                 made.update(outputs)
         names = [n for n in self.names() if n in made or (
-            not (spec or wanted) and n not in self.records.makers and (name is None or fnmatchcase(n, name)))]
+            only is None and not (spec or wanted) and n not in self.records.makers and (name is None or fnmatchcase(n, name)))]
         if table:
             states = self.states([n for op in ops for n in op["outputs"].values()])
         else:
-            states = self.states(names) if state is not None else {}
+            states = self.states(names) if state is not None or only is not None else {}
         if state is not None:
             names = [n for n in names if states[n]["state"] == state]
         selected = set(names)
@@ -1008,20 +1037,20 @@ class Graph:
     def listing(self, *, template=None, state=None, inputs=None, name=None):
         """List declarations, optionally filtering by template, state, input contents and name glob."""
         templates = self.templates()
+        report = {}
+        names, ops, states = self._select(template, state, inputs, name, report=report)
         if template is not None or state is not None or inputs or name is not None:
-            names, ops, states = self._select(template, state, inputs, name)
             used = {op["does"] for op in ops}
             templates = [t for t in templates if TEMPLATE + t in used]
-        else:
-            names, ops = self.names(), self.operations()
         data = []
         for name in names:
             row, maker = self.data(name), self.producer(name)
             brief = self._brief(row) if row["path"] or row["content"] else {"name": name, "kind": "file"}
             if state is not None:
-                brief["state"] = states[name]["state"]
+                brief.update({k: v for k, v in states[name].items() if k != "reasons"})
             data.append({**brief, **({"from": maker["name"]} if maker else {})})
         return {
+            **report,
             "data": data,
             "templates": [self.template_spec(n) for n in templates],
             "operations": [

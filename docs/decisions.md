@@ -53,6 +53,29 @@ small example took over 300 lines of JSON and now takes about 40 lines of text.
 package, because an agent often has only the installed command. We rejected a
 server or a separate agent protocol, since every agent can run a command.
 
+### Show pending work beside freshness (2026-12-29)
+
+Status recommended running a compiler that was already running. Show
+queued or running work alongside collected results and failures in
+`status`, `check`, `plan` and `show`. Let `list` select either freshness
+or progress. Replacing a freshness state with “running” would hide a
+current result during a retry. A name match alone cannot say which
+inputs a worker has. In plans and dry runs, also flag unreadable pools
+and matching workers whose lifetime cannot be verified from local files.
+Revisit if we need to compare inputs before collection.
+
+### Preview a Slurm request without reserving work (2026-12-29)
+
+Two agents had to reconstruct the job request by hand. Build the same
+allocation and argument list for preview and submission, using a placeholder
+for the future pool ID. A dry run uses only collected results. Contacting
+Slurm for a test submission would prevent planning off cluster, and
+auto-collection could acknowledge a failure. A judge saw a finished
+command in a preview that real submission collected and skipped. Identify
+publications still awaiting collection and state the preview's basis in
+both formats. Revisit if sites provide a reliable way to check limits
+without submitting.
+
 ## R11. Field studies return with the same assignments (2026-12-25)
 
 The four field studies test whether a fresh agent can use Praxic and hand its
@@ -213,6 +236,46 @@ batches before importing either. Picking the latest result
 would still hide a repeat. Reconsider if we need concurrent submissions to a
 single study from several login hosts.
 
+### Manage a local run on the host that started it (2026-12-29)
+
+A login node archived an idle local pool on a compute node because it
+could not see the process. Stop before changing a study with a visible
+local run elsewhere. Name its host and allow recovery of one pool with
+`--confirm-ended`. Use a heartbeat for progress only. A timeout cannot
+prove that a process has stopped. Open both databases read-only for
+`status` so even the digest cache stays untouched. Revisit with host
+coordination across all writers.
+
+### Publish ownership with the work (2026-12-30)
+
+A delayed directory listing and launcher lookup let a reader report success
+and archive an idle worker's pool. Put the process identity in the manifest.
+Include it with mixed workers in format 6 so studies only drain once.
+Refuse changes if neither scheduler nor process ownership is visible. An
+empty directory cannot prove death. Require complete option names because
+`--c` once authorized `--confirm-ended`. Keep the low-level graph out of
+active pool edits and stop read-only edits before storing bytes. Revisit
+when host coordination also covers separate process namespaces.
+
+### Keep the names of active pools outside the listing (2026-12-30)
+
+A stale listing let another client start the same operation twice.
+Record pool IDs under the study lock before launch and retire them only
+after archive. Check named pools even when absent from the listing.
+An in-memory list would miss fresh clients. Keep discovering older
+manifests and adopt them on the next batch change. A directory link
+count lagged after a real cluster archive and cannot establish membership.
+At handover, a first listing cannot prove the absence of an older pool
+with no saved ID. Close and collect by receipt on the original version.
+Revisit with coordination across hosts. No worker setting changes.
+
+A duplicate pool moved aside for inspection still held its reservation.
+After the user confirms the moved ID, check for live jobs and probe the
+directory by exclusive creation before retiring that ID. Do not infer
+that a missing directory means the worker stopped. Rebuilding the whole
+list could discard unrelated reservations. Revisit if pool recovery needs
+to preserve job identities even after a directory is lost.
+
 ## R24. A batch has a lasting outcome (2026-12-27)
 
 Slurm reported success after a command failed and after a worker stopped
@@ -229,6 +292,25 @@ A duplicate notice after interruption costs less than a silent repeat.
 Listing all previous failures on every poll would hide new work. Revisit
 retention if the logs become expensive to keep.
 
+### Use one outcome for the whole pool (2026-12-29)
+
+The guide let Python callers miss failures after `add`. Derive `succeeded`
+when returning a report, including on an archive read. The CLI uses the
+same answer. Keep operation lists per batch because a correction can
+reuse a name and a merged list could hide the first failure. An addition
+can finish before its pool does. Reviewers missed most of a pool by
+counting only its first batch. Also count operations by state across
+all batches when the pool has additions. Each retry counts separately.
+Derive these totals when reading reports so they work on old archives too.
+
+### Let a user service own long runs and collectors (2026-12-30)
+
+Two collectors in terminal sessions died with the agent that started
+them. Finished work waited two and a half hours. Show how to start a
+service on the writer host and poll the named pool to completion.
+The host already manages service lifetime, logs and logout policy.
+Revisit a Praxic supervisor if sites without a service manager need it.
+
 ## R25. Report GPU reuse across partitions (2026-12-27)
 
 Asking for a different queue appeared to give a new timing, but submitted
@@ -241,6 +323,14 @@ would repeat ordinary work on scarce GPUs and would still miss differences
 within a queue. The benchmark declares and checks its device. Revisit if
 Praxic gains a way to ask for a particular model and verify it directly.
 
+### Limit partition comparisons to requested results (2026-12-30)
+
+Repeated warnings on CPU diagnostics named old GPU ancestors several
+steps away. Compare requested measurements at submission and addition,
+including reuse with no new job. Keep warnings for actual reuse discovered
+on workers. A CPU reader alone says nothing about a new GPU measurement.
+Revisit if a study needs to enforce one device throughout its graph.
+
 ## R26. Check for missing sources on transfer (2026-12-27)
 
 Copying only `.praxic` passed verification but left a study without its
@@ -248,6 +338,16 @@ source files. `verify` now lists missing sources and fails for an incomplete
 copy. It still leaves freshness to `check`, since editing an input is a
 normal part of research. Restoring an old stored input automatically could
 hide a newer one. Revisit when studies have a portable export format.
+
+### Report the names and hashes of exported bytes (2026-12-30)
+
+Reviewers guessed which datum each filename belonged to, then looked
+up hundreds of hashes separately. Return expected file hashes by data
+name beside the existing file map, even for missing or changed exports.
+For a claim this covers the exported text. The graph also counts its
+Lean statement, which made a freshly saved text fail its own check.
+Avoid writing an extra manifest into a directory chosen by the user.
+Revisit when a review must carry the graph and its run records too.
 
 ## R27. Capture module settings in the template (2026-12-27)
 
@@ -277,6 +377,13 @@ to data, and `device:="gpu"` passes text even if that name exists. Python uses
 without guessing its type from its contents. Format 10 records which
 bindings are inline (R33). Revisit if the graph ever needs
 to distinguish types with identical contents.
+
+On 2026-12-30 a worker passed `Text("abc")` to `value` and stored
+`["abc"]`. The tuple wrapper also failed to match literal filters.
+Make `Text` a string and use the marker only when binding an input.
+Unwrapping the tuple in each caller would still miss nested JSON.
+This removes the tuple's `.contents` attribute. Use `str(text)`.
+Existing stored bytes stay as they were. Redeclare affected inputs.
 
 ## R30. Keep batch changes outside graph edits (2026-12-27)
 
@@ -395,6 +502,13 @@ file paths and any MPI launcher. Reconstructing it from today's template can
 attribute a later command to an earlier result. Keep it out of recipe and
 input digests. Revisit if long arguments make opening studies expensive.
 
+### Let reviewers match recorded inputs to results (2026-12-30)
+
+A short value or digest prefix helps people read a report, but cannot
+identify a large file for an independent audit. Include the full saved
+input digests by port in Python and JSON. Reading today's sources would
+lose evidence after an edit. Revisit if large folders dominate reports.
+
 ## R53. Keep failures separate from freshness (2026-12-29)
 
 A failed repeat can leave a perfectly usable earlier result. Keep the last
@@ -408,6 +522,21 @@ continue collecting. An archive scan cannot reliably
 rebuild collection order across overlapping pools. Revisit if we keep a
 searchable history of attempts.
 
+### Distinguish blocked steps from untouched work (2026-12-30)
+
+Record which failure blocked each descendant in the same index. When a
+result is absent, name the outcome in reports and counts. Keep an existing
+result's state even after a failed repeat. A table gains a `last_outcome`
+column only when needed. Relying on logs alone missed blocked steps, which
+never had logs. Revisit the column if exports need a fixed schema.
+
+An archived cause alone goes stale after rewiring or repairing one of
+two failed parents. Follow unmet inputs to a current matching failure,
+including a later failed retry of that parent. Keep the original cause
+while it applies, otherwise show one remaining failure. Distinguish the
+two batches in reports. Leave the archive alone. Revisit if users
+need every independent cause in the same display.
+
 ## R54. Keep the chosen proof inputs (2026-12-29)
 
 Only `export` records the choice of JSON fields in the Lean header. Use
@@ -418,6 +547,14 @@ require a new export before checking. This narrow compatibility break
 protects provenance. Neither equal numbers, earlier proofs nor missing
 files tell us which input the author intended. Revisit if exports record
 source identities separately from names.
+
+### Require named inputs in Python (2026-12-30)
+
+A list caused an attribute error in a template, an empty list silently
+passed, and clones accepted some lists of pairs. Require mappings for templates,
+uses, clones and filters. A list alone cannot distinguish a hidden input
+from an extra file. Show a working example on error. Revisit if Python
+gets a separate way to name hidden inputs.
 
 ## R56. Ask for the outputs of an operation by name (2026-12-29)
 
@@ -433,6 +570,44 @@ operation's name. Revisit if we add groups of results.
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
+- **CPU time and elapsed time** (2026-12-30). One comparison used a
+  second of CPU time in a minute on a busy core. Reserved cores times
+  elapsed time measures allocation. Measuring work across child processes
+  and ranks needs separate accounting. Check placement and host load, or
+  restrict the launcher with `taskset`. Revisit if contention keeps
+  obscuring timeouts.
+- **Stopping between commands** (2026-12-30). A worker wanted to inspect
+  a finished mesh before starting the next solve. Closing a pool still
+  runs accepted work, and cancellation can interrupt a running command.
+  Split the stages and submit the second after inspection. Revisit when
+  a decision needs to pause several workers in one allocation.
+- **Following pending parents** (2026-12-30). Agents wanted to add probes
+  or a score before collecting the build or references. A pending dependency
+  must identify one attempt across edits, worker loss and retries, changing
+  the workflow promise. Submit known chains together or use an idle wait
+  and collect before adding. Revisit if pools repeatedly close too early.
+- **Review across retries** (2026-12-30). An empty failure map on the
+  initial batch hid earlier failures in additions. A repair can reuse a
+  name with different inputs, so name matching cannot establish which
+  attempt it replaced. Check `succeeded` for the whole pool, read each
+  addition and compare the logs and input digests before counting retries.
+  Revisit explicit links when runs retain the original input names.
+- **Diagnostics from failed files** (2026-12-30). Compiler redirects and
+  partial solver traces disappear on failure. Keeping arbitrary files needs
+  limits and separate ownership and cleanup rules. Mirror logs to stderr
+  or archive the raw trace and check its status in a separate command.
+  Revisit if specific diagnostics routinely cannot be reproduced.
+- **Comparing job and device records** (2026-12-30). A reviewer wanted
+  job and slice details with input differences. Which measurements belong
+  together when either result was reused needs a clear rule. Use `show`
+  for both results and `collect ID` for the job history. Revisit when
+  repeated timing audits need this comparison in bulk.
+- **Concurrent writers on different hosts** (2026-12-29). A cluster
+  granted the same file locks on two nodes. A visible foreign local run
+  now blocks edits, but other writers can still overlap before publishing
+  anything. Complete protection needs ownership before SQLite opens,
+  recovery after host loss and a way to move copies. Until then make
+  all changes from one host, including submission and collection.
 - **Earlier runs of a result** (2026-12-29). The researcher prefers to defer
   history if it needs a complicated change. Several results can use one
   recipe or even the same run. Archives miss reuse that never started a
@@ -441,19 +616,12 @@ Remove an entry when it is decided, and add a decision if it needs one.
   when we can record each binding and output port in the same transaction
   as reuse, including imports, with clear retention rules for `clean` and
   missing bytes after `drop`. Until then use `save` before rerunning.
-- **Requeued Slurm workers** (2026-12-30). Two rare cases remain when Slurm
-  restarts a job under the same ID. Praxic can read the older registration, so
-  a worker that ended shows as `working` or `restarting` and `add` accepts work
-  for it. A replacement that queued for more than ten minutes can also count as
-  lost until its first heartbeat, so a waiting CPU job may leave early. Neither
-  loses a finished result. Consider a start time in each registration, and
-  start the ten minutes when the job is running again. It can wait until we see
-  requeues on a real cluster. Until then collect and submit unfinished work again.
-- **Worker placement and interruption** (2026-12-29). Large requests can
-  still wait for many smaller ones to finish. Separate time-sensitive
-  large jobs. Revisit fairness if R50's preference for GPU work falls short.
-  A hard loss of the runner or node can also leave incomplete execution
-  evidence. Inspect the remaining logs and
+- **Wide requests and small additions** (2026-12-30). Holding back cores
+  lost short work at walltime and still allowed GPU work to delay a wide
+  CPU command. Run the wide command first or separately. Revisit when
+  we can compare throughput and wait time across both kinds of workers.
+- **Worker interruption** (2026-12-29). A hard loss of the runner or node
+  can leave incomplete execution evidence. Inspect the remaining logs and
   scheduler accounting until the need for separate attempt records is clear.
 - **Slow scheduler polls** (2026-12-29). A slow queue reply held the study
   lock until another client timed out. Moving the call would require
@@ -517,19 +685,12 @@ Remove an entry when it is decided, and add a decision if it needs one.
   about 40 seconds on shared storage. Measure startup and file access on
   comparable declarations before optimizing. Use one Python study and
   group declarations in `with study.edit():` in the meantime. Outside the
-  edit, [collect, check and save in one process](../praxic/guide.md#collect-check-and-save-in-one-process).
+  edit, [collect, check and save in one process](../praxic/guide.md#keep-a-pool-or-collector-running-after-an-agent-exits).
 - **Literal text in Python** (2026-12-28). A solver agent expected a
   string bound to a value argument to pass through as text. Consider a
   hint on missing inputs to `use` and `clone`. The same lookup error can
   mean a typo elsewhere. Until we can target the hint, pass literal
   strings as `praxic.Text(value)`.
-- **Pending work in a plan** (2026-12-28). A solver agent saw a build in
-  `plan` that a worker had already started. Consider showing
-  which batch holds each operation. A reservation can outlast the job,
-  and inputs may have changed since submission. Decide how to distinguish
-  these cases before labelling work as running. Praxic already refuses a
-  second submission of a reserved operation. For now use `status`, collect
-  the batch and plan again.
 - **Checking saved files** (2026-12-28). The tracer and solver agents both
   expected `save(check=True)` to write and verify in one call. They suggested
   `verify_saved`, `check_only` or `dry_run`. Prefer `check_only` if we keep
@@ -541,7 +702,8 @@ Remove an entry when it is decided, and add a decision if it needs one.
   request against a limit supplied for the partition before calling Slurm.
   Limits vary by site, and guessing from unfamiliar error messages risks
   releasing work that Slurm accepted. Until we have a reliable source for
-  the limit, [check the request and recover the batch](../praxic/guide.md#revising-a-memory-request)
+  the limit, inspect `submit --dry-run` before submitting and
+  [recover a refused batch](../praxic/guide.md#revising-a-memory-request)
   before retrying.
 - **Check the queue after a refusal** (2026-12-28). Three agents hit
   a memory limit. Could `submit` immediately look up the unique job name

@@ -33,6 +33,134 @@ class Lifecycle(SlurmCase):
         while not condition():
             self.assertLess(time.monotonic(), until)
 
+    def test_another_host_cannot_archive_a_waiting_local_run(self):
+        self.commands("echo {n:value} > {o}", 2)
+        s = self.study
+        worker = self.start("run", "o0", "--idle-seconds", "60")
+        self.wait_for(lambda: any(p.get("w0") == "finished" for p in s.status()["operations"].values()))
+        batch, = s.batches.active()
+        pool = batch.name
+        host = engine.platform.node()
+        with mock.patch.object(engine.platform, "node", return_value="second-host"):
+            with self.assertRaisesRegex(Error, host):
+                s.collect(pool)
+            for action in (s.collect, s.run, s.submit, lambda: s.add(pool, "o1"),
+                           lambda: s.close_pool(pool), lambda: s.cancel(pool), lambda: s.value("v", 1)):
+                with self.subTest(action=action), self.assertRaisesRegex(Error, host):
+                    action()
+            status = s.status()
+            self.assertEqual(status["pools"][pool]["remote_host"], host)
+            self.assertIn(host, " ".join(status["next"]))
+            self.assertFalse(status["pools"][pool]["closed"])
+            self.assertIsNone(s.run_of("o0"))
+            self.assertTrue((batch / "workers/launcher").exists())
+            self.assertFalse((batch / "imported.json").exists())
+        self.assertTrue(s.collect(pool)[pool]["running"])
+        added = s.add(pool, "o1")["batch"]
+        s.close_pool(pool)
+        out, err = worker.communicate(timeout=10)
+        self.assertEqual(worker.returncode, 0, err)
+        self.assertEqual(json.loads(out)["additions"][added]["ran"], ["w1"])
+
+    def test_local_owner_is_visible_as_soon_as_the_pool_is(self):
+        self.commands("echo ok > {o}", 1)
+        published = []
+        publish = engine._publish
+
+        def watch(path, *args, **kwargs):
+            result = publish(path, *args, **kwargs)
+            if path.name == "manifest.json":
+                with mock.patch.object(engine.platform, "node", return_value="second-host"):
+                    with open_study(self.root, read_only=True) as reader:
+                        published.append(reader.status()["pools"][path.parent.name].get("remote_host"))
+            return result
+
+        with mock.patch.object(engine, "_publish", watch):
+            self.study.run()
+        self.assertEqual(published, [engine.platform.node()])
+
+    def test_confirm_one_stranded_pool_without_touching_the_other(self):
+        self.commands("true > {o}", 2)
+        s = self.study
+        first, second = [s._batch(s._plan(name)) for name in ("o0", "o1")]
+        with mock.patch.object(engine.platform, "node", return_value="compute"):
+            for batch in (first, second):
+                engine.register_launcher(batch)
+        cli = self.start("collect", first.name, "--confirm-ended")
+        out, err = cli.communicate(timeout=10)
+        self.assertEqual(cli.returncode, 1)
+        self.assertEqual(err, "")
+        self.assertEqual(json.loads(out)[first.name]["unfinished"], ["w0"])
+        self.assertEqual(s.batches.unreported(), [])
+        self.assertEqual(s.batches.active(), [second])
+        with self.assertRaisesRegex(Error, "compute"):
+            s.collect(second.name)
+
+    def test_only_explicit_confirmation_releases_an_unreachable_local_run(self):
+        self.commands("echo ok > {o}", 1)
+        s = self.study
+        batch = self.batch()
+        engine.work(batch)
+        launcher = engine.register_launcher(batch)
+        with self.assertRaisesRegex(Error, "still has active"):
+            s.collect(batch.name, confirm_ended=True)
+        with mock.patch.object(engine.platform, "node", return_value="other-host"):
+            with self.assertRaisesRegex(Error, "confirm-ended"):
+                s.collect(batch.name)
+            self.assertTrue(launcher.exists())
+            listing = os.listdir
+            with mock.patch.object(os, "listdir", lambda p: [] if p == batch / "results" else listing(p)):
+                with self.assertRaisesRegex(Error, "results/0"):
+                    s.collect(batch.name, confirm_ended=True)
+            report = s.collect(batch.name, confirm_ended=True)[batch.name]
+        self.assertTrue(report["confirmed_ended"])
+        self.assertEqual(s.read("o0"), b"ok\n")
+
+    def test_remote_worker_without_launcher_is_distinct_from_a_slurm_worker(self):
+        self.commands("echo ok > {o}", 1)
+        batch = self.batch()
+        (batch / "workers" / "worker").write_text(json.dumps({"host": "remote", "beat": 1}))
+        with self.assertRaisesRegex(Error, "remote"):
+            self.study.collect(batch.name)
+        self.assertEqual(self.study.status()["operations"][batch.name], {"w0": "queued"})
+        (batch / "jobs.json").write_text("[\"11\"]")
+        engine.save(batch / "capacity.json", [dict(kind=1, cores=1, nodes=1, gpus=0, memory=2048,
+                                                    minutes=60, partition=None)])
+        self.script("squeue", "")
+        self.script("sacct", "echo '11|work|COMPLETED'")
+        self.assertEqual(self.study.collect(batch.name)[batch.name]["unfinished"], ["w0"])
+
+    def test_remote_status_uses_recent_claims_but_never_expires_the_pool(self):
+        self.commands("echo {n:value} > {o}", 3)
+        s = self.study
+        batch = self.batch()
+        engine.work(batch)
+        for index in ("1", "2"):
+            (batch / "results" / index).unlink()
+        worker = {"id": "remote-worker", "host": "compute", "beat": 1}
+        beat = batch / "workers" / worker["id"]
+        beat.write_text(json.dumps(worker))
+        (batch / "claims/1.1").write_text(json.dumps(worker))
+        s.digests.close()
+        (s.home / "digests.db").unlink()
+        cli = self.start("status")
+        out, err = cli.communicate(timeout=10)
+        self.assertEqual(cli.returncode, 0, err)
+        status = json.loads(out)
+        self.assertFalse((s.home / "digests.db").exists())
+        self.assertEqual(status["pools"][batch.name]["remote_host"], "compute")
+        self.assertEqual(status["operations"][batch.name],
+                         {"w0": "finished", "w1": "running", "w2": "queued"})
+        os.utime(beat, (1, 1))
+        with open_study(self.root, read_only=True) as reader:
+            self.assertEqual(reader.status()["operations"][batch.name]["w1"], "queued")
+            with self.assertRaisesRegex(Error, "read-only"):
+                reader.collect(batch.name, confirm_ended=True)
+            with self.assertRaisesRegex(Error, "read-only"):
+                reader.value("x", 1)
+        with self.assertRaisesRegex(Error, "compute"):
+            s.collect(batch.name)
+
     def test_full_log_and_missing_log_are_explicit(self):
         self.commands("echo first; head -c 5000 /dev/zero; echo last; exit 23; true > {o}", 1)
         self.study.template("large", "true {x}", outputs=["x"], resources={"cores": 2})
@@ -236,13 +364,16 @@ praxic.open_study().submit()
                 batch, = engine.batches(self.study.home)
                 if point in ("reply", "saved", "cleared"):
                     self.script("squeue", f"echo 23 PENDING praxic-{batch.name}")
-                report = self.study.collect()[batch.name]
-                if point != "registered":
-                    self.assertTrue(report["running"])
-                    with self.assertRaises(Error):
-                        self.study.submit()
-                    self.script("squeue", "")
-                    self.study.collect(batch.name, confirm_ended=True)
+                if point == "registered":
+                    # The initial empty list looks the same as a delayed view.
+                    with self.assertRaisesRegex(Error, "unknown.*confirm-ended"):
+                        self.study.collect()
+                else:
+                    self.assertTrue(self.study.collect()[batch.name]["running"])
+                with self.assertRaises(Error):
+                    self.study.submit()
+                self.script("squeue", "")
+                self.study.collect(batch.name, confirm_ended=True)
         self.assertEqual((self.home / "calls").read_text().splitlines(), ["call"] * 3)
 
     def test_worker_finishes_before_submit_returns(self):
@@ -296,6 +427,7 @@ echo 21""")
             gate.write_text("answer\n")
             first.communicate(timeout=10)
         self.assertEqual((self.home / "calls").read_text(), "call\n")
+        self.script("sacct", "echo '21|job|CANCELLED'")
         self.assertIn("cancel", self.study.collect()[batch]["stopped"])
 
     def test_worker_publication_outweighs_apparent_refusal(self):
@@ -417,6 +549,7 @@ exit 1""")
         name = self.study.submit()["batch"]
         batch, = engine.batches(self.study.home)
         path = batch / "results" / "0"
+        self.script("sacct", "echo '11|job|TIMEOUT'")
         with mock.patch.object(Path, "rmdir", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             self.study.collect()
         self.assertTrue(path.is_dir())

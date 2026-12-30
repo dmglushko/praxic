@@ -25,6 +25,22 @@ open(sys.argv[2], "w").write(" ".join(found))
 
 
 class Findings(StudyCase):
+    def test_inputs_require_a_mapping(self):
+        s = self.study
+        for wrong in (["versions"], [], {"versions": 2}):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(Error, 'inputs=.*"versions": None'):
+                with s.edit():
+                    s.value("scratch", 1)
+                    s.template("build", "touch {out}", inputs=wrong, outputs=["out"])
+            self.assertNotIn("scratch", s.names())
+            self.assertNotIn("build", s.templates())
+        s.template("build", "touch {out}", inputs={"versions": None}, outputs=["out"])
+        s.use("build", inputs={"versions": 1}, name="one")
+        for method in (lambda **kw: s.use("build", name="two", **kw),
+                       lambda **kw: s.clone("one", name="two", **kw), s.listing, lambda **kw: s.table("build", **kw)):
+            with self.assertRaisesRegex(Error, "inputs.*mapping"):
+                method(inputs=["versions"])
+
     def text(self, *argv, code=0):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):

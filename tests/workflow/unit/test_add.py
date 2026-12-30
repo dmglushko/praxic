@@ -8,6 +8,7 @@ import time
 
 from praxic import Error
 from praxic.workflow import engine
+from praxic.workflow.batches import summarize
 from tests.workflow.helpers import SOURCE, SlurmCase
 
 
@@ -159,11 +160,20 @@ engine.work(sys.argv[1], cores=1)
         stranded = s.add(pool, "o2")["batch"]
         engine.work(batch, walltime=0)
         (self.home / "squeue").write_text("#!/bin/sh\n")
+        # Two manual starts bypassed the slot guard. One worker leaving
+        # cannot certify the end of both while the scheduler is silent.
+        with self.assertRaisesRegex(Error, "unknown"):
+            s.add(pool, "o2")
+        self.assertTrue(s.collect(pool)[pool]["running"])
+        self.script("sacct", "echo '42|demo|TIMEOUT'")
         with self.assertRaisesRegex(Error, "submit"):
             s.add(pool, "o2")
         report = s.collect(pool)[pool]
+        self.assertIn("worker_conflicts", report)
         self.assertEqual(report["ran"], ["w0"])
+        self.assertIs(report["succeeded"], False)
         for key, name in ((part, "w1"), (stranded, "w2")):
+            self.assertIs(report["additions"][key]["succeeded"], False)
             self.assertEqual(report["additions"][key]["unfinished"], [name])
 
     def test_no_fit_changed_request_and_explicit_close(self):
@@ -305,14 +315,63 @@ print(praxic.open_study().add(sys.argv[1], 'o2')['state'])
         (self.home / "squeue").write_text("#!/bin/sh\n")
         self.study.batches.defer = True
         report = self.study.collect(pool)[pool]
+        self.assertEqual(report["ran"], ["w0"])
+        self.assertFalse(report["failed"])
+        self.assertEqual(report["pool_counts"], {"finished": 1, "failed": 1})
+        self.assertIs(report["succeeded"], False)
         self.assertEqual(self.study.batches.unreported(), [pool])
         part = report["additions"][added]
+        self.assertIs(part["running"], False)
+        self.assertIs(part["succeeded"], False)
         path = self.root / report["archive"] / part["directory"] / part["logs"]["w1"][0]
         self.assertEqual(path.read_text(), "diagnostic\n")
         cli = self.process("from praxic.cli import main; raise SystemExit(main())", "--json", "collect")
         self.assertEqual(json.loads(cli.communicate(timeout=10)[0])[pool], report)
         self.assertEqual(cli.returncode, 1)
         self.assertEqual(self.study.batches.unreported(), [])
+
+    def test_pool_counts_keep_a_failure_and_a_retry_with_the_same_name(self):
+        from praxic import text
+
+        self.commands("test {n:value} != 1 || exit 7; echo {n:value} > {o}", 2)
+        s = self.study
+        self.upper("o1", "child")
+        pool = s.submit("o0", idle_seconds=30)["pool"]
+        self.addCleanup(self.stop, pool)
+        first = s.add(pool, "child")["batch"]
+        self.wait_for(lambda: s.collect(pool)[pool]["additions"][first]["blocked"])
+        s.value("w1.n", 2)
+        retry = s.add(pool, "child")["batch"]
+        s.close_pool(pool)
+        report = self.finish(pool)
+        self.assertFalse(report["succeeded"])
+        self.assertEqual(report["pool_counts"], {"finished": 3, "failed": 1, "blocked": 1})
+        self.assertEqual(report["additions"][retry]["operations"]["w1"], "finished")
+        self.assertEqual(s.collect(pool)[pool]["pool_counts"], report["pool_counts"])
+        self.assertTrue(s.collect(retry)[retry]["succeeded"])
+        self.assertIn("1 blocked, 1 failed, 3 finished", text.render("collect", {pool: report}))
+
+    def test_pool_succeeds_only_when_workers_and_additions_finish(self):
+        self.commands("echo {n:value} > {o}", 2)
+        s = self.study
+        pool = self.pending()
+        added = s.add(pool, "o1")["batch"]
+        report = s.collect(pool)[pool]
+        self.assertEqual(report["pool_counts"], {"queued": 2})
+        self.assertIs(report["succeeded"], False)
+        self.assertIs(report["additions"][added]["running"], True)
+        self.assertIs(report["additions"][added]["succeeded"], False)
+        engine.work(s.home / "batches" / pool)
+        report = s.collect(pool)[pool]
+        self.assertIs(report["succeeded"], False)  # Slurm still lists the job.
+        self.assertIs(report["additions"][added]["running"], False)
+        self.assertIs(report["additions"][added]["succeeded"], True)
+        self.assertIs(s.collect(added)[added]["succeeded"], True)
+        self.script("squeue", "")
+        self.assertIs(s.collect(pool)[pool]["succeeded"], True)
+        cli = self.start("collect", pool)
+        self.assertIs(json.loads(cli.communicate(timeout=10)[0])[pool]["succeeded"], True)
+        self.assertEqual(cli.returncode, 0)
 
     def test_invisible_admission_cannot_hide_work_at_archive(self):
         from unittest import mock
@@ -463,9 +522,11 @@ os._exit(22)
                 report = self.study.collect(pool)[pool]
                 part, = report["additions"].values()
                 report["additions"] = {f"{pool}.{i}": part for i in range(200)}
+                summarize(report)
                 summary = text.render("collect", {pool: report})
                 self.assertLess(len(summary.splitlines()), 20)
                 self.assertIn("200", summary)
+                self.assertIn("201 finished", summary)
             finally:
                 cli.kill()
 
@@ -538,8 +599,10 @@ praxic.open_study().collect(sys.argv[1])
         (old / "report.json").write_text(json.dumps(report))
         s.batches.notices.mkdir()
         (s.batches.notices / "old").touch()
-        self.assertEqual(s.collect(), {"old": report})
-        self.assertEqual(s.collect("old"), {"old": report})
+        expected = {"old": {**report, "succeeded": False}}
+        self.assertEqual(s.collect(), expected)
+        self.assertEqual(s.collect("old"), expected)
+        self.assertEqual(json.loads((old / "report.json").read_text()), report)
         self.assertEqual(s.collect(), {})
 
     def test_retry_after_collecting_parent_uses_published_bytes(self):
@@ -577,7 +640,9 @@ praxic.open_study().collect(sys.argv[1])
         from praxic import text
 
         part = {"operations": {"w": "queued"}, "unfinished": ["w"], "failed": {}, "blocked": []}
-        report = {"pool": "p", "running": True, "additions": {str(i): part for i in range(59)}}
+        report = {**part, "pool": "p", "running": True, "additions": {str(i): part for i in range(59)}}
+        summarize(report)
         summary = text.render("collect", {"p": report})
-        self.assertIn("59 queued", summary)
+        self.assertIn("59 added batches", summary)
+        self.assertIn("60 queued", summary)
         self.assertLess(len(summary.splitlines()), 10)

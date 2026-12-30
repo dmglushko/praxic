@@ -60,6 +60,15 @@ bug. It fixes the source, adds the corrected solve under the same name,
 then closes the pool. Another agent can inspect both attempts, their logs
 and the inputs used for each.
 
+## Size a worker and decide when to export (2026-12-29)
+
+An agent checks the Slurm request for four one-core cases before spending
+an allocation. It submits one four-core job, collects the first case and
+adds a follow-up while the others run. A second agent inspects progress
+from another host. After the workers leave, the first agent checks whether
+the entire pool succeeded, including the follow-up. Only then does it check
+the named results and save them for review.
+
 ## Prepare a mesh, solve and post-process in one pool (2026-12-29)
 
 I declare a mesh generator, a GPU solve and CPU post-processing once.

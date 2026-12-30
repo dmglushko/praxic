@@ -37,12 +37,16 @@ input, for every value it may get, or vouch for an input without allowing reuse.
 ### Slurm on a real cluster
 
 Single-node submission and collection have run on DelftBlue with CPU commands
-and a CUDA build and kernel on an A100 slice. Cancellation also ran there.
+and a CUDA build and kernel on an A100 slice. Cancellation worked there
+and `squeue` answered inside a job in 6 ms.
 Several nodes still need real cluster tests. Try a small study first and check the partition's
 limits on CPUs, memory and concurrent jobs per user.
 
 ## Describing work
 
+- **Python `inputs`** requires a mapping, including for filters and clones.
+  Use `inputs={"repeat": None}` on a template for an input the command
+  never sees. Bind its value with `inputs={"repeat": 1}` on the operation.
 - **Python strings in `use` and `clone`** name data. Even for a
   `{port:value}` argument, a missing name gives a lookup error. Use
   `praxic.Text(value)` for literal text.
@@ -69,29 +73,68 @@ limits on CPUs, memory and concurrent jobs per user.
   produced them. [Build from source in the study](../praxic/guide.md#build-the-executable-from-source)
   or import the study that built the executable.
 - **Hardware-sensitive measurements** need an explicit input for the machine
-  or device model and slice. Slurm warns about GPU reuse across a requested
-  partition change or an unknown previous partition. Two jobs in one partition
+  or device model and slice. Praxic checks requested GPU results and worker reuse for
+  partition changes or unknown origins. Two jobs in one partition
   can still see different hardware. Check the device inside the command.
+  `compare` covers inputs. Use `show RESULT` for job and device details.
 - **Directories** cannot be outputs, and as inputs only file by file. Use an
   archive.
 - **Large inputs** are always copied. There is no way to store only a hash.
 - **Randomness** is not detected. Make the seed an input.
 - **Selective import** is unavailable. Import a whole study for connected
   evidence. Saving a result and its trace separately leaves review to you.
-- **Imported studies are copies.** Praxic does not notice changes in the original,
-  and it only takes present results, not the whole cache. What was removed
-  there stays here and is listed.
+- **Imports copy the graph and its current results.** Source paths still
+  point to the original files. Keep those paths when moving a copy.
+  Import again for graph changes. Removed names stay here and are listed.
 - **Imported proofs** can only be checked again in their own study.
-- **One database, one machine.** Nodes only see batch files. Do not edit a study
-  from several machines at the same time.
+- **Use one host for all changes.** Shared filesystems can grant the same
+  lock independently on two hosts. Concurrent writers can damage the study.
+  Praxic refuses edits and batch changes when it sees a local run on another
+  host, but two writers can start before either sees the other. This also
+  applies to two login nodes. Use `status` or open with `read_only=True`
+  elsewhere. Retry after a write if the read fails. Use `open_study` for
+  edits during a run. Manage local pools on the original host and in the
+  same process namespace. Identical host names with different views of
+  running processes can make a live process appear to have exited. If the host is
+  gone, verify that its processes have
+  stopped before using `collect POOL --confirm-ended`.
 
 ## Running work
 
-- **Batch format 6** records job sizes and departures. Finish active
-  batches and collect outstanding reports with the version that submitted
-  them before updating. Named archived reports remain readable with `collect ID`.
-- **Progress is a snapshot.** A remote claim can look live after a worker
-  disappears. Poll `collect BATCH` for scheduler state. The final check for
+- **Leaving an agent session** can kill local workers and collectors,
+  even in `tmux`. A submitted job may keep running. Use a user service
+  on the writer host where available. Check the service log and the
+  named pool before restarting. Services can stop at logout or shutdown.
+- **Before switching versions**, finish all active batches and collect
+  reports with the submitting version. Earlier format 6 jobs may restart.
+  Check for a terminal scheduler record. If Slurm forgot
+  the job, verify its end independently before using `--confirm-ended`.
+- **Missing pool files** block changes. Wait for visibility or restore
+  the complete pool. If two pools claim one operation, verify both
+  stopped, inspect the files and move one whole pool outside the study.
+  Run `praxic collect MOVED_POOL --confirm-ended` with the ID you moved.
+  This releases just that ID, imports nothing and exits `1`. Collect
+  the retained pool normally. Keep the moved files for inspection.
+- **Keep `.praxic/active-pools.json` with the study.** On the original
+  host, `praxic collect` adopts visible pools from an absent or older list
+  and retires archived IDs. After restoring a backup or switching
+  from an earlier client, check each submission receipt against `status`
+  before running work. A stale listing combined with a missing or stale
+  list, even one the same size, can hide a pool from both checks.
+  On first contact with an older study there may be no list yet.
+- **Repair a damaged pool list only after shutdown.** Stop all clients
+  and verify every worker has ended and every folder is visible using
+  the submission receipts. From the study root this saves the damaged
+  file beside the study, rebuilds from visible folders and collects them.
+  Review all reports, then check `praxic status`.
+
+  ```sh
+  mv -v -- .praxic/active-pools.json "$(mktemp ../damaged-pools.XXXXXXXX)" && praxic collect
+  ```
+- **Progress can change during a poll.** A remote claim can look live after a
+  worker disappears. Starts and finishes during a scan can make the running
+  count exceed the available cores. Use execution logs or scheduler accounting
+  for utilization. Poll `collect BATCH` for scheduler state. The final check for
   missing publications has been tested with simulated stale listings only.
   It depends on atomic exclusive creation and a scheduler that reports
   active jobs. Retry if the collector reports a stale listing.
@@ -103,31 +146,35 @@ limits on CPUs, memory and concurrent jobs per user.
   names. A damaged admission record needs inspection. Keep a copy and
   check both the numbered entry and its addition manifest. Work on
   unrelated named targets while resolving the affected pool.
-- **Open pools can lose their workers.** After a crash or walltime expiry,
+- **Open pools can lose their workers.** Jobs cannot restart. After a
+  crash, preemption or walltime expiry,
   collect the pool and submit the unfinished targets again. Waiting costs
   allocation. NFS can cache a missing file for 30 to 60 seconds. Allow
-  time for pickup. Additions have only run locally with Slurm stand-ins.
-  Try a small pool on your site before relying on its filesystem.
+  time for pickup. Additions have worked on a real Slurm cluster. Try
+  a small pool on your site before relying on its filesystem.
 - **Slow scheduler polls** can hold the study lock for more than two
   seconds. Another caller can then get `Busy` even for independent work.
   Retry after the poll finishes. Queue inspection and job ID recovery
   share the lock so nobody can archive or replace a batch while the
   collector is deciding whether it has ended.
 - **Repeated CLI startup** can be slow on shared storage. Open a study
-  once in Python to [collect, check and save](../praxic/guide.md#collect-check-and-save-in-one-process).
+  once in Python to [collect, check and save](../praxic/guide.md#keep-a-pool-or-collector-running-after-an-agent-exits).
 - **Empty failure logs** can result from a script redirecting its own
-  diagnostics. Look under `logs/` in the reported archive and check
-  redirects and cleanup traps. Praxic cannot recover a deleted log.
-- **`plan` does not mark pending work.** A build can still appear in the
-  plan until you collect its result. Find the batch with `praxic status`,
-  run `praxic --json collect BATCH` and plan again after collection.
+  diagnostics. Look under `logs/` in the reported batch archive. Failed
+  commands lose their output files, including partial traces. Mirror
+  diagnostics to stderr or capture a raw recording and check its status
+  in a separate operation.
 - **Physical cores** can be shared by logical CPUs. For timing, restrict
   affinity to distinct cores and check each rank's actual placement.
+- **Local CPU contention** counts against the wall clock limit. A pinned
+  command can time out while other cores sit idle. Check `run.cpus` and
+  restrict the launcher to idle CPUs in your allowed set, for example
+  `taskset -c 3 praxic run --cores 1 score` if CPU 3 is available.
 - **NUMA placement**: workers pin commands to cores, but do not look at which
   cores share memory. Measurements that depend on it need `numactl` in the
   command. Before: `praxic_evidence/pool/locality.py`.
-- **Memory** is reserved, not enforced. A command that uses more can take down
-  others. It is not retried with more memory. Before:
+- **Local memory reservations** guide scheduling only. A command can exceed
+  its share and take down others. Measure peak usage and leave headroom. Before:
   `praxic_evidence/pool/retry.py`.
 - **Several local runs at once** share CPU and memory without coordination.
   Only matching GPU identifiers for the same local user are reserved.
@@ -149,8 +196,11 @@ limits on CPUs, memory and concurrent jobs per user.
   consistent device identifiers. A smaller worker can reject a command for
   the entire batch. Use equal workers and disjoint CPU and GPU sets to avoid
   waiting for a shared device. Separate Slurm jobs rely on site placement.
-- **Large requests** can wait behind many small ones. Submit timing-sensitive
-  large commands separately if they might miss the job limit.
+- **Wide requests can wait indefinitely** while smaller additions fill
+  the available cores. This also happens when GPU work takes every core
+  a CPU command needs. Give a time-sensitive command its own pool or
+  start it before adding smaller work. Leave memory headroom as well.
+  Status does not measure spare memory per worker.
 - **Total memory of parallel commands** is unknown. `max_process_rss_mib` covers
   one process. For a build, measure an isolated job with the same parallelism,
   check the cluster's memory accounting and leave headroom.
@@ -163,18 +213,18 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Mixed pools can spend GPU time waiting for inputs.** Workers keep
   capacity for downstream work and failover. They cannot predict queue
   delays or preempt smaller commands. Split costly stages if necessary.
-  Without working `squeue` on compute nodes an unseen job can keep
-  dependents waiting until walltime. Poll `collect` from the login host.
-  A stale remote heartbeat can also cause a spare to leave before a
-  requeue becomes visible. Collect and resubmit unfinished targets.
-  Only Slurm stand-ins have tested mixed pools.
+  An unknown supplier can keep dependents waiting until walltime.
+  Poll `collect` from the submitting host. If Slurm forgot a job,
+  independently verify every worker stopped before using
+  `collect POOL --confirm-ended`.
 - **Partition memory limits** are not checked before submission. Compare
-  the MiB per CPU in the error with the site limit. An unfamiliar refusal
+  `--mem-per-cpu` from `submit --dry-run` with the site limit. An unfamiliar refusal
   can leave the batch unconfirmed. [Resolve the batch and revise the
   request](../praxic/guide.md#revising-a-memory-request) before retrying.
 - **Copies of active studies** retain the original job IDs and absolute paths.
   A copy made while a writer is active can also miss results. Wait for
-  the writer to finish. Use active copies for inspection only. Cancel jobs
+  the writer and the transfer to finish before opening the copy. To see
+  results early, collect and save them on the writer host. Cancel jobs
   from the original study and never execute copied job scripts.
 - **Lost submission replies** can require intervention if Slurm has no
   unique matching job or accounting is unavailable. Follow the
@@ -207,9 +257,12 @@ limits on CPUs, memory and concurrent jobs per user.
   and shows them as missing. Use `praxic read RESULT` for the original
   data. To retain all digits when reading JSON in Python, use
   `json.loads(text, parse_float=Decimal)` with `Decimal` from `decimal`.
-- **Old batches lack the declaration needed to match a failure to today's
-  result.** Read their reports under `.praxic/history`. New batches show
-  matching failures after collection, including automatic collection.
+- **Earlier collections lack some failure and blocking records.** Read
+  their reports under `.praxic/history`. Upgrading does not rebuild the
+  index. Older readers cannot use an index containing blocked entries.
+- **Python `show()` still reports `state="not run"` when no result was
+  stored**, even after a failure. Check `last_outcome` for `failed` or
+  `blocked`, or use `check()` for the counts.
 - **A damaged or unwritable failure index** can leave flags missing or
   stale. Praxic warns and continues. Check the batch reports in
   `.praxic/history` and fix permissions or move aside

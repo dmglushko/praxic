@@ -5,7 +5,7 @@ import shlex
 from collections import Counter
 
 from . import sweep
-from .graph import text_of
+from .graph import NOT_RUN, text_of
 
 _LONG = 100
 _FEW = 20
@@ -43,17 +43,34 @@ def reason_line(reason):
     if "lost" in reason:
         return "its stored contents were deleted. Declare it again"
     if "rests_on" in reason:
+        if reason["which_is"] == NOT_RUN:
+            return f"no collected result for {reason['rests_on']}"
+        if reason["which_is"] == "failed":
+            return f"{reason['rests_on']} failed"
         return f"rests on {reason['rests_on']}, which is {reason['which_is']}"
     if "used" in reason:
         return f"{reason['changed']} was {reason['used']}, now {reason['now']}"
     return f"{reason['changed']} changed" + (f": {reason['now']}" if "now" in reason else "")
 
 
+def _activity(name, pending):
+    activity = f"{name} {pending['state']} in batch {pending['batch']}"
+    if pending["state"] in ("finished", "failed", "blocked"):
+        activity += ", awaiting collection"
+    return activity
+
+
 def _problems(problems):
     for name, entry in problems.items():
+        state = entry["state"]
+        if pending := entry.get("pending"):
+            activity = _activity(pending["operation"], pending)
+            state = activity if state == NOT_RUN else f"{state}. {activity}"
+        elif state == NOT_RUN:
+            state = "no collected result"
         why = "; ".join(map(reason_line, entry["reasons"][:4]))
         more = len(entry["reasons"]) - 4
-        yield f"  {name}: {entry['state']}" + (f". {why}" if why else "") + (
+        yield f"  {name}: {state}" + (f". {why}" if why else "") + (
             f"; and {more} more" if more > 0 else "")
 
 
@@ -65,24 +82,49 @@ def _warnings(r):
 def _failure(failure):
     missing = "log unavailable" if failure.get("log_unavailable") else "no command log"
     logs = ", ".join(failure["logs"]) or f"{missing} in batch {failure['batch']}"
-    return f"last attempt failed ({_short(failure['error'])}). {logs}"
+    return f"last collected attempt failed ({_short(failure['error'])}). {logs}"
+
+
+def _blocked(attempt):
+    detail = f" (latest failure in batch {attempt['cause_batch']})" if "cause_batch" in attempt else ""
+    return f"blocked by {attempt['blocked_by']} in batch {attempt['batch']}{detail}"
 
 
 def check(r, *, limit=None):
-    counts = ", ".join(f"{n} {state}" for state, n in sorted(r["counts"].items()))
+    total = sum(r["counts"].values())
+    counts = ", ".join(f"{n} {state if state != NOT_RUN else 'without a collected result'}"
+                       for state, n in sorted(r["counts"].items()))
     yield "All results are up to date." if r["current"] else "Not everything is up to date."
-    yield counts or "The study is empty."
+    yield f"Checked {total} data {'name' if total == 1 else 'names'} ({counts})." if total else "The study is empty."
     yield from _problems(r["problems"])
+    yield from _attempts(r, limit)
+
+
+def _attempts(r, limit=None):
     yield from _warnings(r)
-    failed = r.get("failures", {})
+    shown = {p["pending"]["operation"] for p in r.get("problems", {}).values() if "pending" in p}
+    pending, failed = r.get("pending", {}), r.get("failures", {})
+    # Show each log once, even for an operation with several outputs.
     for name in list(failed)[:limit]:
         failure = failed[name]
-        yield f"  {name} ({', '.join(failure['results'])}): {_failure(failure)}"
+        activity = _activity(name, pending[name]) if name in pending and name not in shown else name
+        yield f"  {activity} ({', '.join(failure['results'])}): {_failure(failure)}"
     if limit is not None and len(failed) > limit:
         yield f"  {len(failed) - limit} more failed attempts. Use praxic check for details."
+    blocked = r.get("blocked", {})
+    for name in list(blocked)[:limit]:
+        yield f"  {name} {_blocked(blocked[name])}"
+    if limit is not None and len(blocked) > limit:
+        yield f"  {len(blocked) - limit} more blocked operations. Use praxic check for details."
+    remaining = [name for name in pending if name not in shown and name not in failed]
+    if limit is None or len(remaining) <= limit:
+        for name in remaining:
+            yield f"  {_activity(name, pending[name])}"
 
 
 def _workers(info):
+    if issue := info.get("unknown"):
+        yield f"  {issue}"
     for row in info.get("workers", []):
         yield (f"  Kind {row['kind']} ({row['partition'] or 'default'}), job {row['job'] or '?'} "
                f"{row['state']}, {row['nodes']} nodes, {row['cores']} cores, "
@@ -93,6 +135,7 @@ def _workers(info):
 
 def status(r):
     yield f"{r['study']}: " + ", ".join(f"{n} {k}" for k, n in r["size"].items())
+    yield from _warnings(r)
     for batch, reason in r["unreadable"].items():
         yield f"Batch {batch} is unreadable: {reason}"
     for pool, info in r["pools"].items():
@@ -127,6 +170,13 @@ def trace(r, *, levels=None):
         scope = f" (checked up to {levels} level{'s' if levels != 1 else ''})"
     yield f"{r['data']} is {r['state']}{scope}" + (
         ": nothing supports it yet." if r["state"] == "assumed" else ".")
+    yield from _warnings(r)
+    if pending := r.get("pending"):
+        yield _activity(pending["operation"], pending)
+    if failure := r.get("last_failure"):
+        yield _failure(failure)
+    if blocked := r.get("last_blocked"):
+        yield _blocked(blocked)
     prefix = "So far the trace reaches " if r.get("stopped_at") else "It rests on "
     yield prefix + _many(r["assumptions"], len(r["assumptions"]), "assumption")
     yield from (f"  {data_line(a)}" for a in r["assumptions"])
@@ -230,8 +280,7 @@ def run(r):
     yield from _additions(r)
     if "archive" in r:
         yield f"Logs and report in {r['archive']}"
-    if any(part["failed"] or part["blocked"] or part["unfinished"]
-           for part in (r, *r.get("additions", {}).values())):
+    if not r["succeeded"]:
         if r["current"]:
             yield "The earlier results are still there and up to date."
     elif r["current"]:
@@ -251,9 +300,9 @@ def _additions(report):
     parts = report.get("additions", {})
     if not parts:
         return
-    states = Counter(state for part in parts.values() for state in part["operations"].values())
-    summary = ", ".join(f"{n} {state}" for state, n in sorted(states.items()))
-    yield f"Pool {report['pool']} has {len(parts)} added batches ({summary})."
+    summary = ", ".join(f"{n} {state}" for state, n in sorted(report["pool_counts"].items()))
+    unit = "batch" if len(parts) == 1 else "batches"
+    yield f"Pool {report['pool']} has {len(parts)} added {unit}. Across the pool, {summary}."
     for name, part in parts.items():
         if part["failed"] or part["blocked"] or "stopped" in part:
             yield from collect({name: part})
@@ -271,11 +320,15 @@ def collect(reports):
                           "operations without command logs": missing}
             else:
                 report = {**report, "logs": {n: paths or "No command log was created" for n, paths in logs.items()}}
-        summary = {k: v for k, v in report.items() if k not in ("additions", "batches", "workers", "waiting")}
+        summary = {k: v for k, v in report.items()
+                   if k not in ("additions", "batches", "workers", "waiting", "pool_counts")}
         if summary.get("pool") == batch:
             summary.pop("pool")
         if report.get("workers"):
             summary.pop("job_ids", None)
+            listed = {row["job"]: row["state"] for row in report["workers"]}
+            if all(listed.get(job) == state for job, state in summary.get("jobs", {}).items()):
+                summary.pop("jobs", None)
         if len(report.get("operations", {})) > _FEW:
             summary.pop("ran", None)
             if report.get("running"):
@@ -287,10 +340,34 @@ def collect(reports):
 
 
 def plan(r):
-    yield f"Would run {', '.join(r['run'])}" if r["run"] else "Nothing to run."
+    if r.get("pending") or r.get("unknown_pools"):
+        todo = ", ".join(r["run"]) or "no additional work"
+        yield f"Plan based on collected results: {todo}"
+        for pool, detail in r.get("unknown_pools", {}).items():
+            yield f"Pool {pool} status unknown. {detail}"
+        yield "Inputs may have changed since submission. Plan again after collection."
+    else:
+        yield f"Would run {', '.join(r['run'])}" if r["run"] else "Nothing to run."
+    yield from _attempts(r)
     yield from _work_files(r)
     if r["reused"]:
         yield f"Reuses {', '.join(r['reused'])}"
+
+
+def submit(r):
+    if not r.get("dry_run"):
+        yield from plain(r)
+        return
+    yield f"Dry run. {r['basis']}"
+    yield from plan(r)
+    if r["requests"]:
+        yield "<POOL> stands for the ID assigned at submission."
+    for job in r["requests"]:
+        size = job["allocation"]
+        memory = f"{size['memory']} MiB" if size["memory"] is not None else "site memory option"
+        yield (f"{size['nodes']} {'node' if size['nodes'] == 1 else 'nodes'} for {size['minutes']} minutes. "
+               f"Per node, {size['cores']} cores, {memory}, {size['gpus']} GPUs.")
+        yield shlex.join(job["sbatch"])
 
 
 def _cell(value, *, csv=False):
@@ -304,13 +381,22 @@ def _cell(value, *, csv=False):
 def listing(r):
     if "rows" in r:
         yield from _warnings(r)
-        lines = [r["columns"], *[[_cell(v) for v in row.values()] for row in r["rows"]]]
+        lines = [r["columns"]]
+        for row in r["rows"]:
+            lines.append(["no collected result" if k.startswith("state.") and v == NOT_RUN and row.get("pending")
+                          else _cell(v) for k, v in row.items()])
         widths = [max(map(len, column)) for column in zip(*lines)]
         for line in lines:
             yield "  ".join(v.ljust(w) for v, w in zip(line, widths)).rstrip()
         return
     for item in r["data"]:
-        yield (f"{item['name']} <- {item['from']}" if "from" in item else data_line(item))
+        if pending := item.get("pending"):
+            yield f"{item['name']} <- {_activity(item['from'], pending)}"
+        else:
+            yield (f"{item['name']} <- {item['from']}" if "from" in item else data_line(item))
+    if any("pending" in item for item in r["data"]):
+        r = {**r, "pending": {}}  # Already shown beside the result names.
+    yield from _attempts(r)
     for spec in r["templates"]:
         yield f"template {spec['name']}: {_short(' '.join(spec['argv']))}" + (
             "  REMOVED, kept for its operations" if spec.get("deleted") else "")
@@ -333,6 +419,8 @@ def compare(r):
 
 
 def verify(r):
+    count = r["checked"]
+    yield f"Checked {count} distinct stored {'copy' if count == 1 else 'copies'}."
     if r["missing_sources"]:
         yield "Missing source files"
         yield from (f"  {name}: {path}" for name, path in r["missing_sources"].items())
@@ -340,9 +428,7 @@ def verify(r):
     if not r["intact"]:
         yield "Some stored copies are damaged. Delete them and run again:"
     elif r["complete"]:
-        yield f"All {r['checked']} stored copies are intact. Source files are present."
-    else:
-        yield f"Checked {r['checked']} stored copies."
+        yield "All stored copies are intact. Source files are present."
     yield from (f"  {d['data']}: {d['copy']}" for d in r["damaged"])
     if r["deleted"]:
         yield f"No bytes kept for {', '.join(r['deleted'])}"
@@ -385,31 +471,44 @@ def plain(value, indent=""):
 
 
 def show(result):
-    if "warnings" in result:
-        yield from _warnings(result)
-        result = {k: v for k, v in result.items() if k != "warnings"}
-    failure = result.get("last_failure")
-    if failure:
-        result = {k: v for k, v in result.items() if k != "last_failure"}
-    if "argv" in result.get("run", {}):
-        run = dict(result["run"])
-        argv = run.pop("argv")
-        run["command"] = shlex.join(argv) if argv else "not recorded"
-        result = {**result, "run": run}
+    yield from _warnings(result)
+    result = dict(result)
+    result.pop("warnings", None)
+    result.pop("last_outcome", None)
+    failure = result.pop("last_failure", None)
+    blocked = result.pop("last_blocked", None)
+    if pending := result.pop("pending", None):
+        result["pending"] = _activity(pending["operation"], pending)
+    if result.get("state") == NOT_RUN:
+        result["state"] = "no collected result"
+    if result.get("reasons"):
+        result["reasons"] = list(map(reason_line, result["reasons"]))
+    if "run" in result:
+        run = {"CPU IDs" if key == "cpus" else key: value for key, value in result["run"].items()
+               if key != "input_digests"}
+        if "argv" in run:
+            argv = run.pop("argv")
+            run["command"] = shlex.join(argv) if argv else "not recorded"
+        result["run"] = run
     if isinstance(result.get("operation"), dict):
-        op = result["operation"]
+        op = result.pop("operation")
         if op.get("template") == result["template"]:
-            result = {**result, "operation": {**op, "template": result["template"]["name"]}}
+            op = {**op, "template": result["template"]["name"]}
+        yield from plain(result)
+        yield from show(op)
+        return
     yield from plain(result)
     if failure:
         yield _failure(failure)
+    if blocked:
+        yield _blocked(blocked)
 
 
 FORMATS = {
     "status": status, "check": check, "trace": trace, "affects": affects, "withdraw": affects,
     "assumptions": assumptions, "run": run, "plan": plan, "list": listing, "compare": compare,
     "verify": verify, "path": path, "save": save, "ignore": said, "depend": said, "map": map_,
-    "inherit": map_, "collect": collect, "add": add, "show": show,
+    "inherit": map_, "collect": collect, "add": add, "submit": submit, "show": show,
 }
 
 

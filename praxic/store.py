@@ -122,12 +122,12 @@ class Blobs:
 class Digests:
     """Remembers the digests of files that did not change since. Only a cache, safe to delete."""
 
-    def __init__(self, path, *, create=True):
+    def __init__(self, path, *, create=True, read_only=False):
         self.memory = {}
         self.pending = {}
         self.db = None
         try:
-            mode = "rwc" if create else "rw"
+            mode = "ro" if read_only else "rwc" if create else "rw"
             self.db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=" + mode,
                                       uri=True, timeout=1, isolation_level=None)
             if create:

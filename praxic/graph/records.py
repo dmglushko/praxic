@@ -91,8 +91,10 @@ def split(ref):
 class Records:
     """Data and operations, in memory and on disk."""
 
-    def __init__(self, path):
-        self.db = sqlite3.connect(path, timeout=30, isolation_level=None)
+    def __init__(self, path, *, read_only=False):
+        if read_only:
+            path = path.as_uri() + "?mode=ro"
+        self.db = sqlite3.connect(path, uri=read_only, timeout=30, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
         self.loads = 0  # changes when something else than our own edits came in

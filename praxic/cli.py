@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import __version__, sweep, text
+from .graph import NOT_RUN
 from .store import Error
 from .study import Text, open_study
 
@@ -105,7 +106,7 @@ def _announce(pool, seconds):
 
 def _parser():
     parser = argparse.ArgumentParser(
-        prog="praxic", description="One graph of data and operations for computational research."
+        prog="praxic", allow_abbrev=False, description="One graph of data and operations for computational research."
     )
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--root", default=".", help="directory of the study")
@@ -114,7 +115,7 @@ def _parser():
                                      parser_class=_Command)
 
     def add(name, call, help, *arguments):
-        sub = commands.add_parser(name, help=help, description=help)
+        sub = commands.add_parser(name, allow_abbrev=False, help=help, description=help)
         for flags, options in arguments:
             sub.add_argument(*flags, **options)
         sub.set_defaults(call=call)
@@ -201,22 +202,25 @@ def _parser():
         arg("--template", action="store_true",
             help="a template. Operations that use it keep it, but it gets no new ones"),
         arg("--cascade", action="store_true", help="also everything that needs it"))
+    fresh = arg("--fresh", action="store_true", help=(
+        "requires names. Rerun their producers even if current. Each command refreshes all outputs, "
+        "which can trigger downstream work. Current ancestors remain reusable"))
     add("plan", lambda s, a: s.plan(*a.names, fresh=a.fresh),
-        "Show what would run, without running it", names,
-        arg("--fresh", action="store_true", help="as for run"))
+        "Show what would run, without running it", names, fresh)
     idle = arg("--idle-seconds", type=int, default=0, help="wait for additions after finishing work")
     add("run", lambda s, a: s.run(*a.names, fresh=a.fresh, cores=a.cores, memory=a.memory,
                                   idle_seconds=a.idle_seconds, _announce=_announce),
-        "Bring results up to date. Named ones also get deleted bytes back", names, idle,
-        arg("--fresh", action="store_true", help="do not reuse a result for these"),
+        "Bring results up to date. Named ones also get deleted bytes back", names, idle, fresh,
         arg("--cores", type=int), arg("--memory", type=int, help="MiB"))
     add("submit", lambda s, a: s.submit(
             *a.names, jobs=a.jobs, minutes=a.minutes, cores=a.cores, memory=a.memory, gpus=a.gpus, fresh=a.fresh,
+            dry_run=a.dry_run,
             idle_seconds=a.idle_seconds, nodes=a.nodes, partition=a.partition, account=a.account, qos=a.qos,
             constraint=a.constraint, python=a.python, extra=a.extra,
             workers=[_worker(w) for w in a.worker] if a.worker else None),
         "Bring results up to date on Slurm", names, idle,
-        arg("--fresh", action="store_true", help="run named results again, even if current"),
+        arg("--dry-run", action="store_true", help="preview allocation and sbatch arguments from collected results. Real submission collects first"),
+        fresh,
         arg("--worker", action="append", metavar="OPTIONS",
             help="repeat for different job sizes, e.g. --worker cores=4,gpus=1 or JSON"),
         arg("--jobs", type=int), arg("--minutes", type=int),
@@ -226,14 +230,13 @@ def _parser():
         arg("--python", help="interpreter on the nodes"),
         arg("--extra", action="append", help="another sbatch option, like --extra=--exclusive"))
     add("add", lambda s, a: s.add(a.pool, *a.names, fresh=a.fresh),
-        "Give an existing worker pool more work", arg("pool"), arg("names", nargs="+"),
-        arg("--fresh", action="store_true", help="repeat named results even if current"))
+        "Give an existing worker pool more work", arg("pool"), arg("names", nargs="+"), fresh)
     add("close", lambda s, a: s.close_pool(a.pool), "Finish accepted work and stop waiting", arg("pool"))
     add("collect", lambda s, a: s.collect(a.batch, confirm_ended=a.confirm_ended),
         "Import results. Exit 1 while work remains or if anything failed",
         arg("batch", nargs="?", help="one batch, including a previously collected one"),
         arg("--confirm-ended", action="store_true",
-            help="override stale accounting or a lost reply after checking that no job can still run"))
+            help="only after verifying all work stopped. Can archive a live pool or release a missing pool's ID"))
     add("cancel", lambda s, a: s.cancel(a.batch), "Stop submitted work", arg("batch"))
     add("check", lambda s, a: s.check(*a.names, levels=a.levels),
         "Say which results are up to date, and why not. Exits with 1 if any is not", names, levels)
@@ -244,14 +247,14 @@ def _parser():
     add("compare", lambda s, a: s.compare(a.a, a.b),
         "Show where two results come from different inputs", arg("a"), arg("b"))
     add("assumptions", lambda s, a: s.assumptions(), "List all assumptions of the study")
-    show = add("show", lambda s, a: s.show(a.name, kind=a.kind),
+    show = add("show", _show,
                "Show data, an operation or a template", name)
     kinds = show.add_mutually_exclusive_group()
     for kind in ("operation", "template"):
         kinds.add_argument("--" + kind, dest="kind", action="store_const", const=kind, help=f"only the {kind}")
     add("list", _list, "List declarations or tabulate a sweep",
         arg("--template", help="only results of this template"),
-        arg("--state", help="freshness, e.g. 'out of date' or 'not run'"),
+        arg("--state", help="freshness (e.g. 'out of date'), failed, blocked, pending, queued or running"),
         arg("--name", help="shell pattern for data or operation names"),
         arg("--input", "-i", action="append", metavar="PORT=TEXT",
             help="match input contents, e.g. panels=160. Repeat to require all"),
@@ -288,8 +291,15 @@ def _parser():
     return parser
 
 
+def _show(study, a):
+    result = study.show(a.name, kind=a.kind)
+    if result.get("state") == NOT_RUN and "last_outcome" in result:
+        result["state"] = result["last_outcome"]
+    return result
+
+
 def _list(study, a):
-    inputs = {p: v.contents if isinstance(v, Text) else v for p, v in _pairs(a.input).items()}
+    inputs = _pairs(a.input)
     if len(inputs) != len(a.input or ()):
         raise Error("Give each input filter only once")
     options = dict(template=a.template, state=a.state, name=a.name, inputs=inputs)
@@ -323,16 +333,11 @@ def _view(study, a):
 
 def _unhappy(args, result):
     """Whether a script should stop here."""
-    def incomplete(report):
-        return any(r["failed"] or r["blocked"] or r["unfinished"]
-                   for r in (report, *report.get("additions", {}).values()))
-
     match args.command:
         case "run":
-            return incomplete(result)
+            return not result["succeeded"]
         case "collect":
-            return any(incomplete(r) or r["running"]
-                       for r in result.values())
+            return any(not r["succeeded"] for r in result.values())
         case "check":
             return not result["current"]
         case "verify":
@@ -371,7 +376,9 @@ def main(argv=None):
             return 0
     batches = None
     try:
-        with open_study(args.root, create=args.command == "init") as study:
+        read_only = args.command in ("status", "plan", "check", "list", "show", "verify") or (
+            args.command == "submit" and args.dry_run)
+        with open_study(args.root, create=args.command == "init", read_only=read_only) as study:
             batches, study.batches.defer = study.batches, True
             if args.command == "init":
                 result = {"study": str(study.root)}

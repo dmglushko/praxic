@@ -17,7 +17,7 @@ def model(study):
 
 def _model(study):
     rows = [study.data(n) for n in study.names()]
-    states = study.states([r["name"] for r in rows])
+    states = study._reported_states([r["name"] for r in rows])
     nodes, edges, outputs = [], {}, {}
     for row in rows:
         maker, run = study.producer(row["name"]), study.run_of(row["name"])

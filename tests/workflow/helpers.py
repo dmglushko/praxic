@@ -169,4 +169,15 @@ engine.main()
 
     def end(self, pool):
         (self.home / "queue").write_text("")
+        # Every job needs a terminal state. Keep those accounting already gave.
+        earlier = self.home / "sacct.earlier"
+        if not earlier.exists():
+            (self.home / "sacct").rename(earlier)
+            self.script("sacct", f"""
+for f in {self.home}/*.args; do
+    id=${{f##*/}}
+    id=${{id%.args}}
+    {earlier} | grep "^$id|" || echo "$id|job|COMPLETED"
+done""")
+            (self.home / "sacct").chmod(0o755)
         return self.study.collect(pool)[pool]
