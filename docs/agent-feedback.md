@@ -724,7 +724,7 @@ installed `7c4bc26`. Times below are approximate seconds since opening the guide
 | 30 Dec, inclination judge | Wanted to distinguish fresh starts from renamed tables. | Cached show calls linked 96 tables to 24 starts and logs. Full result digests agreed with the abbreviated inputs. |
 | 30 Dec, indicator judge | A large moved study kept two review rounds and the lock. A chronology audit needed SQL for times and input hashes. | Verified 1,495 items and 793 copies. Current show returns times and full hashes. Proposed including them in portable reviews. |
 | 30 Dec, approach development judge | Expected manual comparison between an external export and a nested import. | One check with explicit aliases matched all seven files without writing. |
-| 30 Dec, rule scope judge | A failed third addition and later repair were missing from the base failure map. | Followed each archived addition. A combined count and explicit links to retries remain deferred. |
+| 30 Dec, rule scope judge | A failed third addition and later repair were missing from the base failure map. | Pool totals now count both attempts. Explicit links to retries remain deferred. |
 | 30 Dec, rule detector judge | Eight older gaps remained beside three usable targets. | The three targeted checks, traces and released files agreed. Verified 1,559 copies. |
 | 30 Dec, blind approach judge | Expected a nested study to retain forecast and selection revisions. | Checked 5,340 current items and 1,440 copies. Explicit names isolated raw files for a recount. |
 | 30 Dec, frequency detector judge | Wanted an independent recount from the copied import. | Verified 3,943 current items and 2,737 files. Read trials and controls directly, avoiding a large export. |

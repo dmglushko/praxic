@@ -419,9 +419,10 @@ terminal. In Python, use `study.submit(..., idle_seconds=120)["pool"]`,
 - `add` answers `already queued` for a repeated request and `current` if
   nothing needs running. Each operation must fit a live or pending job.
   Retry if a worker left during admission.
-- In `collect POOL`, operation lists cover the initial batch. Each entry under
-  `additions` has its own `running`, `succeeded` and lists, as in `collect POOL.1`.
-  If workers stop early, resubmit the `unfinished` targets.
+- With additions, `collect POOL` gives `pool_counts` across all batches.
+  A retry counts separately. Lists cover the initial batch. See `additions`
+  or `collect POOL.1` for each added batch. Resubmit `unfinished` targets
+  after workers stop.
 
 ### Keep a pool or collector running after an agent exits
 

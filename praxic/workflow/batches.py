@@ -12,6 +12,7 @@ import secrets
 import shutil
 import sqlite3
 import time
+from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
@@ -695,6 +696,10 @@ def summarize(report, *, pool_running=None):
     additions = report.get("additions", {}).values()
     for part in additions:
         summarize(part, pool_running=running)
+    if additions:
+        # A later addition can retry a failed operation with the same name.
+        report["pool_counts"] = dict(Counter(state for batch in _reports(report)
+                                             for state in batch["operations"].values()))
     report["succeeded"] = (
         not (running or report["failed"] or report["blocked"] or report["unfinished"]
              or report.get("worker_conflicts") or report.get("missing_pool"))

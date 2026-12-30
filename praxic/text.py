@@ -299,9 +299,9 @@ def _additions(report):
     parts = report.get("additions", {})
     if not parts:
         return
-    states = Counter(state for part in parts.values() for state in part["operations"].values())
-    summary = ", ".join(f"{n} {state}" for state, n in sorted(states.items()))
-    yield f"Pool {report['pool']} has {len(parts)} added batches ({summary})."
+    summary = ", ".join(f"{n} {state}" for state, n in sorted(report["pool_counts"].items()))
+    unit = "batch" if len(parts) == 1 else "batches"
+    yield f"Pool {report['pool']} has {len(parts)} added {unit}. Across the pool, {summary}."
     for name, part in parts.items():
         if part["failed"] or part["blocked"] or "stopped" in part:
             yield from collect({name: part})
@@ -319,7 +319,8 @@ def collect(reports):
                           "operations without command logs": missing}
             else:
                 report = {**report, "logs": {n: paths or "No command log was created" for n, paths in logs.items()}}
-        summary = {k: v for k, v in report.items() if k not in ("additions", "batches", "workers", "waiting")}
+        summary = {k: v for k, v in report.items()
+                   if k not in ("additions", "batches", "workers", "waiting", "pool_counts")}
         if summary.get("pool") == batch:
             summary.pop("pool")
         if report.get("workers"):

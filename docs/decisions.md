@@ -298,8 +298,10 @@ The guide let Python callers miss failures after `add`. Derive `succeeded`
 when returning a report, including on an archive read. The CLI uses the
 same answer. Keep operation lists per batch because a correction can
 reuse a name and a merged list could hide the first failure. An addition
-can finish before its pool does. Revisit if a report ever needs to
-distinguish a successful retry from success on every attempt.
+can finish before its pool does. Reviewers missed most of a pool by
+counting only its first batch. Also count operations by state across
+all batches when the pool has additions. Each retry counts separately.
+Derive these totals when reading reports so they work on old archives too.
 
 ### Let a user service own long runs and collectors (2026-12-30)
 

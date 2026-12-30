@@ -8,6 +8,7 @@ import time
 
 from praxic import Error
 from praxic.workflow import engine
+from praxic.workflow.batches import summarize
 from tests.workflow.helpers import SOURCE, SlurmCase
 
 
@@ -316,6 +317,7 @@ print(praxic.open_study().add(sys.argv[1], 'o2')['state'])
         report = self.study.collect(pool)[pool]
         self.assertEqual(report["ran"], ["w0"])
         self.assertFalse(report["failed"])
+        self.assertEqual(report["pool_counts"], {"finished": 1, "failed": 1})
         self.assertIs(report["succeeded"], False)
         self.assertEqual(self.study.batches.unreported(), [pool])
         part = report["additions"][added]
@@ -328,12 +330,34 @@ print(praxic.open_study().add(sys.argv[1], 'o2')['state'])
         self.assertEqual(cli.returncode, 1)
         self.assertEqual(self.study.batches.unreported(), [])
 
+    def test_pool_counts_keep_a_failure_and_a_retry_with_the_same_name(self):
+        from praxic import text
+
+        self.commands("test {n:value} != 1 || exit 7; echo {n:value} > {o}", 2)
+        s = self.study
+        self.upper("o1", "child")
+        pool = s.submit("o0", idle_seconds=30)["pool"]
+        self.addCleanup(self.stop, pool)
+        first = s.add(pool, "child")["batch"]
+        self.wait_for(lambda: s.collect(pool)[pool]["additions"][first]["blocked"])
+        s.value("w1.n", 2)
+        retry = s.add(pool, "child")["batch"]
+        s.close_pool(pool)
+        report = self.finish(pool)
+        self.assertFalse(report["succeeded"])
+        self.assertEqual(report["pool_counts"], {"finished": 3, "failed": 1, "blocked": 1})
+        self.assertEqual(report["additions"][retry]["operations"]["w1"], "finished")
+        self.assertEqual(s.collect(pool)[pool]["pool_counts"], report["pool_counts"])
+        self.assertTrue(s.collect(retry)[retry]["succeeded"])
+        self.assertIn("1 blocked, 1 failed, 3 finished", text.render("collect", {pool: report}))
+
     def test_pool_succeeds_only_when_workers_and_additions_finish(self):
         self.commands("echo {n:value} > {o}", 2)
         s = self.study
         pool = self.pending()
         added = s.add(pool, "o1")["batch"]
         report = s.collect(pool)[pool]
+        self.assertEqual(report["pool_counts"], {"queued": 2})
         self.assertIs(report["succeeded"], False)
         self.assertIs(report["additions"][added]["running"], True)
         self.assertIs(report["additions"][added]["succeeded"], False)
@@ -498,9 +522,11 @@ os._exit(22)
                 report = self.study.collect(pool)[pool]
                 part, = report["additions"].values()
                 report["additions"] = {f"{pool}.{i}": part for i in range(200)}
+                summarize(report)
                 summary = text.render("collect", {pool: report})
                 self.assertLess(len(summary.splitlines()), 20)
                 self.assertIn("200", summary)
+                self.assertIn("201 finished", summary)
             finally:
                 cli.kill()
 
@@ -614,7 +640,9 @@ praxic.open_study().collect(sys.argv[1])
         from praxic import text
 
         part = {"operations": {"w": "queued"}, "unfinished": ["w"], "failed": {}, "blocked": []}
-        report = {"pool": "p", "running": True, "additions": {str(i): part for i in range(59)}}
+        report = {**part, "pool": "p", "running": True, "additions": {str(i): part for i in range(59)}}
+        summarize(report)
         summary = text.render("collect", {"p": report})
-        self.assertIn("59 queued", summary)
+        self.assertIn("59 added batches", summary)
+        self.assertIn("60 queued", summary)
         self.assertLess(len(summary.splitlines()), 10)
