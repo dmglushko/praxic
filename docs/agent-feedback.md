@@ -608,3 +608,61 @@ installed `7c4bc26`. Times below are approximate seconds since opening the guide
 | 30 Dec, workflow judge | Three real job types accepted additions and collected both values. Lean and five isolated failures passed natively. On an older graph a missed first listing allowed a duplicate. | Replayed the duplicate. Closing and collecting with each old client first left one execution. Documented that handover for every version. |
 | 30 Dec, workflow maintainer | A damaged pool list stopped collection. Recovery needed a backup of that list. | Tested a single shell command that preserves the damage and rebuilds from stopped, visible folders. Two pools recovered for each of three damaged files. |
 | 30 Dec, study coordinator | Two collectors in terminal sessions ended with their agent. The pool continued, leaving results waiting for two and a half hours. | Tested the guide's one-host user services after both launching shells exited. The collector waited, checked and saved the base and added results. |
+
+### Landing studies and exports
+
+| Date and role | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 30 Dec, reach worker | Wanted to add scores and two reference checks while a calculation continued. | Collected names showed which parents were ready. The addition left 25 operations unchanged. |
+| 30 Dec, ordinary worker | A separate screen needed two outputs from the existing graph. | Reused all 1,032 ancestors and verified both saved files. |
+| 30 Dec, reach worker | A pool without idle time closed after 58 operations and six additions, before the final CSV work could join. | Released the allocation and ran only the remaining analyses on one core. |
+| 30 Dec, gap worker | Saving an extensionless input called origin produced origin.sha256. Opening origin failed. | An explicit mapping kept the desired name. Documented the default and the returned file map. |
+| 30 Dec, reach worker | Expected four final analyses after collection. | Ran those four in sequence, left 205 ancestors unchanged and checked 19 saved reports. |
+| 30 Dec, gap worker | Expected a collected pilot to be reused in the full submission. | The request queued just 23 remaining solves and five scores. |
+| 30 Dec, reach worker | Needed a complete study before transfer to review. | All three decisions and audits were current. Verified 627 files and copied the sources too. |
+| 30 Dec, reach worker | Wanted to package a transferred study without executing remote dependencies. | The same checks passed. Saved and verified 570 files and traces. |
+| 30 Dec, gap worker | Needed a mid-run intervention check without replacing the pilot export. | Collected ten completed fields. Added two explicitly named files to the existing export. |
+| 30 Dec, ordinary worker | Expected a stable development graph to transfer intact. | Seeding with copied blobs reduced transfer to 16 MB. Verified 2,756 files and 3,962 current items. |
+| 30 Dec, ordinary worker | Expected 20 new operations with separate GPU targets. | Submission reused the solver and two immutable packs. |
+| 30 Dec, ordinary worker | Wanted every unfinished operation accounted for during collection. | Exit 1 accompanied 12 finished, two running and six queued. Kept the intermediate report. |
+| 30 Dec, reach worker | A reviewer found 12 absent artifacts despite a successful check of the named set. | Corrected the export selection. Used the returned file map to check names with suffixes. |
+| 30 Dec, ordinary worker | All 20 operations finished. One command took 25.5 seconds while the tracer measured 2.4. | Compared recorded duration with the command log to isolate overhead. Saved the assignments and census. |
+| 30 Dec, gap worker | Expected shorter cases to score while long solves continued on the same allocation. | All 23 solves and five scores finished after partial collections. Checked 231 current items. |
+| 30 Dec, reach worker | Wanted all 28 comparison groups and full hashes. Trace separated constants from files but run inputs were abbreviated. | Used the digest on each result. Current JSON also gives full input digests by port. |
+| 30 Dec, gap worker | Expected explicit names for both sources and generated results. | Checked 97 files against independent digests in one Python session and verified 132 stored copies. |
+| 30 Dec, gap worker | Expected the graph and relative inputs to move between cluster and laptop. | The copy retained 132 intact files and 231 current items. |
+| 30 Dec, reach worker | Expected every review name to resolve before export. | Using exact old and new routes resolved 602 names with no pending work. |
+| 30 Dec, ordinary worker | Wanted four GPU projections from completed contact selections. | All four ran. No additional CPU ancestors or blocked steps. |
+| 30 Dec, reach worker | Needed full hashes and coverage for the repaired export. | All 602 files checked. Trace covered 306 direct inputs and 539 including audits without new runs. |
+| 30 Dec, law worker | Wanted seven current targets in a partial study copy with missing historical results. | All seven passed and all 1,554 files were intact without the surrounding studies. |
+| 30 Dec, reach worker | Wanted an independent check of both the original subset and the repaired review. | All 113 originals matched. The review rejected an omission, a changed hash and swapped triples. |
+| 30 Dec, ordinary worker | Expected 301 operations covering 50 sites and one final aggregate. | The plan matched. The reuse warning named all four GPU results used in a CPU accuracy study. |
+| 30 Dec, ordinary worker | Reversing the export map made Praxic look for a datum called geometry. | Swapped the keys and values. The guide now shows data names as keys. |
+| 30 Dec, law worker | Needed identical exports and traceable imported ancestry. | All 45 exports matched. Imported 1,947 declarations and retained the original relative sources. |
+| 30 Dec, ordinary worker | Retried a preflight export with the data name first. | All 13 files matched, including imported reference fields. |
+| 30 Dec, ordinary worker | After 50 successors finished, shorter traces appeared ahead of a longer estimate on the installed version. | Allowed the run to finish. Priority applies to ready work that fits, without a global start order. |
+| 30 Dec, law worker | A join guard caught a legacy case even though the cohort excluded it. | Only the join ran. Two dependents were blocked. Kept the failed source and archived traceback. |
+| 30 Dec, law worker | A scoring call used the wrong statistics option. | Kept the failed log, corrected the option and reran only the two affected steps. All eight results checked. |
+| 30 Dec, ordinary worker | Needed independent hashes and confirmation of the device used on the cluster. | All ten exports checked. The parent log confirmed the GPU slice and residuals. |
+| 30 Dec, law worker | An added section comparison failed a byte equality check across runtimes. | Compared identical inputs and found tiny numerical differences. Kept the archive and changed only the comparison tolerance. |
+| 30 Dec, law worker | Wanted to run an imported helper under a chosen filename. | Only the new check ran and all eleven outputs were current. The original study stayed intact. |
+| 30 Dec, ordinary worker | Expected the entire validation graph to finish without additions or score repair. | All 301 operations completed. Four exported tables matched with no stale files. |
+| 30 Dec, law worker | Needed to add an audit of site counts and missed walls. | Ran one summary, retained 578 prior operations and checked twelve exports. |
+| 30 Dec, law worker | Wanted to recount pairs from imported evidence without launching the solver. | Traced both results, verified 1,573 files and saved 58 pairs under explicit CSV names. |
+| 30 Dec, law worker | Wanted a smaller portable review with the imported sources but no duplicate graph. | All 1,573 files verified. Twelve review targets were current with an empty plan. |
+| 30 Dec, ordinary worker | Expected two laptop audits of transferred CPU and GPU data. | Ran just the two checks and left 329 dependencies unchanged. |
+| 30 Dec, ordinary worker | Expected the transferred graph to include all raw artifacts and both local checks. | Preserving relative inputs gave 4,897 current items and 3,606 intact copies. |
+| 30 Dec, ordinary worker | Wanted to recover timing, device use and input hashes from the copy. | Exported 36 tables and logs and recovered 325 run records. Four serial GPU projections and the CPU peak agreed with the logs. |
+| 30 Dec, ordinary worker | Wanted to verify committed outputs after moving the graph. | All three ledgers, 36 exports and the review table matched independently. |
+
+### Detector audits
+
+| Date and role | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 30 Dec, rule audit worker | Reading a half-copied study initialized a cache file before the copy reached it. | Kept the first copy aside. Waiting for the new copy to finish left all 1,554 files intact. |
+| 30 Dec, rule audit worker | A scorer alone reran against 569 unchanged operations and failed a grouping assertion. | The archived traceback identified an overwritten column. Renamed it and kept the failed source. |
+| 30 Dec, rule audit worker | Three named traces needed to include flights and the physical audit despite eight other missing results. | All three checked and exported under explicit names. Verified 1,559 copies. |
+| 30 Dec, frequency audit worker | Needed the full build and scores in an isolated graph without rerunning the solver. | Imported the private copy with 2,731 intact files and 3,937 current data items. |
+| 30 Dec, frequency audit worker | Expected one new operation using imported endpoints and the original helper directory. | Ran just the rescore on one core. No solver launch. |
+| 30 Dec, frequency audit worker | A copy with the local graph and sources still lacked 21 imported source paths. Four exports matched in bytes but were stale. | Restored the original relative source layout. Clarified what travels with an import in the guide. |
+| 30 Dec, frequency audit worker | After restoring the inputs and compiler file, expected to repeat the offline check. | Verified 2,737 files, 3,943 current items and four exports covering 393,216 launches. |

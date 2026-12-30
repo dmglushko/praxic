@@ -83,9 +83,9 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Randomness** is not detected. Make the seed an input.
 - **Selective import** is unavailable. Import a whole study for connected
   evidence. Saving a result and its trace separately leaves review to you.
-- **Imported studies are copies.** Praxic does not notice changes in the original,
-  and it only takes present results, not the whole cache. What was removed
-  there stays here and is listed.
+- **Imports copy the graph and its current results.** Source paths still
+  point to the original files. Keep those paths when moving a copy.
+  Import again for graph changes. Removed names stay here and are listed.
 - **Imported proofs** can only be checked again in their own study.
 - **Use one host for all changes.** Shared filesystems can grant the same
   lock independently on two hosts. Concurrent writers can damage the study.

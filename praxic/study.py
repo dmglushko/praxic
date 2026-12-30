@@ -1416,8 +1416,9 @@ class Study(Graph):
         working directory, pass an absolute path such as ``Path("raw").resolve()``.
         Both modes return the destination in ``report["folder"]``.
 
-        ``names`` lists data, or maps data to file names. By default all
-        results of commands are saved under their own names.
+        ``names`` lists data, or maps data to file names. Omit it for all
+        command results. The default adds a file suffix when needed.
+        See ``report["files"]`` for the resulting names.
         """
         folder = self.root / folder  # an absolute folder stays as it is
         every = names is None

@@ -495,9 +495,10 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
   undo filesystem changes or cluster jobs.
 - `praxic path NAME` prints a checked file path. Python returns a string.
   Use `open(study.path(name))` or `pathlib.Path(study.path(name))`.
-- `praxic save DIR NAMES...` exports results next to a report (`plot=fig.png`
-  renames on export). Relative folders start at the study directory. `--check`
-  (or `check=True` in Python) only verifies existing files and writes nothing.
+- `praxic save DIR NAMES...` exports relative to the study. A source
+  named `origin` can become `origin.sha256`. See JSON `files`, or choose
+  `origin=label` (`study.save("out", {"origin": "label"})`). `--check`
+  (`check=True`) verifies without writing. Matching files can still be stale.
 
 ## Hand over and combine
 
@@ -520,6 +521,7 @@ ones. Keep both versions installed separately.
    switching. Use `collect ID` for old failures. Upgrading does not rebuild
    the failure history used by `check`.
 
-To build on another study, run `praxic import ../other-study prefix`. This
-copies it under `prefix/` so your conclusions depend on it and re-importing
-propagates updates and withdrawals.
+`praxic import upstream base` copies the graph under `base/`. Import again
+to propagate changes and withdrawals. Source files stay in place. To move
+the combined study, preserve paths such as `upstream/inputs/source.py`.
+The imported graph needs no second copy of `upstream/.praxic` for checks.
