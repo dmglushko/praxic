@@ -175,12 +175,9 @@ into the report. An interrupted update can repeat the import safely.
 The batch directory name in each run origin distinguishes successive
 runs of the same operation.
 
-For Slurm, format 6 publishes a capacity per planned job in `capacity.json`
+For Slurm, Praxic publishes a capacity per planned job in `capacity.json`
 before the manifest. This fixes the slot count even if `jobs.json` lags.
-New slots record `requeue: false` and `exclusive_start: true`. Before
-registering, the worker claims `started-N` with a single `os.mkdir`.
-The new script argument `--claim-slot` stops workers that lack this
-guard. The capacity field describes the script for collectors.
+Before registering, the worker claims `started-N` with a single `os.mkdir`.
 Only an existing marker proves a replay. Conflicting registrations
 prevent additions and count as a pool failure even if all outputs exist.
 The heartbeat carries the slot, so a job can start
@@ -203,15 +200,21 @@ each slot. An identified worker exit, a verified local process exit, a
 terminal job state or explicit confirmation can end it. An active queue
 entry or local process wins even after a previous worker signed off.
 Nonterminal accounting also keeps the pool alive, but cannot establish
-spare capacity and can be overridden after independent verification.
+spare capacity and can be overridden after independent verification while the queue answers.
+If the queue cannot be read, active accounting blocks confirmation. Without
+either, confirmation releases the pool and the report says nobody checked.
+A heartbeat from another host within a lease also refuses it, measured with
+the clock of the shared storage. One check looks for such signs before every
+confirmation. `--set-aside` moves a pool that cannot be collected to
+`.praxic/set-aside`. Cancelling and closing never need a known worker. Only
+additions do.
 Missing IDs, failed polls and silence leave the outcome unknown. A slot
 with unknown status keeps its reservation and may still supply existing
 work. Only known available capacity accepts additions. Status reads files
 only. Collection checks the queue before it can archive all slots together.
 
-In mixed pools the login client remembers terminal Slurm states in
-`ended.json`. Older format 6 slots lack `exclusive_start` and may restart. Only a fresh terminal
-Slurm state or explicit confirmation settles a submitted job there.
+The login client remembers terminal Slurm states in `ended.json`, because
+Slurm forgets old jobs.
 Waiting workers check the scheduler after three leases, at most once
 per lease with a five-second timeout per call.
 Only login clients register job IDs, resolve lost replies and archive results.

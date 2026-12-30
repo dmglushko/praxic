@@ -271,7 +271,8 @@ class Attempts(AccessCase):
         s.run()
         self.assertEqual(self.report("check", "bad", code=1)["failures"]["bad"]["results"],
                          ["bad.a", "bad.b"])
-        self.assertEqual(s.show("bad.a")["state"], "not run")
+        self.assertEqual(s.show("bad.a")["state"], "failed")
+        self.assertEqual(s.show("blocked")["state"], "blocked")
         self.assertNotIn("last_failure", s.show("blocked"))
         self.assertNotIn("failures", s.check("blocked"))
         s.value("source", 2)

@@ -250,7 +250,6 @@ coordination across all writers.
 
 A delayed directory listing and launcher lookup let a reader report success
 and archive an idle worker's pool. Put the process identity in the manifest.
-Include it with mixed workers in format 6 so studies only drain once.
 Refuse changes if neither scheduler nor process ownership is visible. An
 empty directory cannot prove death. Require complete option names because
 `--c` once authorized `--confirm-ended`. Keep the low-level graph out of
@@ -581,22 +580,19 @@ Remove an entry when it is decided, and add a decision if it needs one.
   runs accepted work, and cancellation can interrupt a running command.
   Split the stages and submit the second after inspection. Revisit when
   a decision needs to pause several workers in one allocation.
-- **Following pending parents** (2026-12-30). Agents wanted to add probes
-  or a score before collecting the build or references. A pending dependency
-  must identify one attempt across edits, worker loss and retries, changing
-  the workflow promise. Submit known chains together or use an idle wait
-  and collect before adding. Revisit if pools repeatedly close too early.
+- **Client state in one database** (2026-12-30). A reviewer found the state of
+  pools spread over nine files that only the client writes, such as
+  `active-pools.json`, `jobs.json`, `submitting.json` and `ended.json`, each with
+  its own recovery code. Tables in `study.db` could replace them and also remember
+  which operations a pool holds, so a damaged pool would no longer block other
+  work. The estimate is 250 to 300 fewer lines of code. Decide before building the planned
+  add-dependent-work and one-writer promises, which both need this state.
 - **Review across retries** (2026-12-30). An empty failure map on the
   initial batch hid earlier failures in additions. A repair can reuse a
   name with different inputs, so name matching cannot establish which
   attempt it replaced. Check `succeeded` for the whole pool, read each
   addition and compare the logs and input digests before counting retries.
   Revisit explicit links when runs retain the original input names.
-- **Diagnostics from failed files** (2026-12-30). Compiler redirects and
-  partial solver traces disappear on failure. Keeping arbitrary files needs
-  limits and separate ownership and cleanup rules. Mirror logs to stderr
-  or archive the raw trace and check its status in a separate command.
-  Revisit if specific diagnostics routinely cannot be reproduced.
 - **Comparing job and device records** (2026-12-30). A reviewer wanted
   job and slice details with input differences. Which measurements belong
   together when either result was reused needs a clear rule. Use `show`

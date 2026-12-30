@@ -63,8 +63,9 @@ status, timing, resource usage and where it ran) so the rest of Praxic can
 record and audit what happened.
 
 **results-and-status**: While a batch is running, you can inspect what is
-queued, running, finished or failed, and collect finished results without
-waiting for the rest of the batch to end.
+queued, running, finished, failed or blocked, and collect finished results
+without waiting for the rest of the batch to end. Before submitting to Slurm,
+you can see exactly which jobs would be requested.
 
 **cancel-and-preserve**: You can cancel an active run or batch to stop its
 jobs. After a cancellation or a crash of a worker or launcher, results that
@@ -77,8 +78,16 @@ still running, another worker takes over its unfinished operations without
 restarting the whole batch. An operation whose workers keep vanishing is
 reported as failed after a bounded number of attempts.
 
-**queued-once**: The same operation is never queued twice at the same time,
-even across concurrent callers or when a submission reply is lost.
+**queued-once**: The same operation is never queued or started twice at the same
+time, even across concurrent callers or when a submission reply is lost. This
+holds while all changes to a study come from one host at a time.
+
+**proven-end**: A worker pool counts as ended only when there is evidence that
+all its workers have stopped. No single missing message can block this. If
+Praxic cannot tell, it says what is missing and how to resolve it, and other
+work you name can continue. You can always release the pool by confirming that
+everything has stopped, even if Slurm cannot be reached. Only a worker that
+Praxic can see is still running prevents this.
 
 **concurrent-batches**: Multiple independent batches for different operations
 can be submitted, run and collected at the same time on the same study without
@@ -89,13 +98,25 @@ independent operations still run.
 
 **no-silent-failure**: You learn which operations failed or did not run, with
 the error and the log of each failure, and those reports are not lost when a
-batch ends.
+batch ends. One answer tells you whether everything in a pool succeeded,
+including work added later.
 
 ## Planned
 
 **dynamic-expansion**: Running workflows can introduce follow-up operations
 based on intermediate results, enabling adaptive loops (such as mesh
 refinement) without a separate local driver waiting on each round.
+
+**add-dependent-work**: You can add an operation that needs the result of work
+still queued or running in the same pool. It uses the result of exactly that
+attempt, and is reported as blocked if the attempt fails.
+
+**one-writer**: If a second host tries to change a study while another is
+changing it, it is refused before anything is written and told which host is in
+charge.
+
+**failure-files**: You can name files to keep when a command fails. They are
+returned with the failure and never count as results.
 
 **optional-run-logs**: Callers can disable collecting extra logs or execution
 details when they are not needed (for example, to reduce overhead).

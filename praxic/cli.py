@@ -10,7 +10,6 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import __version__, sweep, text
-from .graph import NOT_RUN
 from .store import Error
 from .study import Text, open_study
 
@@ -232,11 +231,13 @@ def _parser():
     add("add", lambda s, a: s.add(a.pool, *a.names, fresh=a.fresh),
         "Give an existing worker pool more work", arg("pool"), arg("names", nargs="+"), fresh)
     add("close", lambda s, a: s.close_pool(a.pool), "Finish accepted work and stop waiting", arg("pool"))
-    add("collect", lambda s, a: s.collect(a.batch, confirm_ended=a.confirm_ended),
+    add("collect", lambda s, a: s.collect(a.batch, confirm_ended=a.confirm_ended, set_aside=a.set_aside),
         "Import results. Exit 1 while work remains or if anything failed",
         arg("batch", nargs="?", help="one batch, including a previously collected one"),
         arg("--confirm-ended", action="store_true",
-            help="only after verifying all work stopped. Can archive a live pool or release a missing pool's ID"))
+            help="only after verifying all work stopped. Can archive a live pool or release a missing pool's ID"),
+        arg("--set-aside", action="store_true",
+            help="the same for a pool that cannot be collected. Moves its files away and imports nothing"))
     add("cancel", lambda s, a: s.cancel(a.batch), "Stop submitted work", arg("batch"))
     add("check", lambda s, a: s.check(*a.names, levels=a.levels),
         "Say which results are up to date, and why not. Exits with 1 if any is not", names, levels)
@@ -247,7 +248,7 @@ def _parser():
     add("compare", lambda s, a: s.compare(a.a, a.b),
         "Show where two results come from different inputs", arg("a"), arg("b"))
     add("assumptions", lambda s, a: s.assumptions(), "List all assumptions of the study")
-    show = add("show", _show,
+    show = add("show", lambda s, a: s.show(a.name, kind=a.kind),
                "Show data, an operation or a template", name)
     kinds = show.add_mutually_exclusive_group()
     for kind in ("operation", "template"):
@@ -289,13 +290,6 @@ def _parser():
         arg("--proves", action="append", metavar="THEOREM=CLAIM"))
     add("view", _view, "Write the graph as an HTML page", arg("path", nargs="?", default="graph.html"))
     return parser
-
-
-def _show(study, a):
-    result = study.show(a.name, kind=a.kind)
-    if result.get("state") == NOT_RUN and "last_outcome" in result:
-        result["state"] = result["last_outcome"]
-    return result
 
 
 def _list(study, a):

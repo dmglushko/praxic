@@ -35,7 +35,7 @@ from ..store import Blobs, Error, argument, digest, dumps, hash_file
 from . import runner
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
-BATCH_FORMAT = 6
+BATCH_FORMAT = 7
 LEASE = 60  # seconds without a heartbeat before others take over
 POLL = 0.5  # seconds between checks for other workers' results and claims
 ATTEMPTS = 3  # starts of one command before a vanishing worker counts as a failure
@@ -404,6 +404,63 @@ def _wait_for_cleanup(pid):
         poll.poll(250)
     finally:
         os.close(fd)
+
+
+def seen_alive(batch):
+    """Say which worker still shows signs of life, or None. An unreadable file must not hide the others."""
+    try:
+        names = [n for n in os.listdir(batch / "workers") if not n.startswith(".")]
+    except OSError:
+        return None
+    for name in names:
+        path = batch / "workers" / name
+        try:
+            info = json.loads(path.read_bytes())
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            info = None
+        if not isinstance(info, dict):
+            if _fresh(path):
+                return f"Cannot read {name}, a worker file from the last {LEASE} s"
+        elif info.get("left"):
+            continue
+        elif info.get("host") != platform.node():
+            if "beat" in info and _fresh(path):
+                return f"A worker on {info.get('host')} reported within the last {LEASE} s"
+        elif pid := _seen_here(info):
+            return f"Worker or command runner PID {pid} on {info['host']} is still active"
+    return None
+
+
+def _seen_here(worker):
+    try:
+        if _running(worker):
+            return worker["pid"]
+        runner = worker.get("runner")
+        if runner and _running(runner):
+            _wait_for_cleanup(runner["pid"])
+            if _running(runner):
+                return runner["pid"]
+    except (OSError, KeyError, TypeError, ValueError, IndexError):
+        pass  # Damaged facts show nothing, so the confirmation counts.
+    return None
+
+
+def _fresh(path):
+    """Changed within a lease, by the clock of the shared storage."""
+    try:
+        changed = path.stat().st_mtime
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        with tempfile.TemporaryFile(prefix=".", dir=path.parent) as probe:
+            now = os.fstat(probe.fileno()).st_mtime
+    except OSError:
+        now = time.time()  # A full disk must not prevent the release.
+    return now - changed < LEASE
 
 
 def _registrations(batch):
@@ -1299,26 +1356,22 @@ def main():
     parser.add_argument("batch", type=Path)
     for name in ("cores", "memory", "gpus", "nodes", "walltime"):
         parser.add_argument(f"--{name}", type=int, default=1 if name == "nodes" else None)
-    slot = parser.add_mutually_exclusive_group()
-    slot.add_argument("--slot", type=int)  # Earlier scripts already guarded the launch themselves.
-    slot.add_argument("--claim-slot", type=int)
+    parser.add_argument("--slot", type=int, help="the one start that a Slurm job may make")
     options = vars(parser.parse_args())
     batch = options.pop("batch")
-    number = options.pop("claim_slot")
-    if number is not None:
-        options["slot"] = number
+    number = options["slot"]
     start = time.monotonic()
     limit = options["walltime"]
-    until = None if options["slot"] is None else start + (5 if limit is None else min(5, limit))
+    until = None if number is None else start + (5 if limit is None else min(5, limit))
     if number is not None:
         _claim_slot(batch, number, until)
     try:
         worker = _at_start(until, Worker, batch, **options)
     except Error as exc:
-        if options["slot"] is not None:
+        if number is not None:
             identity = secrets.token_hex(8)
             _at_start(until, _publish, batch / "workers" / identity, {
-                **_identity(), "id": identity, "slot": options["slot"], "left": True,
+                **_identity(), "id": identity, "slot": number, "left": True,
                 "reason": f"Cannot start worker. {exc}",
             })
         raise SystemExit(str(exc)) from None

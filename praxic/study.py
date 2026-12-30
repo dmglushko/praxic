@@ -881,12 +881,12 @@ class Study(Graph):
         return {**report, "current": state["current"], "problems": state["problems"]}
 
     @contextmanager
-    def _batch_lock(self, *, wait=False, confirmed=None):
+    def _batch_lock(self, *, wait=False, only=None, confirmed=False):
         if self.read_only:
             raise Error("This study was opened read-only")
         if self.records.db.in_transaction:
             raise Error("Change batches and stored files outside study.edit(). Only graph edits roll back")
-        with self.batches.lock(wait=wait, confirmed=confirmed):
+        with self.batches.lock(wait=wait, only=only, confirmed=confirmed):
             self.records.refresh(now=True)
             yield
 
@@ -962,10 +962,10 @@ class Study(Graph):
         return {**report, "batch": batch.name, "pool": batch.name,
                 "operations": [op["name"] for op in plan["run"]], "jobs": ids}
 
-    @_batch_change
     def close_pool(self, pool):
         """End idle waiting and additions. Workers finish accepted batches."""
-        return self.batches.close_pool(pool)
+        with self._batch_lock(only=pool):
+            return self.batches.close_pool(pool)
 
     @_batch_change
     def add(self, pool, *targets, fresh=False):
@@ -1019,16 +1019,20 @@ class Study(Graph):
                 for where, outputs in other.items()
             )
 
-    def collect(self, batch=None, *, confirm_ended=False):
+    def collect(self, batch=None, *, confirm_ended=False, set_aside=False):
         """Import active batches or read a named report. For a pool, ``succeeded``
         requires the workers to have ended and all work, including additions, to have succeeded.
+        ``confirm_ended`` says that you verified a pool's workers stopped. ``set_aside`` says
+        the same of a pool that cannot be collected, and moves its files away.
         """
-        with self._batch_lock(confirmed=batch if confirm_ended else None):
-            return self.batches.collect(self._import, batch, confirm_ended=confirm_ended)
+        confirmed = confirm_ended or set_aside
+        with self._batch_lock(only=batch if confirmed else None, confirmed=confirmed):
+            return self.batches.collect(self._import, batch, confirm_ended=confirm_ended, set_aside=set_aside)
 
-    @_batch_change
     def cancel(self, batch):
-        return self.batches.cancel(batch)
+        """Stop a pool. This works even if Praxic cannot tell what its workers are doing."""
+        with self._batch_lock(only=batch):
+            return self.batches.cancel(batch)
 
     @change
     def _import(self, batch, manifest, results):
@@ -1346,8 +1350,6 @@ class Study(Graph):
         report = super().trace(name, levels=levels)
         if (data := report.get("data")) and (op := self.producer(data)):
             self._show_work(report, op, [data])
-            if report["state"] == NOT_RUN:
-                report["state"] = report.get("last_outcome", NOT_RUN)
         return report
 
     def _select(self, template, state, inputs, name, *, table=False, report):
@@ -1520,7 +1522,6 @@ class Study(Graph):
         return result
 
     def _show_work(self, result, op, names, links=None):
-        # Python show() exposes raw graph freshness separately from the last outcome.
         state = {"reasons": result.get("reasons", [])}
         self._observe(result, names, links=links, states={result.get("data"): state})
         if blocked := result.pop("blocked", None):
@@ -1531,6 +1532,8 @@ class Study(Graph):
         if failed := result.pop("failures", None):
             result["last_outcome"] = "failed"
             result["last_failure"] = failed[op["name"]]
+        if result.get("state") == NOT_RUN:
+            result["state"] = result.get("last_outcome", NOT_RUN)
 
     def status(self):
         """Where the study stands, and what to do next."""

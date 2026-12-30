@@ -278,7 +278,8 @@ class Recovery(EngineCase):
             worker.wait(5)
             self.assertEqual(self.study.status()["operations"][batch.name]["w0"], "running")
             self.assertTrue(self.study.collect(batch.name)[batch.name]["running"])
-            for action in (lambda: self.study.collect(batch.name, confirm_ended=True), self.study.run):
+            for action in (lambda: self.study.collect(batch.name, confirm_ended=True),
+                           lambda: self.study.collect(batch.name, set_aside=True), self.study.run):
                 with self.assertRaises(Error) as problem:
                     action()
                 self.assertIn(str(runner), str(problem.exception))

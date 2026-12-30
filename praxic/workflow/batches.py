@@ -30,6 +30,15 @@ def _missing_pool(pool):
             f"verified all its workers stopped, use praxic collect {pool.name} --confirm-ended to release its ID")
 
 
+def _aside(pool):
+    return (f"verify that all its work stopped and use praxic collect {pool.name} --set-aside "
+            "to release it without importing results")
+
+
+def _restore(pool):
+    return f"Retry when its files are visible, restore them, or {_aside(pool)}"
+
+
 class Progress(NamedTuple):
     operations: dict
     unreadable: dict
@@ -54,29 +63,34 @@ class Batches:
     def locked(self):
         return self._index is not None
 
-    def check_host(self, *, confirmed=None, pools=None):
-        """Check before recovery or import. The study lock may be local to this host."""
+    def check_host(self, *, only=None, confirmed=False, pools=None):
+        """Check before recovery or import. The study lock may be local to this host.
+
+        ``only`` one pool can be controlled whatever state the others are in.
+        """
         if pools is None:
             pools = self.active()
-        blocked = {}
+        blocked, elsewhere = {}, set()
         for pool in pools:
             try:
                 if host := engine.remote_host(pool):
+                    elsewhere.add(pool.name)
                     blocked[pool.name] = (
                         f"Cannot check local pool {pool.name} from here. Manage it on {host}. "
                         f"Use praxic status to inspect it. Only after verifying the run has "
                         f"stopped on {host}, use praxic collect {pool.name} --confirm-ended")
             except FileNotFoundError:
-                if pool.exists():
-                    raise Error(_missing_pool(pool)) from None
                 blocked[pool.name] = _missing_pool(pool)
             except engine.UnknownOwner as exc:
                 blocked[pool.name] = str(exc)
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-                raise Error(f"Cannot verify the workers of pool {pool.name}: {exc}") from None
-        if confirmed in blocked:
-            # Confirmation only releases the named pool.
-            return [pool for pool in pools if pool.name == confirmed]
+                blocked[pool.name] = f"Cannot verify the workers of pool {pool.name}: {exc}. {_restore(pool)}"
+        if only is not None:
+            pools = [pool for pool in pools if pool.name == only]
+            if confirmed:  # Releasing a blocked pool must work, but importing must not race another host.
+                blocked = {} if only in blocked else {k: v for k, v in blocked.items() if k in elsewhere}
+            else:
+                blocked = {k: v for k, v in blocked.items() if k == only}
         if blocked:
             raise Error(next(iter(blocked.values())))
         return pools
@@ -96,12 +110,12 @@ class Batches:
             yield
 
     @contextmanager
-    def lock(self, *, wait=False, confirmed=None):
+    def lock(self, *, wait=False, only=None, confirmed=False):
         """Protect the set of batches across planning, registration and collection."""
         with self._file_lock(wait=wait):
             self._issues.clear()
             index = engine.ActivePools(self.home, locked=True)
-            permitted = self.check_host(confirmed=confirmed, pools=sorted(index.active))
+            permitted = self.check_host(only=only, confirmed=confirmed, pools=sorted(index.active))
             index.save()  # Adopt visible pools submitted by earlier clients.
             for pool in permitted:
                 try:
@@ -121,9 +135,10 @@ class Batches:
             folders = os.listdir(pool / "additions")
         except FileNotFoundError:
             return
-        if not folders:
+        numbers = [int(n) for n in (name.rpartition(".")[2] for name in folders if "." in name) if n.isdecimal()]
+        if not numbers:
             return
-        last = max(int(name.rsplit(".", 1)[1]) for name in folders)
+        last = max(numbers)
         folder = engine.addition(pool, last)
         try:
             manifest = (folder / "manifest.json").stat()
@@ -266,8 +281,6 @@ class Batches:
         self._check_pool(pool)
         try:
             parts = _parts(pool)
-            if not self._control(pool, parts).running:
-                return {"closed": name}
             number = parts.next_slot
             while not (closed := engine.close_slot(pool, number)):
                 winner = engine.read_slot(pool, number)
@@ -349,32 +362,40 @@ class Batches:
             if suffix.isdigit() and pool in self.active() and (pool / "additions" / name).is_dir():
                 raise Error(f"{name} shares its workers. To stop the entire pool run praxic cancel {parent}")
             raise Error(f"There is no batch {name!r}")
-        view = self._control(batch)
+        view = Pool(batch, engine.load(batch), submitting=self._submitting(batch))
+        try:
+            poll([view])
+        except Error:
+            pass  # Stop what we know about. The report says what is unclear.
         if not view.running:
             raise Error(f"Pool {name} has ended. Run praxic collect {name}")
-        engine.cancel(batch)
+        engine.cancel(batch)  # Workers also look for this themselves.
         if view.submitting:
             raise Error(f"Cancellation marked. Submission in progress, retry praxic cancel {name} after the reply")
-        if view.jobs:
-            slurm._call("scancel", *view.jobs)
+        jobs = sorted({*view.jobs, *(view.ids if view.unchecked else ())})
+        if jobs:
+            try:
+                slurm._call("scancel", *jobs)
+            except Error as exc:
+                raise Error(f"Cancellation marked for the workers, but {exc}. Retry praxic cancel {name}") from None
         report = {"cancelled": name}
-        if warning := self._unread_warning({name}):
-            report["warnings"] = [warning]
+        if warnings := [w for w in (view.unknown, self._unread_warning({name})) if w]:
+            report["warnings"] = warnings
         return report
 
     # Collect ----------------------------------------------------------------
 
-    def collect(self, bring_in, name=None, *, confirm_ended=False):
+    def collect(self, bring_in, name=None, *, confirm_ended=False, set_aside=False):
         """Report on active batches, or on a named one even after it ended."""
-        if confirm_ended and name is None:
+        if (confirm_ended or set_aside) and name is None:
             raise Error("Name the batch whose submission you checked")
         if name is None:
             reports = {**self._unread(), **self._collect(bring_in, self._distinct())}
         else:
             parent, _, suffix = name.rpartition(".")
             if parent and suffix.isdigit():
-                if confirm_ended:
-                    raise Error(f"Confirm the whole pool with praxic collect {parent} --confirm-ended")
+                if confirm_ended or set_aside:
+                    raise Error(f"Name the whole pool, {parent}")
                 full = self._collect_one(bring_in, parent, False)[parent]
                 if name not in full.get("additions", {}):
                     raise Error(f"There is no batch {name!r}")
@@ -389,7 +410,7 @@ class Batches:
                     reports[name].setdefault("warnings", []).append(
                         f"Unread failures in other batches of this pool. Run praxic collect {parent}")
             else:
-                reports = self._collect_one(bring_in, name, confirm_ended)
+                reports = self._collect_one(bring_in, name, confirm_ended, set_aside)
             if warning := self._unread_warning({reports[name].get("pool", name)}):
                 reports[name].setdefault("warnings", []).append(warning)
         for key, report in reports.items():
@@ -441,32 +462,32 @@ class Batches:
         for folder in retired.parent.iterdir():
             shutil.rmtree(folder)
 
-    def _collect_one(self, bring_in, name, confirm_ended):
+    def _collect_one(self, bring_in, name, confirm_ended, set_aside=False):
         if not name or Path(name).name != name or name == "..":
             raise Error(f"Invalid batch name {name!r}")
         saved = self.history / name / "report.json"
         if saved.is_file():
             return {name: json.loads(saved.read_text())}
         pool = self.home / "batches" / name
-        if confirm_ended and pool in self._index.active and not pool.exists():
+        if (confirm_ended or set_aside) and pool in self._index.active and not pool.exists():
             return {name: self._release_missing(pool)}
+        if set_aside and pool in self._index.active:
+            return {name: self._set_aside(pool)}
+        if confirm_ended and pool in self._index.active:
+            self._refuse_live(pool)
         batches = {b: m for b, m in self._distinct().items() if b.name == name}
         if not batches:
             raise Error(f"There is no batch {name!r}")
-        return self._collect(bring_in, batches, confirm_ended=confirm_ended)
+        try:
+            return self._collect(bring_in, batches, confirm_ended=confirm_ended)
+        except (Error, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            if not confirm_ended:
+                raise
+            raise Error(f"{exc}. If this stays so, {_aside(pool)}") from None
 
     def _release_missing(self, pool):
         """Only explicit confirmation of this exact pool can release a missing directory."""
-        if shutil.which("squeue"):
-            queue = slurm.Scheduler([])
-            if queue.error:
-                raise Error(f"Cannot check missing pool {pool.name}: {queue.error}")
-            prefix = slurm.job_name(pool, 0)
-            for name, jobs in queue.names.items():
-                if (name == prefix or name.startswith(prefix + "-")) and jobs.intersection(queue.live):
-                    raise Error(f"Missing pool {pool.name} still has active jobs")
-            if queue.live.keys() - set().union(*queue.names.values()):
-                raise Error(f"Cannot rule out active jobs for missing pool {pool.name}. Check squeue for job names")
+        error = self._refuse_live(pool)
         # A cached negative lookup cannot distinguish a moved pool from a
         # temporarily invisible one. Exclusive creation reaches the server.
         try:
@@ -474,11 +495,53 @@ class Batches:
             pool.rmdir()
         except OSError as exc:
             raise Error(f"Cannot confirm the absence of pool {pool.name}: {exc}. Retry when visible") from None
+        return self._released(pool, "Missing pool confirmed ended", error)
+
+    def _set_aside(self, pool):
+        """The way out if a pool cannot be collected. Keep all its files, but let the work run again."""
+        error = self._refuse_live(pool)
+        kept = self.home / "set-aside" / pool.name
+        kept.parent.mkdir(exist_ok=True)
+        if kept.exists():
+            kept = kept.with_name(f"{pool.name}-{secrets.token_hex(3)}")
+        pool.rename(kept)
+        return self._released(pool, f"Pool set aside. Its files are in {kept.relative_to(self.home.parent)}. If they "
+                                    f"can be read again, move the folder back to .praxic/batches/{pool.name} "
+                                    "before running its work", error)
+
+    def _refuse_live(self, pool):
+        """Confirmation never overrides a job or worker we can see. Return any queue error."""
+        if (pool / "manifest.json").exists() and self._submitting(pool):
+            raise Error(f"Another process is still submitting {pool.name}. Retry afterwards")
+        try:
+            ids = {j for j in json.loads((pool / "jobs.json").read_bytes()) if isinstance(j, str) and j.isdigit()}
+        except (OSError, ValueError, TypeError):
+            ids = set()
+        queue = slurm.Scheduler(ids)
+        prefix = slurm.job_name(pool, 0)
+        named = {job for name, jobs in queue.names.items()
+                 if name == prefix or name.startswith(prefix + "-") for job in jobs}
+        live = queue.live.keys() & (named | ids)
+        if queue.error:
+            live |= slurm.active_jobs(pool).keys()
+            live |= {j for j, state in queue.outcomes.items() if state.partition(" ")[0] not in slurm.ENDED}
+        if live:
+            raise Error(f"Pool {pool.name} still has active jobs: {', '.join(sorted(live))}")
+        if queue.live.keys() - set().union(*queue.names.values()):
+            raise Error(f"Cannot rule out active jobs for pool {pool.name}. Check squeue for job names")
+        if sign := engine.seen_alive(pool):
+            raise Error(f"Pool {pool.name} still has active work. {sign}. Stop it or retry later")
+        return queue.error
+
+    def _released(self, pool, stopped, error):
         self._index.active.remove(pool)
         self._index.save()
-        return dict(pool=pool.name, running=False, missing_pool=True, operations={}, ran=[], reused=[],
-                    failed={}, blocked=[], unfinished=[],
-                    stopped="Missing pool confirmed ended. Released its reservation with no results imported")
+        report = dict(pool=pool.name, running=False, missing_pool=True, operations={}, ran=[], reused=[],
+                      failed={}, blocked=[], unfinished=[],
+                      stopped=f"{stopped}. Released its reservation with no results imported")
+        if error:
+            _warn_unchecked(report, error)
+        return report
 
     def _distinct(self):
         """The lock may not reach another login host. Never let directory order choose a result."""
@@ -505,7 +568,7 @@ class Batches:
                             if isinstance(problem, engine.BatchFormatError):
                                 raise
                             raise Error(f"Cannot determine reservations for {folder.name}. "
-                                        "Restore its names.json or manifest.json before queuing work") from None
+                                        f"{_restore(pool)}") from None
                     batches[pool][folder] = {"order": order}
         owners = {}
         for batch, manifest in (item for group in batches.values() for item in group.items()):
@@ -562,7 +625,7 @@ class Batches:
                             part["stopped"] += f". Slurm reported {states}"
                 if batch in submitting:
                     report["submitting"] = True
-                elif (request := view.intent or view.refused) and not view.problem:
+                elif (request := view.intent or view.refused) and view.problem == view.unchecked:
                     slurm.add_submission_details(request, report)
             except (Error, OSError, json.JSONDecodeError, sqlite3.OperationalError) as exc:
                 raise self._interrupted(reports, exc, batch) from None
@@ -573,11 +636,13 @@ class Batches:
             reports[batch.name] = report
         # Archive last, so that an error in a later batch cannot hide an
         # earlier failure on retry. Importing again is harmless.
-        for batch in batches:
+        for batch, view in views.items():
             report = reports[batch.name]
             if not report["running"]:
                 if confirm_ended:
                     report["confirmed_ended"] = True
+                    if view.unchecked:
+                        _warn_unchecked(report, view.unchecked)
                 try:
                     self._archive(batch, report)
                 except OSError as exc:
@@ -624,7 +689,7 @@ class Batches:
         for root in (self.home / "batches", self.history):
             try:
                 return {tuple(key) for key in json.loads((root / name / "delivered.json").read_bytes())}
-            except FileNotFoundError:
+            except (FileNotFoundError, ValueError):
                 pass
         return set()
 
@@ -705,6 +770,11 @@ def summarize(report, *, pool_running=None):
              or report.get("worker_conflicts") or report.get("missing_pool"))
         and all(part["succeeded"] for part in additions)
     )
+
+
+def _warn_unchecked(report, error):
+    report.setdefault("warnings", []).append(
+        f"Released on your word alone, because the Slurm queue could not be checked ({error})")
 
 
 def _notices(reports, problems):
@@ -822,6 +892,9 @@ def _imported(batch):
         return json.loads((batch / "imported.json").read_bytes())
     except FileNotFoundError:
         return {}
+    except ValueError:
+        pool = batch.parent.parent if batch.parent.name == "additions" else batch
+        raise Error(f"Cannot read imported.json in {batch.name}. {_restore(pool)}") from None
 
 
 def _released(report):
@@ -888,7 +961,7 @@ def _report(pool, batch, manifest, bring_in, running, release, claims):
                 report[key] = list(dict.fromkeys(previous[key] + report.get(key, [])))
     if report["failed"] or (not running and report["unfinished"]):
         logs = {}
-        for file in sorted(os.listdir(batch / "logs")):
+        for file in sorted(p.name for p in (batch / "logs").glob("*")):
             logs.setdefault(file.partition("-")[0], []).append(f"logs/{file}")
         missing = set(report["unfinished"])
         report["logs"] = {name: logs.get(str(i), []) for i, name in enumerate(manifest["tasks"])

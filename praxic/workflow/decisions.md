@@ -360,6 +360,22 @@ accounting state a veto on archival. Accounting can lag, so keep named
 confirmation for stale records and do not admit work on this evidence
 alone. Revisit if accounting can establish current availability.
 
+### Accept confirmation without Slurm (2026-12-30)
+
+The researcher feared one lost message could leave a study stuck forever.
+Explicit confirmation needed an answer from `squeue`, so a study copied to a
+laptop or an account without cluster access could never release its pool.
+Accept the confirmation, warn that the queue was not checked and keep that
+warning in the report. Active accounting still refuses when the queue is
+silent, because it is then the only sign of a live job. So does a heartbeat
+less than a minute old. A reviewer showed that a user could go in circles when
+one of two jobs was unknown: `cancel` asked for confirmation, which the other job
+refused. Cancelling and closing only ever stop work, so they always go ahead.
+Damaged pools are set aside rather than repaired. That has its own option,
+because a file that is only hidden for a moment must not cost finished
+results. We rejected releasing pools after a timeout, since a job can wait in
+the queue for days. Revisit if someone releases a live pool this way.
+
 ### Start each Slurm worker once (2026-12-30)
 
 An old sign-off and an invisible replacement look exactly like a finished
@@ -373,8 +389,7 @@ metadata reads and first heartbeat one five-second wait within
 walltime. Never repeat a successful claim or retry after work starts.
 Only an existing claim means a replay. Multiple registrations invalidate
 the allocation evidence even if the commands succeeded.
-For earlier format 6 submissions, including shell-guarded jobs, require a fresh final scheduler state or
-independent confirmation. Keep the existing workers and reports readable.
+Batch format 7 marks this guarantee, so nothing supports restartable jobs.
 
 On a [preempting partition](https://slurm.schedmd.com/preempt.html)
 REQUEUE can now cancel the job. Suspension and resumption still work.

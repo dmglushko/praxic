@@ -56,6 +56,7 @@ class Pool:
         self.submitting = submitting
         self.confirmed = confirmed
         self.problem = None
+        self.unchecked = None  # why the queue could not be read
         self.runner = ""
         self.ids = []
         self.jobs = {}
@@ -116,8 +117,8 @@ class Pool:
         self.conflicts = {
             i: f"Pool {batch.name} has multiple workers registered for single-use Slurm slot {i + 1}. "
                "Resource limits may have been exceeded. Check the worker logs before using timings."
-            for i, size in enumerate(self.sizes or ())
-            if size.get("requeue") is False and len(self.workers[i]) > 1
+            for i in range(len(self.sizes or ()))
+            if len(self.workers[i]) > 1
         }
 
     def _read(self, name, kind):
@@ -160,14 +161,9 @@ class Pool:
                 here = True
             else:
                 gone = True
-        if present or (self.owner is None and not self._single_use(i)):
+        if present or (self.owner is None and i in self.conflicts):
             left, gone = None, False
         return dict(here=here, present=present, left=left, gone=gone)
-
-    def _single_use(self, i):
-        # Older format 6 scripts could run twice even with --no-requeue.
-        return (i < len(self.sizes) and self.sizes[i].get("requeue") is False
-                and self.sizes[i].get("exclusive_start") is True and i not in self.conflicts)
 
     def _job(self, i, job, scheduler):
         """A missing ID is a gap unless submission positively stopped before that slot."""
@@ -186,7 +182,7 @@ class Pool:
             if state and state.partition(" ")[0] not in slurm.ENDED:
                 self.jobs[job] = state
                 return queued, None, None
-            terminal = state or (self.saved.get(str(i)) if self._single_use(i) else None)
+            terminal = state or (self.saved.get(str(i)) if i not in self.conflicts else None)
             if isinstance(terminal, str) and terminal.partition(" ")[0] in slurm.ENDED:
                 return queued, terminal, None
             return queued, None, None
@@ -202,9 +198,7 @@ class Pool:
 
     def resolve(self, scheduler=None, *, write=False, collecting=False):
         if scheduler and scheduler.error:
-            if self.confirmed:
-                raise Error(scheduler.error)
-            self.problem = scheduler.error
+            self.problem = self.unchecked = scheduler.error
         if scheduler and self.pending and write and not self.problem:
             job = scheduler.recover(self.batch, self.pending, confirm=self.confirmed)
             if job and job not in self.ids:
@@ -242,8 +236,7 @@ class Pool:
             self.pending = None
         if self.confirmed and self.running:
             raise Error(f"Batch {self.batch.name} still has active or unconfirmed jobs.{self.runner}")
-        if (write and not self.problem and self.sizes and self.sizes[-1]["kind"] > 1
-                and remembered != self.saved and not self.unknown):
+        if (write and not self.problem and self.sizes and remembered != self.saved and not self.unknown):
             engine.save(self.batch / "ended.json", remembered)
         return self
 

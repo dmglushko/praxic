@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic import Error, Graph, open_study
+from praxic import Error, open_study
 from praxic.workflow import engine
 from tests.workflow.helpers import SlurmCase
 
@@ -120,15 +120,15 @@ class Ownership(SlurmCase):
         self.assertEqual(proc.returncode, 0, err)
         self.assertFalse(cache.exists())
 
-    def test_graph_edits_do_not_bypass_the_study_guard(self):
+    def test_readers_and_other_hosts_cannot_edit(self):
         self.commands("echo ok > {o}", 1)
         before = list((self.study.home / "blobs").rglob("*"))
-        with Graph(self.root, read_only=True) as graph, self.assertRaisesRegex(Error, "read-only"):
+        with open_study(self.root, read_only=True) as graph, self.assertRaisesRegex(Error, "read-only"):
             graph.value("cannot-edit", 42)
         self.assertEqual(list((self.study.home / "blobs").rglob("*")), before)
         self.study._batch(self.study._plan(), local=True)
         with patch.object(engine.platform, "node", return_value="login-node"):
-            with Graph(self.root) as graph, self.assertRaisesRegex(Error, "open_study"):
+            with open_study(self.root) as graph, self.assertRaisesRegex(Error, "Manage it on"):
                 graph.value("cannot-edit", 42)
             with open_study(self.root, read_only=True) as reader:
                 self.assertNotIn("cannot-edit", reader.names())

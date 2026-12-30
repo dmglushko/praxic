@@ -77,7 +77,7 @@ class ParallelWithinResources(EngineCase):
 
     def test_one_gpu_serves_one_operation_at_a_time(self):
         self.commands("date +%s%N > {o}; sleep 0.2; date +%s%N >> {o}", 2, gpus=1)
-        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="0"):
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES=self.root.name):
             self.study.run(cores=2)
         first, second = sorted(tuple(map(int, self.study.read(f"o{n}").split())) for n in range(2))
         self.assertLessEqual(first[1], second[0])
@@ -189,6 +189,26 @@ class ResultsStatusAndCancel(SlurmCase):
         self.assertIn("cancel", final["stopped"])
         self.assertEqual(json.loads(stdout)["stopped"], final["stopped"])
         self.assertEqual(self.study.read("o0"), b"ok\n")
+
+
+    def test_preview_shows_the_jobs_that_submit_then_requests(self):
+        self.commands("echo {n:value} > {o}", 2, cores=2, memory=500)
+        options = dict(jobs=2, minutes=5, partition="cpu", account="lab")
+        preview = self.study.submit(dry_run=True, **options)
+        self.assertEqual(self.study.status()["running"], [])
+        self.assertFalse((self.home / "1.args").exists())
+        pool = self.study.submit(**options)["pool"]
+        for i, request in enumerate(preview["requests"], 1):
+            self.assertEqual([a.replace("<POOL>", pool) for a in request["sbatch"]],
+                             ["sbatch", *(self.home / f"{i}.args").read_text().splitlines()])
+        self.assertTrue(self.finish(pool)["succeeded"])
+
+    def test_status_distinguishes_failed_blocked_and_untouched_work(self):
+        self.commands("exit 3; echo {n:value} > {o}", 2)
+        self.upper("o0", "after")
+        self.finish(self.study.submit("after")["pool"])
+        self.assertEqual({n: self.study.show(n)["state"] for n in ("o0", "after", "o1")},
+                         {"o0": "failed", "after": "blocked", "o1": "not run"})
 
 
 class WorkerFailover(EngineCase):
@@ -322,6 +342,100 @@ fi""")
         self.assertEqual(self.study.read("o2"), b"2\n")
 
 
+    def test_repeated_starts_of_one_job_run_its_work_once(self):
+        self.commands(f"echo {{n:value}} >> {self.home}/starts; touch {{o}}", 2)
+        self.script("sbatch", "echo 11")
+        pool = self.study.submit()["pool"]
+        script = self.study.home / "batches" / pool / "job.sh"
+        jobs = [subprocess.Popen(["sh", script], cwd=self.root, stderr=subprocess.DEVNULL) for _ in range(4)]
+        self.assertEqual(sorted(job.wait(10) for job in jobs), [0, 1, 1, 1])
+        self.assertCountEqual((self.home / "starts").read_text().split(), ["0", "1"])
+        self.assertTrue(self.study.collect(pool)[pool]["succeeded"])
+
+
+class ProvenEnd(SlurmCase):
+    """proven-end"""
+
+    def silent(self):
+        """The scheduler accepted a job and then forgot it. No worker was ever seen."""
+        self.commands("echo {n:value} > {o}", 2)
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "")
+        return self.study.submit("o0")["pool"]
+
+    def test_unknown_work_stays_reserved_while_other_work_continues(self):
+        pool = self.silent()
+        report = self.study.collect(pool)[pool]
+        self.assertTrue(report["running"])
+        self.assertIn(f"praxic collect {pool} --confirm-ended", str(report["warnings"]))
+        s = self.study
+        for act in (lambda: s.run("o0"), lambda: s.submit("o0"), lambda: s.add(pool, "o1")):
+            with self.assertRaisesRegex(Error, f"unknown.*11.*collect {pool} --confirm-ended"):
+                act()
+        self.assertEqual(self.study.run("o1")["ran"], ["w1"])
+        self.study.value("another", 1)
+
+    def test_a_job_that_died_without_a_word_ends_the_pool(self):
+        pool = self.silent()
+        self.script("sacct", "echo '11|job|NODE_FAIL'")
+        self.assertFalse(self.study.collect(pool)[pool]["running"])
+        self.assertEqual(self.study.run("o0")["ran"], ["w0"])
+
+    def test_confirmation_releases_the_pool_even_without_slurm(self):
+        for problem in ("", "echo offline >&2; exit 1", "echo garbage", None):
+            with self.subTest(problem=problem):
+                self.commands("echo {n:value} > {o}", 1)
+                self.script("sbatch", "echo 11")
+                self.script("squeue", "")
+                pool = self.study.submit("o0", fresh=True)["pool"]
+                if problem is None:
+                    (self.home / "squeue").unlink()
+                    (self.home / "sacct").unlink()
+                else:
+                    self.script("squeue", problem)
+                report = self.study.collect(pool, confirm_ended=True)[pool]
+                self.assertFalse(report["running"])
+                self.assertEqual("could not be checked" in str(report.get("warnings")), problem != "")
+                self.assertEqual(self.study.run("o0", fresh=True)["ran"], ["w0"])
+
+    def test_confirmation_does_not_override_a_job_that_is_seen_running(self):
+        pool = self.silent()
+        for queue, accounting in (("echo 11 RUNNING", ""), ("exit 1", "echo '11|job|RUNNING'"),
+                                  ("echo Maintenance tonight; echo 11 RUNNING", ""),
+                                  ("exit 1", f"echo '12|praxic-{pool}|RUNNING'")):
+            self.script("squeue", queue)
+            self.script("sacct", accounting)
+            with self.subTest(queue=queue), self.assertRaisesRegex(Error, pool):
+                self.study.collect(pool, confirm_ended=True)
+            self.assertIn(pool, self.study.status()["running"])
+
+    def test_confirmation_does_not_override_a_worker_that_still_reports(self):
+        pool = self.silent()
+        self.script("squeue", "exit 1")
+        beat = self.study.home / "batches" / pool / "workers/remote"
+        engine.save(beat, dict(id="remote", host="elsewhere", slot=0, beat=1))
+        with self.assertRaisesRegex(Error, pool):
+            self.study.collect(pool, confirm_ended=True)
+        os.utime(beat, (0, 0))  # it has been silent for longer than a lease
+        self.assertFalse(self.study.collect(pool, confirm_ended=True)[pool]["running"])
+
+    def test_a_pool_can_be_stopped_while_one_of_its_workers_is_unknown(self):
+        self.commands("echo {n:value} > {o}", 1)
+        self.script("sbatch", f"echo call >> {self.home}/calls; echo 1$(wc -l < {self.home}/calls)")
+        self.script("scancel", f'echo "$@" >> {self.home}/cancelled')
+        for queue, stopped in (("echo 11 RUNNING", "11"), ("exit 1", "11 12")):
+            with self.subTest(queue=queue):
+                (self.home / "calls").unlink(missing_ok=True)
+                (self.home / "cancelled").unlink(missing_ok=True)
+                self.script("squeue", queue)
+                pool = self.study.submit("o0", jobs=2, idle_seconds=600)["pool"]
+                self.assertEqual(self.study.close_pool(pool), {"closed": pool})
+                self.assertIn("unknown", str(self.study.cancel(pool)["warnings"]))
+                self.assertEqual((self.home / "cancelled").read_text().strip(), stopped)
+                self.script("squeue", "")
+                self.study.collect(pool, confirm_ended=True)
+
+
 class ConcurrentBatches(SlurmCase):
     """concurrent-batches"""
 
@@ -352,7 +466,8 @@ class ContainedAndReportedFailure(EngineCase):
         batch = report["archive"].rpartition("/")[2]
         self.assertEqual(s.collect(batch)[batch]["failed"], report["failed"])
         self.assertEqual(self.state("fine"), "current")
-        self.assertEqual(self.state("broken"), "not run")
+        self.assertEqual(s.show("broken")["state"], "failed")
+        self.assertEqual(s.show("after")["state"], "blocked")
 
     def test_two_workers_join_both_inputs_and_isolate_a_failed_branch(self):
         self.commands("echo {n:value} > {o}; test {n:value} != 2", 3)
@@ -486,6 +601,19 @@ class AddWhileRunning(SlurmCase):
         report = self.study.collect(pool)[pool]
         self.assertEqual(report["unfinished"], ["w0"])
         self.assertEqual(report["additions"][added]["unfinished"], ["w1"])
+
+    def test_one_answer_covers_work_added_later(self):
+        """no-silent-failure"""
+        self.commands("test {n:value} = 0 && touch {o}", 2)
+        self.script("sbatch", "echo 42")
+        self.script("squeue", "echo 42 PENDING")
+        pool = self.study.submit("o0")["pool"]
+        self.study.add(pool, "o1")
+        engine.work(self.study.home / "batches" / pool)
+        self.script("squeue", "")
+        report = self.study.collect(pool)[pool]
+        self.assertEqual((report["ran"], report["failed"]), (["w0"], {}))
+        self.assertFalse(report["succeeded"])
 
 
 class MixedWorkerSizes(MixedCase):
