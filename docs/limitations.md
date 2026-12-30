@@ -123,7 +123,9 @@ limits on CPUs, memory and concurrent jobs per user.
 - **A pool folder that you move back or restore** is unknown to the study until
   you run `collect POOL`. That fails while another pool holds the same work.
   Collect the other one first. If the folder lacks `jobs.json`, verify
-  that its jobs stopped and add `--confirm-ended`.
+  that its jobs stopped and add `--confirm-ended`. A result it had not delivered
+  before can replace a newer one that fits equally well. Run that target again
+  with `--fresh` if you need a newer measurement.
 - **Progress can change during a poll.** A remote claim can look live after a
   worker disappears. Starts and finishes during a scan can make the running
   count exceed the available cores. Use execution logs or scheduler accounting

@@ -84,7 +84,8 @@ CREATE TABLE pool (
     jobs TEXT,                          -- Slurm IDs, NULL if nobody knows them
     request TEXT,                       -- the sbatch call that got no clean reply
     outcomes TEXT NOT NULL DEFAULT '{}',  -- {slot: final Slurm state}
-    delivered TEXT NOT NULL DEFAULT '[]'  -- problems that reached a caller
+    problems TEXT NOT NULL DEFAULT '[]',  -- those in the final report, saved before the folder moves
+    delivered TEXT NOT NULL DEFAULT '[]'  -- those that reached a caller
 ) STRICT;
 CREATE TABLE batch (
     name TEXT PRIMARY KEY,

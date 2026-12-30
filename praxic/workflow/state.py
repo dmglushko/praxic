@@ -102,18 +102,20 @@ class State:
 
     # Change -----------------------------------------------------------------
 
-    def add_pool(self, name, *, owner=None, jobs=None):
-        self._run("INSERT INTO pool (name, owner, jobs) VALUES (?, ?, ?)", name, _dump(owner), _dump(jobs))
+    def add_pool(self, name, *, owner=None, jobs=None, request=None, outcomes=None):
+        self._run("INSERT INTO pool (name, owner, jobs, request, outcomes) VALUES (?, ?, ?, ?, ?)",
+                  name, _dump(owner), _dump(jobs), _dump(request), _dump(outcomes or {}))
 
-    def add_batch(self, pool, name, number, operations, *, admitted):
-        """Reserve the operations, all or none."""
+    def add_batch(self, pool, name, number, operations, *, admitted, reserve=None):
+        """Reserve the operations, all or none. ``reserve`` leaves out those that were already imported."""
+        reserve = operations if reserve is None else reserve
         with self.edit():
-            if held := self.holders(set(operations)):
+            if held := self.holders(set(reserve)):
                 operation, (_, batch) = min(held.items())
                 raise Error(f"Batch {batch} already holds {operation!r}. Collect it first")
             self._run("INSERT INTO batch (name, pool, number, admitted, operations) VALUES (?, ?, ?, ?, ?)",
                       name, pool, number, admitted, json.dumps(operations))
-            for operation in operations:
+            for operation in reserve:
                 self._run("INSERT INTO reservation VALUES (?, ?)", operation, name)
 
     def admitted(self, batch):
@@ -150,19 +152,24 @@ class State:
         row = self.records.db.execute("SELECT delivered FROM pool WHERE name = ?", (pool,)).fetchone()
         return row and {tuple(key) for key in json.loads(row["delivered"])}
 
-    def deliver(self, pool, keys, problems):
-        """Add to what callers have seen. ``problems`` are those of an archived pool."""
+    def problems(self, pool):
+        """The problems in the final report of an archived pool."""
+        row = self.records.db.execute("SELECT problems FROM pool WHERE name = ?", (pool,)).fetchone()
+        return {tuple(key) for key in json.loads(row["problems"])} if row else set()
+
+    def deliver(self, pool, keys):
+        """Add to what callers have seen."""
         with self.edit():
             if (seen := self.delivered(pool)) is None:
                 return
             self.update(pool, delivered=sorted(seen | keys))
-            if problems is not None:
-                self.archive(pool, problems)
+            if pool in self.unread():
+                self.archive(pool)
 
-    def archive(self, pool, problems):
+    def archive(self, pool):
         """Its folder has moved. Only a failure that nobody has seen is worth remembering."""
         with self.edit():
-            if problems - (self.delivered(pool) or set()):
+            if self.problems(pool) - (self.delivered(pool) or set()):
                 self._run("DELETE FROM batch WHERE pool = ?", pool)
                 self._run("UPDATE pool SET archived = 1 WHERE name = ?", pool)
             else:

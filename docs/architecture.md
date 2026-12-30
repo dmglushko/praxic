@@ -161,7 +161,7 @@ No result or archive is synthesized. Workers never open the database.
 A submitter records its host, PID and start time before releasing the study lock.
 While it waits for Slurm, collectors may import results but cannot recover
 IDs or archive that batch. Once that process is gone, any client here can take over.
-From another host nobody can tell, so the pool stays unclear. A local launcher
+From another host nobody can tell, so only slots with known jobs count as clear there. A local launcher
 publishes the same facts in the manifest and the database,
 and reacquires the lock to mark the run `ended` and import. If import
 fails, the same process can collect again. A runner still cleaning up after a dead

@@ -413,7 +413,10 @@ def _answer(args, opened, *, standalone):
                 print(json.dumps(result, indent=2, ensure_ascii=False) if args.json
                       else text.render(args.command, result, **options), flush=True)
     if batches:
-        batches.acknowledge()
+        try:
+            batches.acknowledge()
+        except sqlite3.OperationalError as exc:
+            print(f"Warning: these failures will be reported again ({exc})", file=sys.stderr)
     return code
 
 

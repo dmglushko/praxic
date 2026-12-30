@@ -265,9 +265,9 @@ def requests(batch, tasks, *, profiles, automatic):
     return slots, capacities
 
 
-def announce(batch, jobs, outcomes):
-    """Tell the workers which jobs to expect. A slot without an ID was never submitted."""
-    news = {"jobs": jobs, "outcomes": outcomes}
+def announce(batch, jobs, request=None, outcomes=None):
+    """Tell the workers which jobs to expect, once nobody submits any more."""
+    news = {"jobs": jobs, "request": request or None, "outcomes": outcomes or {}}
     if announced(batch) != Record(**news):
         engine.save(batch / "jobs.json", news)
 
@@ -294,8 +294,9 @@ def submit(batch, slots, known, state):
         # Only one request can be in flight. Without it in the database, no job of this slot exists.
         request = {"name": job["name"], "slot": slot, "cores": capacity["cores"], "memory": capacity["memory"] or None}
         if (batch / "cancel").exists():
-            state.update(pool, request={**request, "refused": True, "reason": "cancelled before submission"})
-            announce(batch, known, {})
+            request.update(refused=True, reason="cancelled before submission")
+            state.update(pool, request=request)
+            announce(batch, known, request)
             raise Error(f"Batch {pool} was cancelled during submission")
         state.update(pool, request=request)
         try:
@@ -309,27 +310,29 @@ def submit(batch, slots, known, state):
             if reached or (not known and any(any((batch / d).iterdir())
                                              for d in ("workers", "results", "claims", "logs"))):
                 state.update(pool, request=request)
+                announce(batch, known, request)
                 raise Error(f"{exc}. A worker reached the batch. Submission uncertain. "
                             f"Run praxic collect {pool}") from None
             # Earlier workers may still finish. Keep the original allocation
             # for their final report without leaving a pending submission.
             state.update(pool, request={**request, "refused": True})
-            announce(batch, known, {})
+            announce(batch, known, {**request, "refused": True})
             raise _Rejected(f"{exc}. {_revision_hint(request)}") from None
         except Error as exc:
             request["reason"] = str(exc)
             if isinstance(exc, _UnconfirmedReply) and exc.stdout:
                 request["stdout"] = exc.stdout
             state.update(pool, request=request)
+            announce(batch, known, request)
             raise Error(f"{exc}. Submission uncertain. Run praxic collect {pool}. "
                         f"Resolve the batch before retrying. {_revision_hint(request)}") from None
         known.append(reply.strip().partition(";")[0])
         state.update(pool, jobs=known, request=None)
         if (batch / "cancel").exists():
-            announce(batch, known, {})
+            announce(batch, known)
             _call("scancel", *known)
             raise Error(f"Batch {pool} was cancelled during submission")
-    announce(batch, known, {})
+    announce(batch, known)
     return known
 
 

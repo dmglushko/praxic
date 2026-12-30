@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from praxic import Error, open_study
 from praxic.graph.records import VERSION
-from praxic.workflow import engine
+from praxic.workflow import engine, slurm
 from tests.helpers import downgrade, stranded
 from tests.workflow.helpers import SlurmCase
 
@@ -192,6 +192,9 @@ class Discovery(SlurmCase):
         with self.assertRaisesRegex(Error, f"{second} already holds 'w0'"):
             s.collect(first.name)
         self.assertEqual([p.name for p in s.batches.active()], [second])
+        (first / "manifest.json").write_text("{")
+        with self.assertRaisesRegex(Error, "holds no work"):
+            s.collect(first.name)
 
     def test_a_pool_without_known_jobs_needs_confirmation(self):
         s = self.study
@@ -226,8 +229,9 @@ class Discovery(SlurmCase):
         batch = self.pending()
         s.batches.state.update(batch.name, submitter={"host": "elsewhere", "pid": 1, "start_ticks": 1}, jobs=[])
         self.script("squeue", "")
-        with self.assertRaisesRegex(Error, "elsewhere.*confirm-ended"):
-            s.collect()
+        report = s.collect()[batch.name]
+        self.assertTrue(report["running"])
+        self.assertRegex(str(report["warnings"]), "elsewhere.*confirm-ended")
         self.assertFalse(s.collect(batch.name, confirm_ended=True)[batch.name]["running"])
 
     def test_pools_of_an_earlier_version_are_shown_and_stop_changes(self):
@@ -247,11 +251,134 @@ class Discovery(SlurmCase):
         shutil.rmtree(batch)
         (s.home / "unreported").mkdir()
         (s.home / "unreported/unread").touch()
+        (s.home / "unreported/no-report").touch()
+        (s.home / "history/unread").mkdir(parents=True)
+        (s.home / "history/unread/report.json").write_text("{}")
         with self.assertRaisesRegex(Error, "unread"):
             s.value("x", 1)
         shutil.rmtree(s.home / "unreported")
         s.value("x", 1)
         self.assertEqual(s.records.version, VERSION)
+
+    def failed_unread(self):
+        """A failure in the archive that no caller has seen."""
+        self.commands("test {n:value} = 1 && echo ok > {o}", 2)
+        batch = stranded(self.study, "o0")
+        engine.work(batch)
+        self.study.batches.defer = True
+        self.study.collect(batch.name)
+        self.study.batches.defer = False
+        self.study.batches._delivered.clear()
+        return self.study.home / "history" / batch.name
+
+    def test_a_lost_or_damaged_report_neither_blocks_work_nor_hides_the_failure(self):
+        for damage in (lambda f: shutil.rmtree(f), lambda f: (f / "report.json").write_text("")):
+            with self.subTest(damage=damage):
+                archive = self.failed_unread()
+                damage(archive)
+                self.assertEqual(self.study.run("o1", fresh=True)["ran"], ["w1"])
+                report = self.study.collect()[archive.name]
+                self.assertFalse(report["succeeded"])
+                self.assertEqual(report["operations"], {"w0": "failed"})
+                self.assertIn("cannot be read", report["stopped"])
+                self.assertEqual(self.study.collect(), {})
+
+    def test_an_archived_pool_can_be_moved_back(self):
+        archive = self.failed_unread()
+        archive.rename(self.study.batches.path(archive.name))
+        self.assertIn("w0", self.study.collect(archive.name)[archive.name]["failed"])
+
+    def test_a_report_damaged_before_the_archive_was_noted_stops_nobody(self):
+        self.commands("exit {n:value}", 3)
+        batch = stranded(self.study, "o2")
+        engine.work(batch)
+        with patch.object(self.study.batches.state, "archive", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.study.collect(batch.name)
+        (self.study.home / "history" / batch.name / "report.json").write_text("")
+        self.assertIn("w1", self.study.run("o1")["failed"])
+        self.assertEqual(self.study.collect()[batch.name]["operations"], {"w2": "failed"})
+
+    def test_cancel_reaches_the_jobs_of_a_pool_without_a_manifest(self):
+        self.script("scancel", f'echo "$@" > {self.root}/cancelled')
+        batch = self.pending()
+        manifest = batch / "manifest.json"
+        for damage in (lambda: manifest.write_text("{"), manifest.unlink, lambda: shutil.rmtree(batch)):
+            damage()
+            self.assertIn("manifest", str(self.study.cancel(batch.name)["warnings"]))
+            self.assertEqual((self.root / "cancelled").read_text(), "11\n")
+            (self.root / "cancelled").unlink()
+
+    def test_a_pool_moved_back_does_not_import_twice(self):
+        s = self.study
+        self.commands("date +%s%N > {o}", 2)
+        batch = stranded(s, "o0", "o1", jobs=["11"])
+        self.script("squeue", "echo 11 RUNNING")
+        engine.work(batch)
+        (batch / "results/1").rename(self.root / "late")
+        s.collect(batch.name)
+        self.script("squeue", "")
+        s.collect(batch.name, set_aside=True)
+        s.run("o0", fresh=True)
+        newer = s.read("o0")
+        s.clean()
+        (s.home / "set-aside" / batch.name).rename(batch)
+        (self.root / "late").rename(batch / "results/1")
+        self.script("sacct", "echo '11|job|COMPLETED'")
+        self.assertEqual(s.collect(batch.name)[batch.name]["ran"], ["w0", "w1"])
+        self.assertEqual(s.read("o0"), newer)
+
+    def test_final_job_states_survive_a_move(self):
+        s = self.study
+        batch = self.pending()
+        self.script("squeue", "")
+        self.script("sacct", "echo '11|job|FAILED'")
+        with patch.object(s.batches, "_archive", side_effect=OSError("full")), self.assertRaises(Error):
+            s.collect(batch.name)
+        s.collect(batch.name, set_aside=True)
+        self.script("sacct", "")  # Slurm forgot the job.
+        (s.home / "set-aside" / batch.name).rename(batch)
+        self.assertFalse(s.collect(batch.name)[batch.name]["running"])
+
+    def test_a_dead_submitter_is_forgotten_and_does_not_stop_other_hosts(self):
+        s = self.study
+        batch = self.pending()
+        dead = {**engine._identity(), "start_ticks": 1, "id": "x"}
+        s.batches.state.update(batch.name, submitter=dead)
+        with patch.object(engine.platform, "node", return_value="login2"):
+            self.assertTrue(s.collect(batch.name)[batch.name]["running"])
+        s.collect(batch.name)
+        self.assertIsNone(s.batches.state.active()[batch.name].submitter)
+
+    def test_a_failed_note_that_submission_ended_does_not_lock_this_process_out(self):
+        s = self.study
+        batch = self.pending()
+        s.batches.state.update(batch.name, submitter={**engine._identity(), "id": "failed to clear"})
+        self.assertNotIn("submitting", s.collect(batch.name)[batch.name])
+
+    def test_a_refusal_is_reported_even_if_others_collect_meanwhile(self):
+        self.commands("true > {o}", 1)
+        self.script("sbatch", "echo 'sbatch: error: invalid partition' >&2; exit 1")
+        s = self.study
+        lock = s.batches.lock
+
+        def crowded(**options):
+            if options.get("wait"):
+                with open_study(self.root) as other:
+                    self.assertTrue(all(r["running"] for r in other.collect().values()))
+            return lock(**options)
+
+        with patch.object(s.batches, "lock", crowded), self.assertRaisesRegex(Error, "invalid partition"):
+            s.submit()
+        self.assertEqual(s.batches.active(), [])
+
+    def test_workers_learn_the_known_jobs_when_a_later_request_is_unclear(self):
+        self.commands("true > {o}", 1)
+        self.script("sbatch", f"echo x >> {self.root}/n; [ $(wc -l < {self.root}/n) = 1 ] && echo 11")
+        with self.assertRaisesRegex(Error, "uncertain"):
+            self.study.submit(jobs=3)
+        told = slurm.announced(self.study.batches.active()[0])
+        self.assertEqual((told.jobs, told.request["slot"]), (["11"], 1))
 
     def test_confirmation_waits_for_a_local_run_on_another_host(self):
         s = self.study

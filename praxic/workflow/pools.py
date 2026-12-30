@@ -1,6 +1,8 @@
 """One decision per published worker slot, for readers, controllers and peers."""
 
+import os
 import platform
+import secrets
 from collections import defaultdict
 from typing import NamedTuple
 
@@ -76,8 +78,8 @@ class Pool:
         self.pending = None
         if self.request and "refused" not in self.request and self.request["slot"] == len(self.ids):
             self.pending = slurm.job_name(batch, len(self.ids))
-        if not self.owner and record.submitter and record.submitter["host"] != platform.node():
-            self.problem = f"jobs submitted from {record.submitter['host']}, which may still be submitting"
+        # We cannot see if a submitter on another host is still there. Its known jobs are as good as any.
+        self.elsewhere = record.submitter and not self.submitting and record.submitter["host"]
         try:
             for path, info in engine._registrations(batch):
                 if info.get("left") is True and (info.get("id") != path.name or not info.get("host")
@@ -151,6 +153,8 @@ class Pool:
             return queued, None, "submitting"
         if not self.known:
             return queued, None, "unknown job ID"
+        if self.elsewhere:
+            return queued, None, f"{self.elsewhere} may still be submitting"
         if self.pending and i == len(self.ids):
             return queued, None, "unconfirmed"
         # Every request is recorded before its sbatch call, so this one was never made.
@@ -158,10 +162,10 @@ class Pool:
             return queued, "refused " + self.request["reason"], None
         return queued, "not submitted", None
 
-    def resolve(self, scheduler=None, *, collecting=False):
+    def resolve(self, scheduler=None, *, recover=False, collecting=False):
         if scheduler and scheduler.error:
             self.problem = self.unchecked = scheduler.error
-        if scheduler and self.pending and not self.problem:
+        if recover and scheduler and self.pending and not self.problem and not self.elsewhere:
             job = scheduler.recover(self.batch, self.pending, confirm=self.confirmed)
             if job and job not in self.ids:
                 self.ids.append(job)
@@ -226,10 +230,24 @@ class Pool:
             raise Error(issue)
 
 
+_SUBMISSIONS = set()  # of this process
+
+
+def submitter():
+    """Who calls sbatch for a pool. ``done`` says that this submission is over."""
+    process = {**engine._identity(), "id": secrets.token_hex(8)}
+    _SUBMISSIONS.add(process["id"])
+    return process, lambda: _SUBMISSIONS.discard(process["id"])
+
+
 def submitting(record):
     """Whether a process here still calls sbatch. Once it stops, nobody else continues for it."""
     process = record.submitter
-    return bool(process) and process["host"] == platform.node() and engine._running(process) is not False
+    if not process or process["host"] != platform.node():
+        return False
+    if process["pid"] == os.getpid() and engine._running(process):
+        return process["id"] in _SUBMISSIONS  # we may have failed to take our name out of the database
+    return engine._running(process) is not False
 
 
 def poll(pools, state, *, collecting=False):
@@ -238,10 +256,10 @@ def poll(pools, state, *, collecting=False):
                  and (p.problem or p.ids or p.pending or not p.known)}
     queue = slurm.Scheduler(j for p in scheduled for j in p.ids) if scheduled else None
     for pool in pools:
-        pool.resolve(queue if pool in scheduled else None, collecting=collecting)
+        pool.resolve(queue if pool in scheduled else None, recover=True, collecting=collecting)
         if pool.changes:
             state.update(pool.batch.name, **pool.changes)
-        if pool.known and pool.sizes and not (pool.submitting or pool.pending or pool.problem):
-            slurm.announce(pool.batch, pool.ids, pool.changes.get("outcomes", pool.saved))
+        if pool.known and pool.sizes and not (pool.submitting or pool.elsewhere or pool.problem):
+            slurm.announce(pool.batch, pool.ids, pool.request, pool.changes.get("outcomes", pool.saved))
         if pool.problem and not pool.confirmed:
             raise Error(pool.unknown or pool.problem)
