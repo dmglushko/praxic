@@ -101,9 +101,9 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## Running work
 
-- **Before batch format 6**, finish active batches and collect outstanding
+- **Before switching versions**, finish all active batches and collect
   reports with the submitting version. Earlier format 6 jobs may restart.
-  Collect them in place with a terminal scheduler record. If Slurm forgot
+  Check for a terminal scheduler record. If Slurm forgot
   the job, verify its end independently before using `--confirm-ended`.
 - **Missing pool files** block changes. Wait for visibility or restore
   the complete pool. If two pools claim one operation, verify both
@@ -113,12 +113,20 @@ limits on CPUs, memory and concurrent jobs per user.
   the retained pool normally. Keep the moved files for inspection.
 - **Keep `.praxic/active-pools.json` with the study.** On the original
   host, `praxic collect` adopts visible pools from an absent or older list
-  and retires archived IDs. If damaged, first verify all workers stopped
-  and every pool folder is visible. Move the damaged list to a backup
-  outside the study, then collect. After restoring a backup or switching
+  and retires archived IDs. After restoring a backup or switching
   from an earlier client, check each submission receipt against `status`
   before running work. A stale listing combined with a missing or stale
   list, even one the same size, can hide a pool from both checks.
+  On first contact with an older study there may be no list yet.
+- **Repair a damaged pool list only after shutdown.** Stop all clients
+  and verify every worker has ended and every folder is visible using
+  the submission receipts. From the study root this saves the damaged
+  file beside the study, rebuilds from visible folders and collects them.
+  Review all reports, then check `praxic status`.
+
+  ```sh
+  mv -v -- .praxic/active-pools.json "$(mktemp ../damaged-pools.XXXXXXXX)" && praxic collect
+  ```
 - **Progress can change during a poll.** A remote claim can look live after a
   worker disappears. Starts and finishes during a scan can make the running
   count exceed the available cores. Use execution logs or scheduler accounting

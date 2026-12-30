@@ -486,14 +486,15 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
 
 ## Hand over and combine
 
-Earlier format 6 pools work in place. Their jobs could restart, so an exit
-alone is insufficient. Collect with a final scheduler state.
-Before copying or upgrading **from an older format**, stop new work and edits in
-every study, including nested ones. Keep both versions installed separately.
+**Close and collect every pool with the old version before switching**,
+even within format 6. A first listing can miss an older pool that has
+no recorded ID. Stop edits and new work in all studies, including nested
+ones. Keep both versions installed separately.
 
 1. On the original host, use the submitting version. Save `--json status`
    and job receipts. Close open pools and wait. Verify each ID with `squeue`
-   and `sacct`, or check local launcher and runner exits. Avoid `--confirm-ended` just to upgrade.
+   and `sacct`, or check local launcher and runner exits. Older jobs can
+   restart. Avoid `--confirm-ended` just to upgrade.
 2. Save `--json collect POOL` for each pool. Review failed, blocked and
    unfinished work in the base and **each addition**. Run `--json collect`
    for notices. Check `status` for active, unreadable or unresolved pools.

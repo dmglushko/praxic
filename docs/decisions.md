@@ -265,6 +265,8 @@ after archive. Check named pools even when absent from the listing.
 An in-memory list would miss fresh clients. Keep discovering older
 manifests and adopt them on the next batch change. A directory link
 count lagged after a real cluster archive and cannot establish membership.
+At handover, a first listing cannot prove the absence of an older pool
+with no saved ID. Close and collect by receipt on the original version.
 Revisit with coordination across hosts. No worker setting changes.
 
 A duplicate pool moved aside for inspection still held its reservation.
