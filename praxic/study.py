@@ -111,10 +111,8 @@ def _with_suffix(name, suffix):
     return name if name.endswith(suffix) else name + suffix
 
 
-class Text(NamedTuple):
-    """Literal contents for one input. An ordinary string names existing data."""
-
-    contents: str
+class Text(str):
+    """A literal string even where an input would normally name existing data."""
 
 
 class Irrelevant(NamedTuple):
@@ -338,17 +336,16 @@ class Study(Graph):
             prev = self.records.ops.get(name)
             inline = []
             for port, source in inputs.items():
-                if isinstance(source, str):
+                if isinstance(source, str) and not isinstance(source, Text):
                     inputs[port] = self._result(source)
                 else:
-                    contents = source.contents if isinstance(source, Text) else source
                     key = f"{name}.{port}"
                     row = self._find(key)
                     if row and not (prev and port in prev.get("inline", ()) and prev["inputs"][port] == key
                                     and row["kind"] == "file" and row["content"]):
                         raise Error(f"{key!r} already exists. Use {port}={key} to share it, "
                                     "or choose a different operation name")
-                    inputs[port] = self.value(key, contents)
+                    inputs[port] = self.value(key, source)
                     inline.append(port)
                 self._check_source(template, spec, port, self.data(inputs[port]))
             made = {}

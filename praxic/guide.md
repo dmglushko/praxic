@@ -37,11 +37,12 @@ A **template** defines how to run a command; `praxic use` binds it to specific
 data to create an operation.
 - `name=data` references existing data.
 - `name:=json` creates inline data (quote strings for the shell, e.g.
-  `-i 'device:="RTX 3050"'`). In Python, plain strings name existing data; wrap
-  literal text in `praxic.Text("RTX 3050")`.
+  `-i 'device:="RTX 3050"'`). In Python `use` and `clone` take a data name
+  or `praxic.Text("RTX 3050")` for literal text. `study.value("device", "RTX 3050")`
+  stores the string directly. `study.read("device")` returns bytes.
 - To share a setting across operations, name it once (`praxic value threads 4`
   or `praxic file`) so changing it marks downstream results out of date.
-- Redeclaring a name replaces it, so a study script can be rerun. Praxic
+- Give operations and data distinct names. Redeclare them to make changes. Praxic
   refuses to add an input to a template already in use; give the new template
   (and operation `--name`, if set) a fresh name instead of silently altering
   existing operations.
@@ -150,8 +151,10 @@ preserve the exact build graph.
 
 ## Check, trace, and compare
 
-An operation name selects all its outputs. For a single file or one side of a
-comparison, choose one if there are several. Data names take precedence.
+An operation name selects all its outputs for `run` or `trace`. Reusing one
+file can leave a sibling log unrun. Request both by naming the operation.
+For a single file or one side of a comparison, choose one output.
+Data names take precedence over template names.
 Use explicit data names to drop bytes or withdraw or restore data.
 
 - `praxic verify` checks distinct stored copies and looks for missing sources.
@@ -304,9 +307,9 @@ job fits four independent one-core operations of 2048 MiB each.
 Real submission collects first and may skip or refuse work. It reserves
 operations before calling Slurm. Save the ID for `praxic --json collect POOL`.
 Workers stop one minute before walltime, even during a longer command.
-Spares stay for compatible work
-in case another worker dies, at the cost of the allocation. Three vanished
-workers fail an operation. Clean stops do not count. Jobs use `--no-requeue`
+Spares stay for compatible work in case another worker dies, at the cost
+of the allocation. Three vanished workers fail an operation. Clean stops
+do not count. Jobs use `--no-requeue`
 and wait up to five seconds for startup files. After a lost worker, collect
 and resubmit unfinished targets.
 

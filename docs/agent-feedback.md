@@ -973,3 +973,141 @@ installed `7c4bc26`. Times below are approximate seconds since opening the guide
 | 30 Dec, accuracy timing worker | Wanted sample exports on three copies and a record of a live build. | Matched 88 files and both samples. Collected the running and final job reports separately. |
 | 30 Dec, large timing worker | Needed distinct allocations and independent device identification for three rotations. | Each pool finished and saved three outputs. The recorded slice ID matched the environment and remained distinct from the physical device. |
 | 30 Dec, accuracy timing worker | Collection caught a failed link despite scheduler completion. The shell trap redirected its own diagnostics. | Kept the original descriptor for errors. Requested recovery of partial outputs, covered by the proposal on failed files. |
+
+### Follow-up timing and refinement checks
+
+| Date and role | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 30 Dec, accuracy timing worker | A failed build again had a completed scheduler state. | Routing diagnostics back to stderr exposed the build error directly in the structured failure. |
+| 30 Dec, accuracy timing worker | Wanted to check only repaired build outputs while keeping failures and future targets. | The named check confirmed three current targets and 32 stored copies. Stopped before measuring. |
+| 30 Dec, large timing worker | A reduction failed after assuming constant capacities. | Kept the report and earlier source. Changing the source under the same name ran only the review. The copy verified 90 stored files, eleven tables and the trace. |
+| 30 Dec, large timing worker | Wanted a portable replay without a compiler or GPU. | Used the local interpreter and reconstructed the folder from individual input keys. All 13 hashes matched across Python versions, including eleven tables. |
+| 30 Dec, metal diagnosis worker | Expected a portable dry declaration with a library, driver and eight CPU trials. | Verified five starting items and the exact planned dependencies without another allocation. A separate review confirmed source identity. |
+| 30 Dec, metal reference worker | Wanted to reconstruct the graph using only the source and input directories. | All 207 operations resolved in a new graph. Kept the local interpreter and mesh generator distinct from those of the measured runs. |
+
+### Portable sample builds and comparisons
+
+| Date and role | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 30 Dec, sample build worker | Wanted the exact installed revision. The version command identified the release. | Checked the pinned executable path and used the guide for reserved devices, builds and wrapped binaries. |
+| 30 Dec, sample build worker | Wanted to distinguish a fresh graph from a completed one. | Status explicitly reported an empty study with zero names and operations. |
+| 30 Dec, sample build worker | Expected separate reports for the build and its independent check. | Both outputs became current. In a second pool three operations waited behind one GPU trial and a test joined. |
+| 30 Dec, sample build worker | A long test addition passed the last waiting trial and held the GPU during compilation. | Collected and saved 12 files early. Split CPU builds from GPU tests to reduce contention. Ready work follows resources and priorities. |
+| 30 Dec, sample build worker | Wanted to add two independent CPU builds while all four cores were reserved. | Both entered the same addition. Its report identified exactly what remained queued. |
+| 30 Dec, sample build worker | Wanted a guard on a collected output during tests. | All eight steps across the pool and three additions succeeded. Checked intentional rejections and 93 tests before one new reduction. |
+| 30 Dec, sample build worker | Needed independently reviewable checkpoints and test branches. | All 28 files matched with 62 intact copies, 78 current names, no planned work and separate traces. |
+| 30 Dec, sample build worker | Wanted to restage the graph in a nonempty directory without executing it. | All 32 files and eleven operations matched. Trace distinguished interpreter assumptions from the tracked toolchain and source. |
+| 30 Dec, geometry worker | Needed the installed version and an isolated study for the geometry work. | Confirmed the executable directly and used the build and dependency instructions. Status showed the new graph was empty. |
+| 30 Dec, input worker | Wanted to trace the generator, tests and interpreter in a separate study. | Checked the pinned environment and initialized the intended graph with no other work. |
+| 30 Dec, input worker | Needed to share an ordered input contract before its independent checks. | The plan showed the working filenames. Only generation ran and the exported archive matched. |
+| 30 Dec, reference worker | Wanted the installed build and collection instructions before starting. | Confirmed the environment and planned to check both the base and each added batch. |
+| 30 Dec, input worker | Wanted helper modules under exact filenames with generation still current. | The plan confirmed relative imports. Two checks passed and the early input exchange stayed separate. |
+| 30 Dec, candidate worker | Needed the standalone graph and correct permissions for a wrapped program. | An explicit root selected it from another checkout. The guide confirmed the wrapper requirements. |
+| 30 Dec, geometry worker | Expected two planned operations with exact source and compiler records. | The plan confirmed the filenames and a local CPU service started the build. |
+| 30 Dec, reference worker | Wanted to build only CPU libraries and inspect progress separately. | Started one named target with a separate build log and used read-only status. |
+| 30 Dec, input worker | Expected final verification and an explicit interpreter record. | All ten items passed with no planned work. Trace still distinguished the interpreter itself from its recorded version and hash. |
+| 30 Dec, geometry worker | Wanted two additional geometry steps during a four-core build. | Added the independent build and replay without another allocation. The one-core compile waited for capacity. |
+| 30 Dec, geometry worker | Wanted the build and replay in the same pool with separate reports. | All four operations ran once. Launched the exporter directly and verified the test record and four saved files. |
+| 30 Dec, geometry worker | Expected only an independent audit on the completed exports. | Two dependencies stayed unchanged. Seven intended rejections remained in the data. The separate resolver was built for later use. |
+| 30 Dec, candidate worker | Wanted to register the build, archive admission and CPU reader together. | One edit committed all three operations. The plan showed the masked executable and separate files. |
+| 30 Dec, comparison worker | Needed to stage a pilot-only tree with the installed client. | Verified the environment and used the folder example. Planned to check additions separately. |
+| 30 Dec, geometry worker | Wanted to run a saved resolver and a helper under a fixed filename. | Only three steps ran. All 11,565 requests passed. Checked eight files, 24 items and four independent traces. |
+| 30 Dec, reference worker | A new driver used a different tag but byte-identical core libraries. | The plan offered library reuse and one new link after the original five copies checked. |
+| 30 Dec, reference worker | Expected only the driver to compile. | The build reused the library. Verified the hash, 14 stored copies and host-only runtime in the log. |
+| 30 Dec, reference worker | Reusing one library left its sibling log unrun despite matching bytes. | Requested the log and it became current without a compiler run. Reproduced the case and clarified how to select every output. |
+| 30 Dec, comparison worker | Wanted a fresh scoring graph using only the frozen exchange. | Initialized an empty graph and staged 53 non-history inputs with the checksums. |
+| 30 Dec, reference worker | Needed to stage 53 verified payloads plus scripts without production rows. | Nested folders worked. One reader ran and all five exported artifacts checked. |
+| 30 Dec, geometry worker | Expected one edit and one run to reproduce an incremental graph. | A disposable plan matched all eight steps and the fixed helper name without executing commands. |
+| 30 Dec, candidate worker | A cold build took over six minutes outside the configured compiler cache base. | The CPU reader succeeded with 12 current items and two verified files. Adjusted the cache base for later private builds. |
+| 30 Dec, reference worker | Wanted a remote build and reader from the staged source alone. | The plan showed the expected file and folder ports. Submitted all three operations to one worker. |
+| 30 Dec, comparison worker | A constructed scoring case failed after two successes. | Both run and collect exited 1. The log identified a missing expected change in the fixture. The reader counted correctly. |
+| 30 Dec, reference worker | An older plan included three pending dependencies beside two new steps. | After collection only the new pair remained. Submitted both and traced the compiler through reused outputs. Current plans label pending work. |
+| 30 Dec, reference worker | Wanted the next trial to reuse a finished parent. Its output log stayed private until completion. | Collected and saved the parent. Submitted only two steps and chose to mirror progress to stdout. |
+| 30 Dec, candidate worker | Wanted faster rebuilds and a portable remote reader. | The adjusted cache base helped and the second pilot reused work. Both outputs matched. A remote plan and submission covered three operations. |
+| 30 Dec, comparison worker | Changed shared controls after correcting a failed expectation. | Kept the earlier sources and failure. Three fresh operations ran on one core and all three exported summaries matched. |
+| 30 Dec, reference worker | Needed progress before the slow cases published their results. | Declared eight operations on frozen sources. After collecting the parent, mirrored progress appeared in the live job log. |
+| 30 Dec, candidate worker | An earlier client showed eight operations including three live prerequisites. | Verified four exports and traced the reader. Collection left five new operations for the next submission. |
+| 30 Dec, comparison worker | New controls needed to keep additional retraces in the review. | Kept the earlier source, ran all three groups serially and confirmed matching exports with no active or planned work. |
+
+### Batch builds, audits, scoring and costs
+
+| Date and role | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 30 Dec, batch merge worker | Wanted separate build and test steps on the same frozen source. | The plan showed two new steps. Show confirmed four cores, a GPU and both hidden documents for the test. |
+| 30 Dec, batch merge worker | Status immediately after asynchronous service launch suggested starting work. | Checked the service and repeated only status. The build appeared with the test queued. No duplicate launch. |
+| 30 Dec, batch driver | Wanted a separate graph beside the merge study. | Used the guide for additions, device reservations and failure history before starting work. |
+| 30 Dec, batch merge worker | Status showed a finished build but the older check and show still said unrun during tests. | Tracked the live operation until collection. Current show includes pending activity beside the collected state. |
+| 30 Dec, batch audit worker | Wanted to design the audit commands without touching another graph. | Initialized a separate study and used the guide's folder and source examples. |
+| 30 Dec, batch scoring worker | Needed synthetic tests and archive admission in an isolated graph. | Initialized it and retained the installed guide without opening any other study. |
+| 30 Dec, batch driver | Expected a build before the prefix with all seven ports retained. | The saved plan and declaration showed folder inputs, numeric argument order, GPU request and outputs. |
+| 30 Dec, batch scoring worker | Wanted source checks before constructed cases. | Both CPU steps ran in order. Traced the test log to the committed archive. |
+| 30 Dec, batch cost worker | Wanted to review a closed analysis independently of the original. | Started a CPU graph and copied the release before opening it. Distinguished archive evidence from the current trace. |
+| 30 Dec, batch cost worker | Wanted the upstream build trace without another GPU run. | Verified 100 copies, 117 current names and 12 exports. The import retained every name with an empty plan. |
+| 30 Dec, batch scoring worker | Needed flat filenames inside three separate folders. | The run preserved the original exports. The trace identified each staged file. |
+| 30 Dec, batch cost worker | Expected only one clock calculation and original CSV names. | One CPU operation ran. Outputs omitted from the command kept their declared filenames. |
+| 30 Dec, batch driver | Replacing a planned build required explicit removal of its log and program. | Rebound the consumer first. Reviewed the listed unused outputs before cascading removal. Kept the archive. |
+| 30 Dec, batch merge worker | Expected one build and one test with the GPU used only during tests. | Both ran once. Verified the test allocation, 13 current items, 13 stored copies, five files and an empty plan. |
+| 30 Dec, batch audit worker | Wanted a helper tied to the compiler, source and protocol before capacity opened. | Confirmed one planned step and no active jobs. |
+| 30 Dec, batch audit worker | Expected a clean native build without reused binaries. | One operation succeeded and its trace included the build and plan. |
+| 30 Dec, batch driver | A smaller CPU allowance required cancelling a build without losing two finished helpers. | Collected after cancellation to preserve the log. The three-core retry kept both helpers and ran only the remaining work. |
+| 30 Dec, batch audit worker | Needed eleven modules and three read-only inputs under fixed names. | The CPU check traced every file, the helper build and both checkpoint hashes. |
+| 30 Dec, batch scoring worker | Wanted to reuse templates with a new source and test identifier. | Distinct names preserved both the old trace and the new result. |
+| 30 Dec, batch cost worker | Wanted to add receipt, timing and membership checks after saving the first tables. | Only the revised calculation ran. The earlier screening result stayed identical. |
+| 30 Dec, batch cost worker | Expected a new downstream schedule calculation. | Only that CPU operation ran. All imported GPU work stayed current. |
+| 30 Dec, batch driver | The first status after user service launch showed no pool. | Repeated status after startup and saw the pool. Check the service before retrying a launch. |
+| 30 Dec, batch audit worker | Expected focused tests on a copy of the archived source. | Saved and traced the test log with its depth limitation. |
+| 30 Dec, batch cost worker | Wanted a small dependent calculation with six ordinary CSV names. | One step ran and the named export kept all requested filenames. |
+| 30 Dec, batch driver | An earlier client listed active parents alongside three new operations in the plan. | Checked status before collecting. Current plans identify pending names in both text and JSON. |
+| 30 Dec, batch audit worker | Wanted independent byte replay tests without replacing the earlier suite. | Only the new operation ran and all 20 controls passed. |
+| 30 Dec, batch driver | Tracing one port omitted its siblings. A reduction failed only in an addition. | Saved traces and receipts for each port. Use the operation name to trace all. The whole-pool counts include the failed reduction. |
+| 30 Dec, batch cost worker | Wanted a new topology binary from existing source and a replay on an imported fixture. | Recorded the compiler and ran just the build and replay in sequence. |
+| 30 Dec, batch scoring worker | Expected multi-stage synthetic tests to fit a single CPU allocation. | Ran and traced them on one core with no GPU inputs. |
+| 30 Dec, batch audit worker | A damaged input was rejected earlier than the test expected. | Kept the failed assertion log in the report. Planned a narrower test that preserves the final newline. |
+| 30 Dec, batch cost worker | Giving an operation and its only output the same name stopped declaration. | Kept the failed declaration for review and renamed the operation. Clarified the shared namespace. |
+| 30 Dec, batch audit worker | Needed to retain a prefix excluded from scoring. | The staged script under its folder path checked all six rows. The export preserved their ineligible state. |
+| 30 Dec, batch audit worker | Wanted only the failed hash diagnostic to rerun. | The narrowed case passed with 31 deselected. The old attempt remained archived. |
+| 30 Dec, batch cost worker | Expected a corrected operation name to leave the graph clean. | Only the audit ran. Nine intentional rejections remained in the table and the failed edit left no extra operation. |
+| 30 Dec, batch scoring worker | Wanted a header check without staging three large files twice. | A separate hashing operation supplied a small summary. The earlier scoring and audit stayed current. |
+| 30 Dec, batch audit worker | Wanted two additional checks to use one helper serially. | Both finished one at a time with the earlier outputs intact. |
+| 30 Dec, batch cost worker | Adding one scenario should leave topology and raw clocks untouched. | Only scale and audit ran. Kept the smaller grid and original plans. |
+| 30 Dec, batch driver | An addition failed and its same-name repair succeeded. The base showed no failure and all requested results were current. | Collection still exited 1. Both attempts remain visible in the new pool counts. Used named targets to exclude cancelled outputs. |
+| 30 Dec, batch cost worker | Wanted a closed review with every table traced to its upstream evidence. | All 16 exports matched with 160 current names, 143 copies and an empty plan. The binary trace ended at its build inputs. |
+| 30 Dec, batch scoring worker | Needed new tests for withheld diagnostics with earlier attempts preserved. | Ran and traced the new source separately. Prior attempts kept their names. |
+| 30 Dec, batch driver | Wanted a negative check on the immutable first prefix after pool closure. | One CPU step ran with 13 unchanged dependencies including the earlier guard. The exported supplement matched. |
+| 30 Dec, batch workflow worker | The old guide's collection example skipped additions. | Checked both levels and required every output receipt. The updated example checks pool success and reports failed additions. |
+| 30 Dec, batch workflow worker | Wanted distinct execution and dependency records in one Python process. | The hidden repetition key, keyed pool archive, show and trace supplied separate records for the private example. |
+| 30 Dec, batch audit worker | Needed an archived prefix and earlier audit as inputs to a new check. | The plan included only the additional fault tests. |
+| 30 Dec, batch audit worker | Expected each negative control to keep both expected and observed rejection. | The export retained both with two unchanged operations. |
+| 30 Dec, batch scoring worker | Wanted the existing build template with a larger source archive. | It accepted the new archive. A new test template exercised only the changed paths. |
+| 30 Dec, batch scoring worker | Wanted an independent comparison without repeating admission and source checks. | Both stayed current. Only the new work comparison ran. |
+| 30 Dec, batch cost worker | Expected a portable copy and fresh plan excluding upstream work. | The copy retained 160 names, 143 stored copies and 16 exports. The fresh plan listed six CPU operations. |
+| 30 Dec, batch audit worker | A deep-input test failed for a different reason on the installed interpreter. | Collection separated two usable successes from the failure and retained its assertion log. |
+| 30 Dec, batch scoring worker | Wanted ten named products and a quiet graph. | The same alias map verified all files. Confirmed 111 current names, 81 copies and no pending work. |
+| 30 Dec, batch audit worker | Wanted an isolated repair for the deep-input rejection. | Saved and traced the repaired test separately. The original failure remained. |
+| 30 Dec, batch workflow worker | Two CPU targets and the pinned program checked out. Passing Text to value silently stored a one-element array. | Plain strings worked. Reproduced the error in stored values and filters. Text now preserves literal bytes in both. |
+| 30 Dec, batch audit worker | Needed a constructed control that used two sibling scripts. | The folder preserved imports. Ran one step with two unchanged dependencies. |
+| 30 Dec, batch audit worker | Wanted to verify 13 selected files despite two earlier failed tests. | All exports checked with no planned work for them. The global plan identified just those old attempts. |
+| 30 Dec, batch workflow worker | Wanted to record rejected data despite two successful exits. | The audit, hashes and scoring saved the declared filenames. The invalid prefix received no credit. |
+| 30 Dec, batch scoring worker | Expected the raw read command to preserve the exported JSON exactly. | A direct byte comparison passed. Retained the checked export and trace. |
+| 30 Dec, batch audit worker | Wanted a few additional tests without changing earlier receipts. | Only five new cases and a syntax check ran. Saved all four requested files. |
+| 30 Dec, batch audit worker | Expected a closed review with both failed assertions preserved. | Verified 99 copies and 17 current exports. The two old outputs remained missing alongside 177 current items. |
+| 30 Dec, batch workflow worker | Wanted a one-core rehearsal with the sealed helper and independently planned devices. | The six-row replay stayed ineligible. Scoring preserved zero credit and 14 missing slots. All 78 copies checked. |
+
+### Later independent reviews
+
+| Date and role | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 30 Dec, growth release judge | Wanted a closed review without access to the scheduler. | Checked 358 names and 293 copies. Four traces distinguished frozen assumptions from the built program and identified the release used by the reader tests. |
+| 30 Dec, batch driver judge | Eight requested outputs were current but two cancelled build outputs were incomplete and only an addition showed a repaired failure. | Named checks and the archived traceback distinguished all three cases. The new guide inspects additions. |
+| 30 Dec, refinement cause judge | Expected manual comparison between source and diagnostic graphs. | Export checks matched 21 sources and eleven derived files without rerunning the expensive work. The trace identified the earlier driver. |
+| 30 Dec, accuracy extension judge | Wanted two independent copies with both old link failures visible. | Verified both sets of exports. The traces distinguished frozen input bytes from built code. Only the second failure retained diagnostics sent to stderr. |
+| 30 Dec, growth release judge | An incorrect name stopped an export and base reports alone omitted three good trials. | Recovered 95 files including 31 tables. Checked the program and fixture for 20 runs from both report levels. Current JSON show includes full input digests. |
+| 30 Dec, refinement scope judge | Expected separate lookups for crossed runs and physical controls. | Three traces linked both sets of starts to their parameters. Seven files matched and 38 inputs supported an independent recount. |
+| 30 Dec, flight methods judge | Wanted to distinguish repeats from reuse. A count of base operations missed 20 of 23 fields. | Repeat inputs and two additions supplied the evidence. Verified 103 files. Pool counts now cover all operations. |
+| 30 Dec, batch cost judge | Wanted a declared receipt distinguished from original timing data. | Sixteen traces reached the raw inputs and every table matched. Exported 19 files for a recount without rerunning GPU jobs. |
+| 30 Dec, batch scoring judge | An abbreviated filename failed as a trace target. | Used the named export mapping for ten traces. The separate snapshots and limited rerun were clear with 111 current items. |
+| 30 Dec, flight code judge | Expected relocation to preserve both additions and a local follow-up. | Verified 103 exports with original host and job records intact. Used one Python session for repeat inputs and receipts. |
+| 30 Dec, batch cost judge | A direct lookup failed on a report without additions. | Used `pool.get("additions", {})` to check every batch. The guide now uses the same lookup. |
+| 30 Dec, sample scoring judge | Needed to distinguish corrected synthetic tests from the earlier failure. | All 70 items and three exports checked. Separate history reports preserved both source revisions and their outcomes. |
+| 30 Dec, batch cost judge | Expected to match repetitions in a second release by job ID alone. | The exported fixture and all four shared trials matched byte for byte. Additional measurements remained distinct. |
+| 30 Dec, batch audit judge | Seventeen selected exports matched. An older global check described two failed tests as unrun. | Read the archives to verify both attempts. Current checks report collected failures with batch and log details. |

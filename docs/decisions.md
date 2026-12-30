@@ -378,6 +378,13 @@ without guessing its type from its contents. Format 10 records which
 bindings are inline (R33). Revisit if the graph ever needs
 to distinguish types with identical contents.
 
+On 2026-12-30 a worker passed `Text("abc")` to `value` and stored
+`["abc"]`. The tuple wrapper also failed to match literal filters.
+Make `Text` a string and use the marker only when binding an input.
+Unwrapping the tuple in each caller would still miss nested JSON.
+This removes the tuple's `.contents` attribute. Use `str(text)`.
+Existing stored bytes stay as they were. Redeclare affected inputs.
+
 ## R30. Keep batch changes outside graph edits (2026-12-27)
 
 Rolling back a collection could leave a successful archive with no result
