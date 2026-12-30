@@ -165,23 +165,6 @@ echo 1
                 self.end(pool)
         self.assertEqual(self.end(pool)["additions"][added]["unfinished"], ["w1"])
 
-    def test_requeued_worker_supersedes_old_heartbeat(self):
-        self.commands("touch {o}", 2)
-        pool = self.study.submit("o0")["pool"]
-        folder = self.study.home / "batches" / pool / "workers"
-        # Only earlier submissions allowed requeue.
-        capacity = folder.parent / "capacity.json"
-        sizes = json.loads(capacity.read_text())
-        for key in ("requeue", "exclusive_start"):
-            sizes[0].pop(key)
-        engine.save(capacity, sizes)
-        for name in ("live", "old"):
-            engine.save(folder / name, dict(engine._identity(), id=name, slot=0, left=name == "old"))
-        original = Path.iterdir
-        with patch.object(Path, "iterdir", lambda p: iter([p/"live", p/"old"]) if p == folder else original(p)):
-            self.assertEqual(self.study.status()["pools"][pool]["workers"][0]["state"], "working")
-            self.assertEqual(self.study.add(pool, "o1")["state"], "added")
-
     def test_peer_can_use_a_final_exit_without_polling_for_a_replacement(self):
         self.chain()
         pool = self.study.submit("post", workers=[CPU, GPU])["pool"]

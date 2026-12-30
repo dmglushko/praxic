@@ -881,12 +881,12 @@ class Study(Graph):
         return {**report, "current": state["current"], "problems": state["problems"]}
 
     @contextmanager
-    def _batch_lock(self, *, wait=False, confirmed=None):
+    def _batch_lock(self, *, wait=False, only=None, confirmed=False):
         if self.read_only:
             raise Error("This study was opened read-only")
         if self.records.db.in_transaction:
             raise Error("Change batches and stored files outside study.edit(). Only graph edits roll back")
-        with self.batches.lock(wait=wait, confirmed=confirmed):
+        with self.batches.lock(wait=wait, only=only, confirmed=confirmed):
             self.records.refresh(now=True)
             yield
 
@@ -962,10 +962,10 @@ class Study(Graph):
         return {**report, "batch": batch.name, "pool": batch.name,
                 "operations": [op["name"] for op in plan["run"]], "jobs": ids}
 
-    @_batch_change
     def close_pool(self, pool):
         """End idle waiting and additions. Workers finish accepted batches."""
-        return self.batches.close_pool(pool)
+        with self._batch_lock(only=pool):
+            return self.batches.close_pool(pool)
 
     @_batch_change
     def add(self, pool, *targets, fresh=False):
@@ -1023,12 +1023,13 @@ class Study(Graph):
         """Import active batches or read a named report. For a pool, ``succeeded``
         requires the workers to have ended and all work, including additions, to have succeeded.
         """
-        with self._batch_lock(confirmed=batch if confirm_ended else None):
+        with self._batch_lock(only=batch if confirm_ended else None, confirmed=confirm_ended):
             return self.batches.collect(self._import, batch, confirm_ended=confirm_ended)
 
-    @_batch_change
     def cancel(self, batch):
-        return self.batches.cancel(batch)
+        """Stop a pool. This works even if Praxic cannot tell what its workers are doing."""
+        with self._batch_lock(only=batch):
+            return self.batches.cancel(batch)
 
     @change
     def _import(self, batch, manifest, results):
@@ -1346,8 +1347,6 @@ class Study(Graph):
         report = super().trace(name, levels=levels)
         if (data := report.get("data")) and (op := self.producer(data)):
             self._show_work(report, op, [data])
-            if report["state"] == NOT_RUN:
-                report["state"] = report.get("last_outcome", NOT_RUN)
         return report
 
     def _select(self, template, state, inputs, name, *, table=False, report):

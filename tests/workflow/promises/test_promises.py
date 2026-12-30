@@ -369,8 +369,7 @@ class ProvenEnd(SlurmCase):
         self.assertTrue(report["running"])
         self.assertIn(f"praxic collect {pool} --confirm-ended", str(report["warnings"]))
         s = self.study
-        for act in (lambda: s.run("o0"), lambda: s.submit("o0"), lambda: s.add(pool, "o1"),
-                    lambda: s.close_pool(pool), lambda: s.cancel(pool)):
+        for act in (lambda: s.run("o0"), lambda: s.submit("o0"), lambda: s.add(pool, "o1")):
             with self.assertRaisesRegex(Error, f"unknown.*11.*collect {pool} --confirm-ended"):
                 act()
         self.assertEqual(self.study.run("o1")["ran"], ["w1"])
@@ -401,12 +400,39 @@ class ProvenEnd(SlurmCase):
 
     def test_confirmation_does_not_override_a_job_that_is_seen_running(self):
         pool = self.silent()
-        for queue, accounting in (("echo 11 RUNNING", ""), ("exit 1", "echo '11|job|RUNNING'")):
+        for queue, accounting in (("echo 11 RUNNING", ""), ("exit 1", "echo '11|job|RUNNING'"),
+                                  ("echo Maintenance tonight; echo 11 RUNNING", "")):
             self.script("squeue", queue)
             self.script("sacct", accounting)
             with self.subTest(queue=queue), self.assertRaisesRegex(Error, pool):
                 self.study.collect(pool, confirm_ended=True)
             self.assertIn(pool, self.study.status()["running"])
+
+    def test_confirmation_does_not_override_a_worker_that_still_reports(self):
+        pool = self.silent()
+        self.script("squeue", "exit 1")
+        beat = self.study.home / "batches" / pool / "workers/remote"
+        engine.save(beat, dict(id="remote", host="elsewhere", slot=0, beat=1))
+        with self.assertRaisesRegex(Error, pool):
+            self.study.collect(pool, confirm_ended=True)
+        os.utime(beat, (0, 0))  # it has been silent for longer than a lease
+        self.assertFalse(self.study.collect(pool, confirm_ended=True)[pool]["running"])
+
+    def test_a_pool_can_be_stopped_while_one_of_its_workers_is_unknown(self):
+        self.commands("echo {n:value} > {o}", 1)
+        self.script("sbatch", f"echo call >> {self.home}/calls; echo 1$(wc -l < {self.home}/calls)")
+        self.script("scancel", f'echo "$@" >> {self.home}/cancelled')
+        for queue, stopped in (("echo 11 RUNNING", "11"), ("exit 1", "11 12")):
+            with self.subTest(queue=queue):
+                (self.home / "calls").unlink(missing_ok=True)
+                (self.home / "cancelled").unlink(missing_ok=True)
+                self.script("squeue", queue)
+                pool = self.study.submit("o0", jobs=2, idle_seconds=600)["pool"]
+                self.assertEqual(self.study.close_pool(pool), {"closed": pool})
+                self.assertIn("unknown", str(self.study.cancel(pool)["warnings"]))
+                self.assertEqual((self.home / "cancelled").read_text().strip(), stopped)
+                self.script("squeue", "")
+                self.study.collect(pool, confirm_ended=True)
 
 
 class ConcurrentBatches(SlurmCase):

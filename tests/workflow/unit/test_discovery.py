@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic import Error, Graph, open_study
+from praxic import Error, open_study
 from praxic.workflow import engine
 from tests.workflow.helpers import SlurmCase
 
@@ -55,8 +55,6 @@ class Discovery(SlurmCase):
                 client.submit("o1")
             with self.assertRaisesRegex(Error, "unfinished"):
                 client.clean()
-            with Graph(self.root) as graph, self.assertRaisesRegex(Error, "open_study"):
-                graph.value("cannot-edit", 1)
 
     def test_missing_pool_is_unknown_while_there_may_be_a_live_job(self):
         batch = self.pending()
@@ -105,6 +103,11 @@ class Discovery(SlurmCase):
     def test_missing_pool_confirmation_cannot_override_a_live_job(self):
         batch = self.pending()
         batch.rename(self.root / "quarantine")
+        self.script("squeue", "exit 1")
+        self.script("sacct", f"echo '11|praxic-{batch.name}|RUNNING'")
+        with self.assertRaisesRegex(Error, "active jobs"):
+            self.study.collect(batch.name, confirm_ended=True)
+        self.script("sacct", "")
         for reply in ("echo 11 PENDING", f"echo 11 RUNNING praxic-{batch.name}",
                       f"echo 12 RUNNING praxic-{batch.name}-2"):
             self.script("squeue", reply)
@@ -122,17 +125,42 @@ class Discovery(SlurmCase):
         self.assertIn("offline", report["warnings"][0])
         self.assertEqual(self.study.batches.active(), [])
 
-    def test_hidden_manifest_or_cached_directory_miss_is_not_a_moved_pool(self):
+    def test_cached_directory_miss_is_not_a_moved_pool(self):
         batch = self.pending()
         self.script("squeue", "")
-        (batch / "manifest.json").rename(self.root / "hidden")
         exists = Path.exists
-        for hidden in (False, True):
-            with (self.subTest(hidden=hidden),
-                  patch.object(Path, "exists", lambda p, hidden=hidden: False if hidden and p == batch else exists(p)),
-                  self.assertRaisesRegex(Error, batch.name)):
-                self.study.collect(batch.name, confirm_ended=True)
-            self.assertEqual(self.study.batches.active(), [batch])
+        with (patch.object(Path, "exists", lambda p: False if p == batch else exists(p)),
+              self.assertRaisesRegex(Error, batch.name)):
+            self.study.collect(batch.name, confirm_ended=True)
+        self.assertEqual(self.study.batches.active(), [batch])
+
+    def test_confirmation_sets_a_damaged_pool_aside_with_all_its_files(self):
+        s = self.study
+        for file, content in (("manifest.json", None), ("manifest.json", "{"), ("manifest.json", '{"format": 3}'),
+                              ("imported.json", "{"), ("entries/1", "{"), ("results", None)):
+            with self.subTest(file=file, content=content):
+                self.script("squeue", "")
+                self.commands("echo {n:value} > {o}", 3)
+                batch = s.home / "batches" / s.submit("o0", fresh=True)["pool"]
+                path = batch / file
+                if content is not None:
+                    path.write_text(content)
+                elif path.is_dir():
+                    path.rmdir()
+                else:
+                    path.unlink()
+                with self.assertRaisesRegex(Error, batch.name):
+                    s.run("o0")
+                for live in ("echo 11 RUNNING", f"echo 12 RUNNING praxic-{batch.name}-2"):
+                    self.script("squeue", live)
+                    with self.assertRaisesRegex(Error, "active jobs"):
+                        s.collect(batch.name, confirm_ended=True)
+                self.script("squeue", "")
+                report = s.collect(batch.name, confirm_ended=True)[batch.name]
+                self.assertFalse(report["succeeded"])
+                self.assertIn(f"set-aside/{batch.name}", report["stopped"])
+                self.assertTrue((s.home / "set-aside" / batch.name / "job.sh").exists())
+                self.assertEqual(s.run("o0", fresh=True)["ran"], ["w0"])
 
     def test_move_a_damaged_list_aside_after_shutdown_to_rebuild_from_visible_pools(self):
         batch = self.pending()
@@ -169,7 +197,7 @@ class Discovery(SlurmCase):
 
     def test_a_visible_earlier_pool_is_remembered_after_a_poll(self):
         batch = self.pending()
-        (self.study.home / "active-pools.json").unlink()  # Earlier format 6 client.
+        (self.study.home / "active-pools.json").unlink()
         with open_study(self.root, read_only=True) as reader:
             self.assertIn(batch.name, reader.status()["running"])
         self.assertFalse((self.study.home / "active-pools.json").exists())

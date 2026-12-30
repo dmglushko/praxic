@@ -15,7 +15,7 @@ class Slot(NamedTuple):
     eligible: bool = False
 
 
-def _decide(*, here, queued, accounting, terminal, left, gone, confirmed, unchecked, unknown, present, departed, polled):
+def _decide(*, here, beating, queued, accounting, terminal, left, gone, confirmed, unchecked, unknown, present, departed, polled):
     """Live processes and queue entries veto even explicit confirmation.
 
     Finishing a command, closing admission and losing sight of a worker
@@ -23,6 +23,8 @@ def _decide(*, here, queued, accounting, terminal, left, gone, confirmed, unchec
     """
     if unknown and not confirmed:
         return Slot("unknown", unknown)
+    if beating and not (queued or terminal):
+        return Slot("alive", "working")  # Seen within a lease, so confirming now would be a mistake.
     if here or queued:
         if departed:
             return Slot("alive", "departed")
@@ -118,8 +120,8 @@ class Pool:
         self.conflicts = {
             i: f"Pool {batch.name} has multiple workers registered for single-use Slurm slot {i + 1}. "
                "Resource limits may have been exceeded. Check the worker logs before using timings."
-            for i, size in enumerate(self.sizes or ())
-            if size.get("requeue") is False and len(self.workers[i]) > 1
+            for i in range(len(self.sizes or ()))
+            if len(self.workers[i]) > 1
         }
 
     def _read(self, name, kind):
@@ -136,7 +138,7 @@ class Pool:
 
     def _processes(self, i, collecting):
         """A process exit is final only when the slot cannot be reused."""
-        here = present = gone = False
+        here = present = gone = beating = False
         left = None
         for info in self.workers[i]:
             if info.get("left") is True:
@@ -144,6 +146,9 @@ class Pool:
                 continue
             if info.get("host") != platform.node():
                 present = True
+                if self.confirmed and engine.beating(self.batch, info):
+                    beating = True
+                    self.runner = f" A worker on {info['host']} reported within the last {engine.LEASE} s."
                 continue
             try:
                 alive = engine._running(info)
@@ -162,14 +167,9 @@ class Pool:
                 here = True
             else:
                 gone = True
-        if present or (self.owner is None and not self._single_use(i)):
+        if present or (self.owner is None and i in self.conflicts):
             left, gone = None, False
-        return dict(here=here, present=present, left=left, gone=gone)
-
-    def _single_use(self, i):
-        # Older format 6 scripts could run twice even with --no-requeue.
-        return (i < len(self.sizes) and self.sizes[i].get("requeue") is False
-                and self.sizes[i].get("exclusive_start") is True and i not in self.conflicts)
+        return dict(here=here, present=present, beating=beating, left=left, gone=gone)
 
     def _job(self, i, job, scheduler):
         """A missing ID is a gap unless submission positively stopped before that slot."""
@@ -188,7 +188,7 @@ class Pool:
             if state and state.partition(" ")[0] not in slurm.ENDED:
                 self.jobs[job] = state
                 return queued, None, None
-            terminal = state or (self.saved.get(str(i)) if self._single_use(i) else None)
+            terminal = state or (self.saved.get(str(i)) if i not in self.conflicts else None)
             if isinstance(terminal, str) and terminal.partition(" ")[0] in slurm.ENDED:
                 return queued, terminal, None
             return queued, None, None
@@ -245,8 +245,7 @@ class Pool:
         if self.confirmed and self.running:
             why = f" {self.unchecked}, and sacct still lists {self.jobs}." if self.unchecked else ""
             raise Error(f"Batch {self.batch.name} still has active or unconfirmed jobs.{self.runner}{why}")
-        if (write and not self.problem and self.sizes and self.sizes[-1]["kind"] > 1
-                and remembered != self.saved and not self.unknown):
+        if (write and not self.problem and self.sizes and remembered != self.saved and not self.unknown):
             engine.save(self.batch / "ended.json", remembered)
         return self
 

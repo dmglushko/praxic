@@ -329,8 +329,8 @@ and resubmit unfinished targets.
 - `run` and `submit` auto-collect and stop once for a new failure or an
   uncertain submission. With targets, only problems those targets depend on
   stop them. Others give a warning until you `collect` them.
-- `praxic cancel BATCH` stops local or Slurm work. Poll until the batch ends.
-  Finished results are kept.
+- `praxic cancel BATCH` stops local or Slurm work, also when Praxic cannot tell
+  what every worker is doing. Poll until the batch ends. Finished results are kept.
 - A damaged result file is reported as a failure and stays in the archive.
   Close and collect the pool, then rerun that operation.
 - Compute nodes need the same shared path. **Change a study from one host at
@@ -343,9 +343,10 @@ and resubmit unfinished targets.
   keeps the pool open. Only after independently
   verifying **every** worker stopped, use `collect POOL --confirm-ended`.
   This also works while Slurm cannot be reached, with a warning that nobody
-  checked. It can archive a live pool. Wait for missing files. If you deliberately
-  moved a stopped pool aside, confirm **the moved pool's ID** to release
-  its reservation without importing results (exit `1`).
+  checked. It can archive a live pool. A job or worker that Praxic can see
+  still refuses it, so stop that first. If a pool's files are damaged, wait or
+  restore them. Confirming moves such a pool to `.praxic/set-aside` without
+  importing results, and its work can run again (exit `1`).
 - By default each job requests one task per node with enough cores, GPUs, and host memory
   for the largest operation (default 2048 MiB/CPU). Pass `--cores`, `--memory`
   (MiB per node), or `--extra=--exclusive` to `submit`. Multi-rank/node
@@ -516,8 +517,7 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
 
 ## Hand over and combine
 
-**Close and collect every pool with the old version before switching**,
-even within format 6. A first listing can miss an older pool that has
+**Close and collect every pool with the old version before switching.** A first listing can miss an older pool that has
 no recorded ID. Stop edits and new work in all studies, including nested
 ones. Keep both versions installed separately.
 

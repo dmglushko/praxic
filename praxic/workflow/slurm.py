@@ -257,10 +257,10 @@ def requests(batch, tasks, *, profiles, automatic):
             name = job_name(batch, slot)
             script = batch / (f"job-{slot}.sh" if slot else "job.sh")
             command = ["sbatch", "--parsable", *flags, "--no-requeue", f"--job-name={name}", str(script)]
-            capacities.append({**capacity, "kind": kind, "requeue": False, "exclusive_start": True})
+            capacities.append({**capacity, "kind": kind})
             allocation = {**size, "memory": capacity["memory"] or None, "minutes": capacity["minutes"]}
             slots.append({"name": name, "allocation": allocation, "sbatch": command,
-                          "worker": [*worker, "--claim-slot", str(slot)]})
+                          "worker": [*worker, "--slot", str(slot)]})
     engine.check_fit(tasks, capacities)
     return slots, capacities
 
@@ -319,6 +319,14 @@ def submit(batch, slots, known):
     return known
 
 
+def active_jobs(batch):
+    """Jobs of this pool that accounting still lists as active, by name. For when the queue is silent."""
+    prefix, date = job_name(batch, 0), batch.name[:8]
+    states = _sacct("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}",
+                    name=lambda label: label == prefix or label.startswith(prefix + "-"))
+    return {job: state for job, state in states.items() if state.partition(" ")[0] not in ENDED}
+
+
 def _sacct(option, value, *, name=None, timeout=60):
     """Keep the full state. A terminal row cannot erase an active one."""
     try:
@@ -331,7 +339,7 @@ def _sacct(option, value, *, name=None, timeout=60):
         if len(fields) != 3 or not fields[0].isdigit():
             continue
         job, label, state = fields
-        if state and (name is None or label == name) and (job not in states or states[job].partition(" ")[0] in ENDED):
+        if state and (name is None or name(label)) and (job not in states or states[job].partition(" ")[0] in ENDED):
             states[job] = state
     return states
 
@@ -356,7 +364,7 @@ class Scheduler:
             parent = re.split(r"[_+]", fields[0], maxsplit=1)[0]
             if len(fields) < 2 or not parent.isdigit():
                 self.error = f"Unexpected reply from squeue: {line!r}"
-                break
+                continue
             job, state, *name = fields
             missing.discard(parent)
             if name:
@@ -375,7 +383,7 @@ class Scheduler:
         if matches:
             return next(iter(matches)) if len(matches) == 1 else None
         date = batch.name[:8]
-        found = _sacct("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}", name=name)
+        found = _sacct("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}", name=name.__eq__)
         if confirm and self.live.keys() & found.keys():
             raise Error(f"Batch {batch.name} still has active jobs matching {name}")
         if len(found) == 1 and (confirm or next(iter(found.values())).partition(" ")[0] in ENDED):

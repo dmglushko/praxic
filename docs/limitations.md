@@ -106,15 +106,17 @@ limits on CPUs, memory and concurrent jobs per user.
   on the writer host where available. Check the service log and the
   named pool before restarting. Services can stop at logout or shutdown.
 - **Before switching versions**, finish all active batches and collect
-  reports with the submitting version. Earlier format 6 jobs may restart.
-  Check for a terminal scheduler record. If Slurm forgot
-  the job, verify its end independently before using `--confirm-ended`.
-  An open pool from before format 6 blocks all work in the study, even
-  cancelling. Use the version that submitted it. Do not go back
-  to an older version either. It accepts newer pools without a warning and
-  can archive one while its jobs are still running.
-- **Missing pool files** block changes. Wait for visibility or restore
-  the complete pool. If two pools claim one operation, verify both
+  reports with the submitting version. An open pool from another version
+  blocks all other work. If that version is gone, verify that the pool has
+  stopped and use `collect POOL --confirm-ended` to set it aside.
+- **A pool that Praxic cannot read blocks all other work**, because nobody
+  can tell which operations it holds. This covers a missing folder, a damaged
+  main manifest and a local run on another host. Wait or restore the files.
+  Otherwise verify that it stopped and confirm it by name, which keeps
+  its files in `.praxic/set-aside`.
+- **A job stuck in `COMPLETING`** still counts as running, so even
+  `--confirm-ended` waits until Slurm clears it.
+- **Colliding pools.** If two pools claim one operation, verify both
   stopped, inspect the files and move one whole pool outside the study.
   Run `praxic collect MOVED_POOL --confirm-ended` with the ID you moved.
   This releases just that ID, imports nothing and exits `1`. Collect

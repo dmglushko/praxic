@@ -35,7 +35,7 @@ from ..store import Blobs, Error, argument, digest, dumps, hash_file
 from . import runner
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
-BATCH_FORMAT = 6
+BATCH_FORMAT = 7
 LEASE = 60  # seconds without a heartbeat before others take over
 POLL = 0.5  # seconds between checks for other workers' results and claims
 ATTEMPTS = 3  # starts of one command before a vanishing worker counts as a failure
@@ -404,6 +404,23 @@ def _wait_for_cleanup(pid):
         poll.poll(250)
     finally:
         os.close(fd)
+
+
+def runs_here(info):
+    """Whether this registration is a live process on this host."""
+    return info.get("host") == platform.node() and {"pid", "start_ticks"} <= info.keys() and _running(info) is not False
+
+
+def beating(batch, info):
+    """Whether another host refreshed this heartbeat within a lease, by the clock of the shared storage."""
+    if info.get("left") or info.get("host") == platform.node() or "beat" not in info or "id" not in info:
+        return False
+    try:
+        seen = (batch / "workers" / info["id"]).stat().st_mtime
+        with tempfile.TemporaryFile(prefix=".", dir=batch / "workers") as now:
+            return os.fstat(now.fileno()).st_mtime - seen < LEASE
+    except OSError:
+        return False
 
 
 def _registrations(batch):
@@ -1299,26 +1316,22 @@ def main():
     parser.add_argument("batch", type=Path)
     for name in ("cores", "memory", "gpus", "nodes", "walltime"):
         parser.add_argument(f"--{name}", type=int, default=1 if name == "nodes" else None)
-    slot = parser.add_mutually_exclusive_group()
-    slot.add_argument("--slot", type=int)  # Earlier scripts already guarded the launch themselves.
-    slot.add_argument("--claim-slot", type=int)
+    parser.add_argument("--slot", type=int, help="the one start that a Slurm job may make")
     options = vars(parser.parse_args())
     batch = options.pop("batch")
-    number = options.pop("claim_slot")
-    if number is not None:
-        options["slot"] = number
+    number = options["slot"]
     start = time.monotonic()
     limit = options["walltime"]
-    until = None if options["slot"] is None else start + (5 if limit is None else min(5, limit))
+    until = None if number is None else start + (5 if limit is None else min(5, limit))
     if number is not None:
         _claim_slot(batch, number, until)
     try:
         worker = _at_start(until, Worker, batch, **options)
     except Error as exc:
-        if options["slot"] is not None:
+        if number is not None:
             identity = secrets.token_hex(8)
             _at_start(until, _publish, batch / "workers" / identity, {
-                **_identity(), "id": identity, "slot": options["slot"], "left": True,
+                **_identity(), "id": identity, "slot": number, "left": True,
                 "reason": f"Cannot start worker. {exc}",
             })
         raise SystemExit(str(exc)) from None
