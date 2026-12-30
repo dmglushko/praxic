@@ -9,6 +9,7 @@ promise to the other modules lives next to their code, along with their goals
 | [`graph/`](../praxic/graph/architecture.md) | What was declared, what happened, and what depends on what |
 | `study.py` | Templates, judgments, planning, reuse and import of results |
 | `choices.py` | Turns the contents of a decision into declared steps |
+| `twins.py` | Recognizes commands that would do the same work under different names |
 | `unattended.py` | Keeps a study going on Slurm until no decision asks for more |
 | `sweep.py` | Matching operations as rows with optional JSON fields |
 | `workflow/engine.py` | Workers, and the files of a batch |
@@ -66,7 +67,8 @@ decision keeps the error. How the graph judges the steps is on
 [its page](../praxic/graph/architecture.md#decisions).
 
 `_plan` holds back a step while its decision still has to run, because nobody
-knows yet whether it will be wanted. Such steps are `undecided` in the plan.
+knows yet whether it will be wanted. Such steps are `undecided` in the plan. If the
+decision was withdrawn or rests on something withdrawn, they do not run either.
 A step that repeats its earlier declaration keeps its run, so only the decision
 runs again.
 
@@ -77,20 +79,26 @@ Someone has to plan again after each decision, and workers cannot:
 - `unattended.Follower` does it on Slurm. Every look takes the study lock,
   collects the pools that work on its targets, plans, and adds what is ready
   to its own open pool or submits a new one. What failed is not tried again
-  until its declaration, inputs or resources change. Work whose jobs ended first gets three
-  allocations from one process.
+  until its declaration, inputs or resources change. A command that was running when
+  its job ended gets three allocations from one process.
 
-Both end with `Study._standing`, which looks at everything above the targets. So a rule
-that failed far above a target makes both unsuccessful, and a restarted
-follower gives the same answer as the first.
+Both share two questions, so that they cannot disagree:
+
+- **Did it succeed?** `Study._conclude` looks at everything above the targets. A rule
+  that failed far above one, a claim that needs review or something withdrawn makes both unsuccessful, and a
+  restarted follower gives the same answer as the first.
+- **Is this work new?** `Study._new_work` plans again until no command is left that is already under way
+  or just failed under another name. `twins.py` is the only place that compares
+  commands without a result, also those of one batch. It reads what a pool works on from its manifests,
+  so the order of declarations and later changes to the graph do not matter.
 
 A follower has to tell its pools from those of the user, also after a restart. So
 `pool.follower` in `study.db` holds its targets. It adds to these pools
 only and closes them however it ends. Work in any other pool is only waited for, also
 work that is equal to its own under another name.
 
-A failed submission is one of two things. If no job can exist (`slurm.Refused`),
-waiting does not help and the follower ends. Otherwise Slurm may have accepted the
+A failed submission is one of two things. If Slurm refused the job (`slurm.Refused`),
+the follower ends, unless the reason is a limit that may pass. Otherwise Slurm may have accepted the
 job. The follower asks for the queue before it submits, so an outage is mostly noticed
 while nothing is reserved. If `sbatch` still fails, the pool keeps its operations, and
 each look asks Slurm for the job by its name. If nothing but such pools is left for ten

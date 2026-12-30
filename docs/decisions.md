@@ -709,6 +709,12 @@ both, and a change to either puts the steps in doubt without anything new. We ch
 - **One verdict for `run` and `follow`**, taken from the study and not from what the process
   saw. A result that rests on a dropped step is not a success, but dropped steps
   that nobody uses are left out of a `run` without names, as they are leftovers.
+  This changes `run` for claims too: it now exits 1 if something you asked for needs
+  review or was withdrawn, where before only failed commands counted.
+- **Equal work is recognized in one place** for a batch, for pools and for failures. The comparison
+  uses what the pools were given, not the present graph.
+- **A crash exits with 2**, for every command. Python's usual 1 already means "no" here, and
+  a service has to tell the two apart.
 - **`follow` marks its pools.** It must close what it opened, and must not close or
   fill what a user submitted for something else.
 - **An unclear submission keeps its work reserved** and in the end asks a person. Running
@@ -724,6 +730,9 @@ Rejected:
   equal work is reused under another name anyway.
 - A cron-like mode of `follow` that looks once. It cannot count lost allocations, so work
   that never fits its walltime would be submitted forever.
+- Stopping a decision that keeps coming back to the same choice. We had this and removed it. A decision
+  cannot choose what it rests on and nothing can depend on itself, so its own steps never change
+  what it reads. The random histories in the tests all end without it.
 - Keeping the count of lost allocations in the study. The service we suggest starts
   `follow` again only after a crash, and a new start by hand is a wish to try again.
 

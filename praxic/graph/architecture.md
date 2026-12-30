@@ -134,8 +134,8 @@ follow from. Otherwise such a value used elsewhere would stay current after the 
 `Links.steps` compares on request, like everything else here. The digest of the
 decision has to be the one that was read, and every step has to be declared as it was
 then, by this decision or by hand. So a step has one owner at a time. A decision takes over a
-step whose former owner no longer names it, and if that one comes back, its
-steps are declared again. This gives two states:
+step whose former owner no longer names it, even if nobody read that yet, so two can
+exchange their steps. If the former one comes back, its steps are declared again. This gives two states:
 
 - `not followed`: the decision is up to date, but its steps are not declared, could
   not be, or were changed or removed since.

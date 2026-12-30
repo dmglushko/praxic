@@ -113,8 +113,6 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
 - **A step belongs to one decision.** Two decisions that want the same work
   each need their own names for it. The work still runs once, except if a
   pool of `submit` or `add` and another one start it at the same time.
-- **A circle of decisions** that keeps returning to an earlier choice stops with an
-  error after three repetitions. Let the rule read something that settles.
 - **A restarted `follow` counts lost allocations from zero.** Work that never fits its walltime
   gets three allocations per start. The suggested service does not start
   again after `follow` gave up on such work, only after a crash. Give a walltime that fits.

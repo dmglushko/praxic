@@ -214,8 +214,11 @@ Each name belongs to one decision, so without a prefix the second case is refuse
   `values` of such a step. Their results stay until you `remove STEP --cascade`, and are
   used again if the rule comes back to them. To keep a step whatever the
   rule says, declare it yourself with the same `use`.
-- **`run` without names** leaves out steps that are no longer chosen. If a result of yours
-  still rests on one, it says which and exits `1`.
+- **If you withdraw a decision** or something it rests on, its steps do not run until you
+  restore it.
+- **`run` exits `0`** only if nothing failed and everything you named is up to date. A claim that
+  needs review or a withdrawn input gives `1`, as with `follow`. Without names it
+  looks at everything except steps that are no longer chosen.
 - **`plan`** lists steps under "Waits for a decision" while a new decision could
   still drop them. They do not run before that.
 - **If a rule fails**, its log is in the report like for any command, and other branches
@@ -245,8 +248,8 @@ steps (`--idle-seconds`), and you pay for that.
 | Exit | Meaning | What to do |
 | --- | --- | --- |
 | `0` | Everything you named is up to date | |
-| `1` | It ended without that. Something failed, was dropped, needs your review or may still be running | Read the report |
-| `2` | It was refused or gave up, for example because Slurm did not answer for ten minutes | Fix it if needed and start it again |
+| `1` | It ended without that. Something failed, was dropped or withdrawn, needs your review or may still be running | Read the report |
+| `2` | It was refused, crashed or gave up, for example because Slurm did not answer or the disk was full for ten minutes | Fix it if needed and start it again |
 
 If it dies, the jobs finish the work they have and nothing is lost. Start the
 same command again and it takes over the same jobs. A user service does this for you:
@@ -263,10 +266,12 @@ It starts again after a crash or exit `2`, but not if it is refused five times i
 **It ends when you log out** unless `loginctl show-user "$USER" -p Linger` says `yes`. Turn
 that on with `loginctl enable-linger`. If your site does not allow it, ask the administrators.
 
-- **Failed work** is not tried again until you change it or `submit` it yourself. Work whose jobs
-  ended first, for example at walltime, gets three allocations. A restarted follower counts
+- **Failed work** is not tried again until you change it or `submit` it yourself, also not
+  as a step with another name. A command that was running when its job ended, for example at walltime,
+  gets three allocations. Steps that had no turn yet do not count. A restarted follower counts
   from zero.
-- **A step too large for the job options** counts as failed. The others go on.
+- **A step that cannot start** counts as failed, and the others go on. Examples are a step too large
+  for the job options, a program that is not installed or a deleted input file.
 - **Your own pools stay yours.** `follow` waits for work that you submitted, but adds
   nothing to those pools and does not close them. It closes its own when it ends.
 - **If Slurm does not answer**, it says `Waiting` and submits nothing until it does.
@@ -274,8 +279,9 @@ that on with `loginctl enable-linger`. If your site does not allow it, ask the a
   runs twice, and `follow` keeps looking for the job. If only such steps are left for ten
   minutes, it exits `1` and names the pool. Look with `squeue`, and if there is no such job,
   run `praxic collect POOL --confirm-ended` and start again.
-- **If Slurm refuses the job options**, it stops at once with exit `2`.
-- **After `praxic cancel POOL`** the follower stops too.
+- **If Slurm refuses the job options**, also of only one of several jobs, it stops at once with
+  exit `2`. If you only reached a limit on your jobs, it tries again for ten minutes first.
+- **After `praxic cancel POOL`** the follower stops too. If you start it again, it continues.
 
 For a local run, let the service execute
 `sh -c 'praxic collect; praxic run next-10'`, because the first `run` after a crash only
@@ -458,7 +464,8 @@ and resubmit unfinished targets.
   before any command starts, leaving `failed` empty.
 - Finished and failed batches, also local ones, archive full logs and
   `report.json` under `.praxic/history/BATCH`. For failures, `logs` names the
-  files and `executions` has the exit status, timing and host. For successful
+  files, `executions` has the exit status, timing and host, and `interrupted` names what was
+  running when the workers ended. For successful
   runs, use `praxic show RESULT`.
 - `run` and `submit` auto-collect and stop once for a new failure or an
   uncertain submission. With targets, only problems those targets depend on
