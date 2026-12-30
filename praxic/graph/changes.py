@@ -142,20 +142,27 @@ class Changes:
                 break
             if problem and not taken:
                 raise Error(f"Cannot save a change: {problem}. If it still shows up later, it was saved after all")
-            machine.look_again(self.directory)
+            if (self.newest() or 0) > number:  # deleted while this process was suspended
+                raise _unclear(number)
             time.sleep(0.02)
         else:
-            raise Error(f"Change {number} exists, but this machine cannot see it yet, so it cannot tell whether "
-                        "it is this change or one from another machine. Look at the study before you try again")
+            raise _unclear(number)
         if winner["id"] != change["id"]:
             if taken:
                 raise Error(f"Two machines got the same change number {number}, so this filesystem does not keep "
                             "hard links exclusive. Make all changes from one machine from now on")
             return False
-        if not self._surely_has(number - 1) or (self.newest() or 0) > number:
-            (self.directory / str(number)).unlink(missing_ok=True)  # an old number that was free again
-            return False
-        return True
+        if self._surely_has(number - 1) and (self.newest() or 0) <= number:
+            return True
+        # We were late. Either others continued from our change, or this was an old number that was
+        # free again. Files go away in ascending order, so ours cannot be there without the next one.
+        if self._surely_has(number + 1) and (following := self.read(number + 1)):
+            if following["after"] == change["id"]:
+                return True
+        elif not self._surely_has(number):
+            raise _unclear(number)
+        (self.directory / str(number)).unlink(missing_ok=True)
+        return False
 
     def add_copy(self, number, data):
         return self._publish(self.copy(number), data)
@@ -309,6 +316,11 @@ class Changes:
         file.truncate()
         file.flush()
         os.fsync(file.fileno())
+
+
+def _unclear(number):
+    return Error(f"Cannot tell whether this change was saved as number {number}. Other machines have replaced that "
+                 "file since, or this machine cannot see it yet. Look at the study before you try again")
 
 
 def _flush(directory):

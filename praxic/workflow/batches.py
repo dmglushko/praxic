@@ -11,7 +11,7 @@ import secrets
 import shutil
 import time
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import NamedTuple
 
@@ -137,7 +137,8 @@ class Batches:
                 self.locked = True
                 yield
             except BaseException:
-                self._unclaim(key)  # Its own problems matter less than this one.
+                with suppress(Error, OSError):  # Its own problems matter less than this one.
+                    self._unclaim(key)
                 raise
             if not self._unclaim(key):
                 raise Error("Someone confirmed that this process had stopped, while it still changed the pools. "
@@ -145,10 +146,7 @@ class Batches:
 
     def _unclaim(self, key):
         self.locked, self.state.records.fence = False, None
-        try:
-            return self.state.give_back(key)
-        except (Error, OSError):
-            return False  # The next process here sees that we are done. Others need a person.
+        return self.state.give_back(key)
 
     def _prepare(self, only, confirmed):
         """Finish what an interrupted client left, and find out which pools we cannot use."""

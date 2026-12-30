@@ -231,15 +231,16 @@ class Records:
         if number and not change:
             return f"change {number} is missing"
         try:
-            size = path.stat().st_size
-            source = sqlite3.connect(path.absolute().as_uri() + "?immutable=1", uri=True)
+            data = path.read_bytes()  # SQLite would create the file if it was just deleted.
+            source = sqlite3.connect(":memory:")
             try:
+                source.deserialize(data)
                 source.backup(self.db)
             finally:
                 source.close()
         except (sqlite3.Error, OSError) as exc:
             return exc
-        self._copied = number, size
+        self._copied = number, len(data)
         self._number, self._last = number, change and change["id"]
         return None
 
@@ -315,6 +316,11 @@ class Records:
             if not self._loaded:
                 self._load()
 
+    def overtaken(self):
+        """Whether someone changed the study since the state that we look at."""
+        return self._number is not None and bool(
+            self.files.read(self._number + 1) or not self.files.has(self._number))
+
     @contextmanager
     def looking(self):
         """See one state of the graph in the whole block. Only ``edit`` can move on to a newer one."""
@@ -357,7 +363,14 @@ class Records:
             db.execute("BEGIN")
             done = published = False
             try:
-                yield
+                try:
+                    yield
+                except Error as exc:
+                    if isinstance(exc, Conflict) or not self.overtaken():
+                        raise
+                    # The reason may be gone, for example a copy that others have replaced and deleted.
+                    raise Conflict("Another machine changed this study in the meantime. Nothing of this change "
+                                   f"was saved. Try again. On the older state it failed because: {exc}") from exc
                 if db.written and not pretend:
                     if self._number is None:
                         self._upgrade_first()
@@ -685,6 +698,21 @@ def change(method):
     def locked(self, *args, **options):
         return self.records.repeat(lambda: method(self, *args, **options), self.edit)
     return locked
+
+
+def on_latest(method):
+    """Repeat a method that only looks, if it failed on a state that others have replaced since."""
+    @functools.wraps(method)
+    def again(self, *args, **options):
+        while True:
+            try:
+                return method(self, *args, **options)
+            except Error:
+                records = self.records
+                if records.db.in_transaction or records._depth > 1 or not records.overtaken():
+                    raise
+                records.refresh(now=True)
+    return again
 
 
 def _copy(value):

@@ -132,6 +132,87 @@ class Races(MachineCase):
         self.assertFalse((self.changes / str(number)).exists())
         self.assertEqual((self.values()["x"], json.loads(s.read("x"))), (100, 100))
 
+    def test_a_machine_that_sleeps_right_after_its_change_was_saved_does_not_repeat_it(self):
+        s, other = self.study, self.open()
+        s.value("x", 0)
+        for later, known in ((3, True), (40, True), (150, False)):
+            with self.subTest(later=later):
+                before = json.loads(s.read("x"))
+
+                def then_sleep(source, target, later=later):
+                    LINK(source, target)
+                    with on("other"):
+                        for n in range(later):
+                            other.value("y", n)
+
+                def add_one():
+                    with s.edit():
+                        s.value("x", json.loads(s.read("x")) + 1)
+
+                self.at_link(instead=then_sleep)
+                if known:
+                    s.records.repeat(lambda: s.value("x", json.loads(s.read("x")) + 1), s.edit)
+                else:
+                    with self.assertRaisesRegex(Error, "Cannot tell whether this change was saved") as unclear:
+                        add_one()
+                    self.assertNotIsInstance(unclear.exception, Conflict)
+                self.assertEqual(self.values()["x"], before + 1)
+                self.assertEqual(self.values(s), self.values())
+
+    def test_a_refusal_counts_only_if_it_is_about_the_latest_state(self):
+        """Here others replaced a value and deleted its old copy while we were about to read it."""
+        s, other = self.study, self.open()
+        s.value("x", 1)
+
+        def meanwhile():
+            with on("other"):
+                other.value("x", 2)
+                other.clean()
+
+        with self.assertRaisesRegex(Conflict, "Another machine changed.*older state"), s.edit():
+            meanwhile()
+            s.read("x")
+        self.assertEqual(s.read("x"), b"2")
+        with s.looking():
+            with on("other"):
+                other.value("x", 3)
+                other.clean()
+            with self.assertRaisesRegex(Error, "deleted"):
+                s.read("x")  # The caller asked for one state.
+        find, moved = type(s).digest_of, []
+
+        def slow(study, row):
+            if study is s and not moved:
+                moved.append(True)
+                with on("other"):
+                    other.value("x", 4)
+                    other.clean()
+            return find(study, row)
+
+        with mock.patch.object(type(s), "digest_of", slow):
+            self.assertEqual(s.read("x"), b"4")
+        with self.assertRaisesRegex(Error, "no data named") as wrong, s.edit():
+            s.read("typo")
+        self.assertNotIsInstance(wrong.exception, Conflict)
+
+    def test_a_copy_that_is_deleted_while_someone_opens_the_study(self):
+        s = self.study
+        read, seen = changes.Changes.read, []
+
+        def meanwhile(files, number):
+            found = read(files, number)
+            if not seen:
+                seen.append(number)
+                for n in range(100):
+                    s.value("x", n)
+                self.assertFalse(files.copy(number).exists())
+            return found
+
+        with mock.patch.object(changes.Changes, "read", meanwhile):
+            other = self.open()
+        self.assertEqual(self.values(other), {"x": 99})
+        self.assertFalse((self.changes / f"{seen[0]}.db").exists())
+
     def test_old_changes_are_deleted_but_never_the_newest_copy(self):
         for n in range(200):
             self.study.value("x", n)

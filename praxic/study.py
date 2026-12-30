@@ -25,6 +25,7 @@ from .graph import (
     check_name,
     consistent,
     exact,
+    on_latest,
     split,
 )
 from .store import Error, argument, digest, dumps, hash_file, report_read_errors
@@ -1404,6 +1405,7 @@ class Study(Graph):
         """One row per matching operation. Extract JSON fields with OUTPUT:/pointer."""
         return sweep.table(self, template, state=state, inputs=inputs, name=name, fields=fields)
 
+    @on_latest
     def read(self, name):
         """The bytes of any data."""
         name = self._result(name)
@@ -1419,6 +1421,7 @@ class Study(Graph):
             return self.blobs.read(row["content"])
         return self.blobs.read(key)
 
+    @on_latest
     def path(self, name):
         """The checked file path as a string, to open or map without loading the bytes.
 
