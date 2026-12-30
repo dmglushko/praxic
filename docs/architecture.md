@@ -231,8 +231,10 @@ cannot reinstate an earlier failure after a successful retry. The index
 stores a digest of the declaration at submission, available input digests
 and paths relative to the batch. A blocked entry names a failed ancestor
 in `blocked_by` in place of an error. Format 6 manifests now include a
-declaration digest on twins too. Reads check both the blocked operation
-and its cause against the graph and locate logs in an active or archived pool. Nothing in the
+declaration digest on twins too. Reads follow missing inputs through the
+current graph to a matching failure in that batch. A blocked twin with
+all inputs available shared the failed command itself. Logs can move
+from an active pool to its archive. Nothing in the
 index participates in planning, freshness or delivery of notices.
 
 A final Slurm collection checks each apparently missing result with an

@@ -8,6 +8,7 @@ import shutil
 import time
 from contextlib import ExitStack, contextmanager
 from functools import wraps
+from graphlib import TopologicalSorter
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -1233,6 +1234,37 @@ class Study(Graph):
             return None  # An optional mark must not make a check require more readable files.
         return failures.describe(self.home, failure)
 
+    def _outcomes(self, operations, latest, links, report):
+        """A blocked attempt still needs a path to a failure in its own batch."""
+        todo = operations.intersection(latest)
+        matches, parents = {}, {}
+        while todo:
+            name = todo.pop()
+            entry = latest[name]
+            op = self.records.ops.get(name)
+            match = matches[name] = op and self._last_failure(op, entry, links, report)
+            if not match or "blocked_by" not in match:
+                continue
+            missing = [op["inputs"][port] for port, key in entry["inputs"].items() if key is None]
+            if missing:
+                # Another failed input can remain after the first one was repaired.
+                sources = [maker[0] for data in missing if (maker := self.records.makers.get(data))]
+            else:
+                # All inputs were available. A twin shared the failed command itself.
+                cause = match["blocked_by"]
+                sources = [] if "blocked_by" in latest.get(cause, {}) else [cause]
+            parents[name] = [p for p in sources if latest.get(p, {}).get("batch") == entry["batch"]]
+            todo.update(p for p in parents[name] if p not in matches)
+
+        for name in TopologicalSorter(parents).static_order():
+            if name in parents:
+                causes = {m.get("blocked_by", p) for p in parents[name] if (m := matches[p])}
+                if not causes:
+                    matches[name] = None
+                elif matches[name]["blocked_by"] not in causes:
+                    matches[name]["blocked_by"] = min(causes)
+        return matches
+
     def _observe(self, report, names, *, progress=None, links=None, states=None, latest=None):
         """Report activity separately from stored results. Label gaps with their known cause."""
         pending = (progress or self.batches.progress()).pending
@@ -1241,29 +1273,24 @@ class Study(Graph):
         if not (pending or latest):
             return
         links = links or Links(self)
-        selected, matches = {}, {}
+        selected, reasons = {}, []
         for name in names:
             if maker := self.records.makers.get(name):
                 selected.setdefault(maker[0], []).append(name)
-
-        def outcome(operation):
-            if operation not in latest:
-                return None
-            if operation not in matches:
-                op = self.records.ops.get(operation)
-                entry = latest[operation]
-                matches[operation] = op and self._last_failure(op, entry, links, report)
-                if matches[operation] and (cause := entry.get("blocked_by")):
-                    # An earlier failure may already have been retried or edited.
-                    root = latest.get(cause)
-                    if not root or "blocked_by" in root or root["batch"] != entry["batch"] or not outcome(cause):
-                        matches[operation] = None
-            return matches[operation]
+            if latest and states:
+                for reason in states.get(name, {}).get("reasons", ()):
+                    if reason.get("which_is") == NOT_RUN and (maker := self.records.makers.get(reason["rests_on"])):
+                        reasons.append((reason, maker[0]))
+        needed = selected.keys() | {name for _, name in reasons}
+        matches = self._outcomes(needed, latest, links, report) if latest else {}
+        for reason, name in reasons:
+            if parent := matches.get(name):
+                reason["which_is"] = "blocked" if "blocked_by" in parent else "failed"
 
         for operation, results in selected.items():
             if operation in pending:
                 report.setdefault("pending", {})[operation] = pending[operation]
-            attempt = outcome(operation)
+            attempt = matches.get(operation)
             if attempt:
                 key = "blocked" if "blocked_by" in attempt else "failures"
                 report.setdefault(key, {})[operation] = {"results": results, **attempt}
@@ -1279,10 +1306,6 @@ class Study(Graph):
                     entry["last_outcome"] = "blocked" if "blocked_by" in attempt else "failed"
                     if entry.get("state") == NOT_RUN:
                         entry["state"] = entry["last_outcome"]
-                for reason in entry.get("reasons", ()):
-                    if reason.get("which_is") == NOT_RUN and (maker := self.records.makers.get(reason["rests_on"])):
-                        if parent := outcome(maker[0]):
-                            reason["which_is"] = "blocked" if "blocked_by" in parent else "failed"
 
     def _reported_states(self, names):
         """Use collected outcomes for missing results in exports and diagnostics."""
@@ -1303,10 +1326,10 @@ class Study(Graph):
 
     def trace(self, name, *, levels=None):
         report = super().trace(name, levels=levels)
-        if report.get("state") == NOT_RUN:
-            data = report["data"]
-            self._show_work(report, self.producer(data), [data])
-            report["state"] = report.get("last_outcome", NOT_RUN)
+        if (data := report.get("data")) and (op := self.producer(data)):
+            self._show_work(report, op, [data])
+            if report["state"] == NOT_RUN:
+                report["state"] = report.get("last_outcome", NOT_RUN)
         return report
 
     def _select(self, template, state, inputs, name, *, table=False, report):

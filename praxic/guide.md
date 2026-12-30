@@ -161,8 +161,8 @@ Use explicit data names to drop bytes or withdraw or restore data.
 - `praxic plan [NAMES...]` previews commands and work files. `run` reuses
   earlier results and skips downstream work if reruns give identical bytes.
   `run NAME --fresh` repeats the command for **all** its outputs.
-- `status`, `check`, `plan`, `list` and `show` distinguish work awaiting collection
-  (`pending`), failures with logs and blocked steps with the failed ancestor.
+- `status`, `check`, `plan`, `list`, `show` and `trace` distinguish pending work,
+  failures with logs and blocked steps with a remaining failed ancestor.
   An earlier result can stay current after a failed repeat. Collect a
   successful retry to clear the mark. Changed inputs or declarations hide
   it. Pending work matches by name. In Python, `study.show(name)` keeps

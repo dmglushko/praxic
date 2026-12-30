@@ -165,6 +165,13 @@ def trace(r, *, levels=None):
         scope = f" (checked up to {levels} level{'s' if levels != 1 else ''})"
     yield f"{r['data']} is {r['state']}{scope}" + (
         ": nothing supports it yet." if r["state"] == "assumed" else ".")
+    yield from _warnings(r)
+    if pending := r.get("pending"):
+        yield _activity(pending["operation"], pending)
+    if failure := r.get("last_failure"):
+        yield _failure(failure)
+    if blocked := r.get("last_blocked"):
+        yield f"blocked by {blocked['blocked_by']} in batch {blocked['batch']}"
     prefix = "So far the trace reaches " if r.get("stopped_at") else "It rests on "
     yield prefix + _many(r["assumptions"], len(r["assumptions"]), "assumption")
     yield from (f"  {data_line(a)}" for a in r["assumptions"])

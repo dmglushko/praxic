@@ -70,6 +70,46 @@ class Attempts(AccessCase):
         self.assertEqual(s.show("child")["last_blocked"]["blocked_by"], "first")
         self.assertEqual(s.check("child")["counts"], {"blocked": 1})
 
+    def test_rewiring_an_intermediate_breaks_the_old_chain_of_blocked_results(self):
+        s = self.study
+        s.template("broken", "false {x}", outputs=["x"])
+        s.use("broken", name="bad")
+        s.template("copy", "cp {x:path} {y}", outputs=["y"])
+        s.use("copy", name="mid", inputs={"x": "bad"})
+        s.use("copy", name="end", inputs={"x": "mid"})
+        self.assertEqual(set(s.run("end")["blocked"]), {"mid", "end"})
+        self.assertEqual(s.trace("end")["last_blocked"]["blocked_by"], "bad")
+        s.value("seed", 73)
+        s.use("copy", name="mid", inputs={"x": "seed"})
+        self.assertNotIn("blocked", s.check("end"))
+        self.assertTrue(s.run("mid")["succeeded"])
+        self.assertIn("bad", s.check()["failures"])
+        self.assertEqual(s.check("end")["counts"], {"not run": 1})
+        self.assertNotIn("last_blocked", s.show("end.y"))
+        self.assertEqual(s.trace("end")["state"], "not run")
+        self.assertNotIn("blocked", s.plan("end"))
+        self.assertFalse(s.listing(state="blocked")["data"])
+
+    def test_another_blocking_parent_survives_repair_of_the_reported_one(self):
+        s = self.study
+        for name in ("left", "right"):
+            s.template("fail-" + name, f"false {name} {{out}}", outputs=["out"])
+            s.use("fail-" + name, name=name)
+        s.template("join", ["sh", "-c", "cat {x:path} {y:path} > {z}"], outputs=["z"])
+        s.use("join", name="child", inputs={"x": "left", "y": "right"})
+        self.upper("child.z", "end")
+        self.assertEqual(set(s.run("end", cores=2)["failed"]), {"left", "right"})
+        first = s.show("child.z")["last_blocked"]["blocked_by"]
+        second, = {"left", "right"} - {first}
+        s.template("fail-" + first, "touch {out}", outputs=["out"])
+        self.assertTrue(s.run(first)["succeeded"])
+        self.assertEqual(s.check("end")["counts"], {"blocked": 1})
+        self.assertEqual(s.show("child.z")["last_blocked"]["blocked_by"], second)
+        self.assertEqual(s.trace("end")["last_blocked"]["blocked_by"], second)
+        self.assertIn(f"blocked by {second}", self.cli("check", "end", code=1))
+        s.template("fail-" + second, "touch {out}", outputs=["out"])
+        self.assertNotIn("blocked", s.check())
+
     def test_shallow_check_does_not_visit_the_parent_inputs_for_a_failure(self):
         s = self.study
         s.file(self.write("seed", "a"))
@@ -173,10 +213,12 @@ class Attempts(AccessCase):
         self.assertEqual(self.report("status")["check"]["failures"]["one"], failure)
         self.assertEqual(self.report("show", "one.out")["last_failure"], failure)
         self.assertEqual(self.report("show", "one")["last_failure"], failure)
+        self.assertEqual(self.report("trace", "one")["last_failure"], failure)
+        self.assertEqual(s.trace("one.out")["state"], "current")
         self.assertEqual(failure["error"], "Exit status 7")
         log, = failure["logs"]
         self.assertEqual((self.root / log).read_text(), "oops\n")
-        for args in (["status"], ["check", "one"], ["show", "one.out"]):
+        for args in (["status"], ["check", "one"], ["show", "one.out"], ["trace", "one.out"]):
             text = self.cli(*args)
             self.assertIn("last collected attempt failed", text)
             self.assertIn(log, text)
@@ -188,7 +230,24 @@ class Attempts(AccessCase):
         self.cli("run", "one", "--fresh")
         self.assertNotIn("failures", s.check())
         self.assertNotIn("last_failure", s.show("one.out"))
+        self.assertNotIn("last_failure", s.trace("one.out"))
         self.assertNotIn("last collected attempt failed", self.cli("status"))
+
+    def test_trace_keeps_stored_values_and_reports_their_latest_blocked_attempt(self):
+        s = self.study
+        flag = self.root / "stop"
+        s.template("solve", ["sh", "-c", f"test ! -f {flag} && touch {{x}} {{y}}"], outputs=["x", "y"])
+        s.use("solve", name="first")
+        self.upper("first.x", "child")
+        self.assertTrue(s.run()["succeeded"])
+        flag.touch()
+        self.assertFalse(s.run("first", "child", fresh=True)["succeeded"])
+        for result in s.trace("first")["results"]:
+            self.assertEqual((result["state"], result["last_outcome"]), ("current", "failed"))
+        trace = self.report("trace", "child")
+        self.assertEqual((trace["state"], trace["last_outcome"]), ("current", "blocked"))
+        self.assertEqual(trace["last_blocked"], s.show("child")["last_blocked"])
+        self.assertIn("blocked by first", self.cli("trace", "child"))
 
     def test_failure_follows_exact_inputs_and_declaration_only(self):
         s = self.study
@@ -311,6 +370,8 @@ class Attempts(AccessCase):
         s.run("solve4")
         self.assertIn("last collected attempt failed", self.cli("check", "solution4", code=1))
         self.assertEqual(s.show("solution4")["state"], "out of date")
+        self.assertEqual(s.trace("solution4")["state"], "out of date")
+        self.assertEqual(s.trace("solution4")["last_outcome"], "failed")
         s.template("big", "touch {out}", outputs=["out"], resources={"cores": 2})
         s.use("big", name="too-big")
         s.run("too-big", cores=1)
