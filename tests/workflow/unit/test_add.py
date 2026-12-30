@@ -159,9 +159,16 @@ engine.work(sys.argv[1], cores=1)
         stranded = s.add(pool, "o2")["batch"]
         engine.work(batch, walltime=0)
         (self.home / "squeue").write_text("#!/bin/sh\n")
+        # Two manual starts bypassed the slot guard. One worker leaving
+        # cannot certify the end of both while the scheduler is silent.
+        with self.assertRaisesRegex(Error, "unknown"):
+            s.add(pool, "o2")
+        self.assertTrue(s.collect(pool)[pool]["running"])
+        self.script("sacct", "echo '42|demo|TIMEOUT'")
         with self.assertRaisesRegex(Error, "submit"):
             s.add(pool, "o2")
         report = s.collect(pool)[pool]
+        self.assertIn("worker_conflicts", report)
         self.assertEqual(report["ran"], ["w0"])
         self.assertIs(report["succeeded"], False)
         for key, name in ((part, "w1"), (stranded, "w2")):

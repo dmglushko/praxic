@@ -117,7 +117,7 @@ class Pool:
             i: f"Pool {batch.name} has multiple workers registered for single-use Slurm slot {i + 1}. "
                "Resource limits may have been exceeded. Check the worker logs before using timings."
             for i, size in enumerate(self.sizes or ())
-            if size.get("requeue") is False and sum(w.get("slot") == i for w in self.workers[i]) > 1
+            if size.get("requeue") is False and len(self.workers[i]) > 1
         }
 
     def _read(self, name, kind):
