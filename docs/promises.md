@@ -34,3 +34,9 @@ lemmas and axioms a proof used without listing them.
 **another-agent-continues**: An agent that knows only the study can continue the work.
 No test can decide this. The [field studies](../examples/field_studies/README.md)
 judge it.
+
+## Planned
+
+**independent-review**: I can give a reviewer a small copy of selected results
+with the evidence behind them. They can check it without my study, and it says
+what is missing.

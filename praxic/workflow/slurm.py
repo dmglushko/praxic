@@ -345,8 +345,7 @@ class Scheduler:
         try:
             listed = _call("squeue", "--me", "--noheader", "--format=%i %T %j", timeout=timeout)
         except (Error, OSError) as exc:
-            self.error = str(exc)
-            return
+            self.error, listed = str(exc), ""
         missing = set(ids)
         for line in listed.splitlines():
             if not line.strip():
@@ -357,7 +356,7 @@ class Scheduler:
             parent = re.split(r"[_+]", fields[0], maxsplit=1)[0]
             if len(fields) < 2 or not parent.isdigit():
                 self.error = f"Unexpected reply from squeue: {line!r}"
-                return
+                break
             job, state, *name = fields
             missing.discard(parent)
             if name:
@@ -372,8 +371,6 @@ class Scheduler:
 
     def recover(self, batch, name, *, confirm):
         """Recover exactly one interrupted submission, never guess an ID from its position."""
-        if self.error:
-            return None
         matches = self.names.get(name)
         if matches:
             return next(iter(matches)) if len(matches) == 1 else None

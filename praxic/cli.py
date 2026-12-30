@@ -10,7 +10,6 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import __version__, sweep, text
-from .graph import NOT_RUN
 from .store import Error
 from .study import Text, open_study
 
@@ -247,7 +246,7 @@ def _parser():
     add("compare", lambda s, a: s.compare(a.a, a.b),
         "Show where two results come from different inputs", arg("a"), arg("b"))
     add("assumptions", lambda s, a: s.assumptions(), "List all assumptions of the study")
-    show = add("show", _show,
+    show = add("show", lambda s, a: s.show(a.name, kind=a.kind),
                "Show data, an operation or a template", name)
     kinds = show.add_mutually_exclusive_group()
     for kind in ("operation", "template"):
@@ -289,13 +288,6 @@ def _parser():
         arg("--proves", action="append", metavar="THEOREM=CLAIM"))
     add("view", _view, "Write the graph as an HTML page", arg("path", nargs="?", default="graph.html"))
     return parser
-
-
-def _show(study, a):
-    result = study.show(a.name, kind=a.kind)
-    if result.get("state") == NOT_RUN and "last_outcome" in result:
-        result["state"] = result["last_outcome"]
-    return result
 
 
 def _list(study, a):

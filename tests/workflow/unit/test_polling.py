@@ -168,14 +168,15 @@ class Polling(SlurmCase):
         self.assertEqual(report["job_ids"], ["92"])
         self.assertNotIn("unconfirmed", report)
 
-    def test_confirm_ended_needs_a_queue_reply_and_no_live_candidate(self):
+    def test_confirm_ended_needs_no_live_candidate_in_the_queue_or_in_accounting(self):
         self.commands("true > {o}", 1)
         self.script("sbatch", "exit 1")
         with self.assertRaisesRegex(Error, "uncertain"):
             self.study.submit()
         batch, = self.study.status()["running"]
         self.script("squeue", "echo offline >&2; exit 1")
-        with self.assertRaisesRegex(Error, "offline"):
+        self.script("sacct", f"echo '11|praxic-{batch}|RUNNING'")
+        with self.assertRaisesRegex(Error, "offline.*sacct still lists.*11"):
             self.study.collect(batch, confirm_ended=True)
         self.script("squeue", "echo 11 RUNNING")
         self.script("sacct", f"echo '11|praxic-{batch}|RUNNING'; echo '12|praxic-{batch}|FAILED'")

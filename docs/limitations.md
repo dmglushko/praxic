@@ -260,9 +260,6 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Earlier collections lack some failure and blocking records.** Read
   their reports under `.praxic/history`. Upgrading does not rebuild the
   index. Older readers cannot use an index containing blocked entries.
-- **Python `show()` still reports `state="not run"` when no result was
-  stored**, even after a failure. Check `last_outcome` for `failed` or
-  `blocked`, or use `check()` for the counts.
 - **A damaged or unwritable failure index** can leave flags missing or
   stale. Praxic warns and continues. Check the batch reports in
   `.praxic/history` and fix permissions or move aside

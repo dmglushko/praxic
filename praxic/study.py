@@ -1520,7 +1520,6 @@ class Study(Graph):
         return result
 
     def _show_work(self, result, op, names, links=None):
-        # Python show() exposes raw graph freshness separately from the last outcome.
         state = {"reasons": result.get("reasons", [])}
         self._observe(result, names, links=links, states={result.get("data"): state})
         if blocked := result.pop("blocked", None):
@@ -1531,6 +1530,8 @@ class Study(Graph):
         if failed := result.pop("failures", None):
             result["last_outcome"] = "failed"
             result["last_failure"] = failed[op["name"]]
+        if result.get("state") == NOT_RUN:
+            result["state"] = result.get("last_outcome", NOT_RUN)
 
     def status(self):
         """Where the study stands, and what to do next."""

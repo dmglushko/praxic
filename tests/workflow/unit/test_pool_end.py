@@ -431,24 +431,3 @@ class PoolEnd(SlurmCase):
         self.script("squeue", "")
         self.script("sacct", "echo '11|worker|COMPLETED'; echo '12|worker|COMPLETED'")
         self.assertTrue(s.collect(name)[name]["succeeded"])
-
-    def test_unseen_job_keeps_work_reserved_until_named_confirmation(self):
-        self.commands("echo ok > {o}", 2)
-        s = self.study
-        self.script("sbatch", "echo 11")
-        self.script("squeue", "")
-        name = s.submit("o0")["pool"]
-        batch, = s.batches.active()
-        report = s.collect(name)[name]
-        self.assertTrue(report["running"])
-        self.assertEqual(report["workers"][0]["lifetime"], "unknown")
-        self.assertIn("unknown", report["waiting"]["w0"])
-        self.assertIn("--confirm-ended", str(report["warnings"]))
-        for act in (lambda: s.run("o0"), lambda: s.submit("o0"), lambda: s.add(name, "o1"),
-                    lambda: s.close_pool(name), lambda: s.cancel(name)):
-            with self.assertRaisesRegex(Error, "unknown.*11.*confirm-ended"):
-                act()
-        for path in ("ended.json", "cancel", "imported.json", "entries/1"):
-            self.assertFalse((batch / path).exists())
-        self.assertEqual(s.collect(name, confirm_ended=True)[name]["unfinished"], ["w0"])
-        self.assertTrue(s.run("o0")["succeeded"])

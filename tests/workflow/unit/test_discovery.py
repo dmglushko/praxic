@@ -102,10 +102,10 @@ class Discovery(SlurmCase):
         self.assertEqual(s.run("o0")["ran"], [])
         self.assertEqual(json.loads(index.read_bytes()), [])
 
-    def test_missing_pool_confirmation_cannot_override_a_live_job_or_an_unreachable_queue(self):
+    def test_missing_pool_confirmation_cannot_override_a_live_job(self):
         batch = self.pending()
         batch.rename(self.root / "quarantine")
-        for reply in ("exit 1", "echo 11 PENDING", f"echo 11 RUNNING praxic-{batch.name}",
+        for reply in ("echo 11 PENDING", f"echo 11 RUNNING praxic-{batch.name}",
                       f"echo 12 RUNNING praxic-{batch.name}-2"):
             self.script("squeue", reply)
             with self.subTest(reply=reply), self.assertRaisesRegex(Error, batch.name):
@@ -113,6 +113,14 @@ class Discovery(SlurmCase):
             self.assertEqual(self.study.batches.active(), [batch])
         self.script("squeue", "echo 12 RUNNING unrelated")
         self.assertFalse(self.study.collect(batch.name, confirm_ended=True)[batch.name]["succeeded"])
+
+    def test_missing_pool_can_be_released_while_the_queue_is_unreachable(self):
+        batch = self.pending()
+        batch.rename(self.root / "quarantine")
+        self.script("squeue", "echo offline >&2; exit 1")
+        report = self.study.collect(batch.name, confirm_ended=True)[batch.name]
+        self.assertIn("offline", report["warnings"][0])
+        self.assertEqual(self.study.batches.active(), [])
 
     def test_hidden_manifest_or_cached_directory_miss_is_not_a_moved_pool(self):
         batch = self.pending()

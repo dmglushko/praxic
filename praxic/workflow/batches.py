@@ -457,16 +457,13 @@ class Batches:
 
     def _release_missing(self, pool):
         """Only explicit confirmation of this exact pool can release a missing directory."""
-        if shutil.which("squeue"):
-            queue = slurm.Scheduler([])
-            if queue.error:
-                raise Error(f"Cannot check missing pool {pool.name}: {queue.error}")
-            prefix = slurm.job_name(pool, 0)
-            for name, jobs in queue.names.items():
-                if (name == prefix or name.startswith(prefix + "-")) and jobs.intersection(queue.live):
-                    raise Error(f"Missing pool {pool.name} still has active jobs")
-            if queue.live.keys() - set().union(*queue.names.values()):
-                raise Error(f"Cannot rule out active jobs for missing pool {pool.name}. Check squeue for job names")
+        queue = slurm.Scheduler([])
+        prefix = slurm.job_name(pool, 0)
+        for name, jobs in queue.names.items():
+            if (name == prefix or name.startswith(prefix + "-")) and jobs.intersection(queue.live):
+                raise Error(f"Missing pool {pool.name} still has active jobs")
+        if queue.live.keys() - set().union(*queue.names.values()):
+            raise Error(f"Cannot rule out active jobs for missing pool {pool.name}. Check squeue for job names")
         # A cached negative lookup cannot distinguish a moved pool from a
         # temporarily invisible one. Exclusive creation reaches the server.
         try:
@@ -476,9 +473,12 @@ class Batches:
             raise Error(f"Cannot confirm the absence of pool {pool.name}: {exc}. Retry when visible") from None
         self._index.active.remove(pool)
         self._index.save()
-        return dict(pool=pool.name, running=False, missing_pool=True, operations={}, ran=[], reused=[],
-                    failed={}, blocked=[], unfinished=[],
-                    stopped="Missing pool confirmed ended. Released its reservation with no results imported")
+        report = dict(pool=pool.name, running=False, missing_pool=True, operations={}, ran=[], reused=[],
+                      failed={}, blocked=[], unfinished=[],
+                      stopped="Missing pool confirmed ended. Released its reservation with no results imported")
+        if queue.error:
+            _warn_unchecked(report, queue.error)
+        return report
 
     def _distinct(self):
         """The lock may not reach another login host. Never let directory order choose a result."""
@@ -573,11 +573,13 @@ class Batches:
             reports[batch.name] = report
         # Archive last, so that an error in a later batch cannot hide an
         # earlier failure on retry. Importing again is harmless.
-        for batch in batches:
+        for batch, view in views.items():
             report = reports[batch.name]
             if not report["running"]:
                 if confirm_ended:
                     report["confirmed_ended"] = True
+                    if view.unchecked:
+                        _warn_unchecked(report, view.unchecked)
                 try:
                     self._archive(batch, report)
                 except OSError as exc:
@@ -705,6 +707,11 @@ def summarize(report, *, pool_running=None):
              or report.get("worker_conflicts") or report.get("missing_pool"))
         and all(part["succeeded"] for part in additions)
     )
+
+
+def _warn_unchecked(report, error):
+    report.setdefault("warnings", []).append(
+        f"Released on your word alone, because the Slurm queue could not be checked ({error})")
 
 
 def _notices(reports, problems):

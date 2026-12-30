@@ -15,7 +15,7 @@ class Slot(NamedTuple):
     eligible: bool = False
 
 
-def _decide(*, here, queued, accounting, terminal, left, gone, confirmed, unknown, present, departed, polled):
+def _decide(*, here, queued, accounting, terminal, left, gone, confirmed, unchecked, unknown, present, departed, polled):
     """Live processes and queue entries veto even explicit confirmation.
 
     Finishing a command, closing admission and losing sight of a worker
@@ -31,7 +31,8 @@ def _decide(*, here, queued, accounting, terminal, left, gone, confirmed, unknow
         if left or gone:
             return Slot("alive", left or "worker exited")
         return Slot("alive", "working" if present else queued, True)
-    if confirmed:
+    if confirmed and not (accounting and unchecked):
+        # Accounting can be stale, so it only counts when the queue cannot answer.
         return Slot("ended", terminal or left or "confirmed ended")
     if accounting:
         # A nonterminal sacct reply vetoes archival, even after a sign-off.
@@ -56,6 +57,7 @@ class Pool:
         self.submitting = submitting
         self.confirmed = confirmed
         self.problem = None
+        self.unchecked = None  # why the queue could not be read
         self.runner = ""
         self.ids = []
         self.jobs = {}
@@ -201,11 +203,10 @@ class Pool:
         return queued, None, self.problem
 
     def resolve(self, scheduler=None, *, write=False, collecting=False):
+        recover = scheduler and self.pending and write and not self.problem
         if scheduler and scheduler.error:
-            if self.confirmed:
-                raise Error(scheduler.error)
-            self.problem = scheduler.error
-        if scheduler and self.pending and write and not self.problem:
+            self.problem = self.unchecked = scheduler.error
+        if recover and (self.confirmed or not self.unchecked):
             job = scheduler.recover(self.batch, self.pending, confirm=self.confirmed)
             if job and job not in self.ids:
                 self.ids.append(job)
@@ -230,6 +231,7 @@ class Pool:
                 queued, terminal, unknown = None, "launcher ended" if ended else None, None
             processes = self._processes(i, collecting)
             decision = _decide(**processes, queued=queued, terminal=terminal, confirmed=self.confirmed,
+                               unchecked=self.unchecked,
                                accounting=self.jobs.get(job),
                                polled=scheduler is not None,
                                unknown=self.problem or unknown, departed=i in self.departed)
@@ -241,7 +243,8 @@ class Pool:
         if self.submitting:
             self.pending = None
         if self.confirmed and self.running:
-            raise Error(f"Batch {self.batch.name} still has active or unconfirmed jobs.{self.runner}")
+            why = f" {self.unchecked}, and sacct still lists {self.jobs}." if self.unchecked else ""
+            raise Error(f"Batch {self.batch.name} still has active or unconfirmed jobs.{self.runner}{why}")
         if (write and not self.problem and self.sizes and self.sizes[-1]["kind"] > 1
                 and remembered != self.saved and not self.unknown):
             engine.save(self.batch / "ended.json", remembered)

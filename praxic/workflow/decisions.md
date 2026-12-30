@@ -359,6 +359,17 @@ accounting state a veto on archival. Accounting can lag, so keep named
 confirmation for stale records and do not admit work on this evidence
 alone. Revisit if accounting can establish current availability.
 
+### Accept confirmation without Slurm (2026-12-30)
+
+The researcher feared one lost message could leave a study stuck forever.
+Explicit confirmation needed an answer from `squeue`, so a study copied to a
+laptop or an account without cluster access could never release its pool.
+Accept the confirmation, warn that the queue was not checked and keep that
+warning in the report. Active accounting still refuses when the queue is
+silent, because it is then the only sign of a live job. We rejected releasing
+pools after a timeout, since a job can wait in the queue for days. Revisit
+if someone releases a live pool this way.
+
 ### Start each Slurm worker once (2026-12-30)
 
 An old sign-off and an invisible replacement look exactly like a finished

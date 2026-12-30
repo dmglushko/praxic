@@ -174,9 +174,8 @@ Use explicit data names to drop bytes or withdraw or restore data.
   failures with logs and blocked steps with a remaining failed ancestor.
   An earlier result can stay current after a failed repeat. Collect a
   successful retry to clear the mark. Changed inputs or declarations hide
-  it. Pending work matches by name. In Python, `study.show(name)` keeps
-  result freshness in `state`. Look for `last_outcome` and `last_failure`
-  or `last_blocked` for the collected attempt. If a parent failed again,
+  it. Pending work matches by name. `show` gives `last_outcome`
+  with `last_failure` or `last_blocked` for the collected attempt. If a parent failed again,
   `last_blocked.cause_batch` identifies that retry.
 - `praxic show RESULT` gives job details and the command that ran (JSON
   `run.argv`, null if unrecorded). JSON `run.input_digests` gives full input
@@ -343,7 +342,8 @@ and resubmit unfinished targets.
   or a single-use worker exit. A live process or active scheduler state
   keeps the pool open. Only after independently
   verifying **every** worker stopped, use `collect POOL --confirm-ended`.
-  This can archive a live pool. Wait for missing files. If you deliberately
+  This also works while Slurm cannot be reached, with a warning that nobody
+  checked. It can archive a live pool. Wait for missing files. If you deliberately
   moved a stopped pool aside, confirm **the moved pool's ID** to release
   its reservation without importing results (exit `1`).
 - By default each job requests one task per node with enough cores, GPUs, and host memory
