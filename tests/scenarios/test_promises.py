@@ -3,13 +3,17 @@
 import importlib.util
 import os
 import shutil
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import StudyCase
-from praxic import Text
+import praxic
+from praxic import Error, Text
+from praxic.graph import changes
 from praxic.workflow import engine
+from tests.helpers import StudyCase
+from tests.machines import Elsewhere, on
 from tests.workflow.helpers import SlurmCase
 
 ROD = Path(__file__).resolve().parents[2] / "examples" / "rod"
@@ -419,6 +423,161 @@ class ProofsShowTheirBasis(StudyCase):
             roots = {a["name"] for a in s.trace("safe")["assumptions"]}
             self.assertLessEqual({"model-holds", "limit", "mesh-error.reasoning"}, roots)
             self.assertEqual(s.show("safe")["state"], "current")
+
+
+
+class SafeTogether(StudyCase):
+    """safe-together
+
+    The machines are simulated, see tests/machines.py. They have no file locks in common.
+    """
+
+    def setUp(self):
+        super().setUp()
+        patience = mock.patch.object(changes, "COURTESY", 0.1)
+        patience.start()
+        self.addCleanup(patience.stop)
+
+    def open(self):
+        study = praxic.open_study(self.root)
+        self.addCleanup(study.close)
+        return study
+
+    def test_everything_that_several_machines_save_at_once_is_there(self):
+        """And whoever looks meanwhile only sees whole changes."""
+        self.study.value("left", 0)
+        self.study.value("right", 0)
+        writers = [Elsewhere(self, f"m{n}", """
+pause()
+for i in range(25):
+    study.value(f"{me}-{i}", i)
+""") for n in range(4)]
+        pairs = Elsewhere(self, "pairs", """
+pause()
+done = 0
+while done < 25:
+    try:
+        with study.edit():
+            both = study.read("left")
+            assert both == study.read("right")
+            study.value("left", int(both) + 1)
+            study.value("right", int(both) + 1)
+        done += 1
+    except praxic.Error as exc:
+        assert "Nothing of this change was saved" in str(exc), exc
+""")
+        reader = Elsewhere(self, "reader", """
+pause()
+seen = -1
+while seen < 25:
+    with study.looking():
+        left, right = int(study.read("left")), int(study.read("right"))
+    assert left == right and left >= seen, (left, right, seen)
+    seen = left
+""")
+        everyone = [*writers, pairs, reader]
+        for one in everyone:
+            self.assertEqual(one.says(), "ready")
+        for one in everyone:
+            one.go_on()
+        for one in everyone:
+            code, _, err = one.end()
+            self.assertEqual(code, 0, err)
+        for study in (self.study, self.open()):
+            self.assertLessEqual({f"m{n}-{i}" for n in range(4) for i in range(25)}, set(study.names()))
+            self.assertEqual((study.read("left"), study.read("right")), (b"25", b"25"))
+
+    def test_a_change_that_was_overtaken_is_refused_as_a_whole(self):
+        s = self.study
+        s.value("x", 1)
+        with on("other"):
+            other = self.open()
+        with self.assertRaisesRegex(Error, "Another machine changed this study.*Nothing"), s.edit():
+            s.value("x", int(s.read("x")) + 1)
+            s.value("mine", 1)
+            with on("other"):
+                other.value("x", 10)
+        for study in (s, self.open()):
+            self.assertEqual(study.read("x"), b"10")
+            self.assertNotIn("mine", study.names())
+        s.value("mine", 1)
+        self.assertIn("mine", self.open().names())
+
+    def test_a_machine_that_slept_in_the_middle_of_a_change_cannot_undo_later_ones(self):
+        """The others go on, and even delete the files that it was about to use."""
+        self.study.value("x", 0)
+        sleeper = Elsewhere(self, "sleeper", """
+link = os.link
+def slow(source, target, **options):
+    if str(target).rpartition("/")[2].isdigit():
+        os.link = link
+        pause()
+    link(source, target, **options)
+with study.edit():
+    study.value("x", "from the sleeper")
+    os.link = slow
+""")
+        self.assertEqual(sleeper.says(), "ready")
+        sleeper.suspend()
+        for n in range(1, 101):
+            self.study.value("x", n)
+        sleeper.wake()
+        sleeper.go_on()
+        code, _, err = sleeper.end()
+        self.assertNotEqual(code, 0)
+        self.assertIn("Another machine changed this study", err)
+        self.assertEqual((self.study.read("x"), self.open().read("x")), (b"100", b"100"))
+        self.study.value("x", 101)
+        self.assertEqual(self.open().read("x"), b"101")
+
+    def test_a_lost_machine_does_not_lock_the_study_forever(self):
+        s = self.study
+        self.upper(s.value("small", "a"), "big")
+        lost = Elsewhere(self, "lost", """
+with study.batches.lock():
+    pause()
+""")
+        self.assertEqual(lost.says(), "ready")
+        s.value("other", 1)  # Only pools and stored copies wait.
+        with self.assertRaisesRegex(Error, "on lost is updating batches.*Nothing was changed.*take-over") as refused:
+            s.run()
+        claim = str(refused.exception).split()[-1]
+        lost.suspend()  # Nobody can tell this from a lost machine.
+        s.take_over(claim)
+        self.assertEqual(s.run()["ran"], ["make-big"])
+        lost.wake()
+        lost.go_on()
+        code, _, err = lost.end()
+        self.assertNotEqual(code, 0)
+        self.assertIn("Someone confirmed that this process had stopped", err)
+        self.assertEqual((s.read("big"), s.check()["current"]), (b"A", True))
+
+    def test_two_machines_never_run_the_same_work_at_once(self):
+        self.study.template("count", ["sh", "-c", f"echo run >> {self.root}/log; "
+                                      f"while [ ! -e {self.root}/go ]; do sleep 0.05; done; echo 1 > {{o}}"],
+                            outputs=["o"])
+        self.study.use("count", name="once", outputs={"o": "result"})
+        both = [Elsewhere(self, name, """
+pause()
+try:
+    study.run("result")
+except praxic.Error as exc:
+    print(exc)
+""", host="same-name") for name in ("one", "two")]
+        for one in both:
+            self.assertEqual(one.says(), "ready")
+        for one in both:
+            one.go_on()
+        while all(one.process.poll() is None for one in both):
+            time.sleep(0.01)
+        self.write("go", "")
+        ends = [one.end() for one in both]
+        self.assertEqual([code for code, _, _ in ends], [0, 0], ends)
+        self.assertEqual((self.root / "log").read_text(), "run\n")
+        refused = [out for _, out, _ in ends if out.strip()]
+        self.assertEqual(len(refused), 1, ends)
+        self.assertRegex(refused[0], "local pool .* on the other machine|updating batches")
+        self.assertEqual(self.study.read("result"), b"1\n")
 
 
 if __name__ == "__main__":
