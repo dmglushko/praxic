@@ -41,8 +41,7 @@ class Ownership(SlurmCase):
                 self.assertNotIn("praxic collect", str(status["next"]))
                 with self.assertRaisesRegex(Error, host):
                     s.run("o0")
-                with self.assertRaisesRegex(Error, host):
-                    s.value("cannot-edit", 1)
+                s.value("still-edited", 1)
             self.assertTrue(s.collect(pool)[pool]["running"])
             with self.assertRaisesRegex(Error, "still has active"):
                 s.collect(pool, confirm_ended=True)
@@ -88,15 +87,13 @@ class Ownership(SlurmCase):
     def test_verify_leaves_an_absent_digest_cache_absent(self):
         s = self.study
         s.file(self.write("source", "text"))
-        s.digests.close()
-        cache = s.home / "digests.db"
-        cache.unlink()
+        cache = s.home / "digests.json"
         proc = self.start("verify")
         _, err = proc.communicate(timeout=10)
         self.assertEqual(proc.returncode, 0, err)
         self.assertFalse(cache.exists())
 
-    def test_readers_and_other_hosts_cannot_edit(self):
+    def test_readers_cannot_edit_but_another_host_can(self):
         self.commands("echo ok > {o}", 1)
         before = list((self.study.home / "blobs").rglob("*"))
         with open_study(self.root, read_only=True) as graph, self.assertRaisesRegex(Error, "read-only"):
@@ -104,7 +101,8 @@ class Ownership(SlurmCase):
         self.assertEqual(list((self.study.home / "blobs").rglob("*")), before)
         self.study._batch(self.study._plan())
         with patch.object(engine.platform, "node", return_value="login-node"):
-            with open_study(self.root) as graph, self.assertRaisesRegex(Error, "Manage it on"):
-                graph.value("cannot-edit", 42)
+            with open_study(self.root) as graph:
+                graph.value("from-elsewhere", 42)
             with open_study(self.root, read_only=True) as reader:
+                self.assertIn("from-elsewhere", reader.names())
                 self.assertNotIn("cannot-edit", reader.names())

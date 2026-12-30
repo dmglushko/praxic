@@ -30,6 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 
+from .. import machine
 from ..graph.records import exact
 from ..store import Blobs, Error, argument, digest, dumps, hash_file
 from . import runner
@@ -136,7 +137,7 @@ def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, 
     if capacities is not None:
         extra["capacities"] = capacities
     elif not addition:
-        extra["owner"] = _identity()
+        extra["owner"] = _identity(home)
     if not addition:
         (folder / "entries").mkdir()
     for part in ("claims", "results", "workers", "logs", "work"):
@@ -282,16 +283,11 @@ def cancel(batch):
     (Path(batch) / "cancel").touch()
 
 
-def _process(pid):
-    # Linux proc(5) fields 3 and 22. The command in parentheses can contain
-    # spaces and closing parentheses. Start time is in ticks since boot.
-    fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()
-    return fields[0], int(fields[19])
+_process = machine.process
 
 
-def _identity():
-    pid = os.getpid()
-    return {"host": platform.node(), "pid": pid, "start_ticks": _process(pid)[1]}
+def _identity(place=None, pid=None):
+    return machine.identity(place, pid)
 
 
 def _claim_owner(path):
@@ -314,7 +310,7 @@ def _heartbeat(batch, claim, *, snapshot=False):
             if isinstance(info, dict) and "host" in info and ("beat" in info or "pid" in info):
                 # Only a progress hint. Neither failover nor archival can
                 # rely on another machine's clock or a cached timestamp.
-                if snapshot and info["host"] != platform.node() and (
+                if snapshot and not machine.here(info, batch) and (
                     "beat" not in info or time.time() - path.stat().st_mtime >= LEASE
                 ):
                     return {}
@@ -358,7 +354,7 @@ def seen_alive(batch):
                 return f"Cannot read {name}, a worker file from the last {LEASE} s"
         elif info.get("left"):
             continue
-        elif info.get("host") != platform.node():
+        elif not machine.here(info, batch):
             if "beat" in info and _fresh(path):
                 return f"A worker on {info.get('host')} reported within the last {LEASE} s"
         elif pid := _seen_here(info):
@@ -412,20 +408,14 @@ def _registrations(batch):
             yield path, worker
 
 
-def _alive_here(worker):
-    if worker["host"] != platform.node() or worker.get("left"):
+def _alive_here(worker, place):
+    if not machine.here(worker, place) or worker.get("left"):
         return False
     return _running(worker) is not False or ("runner" in worker and _running(worker["runner"]) is not False)
 
 
 def _running(worker):
-    try:
-        state, started = _process(worker["pid"])
-    except (FileNotFoundError, ProcessLookupError):
-        return False
-    except PermissionError:
-        return None
-    return state not in (b"Z", b"X") and started == worker["start_ticks"]
+    return machine.running(worker)
 
 
 def _parents(task):
@@ -433,7 +423,7 @@ def _parents(task):
 
 
 def save(path, value):
-    temp = path.with_name("." + path.name)
+    temp = path.with_name(f".{path.name}-{secrets.token_hex(4)}")
     with temp.open("w") as target:
         target.write(dumps(value))
         target.flush()
@@ -602,8 +592,8 @@ class _Queue:
         info = _heartbeat(self.worker.batch, path)
         if info.get("left"):
             return False
-        if info.get("host") == platform.node():
-            return _alive_here(info)
+        if machine.here(info, self.worker.batch):
+            return _alive_here(info, self.worker.batch)
         worker = info.get("id", path)
         beat, since = self.beats.get(worker, (None, None))
         if since is None or beat != info.get("beat"):
@@ -891,7 +881,7 @@ class Worker(_Queue):
         self.total = {"cores": len(self.cpus), "memory": self.memory, "gpus": len(self.gpus)}
         self.deadline = None if walltime is None else time.monotonic() + walltime
         self.id = secrets.token_hex(8)
-        self.me = {"id": self.id, **_identity()}
+        self.me = {"id": self.id, **_identity(self.batch)}
         self.gone = set()  # only ordered departures are irrevocable
         self.observed = {}
         self.next_query = time.monotonic() + 3 * LEASE
@@ -944,8 +934,8 @@ class Worker(_Queue):
             slot = info.get("slot")
             if slot is None or info.get("left") or slot in self.gone:
                 continue
-            if info["host"] == platform.node():
-                if _alive_here(info):
+            if machine.here(info, self.batch):
+                if _alive_here(info, self.batch):
                     active.add(slot)
                 continue
             identity = info["id"]
@@ -1059,7 +1049,7 @@ class Worker(_Queue):
         try:
             with (runner.start(r_fd, len(cpus)) as (self.control, pid),
                   ThreadPoolExecutor(max_workers=len(cpus)) as pool):
-                self.me["runner"] = {"host": platform.node(), "pid": pid, "start_ticks": _process(pid)[1]}
+                self.me["runner"] = _identity(self.batch, pid)
                 _at_start(start_until, self._beat, beat)
                 last_beat = time.monotonic()
                 try:
@@ -1257,7 +1247,7 @@ def main():
         if number is not None:
             identity = secrets.token_hex(8)
             _at_start(until, _publish, batch / "workers" / identity, {
-                **_identity(), "id": identity, "slot": number, "left": True,
+                **_identity(batch), "id": identity, "slot": number, "left": True,
                 "reason": f"Cannot start worker. {exc}",
             })
         raise SystemExit(str(exc)) from None

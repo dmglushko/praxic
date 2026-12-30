@@ -1,4 +1,4 @@
-"""What the clients of a study know about its pools, in the tables of ``study.db``.
+"""What the clients of a study know about its pools, in the records of the study.
 
 Only clients open the database. Workers read the files of their pool and
 publish their results there. A pool is listed here from before its first
@@ -6,14 +6,20 @@ worker can start until its report is archived and every failure in it has
 reached a caller, so nothing depends on finding its folder.
 
 An operation belongs to at most one batch. The primary key of ``reservation``
-enforces that, even if two hosts do not see each other's file lock.
+enforces that, and every change of these tables comes after one that all machines
+agree on.
+
+Pools and stored copies are files, which a change of the records cannot undo. So
+only the process that holds the ``claim`` touches them.
 """
 
 import json
-from contextlib import contextmanager
+import os
+from functools import partial
 from typing import NamedTuple
 
-from ..graph.records import VERSION
+from .. import machine
+from ..graph.records import VERSION, change
 from ..store import Error
 
 
@@ -45,60 +51,95 @@ class State:
     @property
     def ready(self):
         """Studies of an earlier format have no tables for pools yet."""
+        self.records.refresh()
         return self.records.version == VERSION
 
-    @contextmanager
-    def _look(self):
-        """Several queries, one state."""
-        if self.records.db.in_transaction:
-            yield self.records.db
-            return
-        self.records.db.execute("BEGIN")
-        try:
-            yield self.records.db
-        finally:
-            self.records.db.execute("COMMIT")
+    @property
+    def _db(self):
+        """The latest state, except in the middle of a look or an edit."""
+        self.records.refresh()
+        return self.records.db
 
     def owners(self):
         """{active pool: owner}"""
         if not self.ready:
             return {}
-        return {row["name"]: _load(row["owner"]) for row in self.records.db.execute(
+        return {row["name"]: _load(row["owner"]) for row in self._db.execute(
             "SELECT name, owner FROM pool WHERE NOT archived ORDER BY name")}
 
     def active(self):
         """{pool: record}, for all pools that are not archived."""
         if not self.ready:
             return {}
-        with self._look() as db:
-            pools, held = {}, {}
-            for row in db.execute("SELECT * FROM pool WHERE NOT archived ORDER BY name"):
-                pools[row["name"]] = Record(*(_load(row[k]) for k in Record._fields[:-1]), {})
-            for row in db.execute("SELECT * FROM reservation"):
-                held.setdefault(row["batch"], set()).add(row["operation"])
-            for row in db.execute("SELECT name, pool, number, admitted, operations FROM batch ORDER BY pool, number"):
-                if row["pool"] in pools:
-                    pools[row["pool"]].batches[row["name"]] = Batch(
-                        row["number"], bool(row["admitted"]), json.loads(row["operations"]),
-                        held.get(row["name"], set()))
-            return pools
+        db = self._db
+        pools, held = {}, {}
+        for row in db.execute("SELECT * FROM pool WHERE NOT archived ORDER BY name"):
+            pools[row["name"]] = Record(*(_load(row[k]) for k in Record._fields[:-1]), {})
+        for row in db.execute("SELECT * FROM reservation"):
+            held.setdefault(row["batch"], set()).add(row["operation"])
+        for row in db.execute("SELECT name, pool, number, admitted, operations FROM batch ORDER BY pool, number"):
+            if row["pool"] in pools:
+                pools[row["pool"]].batches[row["name"]] = Batch(
+                    row["number"], bool(row["admitted"]), json.loads(row["operations"]),
+                    held.get(row["name"], set()))
+        return pools
 
     def unread(self):
         """Archived pools with a failure that no caller has seen."""
         if not self.ready:
             return []
-        return [row["name"] for row in self.records.db.execute("SELECT name FROM pool WHERE archived ORDER BY name")]
+        return [row["name"] for row in self._db.execute("SELECT name FROM pool WHERE archived ORDER BY name")]
 
     def holders(self, operations):
         """{operation: (pool, batch)} for those that a batch still holds."""
-        rows = self.records.db.execute(
+        rows = self._db.execute(
             "SELECT operation, pool, batch FROM reservation JOIN batch ON batch.name = reservation.batch")
         return {row["operation"]: (row["pool"], row["batch"]) for row in rows if row["operation"] in operations}
 
     def reserved(self, batch):
         """What this batch still holds."""
-        return {row["operation"] for row in self.records.db.execute(
+        return {row["operation"] for row in self._db.execute(
             "SELECT operation FROM reservation WHERE batch = ?", (batch,))}
+
+    # Claim ------------------------------------------------------------------
+
+    def claim(self):
+        """Who changes pools or stored copies now, or None."""
+        self.records.refresh()
+        return self.records.claim
+
+    def over(self, claim):
+        """Whether its process is gone for certain. Call this while holding the lock of this machine."""
+        home = self.records.home
+        if claim["boot"] == machine.BOOT:
+            # It would hold the lock. Only believe that if we do not see it running.
+            mine = claim["pid"] == os.getpid() and claim["space"] == machine.SPACE
+            return mine or not (machine.here(claim, home) and machine.running(claim))
+        return machine.restarted(claim, home)
+
+    def take(self, claim):
+        """Become the one who changes pools. Returns who does it now, if we cannot."""
+        def work():
+            other = self.records.claim
+            if other and not self.over(other):
+                return other
+            self._run("INSERT OR REPLACE INTO claim VALUES (1, ?)", _dump(claim))
+            return None
+        return self.records.repeat(work, partial(self.edit, claiming=True))
+
+    def give_back(self, key):
+        """False if someone took it from us."""
+        def work():
+            if not (claim := self.records.claim) or claim["id"] != key:
+                return False
+            self._run("DELETE FROM claim")
+            return True
+        return self.records.repeat(work, partial(self.edit, claiming=True))
+
+    @change
+    def deleting(self):
+        """From here until we give the claim back, no graph edit starts. One that started before is refused."""
+        self._run("INSERT OR REPLACE INTO claim VALUES (1, ?)", _dump({**self.records.claim, "deleting": True}))
 
     # Change -----------------------------------------------------------------
 
@@ -106,17 +147,17 @@ class State:
         self._run("INSERT INTO pool (name, owner, jobs, request, outcomes) VALUES (?, ?, ?, ?, ?)",
                   name, _dump(owner), _dump(jobs), _dump(request), _dump(outcomes or {}))
 
+    @change
     def add_batch(self, pool, name, number, operations, *, admitted, reserve=None):
         """Reserve the operations, all or none. ``reserve`` leaves out those that were already imported."""
         reserve = operations if reserve is None else reserve
-        with self.edit():
-            if held := self.holders(set(reserve)):
-                operation, (_, batch) = min(held.items())
-                raise Error(f"Batch {batch} already holds {operation!r}. Collect it first")
-            self._run("INSERT INTO batch (name, pool, number, admitted, operations) VALUES (?, ?, ?, ?, ?)",
-                      name, pool, number, admitted, json.dumps(operations))
-            for operation in reserve:
-                self._run("INSERT INTO reservation VALUES (?, ?)", operation, name)
+        if held := self.holders(set(reserve)):
+            operation, (_, batch) = min(held.items())
+            raise Error(f"Batch {batch} already holds {operation!r}. Collect it first")
+        self._run("INSERT INTO batch (name, pool, number, admitted, operations) VALUES (?, ?, ?, ?, ?)",
+                  name, pool, number, admitted, json.dumps(operations))
+        for operation in reserve:
+            self._run("INSERT INTO reservation VALUES (?, ?)", operation, name)
 
     def admitted(self, batch):
         self._run("UPDATE batch SET admitted = 1 WHERE name = ?", batch)
@@ -133,15 +174,15 @@ class State:
 
     def report(self, batch):
         """What earlier polls of a batch imported."""
-        row = self.records.db.execute("SELECT report FROM batch WHERE name = ?", (batch,)).fetchone()
+        row = self._db.execute("SELECT report FROM batch WHERE name = ?", (batch,)).fetchone()
         return row and _load(row["report"]) or {}
 
+    @change
     def save_report(self, batch, report, released):
         """Another batch can take these operations from now on."""
-        with self.edit():
-            self._run("UPDATE batch SET report = ? WHERE name = ?", json.dumps(report), batch)
-            for operation in released:
-                self._run("DELETE FROM reservation WHERE operation = ? AND batch = ?", operation, batch)
+        self._run("UPDATE batch SET report = ? WHERE name = ?", json.dumps(report), batch)
+        for operation in released:
+            self._run("DELETE FROM reservation WHERE operation = ? AND batch = ?", operation, batch)
 
     # Delivery ---------------------------------------------------------------
 
@@ -149,31 +190,31 @@ class State:
         """Which problems of a pool reached a caller. None if all did, or the pool is unknown."""
         if not self.ready:
             return None
-        row = self.records.db.execute("SELECT delivered FROM pool WHERE name = ?", (pool,)).fetchone()
+        row = self._db.execute("SELECT delivered FROM pool WHERE name = ?", (pool,)).fetchone()
         return row and {tuple(key) for key in json.loads(row["delivered"])}
 
     def problems(self, pool):
         """The problems in the final report of an archived pool."""
-        row = self.records.db.execute("SELECT problems FROM pool WHERE name = ?", (pool,)).fetchone()
+        row = self._db.execute("SELECT problems FROM pool WHERE name = ?", (pool,)).fetchone()
         return {tuple(key) for key in json.loads(row["problems"])} if row else set()
 
+    @change
     def deliver(self, pool, keys):
         """Add to what callers have seen."""
-        with self.edit():
-            if (seen := self.delivered(pool)) is None:
-                return
-            self.update(pool, delivered=sorted(seen | keys))
-            if pool in self.unread():
-                self.archive(pool)
+        if (seen := self.delivered(pool)) is None:
+            return
+        self.update(pool, delivered=sorted(seen | keys))
+        if pool in self.unread():
+            self.archive(pool)
 
+    @change
     def archive(self, pool):
         """Its folder has moved. Only a failure that nobody has seen is worth remembering."""
-        with self.edit():
-            if self.problems(pool) - (self.delivered(pool) or set()):
-                self._run("DELETE FROM batch WHERE pool = ?", pool)
-                self._run("UPDATE pool SET archived = 1 WHERE name = ?", pool)
-            else:
-                self.drop_pool(pool)
+        if self.problems(pool) - (self.delivered(pool) or set()):
+            self._run("DELETE FROM batch WHERE pool = ?", pool)
+            self._run("UPDATE pool SET archived = 1 WHERE name = ?", pool)
+        else:
+            self.drop_pool(pool)
 
     # Failures ---------------------------------------------------------------
 
@@ -181,7 +222,7 @@ class State:
         """{operation: its last collected failure}"""
         if not self.ready:
             return {}
-        return {row["operation"]: json.loads(row["entry"]) for row in self.records.db.execute("SELECT * FROM failure")}
+        return {row["operation"]: json.loads(row["entry"]) for row in self._db.execute("SELECT * FROM failure")}
 
     def set_failure(self, operation, entry):
         self._run("INSERT OR REPLACE INTO failure VALUES (?, ?)", operation, json.dumps(entry))
@@ -189,9 +230,9 @@ class State:
     def clear_failure(self, operation):
         self._run("DELETE FROM failure WHERE operation = ?", operation)
 
+    @change
     def _run(self, sql, *args):
-        with self.edit():
-            self.records.db.execute(sql, args)
+        self._db.execute(sql, args)
 
 
 def _dump(value):

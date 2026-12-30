@@ -391,11 +391,10 @@ class Slurm(SlurmCase):
         current.symlink_to(executable.parent)
         (self.home / "sbatch").write_text("#!/bin/sh\necho 41\n")
         (self.home / "squeue").write_text("#!/bin/sh\nexit 0\n")
-        db = s.records.db
         downgrade(s, 10)
         with mock.patch.object(sys, "executable", str(current / executable.name)):
             batch = s.submit()["batch"]
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], VERSION)
+        self.assertEqual(s.records.version, VERSION)
         current.unlink()
         with chdir(self.root):
             subprocess.run(["sh", s.home / "batches" / batch / "job.sh"], check=True, timeout=15)

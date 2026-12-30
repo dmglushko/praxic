@@ -381,15 +381,15 @@ class Discovery(SlurmCase):
         told = slurm.announced(self.study.batches.active()[0])
         self.assertEqual((told.jobs, told.request["slot"]), (["11"], 1))
 
-    def test_confirmation_waits_for_a_local_run_on_another_host(self):
+    def test_confirmation_does_not_wait_for_a_local_run_on_another_host(self):
         s = self.study
         batch = self.pending()
         self.script("squeue", "")
         other = stranded(s, "o1", host="elsewhere")
         with self.assertRaisesRegex(Error, f"{other.name}.*elsewhere"):
-            s.collect(batch.name, confirm_ended=True)
-        s.collect(other.name, confirm_ended=True)
+            s.collect(other.name)
         self.assertFalse(s.collect(batch.name, confirm_ended=True)[batch.name]["running"])
+        s.collect(other.name, confirm_ended=True)
 
     def test_cancel_reaches_every_known_job_when_the_queue_fails(self):
         self.commands("true > {o}", 1)

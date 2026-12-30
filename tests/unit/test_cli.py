@@ -278,18 +278,19 @@ class CommandLine(StudyCase):
         self.call("template", "t", "cp {device:path} {out}", "-o", "out")
         self.call("value", "a.device", '"first"')
         self.call("use", "t", "--name", "a", "-i", "device=a.device")
-        db = self.study.records.db
         downgrade(self.study, 9)
         self.call("plan")
         self.call("verify")
         self.call("use", "t", "--name", "a", "-i", 'device:="other"', code=2)
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 9)
+        self.assertFalse((self.study.home / "changes").exists())
         self.assertEqual(self.call("clone", "a", "b")["inputs"]["device"], "a.device")
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], VERSION)
+        self.assertEqual(self.study.check()["problems"].keys(), {"a.out", "b.out"})
+        self.assertEqual(self.study.records.version, VERSION)
         self.assertEqual(self.call("read", "a.device"), "first")
 
     def test_unknown_study_format_suggests_a_compatible_environment(self):
-        self.study.records.db.execute(f"PRAGMA user_version={VERSION + 1}")
+        with self.study.records.edit():
+            self.study.records.db.execute(f"PRAGMA user_version={VERSION + 1}")
         self.assertIn(f"environment that supports format {VERSION + 1}", self.call("check", code=2)["error"])
 
     def test_import_keeps_inline_ports(self):

@@ -4,25 +4,26 @@ This module knows nothing about the graph. ``Study`` decides what to run and
 passes a function that imports the results of one batch and reports on it.
 """
 
-import fcntl
 import json
 import os
 import platform
 import secrets
 import shutil
-import sqlite3
 import time
 from collections import Counter
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
-from ..store import Error
+from .. import machine
+from ..graph.records import claimed, takeover
+from ..store import Conflict, Error
 from . import engine, failures, slurm
 from .pools import Pool, poll, submitter, submitting
 from .state import State
 
 LOCK_TIMEOUT = 2
+FINISH_TIMEOUT = 60  # for a run that has results to import and nothing else to do
 
 
 def _missing_pool(pool):
@@ -58,7 +59,8 @@ class Batches:
         self.defer = False
         self.locked = False
         self._delivered = []
-        self._issues = {}  # {pool that cannot be read: why}, while locked
+        self._issues = {}  # {pool that cannot be read or judged from here: why}, while locked
+        self._elsewhere = set()  # those of them that are local runs on another machine
 
     def path(self, name):
         return self.home / "batches" / name
@@ -86,60 +88,113 @@ class Batches:
         if old := [*self._old(), *unread]:
             raise Error(f"An older version of Praxic still has work here: {', '.join(old)}. "
                         "Collect it with the version that submitted it before changing the study")
+        for name, record in self.state.active().items():
+            # That version would write its results where nobody looks any more.
+            for process in filter(None, (record.owner, record.submitter)):
+                if not machine.here(process, self.home) or machine.running(process) is not False:
+                    raise Error(f"An older version of Praxic may still work on pool {name}, as process "
+                                f"{process['pid']} on {process['host']}. Finish and collect it with that version "
+                                "before changing the study")
 
-    def check_host(self, *, only=None, confirmed=False):
-        """Check before recovery or import. The study lock may be local to this host.
-
-        ``only`` one pool can be controlled whatever state the others are in.
-        """
-        elsewhere = {name: owner["host"] for name, owner in self.state.owners().items()
-                     if owner and owner["host"] != platform.node()}
-        if confirmed and only in elsewhere:
-            return  # Releasing a pool must work, but importing must not race another host.
-        if only is not None and not confirmed:
-            elsewhere = {name: host for name, host in elsewhere.items() if name == only}
-        for name, host in elsewhere.items():
-            raise Error(f"Cannot check local pool {name} from here. Manage it on {host}. "
+    def check_host(self, name, owner):
+        """A local run can only be judged and controlled where its processes are visible."""
+        if owner and not machine.here(owner, self.home):
+            where = owner["host"]
+            if where == platform.node():  # e.g. two containers
+                where = f"the other machine or container that is called {where} too"
+            raise Error(f"Cannot check local pool {name} from here. Manage it on {where}. "
                         f"Use praxic status to inspect it. Only after verifying the run has "
-                        f"stopped on {host}, use praxic collect {name} --confirm-ended")
+                        f"stopped on {where}, use praxic collect {name} --confirm-ended")
 
-    @contextmanager
-    def _file_lock(self, *, wait):
-        with (self.home / "batches.lock").open("a") as lock:
-            deadline = time.monotonic() + LOCK_TIMEOUT
-            while True:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-                    break
-                except BlockingIOError:
-                    if time.monotonic() >= deadline:
-                        raise Error("Busy: another process is updating batches in this study. Try again") from None
-                    time.sleep(0.01)
-            yield
+    def _claim(self, *, wait):
+        """Become the one process on any machine that changes pools and stored copies.
+
+        The lock of this machine only decides between processes here. The claim is a
+        change of the study, so two machines cannot both make it.
+        """
+        claim = {**engine._identity(self.home), "id": secrets.token_hex(4),
+                 "since": time.strftime("%Y-%m-%d %H:%M:%S")}
+        deadline = time.monotonic() + (FINISH_TIMEOUT if wait else LOCK_TIMEOUT)
+        while other := self.state.take(claim):
+            if time.monotonic() >= deadline:
+                raise Error(f"Busy: {claimed(other)} is updating batches in this study since {other['since']} "
+                            f"by its clock. Nothing was changed. {takeover(other)}")
+            while time.monotonic() < deadline and self.state.claim() == other:
+                time.sleep(0.05)
+        self.state.records.fence = claim["id"]
+        return claim["id"]
 
     @contextmanager
     def lock(self, *, wait=False, only=None, confirmed=False):
         """Protect the set of batches across planning, registration and collection."""
-        with self._file_lock(wait=wait):
+        records = self.state.records
+        with records.files.lock("batches", timeout=LOCK_TIMEOUT, wait=wait):
             self.check_format()
-            self.state.records.require_current()
-            self._issues.clear()
-            for name in self.state.owners():
-                # A collector can die between moving the folder and saying so.
-                if (self.history / name).is_dir() and not self.path(name).exists():
-                    self.state.archive(name)
-            self.check_host(only=only, confirmed=confirmed)
-            for name, record in self.state.active().items():
-                if record.submitter and record.submitter["host"] == platform.node() and not submitting(record):
-                    self.state.update(name, submitter=None)  # Only this host can tell that it died.
-                for batch, info in record.batches.items():
-                    if not info.admitted and only in (None, name):
-                        self._recover_add(self.path(name), batch, info.number)
-            self.locked = True
+            records.require_current()
+            key = self._claim(wait=wait)
             try:
+                self._prepare(only, confirmed)
+                self.locked = True
                 yield
-            finally:
-                self.locked = False
+            except BaseException:
+                self._unclaim(key)  # Its own problems matter less than this one.
+                raise
+            if not self._unclaim(key):
+                raise Error("Someone confirmed that this process had stopped, while it still changed the pools. "
+                            "Look at praxic status before you continue")
+
+    def _unclaim(self, key):
+        self.locked, self.state.records.fence = False, None
+        try:
+            return self.state.give_back(key)
+        except (Error, OSError):
+            return False  # The next process here sees that we are done. Others need a person.
+
+    def _prepare(self, only, confirmed):
+        """Finish what an interrupted client left, and find out which pools we cannot use."""
+        self._issues.clear()
+        self._elsewhere.clear()
+        for name, owner in self.state.owners().items():
+            # A collector can die between moving the folder and saying so.
+            if (self.history / name).is_dir() and not self.path(name).exists():
+                self.state.archive(name)
+            elif not (confirmed and name == only):
+                try:
+                    self.check_host(name, owner)
+                except Error as exc:
+                    self._issues[self.path(name)] = str(exc)
+                    self._elsewhere.add(self.path(name))
+        for name, record in self.state.active().items():
+            if record.submitter and machine.here(record.submitter, self.home) and not submitting(record, self.home):
+                self.state.update(name, submitter=None)  # Only this host can tell that it died.
+            for batch, info in record.batches.items():
+                if not info.admitted and only in (None, name):
+                    self._recover_add(self.path(name), batch, info.number)
+
+    def busy_elsewhere(self):
+        """A process on another machine that changes pools now, or was lost while it did."""
+        claim = self.state.claim()
+        if not claim or machine.here(claim, self.home):
+            return None
+        return (f"{claimed(claim).capitalize()} is updating batches since {claim['since']} by its clock. "
+                f"Until it finishes, only the graph can change. {takeover(claim)}")
+
+    def take_over(self, key):
+        """A person says that the process with this claim is gone. Praxic itself cannot know."""
+        state = self.state
+        claim = state.claim()
+        if not claim or claim["id"] != key:
+            raise Error(f"No process holds the claim {key!r}" + (
+                f". Now {claimed(claim)} has {claim['id']}" if claim else ", so nothing is waiting for it"))
+        if machine.here(claim, self.home) and machine.running(claim) is not False:
+            raise Error(f"Cannot take over, because {claimed(claim)} is still running. Stop it or try again later")
+        if not state.give_back(key):
+            raise Error("That process has just finished. Try again")
+        return {"taken_over": key, "from": claim["host"], "pid": claim["pid"]}
+
+    def still_ours(self):
+        """Check right before changing files. The records check it with every change."""
+        self.state.records.check_fence()
 
     def _recover_add(self, pool, batch, number):
         """A client died while it gave this batch to the workers. Its complete manifest is there."""
@@ -150,9 +205,15 @@ class Batches:
 
     def register(self, batch, operations, *, owner=None):
         """List a new pool before its first worker or sbatch can start."""
-        with self.state.edit():
+        def work():
             self.state.add_pool(batch.name, owner=owner, jobs=None if owner else [])
             self.state.add_batch(batch.name, batch.name, 0, operations, admitted=True)
+
+        try:
+            self.state.records.repeat(work, self.state.edit)
+        except Conflict:
+            shutil.rmtree(batch)  # Nobody knows about it yet.
+            raise
 
     def progress(self):
         """Read published files only. A launcher may archive its batch as we look."""
@@ -165,7 +226,7 @@ class Batches:
             try:
                 parts = _parts(batch)
                 view = Pool(batch, parts[batch], parts.departed, record).resolve()
-                remote = view.owner and view.owner["host"] != platform.node()
+                remote = view.owner and not machine.here(view.owner, self.home)
                 active = view.running
                 pools[batch.name] = dict(_state(batch, parts), running=active)
                 if view.conflicts:
@@ -234,7 +295,7 @@ class Batches:
         if _state(pool, parts)["closed"]:
             raise Error(f"Pool {name} is closed. Use praxic submit for new work")
         record = self.state.active()[name]
-        if submitting(record):
+        if submitting(record, self.home):
             raise Error(f"Still submitting {name}. Retry add after submission")
         view = Pool(pool, parts[pool], parts.departed, record)
         poll([view], self.state)
@@ -338,7 +399,7 @@ class Batches:
     @contextmanager
     def submission(self, batch, bring_in):
         """Take this under the study lock. If this process dies, any client can take over."""
-        process, done = submitter()
+        process, done = submitter(self.home)
         self.state.update(batch.name, submitter=process)
         known = []
         try:
@@ -369,6 +430,7 @@ class Batches:
                     raise Error(f"{name} shares its workers. To stop the entire pool run praxic cancel {pool}")
             raise Error(f"There is no batch {name!r}")
         record = pools[name]
+        self.check_host(name, record.owner)
         try:
             manifest = engine.load(batch)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -462,7 +524,8 @@ class Batches:
                 self.deliver(name, keys)
             raise Error(". ".join([*notices, "No new work started"]))
         warnings = [f"Batch {name}: {warning}" for name, r in reports.items() for warning in r.get("warnings", [])]
-        warnings.extend(self._issues.values())
+        # A run elsewhere is no problem for work that it does not hold.
+        warnings.extend(issue for pool, issue in self._issues.items() if pool not in self._elsewhere)
         if operations is not None and (warning := self._unread_warning(set())):
             warnings.append(warning)
         return warnings
@@ -482,6 +545,7 @@ class Batches:
         """A crash during recursive removal must not leave a partial active batch."""
         retired = self.home / "discard" / secrets.token_hex(12)
         retired.parent.mkdir(exist_ok=True)
+        self.still_ours()
         batch.rename(retired)
         # The study lock also covers earlier, interrupted removals.
         for folder in retired.parent.iterdir():
@@ -523,7 +587,8 @@ class Batches:
         except (FileNotFoundError, ValueError):
             batches = {}
         told = slurm.announced(pool)
-        with self.state.edit():
+
+        def work():
             self.state.drop_pool(pool.name)  # It may have been archived before.
             self.state.add_pool(pool.name, owner=owner, jobs=None if owner else told.jobs,
                                 request=told.request, outcomes=told.outcomes)
@@ -534,7 +599,10 @@ class Batches:
                                      reserve=saved.get("reserved"))
                 if "report" in saved:
                     self.state.save_report(folder.name, saved["report"], ())
-        self.check_host(only=pool.name, confirmed=confirmed)
+
+        self.state.records.repeat(work, self.state.edit)
+        if not confirmed:
+            self.check_host(pool.name, owner)
 
     def _release_missing(self, pool):
         """Only explicit confirmation of this exact pool can release a missing directory."""
@@ -559,6 +627,7 @@ class Batches:
         kept.parent.mkdir(exist_ok=True)
         if kept.exists():
             kept = kept.with_name(f"{pool.name}-{secrets.token_hex(3)}")
+        self.still_ours()
         pool.rename(kept)
         return self._released(pool, f"Pool set aside. Its files are in {kept.relative_to(self.home.parent)}. If they "
                                     f"can be read again, move the folder back to .praxic/batches/{pool.name} "
@@ -567,7 +636,7 @@ class Batches:
     def _refuse_live(self, pool):
         """Confirmation never overrides a job or worker we can see. Return any queue error."""
         record = self.state.active()[pool.name]
-        if submitting(record):
+        if submitting(record, self.home):
             raise Error(f"Another process is still submitting {pool.name}. Retry afterwards")
         ids = set(record.jobs or ())
         queue = slurm.Scheduler(ids)
@@ -582,7 +651,7 @@ class Batches:
             raise Error(f"Pool {pool.name} still has active jobs: {', '.join(sorted(live))}")
         if queue.live.keys() - set().union(*queue.names.values()):
             raise Error(f"Cannot rule out active jobs for pool {pool.name}. Check squeue for job names")
-        if record.owner and engine._alive_here(record.owner):
+        if record.owner and engine._alive_here(record.owner, self.home):
             raise Error(f"Pool {pool.name} still has active work. The run with PID {record.owner['pid']} on "
                         f"{record.owner['host']} is still active. Stop it or retry later")
         if sign := engine.seen_alive(pool):
@@ -625,7 +694,7 @@ class Batches:
     def _collect(self, bring_in, batches, *, confirm_ended=False, automatic=False):
         records = self.state.active()
         for batch in batches:
-            if automatic and submitting(records[batch.name]):
+            if automatic and submitting(records[batch.name], self.home):
                 raise Error(f"Busy: another process is submitting batch {batch.name}. Try again")
         reports = {}
         try:
@@ -663,7 +732,7 @@ class Batches:
                     report["submitting"] = True
                 elif view.request and view.problem == view.unchecked:
                     slurm.add_submission_details(view.request, report)
-            except (Error, OSError, json.JSONDecodeError, sqlite3.OperationalError) as exc:
+            except (Error, OSError, json.JSONDecodeError) as exc:
                 raise self._interrupted(reports, exc, batch) from None
             if view.unknown:
                 report.setdefault("warnings", []).append(view.unknown)
@@ -741,9 +810,13 @@ class Batches:
 
     def acknowledge(self):
         """After the CLI printed its reports. Only what it printed counts, whatever was collected since."""
-        with self.state.edit() if self._delivered else nullcontext():
-            while self._delivered:
-                self._acknowledge(*self._delivered.pop())
+        def work():
+            for name, keys in self._delivered:
+                self._acknowledge(name, keys)
+
+        if self._delivered:
+            self.state.records.repeat(work, self.state.edit)
+            self._delivered.clear()
 
 
 def _problems(name, report):
@@ -821,7 +894,7 @@ def _operations(batch, manifest, results, active, pool, claim_names):
                 continue
             worker = engine._heartbeat(pool, batch / "claims" / claim, snapshot=True)
             if worker and not worker.get("left") and (
-                worker["host"] != platform.node() or engine._alive_here(worker)
+                not machine.here(worker, pool) or engine._alive_here(worker, pool)
             ):
                 claims.add(int(index))
     for index, name in enumerate(manifest["tasks"]):
@@ -928,8 +1001,8 @@ def _report(state, pool, batch, manifest, bring_in, running, release, claims):
     # Twins and their command finish together. Never bind a released
     # operation again, even if a later edit makes the old run fit better.
     pending = [n for n in manifest["order"] if n not in done]
-    # The graph, the failures and the released operations change in one step.
-    with state.edit():
+
+    def work():
         if done != set(manifest["order"]) - state.reserved(batch.name):
             raise Error("Busy: another process collected at the same time. Try again")
         report = bring_in(batch, {**manifest, "order": pending}, results)
@@ -965,3 +1038,6 @@ def _report(state, pool, batch, manifest, bring_in, running, release, claims):
         if running and release and (released := _released(report) - done):
             state.save_report(batch.name, report, released)
         return report
+
+    # The graph, the failures and the released operations change in one step.
+    return state.records.repeat(work, state.edit)

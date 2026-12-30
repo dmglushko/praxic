@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
+import secrets
 import tempfile
 import time
 from functools import wraps
@@ -16,6 +16,10 @@ _ARGUMENT = 128 * 1024 - 1  # the longest argument Linux accepts
 
 class Error(ValueError):
     """Something the caller can fix. The message says what."""
+
+
+class Conflict(Error):
+    """Someone else changed the study first. Nothing was written, so trying again is safe."""
 
 
 def report_read_errors(query):
@@ -120,20 +124,22 @@ class Blobs:
 
 
 class Digests:
-    """Remembers the digests of files that did not change since. Only a cache, safe to delete."""
+    """Remembers the digests of files that did not change since. Only a cache, safe to delete.
 
-    def __init__(self, path, *, create=True, read_only=False):
-        self.memory = {}
+    One file that is replaced as a whole, so writers on two machines can at worst forget something.
+    """
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.memory = None
         self.pending = {}
-        self.db = None
+
+    def _read(self):
         try:
-            mode = "ro" if read_only else "rwc" if create else "rw"
-            self.db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=" + mode,
-                                      uri=True, timeout=1, isolation_level=None)
-            if create:
-                self.db.execute("CREATE TABLE IF NOT EXISTS seen (path TEXT PRIMARY KEY, stamp TEXT, digest TEXT)")
-        except sqlite3.Error:  # nobody may write here
-            self.db = None
+            known = json.loads(self.path.read_bytes())
+            return {k: (str(stamp), str(value)) for k, (stamp, value) in known.items()}
+        except (OSError, ValueError, TypeError, AttributeError):
+            return {}
 
     def of(self, path):
         """The digest of the present bytes, or None if there is no file."""
@@ -141,32 +147,26 @@ class Digests:
             stat = path.stat()
         except FileNotFoundError:
             return None
+        if self.memory is None:
+            self.memory = self._read()
         key, stamp = str(path), f"{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
         if (known := self.memory.get(key)) and known[0] == stamp:
-            return known[1]
-        if (known := self._ask("SELECT stamp, digest FROM seen WHERE path = ?", key)) and known[0] == stamp:
-            self.memory[key] = known
             return known[1]
         now = time.time()
         value = hash_file(path)
         # A second edit within the clock's resolution would keep the same stamp.
         if now - stat.st_mtime > 2 and now - stat.st_ctime > 2:
-            self.memory[key] = stamp, value
-            self.pending[key] = stamp, value
+            self.memory[key] = self.pending[key] = stamp, value
         return value
 
     def save(self):
         """Only batch creation writes the cache, even on a writable copy of a study."""
-        for key, (stamp, value) in self.pending.items():
-            self._ask("INSERT OR REPLACE INTO seen VALUES (?, ?, ?)", key, stamp, value)
-        self.pending.clear()
-
-    def _ask(self, sql, *args):
+        if not self.pending:
+            return
+        temp = self.path.with_name(f".{self.path.name}-{secrets.token_hex(4)}")
         try:
-            return self.db and self.db.execute(sql, args).fetchone()
-        except sqlite3.Error:
-            return None
-
-    def close(self):
-        if self.db:
-            self.db.close()
+            temp.write_text(json.dumps({**self._read(), **self.pending}))
+            os.replace(temp, self.path)
+        except OSError:  # nobody may write here
+            temp.unlink(missing_ok=True)
+        self.pending.clear()

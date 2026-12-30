@@ -153,7 +153,7 @@ class Study(Graph):
         "edit", "close", "file", "value", "claim", "template", "use", "clone",
         "ignore", "depend", "inherit", "map", "judge", "confirm", "withdraw", "restore",
         "remove", "remove_template", "plan", "run", "submit", "add", "close_pool",
-        "collect", "cancel",
+        "collect", "cancel", "take_over",
         "status", "check", "trace", "affects", "compare", "assumptions", "show",
         "listing", "table", "names", "operations", "templates", "template_spec", "read", "path",
         "save", "import_study", "verify", "drop", "clean", "lean_export", "lean_check",
@@ -166,7 +166,6 @@ class Study(Graph):
     def _check_edit(self):
         if not self.batches.locked:
             self.batches.check_format()
-            self.batches.check_host()
 
     # Execute ----------------------------------------------------------------
 
@@ -464,37 +463,45 @@ class Study(Graph):
             if not isinstance(given, str) or not given.strip():
                 raise Error(f"A judgment needs the {label}")
         evidence = [evidence] if isinstance(evidence, str) else list(evidence)
-        name = f"judge:{claim}"
-        with self.edit():
-            if text is not None or self._find(claim) is None:
-                self.claim(claim, text, lean=lean)
-            row = self.data(claim)
-            if row["kind"] != "claim":
-                raise Error(f"{claim!r} is a {row['kind']}, not a claim")
-            why = self.value(f"{claim}.reasoning", reasoning)
-            old = self.producer(claim)
-            prev = self.records.ops.get(name)
-            before = old and self.run_of(claim)
-            inputs = {"reasoning": why}
-            for item in self._targets(evidence):
-                # A leading colon cannot occur in a data name.
-                inputs[":evidence" if item == "reasoning" else item] = item
-            outputs = {"claim": claim}
-            op = self._connect(name, "judgment", inputs, outputs)
-            if prev is None or prev["inputs"] != inputs or prev["outputs"] != outputs:
-                self._require_acyclic([claim])
+        before, op = self._declare_judgment(claim, text, reasoning, evidence, lean)
         # Declared separately. If evidence must run first, that run now treats
         # it as evidence and does not rely on the claim.
-        with self.edit():
-            same = (
-                before
-                and before["facts"].get("who") == who
-                and before["inputs"].keys() == op["inputs"].keys()
-                and before["inputs"]["reasoning"] == digest(reasoning)
-            )
-            if not same:
-                self._record_judgment(self._operation(name), claim, who)
+        same = (
+            before
+            and before["facts"].get("who") == who
+            and before["inputs"].keys() == op["inputs"].keys()
+            and before["inputs"]["reasoning"] == digest(reasoning)
+        )
+        if not same:
+            self._judge_now(op["name"], claim, who)
         return {"claim": claim, "evidence_kept_exact": sorted(self._own_evidence(claim)), **self._outcome(claim)}
+
+    @change
+    def _judge_now(self, name, claim, who):
+        self._record_judgment(self._operation(name), claim, who)
+
+    @change
+    def _declare_judgment(self, claim, text, reasoning, evidence, lean):
+        """The run that supported the claim before, and the operation now."""
+        name = f"judge:{claim}"
+        if text is not None or self._find(claim) is None:
+            self.claim(claim, text, lean=lean)
+        row = self.data(claim)
+        if row["kind"] != "claim":
+            raise Error(f"{claim!r} is a {row['kind']}, not a claim")
+        why = self.value(f"{claim}.reasoning", reasoning)
+        old = self.producer(claim)
+        prev = self.records.ops.get(name)
+        before = old and self.run_of(claim)
+        inputs = {"reasoning": why}
+        for item in self._targets(evidence):
+            # A leading colon cannot occur in a data name.
+            inputs[":evidence" if item == "reasoning" else item] = item
+        outputs = {"claim": claim}
+        op = self._connect(name, "judgment", inputs, outputs)
+        if prev is None or prev["inputs"] != inputs or prev["outputs"] != outputs:
+            self._require_acyclic([claim])
+        return before, op
 
     def _own_evidence(self, claim):
         """Results that a claim would speak for if they were not evidence for it."""
@@ -696,11 +703,14 @@ class Study(Graph):
     def _plan_and_reuse(self, *targets, fresh=False):
         """Make a plan and point results at the runs it found, all for one state of the graph."""
         plan, loads = self._plan(*targets, fresh=fresh), self.records.loads
-        with self.edit():
-            if self.records.loads != loads:  # someone changed it since, perhaps a claim that allowed a run
-                plan = self._plan(*targets, fresh=fresh)
-            for name, (run, because) in plan["reused"].items():
-                self.bind(name, run, because)
+        return self._reuse(plan, loads, targets, fresh)
+
+    @change
+    def _reuse(self, plan, loads, targets, fresh):
+        if self.records.loads != loads:  # someone changed it since, perhaps a claim that allowed a run
+            plan = self._plan(*targets, fresh=fresh)
+        for name, (run, because) in plan["reused"].items():
+            self.bind(name, run, because)
         return plan
 
     def _needed(self, order, goals, settled, restore):
@@ -980,29 +990,35 @@ class Study(Graph):
             raise Error("Name the results to add")
         root, parts, capacity = self.batches.open_pool(pool)
         partition = parts[root].get("partition")
-        with self.edit():
-            goals = self._goals(targets)
-            upstream = {op["name"] for key in self._upstream(goals) if (op := self.producer(key))}
-            requested = {self.producer(key)["name"] for key in goals}
-            plan = self._plan_and_reuse(*targets, fresh=fresh)
-            commands = self._tasks(plan)
-            tasks, _, twins = commands
-            names = [op["name"] for op in plan["run"]]
-            report = {"pool": pool, "batch": None, "operations": names,
-                      "reused": sorted(plan["reused"]), "unchanged": plan["unchanged"]}
-            self._warn_gpu_reuse(report, partition, (k for k in plan["goals"] if k in plan["available"]))
-            if queued := self.batches.check_add(root, parts, upstream, requested, tasks, twins):
-                return {**report, "batch": queued, "state": "already queued"}
-            self._restore_inputs(targets)
-            if not names:
-                return {**report, "state": "current"}
-            engine.check_fit(tasks, capacity)
+        report, plan, commands = self._plan_addition(root, parts, capacity, partition, targets, fresh)
+        if commands is None:
+            return report
         number = parts.next_slot
         folder = engine.addition(root, number)
         self.batches.stage(folder)
         self._write_batch(plan, commands, partition, folder=folder, addition=True)
-        self.batches.add(root, folder, number, names)
+        self.batches.add(root, folder, number, report["operations"])
         return {**report, "batch": folder.name, "state": "added"}
+
+    @change
+    def _plan_addition(self, root, parts, capacity, partition, targets, fresh):
+        goals = self._goals(targets)
+        upstream = {op["name"] for key in self._upstream(goals) if (op := self.producer(key))}
+        requested = {self.producer(key)["name"] for key in goals}
+        plan = self._plan_and_reuse(*targets, fresh=fresh)
+        commands = self._tasks(plan)
+        tasks, _, twins = commands
+        names = [op["name"] for op in plan["run"]]
+        report = {"pool": root.name, "batch": None, "operations": names,
+                  "reused": sorted(plan["reused"]), "unchanged": plan["unchanged"]}
+        self._warn_gpu_reuse(report, partition, (k for k in plan["goals"] if k in plan["available"]))
+        if queued := self.batches.check_add(root, parts, upstream, requested, tasks, twins):
+            return {**report, "batch": queued, "state": "already queued"}, plan, None
+        self._restore_inputs(targets)
+        if not names:
+            return {**report, "state": "current"}, plan, None
+        engine.check_fit(tasks, capacity)
+        return report, plan, commands
 
     def _warn_gpu_reuse(self, report, partition, names):
         """A queue choice cannot tell us whether two measurements are comparable."""
@@ -1142,7 +1158,6 @@ class Study(Graph):
         check_name(prefix)
         if self.read_only:
             raise Error("This study was opened read-only")
-        self.batches.check_host()
         source = Path(folder) if Path(folder).is_absolute() else self.root / folder
         with Study(source, read_only=True) as other, other.looking():
             if other.root == self.root:
@@ -1155,14 +1170,21 @@ class Study(Graph):
             copies = {r["content"] for r in rows if r["content"]}
             for run in runs.values():
                 copies |= {split(k)[0] for k in (*run["inputs"].values(), *run["outputs"].values())}
-            for key in copies:
-                if not self.blobs.has(key):
-                    if not other.blobs.has(key):
-                        lacking.add(key)
-                    elif self.blobs.put_file(other.blobs.path(key)) != key:
-                        raise Error(f"A stored copy in {other.root} is damaged. Run praxic verify there")
-            with self.edit():
-                names = self._import_graph(other, prefix, rows, runs)
+
+            def copy():
+                for key in copies:
+                    if not self.blobs.has(key):
+                        if not other.blobs.has(key):
+                            lacking.add(key)
+                        elif self.blobs.put_file(other.blobs.path(key)) != key:
+                            raise Error(f"A stored copy in {other.root} is damaged. Run praxic verify there")
+
+            def work():
+                copy()  # Nobody deletes copies during an edit, but perhaps someone did just before.
+                return self._import_graph(other, prefix, rows, runs)
+
+            copy()  # This can take long, and an edit makes others wait.
+            names = self.records.repeat(work, self.edit)
         old = [n for n in self.names() if n.startswith(f"{prefix}/") and n not in names]
         return {"imported": prefix, "data": len(names), "copies_missing_there": len(lacking),
                 "no_longer_there": sorted(old)}
@@ -1549,6 +1571,8 @@ class Study(Graph):
         steps = [f"praxic collect {name}" for name in self.batches.unreported()]
         remote = {name: info["remote_host"] for name, info in pools.items() if "remote_host" in info}
         warnings = [warning for info in pools.values() for warning in info.get("worker_conflicts", ())]
+        if claim := self.batches.busy_elsewhere():
+            warnings.append(claim)
         if remote:
             warnings.append(f"Remote progress of {', '.join(remote)} may lag. Delayed files or a recent worker "
                             "exit can make queued and running counts inaccurate. Verify on the host running the pool.")
@@ -1689,6 +1713,11 @@ class Study(Graph):
     def drop(self, *names):
         """Delete the bytes of results. Their place in the graph and their digests stay."""
         self._no_batches("Collect")
+        return {"dropped": list(names), "bytes": self._delete(map(self.blobs.path, self._droppable(names)))}
+
+    @change
+    def _droppable(self, names):
+        """Digests that only these results need. Until we are done, nobody can start to use them."""
         keys, doomed = {}, set()
         for name in names:
             row = self.data(name)
@@ -1704,28 +1733,44 @@ class Study(Graph):
                     f"{keys[key]!r} and {row['name']!r} have equal bytes and share one stored copy. "
                     "Nothing was deleted. Drop them together, if both are results"
                 )
-        size = 0
-        for path in map(self.blobs.path, keys):
-            size += path.stat().st_size if path.exists() else 0
-            path.unlink(missing_ok=True)
-        return {"dropped": list(names), "bytes": size}
+        self.batches.state.deleting()
+        return keys
 
     @_batch_change
     def clean(self):
         """Forget runs that no result comes from, and copies that no run or data mentions."""
         self._no_batches("Collect or cancel")
-        with self.edit():
-            runs = self.records.drop_unused_runs()
-            keep = {r["content"] for r in self.records.data.values() if r["content"]}
-            for name in self.names():
-                if run := self.run_of(name):
-                    keep |= {split(k)[0] for k in (*run["inputs"].values(), *run["outputs"].values())}
-            freed = 0
-            for path in self.blobs.directory.glob("*"):
-                if path.name not in keep and not _being_written(path):
-                    freed += path.stat().st_size
-                    path.unlink()
-        return {"runs": runs, "bytes": freed}
+        runs, keep = self._forget_runs()
+        return {"runs": runs, "bytes": self._delete(
+            path for path in self.blobs.directory.glob("*") if path.name not in keep and not _being_written(path))}
+
+    @change
+    def _forget_runs(self):
+        """How many there were, and the digests still needed. Until we are done, nobody can start to use others."""
+        runs = self.records.drop_unused_runs()
+        keep = {r["content"] for r in self.records.data.values() if r["content"]}
+        for name in self.names():
+            if run := self.run_of(name):
+                keep |= {split(k)[0] for k in (*run["inputs"].values(), *run["outputs"].values())}
+        self.batches.state.deleting()
+        return runs, keep
+
+    def _delete(self, paths):
+        """Only after ``deleting``. Returns the size."""
+        freed = 0
+        for path in paths:
+            self.batches.still_ours()
+            freed += path.stat().st_size if path.exists() else 0
+            path.unlink(missing_ok=True)
+        return freed
+
+    def take_over(self, claim):
+        """Say that you verified that the process with this claim has stopped or that its machine is gone.
+
+        Praxic names the claim when it refuses a change because of it. Another process
+        can then change pools and stored copies again.
+        """
+        return self.batches.take_over(claim)
 
 
 def _being_written(path):

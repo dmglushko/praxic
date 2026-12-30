@@ -1,4 +1,6 @@
 import json
+import shutil
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -101,7 +103,17 @@ def own(study, batch, owner=None):
 
 
 def downgrade(study, version):
-    """As an earlier Praxic left it."""
-    for table in ("failure", "reservation", "batch", "pool"):
-        study.records.db.execute(f"DROP TABLE {table}")
-    study.records.db.execute(f"PRAGMA user_version = {version}")
+    """As an earlier Praxic left it, in one database file."""
+    study.records.refresh()
+    home = study.home
+    path = home / "study.db"
+    path.write_bytes(study.records.db.serialize())
+    old = sqlite3.connect(path)
+    for table in ("claim", *(("failure", "reservation", "batch", "pool") if version < 11 else ())):
+        old.execute(f"DROP TABLE {table}")
+    old.execute(f"PRAGMA user_version = {version}")
+    old.commit()
+    old.close()
+    shutil.rmtree(home / "changes")
+    study.records._open()
+    study.records._finished = False

@@ -314,12 +314,15 @@ def check(study, folder, *, proves=None):
     theorems = [t for t in theorems if t["name"] not in unfinished]
     facts = {"lean": version, "project": _relative(study, folder),
              "seconds": round(time.monotonic() - start, 3)}
-    with study.edit():
+
+    def work():
         if spec and _render(study, spec, folder) != (texts[MODULE].decode(), names):
             raise Error("Something that the proofs use changed during the check. Try again")
         record = _Recorder(study, folder, sources, texts, imports, names, known, proves, facts)
         done = {t["name"]: record.theorem(t) for t in _lemmas_first(theorems, known)}
-        gone = record.forget(before, done)
+        return done, record.forget(before, done)
+
+    done, gone = study.records.repeat(work, study.edit)
     return {"proved": done, **({"unfinished": unfinished} if unfinished else {}),
             **({"gone": gone} if gone else {})}
 

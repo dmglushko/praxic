@@ -63,35 +63,38 @@ class Graph:
     def __init__(self, root, *, create=False, read_only=False):
         self.root = Path(root).resolve()
         self.home = self.root / ".praxic"
-        path = self.home / "study.db"
         if create and read_only:
             raise Error("Cannot create a read-only study")
         if create:
             self.home.mkdir(parents=True, exist_ok=True)
-        elif not path.exists():
+        elif not any((self.home / name).exists() for name in ("changes", "study.db")):
             raise Error(f"No study in {self.root}. Create one with: praxic init")
         self.blobs = Blobs(self.home / "blobs")
-        self.records = Records(path, read_only=read_only)
+        self.records = Records(self.home, create=create, read_only=read_only)
         self.read_only = read_only
         self.looking = self.records.looking
-        self.digests = Digests(self.home / "digests.db", create=create, read_only=read_only)
+        self.digests = Digests(self.home / "digests.json")
         self._specs = {}  # {command: the same, parsed}
 
     @contextmanager
     def edit(self, *, pretend=False):
+        """Keep all changes in the block, or none.
+
+        If another machine changes the study before the block ends, this raises
+        ``Conflict`` and saves nothing. Then run the block again.
+        """
         if self.read_only:
             raise Error("This study was opened read-only")
         if not self.records.db.in_transaction:
             self._check_edit()
-        with self.records.edit(pretend=pretend):
+        with self.records.edit(pretend=pretend, ask=True):
             yield
 
     def _check_edit(self):
-        """Study refuses edits here that could collide with another host."""
+        """Study refuses edits here while an older version still has work."""
 
     def close(self):
-        self.records.db.close()
-        self.digests.close()
+        self.records.close()
 
     def __enter__(self):
         return self
@@ -147,6 +150,7 @@ class Graph:
     def templates(self):
         return [n.removeprefix(TEMPLATE) for n, r in self.records.data.items() if r["kind"] == "template"]
 
+    @change
     def _put(self, name, kind, **fields):
         """Declare data, or change what is declared under the same name."""
         check_name(name)
@@ -155,17 +159,16 @@ class Graph:
             fields["content"] = None
         elif "content" in fields:
             fields["path"] = None
-        with self.edit():
-            old = self._find(name)
-            if old is None:
-                if name in self.records.ops:
-                    raise Error(f"{name!r} is already an operation")
-            elif old["kind"] != kind:
-                raise Error(f"{name!r} is already a {old['kind']}")
-            elif kind != "claim" and self.producer(name):
-                raise Error(f"{name!r} is produced by an operation")
-            if old is None or any(old[k] != v for k, v in fields.items()):
-                self.records.put_data(name, kind=kind, **fields)
+        old = self._find(name)
+        if old is None:
+            if name in self.records.ops:
+                raise Error(f"{name!r} is already an operation")
+        elif old["kind"] != kind:
+            raise Error(f"{name!r} is already a {old['kind']}")
+        elif kind != "claim" and self.producer(name):
+            raise Error(f"{name!r} is produced by an operation")
+        if old is None or any(old[k] != v for k, v in fields.items()):
+            self.records.put_data(name, kind=kind, **fields)
         return name
 
     def file(self, name, path=None, *, about=None):
@@ -209,13 +212,13 @@ class Graph:
         check_name(name)
         return self._put(name, "claim", content=self.blobs.put(text), lean=lean, about=about)
 
+    @change
     def withdraw(self, name, reason):
         if not reason or not reason.strip():
             raise Error("Say why you withdraw it")
-        with self.edit():
-            self.data(name)
-            affected = self.affects(name)  # before the claims it carries stop counting
-            self.records.put_data(name, withdrawn=reason)
+        self.data(name)
+        affected = self.affects(name)  # before the claims it carries stop counting
+        self.records.put_data(name, withdrawn=reason)
         return affected
 
     @change
@@ -322,13 +325,13 @@ class Graph:
             raise Error("Only a claim is made for something. Name it, or leave out what is given")
         return self._say(1, input, because, given, template, operation, outputs, preview=preview)
 
+    @change
     def inherit(self, input, *, operation, outputs=None):
         """Forget what an operation says about an input. Its template counts again."""
-        with self.edit():
-            _, _, made = self._place(input, None, operation, outputs)
-            for one in self.records.rules_of(operation):
-                if one["input"] == input and one["output"] in made:
-                    self.records.drop_rule(one["id"])
+        _, _, made = self._place(input, None, operation, outputs)
+        for one in self.records.rules_of(operation):
+            if one["input"] == input and one["output"] in made:
+                self.records.drop_rule(one["id"])
         return self.map(operation=operation)
 
     def _place(self, input, template, operation, outputs):
@@ -359,33 +362,33 @@ class Graph:
         outputs, because = self._write(depends, input, because, given, template, operation, outputs)
         return {"depends": bool(depends), **self._effect(input, because, template, operation, outputs)}
 
+    @change
     def _write(self, depends, input, because, given, template, operation, outputs, *, marked=False):
         """Write a rule for each output, with what the claim is made for as it is now."""
-        with self.edit():
-            spec, op, outputs = self._place(input, template, operation, outputs)
-            because = because and self._result(because)
-            claim = because and self.data(because)
-            if claim and claim["kind"] != "claim":
-                raise Error(f"{because!r} is a {claim['kind']}. Only a claim can be the reason")
-            if not depends and not claim:
-                raise Error("Say because of which claim")
-            given = self._given(given, input, depends, spec, op) if claim else {}
-            owner = operation or TEMPLATE + template
-            for output in outputs:
-                rule, same = {"depends": depends, "claim": because, "given": given}, None
-                for one in self.records.rules_of(owner):
-                    if (one["output"], one["input"]) != (output, input):
-                        continue
-                    if all(one[k] == v for k, v in rule.items()):
-                        same = one
-                    elif claim is None or one["claim"] is None or one["depends"] != depends:
-                        self.records.drop_rule(one["id"])
-                if same:
-                    # Saying it again, as a script does, is not a new look at the claim.
-                    self.records.put_rule(id=same["id"], marked=min(same["marked"], marked))
-                elif claim or op:
-                    self.records.put_rule(owner=owner, output=output, input=input, **rule, marked=int(marked),
-                                          pinned=self._pins(owner, given) if claim else {})
+        spec, op, outputs = self._place(input, template, operation, outputs)
+        because = because and self._result(because)
+        claim = because and self.data(because)
+        if claim and claim["kind"] != "claim":
+            raise Error(f"{because!r} is a {claim['kind']}. Only a claim can be the reason")
+        if not depends and not claim:
+            raise Error("Say because of which claim")
+        given = self._given(given, input, depends, spec, op) if claim else {}
+        owner = operation or TEMPLATE + template
+        for output in outputs:
+            rule, same = {"depends": depends, "claim": because, "given": given}, None
+            for one in self.records.rules_of(owner):
+                if (one["output"], one["input"]) != (output, input):
+                    continue
+                if all(one[k] == v for k, v in rule.items()):
+                    same = one
+                elif claim is None or one["claim"] is None or one["depends"] != depends:
+                    self.records.drop_rule(one["id"])
+            if same:
+                # Saying it again, as a script does, is not a new look at the claim.
+                self.records.put_rule(id=same["id"], marked=min(same["marked"], marked))
+            elif claim or op:
+                self.records.put_rule(owner=owner, output=output, input=input, **rule, marked=int(marked),
+                                      pinned=self._pins(owner, given) if claim else {})
         return outputs, because
 
     def _pins(self, owner, given):
@@ -524,46 +527,45 @@ class Graph:
         """Allow no new operations. It disappears when no operation uses it any more."""
         spec = {k: v for k, v in self.template_spec(name).items() if k not in ("name", "about")}
         users = [op["name"] for op in self.operations("execute") if op["does"] == TEMPLATE + name]
-        with self.edit():
-            self.records.put_data(TEMPLATE + name, command=json.dumps({**spec, "deleted": True}))
-            self._sweep_templates([TEMPLATE + name])
+        self.records.put_data(TEMPLATE + name, command=json.dumps({**spec, "deleted": True}))
+        self._sweep_templates([TEMPLATE + name])
         return {"template": name, "kept_for": users}
 
+    @change
     def remove(self, name, *, cascade=False):
         """Remove data or an operation. Everything that needs it must go too."""
-        with self.edit():
-            records, doomed, todo = self.records, {}, [name]
-            if self._find(name) is None:
-                self._operation(name)
-            while todo:
-                if (key := todo.pop()) in doomed:
-                    continue
-                if row := records.data.get(key):
-                    doomed[key] = row["kind"]
-                    maker = records.makers.get(key)
-                    todo += [*records.users.get(key, ()), *(maker[:1] if maker else ())]
-                else:
-                    doomed[key] = "operation"
-                    # Claims outlive their judgment or proof and become assumptions.
-                    todo += [d for d in records.ops[key]["outputs"].values() if records.data[d]["kind"] != "claim"]
-            reasons = [r for r in records.rules.values() if r["claim"] in doomed and r["owner"] not in doomed]
-            if reasons and not cascade:
-                raise Error(f"{name!r} is a reason in the map of {reasons[0]['owner'].removeprefix(TEMPLATE)!r}")
-            if len(doomed) > 1 and not cascade:
-                raise Error(f"This also removes {', '.join(sorted(n for n in doomed if n != name))}")
-            for one in reasons:
-                if one["owner"] in records.ops:
-                    # Without its claim an operation's own statement still replaces the template's.
-                    records.put_rule(id=one["id"], depends=1, claim=None, given={}, pinned={})
-                else:
-                    records.drop_rule(one["id"])
-            gone = [k for k, kind in doomed.items() if kind == "operation"]
-            used = {records.ops[key]["does"] for key in gone}
-            for key in gone:
-                self._drop_op(key)
-            for key in [k for k, kind in doomed.items() if kind != "operation"]:
-                records.drop_data(key)
-            self._sweep_templates(used)
+        records, doomed, todo = self.records, {}, [name]
+        if self._find(name) is None:
+            self._operation(name)
+        while todo:
+            if (key := todo.pop()) in doomed:
+                continue
+            if row := records.data.get(key):
+                doomed[key] = row["kind"]
+                maker = records.makers.get(key)
+                todo += [*records.users.get(key, ()), *(maker[:1] if maker else ())]
+            else:
+                doomed[key] = "operation"
+                # Claims outlive their judgment or proof and become assumptions.
+                todo += [d for d in records.ops[key]["outputs"].values() if records.data[d]["kind"] != "claim"]
+        reasons = [r for r in records.rules.values() if r["claim"] in doomed and r["owner"] not in doomed]
+        if reasons and not cascade:
+            raise Error(f"{name!r} is a reason in the map of {reasons[0]['owner'].removeprefix(TEMPLATE)!r}")
+        if len(doomed) > 1 and not cascade:
+            raise Error(f"This also removes {', '.join(sorted(n for n in doomed if n != name))}")
+        for one in reasons:
+            if one["owner"] in records.ops:
+                # Without its claim an operation's own statement still replaces the template's.
+                records.put_rule(id=one["id"], depends=1, claim=None, given={}, pinned={})
+            else:
+                records.drop_rule(one["id"])
+        gone = [k for k, kind in doomed.items() if kind == "operation"]
+        used = {records.ops[key]["does"] for key in gone}
+        for key in gone:
+            self._drop_op(key)
+        for key in [k for k, kind in doomed.items() if kind != "operation"]:
+            records.drop_data(key)
+        self._sweep_templates(used)
         return sorted(doomed)
 
     # Walking the graph -------------------------------------------------------

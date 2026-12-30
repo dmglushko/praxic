@@ -46,7 +46,7 @@ class Lifecycle(SlurmCase):
             with self.assertRaisesRegex(Error, host):
                 s.collect(pool)
             for action in (s.collect, s.run, s.submit, lambda: s.add(pool, "o1"),
-                           lambda: s.close_pool(pool), lambda: s.cancel(pool), lambda: s.value("v", 1)):
+                           lambda: s.close_pool(pool), lambda: s.cancel(pool)):
                 with self.subTest(action=action), self.assertRaisesRegex(Error, host):
                     action()
             status = s.status()
@@ -68,11 +68,8 @@ class Lifecycle(SlurmCase):
 
         def watch(*args, **kwargs):
             add(*args, **kwargs)
-            self.study.records.db.commit()
-            with mock.patch.object(engine.platform, "node", return_value="second-host"):
-                with open_study(self.root, read_only=True) as reader:
-                    listed.extend(p.get("remote_host") for p in reader.status()["pools"].values())
-            self.study.records.db.execute("BEGIN IMMEDIATE")
+            batch, = self.study.batches.active()  # what the change that makes the pool visible will say
+            listed.append(self.study.batches.state.active()[batch.name].owner["host"])
 
         with mock.patch.object(self.study.batches.state, "add_batch", watch):
             self.study.run()
@@ -134,13 +131,11 @@ class Lifecycle(SlurmCase):
         beat = batch / "workers" / worker["id"]
         beat.write_text(json.dumps(worker))
         (batch / "claims/1.1").write_text(json.dumps(worker))
-        s.digests.close()
-        (s.home / "digests.db").unlink()
         cli = self.start("status")
         out, err = cli.communicate(timeout=10)
         self.assertEqual(cli.returncode, 0, err)
         status = json.loads(out)
-        self.assertFalse((s.home / "digests.db").exists())
+        self.assertFalse((s.home / "digests.json").exists())
         self.assertEqual(status["pools"][batch.name]["remote_host"], "compute")
         self.assertEqual(status["operations"][batch.name],
                          {"w0": "finished", "w1": "running", "w2": "queued"})

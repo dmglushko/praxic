@@ -1,11 +1,11 @@
 """One decision per published worker slot, for readers, controllers and peers."""
 
 import os
-import platform
 import secrets
 from collections import defaultdict
 from typing import NamedTuple
 
+from .. import machine
 from ..store import Error
 from . import engine, slurm
 from .state import Record
@@ -74,7 +74,7 @@ class Pool:
         self.known = record.jobs is not None
         self.request = record.request or {}
         self.saved = record.outcomes
-        self.submitting = submitting(record)
+        self.submitting = submitting(record, batch)
         self.pending = None
         if self.request and "refused" not in self.request and self.request["slot"] == len(self.ids):
             self.pending = slurm.job_name(batch, len(self.ids))
@@ -107,7 +107,7 @@ class Pool:
             if info.get("left") is True:
                 left = info.get("reason", "ended")
                 continue
-            if info.get("host") != platform.node():
+            if not machine.here(info, self.batch):
                 present = True
                 continue
             try:
@@ -233,17 +233,17 @@ class Pool:
 _SUBMISSIONS = set()  # of this process
 
 
-def submitter():
+def submitter(place):
     """Who calls sbatch for a pool. ``done`` says that this submission is over."""
-    process = {**engine._identity(), "id": secrets.token_hex(8)}
+    process = {**engine._identity(place), "id": secrets.token_hex(8)}
     _SUBMISSIONS.add(process["id"])
     return process, lambda: _SUBMISSIONS.discard(process["id"])
 
 
-def submitting(record):
+def submitting(record, place):
     """Whether a process here still calls sbatch. Once it stops, nobody else continues for it."""
     process = record.submitter
-    if not process or process["host"] != platform.node():
+    if not process or not machine.here(process, place):
         return False
     if process["pid"] == os.getpid() and engine._running(process):
         return process["id"] in _SUBMISSIONS  # we may have failed to take our name out of the database

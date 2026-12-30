@@ -257,7 +257,8 @@ class Selection(AccessCase):
     def test_queries_never_create_a_missing_cache_or_update_an_existing_one(self):
         self.solver(threads=(4,))
         self.study.run()
-        cache = self.study.home / "digests.db"
+        cache = self.study.home / "digests.json"
+        cache.write_text("{}")
         before = cache.read_bytes()
         later = praxic.store.time.time() + 60
         with mock.patch.object(praxic.store.time, "time", lambda: later):
