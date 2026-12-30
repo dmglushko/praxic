@@ -745,3 +745,125 @@ installed `7c4bc26`. Times below are approximate seconds since opening the guide
 | 30 Dec, sample geometry judge | Wanted to distinguish a declared extra input from a program actually run. | Verified 24 items and eight exports. Traces separated CAD replay from the mesh build. Inspected the actual script and source archive. |
 | 30 Dec, metal cause judge | Expected relative sources, profiles and archived flights to remain identifiable. | Verified 507 current items, 358 copies and 17 exports. Traces exposed archived files as external assumptions. |
 | 30 Dec, sample geometry judge | A fresh plan without targets failed despite optional names in help. Naming two results refreshed their producers only. | A new private graph reproduced the eight-step plan. Clarified required names and scope in help. |
+
+### Simulation and replay
+
+| Date and role | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 30 Dec, validation worker | Expected invalid inputs to stay readable beside primary data in a CPU-only run. | Five commands finished. The plan separated the ports and an assertion confirmed the deliberate invalid case. |
+| 30 Dec, validation worker | Needed independently readable evidence without rerunning. | Verified 86 files, 102 current items and 16 exports. Traces and separate assertions agreed. |
+| 30 Dec, reference worker | Adding a port to an unrun review produced the same protection as editing a used template. | Removed only the never-run review before declaring it again. Keep new names if results or dependents matter. |
+| 30 Dec, validation worker | Needed tighter checks without losing the first reductions. | Cloned with whole folder substitutions. Three steps ran with all original fixtures still available. |
+| 30 Dec, validation worker | Expected the new reductions to trace the revised code and keep the original numbers. | All 15 files matched both versions. Verified 88 copies and 119 current items. |
+| 30 Dec, candidate worker | Needed full review ancestry while a parser was still building. | Trace included builds, checkpoints, failed checks imported as text, the contract and predictions. Status separated running and queued work. |
+| 30 Dec, comparison worker | Wanted exact producer bytes in an audit without opening a live study. | Combined trace for ancestry with show for output hashes and execution status. |
+| 30 Dec, candidate worker | Expected a list of steps and a mapping in the producer field. Steps were keyed by data name and the producer was a string. | Iterated the keys and attached show records to the overnight export. |
+| 30 Dec, independent simulation worker | A wrapper assumed a folder had the same prefix as a single input and tried to copy it into itself. | The work file map located the collision. Changed the private destination and requested only the failed build. |
+| 30 Dec, candidate worker | Expected a real reader to consume all ten world files on one CPU. | Built from source and read 1,045 rows without allocating a GPU. The isolated build repeated library work. |
+| 30 Dec, candidate worker | Wanted 80 operations across eight paths in a detached local run. | A user service started one segment and queued seven successors. An idle copy verified all 153 files. |
+| 30 Dec, comparison worker | A postcheck appeared unfinished only under additions. The run announcement shared a log with JSON. | Waited for completion, retained both report levels and used Python for structured collection. |
+| 30 Dec, reference worker | Needed a closed set of earlier results while another job continued. | Exported and checked 389 files. Added per-result show records beside the lineage trace without promoting pilot results. |
+| 30 Dec, comparison worker | Wanted early scores to survive invalid later controls in a detached pool. | Four additions shared an admission step. Verified 142 files and 161 current items with old reports retained. |
+| 30 Dec, comparison worker | A finished addition appeared unrun until collection. Unpaired comparisons stayed blocked. | Collected and saved all ten outputs. Use the pending state while a result awaits import. |
+| 30 Dec, candidate replay worker | Needed independent checkpoint reconstruction from sealed inputs alone. | Both maps agreed. Replayed one 128-row export and checked 37 copies and 47 current items. |
+| 30 Dec, comparison worker | Expected restarting after pool completion to preserve all 16 reviews. | Only the forced protocol check ran. All other additions were current and the new export path preserved the originals. |
+| 30 Dec, reference worker | The live jobs map was empty in the archive. Two last checks missed the closing pool. | Used job IDs and outcomes for accounting. Submitted just the two checks and retained 93 unchanged operations. |
+| 30 Dec, independent simulation worker | Needed a closed replay while another study shared the GPU. | Verified six operations from the archive and blobs. Proposed a review copy with the full execution records. |
+| 30 Dec, structure worker | A production reader rejected an audited pilot despite passing structural checks. | Kept six successes and the traceback. Repeated only the corrected pilot reader. |
+| 30 Dec, candidate replay worker | Wanted additional audits without replacing the earlier source or ports. | Independent targets preserved the earlier checks. Verified 67 files and 97 current items. |
+| 30 Dec, candidate replay worker | Expected incremental declarations to preserve existing results. | Only two pilot checks and one later history ran. Eight files matched with 139 current items. |
+| 30 Dec, independent simulation worker | Waiting for a shared GPU took over four minutes without consuming a command deadline. | All four GPU histories closed. Replacements triggered targeted work and a separate recount checked 512 launches. Eight CPU comparisons still awaited inputs. |
+
+### Refinement, transfer and resource use
+
+| Date and role | What the agent expected and what happened | Outcome |
+| --- | --- | --- |
+| 29 Dec, distance researcher | Expected 17 operations but saw no pool or archive. A scheduler signal stopped the shell before Praxic started. | Added an early signal handler to a private script. All 123 copies stayed intact. |
+| 29 Dec, event worker | Twenty-four traces ran, yet three tally outputs were reused. | The input bytes and recipe matched. Planned an explicit fresh tally for the review. |
+| 29 Dec, event worker | Wanted to force only the cheap scorer and audit. | Both ran. Checked 56 exports and 24 distinct operation records against the guarded binary. |
+| 29 Dec, distance researcher | Expected the startup handler to allow the remaining sweep to finish. | All 17 flights ran and 342 items checked after transfer. |
+| 29 Dec, rule worker | The guide explained relative sources but the installed Python example missed failures in additions. | Started a new graph. The current example checks whole-pool success and walks additions. |
+| 29 Dec, distance researcher | A field split should preserve earlier mesh work. | Only new builds, solves and traces ran. Verified 490 current items and 270 files. |
+| 29 Dec, indicator worker | A portable plan correctly separated controls. A second host needed completed outputs while the local launcher still ran. | The worker checked immutable bytes separately. Proposed a read-only export of specific publications. |
+| 29 Dec, rule worker | The one-operation plan matched after transfer but its first load took over ten seconds. | Grouped setup in transactions to reduce repeated starts. |
+| 29 Dec, rule worker | Wanted job details inside an allocation and separate process and job memory peaks. | Show retained the job and partition. The single process used less than three compilers together. |
+| 30 Dec, exit repair worker | Wanted an independent copy including source and graph. | All 467 items and 231 files checked. New targets could use the archived inputs. |
+| 30 Dec, exit repair worker | Expected two builds and two probes before executing them. | The plan matched. Successful diagnostic logs retained both expected numerical failures. |
+| 30 Dec, exit repair worker | Wanted corrected probes without replacing baseline evidence. | Four builds and three tests used one core. The new log showed the restored exit. |
+| 29 Dec, distance researcher | Expected a verified private replay to combine with earlier work. | Imported 825 items without missing copies. All 23 pairs were identical without concurrent changes across hosts. |
+| 30 Dec, exit repair worker | Expected an amended audit to skip completed traces and solves. | Seven scores, a recount and an audit ran. The report separated execution from reuse. |
+| 30 Dec, exit repair worker | Needed two attributed claims supported by old and new results. | Trace reached the original solves. Verified 308 copies and 626 current items before handover. |
+| 29 Dec, distance researcher | Wanted a local GPU accuracy check with a separate executable. | The plan matched. The final 17 operations ran one at a time without claiming a speed comparison. |
+| 29 Dec, distance researcher | A prefixed import still referenced sources inside the old replay directory. A guessed source listing required an operation. | Used show and listing to find paths. The guide now explains how to preserve imported sources. |
+| 29 Dec, distance researcher | Wanted to move a closed sub-study and update its recorded paths. | Re-import changed the locations without running work. Both studies and 487 exports checked. |
+| 29 Dec, indicator worker | Expected a finished allocation to transfer before adding local analysis. | All 532 items and 321 copies checked. Local work brought the totals to 539 and 327. |
+| 29 Dec, indicator worker | An oversized mesh prompted cancellation after six completions. The worker wanted to stop before the next solve. | Cancelled on the original host and kept completed work. Reserve separate stages when a decision must precede launch. |
+| 29 Dec, indicator worker | Expected a resized retry to keep the first solve and both meshes. | The plan kept all three and listed just seven missing steps. |
+| 29 Dec, distance researcher | Expected a relocated graph and replay fork to remain current. | Both passed. A fresh request listed only two operations and reproduced all 27 checked files. |
+| 29 Dec, rule worker | Two near-simultaneous collections on one host produced a busy error on the second. | Serialized the updates and saw both additions in the report. |
+| 30 Dec, displacement worker | Wanted a fresh copy retaining the two earlier claims. | Verified all 626 current items and 308 files after copying. |
+| 30 Dec, displacement worker | Expected numerical failures to remain readable independently of process success. | The existing compiler template and three saved diagnostics retained the exceptions and false hit. |
+| 30 Dec, displacement worker | Wanted generated source and two compiler and probe pairs in order. | The graph ran all steps and kept generated inputs readable for review. |
+| 29 Dec, rim width researcher | Expected a frozen copy to work without path changes. | Checked 608 items and 361 files. Used elapsed time and peak process memory for sizing. |
+| 30 Dec, displacement worker | Wanted a synthetic regression and two comparisons sharing the upstream work. | Kept the test current and saw one shared build in the plan. |
+| 29 Dec, rule worker | Needed CPU scoring over prior GPU results during later GPU work. | The installed client warned about reuse. The tests and two grades finished and 13 files exported. |
+| 30 Dec, displacement worker | Expected no mesh or field solves for the replay. | All 35 operations ran serially. Show distinguished the data behind identical work filenames. |
+| 30 Dec, displacement worker | Needed a row-level check and two traceable claims. | Both traces retained the old graph and new regression. Verified 412 copies and 801 current items. |
+| 29 Dec, rule worker | Wanted a new executable in the same allocation and a large export. | The addition ran. Waited for save to return before using all 256 files. |
+| 30 Dec, rule worker | Tried to add dependents before all parent results were collected. | The error named the dependencies. Collected ready parents and added two independent groups. |
+| 30 Dec, rim width researcher | A running trace appeared active while 14 results still lacked collected values. | Used the operation map until the four serial traces finished. Pending state now explains the gap. |
+| 30 Dec, indicator worker | Wanted to transfer a closed study without sending earlier immutable files again. | A copy seeded from local bytes verified 469 files and 826 current items. Timing and placement stayed available. |
+| 30 Dec, indicator worker | A prediction had to be published before either held-out tracer started. | An input omitted from the command made both flight families depend on the prediction. |
+| 30 Dec, rim width researcher | Two local drivers failed to link while independent geometry work remained ready. | Live states and linker logs identified the position-independent executable setting. Changed only the drivers. |
+| 30 Dec, approach worker | Expected three nested copies to verify without the original host. | Each graph and its separate replay passed with the original relative paths. |
+| 30 Dec, indicator worker | Passing a name to the internal digest lookup produced a type error. | Compared the run digest against the bytes read. The supported lookup is show by name. |
+| 30 Dec, rule worker | Needed to transfer a frozen driver and inputs from CPU to GPU work. | Seven CPU additions completed without displacing reference work. Collected parents fed the GPU pool. |
+| 30 Dec, inclination worker | Expected a fourth copy to retain supported claims and checksums. | All 801 current items and 412 intact files survived. |
+| 30 Dec, approach worker | Needed two predecessor graphs under distinct prefixes. | Imported both without path edits. Verified 2,380 items and 927 stored copies. |
+| 30 Dec, approach worker | A dependent addition was refused before its build was collected. The worker left without an idle wait. | Used a new one-core run for the two targets on the same graph. |
+| 30 Dec, inclination worker | An output redirection in an argument list failed before editing the graph. | The error explained shell handling. Removed the redirection and kept stdout for debugging. |
+| 30 Dec, inclination worker | Wanted both failed flights and repaired results in the local export. | Ten operations ran on one core. Saved the complete diagnostic logs with direct filenames. |
+| 30 Dec, inclination worker | A regression, precision check and grid needed to retain an expected diagnostic failure. | The script saved the exit code as text. The next plan contained one build, 24 traces and eleven comparisons. |
+| 30 Dec, rim width researcher | Expected a linker correction to preserve independent distances. | Reused all four distances and kept the old logs. The new monitor retained 4,096 records. |
+| 30 Dec, rim width researcher | Needed remote solves and separate local analyses in the same graph. | Imported 725 items, ran downstream checks without solves and verified 1,509 current items and 529 copies. |
+| 30 Dec, inclination worker | Wanted to check shared dependencies across 96 tables. | All 36 planned operations ran. Show confirmed pins and a separate crosscheck recalculated thresholds. |
+| 30 Dec, rule worker | A staging mistake failed an assertion in the third addition. The sixth repaired only the report. | All 2,753 items were current while the older failure remained in the pool. Totals now include both. |
+| 30 Dec, rule worker | The protocol was stored under a different declaration revision from the expected one. | Compared the copies, named the actual evidence and recorded three attributed judgments. |
+| 30 Dec, rule worker | An incremental transfer omitted five claim blobs. A relative save landed inside the study. | Finished the copy and used an absolute export path. Verified 1,458 files, 2,753 current items and 1,433 exports. |
+| 30 Dec, inclination worker | Wanted full and compact exports, an independent numerical check and two judgments. | Reconciled the extrema. Checked 987 current items and 519 intact files with both claims supported. |
+| 30 Dec, indicator worker | Two temporary blob files vanished during a live transfer. | Excluded temporary files during staging and copied the authoritative study after closure. Verified 707 files and 1,317 items. |
+| 30 Dec, approach worker | Needed to keep one frozen graph before importing a new predecessor. | The closed copy retained 2,478 current items and 980 files. The later import left it unchanged. |
+| 30 Dec, indicator worker | Needed to show the prediction was a required input before held-out work. | Checked recorded dependencies, 15 published inputs and times. The closed copy verified 793 files and 1,495 items. All final tables matched. |
+| 30 Dec, approach worker | A comparison exhausted a 60-second limit with only one CPU second and 55 seconds waiting on a busy pinned core. | The worker retried with taskset on an idle allowed core. Added the workaround to limitations. |
+| 30 Dec, rim width researcher | Wanted a sibling recount without changing the original graph. | Recounted twelve pinned files, exported two tables and verified 19 items and their assumptions. |
+| 30 Dec, approach worker | Expected the unchanged retry to finish on another allowed core. | It succeeded. Verified 5,340 current items, 1,440 files and all 19 reports. |
+| 30 Dec, distance researcher | Needed a separate one-core supplemental recount. | Used 37 frozen exports without changing the closed graph. Checked 43 items and two CSVs. |
+| 30 Dec, metal distance worker | Needed guidance on portable inputs and host ownership. | Retained relative source paths and recorded the one writer host. |
+| 30 Dec, metal reference worker | Wanted a new graph separate from historical work. | Initialized a fresh study and used the guide to interpret nested additions. |
+| 30 Dec, metal diagnosis worker | The installed guide explained traceable builds but its Python example missed failures in additions. | Checked the exit code and both report levels. The current guide uses whole-pool success. |
+| 30 Dec, metal diagnosis worker | A copied build plan matched. Remote status labeled an active command unfinished. | Checked accounting before editing. Current status names the owner and warns of delayed progress. |
+| 30 Dec, metal diagnosis worker | Expected the wrapper's allocation and actual CPU set to appear on the local run. | Show retained both. The 831 MiB process peak differed from the whole allocation as expected. |
+| 30 Dec, metal reference worker | Needed mesh size while the final mesh was still being built. | Partial collection exposed the completed path. Final collection succeeded. |
+| 30 Dec, metal distance worker | Wanted one older library with full build provenance. The import copied 1.6 GB for 2,753 items. | Trace reached the compiler and archive. Waited for all relative sources. Selective import remains deferred. |
+| 30 Dec, metal diagnosis worker | Expected incremental reuse of geometry settings. | Ran just 15 missing settings, reused five and saved 40 files. |
+| 30 Dec, metal reference worker | Two new launch inputs should leave the shared build alone. | Used the pilot record for sizing. The plan scheduled only new fields. |
+| 30 Dec, metal reference worker | Three independent checks failed despite a completed Slurm job. Six results looked unrun on the installed client. | The archived logs identified the numerical defects. Current checks report the failed attempts. |
+| 30 Dec, metal reference worker | Needed a parameter correction without losing setup history. | Retained failures and added the tracer build and both dependent runs together. |
+| 30 Dec, metal distance worker | A later addition started within an earlier one. Status initially took 20 seconds for 2,825 data items. | Named collection took seconds. The portable interpreter worked. Use separate stages when order matters. |
+| 30 Dec, metal reference worker | Wanted two completed additions while a six-core solve continued. | Collected both, then added nine targets with ready parents. Only immutable files were staged for transfer. |
+| 30 Dec, metal diagnosis worker | A ten-target allocation included an existing pilot. | Ran the nine missing operations and verified 40 files with provenance retained. |
+| 30 Dec, metal reference worker | A completed boundary table could not be read before collection. | It was available immediately after collection. Use pending activity to distinguish a publication awaiting import. |
+| 30 Dec, metal reference worker | Two comparison additions failed against Python 3.9 while Praxic used 3.11. The base and six additions succeeded. | Exit 1 led to the nested exception. Kept field and flight data and corrected the scorer for its interpreter. |
+| 30 Dec, metal distance worker | The initial unfinished list omitted added work. Eleven operations spanned four batches. | Checked every list and exit code. Pool totals now cover all four. The copy passed and 35 exports matched. |
+| 30 Dec, metal reference worker | Wanted a cheap repair with a live pool for follow-up. | Just four reports ran. A further 33 operations joined the pool and two sets of 32 files verified during execution. |
+| 30 Dec, metal diagnosis worker | An archive showed 7,079 active core-seconds of 11,040 allocated. The largest tasks started late. | Used a smaller homogeneous request. Compare per-command cores and durations with allocation accounting. |
+| 30 Dec, metal distance worker | Needed new external inputs without changing existing controls. | Four scores reused all fields. Several operations shared one declared input within a transaction. |
+| 30 Dec, metal distance worker | An additional audit script should preserve trajectories and grades. | Four reports reused 24 trajectories and earlier details. All eight exports matched. |
+| 30 Dec, metal reference worker | Three diagnostic failures blocked only their descendants. Adding a template port failed without changing the graph. | Reused the controls port, collected and added replacement solves and a rebuild. Weak fields and original failures survived. |
+| 30 Dec, metal distance worker | Wanted an independent recount with a targeted fresh report. | All 67,584 trials agreed. A fresh plan isolated one report. Exports matched with 2,984 current items. |
+| 30 Dec, metal diagnosis worker | A smaller allocation should avoid a long idle tail while building two versions. | Ran 26 operations across three revisions, reported 70.7 percent utilization and verified 96 files. |
+| 30 Dec, metal reference worker | A scanner confused an output with plan metadata. Two grades still needed six queued dependencies. | The declaration error led to a scanner fix. Ran independent work and waited to collect before adding grades. |
+| 30 Dec, metal diagnosis worker | Expected a relocated graph to support a separate recount without builds. | Seven analyses ran. A second copy had 507 current items, 358 intact files and an empty plan. All 15 exports matched. |
+| 30 Dec, metal distance worker | Wanted versioned analyses to keep earlier and replacement results current together. | Ran six steps per release and reused the signed and zero tests in distinct namespaces. |
+| 30 Dec, metal diagnosis worker | A second versioned exchange needed only a new comparison. | One operation ran. All four tables matched without edits to earlier sources or reports. |
+| 30 Dec, metal distance worker | Needed a new input for a reviewed control series without replacing earlier results. | Used distinct template and report names. Verified 71 compact tables in four directories. |

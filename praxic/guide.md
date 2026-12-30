@@ -83,7 +83,7 @@ reruns unless the program actually cares about the name:
   for the program's own directories.
 - **Folders of inputs:** end the port name with `/` (`{parts/:path}`), then
   bind members with `-i parts/a.csv=DATA` (in Python: `{"parts/": {"a.csv": "DATA"}}`).
-  Member names count for reuse. Use `show OPERATION` for the folder bindings.
+  The path is `parts`. Member names count for reuse. See `show OPERATION`.
 - **Repeated measurements:** Praxic reuses identical runs. To keep repeats
   distinct, put `-i repeat=` (Python `inputs={"repeat": None}`) on the template.
   Bind `repeat:=1`, `repeat:=2`, etc. The command never sees it.
@@ -176,7 +176,8 @@ Use explicit data names to drop bytes or withdraw or restore data.
   `last_blocked.cause_batch` identifies that retry.
 - `praxic show RESULT` gives job details and the command that ran (JSON
   `run.argv`, null if unrecorded). JSON `run.input_digests` gives full input
-  hashes from that run. `show OPERATION` gives today's declaration.
+  hashes from that run. Use `study.show(name)["digest"]` for the stored datum
+  and `show OPERATION` for today's declaration.
   Use `--operation` or `--template` to disambiguate.
 - `praxic clone OP -i ... -o ...` copies inline values and shares named inputs.
   `praxic compare A B` shows which inputs differ.
@@ -314,9 +315,9 @@ and resubmit unfinished targets.
   includes queued and running steps. Check `succeeded` even if Slurm says `COMPLETED`.
 - `praxic --json status` samples files. Its counts can span several moments.
   For concurrency, compare `run.started` and `run.seconds` on the same host.
-  `collect` also asks Slurm and imports finished results. If a job failed
-  before a command started, check `job_outcomes` and `unfinished` even when
-  `failed` is empty.
+  `collect` polls Slurm and imports results. `jobs` lists live jobs. In the
+  archive check `job_ids`, `job_outcomes` and `unfinished`. A job can fail
+  before any command starts, leaving `failed` empty.
 - Finished and failed batches, also local ones, archive full logs and
   `report.json` under `.praxic/history/BATCH`. For failures, `logs` names the
   files and `executions` has the exit status, timing and host. For successful

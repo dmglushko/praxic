@@ -166,6 +166,10 @@ limits on CPUs, memory and concurrent jobs per user.
   in a separate operation.
 - **Physical cores** can be shared by logical CPUs. For timing, restrict
   affinity to distinct cores and check each rank's actual placement.
+- **Local CPU contention** counts against the wall clock limit. A pinned
+  command can time out while other cores sit idle. Check `run.cpus` and
+  restrict the launcher to idle CPUs in your allowed set, for example
+  `taskset -c 3 praxic run --cores 1 score` if CPU 3 is available.
 - **NUMA placement**: workers pin commands to cores, but do not look at which
   cores share memory. Measurements that depend on it need `numactl` in the
   command. Before: `praxic_evidence/pool/locality.py`.
@@ -219,7 +223,8 @@ limits on CPUs, memory and concurrent jobs per user.
   request](../praxic/guide.md#revising-a-memory-request) before retrying.
 - **Copies of active studies** retain the original job IDs and absolute paths.
   A copy made while a writer is active can also miss results. Wait for
-  the writer to finish. Use active copies for inspection only. Cancel jobs
+  the writer and the transfer to finish before opening the copy. To see
+  results early, collect and save them on the writer host. Cancel jobs
   from the original study and never execute copied job scripts.
 - **Lost submission replies** can require intervention if Slurm has no
   unique matching job or accounting is unavailable. Follow the

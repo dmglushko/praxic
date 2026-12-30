@@ -563,6 +563,17 @@ gets a separate way to name hidden inputs.
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
+- **CPU time and elapsed time** (2026-12-30). One comparison used a
+  second of CPU time in a minute on a busy core. Reserved cores times
+  elapsed time measures allocation. Measuring work across child processes
+  and ranks needs separate accounting. Check placement and host load, or
+  restrict the launcher with `taskset`. Revisit if contention keeps
+  obscuring timeouts.
+- **Stopping between commands** (2026-12-30). A worker wanted to inspect
+  a finished mesh before starting the next solve. Closing a pool still
+  runs accepted work, and cancellation can interrupt a running command.
+  Split the stages and submit the second after inspection. Revisit when
+  a decision needs to pause several workers in one allocation.
 - **Following pending parents** (2026-12-30). Agents wanted to add probes
   or a score before collecting the build or references. A pending dependency
   must identify one attempt across edits, worker loss and retries, changing
