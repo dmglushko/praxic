@@ -41,6 +41,8 @@ and a CUDA build and kernel on an A100 slice. Cancellation worked there
 and `squeue` answered inside a job in 6 ms. Mixed CPU and GPU jobs passed data
 through an A100 slice, took a live addition and recovered after we killed a
 GPU job, by resubmitting or with a second V100 job that was still queued.
+Work also survived a client killed between the `sbatch` call and its reply, and a
+pool whose manifest was missing for a while.
 A second GPU job already running at the time, a lost node and several nodes
 still need real cluster tests. Try a small study first and check the partition's
 limits on CPUs, memory and concurrent jobs per user.
