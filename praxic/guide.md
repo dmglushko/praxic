@@ -220,9 +220,9 @@ result's **last stored** value and state. Check the state before using a value.
 or JSON null. Repeat `--field OUTPUT:/pointer` to read specific JSON fields.
 Use `~1` for a slash, `~0` for a tilde and `0` for the first array item.
 Numbers keep their original spelling in text, JSON and CSV. Python returns
-integers and `Decimal` values. Praxic shows `NaN` and infinities as missing
-and names the result in a warning (JSON `warnings`, standard error for CSV).
-Other fields and rows remain available.
+integers and `Decimal` values. `NaN` and infinities are shown too, except with
+`--json`, which cannot hold them. It shows null and names the result in `warnings`
+when a field you asked for is or contains such a number.
 
 ## Claims, reuse rules, and judgments
 

@@ -53,7 +53,7 @@ def _field(doc, pointer, name):
 
 
 class _Number(Decimal):
-    """Keep the original JSON spelling, including trailing zeros and exponent notation."""
+    """Keep the original spelling, including trailing zeros, exponents, NaN and infinities."""
 
     def __new__(cls, token):
         number = super().__new__(cls, token)
@@ -72,7 +72,7 @@ def _integer(token):
 
 
 def json_text(value):
-    """Write only numbers validated by the JSON parser verbatim. Escape strings as usual."""
+    """Write only numbers accepted by the JSON parser verbatim. Escape strings as usual."""
     if isinstance(value, _Number):
         return value.token
     if isinstance(value, list):
@@ -127,16 +127,32 @@ def table(study, template, *, state, inputs, name, fields):
                 continue
             row["out." + p] = "@" + result
             data = study.read(result)
-            invalid = set()
             try:
-                # set.add returns None, leaving other fields of the same result available.
-                doc = json.loads(data, parse_int=_integer, parse_float=_Number, parse_constant=invalid.add)
+                doc = json.loads(data, parse_int=_integer, parse_float=_Number, parse_constant=_Number)
             except (ValueError, InvalidOperation, RecursionError) as exc:
                 raise Error(f"{result!r} is not JSON Praxic can read: {exc}") from None
-            if invalid:
-                tokens = ", ".join(sorted(invalid))
-                warnings.append(f"{result!r} contains non-JSON numbers ({tokens}). Shown as null or empty.")
             for field, pointer in pointers[p].items():
                 row[field] = _field(doc, pointer, result)
         rows.append(row)
     return {"columns": columns, "rows": rows, **({"warnings": warnings} if warnings else {})}
+
+
+def strict_json(table):
+    """Blank NaN and infinities, which JSON does not have. Warn, so that they do not look missing."""
+    warnings = table.get("warnings", [])
+    for row in table["rows"]:
+        invalid = {}
+        pending = [(row, None)]
+        while pending:
+            part, column = pending.pop()
+            for key, item in part.items() if isinstance(part, dict) else enumerate(part):
+                if isinstance(item, _Number) and not item.is_finite():
+                    invalid.setdefault((column or key).partition(":/")[0], set()).add(item.token)
+                    part[key] = None
+                elif isinstance(item, (dict, list)):
+                    pending.append((item, column or key))
+        for port, tokens in invalid.items():
+            result = row["out." + port].removeprefix("@")
+            warnings.append(f"{result!r} contains numbers that JSON does not have "
+                            f"({', '.join(sorted(tokens))}). Shown as null.")
+    return {**table, "warnings": warnings} if warnings else table

@@ -303,7 +303,8 @@ def _list(study, a):
         raise Error("Choose a template for the table with --template NAME")
     if a.json and a.csv:
         raise Error("Choose --json or --csv")
-    return study.table(**options, fields=a.field or ())
+    table = study.table(**options, fields=a.field or ())
+    return sweep.strict_json(table) if a.json else table
 
 
 def _save(study, a):

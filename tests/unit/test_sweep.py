@@ -173,26 +173,62 @@ class Selection(AccessCase):
         self.assertEqual(values, [Decimal(n) for n in numbers])
         self.assertEqual(list(map(str, values)), numbers)
 
-    def test_nested_numbers_and_nonfinite_cells_leave_other_rows_usable(self):
+    def test_nonfinite_numbers_are_shown_and_only_json_blanks_them_with_a_warning(self):
         s = self.study
         s.template("cp", "cp {d:path} {x}", outputs=["x"])
         nested = '{"values":[0.10000000000000001,1e-500,"1.0",true,null]}'
-        for name, value in (("normal", nested), ("bad1", "NaN"), ("bad2", "Infinity"), ("bad3", "-Infinity")):
-            s.use("cp", name=name, inputs={"d": praxic.Text('{"v":' + value + ',"other":2}')})
+        shown = [nested, "NaN", "Infinity", "-Infinity"]
+        for i, value in enumerate(shown):
+            s.use("cp", name=f"row{i}", inputs={"d": praxic.Text('{"v":' + value + ',"other":2}')})
         s.run()
         args = ["list", "--template", "cp", "--field", "x:/v", "--field", "x:/other"]
         plain = self.cli(*args)
-        self.assertIn(nested, plain)
-        report = self.report(*args)
+        self.assertEqual([line.split()[-2] for line in plain.splitlines()[1:]], shown)
         rows = list(csv.DictReader(io.StringIO(self.cli(*args, "--csv"))))
-        self.assertEqual(rows[0]["x:/v"], nested)
-        self.assertEqual([r["x:/v"] for r in rows[1:]], ["", "", ""])
-        self.assertEqual([r["x:/v"] for r in report["rows"][1:]], [None, None, None])
+        self.assertEqual([r["x:/v"] for r in rows], shown)
+        self.assertNotIn("Warning", plain + self.stderr)
+        table = s.table("cp", fields=["x:/v"])
+        self.assertNotIn("warnings", table)
+        nan, *infinities = [r["x:/v"] for r in table["rows"][1:]]
+        self.assertTrue(nan.is_nan())
+        self.assertEqual(infinities, [float("inf"), float("-inf")])
+        report = self.report(*args)
+        self.assertEqual([r["x:/v"] for r in report["rows"][1:]], [None] * 3)
         self.assertEqual([r["x:/other"] for r in report["rows"]], [2] * 4)
-        for warnings in (plain, str(report["warnings"]), self.stderr):
-            for i, token in enumerate(("NaN", "Infinity", "-Infinity"), start=1):
-                self.assertIn(f"bad{i}.x", warnings)
-                self.assertIn(token, warnings)
+        self.assertEqual(len(report["warnings"]), 3)
+        for i, warning in enumerate(report["warnings"], start=1):
+            self.assertIn(f"'row{i}.x'", warning)
+            self.assertIn(f"({shown[i]})", warning)
+        self.assertEqual(s.read("row2.x"), b'{"v":Infinity,"other":2}')
+        self.assertEqual(table["rows"][2]["state.x"], "current")
+
+    def test_json_warns_about_nonfinite_numbers_only_inside_the_requested_fields(self):
+        s = self.study
+        s.template("limit", "cp {x:path} {o}", outputs=["o"])
+        text = '{"v":Infinity,"ok":3,"some":{"list":[1,[NaN,2]],"low":-Infinity},"fine":[4,"NaN"]}'
+        s.use("limit", inputs={"x": praxic.Text(text)}, outputs={"o": "bound"})
+        s.run()
+        blanked = {"list": [1, [None, 2]], "low": None}
+        # Requested fields, their values, and the numbers the warning names.
+        cases = [
+            ({"o:/ok": 3, "o:/fine": [4, "NaN"], "o:/some/list/0": 1}, None),
+            ({"o:/ok": 3, "o:/v": None}, "Infinity"),
+            ({"o:/some/list": [1, [None, 2]]}, "NaN"),
+            ({"o:/some": blanked}, "-Infinity, NaN"),
+            ({"o:/some": blanked, "o:/some/low": None}, "-Infinity, NaN"),
+            ({"o:/some/low": None, "o:/some": blanked}, "-Infinity, NaN"),
+        ]
+        for fields, tokens in cases:
+            with self.subTest(fields=list(fields)):
+                report = self.report("list", "--template", "limit", *(a for f in fields for a in ("--field", f)))
+                row, = report["rows"]
+                self.assertEqual({f: row[f] for f in fields}, fields)
+                if tokens is None:
+                    self.assertNotIn("warnings", report)
+                else:
+                    warning, = report["warnings"]
+                    self.assertIn("'bound'", warning)
+                    self.assertIn(f"({tokens})", warning)
 
     def test_listing_checks_names_and_cheap_values_before_opening_files(self):
         s = self.study

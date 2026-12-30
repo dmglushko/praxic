@@ -57,8 +57,8 @@ work added later.
 **doubts-are-shown**: If Praxic knows a reason to doubt an answer it gives me, the
 answer says so and names what is affected. This includes a reused GPU result from a
 different or unknown partition than the one I asked for, progress that may be out of
-date, a job whose end is unknown, and values that a table cannot show. Such doubts
-are only raised about what I asked for.
+date, and a job whose end is unknown. Such doubts are only raised about what I asked
+for.
 
 **another-agent-continues**: An agent that knows only the study can continue the work.
 No test can decide this. The [field studies](../examples/field_studies/README.md)

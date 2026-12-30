@@ -373,21 +373,6 @@ class DoubtsAreShown(SlurmCase):
         report = s.collect(pool, confirm_ended=True)[pool]
         self.assertIn("could not be checked", str(report["warnings"]))
 
-    def test_a_result_that_is_meant_to_be_infinite(self):
-        s = self.study
-        s.template("limit", "cp {x:path} {o}", outputs=["o"])
-        s.use("limit", inputs={"x": Text('{"v": Infinity}')}, outputs={"o": "bound"}, name="inf")
-        s.use("limit", inputs={"x": Text('{"v": 3}')}, outputs={"o": "finite"}, name="fin")
-        s.run()
-        table = s.table("limit", name="inf", fields=["o:/v"])
-        self.assertIsNone(table["rows"][0]["o:/v"])
-        warning, = table["warnings"]
-        self.assertIn("bound", warning)
-        self.assertIn("Infinity", warning)
-        self.assertNotIn("warnings", s.table("limit", name="fin", fields=["o:/v"]))
-        self.assertEqual(s.read("bound"), b'{"v": Infinity}')
-        self.assertEqual(self.state("bound"), "current")
-
 
 class ProofsShowTheirBasis(StudyCase):
     """proofs-show-their-basis"""

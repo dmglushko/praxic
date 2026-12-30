@@ -664,6 +664,20 @@ and two new planned promises:
   project promises, leaving the scheduling and isolation mechanisms open until
   designed.
 
+## R63. Tables show NaN and infinity (2026-12-30)
+
+The user worried about scripts that give these values on purpose. Tables used to
+blank them everywhere and warn, even when the number was in a field nobody asked for.
+Now text, CSV and Python show them as the result spells them, without a warning.
+
+Only `--json` still shows null, because JSON has no such numbers. It warns, since the
+cell would otherwise look like a missing result, and only about the requested fields.
+We rejected writing `Infinity` into the JSON, which strict parsers refuse, and
+writing it as a string, which would look like text from the result.
+
+This is about a file format, not a reason to doubt an answer, so the user agreed to
+take it out of `doubts-are-shown`. Its tests are now unit tests.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
@@ -740,10 +754,6 @@ Remove an entry when it is decided, and add a decision if it needs one.
   known only after a run, but later operations need their names before. A
   separate run just to discover them would be waste. Until then declare
   outputs, as in [R1](#r1-declare-inputs-and-outputs-do-not-discover-them-2026-12-24).
-- **Infinity and NaN in tables** (2026-12-30). The user worries about scripts that
-  give these values on purpose. The stored result keeps them and stays current, but
-  a table made with `--field` shows them as missing, with a warning, because JSON has
-  no such numbers. Text and CSV could show them. Until then use `praxic read RESULT`.
 - **Run notes, proposal only** (2026-12-28). A later prediction added to a
   shared file put 38 earlier GPU results out of date. For now freeze one
   copy per study. Should a researcher also be able to attach a note to a
