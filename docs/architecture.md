@@ -8,6 +8,8 @@ promise to the other modules lives next to their code, along with their goals
 | --- | --- |
 | [`graph/`](../praxic/graph/architecture.md) | What was declared, what happened, and what depends on what |
 | `study.py` | Templates, judgments, planning, reuse and import of results |
+| `choices.py` | Turns the contents of a decision into declared steps |
+| `unattended.py` | Keeps a study going on Slurm until no decision asks for more |
 | `sweep.py` | Matching operations as rows with optional JSON fields |
 | `workflow/engine.py` | Workers, and the files of a batch |
 | `workflow/runner.py` | Launch commands and stop them if their worker dies |
@@ -52,6 +54,32 @@ different histories with equal bytes can share a run. The data stay separate.
 
 Some inputs only appear during a batch. The batch therefore carries earlier
 results that may fit, and a worker reuses one instead of running a command.
+
+## Results that choose the next steps
+
+A decision is the output of an ordinary command whose template says `chooses`.
+Its contents are a JSON list of steps. `Study._import` binds the decision to
+its run and `choices.follow` declares the steps, both in one transaction, so a crash
+leaves either neither or both. A decision that is reused without running goes
+through the same function while planning. If any step cannot be declared, none is, and the
+decision keeps the error. How the graph judges the steps is on
+[its page](../praxic/graph/architecture.md#decisions).
+
+`_plan` holds back a step while its decision still has to run, because nobody
+knows yet whether it will be wanted. Such steps are `undecided` in the plan.
+A step that repeats its earlier declaration keeps its run, so only the decision
+runs again.
+
+Someone has to plan again after each decision, and workers cannot:
+
+- `Study.run` repeats plan, run and import until no decision adds work. Each round is
+  a pool of its own.
+- `unattended.Follower` does it on Slurm. Every look takes the study lock,
+  collects the pools that work on its targets, plans, and adds what is ready
+  to an open pool or submits a new one. It keeps nothing on disk. A new follower
+  finds the pools in `study.db` by the operations they hold. What failed is not tried again
+  until its declaration, inputs or resources change. Work whose jobs ended first gets three
+  allocations.
 
 ## The workflow manager
 

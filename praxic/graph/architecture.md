@@ -115,6 +115,30 @@ counts for all of them, and one about a single file goes first.
 
 A removed template is only marked. It goes when no operation uses it any more.
 
+## Decisions
+
+A decision is data whose contents name operations. Three things are stored: the
+template says which output `chooses`, the decision has `followed` with the digest that was
+read and the declarations it gave, and each of these operations has `chosen`
+with the name of the decision.
+
+The choice is an edge from the decision to the step. Tracing, effects, states,
+evidence of claims, removal and the check for cycles follow it like an input. Reuse does
+not: a run is about its recipe and inputs, whoever asked for it. So a new decision
+that names the same steps leaves them current without running them.
+
+`Links.steps` compares on request, like everything else here. The digest of the
+decision has to be the one that was read, and every step has to be declared as it was
+then. This gives two states:
+
+- `not followed`: the decision is up to date, but its steps are not declared, could
+  not be, or were changed or removed since.
+- `no longer chosen`: the decision is up to date and does not name this step, or
+  is itself no longer chosen. What uses such a step is `unsupported`.
+
+While a decision is out of date its steps are `waiting`. Declaring a step by hand
+clears `chosen`, and it stands on its own from then on.
+
 ## Runs and states
 
 An operation that happened has the digest of every input, also of ignored ones, and

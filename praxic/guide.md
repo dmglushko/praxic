@@ -149,6 +149,98 @@ Traces follow the **current** declarations, while `check` compares full digests
 against what actually ran. Copy the study before editing source if you want to
 preserve the exact build graph.
 
+## Let results choose the next steps
+
+A command can decide what to compute next. It writes a JSON list of steps, and its
+template says which output that is. Praxic declares the steps, runs them, and goes
+on until a decision is an empty list.
+
+This refines a mesh until the error is small enough. `solve.py` writes
+`{"panels": 10, "error": 0.1}`, and `refine.py` holds the rule:
+
+```python
+import json, sys
+
+solution, tolerance, following = sys.argv[1], float(sys.argv[2]), sys.argv[3]
+found = json.load(open(solution))
+n = 2 * found["panels"]
+steps = [] if found["error"] <= tolerance else [
+    {"use": "solve", "name": f"solve-{n}", "inputs": {"code": "solve.py"},
+     "values": {"panels": n}, "outputs": {"solution": f"solution-{n}"}},
+    {"use": "refine", "name": f"refine-{n}",
+     "inputs": {"rule": "refine.py", "solution": f"solution-{n}", "tolerance": "tolerance"},
+     "outputs": {"next": f"next-{n}"}}]
+json.dump(steps, open(following, "w"))
+```
+
+```bash
+praxic file solve.py
+praxic file refine.py
+praxic value tolerance 0.02
+praxic template solve "python3 {code:path} {panels:value} {solution}" -o solution
+praxic template refine "python3 {rule:path} {solution:path} {tolerance:value} {next}" \
+  -o next --chooses next
+praxic use solve --name solve-10 -i code=solve.py -i panels:=10 -o solution=solution-10
+praxic use refine --name refine-10 -i rule=refine.py -i solution=solution-10 \
+  -i tolerance=tolerance -o next=next-10
+praxic run next-10         # goes on to solve-20, solve-40 and solve-80
+praxic trace solution-40   # shows "chosen by next-20", which rests on refine.py and solution-20
+```
+
+In Python use `study.template(..., outputs=["next"], chooses="next")`. The same way a rule
+can compare several branches: give it all their scores as inputs and let it name
+only the best one.
+
+- **A step** says what `use` needs. `inputs` name data, and `values` are contents,
+  like `:=`. Give each step its own `name` and `outputs`, for example with the number of
+  panels. A step can be a decision again, as above. Templates and shared
+  inputs have to be declared before. Give each file of a folder input by itself
+  (`"parts/a.csv"`).
+- **If something changes**, the next run asks the rule again. The same
+  choice repeats nothing else. Steps that are no longer wanted get the state `no
+  longer chosen`, and what you built on them is `unsupported`. Their results stay
+  until you `remove STEP --cascade`. To keep a step whatever the
+  rule says, declare it yourself with the same `use`.
+- **`plan`** lists steps under "Waits for a decision" while a new decision could
+  still drop them. They do not run before that.
+- **If a rule fails**, its log is in the report like for any command, and other branches
+  go on. If it writes something that Praxic cannot declare, no step of it is
+  declared, and the decision is `not followed` until you fix the rule.
+- **A search that never ends** stops after 100 steps from one decision that you declared.
+  Declare the template again with `--limit 500` to allow more, then run again.
+
+### Keep it going without you
+
+`praxic run` has to stay alive, because it reads each decision and starts what
+follows. On Slurm use `follow`, which takes the options of `submit`:
+
+```bash
+praxic follow next-10 --cores 4 --minutes 120 --partition compute
+```
+
+It is a small process on the host where you would call `submit`. It looks every 30
+seconds (`--every`), gives new steps to jobs that are still there, submits new jobs
+otherwise, and ends when nothing is left to do. The jobs wait two minutes for new
+steps (`--idle-seconds`), and you pay for that. Exit `0` means that everything you
+named is up to date.
+
+If it dies, the jobs finish the work they have and nothing is lost. Start the
+same command again and it takes over the same jobs. A user service does this for you and
+outlives your session:
+
+```bash
+systemd-run --user --unit=refine --working-directory="$PWD" --setenv=PATH \
+    -p Restart=on-abnormal "$(command -v praxic)" follow next-10 --cores 4
+journalctl --user -u refine
+```
+
+Failed work is not tried again until you change it or `submit` it yourself. Work whose jobs
+ended first, for example at walltime, gets three allocations. After `praxic cancel POOL` the
+follower stops too. It also gives up if it cannot reach Slurm or the study for ten
+minutes, so look at the service log now and then. For a local run, let the service execute
+`sh -c 'praxic collect; praxic run next-10'`, because the first `run` after a crash only
+reports what was interrupted. See [the limits](../docs/limitations.md#results-that-choose-the-next-steps).
+
 ## Check, trace, and compare
 
 An operation name selects all its outputs for `run` or `trace`. Reusing one
@@ -188,7 +280,8 @@ Use explicit data names to drop bytes or withdraw or restore data.
   to immediate inputs with `--levels 1`, including for freshness. For
   `affects NAME`, the limit only controls which downstream results appear.
 - `assumptions` lists assumptions. `withdraw NAME "reason"` invalidates data
-  until `restore NAME`. Use `remove NAME` for unused declarations and
+  until `restore NAME`. Use `remove NAME` for unused declarations, which takes
+  along inline values that nothing else uses, and
   `remove --template NAME` to retire a template for new operations.
 - `praxic view graph.html` exports an interactive graph.
 - Freeze any notes or predictions declared as inputs so later edits do not
@@ -414,6 +507,7 @@ praxic --json collect "$POOL"    # repeat until running is false
 For `praxic run coarse --idle-seconds 120`, use the same commands in another
 terminal. In Python, use `study.submit(..., idle_seconds=120)["pool"]`,
 `study.add(pool, "fine")` and `study.close_pool(pool)`.
+If a rule can decide instead of you, [use `follow`](#keep-it-going-without-you).
 
 - **By default workers leave when the work runs out**, so you can only add
   while something is running or pending. A positive `--idle-seconds` keeps

@@ -9,25 +9,6 @@ the lessons, and design the feature again for the graph.
 
 ## Most wanted
 
-### Operations created during a run
-
-A worker cannot itself look at a result
-and decide what to compute next, such as refining a mesh until the error is small
-enough or continuing only the best branch of a search.
-
-**For now**, loop in a script: declare, run, read the result, declare the next
-step. This works, and the graph stays complete. The cost is that the script must
-keep running. It can [add work to an open pool](../praxic/guide.md#give-a-running-pool-more-work)
-to avoid a new Slurm submission each round.
-
-**Before**, a task could name a program with `expand(task, outputs)` that returned
-more tasks (`praxic_evidence/pool/planning.py` and `runtime.py`).
-
-**To decide first**: the choice depends on a result and on the code that chose,
-so new operations rest on both. A trace has to show that. We also need a rule for
-operations that a new choice no longer creates, and workers must be able to add
-work without opening the database.
-
 ### Equivalent versions
 
 You cannot say "the new solver gives the same solution as the old one" for just
@@ -103,6 +84,34 @@ limits on CPUs, memory and concurrent jobs per user.
   running processes can make a live process appear to have exited. If the host is
   gone, verify that its processes have
   stopped before using `collect POOL --confirm-ended`.
+
+## Results that choose the next steps
+
+See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
+
+- **Something has to stay alive.** Workers cannot open the study, so another
+  process has to read each decision. Locally that is `praxic run`. On Slurm it is
+  `praxic follow`, which has to run on the host that makes all changes, usually a
+  login node. If it dies, the jobs finish what they were given and then nothing
+  new starts until you run the same command again. If your site forbids small
+  long-running processes there, call `praxic submit` again after each `collect`,
+  or run `praxic run` inside one job. The node of that job is then the only host
+  that may change the study.
+- **After a crash, `praxic run` first reports** the interrupted run and stops
+  once. Use `praxic collect; praxic run TARGET` when you restart it automatically.
+- **`praxic run` works in rounds.** It reads decisions once everything of the
+  round has ended, so a quick branch waits for a slow one. Start one `praxic run`
+  per branch in separate processes. `follow` reads each decision when it looks,
+  every 30 seconds by default.
+- **You cannot build on a step that nobody chose yet**, because its result has no
+  name in the study. Let the rule choose that work too, for example a plot
+  together with the last solve.
+- **Steps that are no longer chosen stay**, with their results. `check` without names
+  counts them as not current until you remove them. Name your targets, or
+  follow the suggestion in `status`.
+- **A step belongs to one decision.** Two decisions that want the same work
+  each need their own names for it. The work still runs once.
+- **Tried only with a stand-in for Slurm.** Start with a small study on a real cluster.
 
 ## Running work
 
@@ -282,9 +291,9 @@ limits on CPUs, memory and concurrent jobs per user.
 - **No self-contained export** of a result or study with its evidence.
   Copy the study and any external files listed in `praxic --json verify`.
   Preserve relative paths, including sibling directories.
-- **Studies in formats 9 and 10** can be read. The first change makes them format 11,
-  which earlier versions refuse, so finish and collect their batches with the
-  version that submitted them. Format 9 did not mark inline values, so a clone
+- **Studies in formats 9 to 11** can be read. The first change makes them format 12,
+  which earlier versions refuse. Finish and collect the batches of formats 9 and 10 with
+  the version that submitted them. Format 9 did not mark inline values, so a clone
   shares them, and repeating `use` with `-i n:=0` is refused. Use `-i n=OPERATION.n`
   to keep the input.
 - **Automatic file names depend on the study.** A template declared before the

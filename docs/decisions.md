@@ -411,6 +411,9 @@ the GPU study running while Praxic changed: collecting batches of earlier
 versions, and warnings about workers that ignored settings. None of the 101
 studies checked needed those warnings. Revisit the reader once no studies need format 9.
 
+Format 12 (2026-12-30) adds [decisions](#r64-a-decision-is-a-result-that-names-steps-2026-12-30).
+Pools of format 11 can still be collected.
+
 Format 11 (2026-12-30) adds the [state of the pools](../praxic/workflow/decisions.md#r57-keep-the-state-of-pools-in-the-study-database-2026-12-30).
 Formats 9 and 10 can be read, and the first change upgrades them. A study with
 open pools or unread failures of an earlier version refuses that change, because
@@ -576,7 +579,7 @@ know nothing of each other, while a study that chooses its next step from a resu
 needs both. The planned workflow promise `dynamic-expansion` described only
 the execution half: operations appear while a workflow runs. What a researcher
 needs is also to see why they appeared, and to learn when that choice no longer
-holds. Only the graph can say that. It is now the planned project promise
+holds. Only the graph can say that. It is now the project promise
 `results-choose-next-steps`, and the goal says that such a choice belongs in the graph.
 
 The planner and the workers may talk to each other, but the graph alone decides
@@ -586,8 +589,8 @@ is gone. What it gave a researcher is part of `no-repeated-work`, which keeps it
 
 `add-while-running` (now part of `worker-pool`) stays with the workflow manager,
 because a researcher uses it directly on a pool. We also dropped the idea of a promise that research goes on
-without anybody present. The new one covers it. Look at this again when we design
-how a study continues by itself.
+without anybody present. The new one covers it. How a study
+continues by itself is in [R64](#r64-a-decision-is-a-result-that-names-steps-2026-12-30).
 
 ## R59. Promises that span modules belong to the project (2026-12-30)
 
@@ -679,6 +682,41 @@ writing it as a string, which would look like text from the result.
 
 This is about a file format, not a reason to doubt an answer, so the user agreed to
 take it out of `doubts-are-shown`. Its tests are now unit tests.
+
+## R64. A decision is a result that names steps (2026-12-30)
+
+This makes `results-choose-next-steps` true. The output of an ordinary command can be
+marked as a decision: a JSON list of steps. The client that imports it declares them,
+and the graph keeps an edge from the decision to each step.
+
+The rule and the results it read are then ordinary inputs of the decision, so a trace shows
+both, and a change to either puts the steps in doubt without anything new. We chose:
+
+- **The choice counts for state and trace, never for reuse.** If it were an input of
+  the step, every change to the rule would run all steps again, even with the same choice.
+- **Steps that are no longer chosen keep their results** and get a state of their own.
+  Deleting them could lose expensive work because of a typo in a tolerance.
+- **Nothing runs while its decision is open**, so no computing time goes to
+  steps that may be dropped.
+- **A step that somebody declared by hand stays theirs.** A decision may name it, but not change it.
+- **A limit of 100 steps** per declared decision stops a rule that never ends. It is not part of the
+  recipe, so raising it repeats nothing.
+- **Someone has to stay alive**: `run`, or on Slurm a small `follow` process on
+  the submitting host. It keeps no state of its own, so it can be started again.
+
+Rejected:
+
+- Workers that add steps themselves, like the old `expand(task, outputs)`. It
+  needs no process on the login node, but the choice would exist only in the batch until someone
+  collects, and the worker would need the graph to know what is already there.
+- A loop in a script. It has to be written each time, and the reason for a step is not recorded.
+- Several decisions owning one step. It is harder to explain why a step is current, and
+  equal work is reused under another name anyway.
+- A cron-like mode of `follow` that looks once. It cannot count lost allocations, so work
+  that never fits its walltime would be submitted forever.
+
+Look at this again if sites do not allow a process on the login node, if the rounds
+of a local `run` waste much time, or when studies can be changed from several hosts.
 
 ## Deferred
 
