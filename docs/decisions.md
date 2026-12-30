@@ -509,9 +509,10 @@ column only when needed. Relying on logs alone missed blocked steps, which
 never had logs. Revisit the column if exports need a fixed schema.
 
 An archived cause alone goes stale after rewiring or repairing one of
-two failed parents. Check the paths through unmet inputs of the same
-batch. Keep the original cause while it applies, otherwise show one
-remaining failure. Leave the historical report alone. Revisit if users
+two failed parents. Follow unmet inputs to a current matching failure,
+including a later failed retry of that parent. Keep the original cause
+while it applies, otherwise show one remaining failure. Distinguish the
+two batches in reports. Leave the archive alone. Revisit if users
 need every independent cause in the same display.
 
 ## R54. Keep the chosen proof inputs (2026-12-29)

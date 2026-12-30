@@ -240,8 +240,9 @@ stores a digest of the declaration at submission, available input digests
 and paths relative to the batch. A blocked entry names a failed ancestor
 in `blocked_by` in place of an error. Format 6 manifests now include a
 declaration digest on twins too. Reads follow missing inputs through the
-current graph to a matching failure in that batch. A blocked twin with
-all inputs available shared the failed command itself. Logs can move
+current graph to a matching failure. If a parent failed again, reports
+keep the blocked attempt's batch and give the newer failure's `cause_batch`.
+A twin with all inputs available shared the failed command in its own batch. Logs can move
 from an active pool to its archive. Nothing in the
 index participates in planning, freshness or delivery of notices.
 

@@ -1235,7 +1235,7 @@ class Study(Graph):
         return failures.describe(self.home, failure)
 
     def _outcomes(self, operations, latest, links, report):
-        """A blocked attempt still needs a path to a failure in its own batch."""
+        """A blocked attempt still needs a path to a matching failure."""
         todo = operations.intersection(latest)
         matches, parents = {}, {}
         while todo:
@@ -1247,13 +1247,15 @@ class Study(Graph):
                 continue
             missing = [op["inputs"][port] for port, key in entry["inputs"].items() if key is None]
             if missing:
-                # Another failed input can remain after the first one was repaired.
-                sources = [maker[0] for data in missing if (maker := self.records.makers.get(data))]
+                # Another parent may still be failing, even after its own retry.
+                parents[name] = [maker[0] for data in missing
+                                 if (maker := self.records.makers.get(data)) and maker[0] in latest]
             else:
                 # All inputs were available. A twin shared the failed command itself.
                 cause = match["blocked_by"]
-                sources = [] if "blocked_by" in latest.get(cause, {}) else [cause]
-            parents[name] = [p for p in sources if latest.get(p, {}).get("batch") == entry["batch"]]
+                root = latest.get(cause, {})
+                shared = root.get("batch") == entry["batch"] and "blocked_by" not in root
+                parents[name] = [cause] if shared else []
             todo.update(p for p in parents[name] if p not in matches)
 
         for name in TopologicalSorter(parents).static_order():
@@ -1261,8 +1263,13 @@ class Study(Graph):
                 causes = {m.get("blocked_by", p) for p in parents[name] if (m := matches[p])}
                 if not causes:
                     matches[name] = None
-                elif matches[name]["blocked_by"] not in causes:
-                    matches[name]["blocked_by"] = min(causes)
+                    continue
+                match = matches[name]
+                if match["blocked_by"] not in causes:
+                    match["blocked_by"] = min(causes)
+                batch = matches[match["blocked_by"]]["batch"]
+                if batch != match["batch"]:
+                    match["cause_batch"] = batch
         return matches
 
     def _observe(self, report, names, *, progress=None, links=None, states=None, latest=None):

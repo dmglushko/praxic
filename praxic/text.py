@@ -85,6 +85,11 @@ def _failure(failure):
     return f"last collected attempt failed ({_short(failure['error'])}). {logs}"
 
 
+def _blocked(attempt):
+    detail = f" (latest failure in batch {attempt['cause_batch']})" if "cause_batch" in attempt else ""
+    return f"blocked by {attempt['blocked_by']} in batch {attempt['batch']}{detail}"
+
+
 def check(r, *, limit=None):
     counts = ", ".join(f"{n} {state if state != NOT_RUN else 'without a collected result'}"
                        for state, n in sorted(r["counts"].items()))
@@ -107,8 +112,7 @@ def _attempts(r, limit=None):
         yield f"  {len(failed) - limit} more failed attempts. Use praxic check for details."
     blocked = r.get("blocked", {})
     for name in list(blocked)[:limit]:
-        cause = blocked[name]
-        yield f"  {name} blocked by {cause['blocked_by']} in batch {cause['batch']}"
+        yield f"  {name} {_blocked(blocked[name])}"
     if limit is not None and len(blocked) > limit:
         yield f"  {len(blocked) - limit} more blocked operations. Use praxic check for details."
     remaining = [name for name in pending if name not in shown and name not in failed]
@@ -171,7 +175,7 @@ def trace(r, *, levels=None):
     if failure := r.get("last_failure"):
         yield _failure(failure)
     if blocked := r.get("last_blocked"):
-        yield f"blocked by {blocked['blocked_by']} in batch {blocked['batch']}"
+        yield _blocked(blocked)
     prefix = "So far the trace reaches " if r.get("stopped_at") else "It rests on "
     yield prefix + _many(r["assumptions"], len(r["assumptions"]), "assumption")
     yield from (f"  {data_line(a)}" for a in r["assumptions"])
@@ -493,7 +497,7 @@ def show(result):
     if failure:
         yield _failure(failure)
     if blocked:
-        yield f"blocked by {blocked['blocked_by']} in batch {blocked['batch']}"
+        yield _blocked(blocked)
 
 
 FORMATS = {

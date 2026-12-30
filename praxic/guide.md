@@ -167,7 +167,8 @@ Use explicit data names to drop bytes or withdraw or restore data.
   successful retry to clear the mark. Changed inputs or declarations hide
   it. Pending work matches by name. In Python, `study.show(name)` keeps
   result freshness in `state`. Look for `last_outcome` and `last_failure`
-  or `last_blocked` for the collected attempt.
+  or `last_blocked` for the collected attempt. If a parent failed again,
+  `last_blocked.cause_batch` identifies that retry.
 - `praxic show RESULT` gives job details and the command that ran (JSON
   `run.argv`, null if unrecorded). JSON `run.input_digests` gives full input
   hashes from that run. `show OPERATION` gives today's declaration.

@@ -107,6 +107,18 @@ class Attempts(AccessCase):
         self.assertEqual(s.show("child.z")["last_blocked"]["blocked_by"], second)
         self.assertEqual(s.trace("end")["last_blocked"]["blocked_by"], second)
         self.assertIn(f"blocked by {second}", self.cli("check", "end", code=1))
+        original = s.show("child.z")["last_blocked"]["batch"]
+        self.assertIn(second, s.run(second)["failed"])
+        retry = s.show(second)["last_failure"]["batch"]
+        self.assertNotEqual(retry, original)
+        self.assertEqual(s.check()["counts"], {"current": 1, "failed": 1, "blocked": 2})
+        for result in ("child.z", "end"):
+            attempt = s.trace(result)["last_blocked"]
+            self.assertEqual((attempt["blocked_by"], attempt["batch"], attempt["cause_batch"]),
+                             (second, original, retry))
+            message = self.cli("trace", result)
+            self.assertIn(f"blocked by {second} in batch {original}", message)
+            self.assertIn(f"latest failure in batch {retry}", message)
         s.template("fail-" + second, "touch {out}", outputs=["out"])
         self.assertNotIn("blocked", s.check())
 
