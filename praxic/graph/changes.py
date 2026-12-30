@@ -1,25 +1,21 @@
 """The files that hold the records of a study, safe for writers on several machines.
 
-``.praxic/changes`` has one file per change, called 1, 2, 3 and so on, and now and
-then a full copy such as ``64.db``. A file never changes once it has its name. The
-study is the newest copy plus the changes after it.
+``.praxic/changes`` has one file per change. ``0`` is the database that the study
+started with, and 1, 2, 3 and so on are the changes since. A file is complete before
+it gets its name, never changes afterwards, and is never deleted or replaced.
 
 A change gets the next number with a hard link, which fails if the name exists. That
 is all we need from the filesystem: **of several machines that link the same name,
-one succeeds.** Whoever loses has worked on an older state, so its change is refused.
-This also holds for a machine that was suspended or lost for a while. File locks
-only make processes of one machine wait for each other instead of losing.
+one succeeds.** As no number ever becomes free again, this also decides about a
+machine that slept for a day in the middle of a change. File locks and clocks
+decide nothing.
 
-Details that matter:
+``.praxic/copies`` only saves time. A full copy such as ``64-ID.db`` spares readers the
+changes up to 64. Without any, they start from ``0``.
 
-- A file is complete and flushed before it gets its name.
-- Seeing an old state is harmless. A reader reports it, and a writer loses.
-- Old files go away in ascending order, and never the newest copy. So if the number
-  before ours is gone, or a later copy exists, we were too late. Whether it is gone
-  is also asked with a hard link, because only the server can answer that. A look
-  at the file could come from the memory of a machine that was suspended.
-- Each change names the one before it. If a filesystem breaks its promise and two
-  machines get the same number, the next change does not fit and everyone stops.
+We keep every change, because there is no safe way to thin them out. Deleting one
+makes its number free. Replacing one with a small file does so for a moment on NFS,
+where the client moves a file that someone has open out of the way first.
 """
 
 import errno
@@ -27,6 +23,7 @@ import fcntl
 import json
 import os
 import secrets
+import socket
 import sqlite3
 import struct
 import tempfile
@@ -39,177 +36,197 @@ from ..store import Error
 
 LOCK_TIMEOUT = 30  # seconds to wait for other processes on this machine
 COURTESY = 10  # seconds to let another machine finish a change that is hard to repeat
+SINCE = 12  # the first format with these files. Earlier ones kept everything in study.db
 _NO_LINKS = {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV, errno.ENOSYS, errno.EMLINK}
+_REFUSED = {errno.ENOSPC, errno.EDQUOT, errno.EACCES, errno.EROFS, errno.ENAMETOOLONG}
+_NO_LOCKS = {errno.ENOLCK, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL}
 
 
 class Changes:
     def __init__(self, home):
+        self.home = home
         self.directory = home / "changes"
-        self.locks = home / "locks"
-        self.old = home / "study.db"  # where earlier versions kept everything
+        self.copies = home / "copies"
+        self.old = home / "study.db"  # where earlier formats kept everything
+        self._seen = None  # what a file looked like when we last checked its id
 
     # Read -------------------------------------------------------------------
 
-    def newest(self):
-        """The number of the newest full copy, or None."""
-        machine.look_again(self.directory)
-        try:
-            names = os.listdir(self.directory)
-        except FileNotFoundError:
-            return None
-        except OSError as exc:
-            raise Error(f"Cannot read this study: {exc}") from None
-        return max((int(n[:-3]) for n in names if n.endswith(".db") and n[:-3].isdigit()), default=None)
+    def path(self, number):
+        return self.directory / str(number)
 
-    def copy(self, number):
-        return self.directory / f"{number}.db"
+    def base(self):
+        """What the study started with, or None."""
+        return _bytes(self.path(0))
 
     def read(self, number):
         """This change, or None if nobody can see it yet."""
         try:
-            data = (self.directory / str(number)).read_bytes()
-        except FileNotFoundError:
-            return None
+            data = _bytes(self.path(number))
         except OSError as exc:
-            if exc.errno == errno.ESTALE:
-                return None
             raise Error(f"Cannot read change {number} of this study: {exc}") from None
+        if data is None:
+            return None
         try:
             change = json.loads(data)
         except ValueError:
             change = None
-        if not isinstance(change, dict) or not change.keys() >= {"id", "after", "graph", "rows", "sql"}:
+        if not isinstance(change, dict) or not change.keys() >= {"id", "after", "format", "graph", "rows", "sql"}:
             raise Error(f"Change {number} in {self.directory} is damaged. Restore this file from a backup")
         return change
 
-    def has(self, number):
-        """Whether this state is still kept. If not, there is a much newer one."""
-        return (self.directory / str(number)).exists() or self.copy(number).exists()
+    def still(self, number, key):
+        """Whether this is still the study in which that change got this number."""
+        try:
+            now = number, *_stamp(self.path(number))
+        except (OSError, TypeError):
+            return False
+        if now != self._seen:
+            found = _study_id(self.base()) if number == 0 else (self.read(number) or {}).get("id")
+            if found != key:
+                return False
+            self._seen = now
+        return True
 
-    def _surely_has(self, number):
-        """The same, but answered by the server and not by what this machine remembers."""
-        temp = self.directory / f".new-{secrets.token_hex(8)}"
-        for path in (self.directory / str(number), self.copy(number)):
-            try:
-                os.link(path, temp)
-            except OSError as exc:
-                if exc.errno not in (errno.ENOENT, errno.ESTALE):
-                    raise
-            else:
-                temp.unlink(missing_ok=True)
-                return True
-        return False
+    def gaps(self):
+        """Numbers that are missing although there are later ones."""
+        there = {int(name) for name in os.listdir(self.directory) if name.isdigit()}
+        return sorted(set(range(max(there, default=0))) - there)
+
+    # Full copies --------------------------------------------------------------
+
+    def newest_copies(self):
+        """[(number, id of that change, path)], the newest first."""
+        machine.look_again(self.copies)
+        try:
+            names = os.listdir(self.copies)
+        except OSError:
+            return []
+        found = []
+        for name in names:
+            number, _, key = name.removesuffix(".db").partition("-")
+            if name.endswith(".db") and number.isdigit() and key:
+                found.append((int(number), key, self.copies / name))
+        return sorted(found, reverse=True)
+
+    def save_copy(self, number, key, data):
+        """Keep the newest two, for whoever is just reading the last but one."""
+        self.copies.mkdir(exist_ok=True)
+        temp = _complete(self.copies, data)
+        try:
+            os.replace(temp, self.copies / f"{number}-{key}.db")
+        finally:
+            temp.unlink(missing_ok=True)
+        for _, _, path in self.newest_copies()[2:]:
+            path.unlink(missing_ok=True)
 
     # Write ------------------------------------------------------------------
 
-    def _publish(self, path, data, *, flush=True):
-        """Give these bytes a name that is still free. False if it was taken.
+    def add(self, number, change, *, flush=True):
+        """(whether this became change ``number``, why the disk could not confirm that or None)
 
-        Without ``flush`` a power failure can undo this. A later flush covers it too.
+        If not, someone else was faster. An ``Error`` means that nothing was saved,
+        unless it says that this is unclear.
         """
-        self.directory.mkdir(parents=True, exist_ok=True)
-        temp = self.directory / f".new-{secrets.token_hex(8)}"
+        if self.path(number + 1).exists():
+            for _ in range(250):
+                if self.read(number):
+                    return False, None
+                machine.look_again(self.directory)
+                time.sleep(0.02)
+            raise Error(f"Change {number + 1} of this study is there, but not change {number}. Either this is an "
+                        "incomplete copy, or this machine cannot see that file yet. Nothing was changed")
+        return self._add(number, json.dumps(change).encode(), change["id"], lambda: self.read(number), flush)
+
+    def add_base(self, data, key):
+        """Start the study. If two machines do that at once, one of them wins."""
+        saved, problem = self._add(0, data, key, self._base_as_change, True)
+        if problem:
+            raise _unflushed(problem)
+        return saved
+
+    def _base_as_change(self):
+        data = self.base()
+        return data and {"id": _study_id(data)}
+
+    def _add(self, number, data, key, look, flush):
+        path = self.path(number)
         try:
-            with temp.open("xb") as target:
-                target.write(data)
-                target.flush()
-                os.fsync(target.fileno())
-            os.link(temp, path)
+            self.directory.mkdir(parents=True, exist_ok=True)
+            temp = _complete(self.directory, data)
+        except OSError as exc:
+            raise Error(f"Cannot save a change: {exc}. Nothing was changed") from None
+        try:
+            if not self._link(temp, path, key, look):
+                return False, None
+        finally:
+            with suppress(OSError):  # It has its name, so this cannot matter any more.
+                temp.unlink(missing_ok=True)
+        try:
             if flush:
                 _flush(path.parent)
-            return True
-        except FileExistsError:
-            return False
         except OSError as exc:
-            if exc.errno in _NO_LINKS:
-                raise Error("The filesystem of this study has no hard links, so Praxic cannot tell which of two "
-                            f"writers was first ({exc}). Nothing was changed. Move the study to another filesystem"
-                            ) from None
-            raise
-        finally:
-            temp.unlink(missing_ok=True)
+            return True, exc
+        return True, None
 
-    def add(self, number, change, *, flush=True):
-        """Whether this became change ``number``. If not, someone else was faster."""
-        problem = None
-        try:
-            taken = self._publish(self.directory / str(number), json.dumps(change).encode(), flush=flush)
-        except OSError as exc:
-            # The reply can get lost after the server did it. The file itself tells.
-            taken, problem = False, exc
-        for _ in range(50):
-            if winner := self.read(number):
-                break
-            if problem and not taken:
-                raise Error(f"Cannot save a change: {problem}. If it still shows up later, it was saved after all")
-            if (self.newest() or 0) > number:  # deleted while this process was suspended
-                raise _unclear(number)
-            time.sleep(0.02)
-        else:
-            raise _unclear(number)
-        if winner["id"] != change["id"]:
-            if taken:
-                raise Error(f"Two machines got the same change number {number}, so this filesystem does not keep "
-                            "hard links exclusive. Make all changes from one machine from now on")
-            return False
-        if self._surely_has(number - 1) and (self.newest() or 0) <= number:
-            return True
-        # We were late. Either others continued from our change, or this was an old number that was
-        # free again. Files go away in ascending order, so ours cannot be there without the next one.
-        if self._surely_has(number + 1) and (following := self.read(number + 1)):
-            if following["after"] == change["id"]:
+    def _link(self, temp, path, key, look):
+        """Whether we got this name. Asking twice does no harm, as the second link then finds our file."""
+        for _ in range(3):
+            try:
+                os.link(temp, path, follow_symlinks=False)
+            except FileExistsError as exc:
+                problem = exc
+            except OSError as exc:
+                problem = exc
+            else:
+                winner = None
+                with suppress(Error, OSError):  # We have it. This only checks the filesystem.
+                    winner = look()
+                if winner and winner["id"] != key:
+                    raise Error(f"Two machines got the same change number {path.name}, so this filesystem does not "
+                                "keep hard links exclusive. Make all changes from one machine from now on")
                 return True
-        elif not self._surely_has(number):
-            raise _unclear(number)
-        (self.directory / str(number)).unlink(missing_ok=True)
-        return False
-
-    def add_copy(self, number, data):
-        return self._publish(self.copy(number), data)
-
-    def add_marker(self, data):
-        """Tell earlier versions that there is a study."""
-        self._publish(self.old, data)
-
-    def keep_old(self, version, data):
-        self._publish(self.old.with_name(f"study-format-{version}.db"), data)
-
-    def forget(self, before):
-        """Delete what came before this full copy, lowest number first."""
-        numbers = []
-        for path in self.directory.iterdir():
-            if path.name.isdigit():
-                numbers.append(int(path.name))
-            elif path.suffix == ".db" and path.stem.isdigit() and int(path.stem) < before:
-                path.unlink(missing_ok=True)
-            elif path.name.startswith(".new-") and (stamp := _stamp(path)) and time.time() - stamp[2] / 1e9 > 86400:
-                path.unlink(missing_ok=True)  # Deleting one in use only makes its writer fail.
-        for number in range(min(numbers, default=before), before):
-            (self.directory / str(number)).unlink(missing_ok=True)
+            # Even after an error the server may have done it, and only the reply got lost.
+            for _ in range(250 if isinstance(problem, FileExistsError) else 1):
+                machine.look_again(path.parent)
+                if winner := look():
+                    return winner["id"] == key
+                time.sleep(0.02)
+        if problem.errno in _NO_LINKS:
+            raise Error(f"This filesystem refuses hard links ({problem}), so Praxic cannot tell which of two "
+                        "writers was first. Nothing was changed. Move the study to another filesystem")
+        if problem.errno in _REFUSED:
+            raise Error(f"Cannot save a change: {problem}. Nothing was changed")
+        raise Error(f"Cannot tell whether this change was saved: {problem}. "
+                    "Look at the study before you try again")
 
     # Wait for each other ------------------------------------------------------
 
     @contextmanager
     def lock(self, what, *, timeout=LOCK_TIMEOUT, wait=False):
-        """Exclude other processes under this kernel. It says nothing about other machines."""
+        """Let processes on this machine take turns, so they do not overtake each other.
+
+        This is only a courtesy. The name exists in this kernel and not in the shared
+        folder, so it needs no locks from the filesystem, and it ends with the process.
+        """
         try:
-            self.locks.mkdir(parents=True, exist_ok=True)
-            lock = (self.locks / f"{machine.BOOT}.{what}").open("a")
+            info = self.home.stat()
         except OSError as exc:
             raise Error(f"Cannot change this study: {exc}") from None
-        with lock:
-            deadline = time.monotonic() + timeout
+        name = f"\0praxic {machine.BOOT} {info.st_dev} {info.st_ino} {what}"
+        deadline = time.monotonic() + timeout
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as turn:
             while True:
                 try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+                    turn.bind(name)
                     break
-                except BlockingIOError:
-                    if time.monotonic() >= deadline:
-                        doing = "updating batches in" if what == "batches" else "changing"
-                        raise Error(f"Busy: another process is {doing} this study. Try again") from None
-                    time.sleep(0.005)
                 except OSError as exc:
-                    raise Error(f"Cannot lock files next to this study: {exc}. Nothing was changed") from None
+                    if exc.errno != errno.EADDRINUSE:
+                        break  # Nobody can take turns here. Then the faster one wins.
+                if not wait and time.monotonic() >= deadline:
+                    doing = "updating batches in" if what == "batches" else "changing"
+                    raise Error(f"Busy: another process is {doing} this study. Try again")
+                time.sleep(0.005)
             yield
 
     @contextmanager
@@ -218,30 +235,30 @@ class Changes:
 
         Asking is a courtesy that saves work. Nobody waits long for it, and nothing relies on it.
         """
-        place = self.directory if self.directory.exists() else self.old.parent
+        place = self.directory if self.directory.exists() else self.home
         if not os.access(place, os.W_OK):
             raise Error(f"Cannot change this study, because {place} is not writable")
         with self.lock("graph"):
             note, mine = self.directory / ".next", None
-            seen, since = None, time.monotonic()
+            deadline = time.monotonic() + COURTESY
             while text := _text(note):
-                if text.startswith(machine.BOOT):  # from a process here that died, or it would have the lock
-                    note.unlink(missing_ok=True)
-                elif text != seen:
-                    seen, since = text, time.monotonic()
-                elif time.monotonic() - since > COURTESY:
-                    note.unlink(missing_ok=True)
+                # One from this machine is left over, or its process would have the lock.
+                if text.startswith(machine.BOOT) or time.monotonic() > deadline:
+                    with suppress(OSError):
+                        note.unlink(missing_ok=True)
+                    break
                 time.sleep(0.02)
                 machine.look_again(self.directory)
-            if ask and self.directory.exists():
+            if ask:
                 mine = f"{machine.BOOT} {secrets.token_hex(8)}"
-                with suppress(Error, OSError):
-                    self._publish(note, mine.encode(), flush=False)
+                with suppress(OSError), note.open("x") as target:
+                    target.write(mine)
             try:
                 yield
             finally:
                 if mine and _text(note) == mine:
-                    note.unlink(missing_ok=True)
+                    with suppress(OSError):
+                        note.unlink(missing_ok=True)
 
     # Earlier formats ----------------------------------------------------------
 
@@ -300,16 +317,27 @@ class Changes:
                     fcntl.lockf(file, fcntl.LOCK_EX | fcntl.LOCK_NB, 512, 0x40000000)
                     break
                 except OSError as exc:
+                    if exc.errno in _NO_LOCKS:
+                        break  # Without these locks SQLite cannot write here either.
                     if exc.errno not in (errno.EACCES, errno.EAGAIN) or time.monotonic() >= deadline:
                         raise Error(f"An older version of Praxic is using this study ({exc}). Try again") from None
                     time.sleep(0.02)
             yield file
 
-    def retire(self, file, marker):
+    def keep_old(self, version, data):
+        """Leave the study as it was under another name. A second machine would write the same."""
+        kept = self.old.with_name(f"study-format-{version}.db")
+        if not kept.exists():
+            os.replace(_complete(self.home, data), kept)
+
+    def retire(self, marker, file=None):
         """Leave a file that makes older versions stop, also those that have it open.
 
         Every machine writes the same bytes, and no current version reads them.
         """
+        if file is None:
+            os.replace(_complete(self.home, marker), self.old)
+            return
         _journal(self.old).unlink(missing_ok=True)
         file.seek(0)
         file.write(marker)
@@ -318,9 +346,35 @@ class Changes:
         os.fsync(file.fileno())
 
 
-def _unclear(number):
-    return Error(f"Cannot tell whether this change was saved as number {number}. Other machines have replaced that "
-                 "file since, or this machine cannot see it yet. Look at the study before you try again")
+def _study_id(data):
+    source = sqlite3.connect(":memory:")
+    try:
+        source.deserialize(data)
+        return source.execute("SELECT id FROM study").fetchone()[0]
+    except (sqlite3.Error, TypeError):
+        return None
+    finally:
+        source.close()
+
+
+def _unflushed(problem):
+    return Error(f"This change was saved, but the disk did not confirm it ({problem}). A power failure could "
+                 "still undo it. Check the disk before you continue")
+
+
+def _complete(folder, data):
+    """A new file with all of these bytes on disk, under a name that nobody uses."""
+    temp = folder / f".new-{secrets.token_hex(8)}"
+    try:
+        with temp.open("xb") as target:
+            target.write(data)
+            target.flush()
+            os.fsync(target.fileno())
+    except BaseException:
+        with suppress(OSError):
+            temp.unlink(missing_ok=True)
+        raise
+    return temp
 
 
 def _flush(directory):
@@ -339,10 +393,15 @@ def _journal(path):
 
 
 def _bytes(path):
+    """None if there is no such file, or if another machine just replaced it."""
     try:
         return path.read_bytes()
     except FileNotFoundError:
         return None
+    except OSError as exc:
+        if exc.errno == errno.ESTALE:
+            return None
+        raise
 
 
 def _text(path):

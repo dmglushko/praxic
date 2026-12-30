@@ -9,6 +9,7 @@ import os
 import platform
 import secrets
 import shutil
+import tempfile
 import time
 from collections import Counter
 from contextlib import contextmanager, suppress
@@ -16,7 +17,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .. import machine
-from ..graph.records import claimed, takeover
+from ..graph.records import NeedsClaim, claimed, takeover
 from ..store import Conflict, Error
 from . import engine, failures, slurm
 from .pools import Pool, poll, submitter, submitting
@@ -80,8 +81,9 @@ class Batches:
         return sorted({*listed, *(p.parent.name for p in self.path("").glob("*/manifest.json"))})
 
     def check_format(self):
-        """The first change to a study in an older format makes it current."""
-        if self.state.ready:
+        """The first change to a study in one file makes it current."""
+        self.state.records.refresh()
+        if self.state.records.in_changes:
             return
         unread = [p.name for p in (self.home / "unreported").glob("*")
                   if (self.history / p.name / "report.json").is_file()]
@@ -100,9 +102,9 @@ class Batches:
         """A local run can only be judged and controlled where its processes are visible."""
         if owner and not machine.here(owner, self.home):
             where = owner["host"]
-            if where == platform.node():  # e.g. two containers
-                where = f"the other machine or container that is called {where} too"
-            raise Error(f"Cannot check local pool {name} from here. Manage it on {where}. "
+            same = (", which has the same name as this machine but is another one, a container, or this one before "
+                    "its last restart") if where == platform.node() else ""
+            raise Error(f"Cannot check local pool {name} from here. Manage it on {where}{same}. "
                         f"Use praxic status to inspect it. Only after verifying the run has "
                         f"stopped on {where}, use praxic collect {name} --confirm-ended")
 
@@ -121,6 +123,7 @@ class Batches:
                             f"by its clock. Nothing was changed. {takeover(other)}")
             while time.monotonic() < deadline and self.state.claim() == other:
                 time.sleep(0.05)
+                self.state.records.refresh(now=True)
         self.state.records.fence = claim["id"]
         return claim["id"]
 
@@ -136,22 +139,41 @@ class Batches:
                 self._prepare(only, confirmed)
                 self.locked = True
                 yield
-            except BaseException:
-                with suppress(Error, OSError):  # Its own problems matter less than this one.
-                    self._unclaim(key)
-                raise
-            if not self._unclaim(key):
-                raise Error("Someone confirmed that this process had stopped, while it still changed the pools. "
-                            "Look at praxic status before you continue")
+            finally:
+                self._unclaim(key)
+
+    @contextmanager
+    def looking(self):
+        """Do the same without a claim, as long as there is nothing to change. Otherwise raises ``NeedsClaim``.
+
+        Most polls of a running pool are like that. They then disturb nobody and leave nothing behind.
+        """
+        records = self.state.records
+        records.refresh(now=True)
+        if not records.in_changes:
+            raise NeedsClaim
+        records.only_look = True
+        try:
+            self._prepare(None, False)
+            self.locked = True
+            yield
+        finally:
+            records.only_look = self.locked = False
 
     def _unclaim(self, key):
+        """Whatever was done is done, so this never raises. A later caller here, or a person, can clear it up.
+
+        If someone took the claim from us meanwhile, that was after our last change.
+        """
         self.locked, self.state.records.fence = False, None
-        return self.state.give_back(key)
+        with suppress(Error, OSError):
+            self.state.give_back(key)
 
     def _prepare(self, only, confirmed):
         """Finish what an interrupted client left, and find out which pools we cannot use."""
         self._issues.clear()
         self._elsewhere.clear()
+        self._restore_copies()
         for name, owner in self.state.owners().items():
             # A collector can die between moving the folder and saying so.
             if (self.history / name).is_dir() and not self.path(name).exists():
@@ -163,11 +185,67 @@ class Batches:
                     self._issues[self.path(name)] = str(exc)
                     self._elsewhere.add(self.path(name))
         for name, record in self.state.active().items():
+            if not (confirmed and name == only) and (problem := foreign(name, record)):
+                self._issues[self.path(name)] = problem
+                self._elsewhere.add(self.path(name))
+                continue
             if record.submitter and machine.here(record.submitter, self.home) and not submitting(record, self.home):
                 self.state.update(name, submitter=None)  # Only this host can tell that it died.
             for batch, info in record.batches.items():
                 if not info.admitted and only in (None, name):
                     self._recover_add(self.path(name), batch, info.number)
+
+    @staticmethod
+    def leftovers(folder):
+        """Files that nobody has written to for a day, by the clock of the filesystem and not by ours."""
+        if not (found := list(folder.glob(".new-*"))):
+            return set()
+        with tempfile.NamedTemporaryFile(dir=folder, prefix=".now-") as probe:
+            now = os.fstat(probe.fileno()).st_mtime
+        old = set()
+        for path in found:
+            with suppress(FileNotFoundError):
+                if now - path.stat().st_mtime > 86400:
+                    old.add(path)
+        return old
+
+    def _restore_copies(self):
+        """Bring back copies that a lost process had moved aside, see ``remove_copies``."""
+        for folder in self._aside.glob("*"):
+            self.still_ours()
+            self._bring_back(folder)
+
+    @property
+    def _aside(self):
+        return self.home / "aside"
+
+    def _bring_back(self, folder):
+        for path in folder.glob("*"):
+            with suppress(FileNotFoundError):
+                os.replace(path, self.home / "blobs" / path.name)
+        shutil.rmtree(folder, ignore_errors=True)
+
+    def remove_copies(self, paths):
+        """Delete stored copies that nobody needs in the state after ``state.deleting``. Returns their size.
+
+        If a person wrongly said that we are gone, someone may need them again, and we may
+        not see that yet. So they are only moved, until another change proves that the claim is ours.
+        """
+        claim = self.state.records.fence
+        folder, freed = self._aside / claim, 0
+        folder.mkdir(parents=True)
+        try:
+            for path in paths:
+                self.still_ours()
+                with suppress(FileNotFoundError):
+                    freed += path.stat().st_size
+                    os.replace(path, folder / path.name)
+            self.state.deleting(False)
+        except BaseException:
+            self._bring_back(folder)
+            raise
+        shutil.rmtree(folder, ignore_errors=True)
+        return freed
 
     def busy_elsewhere(self):
         """A process on another machine that changes pools now, or was lost while it did."""
@@ -336,6 +414,7 @@ class Batches:
     def close_pool(self, name):
         pool = self.pool(name)
         self._check_pool(pool)
+        self.still_ours()
         try:
             parts = _parts(pool)
             number = parts.next_slot
@@ -362,6 +441,7 @@ class Batches:
         self.admit(pool, folder, number)
 
     def admit(self, pool, folder, number, *, recovering=False):
+        self.still_ours()
         slot = engine.entry(pool, number)
         try:
             os.link(folder / "manifest.json", slot)
@@ -398,7 +478,7 @@ class Batches:
     def submission(self, batch, bring_in):
         """Take this under the study lock. If this process dies, any client can take over."""
         process, done = submitter(self.home)
-        self.state.update(batch.name, submitter=process)
+        self.state.update(batch.name, submitter=process, cluster=slurm.cluster())
         known = []
         try:
             yield lambda slots: slurm.submit(batch, slots, known, self.state)
@@ -414,7 +494,8 @@ class Batches:
                 done()
                 self.state.update(batch.name, submitter=None)
                 report = self._collect(bring_in, {batch: self._read(batch)})[batch.name]
-                self._acknowledge(batch.name, _problems(batch.name, report))
+            self.deliver(batch.name, _problems(batch.name, report))
+            self.hand_over()
             raise Error(f"{exc}. See praxic collect {batch.name}") from None
         finally:
             done()
@@ -439,6 +520,11 @@ class Batches:
             damage = f"Cannot read the manifest ({exc})"
         else:
             damage = None
+        if problem := foreign(name, record):
+            if batch.exists():
+                self.still_ours()
+                engine.cancel(batch)
+            raise Error(f"Cancellation marked for the workers, but its jobs cannot be cancelled from here. {problem}")
         view = Pool(batch, manifest, record=record)
         try:
             poll([view], self.state)
@@ -457,7 +543,10 @@ class Batches:
             except Error as exc:
                 raise Error(f"Cancellation marked for the workers, but {exc}. Retry praxic cancel {name}") from None
         report = {"cancelled": name}
-        if warnings := [w for w in (damage, view.unknown, self._unread_warning({name})) if w]:
+        late = view.elsewhere and (
+            f"{view.elsewhere} may still be submitting a job of this pool, and then cancels it itself. "
+            f"If that machine was lost, run praxic cancel {name} again")
+        if warnings := [w for w in (damage, late, view.unknown, self._unread_warning({name})) if w]:
             report["warnings"] = warnings
         return report
 
@@ -636,6 +725,10 @@ class Batches:
         record = self.state.active()[pool.name]
         if submitting(record, self.home):
             raise Error(f"Another process is still submitting {pool.name}. Retry afterwards")
+        if problem := foreign(pool.name, record):
+            if sign := engine.seen_alive(pool):
+                raise Error(f"Pool {pool.name} still has active work. {sign}. Stop it or retry later")
+            return problem
         ids = set(record.jobs or ())
         queue = slurm.Scheduler(ids)
         prefix = slurm.job_name(pool, 0)
@@ -702,6 +795,8 @@ class Batches:
             for view in views.values():
                 if automatic and not view.pending:
                     view.require_known()
+            if not all(view.running for view in views.values()):
+                self.still_ours()  # The rest looks for late results and archives the pool.
         except Error as exc:
             raise self._interrupted(reports, exc) from None
         for batch, view in views.items():
@@ -763,6 +858,7 @@ class Batches:
 
     def _archive(self, batch, report):
         """Publish the report together with the original logs and worker results."""
+        self.still_ours()
         destination = self.history / batch.name
         destination.parent.mkdir(exist_ok=True)
         report["archive"] = str(destination.relative_to(self.home.parent))
@@ -795,26 +891,48 @@ class Batches:
         self.deliver(name, _problems(name, report))
 
     def deliver(self, name, keys):
-        """Acknowledge only the outcomes this caller actually received."""
-        if not keys:
-            return
-        if self.defer:
+        """Acknowledge only the outcomes this caller actually received. They count from ``acknowledge`` on."""
+        if keys:
             self._delivered.append((name, keys))
-        else:
-            self._acknowledge(name, keys)
-
-    def _acknowledge(self, name, keys):
-        self.state.deliver(name, keys)
 
     def acknowledge(self):
-        """After the CLI printed its reports. Only what it printed counts, whatever was collected since."""
+        """After the reports are out. Only what was in them counts, whatever was collected since."""
         def work():
             for name, keys in self._delivered:
-                self._acknowledge(name, keys)
+                self.state.deliver(name, keys)
 
-        if self._delivered:
-            self.state.records.repeat(work, self.state.edit)
+        try:
+            if self._delivered:
+                self.state.records.repeat(work, self.state.edit)
+        finally:
             self._delivered.clear()
+
+    @contextmanager
+    def delivering(self):
+        """What the block delivers counts once the claim is given back. An ``Error`` tells its caller too."""
+        self._delivered.clear()
+        try:
+            yield
+        except Error:
+            self.hand_over()
+            raise
+        self.hand_over()
+
+    def hand_over(self):
+        """Python callers have a report as soon as it is returned. If this fails, they see its failures again."""
+        if not self.defer:
+            with suppress(Error, OSError):
+                self.acknowledge()
+
+
+def foreign(name, record):
+    """Why the scheduler here says nothing about these jobs, or None."""
+    if not record.cluster or (here := slurm.cluster()) == record.cluster:
+        return None
+    return (f"The jobs of pool {name} are on the Slurm cluster {record.cluster}, and this machine "
+            f"{f'uses {here}' if here else 'cannot tell its cluster'}. Both can use the same job numbers. Manage the pool "
+            f"on {record.cluster}. Only after verifying there that its jobs ended, use "
+            f"praxic collect {name} --confirm-ended")
 
 
 def _problems(name, report):

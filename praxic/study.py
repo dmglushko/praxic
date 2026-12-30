@@ -21,6 +21,7 @@ from .graph import (
     TEMPLATE,
     Graph,
     Links,
+    NeedsClaim,
     change,
     check_name,
     consistent,
@@ -28,7 +29,7 @@ from .graph import (
     on_latest,
     split,
 )
-from .store import Error, argument, digest, dumps, hash_file, report_read_errors
+from .store import Error, argument, copy_file, digest, dumps, hash_file, report_read_errors
 from .workflow import engine, failures, slurm
 from .workflow.batches import Batches, summarize
 
@@ -464,24 +465,31 @@ class Study(Graph):
             if not isinstance(given, str) or not given.strip():
                 raise Error(f"A judgment needs the {label}")
         evidence = [evidence] if isinstance(evidence, str) else list(evidence)
-        before, op = self._declare_judgment(claim, text, reasoning, evidence, lean)
-        # Declared separately. If evidence must run first, that run now treats
-        # it as evidence and does not rely on the claim.
-        same = (
-            before
-            and before["facts"].get("who") == who
-            and before["inputs"].keys() == op["inputs"].keys()
-            and before["inputs"]["reasoning"] == digest(reasoning)
-        )
-        if not same:
-            self._judge_now(op["name"], claim, who)
+        if problem := self._judge(claim, text, reasoning, evidence, lean, who):
+            raise problem
         return {"claim": claim, "evidence_kept_exact": sorted(self._own_evidence(claim)), **self._outcome(claim)}
 
     @change
-    def _judge_now(self, name, claim, who):
-        self._record_judgment(self._operation(name), claim, who)
+    def _judge(self, claim, text, reasoning, evidence, lean, who):
+        """Declare and judge in one step, so nobody else's words can get in between.
 
-    @change
+        Returns why the evidence allows no judgment yet. The declaration still counts then.
+        If evidence must run first, that run treats it as evidence and does not rely on the claim.
+        """
+        before, op = self._declare_judgment(claim, text, reasoning, evidence, lean)
+        if (before
+                and before["facts"].get("who") == who
+                and before["inputs"].keys() == op["inputs"].keys()
+                and before["inputs"]["reasoning"] == digest(reasoning)):
+            return None
+        try:
+            self._record_judgment(self._operation(op["name"]), claim, who)
+        except Error as exc:
+            if self.records.overtaken():
+                raise  # Then this starts again.
+            return exc
+        return None
+
     def _declare_judgment(self, claim, text, reasoning, evidence, lean):
         """The run that supported the claim before, and the operation now."""
         name = f"judge:{claim}"
@@ -561,10 +569,10 @@ class Study(Graph):
             known = self._file_digest(row)
             if known is None:
                 raise Error(f"No file at {self.root / row['path']}")
-            return known if self.blobs.has(known) else self.blobs.put_file(self.root / row["path"])
+            return known if self.blobs.has(known, sure=True) else self.blobs.put_file(self.root / row["path"])
         if row["kind"] != "claim" and (run := self.run_of(row["name"])):
             return run["digest"]
-        if not self.blobs.has(row["content"]):
+        if not self.blobs.has(row["content"], sure=True):
             raise Error(f"The contents of {row['name']!r} were deleted. Declare it again")
         if row["kind"] == "claim" and row["lean"]:
             return self.blobs.put(f"{self.contents(row)}\n{row['lean']}")
@@ -721,7 +729,7 @@ class Study(Graph):
         and a command has to read them. With ``restore`` the goals need theirs.
         """
         def lacking(key):
-            return settled[key] is None or not self.blobs.has(settled[key])
+            return settled[key] is None or not self.blobs.has(settled[key], sure=True)
 
         wanted, needed = {k for k in goals if (lacking(k) if restore else settled[k] is None)}, {}
         for key in reversed(order):
@@ -859,16 +867,17 @@ class Study(Graph):
         counts the operations that already had what the graph asks for.
         """
         _check_idle(idle_seconds)
-        with self._batch_lock():
-            warnings = self._settle_batches(targets)
-        plan = self._plan_and_reuse(*targets, fresh=fresh)
-        loads = self.records.loads
-        with self._batch_lock():
-            if self.records.loads != loads:
+        def start():
+            nonlocal plan
+            if self.records.loads != loads:  # Perhaps someone deleted copies that the plan counts on.
                 plan = self._plan_and_reuse(*targets, fresh=fresh)
             self._restore_inputs(targets)
-            if plan["run"]:
-                batch = self._batch(plan, idle_seconds=idle_seconds)
+            return self._batch(plan, idle_seconds=idle_seconds) if plan["run"] else None
+
+        warnings = self._look_first(lambda: self._settle_batches(targets))
+        plan = self._plan_and_reuse(*targets, fresh=fresh)
+        loads = self.records.loads
+        batch = self._look_first(start, look=not plan["run"])
         report = {"ran": [], "reused": sorted(plan["reused"]), "failed": {}, "blocked": [], "unfinished": [],
                   "unchanged": plan["unchanged"], **({"warnings": warnings} if warnings else {})}
         if plan["run"]:
@@ -889,17 +898,36 @@ class Study(Graph):
         summarize(report)
         if "archive" in report:
             self.batches.deliver_report(batch.name, report)
+            self.batches.hand_over()
         return {**report, "current": state["current"], "problems": state["problems"]}
 
     @contextmanager
-    def _batch_lock(self, *, wait=False, only=None, confirmed=False):
+    def _batch_lock(self, *, wait=False, only=None, confirmed=False, look=False):
+        """Change batches and stored copies. ``look`` finds out if there is anything to change."""
         if self.read_only:
             raise Error("This study was opened read-only")
         if self.records.db.in_transaction:
             raise Error("Change batches and stored files outside study.edit(). Only graph edits roll back")
-        with self.batches.lock(wait=wait, only=only, confirmed=confirmed):
+        if look:
+            with self.batches.looking():
+                yield
+            return
+        with self.batches.delivering(), self.batches.lock(wait=wait, only=only, confirmed=confirmed):
             self.records.refresh(now=True)
             yield
+
+    def _look_first(self, work, *, look=True):
+        """Do this without a claim if it turns out to change nothing. Otherwise do it again with one."""
+        if look:
+            try:
+                with self._batch_lock(look=True):
+                    result = work()
+                self.batches.hand_over()
+                return result
+            except (NeedsClaim, Error, OSError):
+                pass  # Perhaps someone else changed the pools as we looked.
+        with self._batch_lock():
+            return work()
 
     def _restore_inputs(self, targets):
         """Copy files and values again whose stored copy was deleted."""
@@ -908,7 +936,8 @@ class Study(Graph):
             for port, row in inputs.items():
                 if run and not self.producer(row["name"]):
                     used, _ = split(run["inputs"].get(port))
-                    if used and not self.blobs.has(used) and self.digest_of(row) == used:
+                    if used and not self.blobs.has(used, sure=True) and self.digest_of(row) == used:
+                        self.batches.still_ours()
                         self._keep(row)
 
     def _batch(self, plan, *, partition=None, idle_seconds=0):
@@ -1048,8 +1077,9 @@ class Study(Graph):
         ``confirm_ended`` says that you verified a pool's workers stopped. ``set_aside`` says
         the same of a pool that cannot be collected, and moves its files away.
         """
-        confirmed = confirm_ended or set_aside
-        with self._batch_lock(only=batch if confirmed else None, confirmed=confirmed):
+        if not (confirm_ended or set_aside):
+            return self._look_first(lambda: self.batches.collect(self._import, batch))
+        with self._batch_lock(only=batch, confirmed=True):
             return self.batches.collect(self._import, batch, confirm_ended=confirm_ended, set_aside=set_aside)
 
     def cancel(self, batch):
@@ -1174,7 +1204,7 @@ class Study(Graph):
 
             def copy():
                 for key in copies:
-                    if not self.blobs.has(key):
+                    if not self.blobs.has(key, sure=True):
                         if not other.blobs.has(key):
                             lacking.add(key)
                         elif self.blobs.put_file(other.blobs.path(key)) != key:
@@ -1487,11 +1517,13 @@ class Study(Graph):
             elif now != key and check:
                 report["differ"].append(name)
             elif now != key:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if row["kind"] == "file":
-                    shutil.copyfile(self.path(name), target)
-                else:
-                    target.write_bytes(self.read(name))
+                source = self.root / row["path"] if row["path"] else self.blobs.path(key)
+                if not row["path"] and not self.blobs.has(key, sure=True):
+                    self.read(name)  # says what to do
+                if copy_file(source, target, key) != key:
+                    raise Error(f"{name!r} changed while it was being saved. Nothing was written to {target}. "
+                                "Save again" if row["path"] else
+                                f"Stored copy {key[:12]} is damaged. Delete it and run again")
         return report
 
     def show(self, name, *, kind=None):
@@ -1686,7 +1718,9 @@ class Study(Graph):
                 deleted.append(name)
             elif hash_file(path) != key:
                 damaged.append({"data": name, "copy": str(path)})
-        return {"intact": not damaged, "complete": not deleted and not missing,
+        gaps = self.records.gaps()
+        return {"intact": not damaged, "complete": not deleted and not missing and not gaps,
+                **({"missing_changes": gaps} if gaps else {}),
                 "checked": len(copies) - len(deleted), "damaged": damaged, "deleted": deleted,
                 "sources": sources, "missing_sources": missing}
 
@@ -1716,7 +1750,8 @@ class Study(Graph):
     def drop(self, *names):
         """Delete the bytes of results. Their place in the graph and their digests stay."""
         self._no_batches("Collect")
-        return {"dropped": list(names), "bytes": self._delete(map(self.blobs.path, self._droppable(names)))}
+        copies = [self.blobs.path(key) for key in self._droppable(names)]
+        return {"dropped": list(names), "bytes": self.batches.remove_copies(copies)}
 
     @change
     def _droppable(self, names):
@@ -1744,8 +1779,14 @@ class Study(Graph):
         """Forget runs that no result comes from, and copies that no run or data mentions."""
         self._no_batches("Collect or cancel")
         runs, keep = self._forget_runs()
-        return {"runs": runs, "bytes": self._delete(
-            path for path in self.blobs.directory.glob("*") if path.name not in keep and not _being_written(path))}
+        unfinished = self.batches.leftovers(self.blobs.directory)
+        freed = self.batches.remove_copies(
+            path for path in self.blobs.directory.glob("*")
+            if path in unfinished or path.name not in keep and not path.name.startswith(".new-"))
+        for folder in (self.records.files.directory, self.records.files.copies):
+            for path in self.batches.leftovers(folder):
+                path.unlink(missing_ok=True)
+        return {"runs": runs, "bytes": freed}
 
     @change
     def _forget_runs(self):
@@ -1758,15 +1799,6 @@ class Study(Graph):
         self.batches.state.deleting()
         return runs, keep
 
-    def _delete(self, paths):
-        """Only after ``deleting``. Returns the size."""
-        freed = 0
-        for path in paths:
-            self.batches.still_ours()
-            freed += path.stat().st_size if path.exists() else 0
-            path.unlink(missing_ok=True)
-        return freed
-
     def take_over(self, claim):
         """Say that you verified that the process with this claim has stopped or that its machine is gone.
 
@@ -1774,14 +1806,6 @@ class Study(Graph):
         can then change pools and stored copies again.
         """
         return self.batches.take_over(claim)
-
-
-def _being_written(path):
-    """Whether another process may still be writing this copy. After a day it is a leftover."""
-    try:
-        return path.name.startswith(".new-") and time.time() - path.stat().st_mtime < 86400
-    except FileNotFoundError:
-        return True
 
 
 def _most_at_once(results):

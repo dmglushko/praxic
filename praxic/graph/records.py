@@ -11,7 +11,8 @@ comparing the two says whether a result is up to date.
 
 Every process holds the whole database in memory. Nobody shares a SQLite file. What
 an ``edit`` block changes is published as one file in ``.praxic/changes``, which
-others apply to their own database, see changes.py. Four rules keep the memory right:
+others apply to their own database, see changes.py. SQLite itself refuses a write that
+would not end up in that file. Four rules keep the memory right:
 
 - The records are loaded from the database as a whole, or loaded again.
 - What decides about a change is read inside ``edit``. It first takes in what others
@@ -29,16 +30,19 @@ import re
 import secrets
 import sqlite3
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
-from typing import NamedTuple
 
 from .. import machine
 from ..store import Conflict, Error
-from .changes import Changes
+from .changes import SINCE, Changes, _unflushed
 
-VERSION = 12
-OLDER = 9, 10, 11  # these can be read, and the first change makes them current
+# How to get from each format to the next, for example {13: "CREATE TABLE tag (...) STRICT"}.
+# The first change to a study makes these steps, and new studies make them all. Until
+# then a table can be missing, see ``Records.has``.
+STEPS = {}
+VERSION = max([SINCE, *STEPS])
+OLDER = 9, 10, 11  # in one file. These can be read, and the first change makes them current
 ATTEMPTS = 10  # how often to repeat a change that another machine overtook
 CLAIM_WAIT = 10  # seconds to wait for a process that is deleting stored copies
 SCHEMA = """
@@ -122,7 +126,12 @@ CLAIM = """
 CREATE TABLE claim (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     holder TEXT NOT NULL                -- the process, a random id, and what it does
-) STRICT
+) STRICT;
+CREATE TABLE study (
+    id TEXT PRIMARY KEY                 -- the same in every copy of a study, and never in another one
+) STRICT;
+-- The Slurm cluster that has the jobs, if known.
+ALTER TABLE pool ADD COLUMN cluster TEXT
 """
 _DATA = ("name", "kind", "path", "content", "run", "because", "command", "lean", "about", "withdrawn")
 _RULE = ("id", "owner", "output", "input", "depends", "claim", "given", "pinned", "marked")
@@ -140,33 +149,55 @@ def split(ref):
     return key or None, file or None
 
 
-_WRITES = re.compile(r"\s*(?:(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM)\s+(\w+)"
-                     r"|CREATE|DROP|ALTER|PRAGMA\s+user_version\s*=)", re.IGNORECASE)
-
-
-class _Written(NamedTuple):
-    table: str | None
-    sql: str
-    args: list
-    rows: int  # how many it changed, to notice if it does something else on another machine
+# Statements that no view of the graph depends on. After any other one, everybody
+# reads the records again, so nothing goes wrong if a new table is forgotten here.
+_QUIET = re.compile(r"\s*(?:INSERT OR REPLACE INTO claim|DELETE FROM claim|"
+                    r"(?:INSERT INTO|INSERT OR REPLACE INTO|UPDATE|DELETE FROM)\s+(?:pool|batch|reservation|failure))\b")
+# Statements that this class makes along with the same change in memory.
+_KNOWN = re.compile(r"\s*(?:INSERT INTO|INSERT OR REPLACE INTO|UPDATE|DELETE FROM)\s+(?:data|operation|rule)\b")
 
 
 class _Memory(sqlite3.Connection):
-    """A private database that remembers which statements changed it."""
+    """A private database that remembers which statements changed it, and lets nothing else change it."""
 
     def __init__(self, *args, **options):
         super().__init__(*args, **options)
-        self.written = []
-        self.replaying = False
+        self.written = []  # (statement, its values, how many rows it changed)
+        super().execute("PRAGMA query_only = ON")
 
     def execute(self, sql, args=()):
-        if self.replaying or not (match := _WRITES.match(sql)):
+        try:
             return super().execute(sql, args)
-        assert self.in_transaction, "Change records only inside edit()"
-        before = self.total_changes
-        found = super().execute(sql, args)
-        self.written.append(_Written(match[1], sql, list(args), self.total_changes - before))
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode & 0xFF != sqlite3.SQLITE_READONLY:
+                raise
+        if not self.in_transaction:
+            raise AssertionError("Change records only inside edit()")
+        with self.writable():
+            before = self.total_changes
+            found = super().execute(sql, args)
+            self.written.append((sql, list(args), self.total_changes - before))
         return found
+
+    def executemany(self, sql, rows):
+        for args in rows:
+            self.execute(sql, args)
+
+    def executescript(self, sql):
+        raise AssertionError("Use execute() for each statement, so that others can repeat it")
+
+    @contextmanager
+    def writable(self):
+        """Allow writes that ``written`` does not list."""
+        super().execute("PRAGMA query_only = OFF")
+        try:
+            yield super()
+        finally:
+            super().execute("PRAGMA query_only = ON")
+
+
+class NeedsClaim(Exception):
+    """This process only looks at pools, and found something to change."""
 
 
 class Records:
@@ -180,6 +211,7 @@ class Records:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
         self.loads = 0  # changes when something else than our own edits came in
+        self.only_look = False  # whether a change needs more preparation first, see workflow/batches.py
         self.fence = None  # the claim that must still be ours, see workflow/state.py
         self._attempt = 0  # of the change that ``repeat`` is making
         self._depth = 0  # of blocks that look at one state
@@ -187,7 +219,7 @@ class Records:
         self._loaded = False  # whether the records below are those of the database
         self._number = None  # of the last change in the database. None for a study in an older format
         self._last = None  # its id
-        self._copied = 0, 0  # number and size of the full copy we started from
+        self._copied = 0, 0  # number and size of the newest full copy we know
         self._old = None  # what the files of an older format looked like
         self._finished = False  # whether no older version can continue in the old file
         self._open(create)
@@ -196,6 +228,20 @@ class Records:
     @property
     def version(self):
         return self.db.execute("PRAGMA user_version").fetchone()[0]
+
+    def has(self, table):
+        """Whether the study has this table already."""
+        return bool(self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                                    (table,)).fetchone())
+
+    @property
+    def in_changes(self):
+        """Whether the study has left the single file of earlier formats."""
+        return self._number is not None
+
+    def gaps(self):
+        """Numbers of changes that are missing on disk, as in an incomplete copy of a study."""
+        return self.files.gaps() if self.in_changes else []
 
     def close(self):
         self.db.close()
@@ -206,86 +252,102 @@ class Records:
         """Start from the newest full copy, or from a study in an older format."""
         self._loaded = False
         for _ in range(50):
-            number, older = self.files.newest(), self.files.old_version()
-            if number is None and older is None and create:
+            if self._start_from_copy() or self._start_from_base():
+                return
+            older = self.files.old_version()
+            if older is None and create:
                 self._create()
-            elif number is None and older not in (None, VERSION):
+            elif older is not None and older < SINCE:
                 self._old = self.files.read_old(self.db)
                 self._number = self._last = None
                 self._check_version()
                 return
-            elif number is None:
-                problem = "there is none"
-            else:
-                problem = self._read_copy(number)
-                if not problem:
-                    self._check_version()
-                    return
-            time.sleep(0.02)  # A newer copy may be about to replace this one.
-        raise Error(f"Cannot read the newest full copy of this study in {self.files.directory}: {problem}. Try again")
+            time.sleep(0.02)
+        raise Error(f"Cannot find the start of this study, {self.files.path(0)}. Either this is an incomplete "
+                    "copy, or this machine cannot see that file yet. Try again")
 
-    def _read_copy(self, number):
-        """Load it, or say why not."""
-        path = self.files.copy(number)
-        change = self.files.read(number)
-        if number and not change:
-            return f"change {number} is missing"
-        try:
-            data = path.read_bytes()  # SQLite would create the file if it was just deleted.
-            source = sqlite3.connect(":memory:")
+    def _start_from_copy(self):
+        for number, key, path in self.files.newest_copies():
             try:
-                source.deserialize(data)
-                source.backup(self.db)
-            finally:
-                source.close()
-        except (sqlite3.Error, OSError) as exc:
-            return exc
-        self._copied = number, len(data)
-        self._number, self._last = number, change and change["id"]
-        return None
+                change, data = self.files.read(number), path.read_bytes()
+                if not change:
+                    continue
+                self._replace(data)
+            except (sqlite3.Error, OSError):
+                continue  # It is only there to save time.
+            if change["id"] != key:
+                raise Error(f"{path} belongs to another history of this study than {self.files.path(number)}. Two "
+                            "copies of it were changed separately and then merged as files. Restore one of them")
+            self._number, self._last, self._copied = number, key, (number, len(data))
+            self._check_version()
+            return True
+        return False
 
-    def _check_version(self):
-        if (version := self.version) not in (*OLDER, VERSION):
+    def _start_from_base(self):
+        if (data := self.files.base()) is None:
+            return False
+        try:
+            self._replace(data)
+            key = self.db.execute("SELECT id FROM study").fetchone()[0]
+        except (sqlite3.Error, TypeError):
+            raise Error(f"{self.files.path(0)} is damaged. Restore this file from a backup") from None
+        self._number, self._last, self._copied = 0, key, (0, len(data))
+        self._check_version()
+        return True
+
+    def _replace(self, data):
+        """Read a database from bytes. SQLite must not open files that others may delete."""
+        source = sqlite3.connect(":memory:")
+        try:
+            source.deserialize(data)
+            source.backup(self.db)
+        finally:
+            source.close()
+
+    def _check_version(self, version=None):
+        version = version or self.version
+        if version not in (*OLDER, *range(SINCE, VERSION + 1)):
             raise Error(f"This study uses format {version}, but Praxic reads {OLDER[0]} to {VERSION}. "
                         f"Activate a Praxic environment that supports format {version}")
 
     def _catch_up(self):
         """Apply what others changed. Afterwards this is a state that the study really had."""
-        while True:
-            if self._number is None:
-                if self.files.newest() is None and self._old == self.files.old_stamp():
-                    return
-            elif change := self.files.read(self._number + 1):
-                self._apply(change)
-                continue
-            elif self.files.has(self._number):
+        if self._number is None:
+            if not self.files.path(0).exists() and self._old == self.files.old_stamp():
                 return
             self._open()
+        while self._number is not None and (change := self.files.read(self._number + 1)):
+            self._apply(change)
+        if self._number is not None and not self.files.still(self._number, self._last):
+            raise Error(f"The files in {self.files.directory} are no longer those that this process opened. "
+                        "Someone replaced the study or restored an older copy, or the filesystem does not keep hard "
+                        "links exclusive. Open it again and check that your last changes are there")
 
     def _apply(self, change):
+        # Checked before anything else, so this process cannot go on in a study it no longer understands.
+        self._check_version(change["format"])
         if change["after"] != self._last:
             raise Error(f"Change {self._number + 1} of this study does not follow change {self._number} as this "
-                        "machine knows it. Either this folder is an incomplete copy of a study, or two machines "
-                        "saved the same change number because the filesystem does not keep hard links exclusive. "
-                        "Stop changing the study. Copy it again, or compare what each machine wrote")
+                        "machine knows it. Either two copies of the study were changed separately and then merged "
+                        "as files, or two machines saved the same change number because the filesystem does not "
+                        "keep hard links exclusive. Stop changing the study and compare what each machine wrote")
         self.db.execute("BEGIN")
-        self.db.replaying = True
         try:
-            before = self.db.total_changes
-            for sql, args in change["sql"]:
-                self.db.execute(sql, args)
-            if self.db.total_changes - before != change["rows"]:
-                raise Error(f"Change {self._number + 1} has another effect here than where it was made")
-            if change["graph"]:
-                self._loaded = False
+            with self.db.writable() as db:
+                before = self.db.total_changes
+                for sql, args in change["sql"]:
+                    db.execute(sql, args)
+                if self.db.total_changes - before != change["rows"]:
+                    raise Error(f"Change {self._number + 1} has another effect here than where it was made")
             self.db.execute("COMMIT")
-        except BaseException:
+        except BaseException as exc:
             self.db.execute("ROLLBACK")
+            if isinstance(exc, sqlite3.Error):
+                raise Error(f"Cannot apply change {self._number + 1} of this study: {exc}") from None
             raise
-        finally:
-            self.db.replaying = False
+        if change["graph"]:
+            self._loaded = False
         self._number, self._last = self._number + 1, change["id"]
-        self._check_version()
 
     def _load(self):
         """Read everything from the database."""
@@ -318,8 +380,8 @@ class Records:
 
     def overtaken(self):
         """Whether someone changed the study since the state that we look at."""
-        return self._number is not None and bool(
-            self.files.read(self._number + 1) or not self.files.has(self._number))
+        machine.look_again(self.files.directory)
+        return self._number is not None and self.files.path(self._number + 1).exists()
 
     @contextmanager
     def looking(self):
@@ -359,36 +421,53 @@ class Records:
             raise Error("This study was opened read-only")
         with ExitStack() as turn:
             self._begin(turn, ask=self._attempt > 1 if self._attempt else ask, claiming=claiming)
+            saved, problem = False, None
             db.written.clear()
             db.execute("BEGIN")
-            done = published = False
             try:
+                steps = self._step()
                 try:
                     yield
                 except Error as exc:
                     if isinstance(exc, Conflict) or not self.overtaken():
                         raise
                     # The reason may be gone, for example a copy that others have replaced and deleted.
-                    raise Conflict("Another machine changed this study in the meantime. Nothing of this change "
+                    raise Conflict(f"Another machine changed this study in the meantime. Nothing of this change "
                                    f"was saved. Try again. On the older state it failed because: {exc}") from exc
-                if db.written and not pretend:
+                if len(db.written) > steps and not pretend:
+                    if self.only_look:
+                        raise NeedsClaim
                     if self._number is None:
                         self._upgrade_first()
-                    published = True  # or perhaps, if this is interrupted
+                    change = self._as_change()
                     # Whoever loses power loses its claims anyway.
-                    change = self._publish(flush=not claiming)
+                    saved, problem = self.files.add(self._number + 1, change, flush=not claiming)
+                    if not saved:
+                        raise Conflict("Another machine changed this study in the meantime. Nothing of this change "
+                                       "was saved. Try again")
                     db.execute("COMMIT")
-                    self._number, self._last = self._number + 1, change
-                    self._tidy()
-                    done = True
+                    self._number, self._last = self._number + 1, change["id"]
+                    if not all(_QUIET.match(sql) or _KNOWN.match(sql) for sql, _, _ in db.written):
+                        self._loaded = False
             finally:
                 if db.in_transaction:
                     db.execute("ROLLBACK")
-                if not done and (db.written or pretend):
+                if db.written and (not saved or pretend) or not self._loaded:
                     self._loaded = False
-                    if published:
-                        self._open()
-                    self.refresh(now=True)
+                    with suppress(Error, OSError):  # Then the next look tries again.
+                        self.refresh(now=True)
+            if saved:
+                self._tidy()
+            if problem:
+                raise _unflushed(problem)
+
+    def _step(self):
+        """Bring the format up to date, if this block changes anything. Returns how many statements that took."""
+        if self._number is not None:
+            for version in range(self.version + 1, VERSION + 1):
+                _run_all(self.db, STEPS[version])
+                self.db.execute(f"PRAGMA user_version = {version}")
+        return len(self.db.written)
 
     def _begin(self, turn, *, ask, claiming):
         """Wait until this process may change the study, and take in the latest state."""
@@ -422,6 +501,8 @@ class Records:
 
     def check_fence(self):
         """Raise if someone took our claim. Every change checks this too."""
+        if self.only_look:
+            raise NeedsClaim
         self.refresh(now=True)
         self._in_the_way()
 
@@ -442,41 +523,37 @@ class Records:
         finally:
             self._attempt = 0
 
-    def _publish(self, *, flush):
-        """Save what was written since the block began. The caller then keeps it in memory too."""
+    def _as_change(self):
+        """What was written since the block began."""
         written = self.db.written
-        change = {"id": secrets.token_hex(8), "after": self._last, "rows": sum(w.rows for w in written),
-                  # Whether the graph has to be read again. Unknown statements count as such.
-                  "graph": any(w.table in (None, "data", "operation", "rule") for w in written),
-                  "sql": [[w.sql, w.args] for w in written]}
-        if not self.files.add(self._number + 1, change, flush=flush):
-            raise Conflict("Another machine changed this study in the meantime. Nothing of this change "
-                           "was saved. Try again")
-        return change["id"]
+        return {"id": secrets.token_hex(8), "after": self._last, "format": self.version,
+                "graph": not all(_QUIET.match(sql) for sql, _, _ in written),
+                "rows": sum(rows for _, _, rows in written), "sql": [[sql, args] for sql, args, _ in written]}
 
     def _tidy(self):
-        """Save a full copy once reading the changes since the last one gets slow. Losing one is harmless."""
-        number, size = self._copied
-        if self._number - number < 32 + size // 65536:
+        """Save a full copy once reading the changes since the last one gets slow. Failing is harmless."""
+        def due():
+            number, size = self._copied
+            return self._number - number >= 32 + size // 65536
+
+        if not due():
             return
-        try:
-            data = self.db.serialize()
-            if self.files.add_copy(self._number, data):
-                self.files.forget(number)
+        with suppress(Error, OSError, sqlite3.Error, MemoryError):
+            for number, _, path in self.files.newest_copies()[:1]:  # Perhaps another process just did it.
+                if number > self._copied[0]:
+                    self._copied = number, path.stat().st_size
+            if due():
+                data = self.db.serialize()
                 self._copied = self._number, len(data)
-        except OSError:
-            pass
+                self.files.save_copy(self._number, self._last, data)
 
     def _create(self):
         """A new study. If two are created at once, the second one is ignored."""
         db = sqlite3.connect(":memory:", isolation_level=None)
-        for schema in (SCHEMA, POOLS, CLAIM):
+        for schema in (SCHEMA, POOLS):
             _run_all(db, schema)
-        db.execute(f"PRAGMA user_version = {VERSION}")
-        self.files.add_copy(0, db.serialize())
+        self.files.add_base(*_current(db, 11))
         db.close()
-        # Earlier versions would not see that there is a study.
-        self.files.add_marker(_marker())
 
     def _upgrade_first(self):
         """Repeat the statements of this block on the study in the current format."""
@@ -485,39 +562,51 @@ class Records:
         self._upgrade()
         self.db.written.clear()
         self.db.execute("BEGIN")
-        for one in written:
-            self.db.execute(one.sql, one.args)
+        for sql, args, _ in written:
+            self.db.execute(sql, args)
 
     def _finish_upgrade(self):
-        """An upgrade can be interrupted before the old file says so."""
+        """Tell earlier versions that the study is no longer in their file. An upgrade can end before that."""
         if self._number is not None and not self._finished:
-            if self.files.old_version() not in (None, VERSION):
-                with self.files.without_older_versions() as file:
-                    self.files.retire(file, _marker())
+            try:
+                older = self.files.old_version()
+                if older is None:
+                    self.files.retire(_marker())
+                elif older < SINCE:
+                    with self.files.without_older_versions() as file:
+                        self.files.retire(_marker(), file)
+            except OSError as exc:
+                raise Error(f"Cannot replace {self.files.old}, which older versions of Praxic would still use: "
+                            f"{exc}. Nothing was changed") from None
             self._finished = True
 
     def _upgrade(self):
-        """Continue a study in an older format in ``changes``, and keep the old file under another name."""
-        with self.files.without_older_versions() as file:
-            if self.files.newest() is None:
-                if self._old != self.files.old_stamp():
-                    raise Conflict("An older version of Praxic changed this study in the meantime. Try again")
-                self.files.keep_old(self.version, self.db.serialize())
-                self.db.replaying = True
-                try:
-                    self.db.execute("BEGIN")
-                    for schema in (*([] if self.version == 11 else [POOLS]), CLAIM):
-                        _run_all(self.db, schema)
-                    self.db.execute(f"PRAGMA user_version = {VERSION}")
-                    self.db.execute("COMMIT")
-                finally:
-                    self.db.replaying = False
-                data = self.db.serialize()
-                if self.files.add_copy(0, data):
-                    self.files.retire(file, _marker())
-                    self._number, self._last, self._copied = 0, None, (0, len(data))
-                    return
-        raise Conflict("Another machine brought this study to the current format in the meantime. Try again")
+        """Continue a study in an older format in ``changes``, and keep the old file under another name.
+
+        This works on a copy. Until all of it is done, this process goes on with the older study.
+        """
+        with self.files.without_older_versions():
+            if self.files.path(0).exists():
+                raise Conflict("Another machine brought this study to the current format in the meantime. Try again")
+            if self._old != self.files.old_stamp():
+                raise Conflict("An older version of Praxic changed this study in the meantime. Try again")
+            data = self.db.serialize()
+            db = sqlite3.connect(":memory:", isolation_level=None)
+            db.deserialize(data)
+            try:
+                self.files.keep_old(self.version, data)
+                if self.version < 11:
+                    _run_all(db, POOLS)
+                saved = self.files.add_base(*_current(db, 11))
+            except OSError as exc:
+                raise Error(f"Cannot bring this study to the current format: {exc}. Nothing was changed") from None
+            finally:
+                db.close()
+        if not saved:
+            raise Conflict("Another machine brought this study to the current format in the meantime. Try again")
+        self._open()
+        self._finish_upgrade()
+        self._catch_up()
 
     def require_current(self):
         """Bring the study to the current format before any older client can see new work."""
@@ -525,18 +614,15 @@ class Records:
             with self.files.turn():
                 self.refresh(now=True)
                 if self._number is None:
-                    try:
-                        self._upgrade()
-                    finally:
-                        self._loaded = False
-                        self.refresh(now=True)
+                    self._upgrade()
+                    self.refresh(now=True)
 
     # Claims -------------------------------------------------------------------
 
     @property
     def claim(self):
         """The process that changes pools or stored copies now, or None."""
-        row = self._number is not None and self.db.execute("SELECT holder FROM claim").fetchone()
+        row = self.has("claim") and self.db.execute("SELECT holder FROM claim").fetchone()
         return json.loads(row["holder"]) if row else None
 
     def _change(self, sql, *args):
@@ -669,11 +755,22 @@ def _run_all(db, schema):
         db.execute(statement)
 
 
+def _current(db, version):
+    """(the bytes of this study in the current format, its new id)"""
+    key = secrets.token_hex(8)
+    for number, schema in {SINCE: CLAIM, **STEPS}.items():
+        assert number == (version := version + 1)
+        _run_all(db, schema)
+    db.execute("INSERT INTO study VALUES (?)", (key,))
+    db.execute(f"PRAGMA user_version = {version}")
+    return db.serialize(), key
+
+
 def _marker():
     """What earlier versions find in ``study.db``. They refuse its format, and it has none of their tables."""
     db = sqlite3.connect(":memory:", isolation_level=None)
     db.execute("CREATE TABLE this_study_continues_in_the_folder_changes (x)")
-    db.execute(f"PRAGMA user_version = {VERSION}")
+    db.execute(f"PRAGMA user_version = {SINCE}")
     data = db.serialize()
     db.close()
     return data
@@ -701,18 +798,9 @@ def change(method):
 
 
 def on_latest(method):
-    """Repeat a method that only looks, if it failed on a state that others have replaced since."""
-    @functools.wraps(method)
-    def again(self, *args, **options):
-        while True:
-            try:
-                return method(self, *args, **options)
-            except Error:
-                records = self.records
-                if records.db.in_transaction or records._depth > 1 or not records.overtaken():
-                    raise
-                records.refresh(now=True)
-    return again
+    """Mark a method that only looks. If it fails on a state that others have replaced since, it looks again."""
+    method.on_latest = True
+    return method
 
 
 def _copy(value):
@@ -732,7 +820,15 @@ def consistent(cls):
             with records.looking():
                 records._calls += 1
                 try:
-                    return _copy(method(self, *args, **options))
+                    while True:
+                        try:
+                            return _copy(method(self, *args, **options))
+                        except Error:
+                            # A caller that asked for one state gets the answer for that state.
+                            if (not hasattr(method, "on_latest") or records.db.in_transaction
+                                    or records._depth > 1 or not records.overtaken()):
+                                raise
+                            records.refresh(now=True)
                 finally:
                     records._calls -= 1
         return look

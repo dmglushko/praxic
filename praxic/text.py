@@ -425,6 +425,9 @@ def verify(r):
         yield "Missing source files"
         yield from (f"  {name}: {path}" for name, path in r["missing_sources"].items())
         yield "Copy the missing files or update their paths with praxic file NAME PATH"
+    if gaps := r.get("missing_changes"):
+        yield f"Changes {', '.join(map(str, gaps))} are missing in .praxic/changes, so this is an incomplete copy"
+        yield "Copy the missing files before anyone changes this study"
     if not r["intact"]:
         yield "Some stored copies are damaged. Delete them and run again:"
     elif r["complete"]:

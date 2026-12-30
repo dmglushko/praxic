@@ -536,6 +536,7 @@ with study.edit():
         lost = Elsewhere(self, "lost", """
 with study.batches.lock():
     pause()
+    study.value("late", 1)
 """)
         self.assertEqual(lost.says(), "ready")
         s.value("other", 1)  # Only pools and stored copies wait.
@@ -576,7 +577,7 @@ except praxic.Error as exc:
         self.assertEqual((self.root / "log").read_text(), "run\n")
         refused = [out for _, out, _ in ends if out.strip()]
         self.assertEqual(len(refused), 1, ends)
-        self.assertRegex(refused[0], "local pool .* on the other machine|updating batches")
+        self.assertRegex(refused[0], "local pool .* on same-name, which has the same name|updating batches")
         self.assertEqual(self.study.read("result"), b"1\n")
 
 

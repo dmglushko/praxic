@@ -2,7 +2,7 @@
 
 Two machines can have the same host name, and so can two containers. So a process
 is described by the boot of its kernel and by its process namespace too. Only
-processes under one kernel share file locks we can trust, and only within one
+processes under one kernel can take turns without the filesystem, and only within one
 process namespace does a missing process mean that it ended.
 """
 

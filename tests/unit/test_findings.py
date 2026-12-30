@@ -350,7 +350,7 @@ class Findings(StudyCase):
         home = self.root / ".praxic"
         try:
             home.chmod(0o555)
-            for name in ("changes", "locks", "blobs"):
+            for name in ("changes", "blobs"):
                 (home / name).chmod(0o555)
             with mock.patch.object(praxic.store.time, "time", lambda: real() + 60):
                 for command in (["status"], ["check"], ["trace", "solution4"], ["verify"],
@@ -360,7 +360,7 @@ class Findings(StudyCase):
                 self.assertIn("Cannot change this study", self.text("claim", "a", "b", code=2))
         finally:
             home.chmod(0o755)
-            for name in ("changes", "locks", "blobs"):
+            for name in ("changes", "blobs"):
                 (home / name).chmod(0o755)
 
     def test_a_study_moves_together_with_the_files_next_to_it(self):

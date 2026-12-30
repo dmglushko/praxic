@@ -1,5 +1,6 @@
 """Copies of the bytes that runs used and produced, named by their SHA-256."""
 
+import errno
 import hashlib
 import json
 import os
@@ -9,6 +10,8 @@ import tempfile
 import time
 from functools import wraps
 from pathlib import Path
+
+from . import machine
 
 _CHUNK = 1 << 20
 _ARGUMENT = 128 * 1024 - 1  # the longest argument Linux accepts
@@ -65,6 +68,26 @@ def hash_file(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def copy_file(source, target, expected):
+    """Write a copy under this name, but only if it has the ``expected`` digest. Returns the digest found."""
+    target = Path(os.path.realpath(target))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_name(f".new-{secrets.token_hex(8)}")
+    sha = hashlib.sha256()
+    try:
+        with open(source, "rb") as data, temp.open("xb") as out:
+            while chunk := data.read(_CHUNK):
+                sha.update(chunk)
+                out.write(chunk)
+        if (found := sha.hexdigest()) == expected:
+            os.replace(temp, target)
+        return found
+    except FileNotFoundError as exc:
+        raise Error(f"Cannot save {target}: {exc}") from None
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 class Blobs:
     """A flat directory of read-only files. Safe for several writers on a shared filesystem."""
 
@@ -76,8 +99,18 @@ class Blobs:
             raise Error(f"Invalid digest {key!r}")
         return self.directory / key
 
-    def has(self, key):
-        return self.path(key).exists()
+    def has(self, key, *, sure=False):
+        """Whether the copy is there. ``sure`` opens it, as a network filesystem may remember a deleted name."""
+        path = self.path(key)
+        if not sure:
+            return path.exists()
+        try:
+            os.close(os.open(path, os.O_RDONLY))
+        except OSError as exc:
+            if exc.errno in (errno.ENOENT, errno.ESTALE):
+                return False
+            raise
+        return True
 
     def put(self, data):
         return self._publish(iter([data.encode() if isinstance(data, str) else data]))
@@ -133,6 +166,7 @@ class Digests:
         self.path = Path(path)
         self.memory = None
         self.pending = {}
+        self.seen = {}  # {(path, stamp): when we first saw it, by a clock that nobody sets}
 
     def _read(self):
         try:
@@ -152,10 +186,14 @@ class Digests:
         key, stamp = str(path), f"{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
         if (known := self.memory.get(key)) and known[0] == stamp:
             return known[1]
-        now = time.time()
+        started = time.monotonic()
+        first = self.seen.setdefault((key, stamp), started)
+        # A second edit within the clock's resolution would keep the same stamp. On a network
+        # filesystem that clock is the server's. It can differ from ours, but hardly by an hour.
+        margin = 2 if machine.local_disk(str(path.parent)) else 3600
+        settled = started - first > 2 or time.time() - max(stat.st_mtime, stat.st_ctime) > margin
         value = hash_file(path)
-        # A second edit within the clock's resolution would keep the same stamp.
-        if now - stat.st_mtime > 2 and now - stat.st_ctime > 2:
+        if settled:
             self.memory[key] = self.pending[key] = stamp, value
         return value
 

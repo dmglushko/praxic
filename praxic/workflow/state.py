@@ -19,7 +19,7 @@ from functools import partial
 from typing import NamedTuple
 
 from .. import machine
-from ..graph.records import VERSION, change
+from ..graph.records import change
 from ..store import Error
 
 
@@ -36,6 +36,7 @@ class Record(NamedTuple):
     jobs: list | None = None  # IDs in the order of the slots, None if nobody knows them
     request: dict | None = None  # the sbatch call that got no clean reply
     outcomes: dict = {}  # {slot: final Slurm state}, because Slurm forgets old jobs
+    cluster: str | None = None  # that has these jobs, if known. Other clusters use the same numbers
     batches: dict = {}
 
     @property
@@ -50,9 +51,9 @@ class State:
 
     @property
     def ready(self):
-        """Studies of an earlier format have no tables for pools yet."""
+        """Studies before format 11 have no tables for pools yet."""
         self.records.refresh()
-        return self.records.version == VERSION
+        return self.records.has("pool")
 
     @property
     def _db(self):
@@ -74,7 +75,8 @@ class State:
         db = self._db
         pools, held = {}, {}
         for row in db.execute("SELECT * FROM pool WHERE NOT archived ORDER BY name"):
-            pools[row["name"]] = Record(*(_load(row[k]) for k in Record._fields[:-1]), {})
+            pools[row["name"]] = Record(
+                **{k: _load(row[k]) for k in Record._fields if k in row.keys()}, batches={})
         for row in db.execute("SELECT * FROM reservation"):
             held.setdefault(row["batch"], set()).add(row["operation"])
         for row in db.execute("SELECT name, pool, number, admitted, operations FROM batch ORDER BY pool, number"):
@@ -109,13 +111,15 @@ class State:
         return self.records.claim
 
     def over(self, claim):
-        """Whether its process is gone for certain. Call this while holding the lock of this machine."""
+        """Whether its process is gone for certain. If we may not look, or cannot, it is not."""
         home = self.records.home
-        if claim["boot"] == machine.BOOT:
-            # It would hold the lock. Only believe that if we do not see it running.
-            mine = claim["pid"] == os.getpid() and claim["space"] == machine.SPACE
-            return mine or not (machine.here(claim, home) and machine.running(claim))
-        return machine.restarted(claim, home)
+        if machine.restarted(claim, home):
+            return True
+        if not machine.here(claim, home):
+            return False
+        if claim["pid"] == os.getpid() and machine.running(claim):
+            return True  # We could not give it back.
+        return machine.running(claim) is False
 
     def take(self, claim):
         """Become the one who changes pools. Returns who does it now, if we cannot."""
@@ -137,9 +141,12 @@ class State:
         return self.records.repeat(work, partial(self.edit, claiming=True))
 
     @change
-    def deleting(self):
-        """From here until we give the claim back, no graph edit starts. One that started before is refused."""
-        self._run("INSERT OR REPLACE INTO claim VALUES (1, ?)", _dump({**self.records.claim, "deleting": True}))
+    def deleting(self, now=True):
+        """While this is on, no graph edit starts, and one that started before is refused.
+
+        Both changes also tell others that a plan from before may count on copies that are gone.
+        """
+        self._run("UPDATE claim SET holder = ?", _dump({**self.records.claim, "deleting": now}))
 
     # Change -----------------------------------------------------------------
 

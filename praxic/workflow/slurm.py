@@ -11,6 +11,7 @@ from ..store import Error
 from . import engine
 from .state import Record
 
+_cluster = None  # stays the same while this process runs
 _MARGIN = 60  # seconds to hand back unfinished commands before Slurm ends the job
 _DEFAULT_MIB_PER_CPU = 2048
 ENDED = {"BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "NODE_FAIL",
@@ -105,6 +106,19 @@ def _call(*argv, timeout=60):
                 raise _Rejected(message)
         raise Error(message)
     return done.stdout
+
+
+def cluster():
+    """The name of the Slurm cluster that this machine uses, or None if we cannot tell."""
+    global _cluster
+    if _cluster is None:
+        try:
+            config = subprocess.run(["scontrol", "show", "config"], capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        found = re.search(r"^\s*ClusterName\s*=\s*(\S+)", config.stdout, re.MULTILINE)
+        _cluster = found and found[1]
+    return _cluster
 
 
 def check_extra(extra):
@@ -265,10 +279,11 @@ def requests(batch, tasks, *, profiles, automatic):
     return slots, capacities
 
 
-def announce(batch, jobs, request=None, outcomes=None):
+def announce(batch, jobs, request=None, outcomes=None, *, before=lambda: None):
     """Tell the workers which jobs to expect, once nobody submits any more."""
     news = {"jobs": jobs, "request": request or None, "outcomes": outcomes or {}}
     if announced(batch) != Record(**news):
+        before()
         engine.save(batch / "jobs.json", news)
 
 

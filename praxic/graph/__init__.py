@@ -13,9 +13,9 @@ from .graph import (
     text_of,
 )
 from .links import Links
-from .records import TEMPLATE, change, consistent, exact, on_latest, split
+from .records import TEMPLATE, NeedsClaim, change, consistent, exact, on_latest, split
 
 __all__ = [
     "CURRENT", "FINE", "NOT_RUN", "OUT_OF_DATE", "REVIEW", "TEMPLATE", "UNSUPPORTED", "WITHDRAWN",
-    "Graph", "Links", "change", "check_name", "consistent", "exact", "on_latest", "split", "text_of",
+    "Graph", "Links", "NeedsClaim", "change", "check_name", "consistent", "exact", "on_latest", "split", "text_of",
 ]

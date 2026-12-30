@@ -73,6 +73,7 @@ class Pool:
         self.ids = list(record.jobs or ())
         self.known = record.jobs is not None
         self.request = record.request or {}
+        self.cluster = record.cluster
         self.saved = record.outcomes
         self.submitting = submitting(record, batch)
         self.pending = None
@@ -252,7 +253,10 @@ def submitting(record, place):
 
 def poll(pools, state, *, collecting=False):
     """Check all selected jobs before importing or moving any batch."""
-    scheduled = {p for p in pools if not p.owner and not p.submitting
+    for pool in pools:
+        if pool.cluster and pool.cluster != slurm.cluster():
+            pool.problem = pool.unchecked = f"its jobs are on the Slurm cluster {pool.cluster}"
+    scheduled = {p for p in pools if not p.owner and not p.submitting and not p.unchecked
                  and (p.problem or p.ids or p.pending or not p.known)}
     queue = slurm.Scheduler(j for p in scheduled for j in p.ids) if scheduled else None
     for pool in pools:
@@ -260,6 +264,7 @@ def poll(pools, state, *, collecting=False):
         if pool.changes:
             state.update(pool.batch.name, **pool.changes)
         if pool.known and pool.sizes and not (pool.submitting or pool.elsewhere or pool.problem):
-            slurm.announce(pool.batch, pool.ids, pool.request, pool.changes.get("outcomes", pool.saved))
+            slurm.announce(pool.batch, pool.ids, pool.request, pool.changes.get("outcomes", pool.saved),
+                           before=state.records.check_fence)
         if pool.problem and not pool.confirmed:
             raise Error(pool.unknown or pool.problem)

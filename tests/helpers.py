@@ -109,11 +109,14 @@ def downgrade(study, version):
     path = home / "study.db"
     path.write_bytes(study.records.db.serialize())
     old = sqlite3.connect(path)
-    for table in ("claim", *(("failure", "reservation", "batch", "pool") if version < 11 else ())):
+    for table in ("claim", "study", *(("failure", "reservation", "batch", "pool") if version < 11 else ())):
         old.execute(f"DROP TABLE {table}")
+    if version == 11:
+        old.execute("ALTER TABLE pool DROP COLUMN cluster")
     old.execute(f"PRAGMA user_version = {version}")
     old.commit()
     old.close()
     shutil.rmtree(home / "changes")
+    shutil.rmtree(home / "copies", ignore_errors=True)
     study.records._open()
     study.records._finished = False
