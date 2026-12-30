@@ -366,7 +366,10 @@ job when Slurm is silent. Request [`--no-requeue`](https://slurm.schedmd.com/sba
 and refuse conflicting extra flags. Claim each slot with `os.mkdir` before
 worker registration. A shell utility reported success to concurrent
 starters. A direct call elected one winner in local races and across two
-cluster nodes. Retry a missing parent briefly, then surface the error.
+cluster nodes. A job that claimed its slot lost its only start when
+the manifest or worker directory appeared late. Give the claim,
+metadata reads and first heartbeat one five-second wait within
+walltime. Never repeat a successful claim or retry after work starts.
 Only an existing claim means a replay. Multiple registrations invalidate
 the allocation evidence even if the commands succeeded.
 For earlier format 6 submissions, including shell-guarded jobs, require a fresh final scheduler state or

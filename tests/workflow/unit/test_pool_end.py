@@ -244,10 +244,11 @@ class PoolEnd(SlurmCase):
             create(path)
 
         with patch.object(engine.os, "mkdir", late), patch.object(engine.time, "sleep"):
-            engine._claim_slot(self.root, 0)
+            until = engine.time.monotonic() + 5
+            engine._claim_slot(self.root, 0, until)
             with self.assertRaisesRegex(SystemExit, "already started"):
-                engine._claim_slot(self.root, 0)
-            engine._claim_slot(self.root, 1)
+                engine._claim_slot(self.root, 0, until)
+            engine._claim_slot(self.root, 1, until)
         self.assertEqual(missed, [self.root / "started-0"])
 
     def test_shell_guarded_job_needs_fresh_scheduler_evidence(self):
@@ -262,6 +263,45 @@ class PoolEnd(SlurmCase):
         self.assertTrue(self.study.collect(pool)[pool]["running"])
         self.script("sacct", "echo '11|worker|COMPLETED'")
         self.assertTrue(self.study.collect(pool)[pool]["succeeded"])
+
+    def test_one_claim_survives_late_metadata_and_first_heartbeat(self):
+        self.commands(f"echo start >> {self.root}/starts; echo ok > {{o}}", 1)
+        self.script("sbatch", "echo 11")
+        pool = self.study.submit()["pool"]
+        batch, = self.study.batches.active()
+        held = self.root / "held"
+        hidden = [batch / name for name in ("manifest.json", "capacity.json", "workers")]
+        hidden[0].rename(held)
+
+        def reveal(_):
+            held.rename(hidden.pop(0))
+            if hidden:
+                hidden[0].rename(held)
+
+        with (patch("sys.argv", ["worker", str(batch), "--claim-slot", "0", "--cores", "1"]),
+              patch.object(engine.signal, "signal"), patch.object(engine.time, "sleep", reveal)):
+            engine.main()
+            with self.assertRaisesRegex(SystemExit, "already started"):
+                engine.main()
+        self.assertFalse(hidden)
+        self.assertEqual(len(list(engine._registrations(batch))), 1)
+        self.assertEqual((self.root / "starts").read_text(), "start\n")
+        self.assertTrue(self.study.collect(pool)[pool]["succeeded"])
+
+    def test_a_persistently_missing_manifest_stops_before_registration(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 11")
+        self.study.submit()
+        batch, = self.study.batches.active()
+        (batch / "manifest.json").rename(self.root / "held")
+        with (patch("sys.argv", ["worker", str(batch), "--claim-slot", "0", "--walltime", "1"]),
+              patch.object(engine.time, "monotonic", side_effect=[0, 0.9, 1]),
+              patch.object(engine.time, "sleep") as pause,
+              self.assertRaisesRegex(SystemExit, "manifest.json")):
+            engine.main()
+        self.assertAlmostEqual(pause.call_args.args[0], 0.1)
+        self.assertTrue((batch / "started-0").is_dir())
+        self.assertFalse(list(engine._registrations(batch)))
 
     def test_job_failure_before_registration_is_visible_in_history(self):
         self.commands("echo ok > {o}", 1)

@@ -1094,8 +1094,8 @@ class Worker(_Queue):
             except OSError:
                 pass
 
-    def work(self):
-        beat, last_beat, last_poll = 0, 0.0, 0.0
+    def work(self, *, start_until=None):
+        beat, last_poll = 1, 0.0
         poll = min(POLL, LEASE / 4)
         idle_until = None
         lost = False
@@ -1115,10 +1115,12 @@ class Worker(_Queue):
             with (runner.start(r_fd, len(cpus)) as (self.control, pid),
                   ThreadPoolExecutor(max_workers=len(cpus)) as pool):
                 self.me["runner"] = {"host": platform.node(), "pid": pid, "start_ticks": _process(pid)[1]}
+                _at_start(start_until, self._beat, beat)
+                last_beat = time.monotonic()
                 try:
                     while True:
                         now = time.monotonic()
-                        if now - last_beat > LEASE / 4 or not beat:
+                        if now - last_beat > LEASE / 4:
                             beat, last_beat = beat + 1, now
                             self._beat(beat)
                         if self.deadline and now > self.deadline or (self.batch / "cancel").exists():
@@ -1264,19 +1266,29 @@ def work(batch, *, announce=None, **options):
     worker.work()
 
 
-def _claim_slot(batch, slot):
-    """Only the winner can register a worker, even a failed startup."""
-    for attempt in range(3):
+def _at_start(until, action, *args, **kwargs):
+    """Wait for required files to become visible, without replaying earlier steps."""
+    while True:
         try:
-            # The mkdir utility can report success to multiple racers.
-            os.mkdir(batch / f"started-{slot}")
-            return
-        except FileExistsError:
-            raise SystemExit(f"Slurm slot {slot + 1} of pool {batch.name} already started") from None
-        except OSError as exc:
-            if not isinstance(exc, FileNotFoundError) or attempt == 2:
-                raise SystemExit(f"Cannot claim Slurm slot {slot + 1} of pool {batch.name}: {exc}") from None
-            time.sleep(POLL)  # The job can arrive before the pool directory is visible.
+            return action(*args, **kwargs)
+        except FileNotFoundError as exc:
+            if until is None:
+                raise
+            remaining = until - time.monotonic()
+            if remaining <= 0:
+                raise SystemExit(f"Cannot start Slurm worker. Required path still unavailable: {exc}") from None
+            time.sleep(min(POLL, remaining))
+
+
+def _claim_slot(batch, slot, until):
+    """Only the winner can register a worker, even a failed startup."""
+    try:
+        # The mkdir utility can report success to multiple racers.
+        _at_start(until, os.mkdir, batch / f"started-{slot}")
+    except FileExistsError:
+        raise SystemExit(f"Slurm slot {slot + 1} of pool {batch.name} already started") from None
+    except OSError as exc:
+        raise SystemExit(f"Cannot claim Slurm slot {slot + 1} of pool {batch.name}: {exc}") from None
 
 
 def main():
@@ -1289,22 +1301,29 @@ def main():
     slot.add_argument("--claim-slot", type=int)
     options = vars(parser.parse_args())
     batch = options.pop("batch")
-    if (number := options.pop("claim_slot")) is not None:
-        _claim_slot(batch, number)
+    number = options.pop("claim_slot")
+    if number is not None:
         options["slot"] = number
+    start = time.monotonic()
+    limit = options["walltime"]
+    until = None if options["slot"] is None else start + (5 if limit is None else min(5, limit))
+    if number is not None:
+        _claim_slot(batch, number, until)
     try:
-        worker = Worker(batch, **options)
+        worker = _at_start(until, Worker, batch, **options)
     except Error as exc:
         if options["slot"] is not None:
             identity = secrets.token_hex(8)
-            _publish(batch / "workers" / identity, {
+            _at_start(until, _publish, batch / "workers" / identity, {
                 **_identity(), "id": identity, "slot": options["slot"], "left": True,
                 "reason": f"Cannot start worker. {exc}",
             })
         raise SystemExit(str(exc)) from None
+    if limit is not None:
+        worker.deadline = start + limit
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1, signal.SIGHUP):
         signal.signal(number, lambda *_: worker.halt())
-    worker.work()
+    worker.work(start_until=until)
 
 
 if __name__ == "__main__":

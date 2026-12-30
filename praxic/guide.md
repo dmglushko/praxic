@@ -297,8 +297,9 @@ Real submission collects first and may skip or refuse work. It reserves
 operations before calling Slurm. Save the ID for `praxic --json collect POOL`.
 Workers stop one minute before walltime. Spares stay for compatible work
 in case another worker dies, at the cost of the allocation. Three vanished
-workers fail an operation. Clean stops do not count. Jobs use `--no-requeue`.
-After preemption or node failure, collect and resubmit unfinished targets.
+workers fail an operation. Clean stops do not count. Jobs use `--no-requeue`
+and wait up to five seconds for startup files. After a lost worker, collect
+and resubmit unfinished targets.
 
 - `collect POOL` exits `0` once workers have stopped and **all operations,
   including additions**, succeeded without `worker_conflicts`. If two workers
