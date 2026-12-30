@@ -700,23 +700,32 @@ Look at the wording again once each has been built or tried.
 `tagged-data` asks for one way to choose data by the researcher's words and by Praxic's
 states, in queries, views and actions.
 
-- **One text, `--select 'final and out-of-date'`**, everywhere names can stand, also in Python. It
+- **One text, `--select 'final and stale'`**, everywhere names can stand, also in Python. It is one
+  quoted argument, because taking several words swallowed names and reasons after it. It
   replaces `--state`, `--name`, `--input` and `--template` of `list`. Two ways to filter
   would sooner or later mean two things. `list --table TEMPLATE` now names the table.
 - **Bare words are tags and states**, and a tag cannot take the word of a state. States have hyphens,
-  since `not run` would read as "not" and "run". Words instead of `&`, `|` and `!` need no shell quotes.
+  since `not run` would read as "not" and "run". So no tag can be called `run` either.
+- **`stale` is every state except `current` and `assumed`**, the same line that `check` draws. The states
+  alone mislead: after one edit the next result is `out-of-date`, those behind it are `waiting`
+  and a failed first run is `not-run`. A failed repeat of a current result stays apart as
+  `failed` ([R53](#r53-keep-failures-separate-from-freshness-2026-12-29)).
 - **Strict where a mistake is silent.** Unknown words are errors, as `not dead-ned` would match
   everything. Mixing `and` with `or` needs parentheses.
 - **Tags are on data, by name.** An operation stands for all its results, as in `run` or `trace`.
   A tag on the operation itself would need rules for outputs that differ from it.
 - **Hiding shortens lists and never changes a verdict.** `check` still fails for a hidden
-  problem, and says how many there are. Hidden data with a problem stay visible if something
+  problem, and says how many there are. Views show hidden data with a problem if something
   visible rests on them.
-- **Actions use the same selection as `list`** and report what they left out or touched. We
+- **Showing is not permission.** Actions leave those same data alone and name them. Hidden data
+  are touched only if named, asked for by their tag, included with the option, or needed by
+  other work. A tag after `not` does not ask for it. We
   rejected refusing every action with hidden matches, because routine reruns would always need another
-  option. Deleting is different: it stops before taking hidden data nobody asked for.
-- **`trace`, `affects` and `assumptions` hide nothing**, because they promise to be complete.
-- **Imported tags get the prefix.** Another study's "final" is not ours.
+  option. `remove` does stop before it takes hidden data along with others.
+- **What `trace`, `affects` and `assumptions` find is complete.** Only the starting points of a
+  condition can be left out.
+- **Imported tags get the prefix.** Another study's "final" is not ours. Each entry records
+  which import brought it, so a new import cannot take away what the researcher added.
 
 We rejected tags in the `data` table or as claims in the graph, since then something that decides about
 results could come to read them. We rejected Python objects that build a condition, because the

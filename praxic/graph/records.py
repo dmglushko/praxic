@@ -119,7 +119,8 @@ CREATE TABLE tag (
 CREATE TABLE tagged (
     data TEXT NOT NULL REFERENCES data ON DELETE CASCADE,
     tag TEXT NOT NULL REFERENCES tag ON DELETE CASCADE,
-    PRIMARY KEY (data, tag)
+    source TEXT NOT NULL DEFAULT '',  -- the prefix of the import that brought it, or '' for the researcher
+    PRIMARY KEY (data, tag, source)
 ) STRICT, WITHOUT ROWID
 """
 _DATA = ("name", "kind", "path", "content", "run", "because", "command", "lean", "about", "withdrawn")
@@ -200,12 +201,12 @@ class Records:
             self._add(_declared(row["name"], row["does"], json.loads(row["inputs"]), json.loads(row["outputs"])))
         for row in self.db.execute("SELECT * FROM rule ORDER BY id"):
             self._add_rule({**dict(row), **{k: json.loads(row[k]) for k in ("given", "pinned")}})
-        self.tags, self.tagged = {}, {}  # {tag: {hidden, about}}, {data: {tag: None}}
+        self.tags, self.tagged = {}, {}  # {tag: {hidden, about}}, {data: {tag: {source}}}
         if self.version == VERSION:  # earlier formats have no tags
             for row in self.db.execute("SELECT * FROM tag ORDER BY name"):
                 self.tags[row["name"]] = {"hidden": bool(row["hidden"]), "about": row["about"]}
             for row in self.db.execute("SELECT * FROM tagged ORDER BY data, tag"):
-                self.tagged.setdefault(row["data"], {})[row["tag"]] = None
+                self.tagged.setdefault(row["data"], {}).setdefault(row["tag"], set()).add(row["source"])
         self._seen = now
 
     def _now(self):
@@ -311,13 +312,19 @@ class Records:
         for tags in self.tagged.values():
             tags.pop(name, None)
 
-    def attach(self, data, tag):
-        self._change("INSERT OR IGNORE INTO tagged (data, tag) VALUES (?, ?)", data, tag)
-        self.tagged.setdefault(data, {})[tag] = None
+    def attach(self, data, tag, source=""):
+        """Who says so matters: importing again only replaces what an import brought."""
+        self._change("INSERT OR IGNORE INTO tagged (data, tag, source) VALUES (?, ?, ?)", data, tag, source)
+        self.tagged.setdefault(data, {}).setdefault(tag, set()).add(source)
 
-    def detach(self, data, tag):
-        self._change("DELETE FROM tagged WHERE data = ? AND tag = ?", data, tag)
-        self.tagged.get(data, {}).pop(tag, None)
+    def detach(self, data, tag, source=None):
+        """Take off a tag, or only what one source said."""
+        sources = self.tagged.get(data, {}).get(tag, set())
+        for one in list(sources) if source is None else [source]:
+            self._change("DELETE FROM tagged WHERE data = ? AND tag = ? AND source = ?", data, tag, one)
+            sources.discard(one)
+        if not sources:
+            self.tagged.get(data, {}).pop(tag, None)
 
     def tags_of(self, data):
         return sorted(self.tagged.get(data, ()))

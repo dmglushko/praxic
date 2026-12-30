@@ -279,6 +279,10 @@ limits on CPUs, memory and concurrent jobs per user.
   there. Check the state, and `save` a version you want to freeze.
 - **Removing an operation leaves the values given inside it**, such as `solve-17.panels`. They
   show up in views again even if a hidden tag was on the results. Remove them by name.
+- **An imported tag comes back.** If you take one off, the next import puts it on again while the
+  other study has it. Change it there, or use a tag of your own.
+- **A missing copy of a hidden result does not fail `save --check`**, because a plain `save` never
+  writes it. `not_checked` names it. Use `--include-hidden` in both if you save hidden results.
 - **Very long conditions are slow.** A thousand `name:` terms take about 7 seconds with 30,000
   data. Give the names themselves, or tag them.
 - **`verify` checks the whole study.** To review one target, run `check TARGET`

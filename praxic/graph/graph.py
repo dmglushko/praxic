@@ -22,7 +22,7 @@ from typing import NamedTuple
 from ..store import Blobs, Digests, Error, digest, dumps, report_read_errors
 from .links import Links
 from .records import TEMPLATE, Records, change, consistent, split
-from .select import HIDDEN, check_tag, decide, parse, word_of
+from .select import HIDDEN, STALE, asked, check_tag, decide, parse, word_of
 
 # States, from the most to the least serious.
 WITHDRAWN = "withdrawn"
@@ -63,8 +63,8 @@ class Aim(NamedTuple):
     """The data that a command is about, see ``Graph._aim``."""
 
     names: list
-    hidden: list = []  # it was asked for these too, but leaves them out because of a tag
-    shown: list = []  # a tag hides these, but something visible rests on their trouble
+    hidden: list = []  # these match too, but a tag leaves them out
+    needed: list = []  # a tag hides these, but they have a problem and something visible rests on them
     every: bool = False  # nobody named or chose anything
     chosen: bool = False  # by a condition
 
@@ -72,7 +72,7 @@ class Aim(NamedTuple):
 @consistent
 class Graph:
     FINE = FINE
-    WORDS = tuple(map(word_of, _STATES))  # what a condition calls the states
+    WORDS = (*map(word_of, _STATES), STALE)  # what a condition calls the states
 
     def __init__(self, root, *, create=False, read_only=False):
         self.root = Path(root).resolve()
@@ -232,7 +232,7 @@ class Graph:
                 affected = self.affects(name)  # before the claims it carries stop counting
                 self.records.put_data(name, withdrawn=reason)
                 return affected
-            report = self._each(name, select, include_hidden, self.affects)
+            report = self._each(name, select, include_hidden, self.affects, acting=True)
             for one in report["results"]:
                 self.records.put_data(one["data"], withdrawn=reason)
         return report
@@ -243,7 +243,7 @@ class Graph:
             self.data(name)
             self.records.put_data(name, withdrawn=None)
             return {"restored": [name]}
-        found = self._each(name, select, include_hidden, lambda n, _links: n)
+        found = self._each(name, select, include_hidden, lambda n, _links: n, acting=True)
         for one in found["results"]:
             self.records.put_data(one, withdrawn=None)
         return {"restored": found.pop("results"), **found}
@@ -257,27 +257,31 @@ class Graph:
         An operation stands for all its results. ``hide=True`` leaves data with
         this tag out of views by default, and ``hide=False`` shows it again.
         """
-        check_tag(tag, self.WORDS)
+        if tag not in self.records.tags:  # an import may have brought one that you could not choose
+            check_tag(tag, self.WORDS)
         records, settings = self.records, {k: v for k, v in (("hidden", hide), ("about", about)) if v is not None}
         if names or select is not None:
-            aim = self._aim(names, select, include_hidden)
+            aim = self._aim(names, select, include_hidden, acting=True)
         elif settings:
             aim = Aim([])
         else:
             raise Error("Name what to tag, or choose it with a condition")
+        report = {"tag": tag}
+        if select is not None:
+            self._mention(report, aim, aim.names)
+            report["selected"] = len(aim.names)
+            if not aim.names:  # then nothing happens, also not to the tag itself
+                return {**report, "added": 0, **self.tags().get(tag, {})}
         new = tag not in records.tags
-        report = {"tag": tag, **({"new": True} if new else {})}
+        report.update({"new": True} if new else {})
         if new and (similar := get_close_matches(tag, records.tags, n=3, cutoff=0.65)):
             report["similar"] = similar
-        if select is not None:
-            self._mention(report, aim.hidden, aim.names)
         if new or any(records.tags[tag][k] != v for k, v in settings.items()):
             records.put_tag(tag, **settings)
         added = [n for n in dict.fromkeys(aim.names) if tag not in records.tagged.get(n, ())]
         for name in added:
             records.attach(name, tag)
-        return {**report, **({"selected": len(aim.names)} if select is not None else {}),
-                "added": len(added), **self.tags()[tag]}
+        return {**report, "added": len(added), **self.tags()[tag]}
 
     @change
     def untag(self, tag, *names, select=None, include_hidden=False):
@@ -285,8 +289,8 @@ class Graph:
         self._known_tag(tag)
         if not names and select is None:
             raise Error(f"Name what to take {tag!r} off. To forget the tag: praxic remove --tag {tag}")
-        aim = self._aim(names, select, include_hidden)
-        report = {"tag": tag} if select is None else self._mention({"tag": tag}, aim.hidden, aim.names)
+        aim = self._aim(names, select, include_hidden, acting=True)
+        report = {"tag": tag} if select is None else self._mention({"tag": tag}, aim, aim.names)
         gone = [n for n in dict.fromkeys(aim.names) if tag in self.records.tagged.get(n, ())]
         for name in gone:
             self.records.detach(name, tag)
@@ -314,33 +318,34 @@ class Graph:
     # Choosing data --------------------------------------------------------------------
 
     @report_read_errors
-    def _aim(self, names=(), select=None, include_hidden=False, links=None, *, among=None):
+    def _aim(self, names=(), select=None, include_hidden=False, links=None, *, among=None, acting=False):
         """What a command is about: named data, what a condition matches, or everything.
 
         Named data are never left out. Otherwise data with a tag that hides them
-        are, unless the condition names one of those tags. One rule keeps this
-        honest: data with a problem stay if anything visible rests on them.
+        are, unless they match because of one of those tags. If hidden data have a
+        problem and anything visible rests on them, they are ``needed``. A view shows
+        these. With ``acting`` they stay out, since nobody asked to touch them.
         """
         if names:
             if select is not None:
-                raise Error("Name data or give a condition, not both. A condition can say name:NAME")
+                raise Error("Name data or give a condition, not both. A condition can say name:NAME. "
+                            "In a shell, quote a condition of several words")
             return Aim(self._targets(names))
         links = links or Links(self)
-        found, words = self.names() if among is None else among, set()
+        found, by = self.names() if among is None else among, {}
         if select is not None:
             condition = self._condition(select)
-            words = {term.value for term in condition.terms("word")}
-            found = self._matching(condition, found, links)
+            found, by = self._matching(condition, found, links)
         every = select is None
-        if include_hidden or HIDDEN in words or not any(row["hidden"] for row in self.records.tags.values()):
+        if include_hidden or not any(row["hidden"] for row in self.records.tags.values()):
             return Aim(found, every=every, chosen=not every)
-        hidden = {n for n in found if (own := self._hiding(n)) and words.isdisjoint(own)}
+        hidden = {n for n in found if (own := self._hiding(n)) and not by.get(n, set()) & {*own, HIDDEN}}
         states = self._observed(hidden, links) if hidden else {}
-        if shown := {n for n in hidden if _troubled(states[n])}:
-            shown &= self._upstream([n for n in self.names() if not self._hiding(n)], links)
-            hidden -= shown
+        if needed := {n for n in hidden if _troubled(states[n])}:
+            needed &= self._upstream([n for n in self.names() if not self._hiding(n)], links)
+            hidden -= set() if acting else needed
         return Aim([n for n in found if n not in hidden], [n for n in found if n in hidden],
-                   [n for n in found if n in shown], every, not every)
+                   [n for n in found if n in needed], every, not every)
 
     def _condition(self, text):
         """Parse a condition. Every tag, state, name, template and input in it must exist."""
@@ -352,6 +357,9 @@ class Graph:
                 if term.kind == "word" and value not in (*self.WORDS, HIDDEN, *records.tags):
                     if value in records.data or value in records.ops:
                         raise Error(f"{value!r} is not a tag or a state. For the data or operation: name:{value}")
+                    if ":" in value and not value.endswith(":"):
+                        raise Error(f"There is no tag {value!r}. Tags and states are written alone, like final or "
+                                    "stale. The others are name:PATTERN, template:NAME and input:PORT=TEXT")
                     raise Error(f"{value!r} is neither a tag nor a state"
                                 + (_suggest(value, [*records.tags, *self.WORDS, HIDDEN])
                                    or f". Tags: {', '.join(sorted(records.tags)) or 'none yet'}. "
@@ -372,7 +380,10 @@ class Graph:
         return condition
 
     def _matching(self, condition, names, links):
-        """Decide with what is cheap to know first: names and tags, stored inputs, files, then freshness."""
+        """The data that match, and {hidden data: the words it matches by}.
+
+        Decides with what is cheap to know first: names and tags, stored inputs, files, then freshness.
+        """
         records, known, words = self.records, {}, {}
         patterns = {term: _pattern(term.value, self) for term in condition.terms("name")}
         step = 0
@@ -407,7 +418,15 @@ class Graph:
                 maker = records.makers.get(name, (None,))[0]
                 answers[name] = decide(condition.tree, truth)
             todo = [n for n in todo if answers[n] is None]
-        return [n for n in names if answers[n]]
+        found, by = [n for n in names if answers[n]], {}
+        hiding = [n for n in found if self._hiding(n)]
+        if unknown := [n for n in hiding if n not in words]:
+            if any(term.value in self.WORDS for term in condition.terms("word")):
+                words |= {n: _words(entry) for n, entry in self._observed(unknown, links).items()}
+        for name in hiding:
+            maker = records.makers.get(name, (None,))[0]
+            by[name] = asked(condition.tree, truth)
+        return found, by
 
     def _hiding(self, name):
         """The tags that hide this data by default.
@@ -425,28 +444,43 @@ class Graph:
                 for op in users for d in op["outputs"].values()]
         return sorted({t for tags in made for t in tags}) if all(made) else []
 
-    def _mention(self, report, hidden, included=(), links=None, *, states=None):
-        """Say what a report leaves out because of a tag, and what it has although a tag hides it."""
-        included = {n: tags for n in included if (tags := self._hiding(n))}
-        if hidden or included:
-            states = states or self._observed(hidden, links)
-            report["hidden"] = {
-                "left_out": len(hidden),
-                "tags": dict(Counter(tag for n in hidden for tag in self._hiding(n))),
-                "states": dict(Counter(_standing(states[n]) for n in hidden)),
-                **({"included": included} if included else {})}
+    def _mention(self, report, aim, touched=(), links=None, *, states=None):
+        """The one place that accounts for hidden data in an answer.
+
+        ``touched`` is what the answer has or what an action did something to.
+        Everything else that matched and is hidden counts as left out.
+        """
+        included = {n: tags for n in touched if (tags := self._hiding(n))}
+        left = [n for n in dict.fromkeys(aim.hidden) if n not in included]
+        if not left and not included:
+            return report
+        links = links or Links(self)
+        states = {**(states or {}), **self._observed([n for n in (*left, *included) if n not in (states or {})], links)}
+
+        def named(names):
+            return {n: {"tags": self._hiding(n), "state": _standing(states[n])} for n in names}
+
+        needed = sorted(set(aim.needed).intersection(left))
+        report["hidden"] = {
+            "left_out": len(left),
+            "tags": dict(Counter(tag for n in left for tag in self._hiding(n))),
+            "states": dict(Counter(_standing(states[n]) for n in left)),
+            **({"needed": named(needed)} if needed else {}),
+            **({"included": named(included)} if included else {})}
         return report
 
-    def _each(self, name, select, include_hidden, look):
+    def _each(self, name, select, include_hidden, look, *, acting=False):
         """The same question about everything that a condition chooses."""
-        if name is not None:
-            raise Error("Name data or give a condition, not both. A condition can say name:NAME")
-        if select is None:
-            raise Error("Name data, or choose it with a condition")
         links = Links(self)
-        aim = self._aim((), select, include_hidden, links)
+        aim = self._choice(name, select, include_hidden, links, acting=acting)
         report = {"results": [look(n, _links=links) for n in aim.names], "selected": len(aim.names)}
-        return self._mention(report, aim.hidden, aim.names, links)
+        return self._mention(report, aim, aim.names if acting else aim.needed, links)
+
+    def _choice(self, name, select, include_hidden, links=None, *, acting=True):
+        """What a condition chooses, for a command that does not mean everything without one."""
+        if name is None and select is None:
+            raise Error("Name data, or choose it with a condition")
+        return self._aim((name,) if name is not None else (), select, include_hidden, links, acting=acting)
 
     def _observe(self, report, names, *, links=None, states=None):
         """Study adds what it knows about work in progress and failed attempts."""
@@ -772,7 +806,7 @@ class Graph:
         say ``include_hidden``.
         """
         with self.edit():
-            records, doomed, report = self.records, {}, {}
+            records, doomed, report, aim = self.records, {}, {}, Aim([])
             if select is None and name is not None:
                 asked = {name}
                 if self._find(name) is None:
@@ -780,8 +814,8 @@ class Graph:
                     asked.update(records.ops[name]["outputs"].values())
                 chosen = {name}
             else:
-                aim = self._deletable(name, select, include_hidden)
-                report = self._mention({"selected": len(aim.names)}, aim.hidden, aim.names)
+                aim = self._choice(name, select, include_hidden)
+                report = {"selected": len(aim.names)}
                 asked = chosen = set(aim.names)
                 # An operation goes along if you chose all it makes.
                 chosen = chosen | {op["name"] for op in records.ops.values() if chosen.issuperset(op["outputs"].values())}
@@ -806,6 +840,7 @@ class Graph:
             if unseen and not include_hidden:
                 raise Error(f"This also removes data that a tag hides: {', '.join(unseen)}. "
                             "Nothing was removed. Repeat with --include-hidden if that is fine")
+            self._mention(report, aim, [n for n in doomed if n in records.data])
             for one in reasons:
                 if one["owner"] in records.ops:
                     # Without its claim an operation's own statement still replaces the template's.
@@ -820,19 +855,6 @@ class Graph:
                 records.drop_data(key)
             self._sweep_templates(used)
         return {"removed": sorted(doomed), **report}
-
-    def _deletable(self, name, select, include_hidden):
-        """What a condition chooses to delete. Refuse what a tag hides, unless the condition or caller names it."""
-        if name is not None or select is None:
-            raise Error("Name data or give a condition, not both" if select is not None
-                        else "Name data, or choose it with a condition")
-        aim = self._aim((), select, include_hidden)
-        if aim.shown:
-            names = ", ".join(f"{n} ({', '.join(self._hiding(n))})" for n in aim.shown)
-            raise Error(f"The condition also matches data that a tag hides: {names}. It has a problem and visible "
-                        "results rest on it. Nothing was deleted. Add 'and not hidden' to the condition, "
-                        "or repeat with --include-hidden")
-        return aim
 
     # Walking the graph -------------------------------------------------------
 
@@ -1230,7 +1252,7 @@ class Graph:
             "problems": {k: v for k, v in shown.items() if v["state"] not in FINE and k not in hidden},
             **report,
         }
-        return self._mention(found, aim.hidden, aim.shown, links, states=shown)
+        return self._mention(found, aim, aim.needed, links, states=shown)
 
     def _checked(self, names, levels, links):
         """Share the walk with observers. Each depth limit starts at its own target."""
@@ -1264,7 +1286,8 @@ class Graph:
             self.template_spec(template)
             among = [d for op in self.operations("execute") if op["does"] == TEMPLATE + template
                      for d in op["outputs"].values()]
-        names, hidden, shown, *_ = self._aim((), select, include_hidden, links, among=among)
+        aim = self._aim((), select, include_hidden, links, among=among)
+        names, extra = aim.names, []
         chosen = {self.records.makers[n][0] for n in names if n in self.records.makers}
         ops = [op for op in self.operations() if op["name"] in chosen]
         if select is not None:
@@ -1273,9 +1296,10 @@ class Graph:
             term.value in self.WORDS for term in parse(select).terms("word"))
         if template is not None:
             names = [d for op in ops for d in op["outputs"].values()]
-            hidden = [n for n in hidden if n not in names]  # a row has all outputs of its operation
+            if not include_hidden:  # a row has all outputs of its operation, also hidden ones
+                extra = set(names).difference(aim.names)
         states = self._observed(names, links, report=report, fresh=fresh)
-        self._mention(report, hidden, shown, links)
+        self._mention(report, aim, [*aim.needed, *extra], links)
         return names, ops, states
 
     def _matches(self, row, value, as_value):
@@ -1321,6 +1345,8 @@ class Graph:
 def _words(entry):
     """Everything a condition can call this result: its state, its last attempt and work in progress."""
     words = {word_of(entry["state"]), entry.get("last_outcome")}
+    if entry["state"] not in FINE:
+        words.add(STALE)
     if pending := entry.get("pending"):
         words |= {"pending", pending["state"]}  # also a failure that nobody collected yet
     return words

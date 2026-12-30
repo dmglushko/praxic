@@ -40,10 +40,9 @@ def _json(text):
 
 
 def _chosen(a):
-    """The shell has split an unquoted condition into words. Python gets it as one text."""
     if a.select and len(a.select) > 1:
         raise Error("Give --select once. Combine conditions with 'and' or 'or'")
-    return {"select": " ".join(a.select[0]) if a.select else None, "include_hidden": a.include_hidden}
+    return {"select": a.select[0] if a.select else None, "include_hidden": a.include_hidden}
 
 
 def _worker(value):
@@ -134,9 +133,9 @@ def _parser():
     names = arg("names", nargs="*", help="data or operations, by default everything")
     about = arg("--about", help="a note for readers")
     every = arg("--include-hidden", action="store_true", help="also data that a tag hides by default")
-    choose = (arg("--select", "-s", nargs="+", action="append", metavar="CONDITION",
-                  help="data by tag and state instead of by name, like: final and out-of-date. "
-                       "Quote it if it has parentheses. See the guide"), every)
+    choose = (arg("--select", "-s", action="append", metavar="CONDITION",
+                  help="data by tag and state instead of by name, as one quoted text like "
+                       "'final and stale'. See the guide"), every)
     maybe = arg("name", nargs="?")
     levels = arg("--levels", type=int, help="stop after this many operations")
 

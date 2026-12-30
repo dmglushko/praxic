@@ -62,15 +62,20 @@ before it starts it, and checks then that each value is text.
 ## Tags
 
 `tag` holds the researcher's words and whether they hide data, `tagged` which data have
-them. These tables sit beside the three kinds of records, and nothing that
+them and who said so: an import by its prefix, or the researcher. Importing again
+replaces only its own entries. These tables sit beside the three kinds of records, and nothing that
 decides about a result, a recipe or a plan reads them. A tag goes with its data when these are removed.
 
 `Graph._matching` decides a condition in steps from cheap to expensive: names and
 tags, stored inputs, input files, and freshness only for data that are still undecided. A term
-that is not known yet counts as unknown, so `final and out-of-date` never compares results
+that is not known yet counts as unknown, so `final and stale` never compares results
 without the tag.
 
-`_aim` keeps hidden data visible if they have a problem and visible data rest on them. That
+`select.asked` says by which words a datum matches, and only these can bring back hidden
+data. A word under `not` never does.
+
+`_aim` finds hidden data that have a problem and carry visible data. Views show them. With
+`acting` they stay out, because showing a problem is no permission to change something. That
 needs their states and one walk up from everything visible, and only when a
 hidden tag matches.
 

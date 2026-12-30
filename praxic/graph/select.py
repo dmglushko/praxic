@@ -1,6 +1,6 @@
 """The one language for choosing data, in Python and on the command line.
 
-    final and out-of-date
+    final and stale
     (pilot or dead-end) and not failed
     template:solve and input:panels=160 and name:"solution 4*"
 
@@ -16,7 +16,9 @@ from ..store import Error
 
 KINDS = ("name", "template", "input")
 HIDDEN = "hidden"  # carries a tag that is hidden by default
+STALE = "stale"  # anything but current or assumed, which is what fails a check
 _OPERATORS = {"and", "or", "not"}
+_AFTER_NOT = {"run"}  # as a tag, "not run" would mean everything without it
 _TOKEN = re.compile(r'\s*(?:([()])|((?:"(?:[^"\\]|\\.)*"|[^\s()"])+))', re.DOTALL)
 _QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL)
 _TAG = re.compile(r"\w[\w.+/-]*")
@@ -52,14 +54,14 @@ def word_of(state):
 def check_tag(name, reserved):
     if not isinstance(name, str) or not _TAG.fullmatch(name):
         raise Error(f"Invalid tag {name!r}. Use letters, digits and . _ - + / without spaces")
-    if name.lower() in _OPERATORS | {HIDDEN, *reserved}:
+    if name.lower() in _OPERATORS | _AFTER_NOT | {HIDDEN, *reserved}:
         raise Error(f"{name!r} has a meaning of its own in a condition. Choose another word for the tag")
     return name
 
 
 def parse(text):
     if not isinstance(text, str) or not text.strip():
-        raise Error("The condition is empty. Write for example 'final and out-of-date'")
+        raise Error("The condition is empty. Write for example 'final and stale'")
     tokens, at, end = [], 0, len(text.rstrip())
     while at < end:
         found = _TOKEN.match(text, at)
@@ -109,11 +111,8 @@ def _one(tokens, at, text):
 
 def _term(token):
     kind, mark, rest = token.partition(":")
-    if not mark or '"' in kind:
+    if not mark or kind not in KINDS:  # an imported tag can have a colon in its prefix
         return Term("word", _plain(token))
-    if kind not in KINDS:
-        raise Error(f"Unknown condition {token!r}. Tags and states are written alone, like final or "
-                    "out-of-date. The others are name:PATTERN, template:NAME and input:PORT=TEXT")
     rest = _plain(rest)
     if kind != "input":
         if not rest:
@@ -150,3 +149,20 @@ def decide(node, truth):
             return settles
         unknown = unknown or answer is None
     return None if unknown else not settles
+
+
+def asked(node, truth):
+    """The words that this datum matches by, given that everything is known.
+
+    A word asks for data only where it stands without ``not``, and only if its
+    part of the condition holds. ``not old`` never asks for old data.
+    """
+    if isinstance(node, Term):
+        return {node.value} if node.kind == "word" and truth(node) else set()
+    operator, parts = node
+    if operator == "not":
+        return set()
+    holds = [part for part in parts if decide(part, truth)]
+    if operator == "and" and len(holds) < len(parts):
+        return set()
+    return set().union(*(asked(part, truth) for part in holds))

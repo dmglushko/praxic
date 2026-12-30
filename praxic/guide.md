@@ -202,20 +202,21 @@ knows about it. Tags never change a result, its freshness or its reuse.
 ```bash
 praxic tag final solution-4 convergence --about "Used in the paper"
 praxic tag dead-end solve-17 solve-18 --hide     # an operation stands for all its results
-praxic list -s final and out-of-date
-praxic run -s 'final and (out-of-date or not-run)'
-praxic check -s not dead-end
+praxic list -s 'final and stale'                  # what is final but not up to date
+praxic run -s 'final and stale'
+praxic check -s 'not dead-end'
 ```
 
-`--select CONDITION` (`-s`, in Python `select="final and out-of-date"`) takes the
+`--select CONDITION` (`-s`, in Python `select="final and stale"`) takes the
 place of names in `list`, `check`, `plan`, `run`, `submit`, `add`, `save`, `drop`,
 `remove`, `trace`, `affects`, `withdraw`, `restore`, `view`, `tag` and `untag`. It
-means the same in all of them, so `list` shows what an action would take.
+means the same in all of them. Give it as one text, quoted if it has spaces.
 
 | In a condition | Matches |
 | --- | --- |
 | `final` | data with this tag |
 | `current`, `assumed`, `not-run`, `out-of-date`, `waiting`, `needs-review`, `withdrawn`, `unsupported`, `missing` | the state in `check`, with hyphens |
+| `stale` | everything not up to date: any state except `current` and `assumed`. This is what makes `check` fail |
 | `failed`, `blocked` | the last attempt, even if an earlier result is still current |
 | `pending`, `queued`, `running` | work in a pool. `pending` includes finished work awaiting collection |
 | `hidden` | data that a tag hides by default |
@@ -224,8 +225,12 @@ means the same in all of them, so `list` shows what an action would take.
 | `input:panels=160` | results whose operation has this input content now |
 
 - Combine with `and`, `or`, `not` and parentheses. `not` takes just the next
-  term. Mixing `and` with `or` needs parentheses. Quote the condition for
-  the shell if it has parentheses, `*` or double quotes.
+  term. Mixing `and` with `or` needs parentheses.
+- Use `stale` to find work to redo. `out-of-date` means only that inputs or the
+  command changed. After an edit of a mesh, a figure made from its solution is
+  `waiting` for that solution, and a first run that failed is `not-run` and
+  `failed`. All of these are `stale`. A current result whose repeat failed is not,
+  so ask for `failed` too if you want it. A claim that needs review is `stale`.
 - Put odd text in double quotes, as a JSON string: `-s 'input:device="RTX 3050"'`.
   In Python use `json.dumps(text)`. A value argument matches without its final
   line ending. For a claim give the Lean statement too.
@@ -233,11 +238,11 @@ means the same in all of them, so `list` shows what an action would take.
   `not` would choose everything. A tag you know with no data left just matches nothing.
   A text after `input:PORT=` is not checked.
 - Give names or a condition, not both. A condition that matches nothing does
-  nothing, which `selected: 0` shows.
+  nothing, which `selected: 0` shows. `tag` then does not create or change the tag either.
 - `praxic tags` lists all tags, `untag TAG NAME` takes one off and `remove --tag TAG`
-  forgets it everywhere. A first use reports similar tags, in case of a typo.
+  forgets it everywhere. No tag can have the word of a state, or be called `run`. A first use reports similar tags, in case of a typo.
 - A tag stays with the name when you declare the data again, also with other
-  inputs. So `final and out-of-date` finds figures to redo. Clones start without tags. A
+  inputs. So `final and stale` finds figures to redo. Clones start without tags. A
   new output name does too, and `use` reports `tags_lost`. To rename a tag, `tag NEW -s OLD`
   and `remove --tag OLD`.
 
@@ -248,20 +253,30 @@ means the same in all of them, so `list` shows what an action would take.
 - Every such answer has a `hidden` entry with the number left out by tag and
   by state. In `--json status` it is under `check`. With `--csv` it goes to stderr. No entry means that nothing was left out.
 - Bring them back with `--include-hidden` (`include_hidden=True`) or by
-  writing the tag or `hidden` in the condition. Data that you name are always there.
+  asking for the tag or `hidden` in the condition. A word after `not` asks for nothing, so
+  `final or (not old and failed)` never touches a final result that is also `old`. Data that you name are always there.
 - Hiding only shortens lists. `current`, `counts` and the exit code of `check` cover
-  hidden data too. Leave them out on purpose with `check -s not hidden`.
-- Data with a problem (not up to date, or a failed attempt) stay visible if
-  something visible rests on them. `hidden.included` names these, and any hidden
-  data that an action touched, such as an old mesh that a new plot needs.
-- `remove` and `drop` refuse to take hidden data along that you did not ask for.
-- `trace`, `affects`, `assumptions`, `verify` and `collect` never hide anything.
+  hidden data too. Leave them out on purpose with `check -s 'not hidden'`.
+- `run` without names exits by the work it did. Exit 0 can leave hidden work that is
+  stale or failed. Then `current` is false if any is stale, and `hidden` counts both.
+  Use `check` to ask if everything is up to date.
+- Views still show hidden data with a problem (not up to date, or a failed attempt)
+  if something visible rests on them. `hidden.included` names these with their tags and
+  state, and also a hidden output in a visible table row.
+- Actions leave the same data alone, since you did not ask for them. `hidden.needed` names
+  them. An action does take hidden data that its work needs, such as an old mesh
+  for a new plot, and `hidden.included` names what it touched.
+- `remove` refuses to take hidden data along that you did not ask for.
+- `save --check` also compares files of hidden results that are in the folder.
+  `not_checked` lists those without a file, since a plain `save` does not write them.
+- What `trace` and `affects` find is never shortened. With `-s`, hidden data are left out
+  as starting points, and `hidden` says so. `assumptions`, `verify` and `collect` hide nothing.
 
 ### Compare a sweep
 
 ```bash
 praxic list --table solve --field solution:/rise/1
-praxic --json list --table solve -s input:panels=160 and not failed
+praxic --json list --table solve -s 'input:panels=160 and not failed'
 praxic list --table solve --csv --field timing:/seconds
 ```
 
@@ -593,5 +608,6 @@ to propagate changes and withdrawals. Source files stay in place. To move
 the combined study, preserve paths such as `upstream/inputs/source.py`.
 The imported graph needs no second copy of `upstream/.praxic` for checks.
 Tags come along as `base/TAG`, so their "final" stays apart from yours. A hidden
-tag stays hidden until you `tag base/TAG --show`, and tags of your own on imported
-data survive the next import.
+tag stays hidden until you `tag base/TAG --show`. Importing again updates only
+the tags that the import brought. Tags you add to imported data stay, even with a `base/`
+name. An odd prefix works too, in double quotes if it has parentheses.

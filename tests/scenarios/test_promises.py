@@ -458,7 +458,7 @@ class TaggedData(StudyCase):
         check = s.check()
         self.assertIn("sol2", check["problems"])
         self.assertNotIn("sol1", check["problems"])
-        self.assertEqual(check["hidden"]["included"], {"sol2": ["old"]})
+        self.assertEqual(check["hidden"]["included"], {"sol2": {"tags": ["old"], "state": "out of date"}})
         self.assertIn("sol2", self.names("out-of-date"))
 
     def test_an_action_says_which_hidden_data_it_skipped_or_touched(self):
@@ -469,15 +469,19 @@ class TaggedData(StudyCase):
         report = s.run()  # the plot needs sol2, nothing needs sol1
         self.assertNotIn("solve1", report["ran"])
         self.assertIn("solve2", report["ran"])
-        self.assertEqual(report["hidden"]["included"], {"sol2": ["old"]})
+        self.assertEqual(report["hidden"]["included"], {"sol2": {"tags": ["old"], "state": "current"}})
         self.assertEqual(report["hidden"]["states"], {"out of date": 1})
         self.assertFalse(report["current"])
         self.write("mesh.txt", "finer")
-        for delete in (lambda: s.drop(select="name:sol2 and out-of-date"), lambda: s.remove("mesh", cascade=True)):
-            with self.assertRaisesRegex(Error, r"sol2 \(old\).*Nothing was"):
-                delete()
+        # A view shows it because of the plot. That is no permission to delete it.
+        for delete in (s.drop, s.remove):
+            for condition in ("name:sol2 and out-of-date", "name:sol2 and not (old and current)"):
+                report = delete(select=condition)
+                self.assertEqual((report["selected"], list(report["hidden"]["needed"])), (0, ["sol2"]))
+        with self.assertRaisesRegex(Error, r"sol2 \(old\).*Nothing was"):
+            s.remove("mesh", cascade=True)
         self.assertEqual(s.read("sol2"), b"fine2")
-        self.assertEqual(s.drop(select="name:sol2 and old")["hidden"]["included"], {"sol2": ["old"]})
+        self.assertEqual(list(s.drop(select="name:sol2 and old")["hidden"]["included"]), ["sol2"])
 
 
 class ProofsShowTheirBasis(StudyCase):

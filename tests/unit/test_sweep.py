@@ -51,8 +51,8 @@ class Selection(AccessCase):
         self.write("matrix.txt", "B")
         self.assertEqual([r["name"] for r in self.report("list", "--select", "out-of-date")["data"]],
                          ["solution4", "timing4"])
-        filtered = self.report("list", "-s", "template:solve", "and", "name:solution*", "and", "input:threads=4",
-                               "and", "input:matrix=B", "and", "out-of-date")
+        filtered = self.report("list", "-s", "template:solve and name:solution* and input:threads=4 "
+                               "and input:matrix=B and out-of-date")
         self.assertEqual([r["name"] for r in filtered["data"]], ["solution4"])
         self.assertEqual(filtered["data"][0]["state"], "out of date")
         self.assertEqual([r["name"] for r in filtered["operations"]], ["solve4"])

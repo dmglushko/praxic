@@ -1,8 +1,6 @@
 """Tags, the language for choosing data, and what a hidden tag leaves out."""
 
 import json
-import subprocess
-import sys
 
 import praxic
 from praxic import Error, view
@@ -19,11 +17,10 @@ class Conditions(AccessCase):
         self.study.tag("final", "solve4")
         self.study.tag("pilot", "timing4", "timing8")
 
-    def found(self, *select):
-        return [row["name"] for row in self.report("list", "--select", *select)["data"]]
+    def found(self, select):
+        return [row["name"] for row in self.report("list", "--select", select)["data"]]
 
-    def test_words_combine_with_or_without_quotes(self):
-        self.assertEqual(self.found("final", "and", "not", "pilot"), ["solution4"])
+    def test_words_combine(self):
         self.assertEqual(self.found("final and not pilot"), ["solution4"])
         self.assertEqual(self.found("not final and pilot"), ["timing8"])
         self.assertEqual(self.found("name:timing* AND NOT (pilot AND final)"), ["timing8"])
@@ -126,7 +123,8 @@ class Tags(AccessCase):
 
     def test_a_tag_cannot_be_a_word_of_the_language(self):
         self.study.value("x", 1)
-        for tag in ("current", "Out-of-date", "failed", "hidden", "not", "AND", "two words", "a:b", "(x)", "", '"x"', "a=b"):
+        for tag in ("current", "Out-of-date", "failed", "hidden", "not", "AND", "two words", "a:b", "(x)", "", '"x"', "a=b",
+                    "stale", "run", "Run"):
             with self.subTest(tag=tag), self.assertRaises(Error):
                 self.study.tag(tag, "x")
         self.assertEqual(self.study.tags(), {})
@@ -293,11 +291,224 @@ class Hiding(AccessCase):
         self.assertIn("left out by tag", (self.root / "g.html").read_text())
         self.assertIn("matches: name:plot", view.page(s, select="name:plot"))
 
-    def test_a_shell_needs_no_quotes_for_simple_conditions(self):
-        done = subprocess.run([sys.executable, "-m", "praxic", "--root", str(self.root), "check", "-s",
-                               "name:solution4", "and", "not", "failed", "--levels", "1"], capture_output=True, text=True)
-        self.assertEqual((done.returncode, done.stderr), (0, ""))
-        self.assertIn("Checked 1 data name", done.stdout)
+    def test_a_condition_is_one_argument(self):
+        s = self.study
+        s.tag("final", "solution4")
+        report = self.report("withdraw", "-s", "final", "bad data")
+        self.assertEqual([r["data"] for r in report["results"]], ["solution4"])
+        self.assertEqual(s.data("solution4")["withdrawn"], "bad data")
+        self.assertEqual(self.report("save", "-s", "final", "out")["files"], {"solution4": "solution4"})
+        self.assertIn("quote a condition", self.cli("check", "-s", "final", "and", "stale", code=2))
+
+
+class Stale(AccessCase):
+    """What is not up to date has one word, however far it is from the change."""
+
+    def chain(self):
+        s = self.study
+        s.file(self.write("f", "1"))
+        for source, name in (("f", "mesh"), ("mesh", "field"), ("field", "figure")):
+            self.upper(source, name)
+        s.tag("final", "figure")
+
+    def stale(self, extra="stale"):
+        return [row["name"] for row in self.study.listing(select=extra)["data"]]
+
+    def test_a_chain(self):
+        self.chain()
+        s = self.study
+        self.assertEqual(self.stale(), ["mesh", "field", "figure"])
+        s.run()
+        self.assertEqual(self.stale(), [])
+        self.write("f", "2")
+        self.assertEqual((self.stale("out-of-date"), self.stale("waiting")), (["mesh"], ["field", "figure"]))
+        self.assertEqual((self.stale(), self.stale("final and stale")), (["mesh", "field", "figure"], ["figure"]))
+        self.assertEqual(len(self.report("run", "-s", "final and stale")["ran"]), 3)
+        self.assertTrue(s.check()["current"])
+
+    def test_it_is_exactly_what_fails_a_check(self):
+        s = self.study
+        s.value("x", 1)
+        s.file(self.write("gone", "1"))
+        s.template("bad", "false {o}", outputs=["o"])
+        s.use("bad", name="b")
+        s.run()
+        s.claim("assumed-one", "Fine")
+        s.claim("no", "Wrong")
+        s.withdraw("no", "Wrong")
+        (self.root / "gone").unlink()
+        check = s.check()
+        self.assertEqual(self.stale(), list(check["problems"]))
+        self.assertCountEqual(self.stale(), ["b.o", "gone", "no"])
+        self.assertEqual(self.stale("stale and failed"), ["b.o"])
+
+    def test_a_failed_repeat_of_a_current_result_is_not_stale(self):
+        s = self.study
+        s.template("maybe", ["sh", "-c", f"test ! -f {self.root / 'stop'} && echo ok > {{o}}"], outputs=["o"])
+        s.use("maybe", name="m")
+        s.run()
+        self.write("stop", "")
+        s.run("m", fresh=True)
+        self.assertEqual((self.stale(), self.stale("failed and current")), ([], ["m.o"]))
+
+
+class Accounting(AccessCase):
+    """Every command counts hidden data in the same way, and touches none that nobody asked for."""
+
+    def setUp(self):
+        super().setUp()
+        s = self.study
+        s.file(self.write("f", "1"))
+        s.template("copy", ["sh", "-c", f"test ! -f {self.root / 'stop'} && cat {{x:path}} > {{o}}"], outputs=["o"])
+        s.use("copy", name="m", inputs={"x": "f"}, outputs={"o": "mesh"})
+        s.use("copy", name="g", inputs={"x": "mesh"}, outputs={"o": "figure"})
+        s.run()
+
+    def test_hidden_inputs_that_match_are_counted(self):
+        s = self.study
+        s.file(self.write("spare", "1"))
+        s.tag("old", "spare", hide=True)
+        (self.root / "spare").unlink()
+        for ask in (s.run, s.plan):
+            report = ask(select="missing")
+            self.assertEqual((report["selected"], report["hidden"]["left_out"]), (0, 1))
+            self.assertEqual(report["hidden"]["states"], {"missing": 1})
+
+    def test_a_failed_repeat_under_something_visible_is_named(self):
+        s = self.study
+        s.tag("old", "mesh", hide=True)
+        self.write("stop", "")
+        s.run("mesh", fresh=True)
+        for report in (s.run(), s.plan()):
+            self.assertEqual(report["hidden"]["needed"], {"mesh": {"tags": ["old"], "state": "current, last attempt failed"}})
+        self.assertIn("mesh (old; current, last attempt failed)", self.cli("run"))
+
+    def test_a_hidden_judgment_is_no_work_for_a_run(self):
+        s = self.study
+        s.judge("good", "The mesh is fine", evidence=["mesh"], who="A", reasoning="Looked at it")
+        s.tag("old", "good", hide=True)
+        self.assertNotIn("hidden", s.plan())
+        self.assertNotIn("hidden", s.run())
+        s.withdraw("good", "Wrong")
+        report = s.run()  # it makes the study not current, so the report says why
+        self.assertEqual((report["current"], report["hidden"]["states"]), (False, {"withdrawn": 1}))
+
+    def test_a_hidden_output_in_a_row_is_included_and_not_left_out(self):
+        s = self.study
+        s.template("two", "touch {a} {b}", outputs=["a", "b"])
+        s.use("two", name="t", outputs={"a": "a", "b": "b"})
+        s.run()
+        s.tag("old", "b", hide=True)
+        hidden = s.table("two")["hidden"]
+        self.assertEqual((hidden["left_out"], list(hidden["included"])), (0, ["b"]))
+        self.assertIn("Included although a tag hides it: b (old; current)", self.cli("list", "--table", "two"))
+        s.template("two", "touch  {b} {a}", outputs=["a", "b"])
+        hidden = s.run()["hidden"]
+        self.assertEqual((hidden["left_out"], list(hidden["included"])), (0, ["b"]))
+
+    def test_a_tag_after_not_is_no_permission(self):
+        s = self.study
+        s.tag("final", "figure")
+        s.tag("old", "figure", hide=True)
+        for select in ("final or (not old and failed)", "final and not (failed and old)", "final or not hidden"):
+            for act in (s.remove, s.drop):
+                with self.subTest(select=select, act=act.__name__):
+                    report = act(select=f"name:figure and ({select})")
+                    self.assertEqual((report["selected"], report["hidden"]["left_out"]), (0, 1))
+        self.assertEqual(s.read("figure"), b"1")
+        self.assertEqual(s.remove(select="(final and old) or failed")["removed"], ["figure", "g"])
+
+    def test_actions_leave_a_hidden_problem_alone_that_views_show(self):
+        s = self.study
+        s.tag("old", "mesh", hide=True)
+        self.write("f", "2")
+        self.assertEqual([r["name"] for r in s.listing(select="out-of-date")["data"]], ["mesh"])
+        actions = {
+            "withdraw": lambda: s.withdraw(None, "x", select="out-of-date"),
+            "tag": lambda: s.tag("other", select="out-of-date"),
+            "untag": lambda: s.untag("old", select="out-of-date"),
+            "drop": lambda: s.drop(select="out-of-date"),
+            "remove": lambda: s.remove(select="out-of-date"),
+            "save": lambda: s.save("some", select="out-of-date"),
+            "run": lambda: s.run(select="out-of-date"),
+        }
+        for name, act in actions.items():
+            with self.subTest(action=name):
+                report = act()
+                self.assertEqual((report["selected"], list(report["hidden"]["needed"])), (0, ["mesh"]))
+        self.assertEqual((s.show("mesh")["tags"], s.data("mesh")["withdrawn"]), (["old"], None))
+        self.assertEqual(s.save("out")["files"], {"figure": "figure"})
+        self.assertIn("Left out, although it has a problem", self.cli("save", "out"))
+
+    def test_a_tag_condition_without_matches_changes_nothing(self):
+        s = self.study
+        self.assertEqual(self.report("tag", "new", "-s", "withdrawn", "--hide"), {"tag": "new", "selected": 0, "added": 0})
+        self.assertIn("Nothing matches", self.cli("tag", "new", "-s", "withdrawn", "--hide"))
+        self.assertEqual(s.tags(), {})
+        s.tag("old", "mesh")
+        self.cli("tag", "old", "-s", "withdrawn", "--hide", "--about", "x")
+        self.assertEqual(s.tags(), {"old": {"items": 1, "hides": False}})
+
+    def test_checking_saved_files_covers_hidden_results(self):
+        s = self.study
+        s.save("out")
+        s.tag("old", "mesh", hide=True)
+        self.cli("save", "out", "--check")
+        self.write("out/mesh", "damaged")
+        self.assertEqual(self.report("save", "out", "--check", code=1)["differ"], ["mesh"])
+        (self.root / "out/mesh").unlink()
+        self.assertEqual(self.report("save", "out", "--check")["not_checked"], ["mesh"])
+        self.assertIn("so not checked: mesh", self.cli("save", "out", "--check"))
+        self.cli("save", "out", "--check", "--include-hidden", code=1)
+
+    def test_exit_codes_with_hidden_work_left_behind(self):
+        s = self.study
+        s.template("bad", "false {o}", outputs=["o"])
+        s.use("bad", name="b")
+        s.use("copy", name="again", inputs={"x": "f"}, outputs={"o": "spare"})
+        self.cli("run", code=1)
+        s.tag("old", "b", "spare", hide=True)
+        self.write("f", "2")
+        report = self.report("run")
+        self.assertEqual((report["succeeded"], report["current"]), (True, False))
+        self.assertEqual(report["hidden"]["states"], {"failed": 1, "out of date": 1})
+        self.assertIn("Some hidden results are not up to date", self.cli("run"))
+        self.cli("check", code=1)
+
+    def test_the_page_follows_a_claim_like_a_trace(self):
+        s = self.study
+        s.claim("same", "The mesh does not matter")
+        s.ignore("x", because="same", given={}, operation="g")
+        s.tag("old", "mesh", hide=True)
+        page = view.model(s)["outputs"]
+        self.assertNotIn("cut", page["figure"])
+        self.assertEqual(s.trace("figure")["steps"]["figure"]["rests_on"], ["same"])
+        self.assertEqual(s.affects("mesh")["may_change"], [])
+        s.untag("old", "mesh")
+        s.tag("old", "figure", hide=True)
+        page = view.model(s)["outputs"]
+        self.assertNotIn("cut", page.get("mesh", {}))
+        self.assertEqual(page["same"]["cut"]["to"], ["figure"])
+
+    def test_imports_replace_only_the_tags_they_brought(self):
+        with praxic.open_study(self.root / "other", create=True) as here:
+            self.study.tag("old", "mesh", hide=True)
+            for prefix in ("up", "@up", "a:b", "v:1", "(v1)"):
+                with self.subTest(prefix=prefix):
+                    here.import_study(self.root, prefix)
+                    tag, select = f"{prefix}/old", json.dumps(f"{prefix}/old")
+                    here.tag(tag, f"{prefix}/figure")
+                    here.tag(tag, f"{prefix}/mesh")
+                    here.import_study(self.root, prefix)
+                    names = [f"{prefix}/mesh", f"{prefix}/figure"]
+                    for ask in (select,) if "(" in prefix else (select, tag):
+                        self.assertEqual([r["name"] for r in here.listing(select=ask)["data"]], names)
+                    self.assertFalse(here.tag(tag, hide=False)["hides"])
+                    self.assertNotIn(tag, here.listing().get("hidden", {}).get("tags", {}))
+            self.study.untag("old", "mesh")
+            here.import_study(self.root, "up")
+            self.assertEqual(here.show("up/figure")["tags"], ["up/old"])
+            self.assertNotIn("tags", here.show("up/mesh"))
 
 
 class Pools(SlurmCase):
@@ -314,7 +525,7 @@ class Pools(SlurmCase):
         self.assertEqual((sent["operations"], sent["hidden"]["states"]), (["w0", "w2"], {"not run": 1}))
         self.assertEqual([r["name"] for r in s.listing(select="grid and queued")["data"]], ["o0", "o2"])
         added = s.add(sent["pool"], select="grid and not pending", include_hidden=True)
-        self.assertEqual((added["operations"], added["hidden"]["included"]), (["w1"], {"o1": ["old"]}))
+        self.assertEqual((added["operations"], added["hidden"]["included"]), (["w1"], {"o1": {"tags": ["old"], "state": "not run"}}))
         with self.assertRaisesRegex(Error, "Name the results"):
             s.add(sent["pool"])
         self.assertEqual(s.add(sent["pool"], select="grid and failed")["selected"], 0)

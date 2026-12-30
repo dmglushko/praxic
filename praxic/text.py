@@ -79,10 +79,12 @@ def _hidden(r):
         states = ", ".join(f"{n} {state}" for state, n in sorted(hidden["states"].items()))
         yield (f"Hidden: {count} {'item' if count == 1 else 'items'} left out by tag ({tags}). "
                f"State: {states}. Add --include-hidden to have them too.")
-    if found := hidden.get("included"):
-        names = [f"{name} ({', '.join(tags)})" for name, tags in list(found.items())[:_FEW]]
-        more = f" and {len(found) - _FEW} more" if len(found) > _FEW else ""
-        yield f"Included although a tag hides it: {', '.join(names)}{more}"
+    for key, label in (("needed", "Left out, although it has a problem and visible results rest on it"),
+                       ("included", "Included although a tag hides it")):
+        if found := hidden.get(key):
+            names = [f"{name} ({', '.join(one['tags'])}; {one['state']})" for name, one in list(found.items())[:_FEW]]
+            more = f" and {len(found) - _FEW} more" if len(found) > _FEW else ""
+            yield f"{label}: {', '.join(names)}{more}"
 
 
 def _problems(problems):
@@ -312,7 +314,7 @@ def run(r):
     elif r["current"]:
         yield "Up to date." if r["ran"] or r["reused"] else "Nothing to do. Up to date."
     elif not (r["ran"] or r["reused"] or r["problems"]):
-        yield "Nothing to do for what is not hidden."
+        yield "Nothing to do for what is not hidden. Some hidden results are not up to date."
     yield from _problems(r["problems"])
 
 
@@ -493,6 +495,9 @@ def save(r):
                        ("not_current", "Not up to date in the study")):
         if r[key]:
             yield f"{label}: {', '.join(r['files'][n] for n in r[key])}"
+    if absent := r.get("not_checked"):
+        more = f" and {len(absent) - _FEW} more" if len(absent) > _FEW else ""
+        yield f"Hidden and without a file here, so not checked: {', '.join(absent[:_FEW])}{more}"
     good = len(r["files"]) - len(r["differ"]) - len(r["missing"])
     yield f"{good} of {len(r['files'])} files in {r['folder']} match the study."
 

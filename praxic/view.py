@@ -43,9 +43,8 @@ def _model(study, select, include_hidden):
     for op in study.operations():
         if drawn.isdisjoint(op["outputs"].values()):
             for name in op["outputs"].values():
-                for edge in links.edges(name):
-                    for source in drawn & {edge.input, edge.follows}:
-                        cut.setdefault(source, {"from": [], "to": []})["to"].append(name)
+                for source in drawn & _users_see(links.edges(name)):
+                    cut.setdefault(source, {"from": [], "to": []})["to"].append(name)
             continue
         command = study.spec_of(op)["argv"] if op["kind"] == "execute" else None
         who = study.show(op["name"]).get("who")
@@ -56,19 +55,18 @@ def _model(study, select, include_hidden):
         })
         for name in op["outputs"].values():
             if name not in drawn:
-                for edge in links.edges(name):
-                    for source in drawn & {edge.input, edge.follows}:
-                        cut.setdefault(source, {"from": [], "to": []})["to"].append(name)
+                for source in drawn & _users_see(links.edges(name)):
+                    cut.setdefault(source, {"from": [], "to": []})["to"].append(name)
                 continue
             edges[op["name"], name] = "makes"
             entry = outputs[name] = {"follows": [], "uses": []}
             for edge in links.edges(name):
                 used, followed = edge.input, edge.follows
-                if missing := [n for n in dict.fromkeys((followed, used)) if n not in drawn]:
-                    cut.setdefault(name, {"from": [], "to": []})["from"] += missing
+                if followed not in drawn:  # like a trace, which never lists what a claim stands in for
+                    cut.setdefault(name, {"from": [], "to": []})["from"].append(followed)
                 entry["follows"] += [followed] if followed in drawn else []
                 entry["uses"] += [n for n in [followed if edge.ignored else used] if n in drawn]
-                if missing:
+                if not {followed, used} <= drawn:
                     for source in drawn & {used, followed}:
                         edges.setdefault((source, op["name"]), "used" if source == followed else "skipped")
                     continue
@@ -81,13 +79,18 @@ def _model(study, select, include_hidden):
         outputs.setdefault(name, {"follows": [], "uses": []})["cut"] = {
             side: list(dict.fromkeys(names)) for side, names in sides.items()}
     report = {"selected": len(rows)} if select is not None else {}
-    study._mention(report, aim.hidden, aim.shown, look)
+    study._mention(report, aim, aim.needed, look)
     return {
         **report, **({"select": select} if select is not None else {}),
         "nodes": nodes,
         "edges": [{"from": a, "to": b, "kind": k} for (a, b), k in edges.items()],
         "outputs": outputs,
     }
+
+
+def _users_see(edges):
+    """The data that ``affects`` would lead from to an output with these edges."""
+    return {e.follows for e in edges} | {e.input for e in edges if not e.ignored}
 
 
 def _preview(study, key):
