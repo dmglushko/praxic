@@ -1496,7 +1496,7 @@ class Study(Graph):
         running = sorted([*pools, *unreadable])
         steps = [f"praxic collect {name}" for name in self.batches.unreported()]
         remote = {name: info["remote_host"] for name, info in pools.items() if "remote_host" in info}
-        warnings = []
+        warnings = [warning for info in pools.values() for warning in info.get("worker_conflicts", ())]
         if remote:
             warnings.append("Remote progress may lag. Delayed files or a recent worker exit can make "
                             "queued and running counts inaccurate. Verify on the host running the pool.")

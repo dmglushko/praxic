@@ -149,6 +149,8 @@ class Batches:
                 remote = view.owner and view.owner["host"] != platform.node()
                 active = view.running
                 pools[batch.name] = dict(_state(batch, parts), running=active)
+                if view.conflicts:
+                    pools[batch.name]["worker_conflicts"] = list(view.conflicts.values())
                 if remote:
                     pools[batch.name]["remote_host"] = view.owner["host"]
                 elif view.problem or view.pending:
@@ -207,6 +209,8 @@ class Batches:
         if self._submitting(pool):
             raise Error(f"Still submitting {name}. Retry add after submission")
         view = self._control(pool, parts)
+        if view.conflicts:
+            raise Error(" ".join(view.conflicts.values()) + " Close the pool and collect it before submitting again")
         available = [dict(row, eligible=slot.eligible) for row, slot in zip(view.rows, view.slots)]
         if view.owner and view.slots[0].eligible:
             capacity = pool / "capacity.json"
@@ -501,6 +505,9 @@ class Batches:
                 report = _pool_report(batch, parts, bring_in, view.running,
                                       release=not view.submitting and not view.unknown)
                 report.update(jobs=view.jobs, job_ids=view.ids, running=view.running)
+                if view.conflicts:
+                    for part in _reports(report):
+                        part["worker_conflicts"] = list(view.conflicts.values())
                 rows = view.rows
                 if rows:
                     report["workers"] = rows
@@ -625,6 +632,8 @@ class Batches:
 def _problems(name, report):
     keys = set()
     for batch, part in [(name, report), *report.get("additions", {}).items()]:
+        if part.get("worker_conflicts"):
+            keys.update((batch, op, "worker conflict") for op in part["operations"])
         for state in ("failed", "blocked", "unfinished"):
             # Each failed command carries the notice for its descendants.
             # Independent failures still have their own keys.
@@ -649,7 +658,7 @@ def summarize(report, *, pool_running=None):
     for part in additions:
         summarize(part, pool_running=running)
     report["succeeded"] = (
-        not (running or report["failed"] or report["blocked"] or report["unfinished"])
+        not (running or report["failed"] or report["blocked"] or report["unfinished"] or report.get("worker_conflicts"))
         and all(part["succeeded"] for part in additions)
     )
 

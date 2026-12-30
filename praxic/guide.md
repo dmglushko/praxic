@@ -301,11 +301,11 @@ in case another worker dies, at the cost of the allocation. Three vanished
 workers fail an operation. Clean stops do not count. Jobs use `--no-requeue`.
 After preemption or node failure, collect and resubmit unfinished targets.
 
-- `collect POOL` reports `succeeded: true` only once workers have stopped and
-  **all operations, including additions**, succeeded. Slurm's `COMPLETED`
-  alone is insufficient. Exit codes are `0` for success across all reports,
-  `1` while running or for failed, blocked or unfinished work and `2` for a
-  command error. While running, `unfinished` includes queued and running steps.
+- `collect POOL` exits `0` once workers have stopped and **all operations,
+  including additions**, succeeded without `worker_conflicts`. If two workers
+  shared a single-use slot, check the logs before using timings. Exit `1` means
+  running or unsuccessful, `2` a command error. While running, `unfinished`
+  includes queued and running steps. Check `succeeded` even if Slurm says `COMPLETED`.
 - `praxic --json status` reads files only. It reports each local or Slurm
   operation as `queued`, `running`, `finished`, `failed`, `blocked` or `unfinished`.
   `collect` also asks Slurm and imports finished results. If a job failed

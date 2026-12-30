@@ -307,6 +307,12 @@ echo 1
         self.commands("touch {o}", 2)
         pool = self.study.submit("o0")["pool"]
         folder = self.study.home / "batches" / pool / "workers"
+        # Only earlier submissions allowed requeue.
+        capacity = folder.parent / "capacity.json"
+        sizes = json.loads(capacity.read_text())
+        for key in ("requeue", "exclusive_start"):
+            sizes[0].pop(key)
+        engine.save(capacity, sizes)
         for name in ("live", "old"):
             engine.save(folder / name, dict(engine._identity(), id=name, slot=0, left=name == "old"))
         original = Path.iterdir

@@ -149,8 +149,8 @@ limits on CPUs, memory and concurrent jobs per user.
 - **NUMA placement**: workers pin commands to cores, but do not look at which
   cores share memory. Measurements that depend on it need `numactl` in the
   command. Before: `praxic_evidence/pool/locality.py`.
-- **Memory** is reserved, not enforced. A command that uses more can take down
-  others. It is not retried with more memory. Before:
+- **Local memory reservations** guide scheduling only. A command can exceed
+  its share and take down others. Measure peak usage and leave headroom. Before:
   `praxic_evidence/pool/retry.py`.
 - **Several local runs at once** share CPU and memory without coordination.
   Only matching GPU identifiers for the same local user are reserved.

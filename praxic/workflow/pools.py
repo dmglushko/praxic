@@ -113,6 +113,12 @@ class Pool:
                 self.workers[slot].append(info)
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             self.problem = f"cannot read workers ({exc})"
+        self.conflicts = {
+            i: f"Pool {batch.name} has multiple workers registered for single-use Slurm slot {i + 1}. "
+               "Resource limits may have been exceeded. Check the worker logs before using timings."
+            for i, size in enumerate(self.sizes or ())
+            if size.get("requeue") is False and len(self.workers[i]) > 1
+        }
 
     def _read(self, name, kind):
         try:
@@ -159,8 +165,9 @@ class Pool:
         return dict(here=here, present=present, left=left, gone=gone)
 
     def _single_use(self, i):
-        # Older format 6 submissions allowed multiple workers under one ID.
-        return i < len(self.sizes) and self.sizes[i].get("requeue") is False
+        # Older format 6 scripts could run twice even with --no-requeue.
+        return (i < len(self.sizes) and self.sizes[i].get("requeue") is False
+                and self.sizes[i].get("exclusive_start") is True and i not in self.conflicts)
 
     def _job(self, i, job, scheduler):
         """A missing ID is a gap unless submission positively stopped before that slot."""

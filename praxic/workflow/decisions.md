@@ -349,10 +349,13 @@ alone. Revisit if accounting can establish current availability.
 
 An old sign-off and an invisible replacement look exactly like a finished
 job when Slurm is silent. Request [`--no-requeue`](https://slurm.schedmd.com/sbatch.html#OPT_no-requeue)
-and refuse conflicting extra flags. The job script claims its slot once
-by exclusive directory creation, so a site override or replay cannot start
-a second worker. No grace period can establish that a replacement is absent.
-For earlier format 6 submissions require a fresh final scheduler state or
+and refuse conflicting extra flags. Claim each slot with `os.mkdir` before
+worker registration. A shell utility reported success to concurrent
+starters. A direct call elected one winner in local races and across two
+cluster nodes. Retry a missing parent briefly, then surface the error.
+Only an existing claim means a replay. Multiple registrations invalidate
+the allocation evidence even if the commands succeeded.
+For earlier format 6 submissions, including shell-guarded jobs, require a fresh final scheduler state or
 independent confirmation. Keep the existing workers and reports readable.
 
 On a [preempting partition](https://slurm.schedmd.com/preempt.html)

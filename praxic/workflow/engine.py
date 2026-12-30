@@ -1291,13 +1291,34 @@ def work(batch, *, announce=None, **options):
     worker.work()
 
 
+def _claim_slot(batch, slot):
+    """Only the winner can register a worker, even a failed startup."""
+    for attempt in range(3):
+        try:
+            # The mkdir utility can report success to multiple racers.
+            os.mkdir(batch / f"started-{slot}")
+            return
+        except FileExistsError:
+            raise SystemExit(f"Slurm slot {slot + 1} of pool {batch.name} already started") from None
+        except OSError as exc:
+            if not isinstance(exc, FileNotFoundError) or attempt == 2:
+                raise SystemExit(f"Cannot claim Slurm slot {slot + 1} of pool {batch.name}: {exc}") from None
+            time.sleep(POLL)  # The job can arrive before the pool directory is visible.
+
+
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False, description="Work on a batch until nothing is left.")
     parser.add_argument("batch", type=Path)
-    for name in ("cores", "memory", "gpus", "nodes", "walltime", "slot"):
+    for name in ("cores", "memory", "gpus", "nodes", "walltime"):
         parser.add_argument(f"--{name}", type=int, default=1 if name == "nodes" else None)
+    slot = parser.add_mutually_exclusive_group()
+    slot.add_argument("--slot", type=int)  # Earlier scripts already guarded the launch themselves.
+    slot.add_argument("--claim-slot", type=int)
     options = vars(parser.parse_args())
     batch = options.pop("batch")
+    if (number := options.pop("claim_slot")) is not None:
+        _claim_slot(batch, number)
+        options["slot"] = number
     try:
         worker = Worker(batch, **options)
     except Error as exc:

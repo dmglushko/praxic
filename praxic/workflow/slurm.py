@@ -241,10 +241,10 @@ def requests(batch, tasks, *, profiles, automatic):
             name = job_name(batch, slot)
             script = batch / (f"job-{slot}.sh" if slot else "job.sh")
             command = ["sbatch", "--parsable", *flags, "--no-requeue", f"--job-name={name}", str(script)]
-            capacities.append({**capacity, "kind": kind, "requeue": False})
+            capacities.append({**capacity, "kind": kind, "requeue": False, "exclusive_start": True})
             allocation = {**size, "memory": capacity["memory"] or None, "minutes": capacity["minutes"]}
             slots.append({"name": name, "allocation": allocation, "sbatch": command,
-                          "worker": [*worker, "--slot", str(slot)]})
+                          "worker": [*worker, "--claim-slot", str(slot)]})
     engine.check_fit(tasks, capacities)
     return slots, capacities
 
@@ -258,11 +258,8 @@ def submit(batch, slots, known):
         capacity = job["allocation"]
         script = Path(job["sbatch"][-1])
         command = shlex.join(job["worker"])
-        # A site can override --no-requeue. Consume the slot before the
-        # worker touches the pool, even when the script is launched twice.
         script.write_text(
-            f"#!/bin/sh\nmkdir {shlex.quote(str(batch / f'started-{slot}'))} || exit 1\n"
-            f"export PYTHONPATH={shlex.quote(str(source))}\nexec {command}\n"
+            f"#!/bin/sh\nexport PYTHONPATH={shlex.quote(str(source))}\nexec {command}\n"
         )
         # Only one request can be in flight. Its slot distinguishes a lost
         # reply from an interruption just after the ID was saved.
@@ -276,8 +273,8 @@ def submit(batch, slots, known):
             if not re.fullmatch(r"[0-9]+(?:;[^;\s]+)?", reply.strip()):
                 raise _UnconfirmedReply("Unexpected reply from sbatch", reply)
         except (_Rejected, _NotInstalled) as exc:
-            reached = any(engine._claim_owner(path).get("slot") == slot
-                          for path in (batch / "workers").iterdir())
+            reached = (batch / f"started-{slot}").exists() or any(
+                engine._claim_owner(path).get("slot") == slot for path in (batch / "workers").iterdir())
             request["reason"] = str(exc)
             _save(pending, request)
             if reached or (not known and any(os.listdir(batch / d)

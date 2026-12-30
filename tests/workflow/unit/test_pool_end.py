@@ -5,6 +5,8 @@ import json
 import os
 import signal
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -111,8 +113,7 @@ class PoolEnd(SlurmCase):
         capacity[0].pop("requeue", None)
         engine.save(batch / "capacity.json", capacity)
         script = batch / "job.sh"
-        script.write_text("".join(line for line in script.read_text().splitlines(True)
-                                  if not line.startswith("mkdir ")))
+        script.write_text(script.read_text().replace("--claim-slot", "--slot"))
 
         def start():
             worker = subprocess.Popen(["sh", batch / "job.sh"], cwd=self.root,
@@ -169,6 +170,97 @@ class PoolEnd(SlurmCase):
         again = subprocess.run(script, capture_output=True, timeout=10)
         self.assertNotEqual(again.returncode, 0)
         self.assertEqual(len(list(engine._registrations(batch))), 1)
+        self.assertTrue(self.study.collect(pool)[pool]["succeeded"])
+
+    def test_concurrent_script_starts_cannot_share_one_slot(self):
+        self.commands("echo {n:value} > {o}", 4)
+        self.script("sbatch", "echo 11")
+        # Some mkdir implementations returned success to several contenders.
+        self.script("mkdir", '/usr/bin/mkdir "$@" 2>/dev/null || true')
+        pool = self.study.submit(cores=1)["pool"]
+        batch, = self.study.batches.active()
+        barrier = threading.Barrier(4)
+
+        def replay(_):
+            barrier.wait(timeout=10)
+            return subprocess.run(["sh", batch / "job.sh"], cwd=self.root, capture_output=True,
+                                  env={**os.environ, "SLURM_RESTART_COUNT": "9"}, timeout=10).returncode
+
+        with ThreadPoolExecutor(4) as executor:
+            self.assertEqual(sorted(executor.map(replay, range(4))), [0, 1, 1, 1])
+        self.assertEqual(len(list(engine._registrations(batch))), 1)
+        self.assertTrue(self.study.collect(pool)[pool]["succeeded"])
+        self.assertEqual([self.study.read(f"o{i}") for i in range(4)], [f"{i}\n".encode() for i in range(4)])
+
+    def test_multiple_workers_for_one_single_use_slot_are_a_pool_failure(self):
+        self.commands("echo ok > {o}", 3)
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "echo 11 RUNNING")
+        pool = self.study.submit("o0")["pool"]
+        batch, = self.study.batches.active()
+        added = self.study.add(pool, "o1")["batch"]
+        engine.save(batch / "workers/second", dict(id="second", host="other", slot=0, left=True))
+        engine.work(batch, slot=0)
+        self.assertIn("multiple workers", str(self.study.status()["warnings"]))
+        self.script("squeue", "")
+        self.study.batches.defer = True  # A poll that never reached the caller.
+        self.assertTrue(self.study.collect(pool)[pool]["running"])
+        self.study.batches.defer = False
+        self.script("sacct", "echo '11|worker|COMPLETED'")
+        self.assertFalse(self.study.collect(added)[added]["succeeded"])
+        self.assertEqual(self.study.batches.unreported(), [pool])
+        for _ in range(2):
+            code, collected = self.collect_cli(batch)
+            report = collected[pool]
+            self.assertEqual(code, 1)
+            self.assertFalse(report["running"])
+            self.assertFalse(report["succeeded"])
+            self.assertIn("multiple workers", str(report["worker_conflicts"]))
+            self.assertIn("slot 1", str(report["worker_conflicts"]))
+            self.assertEqual(self.study.read("o0"), b"ok\n")
+            self.assertEqual(self.study.read("o1"), b"ok\n")
+        self.assertFalse(self.study.batches.unreported())
+
+    def test_conflicting_registrations_stop_new_additions(self):
+        self.commands("echo ok > {o}", 2)
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "echo 11 RUNNING")
+        pool = self.study.submit("o0")["pool"]
+        batch, = self.study.batches.active()
+        for name in ("live", "old"):
+            engine.save(batch / "workers" / name, dict(engine._identity(), id=name, slot=0, left=name == "old"))
+        with self.assertRaisesRegex(Error, "multiple workers"):
+            self.study.add(pool, "o1")
+        self.study.close_pool(pool)
+
+    def test_initial_metadata_miss_does_not_consume_or_refuse_a_slot(self):
+        create = os.mkdir
+        missed = []
+
+        def late(path):
+            if not missed:
+                missed.append(path)
+                raise FileNotFoundError(path)
+            create(path)
+
+        with patch.object(engine.os, "mkdir", late), patch.object(engine.time, "sleep"):
+            engine._claim_slot(self.root, 0)
+            with self.assertRaisesRegex(SystemExit, "already started"):
+                engine._claim_slot(self.root, 0)
+            engine._claim_slot(self.root, 1)
+        self.assertEqual(missed, [self.root / "started-0"])
+
+    def test_shell_guarded_job_needs_fresh_scheduler_evidence(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 11")
+        pool = self.study.submit()["pool"]
+        batch, = self.study.batches.active()
+        capacity = json.loads((batch / "capacity.json").read_text())
+        capacity[0].pop("exclusive_start", None)
+        engine.save(batch / "capacity.json", capacity)
+        engine.work(batch, slot=0)
+        self.assertTrue(self.study.collect(pool)[pool]["running"])
+        self.script("sacct", "echo '11|worker|COMPLETED'")
         self.assertTrue(self.study.collect(pool)[pool]["succeeded"])
 
     def test_job_failure_before_registration_is_visible_in_history(self):
