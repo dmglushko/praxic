@@ -64,6 +64,10 @@ for.
 No test can decide this. The [field studies](../examples/field_studies/README.md)
 judge it.
 
+**parts-stand-alone**: I can take any results out of a study, with everything they
+rest on, as a study of their own. Someone can check it, continue it or bring it into
+another study, and it says what is missing.
+
 ## Planned
 
 ### Adaptive and concurrent work
@@ -104,7 +108,3 @@ items says so.
 **nothing-disappears**: Everything my runs produced stays findable until I choose to
 remove it, including results that were replaced and files left by failed runs. Those
 never count as current results.
-
-**parts-stand-alone**: I can take any results out of a study, with everything they
-rest on, as a study of their own. Someone can check it, continue it or bring it into
-another study, and it says what is missing.

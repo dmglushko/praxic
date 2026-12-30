@@ -86,12 +86,24 @@ limits on CPUs, memory and concurrent jobs per user.
   archive.
 - **Large inputs** are always copied. There is no way to store only a hash.
 - **Randomness** is not detected. Make the seed an input.
-- **Selective import** is unavailable. Import a whole study for connected
-  evidence. Saving a result and its trace separately leaves review to you.
-- **Imports copy the graph and its current results.** Source paths still
-  point to the original files. Keep those paths when moving a copy.
-  Import again for graph changes. Removed names stay here and are listed.
-- **Imported proofs** can only be checked again in their own study.
+- **Imports leave files in place.** Source paths still
+  point to the original files, or to those of the part you imported. Keep that
+  folder when moving a copy. Import again for graph changes. Removed names
+  stay here and are listed. If an operation is gone there and its template no
+  longer fits it, remove the operation here before you import again.
+- **A restored claim stays withdrawn in imports.** Importing again passes on a
+  withdrawal, but not its end. Call `praxic restore` here too.
+- **Imported proofs** can only be checked again in their own study. Take a part
+  out of that study, not out of the one that imported it, if a reviewer
+  should check a proof. `verify` names the proofs this is about.
+- **A part leaves some things out.** Programs and Lean packages installed on the machine
+  are named by `verify` but not copied. Libraries that a program loads by itself
+  are not even named, unless you declared them. Reports of whole batches, retries before the
+  present result and claims made *from* the result stay behind. Name such a
+  claim as well if it should come along.
+- **Logs from older imports** stayed in the other study. Runs imported before
+  imports kept logs show up under `missing_logs`. Take the part out of
+  the original study to include them.
 - **Use one host for all changes.** Shared filesystems can grant the same
   lock independently on two hosts. Concurrent writers can damage the study.
   Praxic refuses edits and batch changes when it sees a local run on another
@@ -270,8 +282,8 @@ limits on CPUs, memory and concurrent jobs per user.
   Its previous results can lose their names. To keep them, use fresh output
   names and a new `--name` or omit `--name` and let Praxic choose one.
 - **`verify` checks the whole study.** To review one target, run `check TARGET`
-  for freshness and `trace TARGET` for its inputs. Checking stored copies
-  still requires `verify` without a target.
+  for freshness and `trace TARGET` for its inputs. To check only its stored copies,
+  take it out with `extract` and run `verify` there.
 - **Predictions and notes** declared as inputs count for reuse. Keep a
   frozen copy in each study. Adding later notes to a shared source can put
   every earlier result that used it out of date.
@@ -279,9 +291,6 @@ limits on CPUs, memory and concurrent jobs per user.
   ports. Linking an identical later build can change the source shown in
   a trace while the result stays current. Keep the study script in Git
   and [copy the study before changing it](../praxic/guide.md#build-the-executable-from-source).
-- **No self-contained export** of a result or study with its evidence.
-  Copy the study and any external files listed in `praxic --json verify`.
-  Preserve relative paths, including sibling directories.
 - **Studies in formats 9 and 10** can be read. The first change makes them format 11,
   which earlier versions refuse, so finish and collect their batches with the
   version that submitted them. Format 9 did not mark inline values, so a clone

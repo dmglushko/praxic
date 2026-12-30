@@ -336,7 +336,7 @@ Copying only `.praxic` passed verification but left a study without its
 source files. `verify` now lists missing sources and fails for an incomplete
 copy. It still leaves freshness to `check`, since editing an input is a
 normal part of research. Restoring an old stored input automatically could
-hide a newer one. Revisit when studies have a portable export format.
+hide a newer one. A [part](#r65-a-part-of-a-study-is-a-study-2026-12-30) brings the files along.
 
 ### Report the names and hashes of exported bytes (2026-12-30)
 
@@ -346,7 +346,7 @@ name beside the existing file map, even for missing or changed exports.
 For a claim this covers the exported text. The graph also counts its
 Lean statement, which made a freshly saved text fail its own check.
 Avoid writing an extra manifest into a directory chosen by the user.
-Revisit when a review must carry the graph and its run records too.
+A review that needs the graph and its runs too can use `extract`.
 
 ## R27. Capture module settings in the template (2026-12-27)
 
@@ -691,6 +691,46 @@ The researcher found some planned promises too small and not general.
 
 Look at the wording again once each has been built or tried.
 
+## R65. A part of a study is a study (2026-12-30)
+
+`praxic extract FOLDER RESULTS...` writes results and everything they rest on as an
+ordinary study with the same names. Checking, continuing and importing it need
+nothing new. Without names it copies the whole study. It keeps the promise
+`parts-stand-alone`.
+
+- **It takes whatever can change an answer**: whole operations with all their outputs,
+  templates with everything said about them, claims that do not count at the
+  moment, and what each claim was made for. Leaving out a sibling output or an unused claim makes
+  a smaller part, but then `map`, `confirm` or a new run can answer differently.
+  A claim on a template brings its evidence along even if one operation overrides it.
+- **Files are copied as they are now**, and the stored bytes a run used come along
+  too. So a file edited since the run shows as out of date in both studies.
+  Files from outside go under `outside/` with their full path.
+- **`verify` says what is missing, in every study.** It works this out from the records,
+  so it stays right after someone changes the part. Only what the records cannot show is written
+  into `.praxic/part.json`: where the part came from, work that was unfinished there,
+  and copies that were damaged. `complete` still means stored bytes and
+  declared files. Lost logs and installed programs are listed next to it, because
+  almost every study uses some installed program.
+- **Logs and failures belong to what is copied**, also by `import`. Their files are
+  stored by digest in `.praxic/logs`, apart from `blobs`, so that `drop` cannot delete a log
+  that happens to equal a result.
+- **The states in the part are compared with the original before it gets its name.** A
+  file edited in the middle gives an error and no part.
+- **Importing again follows the other study when a result has another producer**, or none
+  any more. Before, a judgment taken back there kept supporting its claim here. What
+  somebody judged here stays.
+
+We rejected `import --only RESULT`, because a part does the same and also serves a
+reviewer. We rejected a separate review format or an archive with a manifest, because every
+command would have to learn it. We rejected refusing a part that is
+incomplete or out of date, because a reviewer often needs just that. We rejected
+updating a part in place, because someone may have continued it. Write a new one and
+import that under the same prefix.
+
+Look at this again if parts get too large because of what templates bring along, if copying large
+files hurts, or if imports should copy source files too.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
@@ -795,26 +835,12 @@ Remove an entry when it is decided, and add a decision if it needs one.
   about whether a prediction held needs that exact text as evidence.
   Before adding this feature, decide how to show a new note on a request
   that reused an older run.
-- **Portable study copy** (2026-12-28). A flight judge needed a sibling
-  folder as well as the study. Could a single snapshot include external
-  sources and preserve their visible names? Decide how to distinguish
-  missing sources from older stored bytes before automating this. For now,
-  inspect `sources` in `praxic --json verify`, copy the study and its sources
-  together, then run `verify` and `check` on the copy.
-- **Import one result** (2026-12-28). A solver agent wanted one binary
-  from a 229-item study. Should `import --only RESULT` bring in a frozen
-  snapshot, or refresh its producers and supporting claims each time?
-  Prefer refresh under the same prefix, propagating withdrawals and
-  preserving local withdrawals. A frozen copy could silently keep relying
-  on a withdrawn claim. Until we decide how to handle changed dependencies
-  on refresh, import the whole study, or save the file and its trace as
-  separate inputs when a human will check the evidence.
 - **Reviewing a run** (2026-12-28). Judges want command lines and digests
   in traces and an easier way to audit a batch. A current template can
   differ from the one used. Replacing a program with a later build of
   identical bytes also changes where a trace leads. Decide whether to
   keep the original input names alongside the contents for each run.
-  Until then keep scripts in Git, copy the study before editing and inspect
+  Until then keep scripts in Git, take the result out with `extract` before editing and inspect
   `show RESULT`, `show OPERATION` and `collect BATCH` together.
 - **Repeated CLI startup** (2026-12-28). Eleven short invocations took
   about 40 seconds on shared storage. Measure startup and file access on
