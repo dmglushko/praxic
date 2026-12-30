@@ -67,7 +67,7 @@ def _activity(name, pending):
 def notes(r):
     """How a condition or a hiding tag shaped the answer. It belongs to every answer that has any of it."""
     if r.get("selected") == 0:
-        yield "Nothing" + (" else" if r.get("hidden", {}).get("left_out") else "") + " matches the condition."
+        yield "Everything that matches is hidden by a tag." if r.get("hidden") else "Nothing matches the condition."
     yield from _hidden(r)
 
 
@@ -495,6 +495,9 @@ def save(r):
                        ("not_current", "Not up to date in the study")):
         if r[key]:
             yield f"{label}: {', '.join(r['files'][n] for n in r[key])}"
+    if others := r.get("not_stored_results"):
+        more = f" and {len(others) - _FEW} more" if len(others) > _FEW else ""
+        yield f"Not saved, because they are not stored results: {', '.join(others[:_FEW])}{more}"
     if absent := r.get("not_checked"):
         more = f" and {len(absent) - _FEW} more" if len(absent) > _FEW else ""
         yield f"Hidden and without a file here, so not checked: {', '.join(absent[:_FEW])}{more}"
@@ -573,5 +576,8 @@ def render(command, result, **options):
         shaped = {key: result[key] for key in ("selected", "hidden") if key in result}
         result = {key: value for key, value in result.items() if key not in shaped}
     # Without anything to report on, "All results are up to date" would mislead.
-    body = _warnings(result) if shaped.get("selected") == 0 else FORMATS.get(command, plain)(result, **options)
+    # These commands also judge hidden matches, so then they have something to say.
+    judged = "hidden" in shaped and command in ("check", "run", "save")
+    empty = shaped.get("selected") == 0 and not judged
+    body = _warnings(result) if empty else FORMATS.get(command, plain)(result, **options)
     return "\n".join([*body, *notes(shaped)])

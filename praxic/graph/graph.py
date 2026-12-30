@@ -278,7 +278,8 @@ class Graph:
             report["similar"] = similar
         if new or any(records.tags[tag][k] != v for k, v in settings.items()):
             records.put_tag(tag, **settings)
-        added = [n for n in dict.fromkeys(aim.names) if tag not in records.tagged.get(n, ())]
+        # Also if an import put it there, so that it stays when the other study drops it.
+        added = [n for n in dict.fromkeys(aim.names) if "" not in records.tagged.get(n, {}).get(tag, ())]
         for name in added:
             records.attach(name, tag)
         return {**report, "added": len(added), **self.tags()[tag]}
@@ -342,7 +343,7 @@ class Graph:
         hidden = {n for n in found if (own := self._hiding(n)) and not by.get(n, set()) & {*own, HIDDEN}}
         states = self._observed(hidden, links) if hidden else {}
         if needed := {n for n in hidden if _troubled(states[n])}:
-            needed &= self._upstream([n for n in self.names() if not self._hiding(n)], links)
+            needed &= self._reach([n for n in self.names() if not self._hiding(n)], links.needs)
             hidden -= set() if acting else needed
         return Aim([n for n in found if n not in hidden], [n for n in found if n in hidden],
                    [n for n in found if n in needed], every, not every)
@@ -1210,8 +1211,7 @@ class Graph:
         elif reasons:
             state = REVIEW if op["kind"] == "judgment" else OUT_OF_DATE
         for edge in links.edges(key):
-            needs = {edge.follows} if edge.ignored else {edge.input, edge.follows}
-            for other in sorted(needs, key=lambda n: self.records.data[n]["rank"]):
+            for other in sorted(edge.needs, key=lambda n: self.records.data[n]["rank"]):
                 above = links.known.get(other, {"state": CURRENT})["state"]
                 if above in FINE:
                     continue

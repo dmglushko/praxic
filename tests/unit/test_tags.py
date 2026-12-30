@@ -340,7 +340,12 @@ class Stale(AccessCase):
         check = s.check()
         self.assertEqual(self.stale(), list(check["problems"]))
         self.assertCountEqual(self.stale(), ["b.o", "gone", "no"])
-        self.assertEqual(self.stale("stale and failed"), ["b.o"])
+        # A first run that failed is failed instead of not-run.
+        s.use("bad", name="later")
+        for select, names in {"stale and failed": ["b.o"], "not-run and failed": [], "not-run": ["later.o"],
+                              "not-run and stale": ["later.o"], "assumed": ["assumed-one"], "unsupported": []}.items():
+            with self.subTest(select=select):
+                self.assertEqual(self.stale(select), names)
 
     def test_a_failed_repeat_of_a_current_result_is_not_stale(self):
         s = self.study
@@ -508,7 +513,89 @@ class Accounting(AccessCase):
             self.study.untag("old", "mesh")
             here.import_study(self.root, "up")
             self.assertEqual(here.show("up/figure")["tags"], ["up/old"])
+            self.assertEqual(here.show("up/mesh")["tags"], ["up/old"])  # tagged here as well
+            here.untag("up/old", "up/mesh")
+            here.import_study(self.root, "up")
             self.assertNotIn("tags", here.show("up/mesh"))
+
+    def test_an_import_keeps_your_note_on_its_tag(self):
+        with praxic.open_study(self.root / "other", create=True) as here:
+            self.study.tag("old", "mesh")
+            here.import_study(self.root, "up")
+            self.study.tag("old", about="Theirs")
+            here.import_study(self.root, "up")
+            self.assertEqual(here.tags()["up/old"]["about"], "Theirs")
+            here.tag("up/old", about="Mine")
+            self.study.tag("old", about="Theirs again")
+            here.import_study(self.root, "up")
+            self.assertEqual(here.tags()["up/old"]["about"], "Mine")
+
+    def clash(self):
+        """The hidden score was saved as score.txt, which is the name of a visible result."""
+        s = self.study
+        s.value("two", 2)
+        s.template("text", "cp {x:path} {o}", outputs={"o": "score.txt"})
+        s.use("text", name="t", inputs={"x": "f"}, outputs={"o": "score"})
+        s.run()
+        s.save("out", ["score"])
+        s.use("copy", name="c", inputs={"x": "two"}, outputs={"o": "score.txt"})
+        s.run()
+        s.tag("old", "score", hide=True)
+
+    def test_hiding_does_not_let_another_result_replace_a_saved_file(self):
+        self.clash()
+        s = self.study
+        for args in (("save", "out"), ("save", "out", "--check"), ("save", "new"), ("save", "out", "-s", "current")):
+            with self.subTest(args=args):
+                self.assertRegex(self.cli(*args, code=2), "'score' and 'score.txt' would both be.*hides 'score' .old.")
+        self.assertEqual((self.root / "out/score.txt").read_text(), "1")
+        self.assertFalse((self.root / "new").exists())
+        s.save("out", {"score": "score.txt", "score.txt": "two.txt"})
+        self.assertEqual(s.save("out", select="current and not old and not name:score.txt")["differ"], [])
+
+    def test_text_says_what_it_found_in_hidden_matches(self):
+        s = self.study
+        s.save("out")
+        s.tag("old", "mesh", hide=True)
+        s.tag("chosen", "mesh")
+        self.write("out/mesh", "damaged")
+        text = self.cli("save", "out", "--check", "-s", "chosen", code=1)
+        self.assertIn("Different from the study: mesh", text)
+        self.assertIn("Everything that matches is hidden by a tag", text)
+        self.assertNotIn("Nothing matches", text)
+        (self.root / "out/mesh").unlink()
+        self.assertIn("so not checked: mesh", self.cli("save", "out", "--check", "-s", "chosen"))
+        self.assertIn("All results are up to date", self.cli("check", "-s", "chosen"))
+        self.assertIn("Everything that matches is hidden", self.cli("list", "-s", "chosen"))
+        self.write("f", "2")
+        self.assertIn("Not everything is up to date", self.cli("check", "-s", "chosen", code=1))
+        self.assertIn("Some hidden results are not up to date", self.cli("run", "-s", "chosen"))
+
+    def test_an_excused_input_is_no_problem_for_what_is_visible(self):
+        s = self.study
+        s.claim("same", "The mesh does not matter")
+        s.ignore("x", because="same", given={}, operation="g")
+        s.value("other", 2)
+        s.use("copy", name="m", inputs={"x": "other"}, outputs={"o": "mesh"})
+        s.tag("old", "mesh", hide=True)
+        self.assertEqual(s.affects("mesh")["may_change"], [])
+        for report in (s.check(), s.listing(), view.model(s), s.run()):
+            self.assertEqual((report["hidden"]["left_out"], report["hidden"]["states"]), (1, {"out of date": 1}))
+            self.assertFalse(report["hidden"].keys() & {"needed", "included"})
+        s.withdraw("same", "It does")  # now the figure needs the mesh again
+        self.assertEqual(list(s.check()["hidden"]["included"]), ["mesh"])
+        self.assertEqual(list(s.plan()["hidden"]["included"]), ["mesh"])
+
+    def test_saving_a_condition_takes_stored_results_like_drop(self):
+        s = self.study
+        s.claim("fine", "It is fine")
+        s.use("copy", name="n", inputs={"x": "f"}, outputs={"o": "never"})
+        s.tag("final", "f", "figure", "fine", "never")
+        report = self.report("save", "out", "-s", "final")
+        self.assertEqual((report["files"], report["selected"]), ({"figure": "figure"}, 4))
+        self.assertCountEqual(report["not_stored_results"], ["f", "fine", "never"])
+        self.assertIn("not stored results: f", self.cli("save", "out", "-s", "final"))
+        self.assertEqual(s.drop(select="final and not name:figure")["not_stored_results"], report["not_stored_results"])
 
 
 class Pools(SlurmCase):

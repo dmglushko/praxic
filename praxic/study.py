@@ -1272,15 +1272,15 @@ class Study(Graph):
     def _import_tags(self, other, prefix, names):
         """Their tags come along under ``prefix/``, because their "final" need not be yours.
 
-        Importing again repeats their choice of data. Whether a tag hides them
-        here is a setting of this study once it has the tag. What you tagged yourself
+        Importing again repeats their choice of data. Once this study has the tag, whether
+        it hides them and what its note says are up to you. What you tagged yourself
         stays, also with a tag of theirs, because each entry says who made it.
         """
         theirs = {f"{prefix}/{tag}": row for tag, row in other.records.tags.items()}
         for tag, row in theirs.items():
-            hidden = self.records.tags.get(tag, row)["hidden"]
-            if self.records.tags.get(tag) != (now := {"hidden": hidden, "about": row["about"]}):
-                self.records.put_tag(tag, **now)
+            here = self.records.tags.get(tag)
+            if here is None or row["about"] and not here["about"]:
+                self.records.put_tag(tag, hidden=(here or row)["hidden"], about=row["about"])
         for name in names:
             wanted = {f"{prefix}/{tag}" for tag in other.records.tagged.get(name.removeprefix(f"{prefix}/"), ())}
             has = {tag for tag, sources in self.records.tagged.get(name, {}).items() if prefix in sources}
@@ -1454,19 +1454,22 @@ class Study(Graph):
         working directory, pass an absolute path such as ``Path("raw").resolve()``.
         Both modes return the destination in ``report["folder"]``.
 
-        ``names`` lists data, or maps data to file names. Or choose data with
-        a condition. Omit both for all command results. The default adds a file suffix when needed.
+        ``names`` lists data, or maps data to file names. Omit them for all command
+        results, or choose some with a condition. ``not_stored_results`` lists what else
+        it matches, such as source files. The default adds a file suffix when needed.
         For each datum, ``files`` gives its filename and ``digests`` the
         expected SHA-256 of the exported bytes, also when checking.
         A check covers files of hidden results too. ``not_checked`` lists hidden
         results that have no file there, because a plain save leaves them out.
+        Both modes refuse if a hidden result would be the same file as a visible one.
         """
         folder = self.root / folder  # an absolute folder stays as it is
-        aim = Aim([])
+        aim, others = Aim([]), []
         if names is None or select is not None:
             made = {n for n in self.names() if self.data(n)["run"] and self.data(n)["kind"] == "file"}
             aim = self._only(self._aim(names or (), select, include_hidden, acting=True), made)
-            names = aim.names
+            names = [n for n in aim.names if n in made]
+            others = [n for n in aim.names if n not in made]
         if not isinstance(names, dict):
             names = {n: None for n in names}
         report = {"folder": str(folder), "files": {}, "digests": {}, "differ": [], "missing": [], "not_current": []}
@@ -1475,8 +1478,8 @@ class Study(Graph):
         expanded = {n: file for name, file in names.items()
                     for n in (self._results(name) if file is None else [self._result(name)])}
         chosen, absent = set(expanded), []
-        if check:  # a tag must not turn a damaged file into a good one
-            expanded.update(dict.fromkeys(n for n in aim.hidden if n not in chosen))
+        # A tag must not turn a damaged file into a good one, or let another result replace a file.
+        expanded.update(dict.fromkeys(n for n in aim.hidden if n not in chosen and n in made))
         for name, file in expanded.items():
             row = self.data(name)
             if file is None:
@@ -1484,13 +1487,18 @@ class Study(Graph):
             # A claim exports the text returned by read(), even when its
             # graph digest also covers a Lean statement.
             target, key = folder / _file_name(file), row["content"] or self.digest_of(row)
-            if name not in chosen and (key is None or target in todo or not target.is_file()):
-                absent.append(name)  # a plain save leaves these out, so nobody can tell if one is lost
-                continue
             if key is None:
                 raise Error(f"{name!r} has no bytes to save. Run it first")
             if target in todo:
-                raise Error(f"{name!r} and {todo[target][0]!r} would both be the file {file!r}")
+                hint = "" if name in chosen else (
+                    f". A tag hides {name!r} ({', '.join(self._hiding(name))}). To save both, give one another file name")
+                raise Error(f"{name!r} and {todo[target][0]!r} would both be the file {file!r}{hint}")
+            if name not in chosen:
+                if not check:
+                    continue
+                if not target.is_file():
+                    absent.append(name)  # a plain save leaves these out, so nobody can tell if one is lost
+                    continue
             now = hash_file(target) if target.is_file() else None
             if not check and now != key:
                 # Never lose something that has no copy here.
@@ -1515,6 +1523,8 @@ class Study(Graph):
                     target.write_bytes(self.read(name))
         if select is not None:
             report["selected"] = len(aim.names)
+        if others and select is not None:
+            report["not_stored_results"] = others
         if absent:
             report["not_checked"] = absent
         return self._mention(report, aim, report["files"])
@@ -1747,9 +1757,10 @@ class Study(Graph):
         report, aim = {}, Aim([])
         if select is not None or not names:
             aim = self._choice(names[0] if names else None, select, include_hidden)
-            names = [n for n in aim.names if self.data(n)["kind"] != "claim" and self.run_of(n)]
+            stored = {n for n in aim.names if self.data(n)["kind"] != "claim" and self.run_of(n)}
+            names = [n for n in aim.names if n in stored]
             report["selected"] = len(aim.names)
-            if others := [n for n in aim.names if n not in set(names)]:
+            if others := [n for n in aim.names if n not in stored]:
                 report["not_stored_results"] = others
         keys, doomed = {}, set()
         for name in names:

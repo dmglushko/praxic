@@ -708,15 +708,16 @@ states, in queries, views and actions.
   since `not run` would read as "not" and "run". So no tag can be called `run` either.
 - **`stale` is every state except `current` and `assumed`**, the same line that `check` draws. The states
   alone mislead: after one edit the next result is `out-of-date`, those behind it are `waiting`
-  and a failed first run is `not-run`. A failed repeat of a current result stays apart as
+  and a failed first run is `failed`, not `not-run`. A failed repeat of a current result stays apart as
   `failed` ([R53](#r53-keep-failures-separate-from-freshness-2026-12-29)).
 - **Strict where a mistake is silent.** Unknown words are errors, as `not dead-ned` would match
   everything. Mixing `and` with `or` needs parentheses.
 - **Tags are on data, by name.** An operation stands for all its results, as in `run` or `trace`.
   A tag on the operation itself would need rules for outputs that differ from it.
-- **Hiding shortens lists and never changes a verdict.** `check` still fails for a hidden
-  problem, and says how many there are. Views show hidden data with a problem if something
-  visible rests on them.
+- **Hiding shortens lists and never makes a problem look solved.** `check` still fails for a hidden
+  problem, and says how many there are. `save --check` still fails for a damaged file. Only a hidden
+  result without a file does not fail it, since a plain `save` leaves hidden results out. Views show hidden data with a problem if something
+  visible rests on them. An input that a claim excuses does not count, as in `affects`.
 - **Showing is not permission.** Actions leave those same data alone and name them. Hidden data
   are touched only if named, asked for by their tag, included with the option, or needed by
   other work. A tag after `not` does not ask for it. We
@@ -725,7 +726,8 @@ states, in queries, views and actions.
 - **What `trace`, `affects` and `assumptions` find is complete.** Only the starting points of a
   condition can be left out.
 - **Imported tags get the prefix.** Another study's "final" is not ours. Each entry records
-  which import brought it, so a new import cannot take away what the researcher added.
+  which import brought it, so a new import cannot take away what the researcher added. If both
+  said the same, both are recorded, and the tag stays until neither says so.
 
 We rejected tags in the `data` table or as claims in the graph, since then something that decides about
 results could come to read them. We rejected Python objects that build a condition, because the

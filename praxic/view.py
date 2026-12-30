@@ -43,7 +43,7 @@ def _model(study, select, include_hidden):
     for op in study.operations():
         if drawn.isdisjoint(op["outputs"].values()):
             for name in op["outputs"].values():
-                for source in drawn & _users_see(links.edges(name)):
+                for source in drawn & links.needs(name):
                     cut.setdefault(source, {"from": [], "to": []})["to"].append(name)
             continue
         command = study.spec_of(op)["argv"] if op["kind"] == "execute" else None
@@ -55,7 +55,7 @@ def _model(study, select, include_hidden):
         })
         for name in op["outputs"].values():
             if name not in drawn:
-                for source in drawn & _users_see(links.edges(name)):
+                for source in drawn & links.needs(name):
                     cut.setdefault(source, {"from": [], "to": []})["to"].append(name)
                 continue
             edges[op["name"], name] = "makes"
@@ -86,11 +86,6 @@ def _model(study, select, include_hidden):
         "edges": [{"from": a, "to": b, "kind": k} for (a, b), k in edges.items()],
         "outputs": outputs,
     }
-
-
-def _users_see(edges):
-    """The data that ``affects`` would lead from to an output with these edges."""
-    return {e.follows for e in edges} | {e.input for e in edges if not e.ignored}
 
 
 def _preview(study, key):

@@ -217,7 +217,7 @@ means the same in all of them. Give it as one text, quoted if it has spaces.
 | `final` | data with this tag |
 | `current`, `assumed`, `not-run`, `out-of-date`, `waiting`, `needs-review`, `withdrawn`, `unsupported`, `missing` | the state in `check`, with hyphens |
 | `stale` | everything not up to date: any state except `current` and `assumed`. This is what makes `check` fail |
-| `failed`, `blocked` | the last attempt, even if an earlier result is still current |
+| `failed`, `blocked` | the last attempt, even if an earlier result is still current. Without an earlier result this is the state, instead of `not-run` |
 | `pending`, `queued`, `running` | work in a pool. `pending` includes finished work awaiting collection |
 | `hidden` | data that a tag hides by default |
 | `name:'sol*'` | data, or all results of an operation, by name or shell pattern |
@@ -228,9 +228,10 @@ means the same in all of them. Give it as one text, quoted if it has spaces.
   term. Mixing `and` with `or` needs parentheses.
 - Use `stale` to find work to redo. `out-of-date` means only that inputs or the
   command changed. After an edit of a mesh, a figure made from its solution is
-  `waiting` for that solution, and a first run that failed is `not-run` and
-  `failed`. All of these are `stale`. A current result whose repeat failed is not,
+  `waiting` for that solution, and a first run that failed is `failed`, no longer
+  `not-run`. All of these are `stale`. A current result whose repeat failed is not,
   so ask for `failed` too if you want it. A claim that needs review is `stale`.
+- `assumed` finds the claims that nothing supports yet. `unsupported` is what rests on something withdrawn.
 - Put odd text in double quotes, as a JSON string: `-s 'input:device="RTX 3050"'`.
   In Python use `json.dumps(text)`. A value argument matches without its final
   line ending. For a claim give the Lean statement too.
@@ -269,6 +270,9 @@ means the same in all of them. Give it as one text, quoted if it has spaces.
 - `remove` refuses to take hidden data along that you did not ask for.
 - `save --check` also compares files of hidden results that are in the folder.
   `not_checked` lists those without a file, since a plain `save` does not write them.
+  Both refuse if a hidden result and a visible one would be the same file.
+- `save` and `drop` with a condition take only stored results. `not_stored_results`
+  lists what else matches, such as source files, claims and results that never ran.
 - What `trace` and `affects` find is never shortened. With `-s`, hidden data are left out
   as starting points, and `hidden` says so. `assumptions`, `verify` and `collect` hide nothing.
 
@@ -609,5 +613,6 @@ the combined study, preserve paths such as `upstream/inputs/source.py`.
 The imported graph needs no second copy of `upstream/.praxic` for checks.
 Tags come along as `base/TAG`, so their "final" stays apart from yours. A hidden
 tag stays hidden until you `tag base/TAG --show`. Importing again updates only
-the tags that the import brought. Tags you add to imported data stay, even with a `base/`
-name. An odd prefix works too, in double quotes if it has parentheses.
+which data the import tagged. Tags you add to imported data stay, also a `base/` tag that the import
+had already put there. A note from the other study is taken over only while the tag has none here,
+so your own `--about` stays and theirs does not follow later edits. An odd prefix works too, in double quotes if it has parentheses.

@@ -276,7 +276,7 @@ function describe(lit) {
 
 // Moving around
 const stage = document.getElementById("stage");
-const width = Math.max(...[...cells.values()].map(c => c.x)) + W, height = Math.max(...[...cells.values()].map(c => c.y + c.h));
+const width = Math.max(0, ...[...cells.values()].map(c => c.x)) + W, height = Math.max(H, ...[...cells.values()].map(c => c.y + c.h));
 stage.style.height = Math.round(Math.min(1100, Math.max(260, Math.min(1.1, (stage.clientWidth - 24) / width) * height + 24))) + "px";
 let x = 0, y = 0, k = 1, moved = false, grip = null;
 const draw = () => world.setAttribute("transform", `translate(${x} ${y}) scale(${k})`);
