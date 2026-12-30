@@ -84,6 +84,7 @@ class Observation(SlurmCase):
     def test_fresh_help_explains_siblings_and_downstream_work(self):
         for command in ("run", "plan", "submit", "add"):
             out, err = self.start(command, "--help").communicate(timeout=10)
+            self.assertIn("requires names", " ".join(out.split()), err)
             self.assertIn("all outputs", " ".join(out.split()), err)
             self.assertIn("downstream", out)
 

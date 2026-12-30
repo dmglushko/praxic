@@ -83,7 +83,7 @@ reruns unless the program actually cares about the name:
   for the program's own directories.
 - **Folders of inputs:** end the port name with `/` (`{parts/:path}`), then
   bind members with `-i parts/a.csv=DATA` (in Python: `{"parts/": {"a.csv": "DATA"}}`).
-  Member names are visible to the program and count for reuse.
+  Member names count for reuse. Use `show OPERATION` for the folder bindings.
 - **Repeated measurements:** Praxic reuses identical runs. To keep repeats
   distinct, put `-i repeat=` (Python `inputs={"repeat": None}`) on the template.
   Bind `repeat:=1`, `repeat:=2`, etc. The command never sees it.
@@ -158,11 +158,14 @@ Use explicit data names to drop bytes or withdraw or restore data.
   `current` or `assumed` (a claim without support). Exit 1 means at least
   one is missing, withdrawn, unsupported, waiting on inputs, out of date,
   needs review or has no result (`failed`, `blocked` or `not run`).
+  A current table can still contain bad scores. To require an empty flags
+  file, run a validator such as `sh -c 'test ! -s {flags:path} && touch {ok}'`.
+  Bind its `ok` output as a required input of the final report.
 - `praxic plan [NAMES...]` previews commands and work files from collected
   results. JSON `run` can include work already in `pending`. Check
   `unknown_pools` when files cannot establish worker status. A real run
   can skip downstream work if reruns give identical bytes.
-  `run NAME --fresh` repeats the command for **all** its outputs.
+  `--fresh` requires names and repeats their producers for **all** outputs.
 - `status`, `check`, `plan`, `list`, `show` and `trace` distinguish pending work,
   failures with logs and blocked steps with a remaining failed ancestor.
   An earlier result can stay current after a failed repeat. Collect a
@@ -433,7 +436,9 @@ with praxic.open_study(".") as study:
     while (report := study.collect(pool)[pool])["running"]:
         time.sleep(30)
     if not report["succeeded"]:
-        raise SystemExit(report)
+        for batch, part in {pool: report, **report.get("additions", {})}.items():
+            print(batch, part["failed"], part["blocked"], part["unfinished"])
+        raise SystemExit(f"Inspect praxic collect {pool}")
     names = ["summary.json", "plot"]
     check = study.check(*names)
     if not check["current"]:

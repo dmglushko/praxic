@@ -566,6 +566,12 @@ Remove an entry when it is decided, and add a decision if it needs one.
   must identify one attempt across edits, worker loss and retries, changing
   the workflow promise. Submit known chains together or use an idle wait
   and collect before adding. Revisit if pools repeatedly close too early.
+- **Review across retries** (2026-12-30). An empty failure map on the
+  initial batch hid earlier failures in additions. A repair can reuse a
+  name with different inputs, so name matching cannot establish which
+  attempt it replaced. Check `succeeded` for the whole pool, read each
+  addition and compare the logs and input digests before counting retries.
+  Revisit explicit links when runs retain the original input names.
 - **Diagnostics from failed files** (2026-12-30). Compiler redirects and
   partial solver traces disappear on failure. Keeping arbitrary files needs
   limits and separate ownership and cleanup rules. Mirror logs to stderr

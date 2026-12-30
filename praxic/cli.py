@@ -203,8 +203,8 @@ def _parser():
             help="a template. Operations that use it keep it, but it gets no new ones"),
         arg("--cascade", action="store_true", help="also everything that needs it"))
     fresh = arg("--fresh", action="store_true", help=(
-        "rerun named results even if current. Each command refreshes all outputs, "
-        "which can trigger downstream work in this plan"))
+        "requires names. Rerun their producers even if current. Each command refreshes all outputs, "
+        "which can trigger downstream work. Current ancestors remain reusable"))
     add("plan", lambda s, a: s.plan(*a.names, fresh=a.fresh),
         "Show what would run, without running it", names, fresh)
     idle = arg("--idle-seconds", type=int, default=0, help="wait for additions after finishing work")
