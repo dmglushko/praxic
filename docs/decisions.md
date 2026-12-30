@@ -629,11 +629,8 @@ cases, so each has a test and a new kind of warning means a new case.
 It also limits warnings to what was asked for. Agents complained several times
 about GPU warnings for distant inputs.
 
-`losses-are-shown` is planned. It was deferred because study scripts often declare
-an operation again on purpose. The two cases differ in the output names: say nothing
-if they stay the same, and name the results that would lose theirs. How to show this
-before the change is open. Until then, choose a new operation name as well as new
-output names to keep both sets of results.
+Results that would lose their names are now part of the planned `nothing-disappears`,
+see [R64](#r64-fewer-and-bigger-planned-promises-2026-12-30).
 
 We rejected a general promise to warn about problems, because nobody could check it.
 Warnings about runs that contradict a claim stay deferred.
@@ -650,10 +647,10 @@ and two new planned promises:
   are grouped under short headings so they stay easy to scan.
 - **Level placement:** Audited all project, graph and workflow promises against
   the ownership-and-scope rule. Workflow-specific user-facing promises (pools,
-  parallel work, failover, run inspection, failure files) stay in the workflow
+  parallel work, failover, run inspection) stay in the workflow
   module so the project list stays compact and unrelated agents are not distracted
   by execution details.
-- **`machine-presets` moved up** from the workflow manager to the project promises,
+- **`machine-presets`** (now `machine-adapters`) moved up from the workflow manager to the project promises,
   because adapting Praxic to a site can span more than job submission.
 - **`open-assumptions`** now states at the project level that an assumption only
   applies to the outputs, program and command it was made for, and never its own
@@ -680,18 +677,47 @@ writing it as a string, which would look like text from the result.
 This is about a file format, not a reason to doubt an answer, so the user agreed to
 take it out of `doubts-are-shown`. Its tests are now unit tests.
 
+## R64. Fewer and bigger planned promises (2026-12-30)
+
+The researcher found some planned promises too small and not general.
+
+- **`nothing-disappears`** replaces `failure-files` and `losses-are-shown`. Both were
+  about output that vanishes without anyone choosing so. The wording may still change.
+- **`parts-stand-alone`** replaces `independent-review`. A part of a study that is itself a
+  study serves review, moving work and importing one result.
+- **`machine-adapters`** replaces `machine-presets`. Saved settings do not help when a
+  machine needs jobs to be submitted differently. Praxic now holds DelftBlue's
+  exact messages in its own code, which nobody else should have to do for their site.
+
+Look at the wording again once each has been built or tried.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
+- **Discovery needs an experiment first** (2026-12-30). The researcher doubts that
+  `discover-outputs` should be promised before we know whether and how far it can work.
+  They see it and `verify-declared-inputs` as two sides of one question: which files
+  does a command really read and write? Finding everything is impossible, and outputs
+  are much easier than inputs. Earlier tracing work did not give reliable
+  dependencies, see [R1](#r1-declare-inputs-and-outputs-do-not-discover-them-2026-12-24).
+  Both promises stay planned for now, by the researcher's choice. Try discovery on real
+  commands before settling how far they go. Until then declare both.
+- **How much `nothing-disappears` should cover** (2026-12-30). The researcher wants to
+  think more about it, so it is built last. Open: does it cover every earlier result or
+  only failed files and results about to lose their names, and what cleans up the
+  storage? Until then, choose a new operation name as well as new output names to keep
+  both sets of results, and mirror diagnostics to stderr.
 - **Settings for one machine** (2026-12-30). The general Slurm request did not
   work on DelftBlue at first: the site wanted a task count and refused memory
   per node. The researcher wants anyone to be able to adapt Praxic to their own
   machine, with presets or plugins, instead of one Slurm solution for all sites.
-  The planned project promise `machine-presets` only says that it is possible.
-  Decide whether settings are enough or a site can also supply code, and where a
-  preset lives so that several studies can use it. Until then pass the site's
+  The researcher explained that saved settings are the smaller part. Someone whose
+  machine Praxic does not support should be able to write their own adapter for it.
+  The planned promise is now `machine-adapters`. How to do it is very uncertain, so
+  a working prototype comes first. Decide what an adapter can replace, and where it
+  lives so that several studies can use it. Until then pass the site's
   options on each `submit`, with `--extra` for the ones Praxic does not know.
 - **CPU time and elapsed time** (2026-12-30). One comparison used a
   second of CPU time in a minute on a busy core. Reserved cores times
