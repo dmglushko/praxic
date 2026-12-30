@@ -578,7 +578,7 @@ class Study(Graph):
         return None
 
     def plan(self, *targets, fresh=False):
-        """The operations that ``run`` would run and the results it would reuse. Changes nothing."""
+        """Preview from collected results. Pending work and unknown pools are reported separately."""
         plan = self._plan(*targets, fresh=fresh)
         return self._plan_report(plan)
 
@@ -587,7 +587,21 @@ class Study(Graph):
         if plan["run"]:
             report["work_files"] = {op["name"]: self._layout(op, self.spec_of(op))[0]
                                     for op in plan["run"]}
-        self._observe(report, plan["inspected"])
+        progress = self.batches.progress()
+        self._observe(report, plan["inspected"], progress=progress)
+        # A missing manifest can hide the names too. Otherwise only flag
+        # uncertainty in pools that have work in this plan.
+        unknown = progress.unreadable.copy()
+        pending = {item["batch"] for item in report.get("pending", {}).values()}
+        for pool, info in progress.pools.items():
+            if pending.isdisjoint(info["batches"]):
+                continue
+            if host := info.get("remote_host"):
+                unknown[pool] = f"Check the local worker on {host}."
+            elif info.get("unknown") or any(w["lifetime"] == "unknown" for w in info.get("workers", ())):
+                unknown[pool] = "Planning reads pool files only. Check worker status with praxic collect."
+        if unknown:
+            report["unknown_pools"] = unknown
         return report
 
     def _goals(self, targets, links=None):

@@ -338,9 +338,11 @@ def collect(reports):
 
 
 def plan(r):
-    if r.get("pending"):
+    if r.get("pending") or r.get("unknown_pools"):
         todo = ", ".join(r["run"]) or "no additional work"
         yield f"Plan based on collected results: {todo}"
+        for pool, detail in r.get("unknown_pools", {}).items():
+            yield f"Pool {pool} status unknown. {detail}"
         yield "Inputs may have changed since submission. Plan again after collection."
     else:
         yield f"Would run {', '.join(r['run'])}" if r["run"] else "Nothing to run."

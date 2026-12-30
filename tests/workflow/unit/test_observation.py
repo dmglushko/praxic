@@ -10,6 +10,32 @@ from tests.workflow.helpers import SlurmCase
 
 
 class Observation(SlurmCase):
+    def test_plan_marks_unknown_workers_without_polling_the_scheduler(self):
+        s = self.study
+        self.commands("touch {o}", 3)
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "echo 11 PENDING")
+        pool = s.submit("w0")["pool"]
+        added = s.add(pool, "w1")["batch"]
+        for command in ("squeue", "sacct", "sbatch"):
+            self.script(command, f"touch {self.root}/contacted; exit 1")
+        self.assertNotIn("unknown_pools", s.plan("w2"))
+        with open_study(self.root, read_only=True) as reader:
+            for command, report in (("plan", reader.plan("w1")),
+                                    ("submit", reader.submit("w1", dry_run=True))):
+                self.assertEqual(report["pending"], {"w1": {"state": "queued", "batch": added}})
+                self.assertIn(pool, report["unknown_pools"])
+                message = text.render(command, report)
+                self.assertIn("w1 queued", message)
+                self.assertIn(f"Pool {pool} status unknown", message)
+                self.assertNotIn("Would run", message)
+            (s.home / "batches" / pool).rename(self.root / "missing")
+            plan = reader.plan("w0")
+            self.assertNotIn("pending", plan)
+            self.assertIn(pool, plan["unknown_pools"])
+            self.assertNotIn("Would run", text.render("plan", plan))
+        self.assertFalse((self.root / "contacted").exists())
+
     def test_a_scan_does_not_count_successive_uses_of_one_core_as_simultaneous(self):
         s = self.study
         gate, entered = self.root / "gate", self.root / "entered"
@@ -132,6 +158,7 @@ class Observation(SlurmCase):
                 status = reader.status()
                 self.assertEqual(status["check"], reader.check())
                 self.assertEqual(status["pools"][batch.name]["remote_host"], host)
+                self.assertIn(host, reader.plan("w0")["unknown_pools"][batch.name])
                 self.assertNotIn("praxic collect", str(status["next"]))
                 for cmd, report in (("status", status), ("check", reader.check("o0")),
                                     ("plan", reader.plan("w0")), ("show", reader.show("o0"))):

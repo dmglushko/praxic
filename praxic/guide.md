@@ -158,8 +158,10 @@ Use explicit data names to drop bytes or withdraw or restore data.
   `current` or `assumed` (a claim without support). Exit 1 means at least
   one is missing, withdrawn, unsupported, waiting on inputs, out of date,
   needs review or has no result (`failed`, `blocked` or `not run`).
-- `praxic plan [NAMES...]` previews commands and work files. `run` reuses
-  earlier results and skips downstream work if reruns give identical bytes.
+- `praxic plan [NAMES...]` previews commands and work files from collected
+  results. JSON `run` can include work already in `pending`. Check
+  `unknown_pools` when files cannot establish worker status. A real run
+  can skip downstream work if reruns give identical bytes.
   `run NAME --fresh` repeats the command for **all** its outputs.
 - `status`, `check`, `plan`, `list`, `show` and `trace` distinguish pending work,
   failures with logs and blocked steps with a remaining failed ancestor.

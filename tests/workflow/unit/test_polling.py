@@ -37,6 +37,8 @@ class Polling(SlurmCase):
             self.assertFalse(check["current"])
             self.assertEqual(status["check"], check)
             self.assertEqual(plan["run"], ["w0", "make-later"])
+            self.assertNotIn("unknown_pools", plan)
+            self.assertNotIn("Would run", text.render("plan", plan))
             messages = (self.status_text(), text.render("check", check))
             for result, op, state in (("o0", "w0", "running"), ("later", "make-later", "queued")):
                 pending = {"batch": pool, "state": state}

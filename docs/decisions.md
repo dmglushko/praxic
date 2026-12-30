@@ -60,7 +60,9 @@ queued or running work alongside collected results and failures in
 `status`, `check`, `plan` and `show`. Let `list` select either freshness
 or progress. Replacing a freshness state with “running” would hide a
 current result during a retry. A name match alone cannot say which
-inputs a worker has. Revisit if we need that comparison before collection.
+inputs a worker has. In plans and dry runs, also flag unreadable pools
+and matching workers whose lifetime cannot be verified from local files.
+Revisit if we need to compare inputs before collection.
 
 ### Preview a Slurm request without reserving work (2026-12-29)
 
