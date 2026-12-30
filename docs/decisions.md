@@ -554,6 +554,10 @@ Remove an entry when it is decided, and add a decision if it needs one.
   when we can record each binding and output port in the same transaction
   as reuse, including imports, with clear retention rules for `clean` and
   missing bytes after `drop`. Until then use `save` before rerunning.
+- **Wide requests and small additions** (2026-12-30). Holding back cores
+  lost short work at walltime and still allowed GPU work to delay a wide
+  CPU command. Run the wide command first or separately. Revisit when
+  we can compare throughput and wait time across both kinds of workers.
 - **Worker interruption** (2026-12-29). A hard loss of the runner or node
   can leave incomplete execution evidence. Inspect the remaining logs and
   scheduler accounting until the need for separate attempt records is clear.

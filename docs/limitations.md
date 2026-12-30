@@ -172,10 +172,11 @@ limits on CPUs, memory and concurrent jobs per user.
   consistent device identifiers. A smaller worker can reject a command for
   the entire batch. Use equal workers and disjoint CPU and GPU sets to avoid
   waiting for a shared device. Separate Slurm jobs rely on site placement.
-- **Large requests** get an early turn when ready, but cannot preempt
-  smaller jobs. A free core may lack enough free memory. Status does not
-  measure spare memory per worker. Leave headroom or submit time-sensitive
-  commands separately if they might miss the job limit.
+- **Wide requests can wait indefinitely** while smaller additions fill
+  the available cores. This also happens when GPU work takes every core
+  a CPU command needs. Give a time-sensitive command its own pool or
+  start it before adding smaller work. Leave memory headroom as well.
+  Status does not measure spare memory per worker.
 - **Total memory of parallel commands** is unknown. `max_process_rss_mib` covers
   one process. For a build, measure an isolated job with the same parallelism,
   check the cluster's memory accounting and leave headroom.

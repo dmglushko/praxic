@@ -98,11 +98,6 @@ its prerequisites. Stable ordering by earliest target keeps parents before
 children. Workers group ready commands by resource request and try longer
 limits and larger reservations first within each pass. A full worker skips the
 queue, and a request that cannot fit for now lets it skip that entire group.
-After a ready request misses a turn for lack of space, remember that request
-and the number of the next addition. Batches already here can fill gaps.
-Later ones must leave enough cores, memory and GPUs for that request.
-The reservation is local to the worker. It ends when the request fits,
-another worker takes it or a result appears.
 Completion wakes the scheduler. It polls shared files for other workers,
 cancellation and lost claims. Results are flushed to disk before publication.
 Claims only need atomic publication. A clean exit releases a claim.
