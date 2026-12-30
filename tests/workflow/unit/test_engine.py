@@ -501,6 +501,7 @@ class Slurm(SlurmCase):
             "sbatch: error: Batch job submission failed: Invalid partition name specified",
             "sbatch: unrecognized option '--brief'",
             "sbatch: error: Batch job submission failed: Invalid account or account/partition combination specified",
+            "sbatch: error: Batch job submission failed: Memory required by task is not available",
             "sbatch: error: Batch job submission failed: Job size specification needs to be provided",
             "sbatch: error: This job submission doesn't specify the number of tasks. Specify '--ntasks=<ntasks>'.\n"
             "sbatch: error: This job submission doesn't specify the amount of memory per-cpu (or per-gpu). "
@@ -513,10 +514,13 @@ class Slurm(SlurmCase):
                     with self.assertRaises(Error) as issue:
                         self.study.submit(cores=3, memory=19000)
                     self.assertIn(reply, str(issue.exception))
-                    self.assertIn("19000 MiB / 3 CPUs", str(issue.exception))
-                    self.assertIn("6334 MiB per CPU", str(issue.exception))
-                    self.assertIn("praxic show", str(issue.exception))
-                    self.assertIn("Revising a memory request", str(issue.exception))
+                    if "memory" in reply.lower():
+                        self.assertIn("19000 MiB / 3 CPUs", str(issue.exception))
+                        self.assertIn("6334 MiB per CPU", str(issue.exception))
+                        self.assertIn("praxic show", str(issue.exception))
+                        self.assertIn("Revising a memory request", str(issue.exception))
+                    else:
+                        self.assertNotIn("MiB per CPU", str(issue.exception))
                     self.assertEqual(engine.batches(self.study.home), [])
 
 

@@ -446,8 +446,8 @@ before submitting.
   **same name** and updated `-r memory` (existing operations inherit it; no
   need to repeat `use`). Check with `praxic show OPERATION` (or
   `study.template_spec("name")["resources"]` in Python).
-- A definite refusal ends that request. `collect POOL` keeps Slurm's reply
-  in `submission_error`. Earlier accepted jobs can still be active.
+- A definite refusal, such as an invalid QoS, ends that request. `collect POOL`
+  keeps `submission_error`. Earlier accepted jobs can still be active.
 - After an interruption or ambiguous reply, look up the `unconfirmed` name
   in `squeue` and `sacct`, then retry `collect`. If no job can still run,
   `praxic collect POOL --confirm-ended` overrides missing or stale accounting.

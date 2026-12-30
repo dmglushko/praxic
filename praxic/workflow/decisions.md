@@ -104,7 +104,12 @@ A memory rejection required manual recovery and the archive lost the
 diagnostic. Recognize the recorded Slurm reasons for memory, partition
 and time limits. Keep the reply in the report even when acceptance is
 uncertain. The common submission failure prefix also covers lost connections.
-Extend the accepted reasons only with unambiguous examples.
+Match [Slurm's request diagnostics](https://github.com/SchedMD/slurm/blob/master/src/common/slurm_errno.c)
+by field and form. A rejected QoS, licence or reservation ends the
+request. An invalid job ID or response may follow acceptance. Keep the
+reservation on conflicting diagnostics, job receipts or a worker claim.
+Only give memory advice for a memory diagnostic. Revisit when Slurm
+returns a structured rejection reason.
 
 ## R42. One owner for the life of a batch (2026-12-29)
 

@@ -304,7 +304,8 @@ exit 1""")
         s = self.study
         s.template("solve", "touch {result}", outputs=["result"], resources={"memory": 19000})
         s.use("solve", outputs={"result": "solve"})
-        self.script("sbatch", "echo 'sbatch: error: invalid partition' >&2; exit 1")
+        self.script("sbatch", "echo 'sbatch: error: Batch job submission failed: "
+                    "Memory required by task is not available' >&2; exit 1")
         with self.assertRaises(Error) as error:
             s.submit("solve")
         self.assertIn("praxic show solve:solve", str(error.exception))
@@ -408,7 +409,9 @@ echo 61""")
         self.script("squeue", "")
         self.script("sacct", "echo '61|job|CANCELLED'")
         ended = self.study.collect()[batch.name]
-        self.assertIn("2048 MiB / 1 CPU", " ".join(ended["warnings"]))
+        self.assertIn("no such partition", ended["submission_error"])
+        self.assertIn("submit --dry-run", " ".join(ended["warnings"]))
+        self.assertNotIn("MiB", " ".join(ended["warnings"]))
         self.assertEqual(ended["job_ids"], ["61"])
 
     def test_pending_submissions_cannot_hide_other_failures(self):

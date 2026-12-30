@@ -15,15 +15,22 @@ _MARGIN = 60  # seconds to hand back unfinished commands before Slurm ends the j
 _DEFAULT_MIB_PER_CPU = 2048
 ENDED = {"BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "NODE_FAIL",
           "OUT_OF_MEMORY", "PREEMPTED", "REVOKED", "TIMEOUT"}
-_PARTITION_REFUSAL = "sbatch: error: Batch job submission failed: Invalid partition name specified"
-_SIZE_REFUSAL = "sbatch: error: Batch job submission failed: Job size specification needs to be provided"
-_MEMORY_REFUSAL = "sbatch: error: Batch job submission failed: Memory required by task is not available"
+_CONTROLLER = "sbatch: error: Batch job submission failed: "
+_PARTITION_REFUSAL = _CONTROLLER + "Invalid partition name specified"
+_SIZE_REFUSAL = _CONTROLLER + "Job size specification needs to be provided"
+_MEMORY_REFUSAL = _CONTROLLER + "Memory required by task is not available"
+# Match request fields only. An invalid reply or job ID can follow acceptance.
+_FIELD = (r"(?:account(?: or account/partition combination)?|partition name|qos|wckey|license|"
+          r"(?:preferred )?feature|reservation|time(?: limit)?|job array|(?:cpu|node|task) count|"
+          r"task distribution|generic resource \(gres\)|gres|tres|nodes|extra constraints)")
+_INVALID_REQUEST = re.compile(
+    re.escape(_CONTROLLER) +
+    rf"(?:Invalid {_FIELD} (?:specification|specified)|{_FIELD} specification invalid|"
+    rf"Requested {_FIELD} is invalid(?: \(missing or exceeds some limit\))?)", re.ASCII | re.IGNORECASE)
 _REFUSALS = {
-    _MEMORY_REFUSAL,
-    "sbatch: error: Batch job submission failed: Requested time limit is invalid (missing or exceeds some limit)",
+    _MEMORY_REFUSAL, _SIZE_REFUSAL,
     "sbatch: error: No such partition", "sbatch: error: no such partition",
-    "sbatch: error: invalid partition", _PARTITION_REFUSAL, _SIZE_REFUSAL,
-    "sbatch: error: Batch job submission failed: Invalid account or account/partition combination specified",
+    "sbatch: error: invalid partition",
 }
 _SIZE_DETAILS = {
     "sbatch: error: This job submission doesn't specify the number of tasks. Specify '--ntasks=<ntasks>'.",
@@ -49,10 +56,13 @@ class _NotInstalled(Error):
 
 
 def _refused(stderr):
-    """Every sbatch diagnostic except warnings and information must agree."""
+    """Every diagnostic except notices, warnings and information must agree."""
+    if re.search(r"\bSubmitted batch job [0-9]+", stderr, re.IGNORECASE):
+        return False  # Even a wrapper's informational line can contain a receipt.
     messages = {
-        line for line in stderr.splitlines()
-        if line.startswith("sbatch:") and not line.startswith(("sbatch: warning:", "sbatch: info:"))
+        line for line in map(str.strip, stderr.splitlines())
+        if line and not line.startswith(("sbatch: warning:", "sbatch: info:"))
+        and not re.fullmatch(r"(?:[\w-]+ )?notice(?::.*)?", line, re.IGNORECASE)
     }
     # These details accompany a specific refusal. Alone they prove nothing.
     if _SIZE_REFUSAL in messages:
@@ -70,7 +80,8 @@ def _refused(stderr):
                   r"the total memory\)\.)?")
         messages = {line for line in messages if not re.fullmatch(detail, line)}
     return bool(messages) and all(
-        line in _REFUSALS or re.fullmatch(r"sbatch: unrecognized option '--[^'\s]+'", line)
+        line in _REFUSALS or _INVALID_REQUEST.fullmatch(line)
+        or re.fullmatch(r"sbatch: unrecognized option '--[^'\s]+'", line)
         for line in messages
     )
 
@@ -118,6 +129,11 @@ def _per_cpu(memory, cores):
 
 
 def _revision_hint(request):
+    reason = request.get("reason", "").lower()
+    if "qos" in reason:
+        return "Check --qos for this account and partition. Inspect the options with praxic submit --dry-run"
+    if "memory" not in reason and "--mem" not in reason:
+        return "Inspect the requested job options, including --extra, with praxic submit --dry-run"
     if request["memory"] is None:
         sizing = ("Check the Slurm memory option in --extra. "
                   "Normally Praxic divides MiB per node by CPUs per node and rounds up.")
