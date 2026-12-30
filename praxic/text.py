@@ -424,13 +424,16 @@ def compare(r):
 def verify(r):
     count = r["checked"]
     yield f"Checked {count} distinct stored {'copy' if count == 1 else 'copies'}."
+    if r["lacks"]:
+        yield "This study lacks something:"
+        yield from (f"  {line}" for line in r["lacks"])
     if r["missing_sources"]:
         yield "Missing source files"
         yield from (f"  {name}: {path}" for name, path in r["missing_sources"].items())
         yield "Copy the missing files or update their paths with praxic file NAME PATH"
     if not r["intact"]:
         yield "Some stored copies are damaged. Delete them and run again:"
-    elif r["complete"]:
+    elif r["data_complete"]:
         yield "All stored copies are intact. Source files are present."
     yield from (f"  {d['data']}: {d['copy']}" for d in r["damaged"])
     if r["deleted"]:
@@ -447,11 +450,11 @@ def _few(names):
 
 def _gaps(r):
     if r["missing_logs"]:
-        yield f"No log is kept for {_few(r['missing_logs'])}"
+        yield f"No intact log for {_few(r['missing_logs'])}"
     if r["missing_commands"]:
         yield f"The final command was not recorded for {_few(r['missing_commands'])}"
     if r["installed_programs"]:
-        yield "Not in the study, because they were installed on the machine:"
+        yield "Started from the machine and not in the study. What they load or start themselves is not known:"
         yield from (f"  {label}: {_few(names)}" for label, names in r["installed_programs"].items())
     for name, why in r["unchecked_proofs"].items():
         yield f"Proof of {name}: {why}"
@@ -467,7 +470,7 @@ def _part(note):
     for pool in note.get("unknown_pools", ()):
         yield f"  Pool {pool} could not be read there. It may hold newer results"
     if damaged := note.get("damaged"):
-        yield f"  Left out because the copy there was damaged: {_few(damaged)}"
+        yield f"  Left out because the copy there was damaged: {_few(list(damaged.values()))}"
     if "earlier" in note:
         yield "  That study was a part too:"
         yield from (f"  {line}" for line in _part(note["earlier"]))

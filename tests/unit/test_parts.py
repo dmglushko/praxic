@@ -112,7 +112,7 @@ class Selecting(PartCase, MapCase):
         for path in (self.root, self.away / "part", self.away / "again"):
             shutil.rmtree(path)
         self.assertTrue(third.check()["current"], third.check())
-        self.assertTrue(third.verify()["complete"])
+        self.assertTrue(third.verify()["data_complete"])
         self.assertEqual(third.verify()["missing_logs"], [])
         self.assertEqual(third.read("up/plot"), b"A BY 8")
         (third.root / third.data("up/matrix")["path"]).write_text("B")
@@ -134,7 +134,7 @@ class Files(PartCase):
         part = self.take("out")
         shutil.rmtree(outside)
         self.assertTrue(part.check()["current"], part.check())
-        self.assertTrue(part.verify()["complete"])
+        self.assertTrue(part.verify()["data_complete"])
         part.run("out", fresh=True)
         self.assertEqual(part.read("out"), b"data.txt\nb/data.txt")
         self.assertNotEqual(self.state("out"), "current")
@@ -160,7 +160,7 @@ class Files(PartCase):
         (self.away / "empty").mkdir()
         self.assertTrue(self.take("solution4", to="empty").check()["current"])
         before = sorted(os.listdir(self.root))
-        with mock.patch("praxic.parts._write", side_effect=OSError("disk full")), \
+        with mock.patch("praxic.parts._Copy.write", side_effect=OSError("disk full")), \
                 self.assertRaisesRegex(Error, "disk full"):
             self.study.extract("part", ["solution4"])
         self.assertEqual(sorted(os.listdir(self.root)), before)
@@ -192,6 +192,20 @@ class Files(PartCase):
         self.assertEqual(main(["--root", str(self.root), "extract", str(self.away / "part"), "solve4"]), 0)
         self.assertEqual(snapshot(), before)
 
+    def test_a_folder_that_would_change_the_original_is_refused(self):
+        self.solver(threads=(4,))
+        self.study.run()
+        for name in ("matrix.txt", "solver.py"):
+            (self.root / name).unlink()
+        states = self.study.check()
+        (self.away / "link").symlink_to(self.root / ".praxic")
+        (self.away / "back").symlink_to(self.root)
+        for folder in ("matrix.txt", "matrix.txt/part", self.away / "link/part", self.away / "back/matrix.txt"):
+            with self.subTest(folder), self.assertRaises(Error):
+                self.study.extract(folder, ["solution4"])
+        self.assertEqual(self.study.check(), states)
+        self.assertEqual({p.name for p in self.root.iterdir()}, {".praxic"})
+
     def test_a_study_of_an_earlier_format(self):
         self.solver()
         self.study.run()
@@ -208,9 +222,9 @@ class Missing(PartCase):
         path.chmod(0o644)
         path.write_text("damaged")
         part = self.take("solution4")
-        self.assertFalse(self.report["complete"])
+        self.assertFalse(self.report["data_complete"])
         self.assertEqual(self.report["deleted"], ["solution4"])
-        self.assertEqual(part.verify()["part"]["damaged"], ["solution4"])
+        self.assertEqual(part.verify()["part"]["damaged"].popitem()[1], "solution4")
         self.assertFalse([p for p in part.blobs.directory.iterdir() if p.read_text() == "damaged"])
         part.run("solution4")
         self.assertEqual(part.read("solution4"), b"A by 4")
@@ -220,6 +234,14 @@ class Missing(PartCase):
         self.study.run()
         part = self.take("solution4")
         part.clean()
+        self.assertEqual(part.verify()["missing_logs"], [])
+        log = part.root / part.show("solution4")["run"]["log"]
+        text = log.read_text()
+        log.chmod(0o644)
+        log.write_text("changed")
+        self.assertEqual(part.verify()["missing_logs"], ["solution4", "timing4"])
+        self.assertEqual(self.take("solution4", study=part, to="next").verify()["missing_logs"], ["solution4", "timing4"])
+        log.write_text(text)
         self.assertEqual(part.verify()["missing_logs"], [])
         shutil.rmtree(part.root / ".praxic/logs")
         self.assertEqual(part.verify()["missing_logs"], ["solution4", "timing4"])
@@ -234,7 +256,7 @@ class Missing(PartCase):
             main(["--root", str(self.root), "extract", str(self.away / "part"), "solution4"])
             main(["--root", str(self.away / "part"), "status"])
         text = "\n".join(str(c.args[0]) for c in out.call_args_list if c.args)
-        for expected in ("No bytes kept for solution4", "No log is kept for solution4", "installed on the machine",
+        for expected in ("No bytes kept for solution4", "No intact log for solution4", "Started from the machine",
                          f"Taken from {self.root}"):
             self.assertIn(expected, text)
 
@@ -278,7 +300,9 @@ class Unfinished(PartCase, SlurmCase):
         self.assertEqual((part.status()["running"], part.show("plot")["state"]), ([], "current"))
         self.assertEqual(part.run()["ran"], [])
         self.assertNotIn("unfinished", self.take("o1", to="other").verify()["part"])
+        self.assertIn("Operations that were unfinished when this part was taken: 1", part.verify()["lacks"])
         self.assertEqual(part.run("o0", fresh=True)["ran"], ["w0"])
+        self.assertNotIn("unfinished", part.verify()["part"])
 
     def test_an_earlier_run_that_a_plan_would_reuse(self):
         self.commands("echo {n:value} > {o}", 1)
@@ -290,6 +314,113 @@ class Unfinished(PartCase, SlurmCase):
         self.assertEqual(part.show("o0")["state"], "out of date")
         self.assertEqual(part.run()["ran"], [])
         self.assertEqual(part.read("o0"), b"0\n")
+
+
+class NothingIsForgotten(PartCase):
+    """A new column, table, file or kind of record fails here until someone decides whether copies need it."""
+
+    COLUMNS = {
+        "data": "name kind path content run because command lean about withdrawn",
+        "operation": "id name does inputs outputs happened",
+        "rule": "id owner output input depends claim given pinned marked",
+        "failure": "operation entry",
+        "imported": "name prefix was",
+        # Work in progress stays with the study that started it. See part.json.
+        "pool": "name archived owner submitter jobs request outcomes problems delivered",
+        "batch": "name pool number admitted operations report",
+        "reservation": "operation batch",
+        "sqlite_sequence": "name seq",
+    }
+    FILES = {"study.db", "blobs", "logs", "digests.db", "part.json", "history", "batches", "batches.lock", "digests.db-journal"}
+
+    def rows(self, study, strip=""):
+        """All records of a study, with contents in place of what differs between equal studies."""
+        db = study.records.db
+
+        def plain(value):
+            if isinstance(value, dict):
+                return {k: plain(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [plain(v) for v in value]
+            if strip and isinstance(value, str):
+                for before in ("template ", "judge:", ""):
+                    if value.startswith(before + strip):
+                        return before + value.removeprefix(before + strip)
+            return value
+
+        def table(name, *json_columns):
+            return [{k: plain(json.loads(v) if k in json_columns and v is not None else v) for k, v in dict(r).items()}
+                    for r in db.execute(f"SELECT * FROM {name} ORDER BY rowid")]
+
+        def happened(key):
+            if key is None:
+                return None
+            run = next(dict(r) for r in db.execute("SELECT * FROM operation WHERE id = ?", (key,)))
+            facts = json.loads(run["happened"])
+            log = study.log_of(study.records.run(key))
+            facts.pop("log_copy", None)
+            return {**{k: run[k] for k in run.keys() - {"id", "name", "happened"}}, "facts": facts,
+                    "log": log and log.read_bytes()}
+
+        failures = table("failure", "entry")
+        for row in failures:
+            logs = study._outcomes({row["operation"]} if not strip else {strip + row["operation"]},
+                                   study.batches.state.failures(), praxic.graph.Links(study))
+            row["matches"] = [bool(m) for m in logs.values()]
+            for key in ("declaration", "copies"):
+                row["entry"].pop(key, None)
+        rules = table("rule", "given", "pinned")
+        return {
+            "data": sorted(({**r, "run": happened(r["run"])} for r in table("data", "because")), key=lambda r: r["name"]),
+            "operation": sorted(({**r, "id": None} for r in table("operation", "inputs", "outputs") if r["happened"] is None),
+                                key=lambda r: r["name"]),
+            "rule": sorted(({**r, "id": None} for r in rules), key=str),
+            "failure": sorted(failures, key=lambda r: r["operation"]),
+        }
+
+    def everything(self):
+        s = self.study
+        self.solver()
+        self.threads_claim()
+        s.value("solve8.threads", 9, about="a note")
+        s.claim("formal", "One is positive", lean="0 < 1", about="with Lean")
+        s.use("solve", name="marked", outputs={"solution": "s", "timing": "t"}, inputs={
+            "code": "solver.py", "matrix": praxic.irrelevant("matrix", because="formal", given={}), "threads": 3})
+        s.run("solution4")
+        s.run("solution8")
+        s.template("fail", ["sh", "-c", "echo no >&2; false {x:path} {y}"], outputs=["y"], env={"MODE": "a"}, about="fails")
+        s.use("fail", inputs={"x": "solution8"}, outputs={"y": "never"}, name="fails")
+        self.upper("never", "blocked")
+        s.run("blocked")  # another run of solve8 would replace the result that relies on a claim
+        s.judge("good", "Fine", evidence="solution8", who="Ada", reasoning="I looked")
+        s.withdraw("good", "I looked at the wrong one")
+        s.remove_template("upper")
+        s.value("unused", [1, 2])
+
+    def test_every_record_is_copied_or_left_out_on_purpose(self):
+        self.everything()
+        db = self.study.records.db
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        self.assertEqual({t: " ".join(r[1] for r in db.execute(f"PRAGMA table_info({t})")) for t in tables}, self.COLUMNS)
+        self.assertLessEqual(set(os.listdir(self.root / ".praxic")), self.FILES)
+        want = self.rows(self.study)
+        self.assertTrue(all(want.values()))
+        self.assertTrue(any(r["because"] for r in want["data"]))
+        self.assertTrue(any(r["marked"] for r in want["rule"]))
+        self.assertTrue(all(all(r["matches"]) for r in want["failure"]))
+        part = self.take()
+        self.assertEqual(self.rows(part), want)
+        mine = self.fresh()
+        mine.import_study(part.root, "p")
+        got = self.rows(mine, "p/")
+        for row in (*got["data"], *want["data"]):
+            row.pop("path")  # an import points to the files of the other study
+        self.assertEqual(got, want)
+        again = self.take(study=mine, to="again")
+        self.assertEqual(self.rows(again), {**self.rows(mine), "data": [
+            {**r, "path": again.data(r["name"])["path"] if r["path"] else None} for r in self.rows(mine)["data"]]})
+        self.assertEqual({n: was["is"][0] for n, (_, was) in again.records.imported().items()},
+                         {n: was["is"][0] for n, (_, was) in mine.records.imported().items()})
 
 
 class ComingBack(PartCase):
@@ -380,7 +511,7 @@ class ComingBack(PartCase):
         self.study.use("solve", name="solve8", inputs={"matrix": "matrix"}, outputs={"solution": "solution8"})
         part = self.take("solution8", to="changed")
         before = self.mine.listing()
-        with self.assertRaisesRegex(Error, "p/solve4.*no longer there"):
+        with self.assertRaisesRegex(Error, "does not fit .p/solve4"):
             self.mine.import_study(part.root, "p")
         self.assertEqual(self.mine.listing(), before)
         for name in ("solution4", "timing4"):
@@ -389,6 +520,190 @@ class ComingBack(PartCase):
         self.mine.import_study(part.root, "p")
         self.mine.run()
         self.assertEqual(self.mine.read("p/solution8"), b"A")
+
+
+    # What was done here
+
+    def test_a_damaged_copy_there_takes_nothing_away_here(self):
+        self.mine.value("precious", "wrong bytes")
+        path = self.study.blobs.path(self.study.show("solution8")["digest"])
+        path.chmod(0o644)
+        path.write_text("wrong bytes")
+        with self.assertRaisesRegex(Error, "damaged"):
+            self.mine.import_study(self.root, "p")
+        self.assertEqual(self.mine.read("precious"), b"wrong bytes")
+        self.study.value("same", "wrong bytes")
+        part = self.take("solution8", "same")
+        self.assertEqual(part.read("same"), b"wrong bytes")
+
+    def test_an_operation_that_was_made_again_there(self):
+        for script, state in (("echo {n:value} > {o}", "not run"), ("exit 3", "failed")):
+            with self.subTest(state):
+                s = self.study
+                s.template("work", ["sh", "-c", "echo {n:value} > {o}"], outputs=["o"])
+                s.use("work", inputs={"n": 1}, outputs={"o": "made"}, name="work1")
+                s.run("made")
+                self.bring("made")
+                s.remove("made", cascade=True)
+                s.template("work", ["sh", "-c", script + " # {n:value} {o}"], outputs=["o"])
+                s.use("work", inputs={"n": "work1.n"}, outputs={"o": "made"}, name="work1")
+                if state == "failed":
+                    s.run("made")
+                self.bring("made")
+                self.assertEqual(self.mine.show("p/made")["state"], state)
+                s.remove("made", cascade=True)
+                s.remove("work1.n")
+
+    def test_a_failure_shows_beside_a_run_here_that_no_longer_fits(self):
+        s = self.study
+        s.template("work", ["sh", "-c", "test $(cat {n:path}) != 2 && cp {n:path} {o}"], outputs=["o"])
+        s.value("n", 1)
+        s.use("work", inputs={"n": "n"}, outputs={"o": "made"}, name="work1")
+        self.bring("made")
+        self.mine.run("p/made")
+        report = self.mine.import_study(self.away / "v1", "p")
+        self.assertEqual(report["kept_from_here"], ["p/made"])
+        self.assertEqual(self.mine.show("p/made")["state"], "current")
+        s.value("n", 2)
+        s.run("made")
+        self.bring("made")
+        self.assertIn("last_failure", self.mine.show("p/made"))
+        # Cleared there, so cleared here.
+        s.value("n", 3)
+        s.run("made")
+        self.bring("made")
+        self.assertEqual(self.mine.batches.state.failures(), {})
+        self.mine.clean()
+        self.assertEqual(self.mine.verify()["missing_logs"], [])
+
+    def test_a_judgment_here_survives_after_this_study_was_taken_out_itself(self):
+        self.study.claim("open", "Nobody looked yet")
+        self.bring("solution8", "open")
+        self.mine.judge("p/open", evidence="p/timing8", who="Bob", reasoning="I looked")
+        part = self.take(study=self.mine, to="mine-part")
+        report = part.import_study(self.away / "v1", "p")
+        self.assertEqual((report["kept_from_here"], report["released"]), (["p/open"], {}))
+        self.assertEqual(part.show("judge:p/open")["who"], "Bob")
+        self.assertEqual(part.show("p/open")["state"], "current")
+
+    def test_two_judgments_of_one_claim_are_refused(self):
+        self.study.claim("open", "Nobody looked yet")
+        self.bring("open")
+        self.mine.judge("p/open", evidence=self.mine.value("seen", 1), who="Bob", reasoning="I looked")
+        self.study.judge("open", evidence="solution8", who="Ada", reasoning="Me too")
+        part = self.take("open", to="both")
+        before = self.rows()
+        with self.assertRaisesRegex(Error, "p/open.*made here"):
+            self.mine.import_study(part.root, "p")
+        self.assertEqual(self.rows(), before)
+        self.mine.remove("judge:p/open")
+        self.mine.remove("p/open.reasoning")
+        self.mine.import_study(part.root, "p")
+        self.assertEqual(self.mine.show("judge:p/open")["who"], "Ada")
+
+    def rows(self):
+        db = self.mine.records.db
+        return [tuple(r) for t in ("data", "operation", "rule", "imported") for r in db.execute(f"SELECT * FROM {t}")]
+
+    def test_confirming_here_and_there(self):
+        self.bring("good")
+        self.mine.confirm("p/good", who="Bob")
+        report = self.mine.import_study(self.away / "v1", "p")
+        self.assertEqual((report["kept_from_here"], self.mine.show("judge:p/good")["who"]), (["p/good"], "Bob"))
+        self.study.confirm("good", who="Eve")
+        part = self.take("good", to="both")
+        with self.assertRaisesRegex(Error, "changed there and also here"):
+            self.mine.import_study(part.root, "p")
+
+    def test_an_operation_here_that_took_over_an_imported_name(self):
+        self.upper()
+        self.study.run()
+        self.bring("plot")
+        self.mine.remove("p/plot", cascade=True)
+        self.mine.template("mine", "cp {x:path} {y}", outputs=["y"])
+        self.mine.use("mine", inputs={"x": "p/solution8"}, outputs={"y": "p/plot"}, name="mine")
+        self.mine.run()
+        with self.assertRaisesRegex(Error, "p/plot"):
+            self.mine.import_study(self.away / "v1", "p")
+        self.assertEqual(self.mine.producer("p/plot")["name"], "mine")
+
+    def test_values_changed_on_one_side_or_both(self):
+        self.study.value("x", 1)
+        self.bring("x")
+        self.mine.value("p/x", 2)
+        report = self.mine.import_study(self.away / "v1", "p")
+        self.assertEqual((self.mine.read("p/x"), report["kept_from_here"]), (b"2", ["p/x"]))
+        self.study.value("x", 3)
+        part = self.take("x", to="both")
+        with self.assertRaisesRegex(Error, "p/x"):
+            self.mine.import_study(part.root, "p")
+        self.mine.value("p/x", 1)
+        self.mine.import_study(part.root, "p")
+        self.assertEqual(self.mine.read("p/x"), b"3")
+
+    def test_withdrawals_come_and_go_but_yours_stay(self):
+        self.bring("good")
+        self.study.withdraw("matrix", "Wrong sample")
+        self.bring("good")
+        self.study.restore("matrix")
+        self.bring("good")
+        self.mine.withdraw("p/matrix", "I doubt it")
+        self.mine.import_study(self.take("good", to="last").root, "p")
+        self.assertEqual(self.mine.show("p/matrix")["state"], "withdrawn")
+
+    def test_released_results_are_reported(self):
+        self.bring("good")
+        self.study.remove("judge:good")
+        self.assertEqual(self.bring("good")["released"], {"p/good": "judge:p/good"})
+
+    def test_a_study_that_imported_before_this_was_recorded(self):
+        self.mine.import_study(self.root, "p")
+        self.mine.judge("mine", "All fine", evidence="p/good", who="Bob", reasoning="Yes")
+        self.mine.withdraw("p/matrix", "I doubt it")
+        downgrade(self.mine, 11)
+        for sql in ("CREATE TABLE failure (operation TEXT PRIMARY KEY, entry TEXT NOT NULL) STRICT",
+                    "CREATE TABLE pool (name TEXT PRIMARY KEY, archived INTEGER, owner TEXT, submitter TEXT, jobs TEXT, "
+                    "request TEXT, outcomes TEXT, problems TEXT, delivered TEXT)",
+                    "CREATE TABLE batch (name TEXT, pool TEXT, number INTEGER, admitted INTEGER, operations TEXT, report TEXT)",
+                    "CREATE TABLE reservation (operation TEXT, batch TEXT)"):
+            self.mine.records.db.execute(sql)
+        self.study.remove("judge:good")
+        self.study.value("solve8.threads", 9)
+        part = self.take(study=self.mine, to="old")
+        for study in (part, self.mine):
+            report = study.import_study(self.root, "p")
+            self.assertEqual(report["released"], {"p/good": "judge:p/good"})
+            self.assertEqual(study.show("p/good")["state"], "assumed")
+            self.assertEqual(study.read("p/solve8.threads"), b"9")
+            self.assertEqual(study.show("p/matrix")["state"], "withdrawn")
+            self.assertEqual(study.producer("mine")["name"], "judge:mine")
+
+    # Runs
+
+    def test_a_log_that_comes_later(self):
+        history = self.root / ".praxic/history"
+        history.rename(self.away / "history")
+        self.bring("solution8")
+        self.assertIn("p/solution8", self.mine.verify()["missing_logs"])
+        (self.away / "history").rename(history)
+        self.bring("solution8")
+        self.assertEqual(self.mine.verify()["missing_logs"], [])
+
+    def test_earlier_runs_come_along_and_the_same_repeat_is_reused(self):
+        s = self.study
+        s.template("roll", ["sh", "-c", "cat {n:path} > {o}; date +%N >> {o}; echo side > {side}"], outputs=["o", "side"])
+        s.value("n", 1)
+        s.use("roll", inputs={"n": "n"}, outputs={"o": "roll", "side": "side"}, name="roll1")
+        s.run("roll")
+        s.run("roll", fresh=True)
+        last = s.read("roll")
+        s.value("n", 2)
+        s.run("roll")
+        s.value("n", 1)
+        part = self.take("roll")
+        self.assertEqual((part.run("side")["ran"], part.run()["ran"], part.read("roll")), ([], [], last))
+        self.mine.import_study(self.take("roll", to="unused").root, "p")
+        self.assertEqual((self.mine.run("p/roll")["ran"], self.mine.read("p/roll")), ([], last))
 
 
 @unittest.skipUnless(HAVE_LEAN, "needs Lean")
@@ -430,6 +745,34 @@ class Proofs(PartCase):
                 self.study.remove("lean:t")
                 self.study.remove("lean:other")
 
+    def test_an_export_that_no_longer_fits_the_proof(self):
+        s = self.study
+        self.prove("proof")
+        self.assertEqual(s.verify()["unchecked_proofs"], {})
+        s.lean_export("proof", {"x": "x", "y": "y", "small": "small", "z": "z"})  # more does no harm
+        self.assertEqual(self.take("small", to="more").verify()["unchecked_proofs"], {})
+        s.lean_export("proof", {"other": "x", "y": "y", "small": "small"})
+        why = self.take("small", to="renamed").verify()["unchecked_proofs"]
+        self.assertRegex(why["small"], "no longer exports x")
+        s.lean_export("proof", {"x": "x", "y": "y", "small": "small", "z": "z"})
+        s.remove("z")
+        report = self.take("small", to="gone").verify()
+        self.assertIn("'z'", report["unchecked_proofs"]["small"])
+        self.assertIn("Proofs that cannot be checked again here", str(report["lacks"]))
+
+    def test_a_module_that_only_the_export_imports(self):
+        self.prove("proof")
+        self.write("proof/Deep.lean", "def two : Rat := 2\n")
+        self.write("proof/MyDefs.lean", "import Deep\n")
+        self.study.claim("small", "x is small", lean="x < two")
+        self.study.lean_export("proof", {"x": "x", "y": "y", "small": "small"}, imports=["MyDefs"])
+        part = self.take("small")
+        self.assertTrue((part.root / "proof/MyDefs.lean").is_file() and (part.root / "proof/Deep.lean").is_file())
+        (part.root / "proof/Main.lean").write_text((part.root / "proof/Main.lean").read_text().replace(
+            "unfold small", "unfold small two"))
+        part.lean_check("proof")
+        self.assertEqual(part.show("small")["state"], "current")
+
     def test_a_proof_that_cannot_be_checked_there_is_named(self):
         self.prove("proof")
         (self.root / "proof/Praxic.lean").unlink()
@@ -445,34 +788,97 @@ class Proofs(PartCase):
 class RandomHistories(PartCase):
     """After any history, a part agrees with the study, and so does an import that is brought up to date."""
 
-    def follow(self, seed):
-        case = Histories()
+    def upstream(self, seed):
+        case = self.case = Histories()
         case.root, case.study = self.root, self.study
         case.start(seed)
-        mine = self.fresh()
-        for turn in range(5):
-            for _ in range(3):
-                change = case.random.choice([case.edit_file, case.edit_template, case.wire, case.switch_claim,
-                                             case.run_all, case.run_one, case.delete, case.clean])
-                case.history.append(change.__name__)
-                change()
-            name = case.random.choice(case.results())
-            part = self.take(name, to=f"part{turn}")
-            self.same(part)
-            for key in ("run", "reused"):
-                self.assertEqual(part.plan(name)[key], self.study.plan(name)[key], case.history)
-            mine.import_study(part.root, "p")
-            for data in part.names():
-                # A withdrawal stays until someone restores it here.
-                if any(case.claimed.values()) and "withdrawn" in str(mine.trace(f"p/{data}")):
-                    for claim in ("p/claimT", "p/claimU"):
-                        if claim in mine.names() and case.claimed[claim[-1]]:
-                            mine.restore(claim)
-                self.assertEqual(mine.show(f"p/{data}")["state"], self.state(data), (data, case.history))
+        s = self.study
+        s.file("flag", self.write("flag", "0"))
+        s.template("fragile", ["sh", "-c", "echo tried >&2; test $(cat {x:path}) = 0 && cp {x:path} {y}"], outputs=["y"])
+        s.use("fragile", inputs={"x": "flag"}, outputs={"y": "bad"}, name="may-fail")
+        s.template("join", ["sh", "-c", "cat {x:path} {y:path} > {z}"], outputs=["z"])
+        s.use("join", inputs={"x": "bad", "y": "o0.p"}, outputs={"z": "after"}, name="join")
 
+    def recreate(self):
+        """Remove an operation with all that needs it, and declare the same again."""
+        case, s = self.case, self.study
+        s.remove(f"o{case.random.randrange(6)}.p", cascade=True)
+        for name, (template, a, b, n) in sorted(case.steps.items()):
+            if name not in s.records.ops:
+                s.use(template, name=name, inputs={"a": a, "b": b, "n": n}, outputs={p: f"{name}.{p}" for p in "pq"})
+        if "join" not in s.records.ops:
+            s.use("join", inputs={"x": "bad", "y": "o0.p"}, outputs={"z": "after"}, name="join")
 
-for number in range(6):
-    setattr(RandomHistories, f"test_history_{number}", lambda self, seed=number: self.follow(seed))
+    def switch(self):
+        self.write("flag", self.case.random.choice("01"))
+
+    def change(self):
+        case = self.case
+        step = case.random.choice([
+            case.edit_file, case.edit_template, case.wire, case.switch_claim, case.delete, case.clean, self.study.run,
+            self.study.run, lambda: self.study.run(case.random.choice(case.results())), self.recreate, self.switch])
+        case.history.append(getattr(step, "__name__", "?"))
+        step()
+
+    def targets(self):
+        return self.case.random.sample([*self.case.results(), "bad", "after"], 2)
+
+    def agrees(self, mine, part):
+        for name in part.names():
+            self.assertEqual(mine.show(f"p/{name}")["state"], self.state(name), (name, self.case.history))
+            self.assertEqual("last_failure" in mine.show(f"p/{name}"), "last_failure" in self.study.show(name),
+                             (name, self.case.history))
+
+    def test_nobody_works_here(self):
+        for seed in range(6):
+            with self.subTest(seed):
+                self.setUp()
+                self.upstream(seed)
+                mine = self.fresh()
+                for turn in range(5):
+                    for _ in range(4):
+                        self.change()
+                    names = self.targets()
+                    part = self.take(*names, to=f"part{turn}")
+                    self.same(part)
+                    for key in ("run", "reused"):
+                        self.assertEqual(part.plan(*names)[key], self.study.plan(*names)[key], self.case.history)
+                    report = mine.import_study(part.root, "p")
+                    self.assertEqual((report["kept_from_here"], report["replaced_results"]), ([], []))
+                    self.agrees(mine, part)
+
+    def test_somebody_works_here_and_takes_a_part_of_that(self):
+        for seed in range(6):
+            with self.subTest(seed):
+                self.setUp()
+                self.upstream(seed)
+                case, mine = self.case, self.fresh()
+                first = self.take(to="all")
+                mine.import_study(first.root, "p")
+                mine.value("seen", "with my own eyes")
+                mine.judge("p/claimT", evidence="seen", who="Bob", reasoning="I tried it")
+                for turn in range(4):
+                    for _ in range(3):
+                        self.change()
+                    mine.run(f"p/{case.random.choice(case.results())}")
+                    # Whoever continues a part of this study gets the same from the next import.
+                    copy = mine.extract(self.away / f"mine{turn}")["folder"]
+                    new = self.take(to=f"part{turn}")
+                    before = mine.records.run(mine.data("p/claimT")["run"])["outputs"]
+                    reports = []
+                    with praxic.open_study(copy) as twin:
+                        for study in (mine, twin):
+                            reports.append(study.import_study(new.root, "p"))
+                        self.assertEqual(*reports)
+                        self.same(twin, mine)
+                    self.assertEqual(mine.producer("p/claimT")["name"], "judge:p/claimT")
+                    self.assertEqual(mine.records.run(mine.data("p/claimT")["run"])["outputs"], before)
+                    for name in case.results():
+                        found = mine.show(f"p/{name}")
+                        if self.state(name) == "current":
+                            self.assertEqual(found["state"], "current", (name, case.history))
+                        if found["state"] == "current" and found["bytes_available"]:
+                            self.assertEqual(mine.read(f"p/{name}").decode(), case.value(name), (name, case.history))
 
 
 class Interface(PartCase):
@@ -482,7 +888,7 @@ class Interface(PartCase):
         with mock.patch("builtins.print") as out:
             self.assertEqual(main(["--root", str(self.root), "--json", "extract", str(self.away / "p"), "solution4"]), 0)
         report = json.loads(out.call_args.args[0])
-        self.assertEqual((report["folder"], report["results"], report["complete"]),
+        self.assertEqual((report["folder"], report["results"], report["data_complete"]),
                          (str(self.away / "p"), ["solution4"], True))
         with sqlite3.connect(self.away / "p/.praxic/study.db") as db:
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")

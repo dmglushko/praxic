@@ -277,6 +277,17 @@ often and whichever way it arrives. It cannot find its log by batch any more. Th
 `.praxic/logs` by digest, and the run or failure names it (`log_copy`, `copies`).
 A failure is tied to its new declaration.
 
+The table `imported` has what each import brought: for every name, the declaration, note,
+withdrawal, rules, run and failure as they were there. The next import compares three versions
+of each: what was brought, what is here and what comes now (`_Copy` in `parts.py`). A part takes these
+records along, so it can go on importing where its original would. Studies from before format 12
+lack them, and `_brought` works them out from the runs once.
+
+Runs are copied in the order they were recorded, because of several equal runs the latest is reused.
+
+Bytes are checked against their digest before they are stored under it, so a damaged copy
+elsewhere cannot touch what is here.
+
 `verify` works out what is missing from the records, in any study. `.praxic/part.json`
 has what the records cannot show.
 

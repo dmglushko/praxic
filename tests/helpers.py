@@ -102,6 +102,6 @@ def own(study, batch, owner=None):
 
 def downgrade(study, version):
     """As an earlier Praxic left it."""
-    for table in ("failure", "reservation", "batch", "pool"):
+    for table in ("imported", "failure", "reservation", "batch", "pool"):
         study.records.db.execute(f"DROP TABLE {table}")
     study.records.db.execute(f"PRAGMA user_version = {version}")

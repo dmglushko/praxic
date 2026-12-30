@@ -29,8 +29,8 @@ from contextlib import contextmanager
 
 from ..store import Error
 
-VERSION = 11
-OLDER = 9, 10  # these can be read, and the first change makes them current
+VERSION = 12
+OLDER = 9, 10, 11  # these can be read, and the first change makes them current
 SCHEMA = """
 CREATE TABLE data (
     name TEXT PRIMARY KEY,
@@ -106,6 +106,16 @@ CREATE TABLE failure (
     entry TEXT NOT NULL                 -- the last collected failure, see workflow/failures.py
 ) STRICT
 """
+# What imports brought, as it was in the other study. The next import compares it with
+# both studies to tell a change there from work done here, see parts.py.
+IMPORTED = """
+CREATE TABLE imported (
+    name TEXT PRIMARY KEY,              -- of data, a template or an operation. '' if earlier imports left no record
+    prefix TEXT NOT NULL,
+    was TEXT NOT NULL
+) STRICT
+"""
+POOLS_SINCE = 11
 _DATA = ("name", "kind", "path", "content", "run", "because", "command", "lean", "about", "withdrawn")
 _RULE = ("id", "owner", "output", "input", "depends", "claim", "given", "pinned", "marked")
 TEMPLATE = "template "
@@ -140,6 +150,7 @@ class Records:
                 if self.version == 0:  # nobody else was faster
                     self._create(SCHEMA)
                     self._create(POOLS)
+                    self._create(IMPORTED)
                     self.db.execute(f"PRAGMA user_version = {VERSION}")
         if (version := self.version) not in (*OLDER, VERSION):
             raise Error(f"This study uses format {version}, but Praxic reads {OLDER[0]} to {VERSION}. "
@@ -159,7 +170,10 @@ class Records:
         if self.version != VERSION:
             with self.edit():
                 if self.version in OLDER:
-                    self._create(POOLS)
+                    if self.version < POOLS_SINCE:
+                        self._create(POOLS)
+                    self._create(IMPORTED)
+                    self.db.execute("INSERT INTO imported VALUES ('', '', '{}')")
                     self.db.execute(f"PRAGMA user_version = {VERSION}")
 
     def _load(self):
@@ -344,6 +358,31 @@ class Records:
         return self._change(
             "INSERT INTO operation (name, does, inputs, outputs, happened) VALUES (?, ?, ?, ?, ?)",
             name, does, *map(json.dumps, (inputs, outputs, facts))).lastrowid
+
+    def add_log(self, key, log):
+        """Attach the log of a run that came without it. Nothing else about a run ever changes."""
+        run = self.run(key)
+        if "log_copy" not in run["facts"]:
+            facts = {**run["facts"], "log_copy": log}
+            self._change("UPDATE operation SET happened = ? WHERE id = ?",
+                         json.dumps({**facts, "finished": run["finished"]}), key)
+            self._runs[key] = {**run, "facts": facts}
+
+    # Imports
+
+    def imported(self):
+        """{name: (prefix, what it was there)}, or None from before this was recorded."""
+        if self.version != VERSION:
+            return None
+        found = {row["name"]: (row["prefix"], json.loads(row["was"]))
+                 for row in self.db.execute("SELECT * FROM imported")}
+        return None if "" in found else found
+
+    def put_imported(self, rows):
+        """Replace what is recorded about these names."""
+        self._change("DELETE FROM imported WHERE name = ''")
+        for name, (prefix, was) in rows.items():
+            self._change("INSERT OR REPLACE INTO imported VALUES (?, ?, ?)", name, prefix, json.dumps(was))
 
     def drop_unused_runs(self):
         used = {row["run"] for row in self.data.values()}

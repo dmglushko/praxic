@@ -340,7 +340,7 @@ def _unhappy(args, result):
         case "check":
             return not result["current"]
         case "verify":
-            return not (result["intact"] and result["complete"])
+            return not (result["data_complete"])
         case "save":
             return bool(result["differ"] or result["missing"])
     return False

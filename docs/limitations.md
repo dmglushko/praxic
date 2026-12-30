@@ -88,22 +88,28 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Randomness** is not detected. Make the seed an input.
 - **Imports leave files in place.** Source paths still
   point to the original files, or to those of the part you imported. Keep that
-  folder when moving a copy. Import again for graph changes. Removed names
-  stay here and are listed. If an operation is gone there and its template no
-  longer fits it, remove the operation here before you import again.
-- **A restored claim stays withdrawn in imports.** Importing again passes on a
-  withdrawal, but not its end. Call `praxic restore` here too.
+  folder when moving a copy. Import again for graph changes. Names that are gone there
+  stay here and are listed.
+- **An import cannot merge two changes to one thing.** If a declaration, a
+  value or a judgment changed on both sides since the last import, the import is refused
+  and changes nothing. Undo or remove yours, or give it a name outside the prefix.
+  The same happens if a template changed there and no longer fits an operation
+  here that the import does not bring.
+- **Imports from before format 12** were not recorded. The next import works
+  out from the runs what they brought. It can take something you added under the
+  prefix for imported, or miss a change you made to an imported declaration.
 - **Imported proofs** can only be checked again in their own study. Take a part
   out of that study, not out of the one that imported it, if a reviewer
   should check a proof. `verify` names the proofs this is about.
-- **A part leaves some things out.** Programs and Lean packages installed on the machine
-  are named by `verify` but not copied. Libraries that a program loads by itself
-  are not even named, unless you declared them. Reports of whole batches, retries before the
+- **A part leaves some things out.** `verify` names the program that Praxic started for each
+  result, and Lean with its packages, if they were installed on the machine. They are
+  not copied. What such a program loads or starts itself, such as Python packages or
+  the commands in a shell script, is not even named, unless you declared it. Reports of whole batches, retries before the
   present result and claims made *from* the result stay behind. Name such a
   claim as well if it should come along.
 - **Logs from older imports** stayed in the other study. Runs imported before
-  imports kept logs show up under `missing_logs`. Take the part out of
-  the original study to include them.
+  imports kept logs show up under `missing_logs`. Import the original study again
+  under the same prefix to add them.
 - **Use one host for all changes.** Shared filesystems can grant the same
   lock independently on two hosts. Concurrent writers can damage the study.
   Praxic refuses edits and batch changes when it sees a local run on another
@@ -291,7 +297,7 @@ limits on CPUs, memory and concurrent jobs per user.
   ports. Linking an identical later build can change the source shown in
   a trace while the result stays current. Keep the study script in Git
   and [copy the study before changing it](../praxic/guide.md#build-the-executable-from-source).
-- **Studies in formats 9 and 10** can be read. The first change makes them format 11,
+- **Studies in formats 9 to 11** can be read. The first change makes them format 12,
   which earlier versions refuse, so finish and collect their batches with the
   version that submitted them. Format 9 did not mark inline values, so a clone
   shares them, and repeating `use` with `-i n:=0` is refused. Use `-i n=OPERATION.n`

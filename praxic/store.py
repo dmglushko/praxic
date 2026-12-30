@@ -78,12 +78,15 @@ class Blobs:
     def put(self, data):
         return self._publish(iter([data.encode() if isinstance(data, str) else data]))
 
-    def put_file(self, path):
-        """Hash the copy we keep, so a file edited meanwhile cannot get the wrong digest."""
-        with open(path, "rb") as source:
-            return self._publish(iter(lambda: source.read(_CHUNK), b""))
+    def put_file(self, path, expected=None):
+        """Hash the copy we keep, so a file edited meanwhile cannot get the wrong digest.
 
-    def _publish(self, chunks):
+        Returns the digest. Bytes other than the ``expected`` ones are not kept.
+        """
+        with open(path, "rb") as source:
+            return self._publish(iter(lambda: source.read(_CHUNK), b""), expected)
+
+    def _publish(self, chunks, expected=None):
         self.directory.mkdir(parents=True, exist_ok=True)
         sha = hashlib.sha256()
         fd, temp = tempfile.mkstemp(dir=self.directory, prefix=".new-")
@@ -94,7 +97,10 @@ class Blobs:
                     target.write(chunk)
                 os.fchmod(target.fileno(), 0o444)
             key = sha.hexdigest()
-            os.replace(temp, self.path(key))
+            if expected in (None, key):
+                os.replace(temp, self.path(key))
+            else:
+                os.unlink(temp)
             return key
         except BaseException:
             Path(temp).unlink(missing_ok=True)

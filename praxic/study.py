@@ -259,13 +259,13 @@ class Study(Graph):
                                            or not op["outputs"].keys() <= outputs.keys()):
                 yield op
 
-    def _require_ports(self, template, *, except_for):
+    def _require_ports(self, template):
         """An import can change a template that operations from an earlier import still use."""
         spec = self._spec(self.records.data[template])
         for op in self._other_ports(template, spec["inputs"], spec["outputs"]):
-            if op["name"] not in except_for:
-                raise Error(f"{op['name']!r} is no longer there, and the changed template "
-                            f"{template.removeprefix(TEMPLATE)!r} does not fit it. Remove it here first")
+            raise Error(f"The template {template.removeprefix(TEMPLATE)!r} changed, and does not fit {op['name']!r}, "
+                        "which this import does not bring. Import a version that has both, or remove "
+                        f"{op['name']!r} here first. Nothing was imported")
 
     @staticmethod
     def _parameters(argv, outputs, old):
@@ -1149,7 +1149,12 @@ class Study(Graph):
 
         Results, claims and maps keep their meaning, so a withdrawal there or
         here reaches everything that rests on it. Logs come along. Files stay
-        where they are. Import again after the other study changed.
+        where they are.
+
+        Import again after the other study changed. What was done here since stays. If the same
+        thing changed on both sides, nothing is imported. The report names results
+        that lost their operation (``released``), results of runs here that newer ones
+        replaced, and names where what was done here still counts.
         """
         return parts.bring(self, folder, prefix)
 
@@ -1595,11 +1600,10 @@ class Study(Graph):
                 "same_content": None if None in keys else keys[0] == keys[1]}
 
     def verify(self):
-        """Check stored digests and the presence of declared source files.
+        """Check stored copies, and say what this study does not hold.
 
-        ``complete`` is about these two. Lost logs and commands, programs that are
-        installed on the machine and proofs that cannot be checked again here are
-        listed on their own.
+        ``lacks`` has a line for every kind of gap that Praxic knows of. ``data_complete``
+        is only about stored bytes and declared files. The other fields name the items.
         """
         copies = self._stored_copies()
         sources, missing = {}, {}
@@ -1616,9 +1620,10 @@ class Study(Graph):
                 deleted.append(name)
             elif hash_file(path) != key:
                 damaged.append({"data": name, "copy": str(path)})
-        return {"intact": not damaged, "complete": not deleted and not missing,
-                "checked": len(copies) - len(deleted), "damaged": damaged, "deleted": deleted,
-                "sources": sources, "missing_sources": missing, **parts.gaps(self)}
+        report = {"intact": not damaged, "data_complete": not (deleted or missing or damaged),
+                  "checked": len(copies) - len(deleted), "damaged": damaged, "deleted": deleted,
+                  "sources": sources, "missing_sources": missing, **parts.gaps(self)}
+        return {"lacks": parts.lacks(report), **report}
 
     def _stored_copies(self):
         """{digest: what it is}, for all bytes that the results rest on."""

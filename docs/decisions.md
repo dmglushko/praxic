@@ -709,17 +709,33 @@ nothing new. Without names it copies the whole study. It keeps the promise
 - **`verify` says what is missing, in every study.** It works this out from the records,
   so it stays right after someone changes the part. Only what the records cannot show is written
   into `.praxic/part.json`: where the part came from, work that was unfinished there,
-  and copies that were damaged. `complete` still means stored bytes and
-  declared files. Lost logs and installed programs are listed next to it, because
-  almost every study uses some installed program.
+  and copies that were damaged.
+- **`lacks` covers every known gap, and `data_complete` only the data.** The field was called
+  `complete`, which readers took to mean that nothing is missing. Now one list has a
+  line for each kind of gap, so nobody has to know the other fields. The
+  exit code follows `data_complete`, because almost every study uses some installed
+  program and would always fail.
 - **Logs and failures belong to what is copied**, also by `import`. Their files are
   stored by digest in `.praxic/logs`, apart from `blobs`, so that `drop` cannot delete a log
   that happens to equal a result.
 - **The states in the part are compared with the original before it gets its name.** A
   file edited in the middle gives an error and no part.
-- **Importing again follows the other study when a result has another producer**, or none
-  any more. Before, a judgment taken back there kept supporting its claim here. What
-  somebody judged here stays.
+- **Every import records what it brought** (format 12), and a part takes that record along. The
+  next import compares it with both studies. If one side changed something, that
+  side counts. If both did, the import is refused as a whole. So a judgment taken back there no longer
+  supports its claim here, and what somebody judged here stays. Restoring a claim there also
+  restores it here, unless it was withdrawn here.
+- **Results of commands are not refused.** If both sides ran an operation, the import keeps
+  yours while it is up to date, unless they have a new one that is up to date too. Both runs stay stored, so
+  nothing is lost and a plan can still reuse the other one.
+- **Earlier runs that a plan would reuse come along**, in their order, so finished work does not
+  run again and the same repeat of a measurement is reused.
+- **A part is never written where it could change the original**: not into `.praxic`, where a declared
+  file is or is missing, or inside a Lean project. Links are followed first.
+
+We first told imported results from local ones by the label on their run. That was wrong for operations
+without a run, for failures, and for local work in a study that had itself been
+taken out of another. We rejected letting the newer side win, because it silently drops a judgment.
 
 We rejected `import --only RESULT`, because a part does the same and also serves a
 reviewer. We rejected a separate review format or an archive with a manifest, because every
@@ -903,9 +919,6 @@ Remove an entry when it is decided, and add a decision if it needs one.
   made for. A template could name its program and make that the default.
 - **Who confirmed** (2026-12-27). Confirming a claim without a judgment, after its
   program changed, leaves no name.
-- **Imported withdrawals stay** (2026-12-27). If a claim is restored in the original
-  study, importing again does not restore it here. Nothing records whether the
-  withdrawal came from there or was made here. Until then, call `praxic restore`.
 - **An error caught inside a larger edit** (2026-12-27). In Python, a failed step inside
   `with study.edit():` that you catch can leave half of its changes, and an identical
   retry of a refused cycle can then appear unchanged and slip through. Let the error

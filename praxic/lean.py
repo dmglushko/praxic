@@ -235,19 +235,56 @@ def exported(study, project):
 
 def project_files(study, project):
     """Files that a check reads besides the sources, which are inputs of each proof."""
-    return [name for name in (f"{MODULE}.lean", *_SETUP) if (_folder(study, project) / name).is_file()]
-
-
-def obstacle(study, op, project):
-    """Why a proof cannot be checked again here, or None. The sources are declared files."""
     folder = _folder(study, project)
-    if (folder / f"{MODULE}.lean").is_file():
+    found = [name for name in (f"{MODULE}.lean", *_SETUP) if (folder / name).is_file()]
+    # An export can import modules that no proof used when it was checked.
+    spec = _header(folder / f"{MODULE}.lean") if f"{MODULE}.lean" in found else None
+    todo = list(spec["imports"]) if spec else []
+    while todo:
+        path = os.path.join(*todo.pop().split(".")) + ".lean"
+        if path not in found and (folder / path).is_file():
+            found.append(path)
+            todo += _imports((folder / path).read_text())
+    return found
+
+
+def obstacle(study, op, facts, rendered):
+    """Why a proof cannot be checked again here at the moment, or None.
+
+    ``rendered`` remembers what was found out about each project. Whether the declared
+    sources are there is not looked at.
+    """
+    project = facts["project"]
+    folder = _folder(study, project)
+    path = folder / f"{MODULE}.lean"
+    inputs = study.inputs(op).values()
+    files = [study.root / r["path"] for r in inputs if r["path"] and r["path"].endswith(".lean")]
+    text = "\n".join(f.read_text() for f in files if f.is_file())
+    if not path.is_file():
+        return (f"{project}/{MODULE}.lean is missing. Write it again with praxic export"
+                if MODULE in _imports(text) else None)
+    if (spec := _header(path)) is None:
         return None
-    for row in study.inputs(op).values():
-        path = study.root / row["path"] if row["path"] else None
-        if path and path.is_relative_to(folder) and path.is_file() and MODULE in _imports(path.read_text()):
-            return f"{project}/{MODULE}.lean is missing. Write it again with praxic export"
-    return None
+    if project not in rendered:
+        try:
+            _render(study, spec, folder)
+            rendered[project] = None
+        except (Error, OSError) as exc:
+            rendered[project] = f"{project}/{MODULE}.lean cannot be written again. {exc}"
+    if rendered[project]:
+        return rendered[project]
+    if "export" in facts:
+        was = facts["export"]["names"]
+        lost = [alias for alias, source in was.items() if spec["names"].get(alias) != source
+                and re.search(rf"\b{re.escape(alias)}(_eq|_holds)?(?![\w'])", text)]
+    else:  # checked before exports were recorded
+        known = {n for source in spec["names"].values() for n in (source, _split(source)[0])}
+        made = {CHECKER, *facts["introduced"], *(r["name"] for r in inputs if study.producer(r["name"])
+                                                 and study.producer(r["name"])["kind"] == "lean")}
+        lost = [r["name"] for r in inputs if r["name"] not in known | made
+                and not (r["path"] or "").endswith(".lean")]
+    return (f"{project}/{MODULE}.lean no longer exports {', '.join(lost)} as it did for this proof. "
+            "Write it again with praxic export") if lost else None
 
 
 def packages(study, facts):
@@ -352,7 +389,8 @@ def check(study, folder, *, proves=None):
         raise Error(f"{', '.join(sorted(bad))} still contains sorry")
     theorems = [t for t in theorems if t["name"] not in unfinished]
     facts = {"lean": version, "project": _relative(study, folder),
-             "seconds": round(time.monotonic() - start, 3)}
+             "seconds": round(time.monotonic() - start, 3),
+             **({"export": {"names": spec["names"], "imports": spec["imports"]}} if spec else {})}
     with study.edit():
         if spec and _render(study, spec, folder) != (texts[MODULE].decode(), names):
             raise Error("Something that the proofs use changed during the check. Try again")

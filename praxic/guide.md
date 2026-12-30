@@ -158,8 +158,10 @@ Data names take precedence over template names.
 Use explicit data names to drop bytes or withdraw or restore data.
 
 - `praxic verify` checks distinct stored copies and says what the study does not
-  hold: missing sources, deleted bytes, lost logs, installed programs and proofs
-  that cannot be checked again here. Exit 1 only means that sources or bytes are missing or damaged.
+  hold. In JSON, `lacks` has one line for each kind of gap: missing sources, deleted
+  or damaged bytes, lost logs, installed programs, proofs that cannot be checked again here. It is empty
+  only if no gap is known. The other fields name the results concerned. `data_complete` and exit 0
+  only mean that all declared files and stored bytes are there and undamaged.
   `praxic check [NAMES...]` counts data names. Exit 0 means all are
   `current` or `assumed` (a claim without support). Exit 1 means at least
   one is missing, withdrawn, unsupported, waiting on inputs, out of date,
@@ -541,11 +543,12 @@ or judge things there. Your study stays as it is. Without names you get the whol
   has the bytes that the run used. Files from outside the study go under `outside/`.
 - An operation brings all its results. A proof brings everything that its `Praxic.lean` exports, since it
   does not compile without them. Then `praxic prove` works in the part too.
-- Installed programs are named, not copied. Libraries they load are unknown to Praxic.
+- If the program that Praxic started was installed on the machine, `verify` names it. It is not
+  copied. What it loads or starts itself is unknown to Praxic.
 - To bring a part into another study, use `praxic import /tmp/review checked`. Keep the
   folder, because the files stay there. For a newer version, extract to
   another folder and import that under the same prefix. Changes and withdrawals then reach what you
-  built on it.
+  built on it. See [Import a study](#import-a-study) for what happens to your own changes.
 
 In Python: `study.extract("/tmp/review", ["safe"])`.
 
@@ -571,7 +574,20 @@ ones. Keep both versions installed separately.
 
 ### Import a study
 
-`praxic import upstream base` copies the graph under `base/`, with logs and failures. Import again
-to propagate changes and withdrawals. Source files stay in place. To move
+`praxic import upstream base` copies the graph under `base/`, with logs, failures and earlier
+runs that can be reused. Import again to propagate changes and withdrawals. You can work under
+`base/` too. Praxic records what each import brought and compares:
+
+- What changed only there is updated here, and what changed only here stays. The report lists
+  yours under `kept_from_here`.
+- What changed on both sides is refused, for example two different judgments of a
+  claim. Nothing is imported then, and the message names it.
+- If you ran an imported operation yourself, your result stays while it is up to date, unless
+  they have a new one that is up to date too. If theirs replaces yours, it is listed
+  under `replaced_results`.
+- `released` lists results that lost the operation behind them, because it no longer
+  makes them there. `no_longer_there` lists names that are gone there. They stay here.
+
+Source files stay in place. To move
 the combined study, preserve paths such as `upstream/inputs/source.py`.
 The imported graph needs no second copy of `upstream/.praxic` for checks.

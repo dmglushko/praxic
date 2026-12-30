@@ -461,7 +461,7 @@ class PartsStandAlone(StudyCase):
 
         self.assertEqual((report["not_current"], report["missing_sources"], report["deleted"], report["missing_logs"]),
                          ({}, {}, [], []))
-        self.assertTrue(part.verify()["complete"])
+        self.assertTrue(part.verify()["data_complete"])
         self.assertTrue(part.check()["current"])
         self.assertEqual({n: (part.trace(n), part.show(n)["state"], part.show(n).get("run", {}).get("argv"))
                           for n in names}, answers)
@@ -487,7 +487,7 @@ class PartsStandAlone(StudyCase):
         (self.root / "matrix.txt").unlink()
         part, report = self.take("plot")
         for found in (report, part.verify()):
-            self.assertFalse(found["complete"])
+            self.assertFalse(found["data_complete"])
             self.assertTrue(found["deleted"])
             self.assertEqual(found["missing_sources"], {"matrix": "matrix.txt"})
             self.assertIn("plot", found["missing_logs"])

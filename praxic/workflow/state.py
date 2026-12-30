@@ -13,7 +13,7 @@ import json
 from contextlib import contextmanager
 from typing import NamedTuple
 
-from ..graph.records import VERSION
+from ..graph.records import POOLS_SINCE
 from ..store import Error
 
 
@@ -45,7 +45,7 @@ class State:
     @property
     def ready(self):
         """Studies of an earlier format have no tables for pools yet."""
-        return self.records.version == VERSION
+        return self.records.version >= POOLS_SINCE
 
     @contextmanager
     def _look(self):
