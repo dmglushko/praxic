@@ -111,10 +111,22 @@ limits on CPUs, memory and concurrent jobs per user.
   on the writer host where available. Check the service log and the
   named pool before restarting. Services can stop at logout or shutdown.
 - **Before switching versions**, finish all active batches and collect
-  reports with the submitting version. A study from before format 11 with an open pool
-  or an unread failure can be read, but refuses every change until then.
-  If that version is gone, verify that the pool has stopped, move its folder out of
-  `.praxic/batches` and remove `.praxic/active-pools.json` or `.praxic/unreported`.
+  reports with the submitting version. A study from before format 12 with an open
+  pool or an unread failure can be read, but refuses every change until then.
+  Format 11 keeps reservations in the database. Moving files cannot release
+  them. Use the submitting checkout to finish recovery. For formats 9 and 10
+  only, if that version is gone, verify that the pool has stopped, move its
+  folder out of `.praxic/batches` and remove `.praxic/active-pools.json` or
+  `.praxic/unreported`.
+- **Machine adapters are a prototype.** Workers need Linux, the same paths
+  and Praxic installation, and shared storage. Multiple nodes still require
+  Slurm steps. Try a [small study](../examples/machines/README.md) first.
+  Keep the adapter, its dependencies and the same machine environment while
+  jobs are open. Praxic checks the external Python file only. A never-started
+  job or a lost remote worker can keep a pool open even if the adapter reports
+  an end. Restore the matching adapter to poll or cancel. If that is impossible,
+  stop jobs directly, verify every worker stopped and use
+  `collect POOL --confirm-ended` on the submitting host.
 - **A pool that Praxic cannot read** holds up the work it contains, and
   `collect` without a name ends with an error after collecting the others. Wait or
   restore the files. Otherwise verify that it stopped and use
@@ -282,7 +294,7 @@ limits on CPUs, memory and concurrent jobs per user.
 - **No self-contained export** of a result or study with its evidence.
   Copy the study and any external files listed in `praxic --json verify`.
   Preserve relative paths, including sibling directories.
-- **Studies in formats 9 and 10** can be read. The first change makes them format 11,
+- **Studies in formats 9 to 11** can be read. The first change makes them format 12,
   which earlier versions refuse, so finish and collect their batches with the
   version that submitted them. Format 9 did not mark inline values, so a clone
   shares them, and repeating `use` with `-i n:=0` is refused. Use `-i n=OPERATION.n`

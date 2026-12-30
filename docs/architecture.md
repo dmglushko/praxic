@@ -15,7 +15,9 @@ promise to the other modules lives next to their code, along with their goals
 | `workflow/state.py` | What clients know about pools, in the tables of `study.db` |
 | `workflow/pools.py` | Decides whether each planned worker is alive, ended or unknown |
 | `workflow/failures.py` | Last collected failures and where their logs are |
-| `workflow/slurm.py` | Starts workers with `sbatch` and finds their jobs again |
+| `workflow/submission.py` | Sizes slots, writes launch scripts and records each request before submitting |
+| `workflow/machines.py` | Loads installed adapters and represents what the machine reported |
+| `workflow/slurm.py`, `workflow/delftblue.py` | Slurm commands and the default site's resource and refusal rules |
 | `lean.py`, `Inspect.lean` | Results into Lean, theorems into the graph |
 | `store.py` | Copies of bytes, named by SHA-256 |
 | `view.py`, `view.html` | The graph as a page |
@@ -26,7 +28,7 @@ promise to the other modules lives next to their code, along with their goals
 
 1. `study.py` puts what the researcher declares into the graph.
 2. `Study._plan` asks the graph what is up to date and finds what must run.
-3. `engine.py` runs these commands as a batch, here or through `slurm.py`.
+3. `engine.py` runs these commands as a batch, here or on allocations requested through a machine adapter.
 4. `batches.py` decides which batches to collect, and has `study.py` import the
    results of each into the graph, which then points to them.
 5. `cli.py` and `view.py` show what the graph says. `lean.py` uses it in proofs, and
@@ -126,7 +128,15 @@ reservation survives worker death until cleanup. Slurm controls placement
 across its jobs. Ranks can run outside the launcher's process group, so
 termination goes to the launcher first even when its runner dies.
 
-`run` is one worker in the calling process. `submit` starts workers in Slurm jobs.
+`run` is one worker in the calling process. `submit` starts workers through
+one adapter per pool. The default is Slurm with DelftBlue's task and memory
+options. External adapters come from a directory chosen by the caller.
+The pool row and manifest identify the machine so cancellation can still
+reach it with a damaged manifest and workers can poll without SQLite.
+Clients and polling workers check an external file's SHA-256 before executing
+its bytes. Status and archived reports need no adapter. The machine, pool and
+slot are execution facts. They do not enter a recipe.
+
 `collect` imports results into the database. Importing twice is harmless, and a
 late result does not replace one that fits the graph better. A poll reads
 one manifest and one listing of results per selected batch. The graph binds
@@ -142,14 +152,14 @@ Clients keep what they know about the pools in `study.db`, see `workflow/state.p
 
 | Table | What it holds |
 | --- | --- |
-| `pool` | Its owner or Slurm jobs, the last unclear request, final job states and which problems reached a caller |
+| `pool` | Its owner or machine and job IDs, the last unclear request, final job states and which problems reached a caller |
 | `batch` | The first batch and the additions of a pool, their operations and what was imported so far |
 | `reservation` | The one batch that holds an operation |
 | `failure` | The last collected failure of an operation |
 
 On the submitting host, a file lock in the study covers changes to the set of
 batches. Create the folder of a pool first, then its rows, and only then start a
-worker or call Slurm. A folder without rows is harmless. It is only a pool again
+worker or request a job. A folder without rows is harmless. It is only a pool again
 if someone names it in `collect`. The rows go away once the report is
 archived and all its problems were delivered. A collector
 interrupted between the archive rename and that change leaves a named archive, which
@@ -159,7 +169,7 @@ them after a queue check where available and an exclusive probe of the missing d
 No result or archive is synthesized. Workers never open the database.
 
 A submitter records its host, PID and start time before releasing the study lock.
-While it waits for Slurm, collectors may import results but cannot recover
+While it waits for a submission reply, collectors may import results but cannot recover
 IDs or archive that batch. Once that process is gone, any client here can take over.
 From another host nobody can tell, so only slots with known jobs count as clear there. A local launcher
 publishes the same facts in the manifest and the database,
@@ -182,7 +192,7 @@ into the report.
 The batch directory name in each run origin distinguishes successive
 runs of the same operation.
 
-For Slurm, the manifest holds a capacity per planned job, which fixes the slot count.
+For submitted work, the manifest holds a capacity per planned job, which fixes the slot count.
 Before registering, the worker claims `started-N` with a single `os.mkdir`.
 Only an existing marker proves a replay. Conflicting registrations
 prevent additions and count as a pool failure even if all outputs exist.
@@ -191,14 +201,15 @@ before its ID arrives. A fit uses cores times ranks,
 memory and GPUs per node, plus the node count. Submission, additions
 and dispatch use the same test. A local run has one measured capacity.
 
-Before each `sbatch` call the submitter saves the job name, its slot
+Before each allocation request the submitter saves the job name, its slot
 in the job ID list and the requested memory and cores per node. The reply
 replaces this request with the job ID in one step.
 After a crash, a request without a reply keeps the batch open. Later slots
 were certainly never submitted. Collection takes one
-queue snapshot for all selected batches before moving any of them and
-consults accounting for unresolved names and known IDs missing from the
-queue. Array elements and heterogeneous components share the parent ID.
+queue snapshot per machine and adapter digest before moving any selected batch.
+An ID on one machine says nothing about another. Slurm also consults
+accounting for unresolved names and known IDs missing from the queue.
+Array elements and heterogeneous components share the parent ID.
 A definite refusal keeps its request and diagnostic,
 ending that slot and those never attempted. Earlier jobs keep their IDs.
 Once this is settled, a client writes the IDs and final job states
@@ -207,7 +218,10 @@ and cannot read the database.
 
 Status, controls, collection and waiting workers use the same test for
 each slot. An identified worker exit, a verified local process exit, a
-terminal job state or explicit confirmation can end it. An active queue
+terminal state from the built-in adapter or explicit confirmation can end it.
+For external adapters, an end report without an independently observed
+worker exit cannot release a slot. Even an apparent refusal keeps the
+request until recovery or confirmation. An active queue
 entry or local process wins even after a previous worker signed off.
 Nonterminal accounting also keeps the pool alive, but cannot establish
 spare capacity and can be overridden after independent verification while the queue answers.

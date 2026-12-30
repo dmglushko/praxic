@@ -291,6 +291,41 @@ field. Missing or stale contents give an error without switching sources.
 If both can be exported, `prove` stops before rewriting the file and prints
 both commands. Export once with your choice, then run `prove` again.
 
+## Try another machine (prototype)
+
+Choose one machine per pool with `praxic submit result --machine lab` or
+`study.submit("result", machine="lab")`. The built-in default is `slurm`.
+For `lab`, install a trusted `lab.py` in `~/.config/praxic/machines` or
+the absolute directory in `PRAXIC_MACHINES`. Every study can use that file.
+This example requests memory per node and exclusive access on a Slurm site.
+
+```python
+from praxic.workflow.slurm import Slurm
+
+class Adapter(Slurm):
+    def resources(self, size, extra):
+        return [*super().resources(size, extra), "--exclusive"]
+```
+
+Check `praxic submit result --machine lab --dry-run` first. For another
+scheduler, implement `command`, `poll` and `cancel` on
+`praxic.workflow.machines.Machine`. The default submission reads one job ID
+from stdout. See the [complete workstation example and trial](../examples/machines/README.md).
+Multiple nodes still need Slurm steps. All workers must see the same paths.
+
+Keep the adapter and its environment installed until the pool ends. Adapter
+code runs with your permissions, including during preview. `collect`, `add`
+and `cancel` use the recorded machine and check the external file's digest.
+`show RESULT` gives the original machine, pool and zero-based slot. Use that
+index in `collect POOL`'s `job_ids` to find the ticket. An adapter change
+alone leaves results current. Declare machine-sensitive inputs explicitly.
+
+After a lost reply Praxic searches by exact request name. An ambiguous
+match keeps the work reserved. An external adapter reporting a refusal or
+a job end cannot release work by itself. A worker exit or your independent
+confirmation may be needed. Check every job and worker before using
+`collect POOL --confirm-ended`. Never rerun a launch script to recover a job.
+
 ## Slurm
 
 ```bash

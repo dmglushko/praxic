@@ -1,5 +1,15 @@
 # What agents found using Praxic
 
+## Machine adapter trial, 30 December 2026
+
+The implementation agent ran two disposable studies through one workstation
+adapter. A missing submission reply was recovered from a process receipt
+after the worker finished. A false end report before startup left the work
+reserved and the delayed worker's result was collected. Two live tickets
+for one uncertain name showed why cancellation needs an identified job.
+Praxic now marks the pool cancelled without signalling either candidate.
+The trial used Linux processes and Slurm stand-ins only.
+
 ## Graph access, 29 December 2026
 
 An audit found that listing a GPU study took 2,445 lines. On a read-only

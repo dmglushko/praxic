@@ -415,6 +415,8 @@ Format 11 (2026-12-30) adds the [state of the pools](../praxic/workflow/decision
 Formats 9 and 10 can be read, and the first change upgrades them. A study with
 open pools or unread failures of an earlier version refuses that change, because
 only the version that wrote them can read them.
+The [machine adapter prototype](#r65-prototype-machine-adapters-2026-12-30)
+extends this rule to reading format 11 and writing format 12.
 
 ## R37. Leave bare names free for a program's directories (2026-12-28)
 
@@ -691,6 +693,20 @@ The researcher found some planned promises too small and not general.
 
 Look at the wording again once each has been built or tried.
 
+## R65. Prototype machine adapters (2026-12-30)
+
+Let one installed Python file request workers, read tickets, poll jobs and
+cancel them for any study. Keep resource checks, single starts, recovery and
+release in Praxic. Presets alone cannot start workers on the workstation
+we tried. Giving a plugin the whole pool would make every site implement
+the same safeguards. The Slurm default uses DelftBlue's policy.
+
+Save the adapter name and, for user files, the source digest as run facts.
+Study format 12 keeps the identity even if the pool folder vanishes. Batch
+format 9 tells workers how to launch ranks. Finish active pools and collect
+unread reports before switching. Revisit after a second real scheduler,
+especially which evidence of a refusal or job end to trust.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
@@ -709,16 +725,16 @@ Remove an entry when it is decided, and add a decision if it needs one.
   only failed files and results about to lose their names, and what cleans up the
   storage? Until then, choose a new operation name as well as new output names to keep
   both sets of results, and mirror diagnostics to stderr.
-- **Settings for one machine** (2026-12-30). The general Slurm request did not
-  work on DelftBlue at first: the site wanted a task count and refused memory
-  per node. The researcher wants anyone to be able to adapt Praxic to their own
-  machine, with presets or plugins, instead of one Slurm solution for all sites.
-  The researcher explained that saved settings are the smaller part. Someone whose
-  machine Praxic does not support should be able to write their own adapter for it.
-  The planned promise is now `machine-adapters`. How to do it is very uncertain, so
-  a working prototype comes first. Decide what an adapter can replace, and where it
-  lives so that several studies can use it. Until then pass the site's
-  options on each `submit`, with `--extra` for the ones Praxic does not know.
+- **Trust in machine adapters** (2026-12-30). The researcher wants to adapt
+  submission and job checks across studies. DelftBlue required task counts and
+  refused memory per node. The [prototype](#r65-prototype-machine-adapters-2026-12-30)
+  handles that and a workstation without a queue. Only stand-ins have tested
+  the new boundary. Should sites be able to certify a refusal or an end without
+  a worker exit? Should the study keep the adapter source, and should adapters
+  also choose multi-node launchers? Try another real site before making
+  `machine-adapters` current. Meanwhile retain the installed file, use
+  [a disposable study](../examples/machines/README.md), and verify stalled
+  jobs independently before confirming an end.
 - **CPU time and elapsed time** (2026-12-30). One comparison used a
   second of CPU time in a minute on a busy core. Reserved cores times
   elapsed time measures allocation. Measuring work across child processes
