@@ -255,8 +255,8 @@ limits on CPUs, memory and concurrent jobs per user.
 ## The record
 
 - **Nonfinite numbers in a sweep** cannot be JSON numbers. Praxic warns
-  and shows them as missing. Use `praxic read RESULT` for the original
-  data. To retain all digits when reading JSON in Python, use
+  and shows them as missing in the table. The stored result keeps them.
+  Use `praxic read RESULT` for the original data. To retain all digits when reading JSON in Python, use
   `json.loads(text, parse_float=Decimal)` with `Decimal` from `decimal`.
 - **Failures collected before format 11** no longer show up in `check` or `list`.
   Read the reports under `.praxic/history`. A new attempt is recorded again.

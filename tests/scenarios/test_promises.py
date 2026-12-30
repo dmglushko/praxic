@@ -7,6 +7,8 @@ from pathlib import Path
 from unittest import mock
 
 from tests.helpers import StudyCase
+from praxic import Text
+from praxic.workflow import engine
 from tests.workflow.helpers import SlurmCase
 
 ROD = Path(__file__).resolve().parents[2] / "examples" / "rod"
@@ -133,6 +135,60 @@ class NoSilentFailure(SlurmCase):
         self.assertFalse(report["succeeded"])
         self.assertEqual(self.study.collect(batch)[batch]["failed"], report["failed"])
         self.assertEqual((self.state("o1"), self.state("plot")), ("failed", "blocked"))
+
+
+class DoubtsAreShown(SlurmCase):
+    """doubts-are-shown"""
+
+    def test_a_reused_gpu_result_from_another_partition(self):
+        self.commands("echo {n:value} > {o}", 2, gpus=1)
+        s = self.study
+        with mock.patch.dict(os.environ, SLURM_JOB_PARTITION="gpu-a"):
+            self.finish(s.submit("o0", partition="gpu-a")["batch"])
+        self.finish(s.submit("o1")["batch"])  # on the default partition, which nobody recorded
+        for name, where in (("o0", "gpu-a"), ("o1", "unknown")):
+            warning, = s.submit(name, partition="gpu-b")["warnings"]
+            self.assertIn(name, warning)
+            self.assertIn(where, warning)
+        self.assertNotIn("warnings", s.submit("o0", partition="gpu-a"))
+        self.upper("o0", "plot")  # only its input was measured elsewhere
+        self.assertNotIn("warnings", s.submit("plot", partition="gpu-b"))
+
+    def test_progress_seen_from_another_host(self):
+        self.commands("echo ok > {o}", 1)
+        self.start("run", "w0", "--idle-seconds", "55")
+        s = self.study
+        self.wait_for(lambda: any((p / "results/0").exists() for p in s.batches.active()))
+        pool, = s.status()["pools"]
+        self.assertNotIn("may lag", str(s.status().get("warnings")))
+        with mock.patch.object(engine.platform, "node", return_value="login-node"):
+            self.assertRegex(str(s.status()["warnings"]), f"{pool} may lag")
+        s.close_pool(pool)
+
+    def test_a_job_whose_end_is_unknown(self):
+        self.commands("echo {n:value} > {o}", 2)
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "")
+        s = self.study
+        pool = s.submit("o0")["pool"]
+        self.assertRegex(str(s.collect(pool)[pool]["warnings"]), f"unknown.*{pool}")
+        self.assertNotIn("warnings", s.run("o1"))
+        self.script("squeue", "exit 1")
+        report = s.collect(pool, confirm_ended=True)[pool]
+        self.assertIn("could not be checked", str(report["warnings"]))
+
+    def test_a_result_that_is_meant_to_be_infinite(self):
+        s = self.study
+        s.template("limit", "cp {x:path} {o}", outputs=["o"])
+        s.use("limit", inputs={"x": Text('{"v": Infinity}')}, outputs={"o": "bound"})
+        s.run()
+        table = s.table("limit", fields=["o:/v"])
+        self.assertIsNone(table["rows"][0]["o:/v"])
+        warning, = table["warnings"]
+        self.assertIn("bound", warning)
+        self.assertIn("Infinity", warning)
+        self.assertEqual(s.read("bound"), b'{"v": Infinity}')
+        self.assertEqual(self.state("bound"), "current")
 
 
 class ProofsShowTheirBasis(StudyCase):

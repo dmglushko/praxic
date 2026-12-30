@@ -455,3 +455,30 @@ new attempt.
 
 A poll that imports something now changes the database, so other open clients
 read the graph again. Look at this again if that becomes slow in large studies.
+
+## R60. Fewer workflow promises, and pools are one method (2026-12-30)
+
+The user wanted fewer promises that say more about what an agent can do and less
+about how. They approved merging these:
+
+- `contained-failure` into `dependency-order`.
+- `add-while-running` and `mixed-worker-sizes` into `worker-pool`.
+- `run-logs` and `results-and-status` into `inspect-runs`.
+- `cancel-and-preserve` and `worker-failover` into `finished-work-survives`.
+- `proven-end` into `queued-once`.
+- `parallel-within-resources` and `concurrent-batches` into `parallel-work`.
+
+`worker-pool` stays named as one method, because another way of running work may
+be added later. The other promises should hold for any method.
+
+These are now decisions that an agent may change. The behavior is the same:
+
+- A pool stays open for the idle time you chose, zero by default, and then closes
+  for all workers.
+- An operation whose workers keep vanishing is reported as failed after three losses.
+- If a silent worker was still alive, an operation may run twice, but only one
+  result counts.
+- Confirming the end works without Slurm, unless Praxic sees a worker still running.
+
+We rejected replacing the promises with a few broad ones, because nobody could
+check them. Look at this again when a second method of running work is added.

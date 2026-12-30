@@ -584,8 +584,8 @@ what is current and why. We do not promise how they talk. `mid-batch-reuse`
 did, because it described how the planner hands known results to a worker, so it
 is gone. What it gave a researcher is part of `no-repeated-work`, which keeps its test.
 
-`add-while-running` stays with the workflow manager, because a researcher uses it
-directly on a pool. We also dropped the idea of a promise that research goes on
+`add-while-running` (now part of `worker-pool`) stays with the workflow manager,
+because a researcher uses it directly on a pool. We also dropped the idea of a promise that research goes on
 without anybody present. The new one covers it. Look at this again when we design
 how a study continues by itself.
 
@@ -619,11 +619,38 @@ these changes.
 The workflow goal no longer says that planning knows nothing about execution, as
 R58 decided. Look at this again when `safe-together` is designed.
 
+## R61. Warnings are about answers that look fine but may not be (2026-12-30)
+
+The user asked for a promise about the warnings we have, and then to extend it. A
+failure is already covered by `no-silent-failure`. What was missing is an answer
+that Praxic itself has a reason to doubt, now `doubts-are-shown`. It lists the
+cases, so each has a test and a new kind of warning means a new case.
+
+It also limits warnings to what was asked for. Agents complained several times
+about GPU warnings for distant inputs.
+
+`losses-are-shown` is planned. It was deferred because study scripts often declare
+an operation again on purpose. The two cases differ in the output names: say nothing
+if they stay the same, and name the results that would lose theirs. How to show this
+before the change is open. Until then, choose a new operation name as well as new
+output names to keep both sets of results.
+
+We rejected a general promise to warn about problems, because nobody could check it.
+Warnings about runs that contradict a claim stay deferred.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
+- **Settings for one machine** (2026-12-30). The general Slurm request did not
+  work on DelftBlue at first: the site wanted a task count and refused memory
+  per node. The researcher wants anyone to be able to adapt Praxic to their own
+  machine, with presets or plugins, instead of one Slurm solution for all sites.
+  The planned workflow promise `machine-presets` only says that it is possible.
+  Decide whether settings are enough or a site can also supply code, and where a
+  preset lives so that several studies can use it. Until then pass the site's
+  options on each `submit`, with `--extra` for the ones Praxic does not know.
 - **CPU time and elapsed time** (2026-12-30). One comparison used a
   second of CPU time in a minute on a busy core. Reserved cores times
   elapsed time measures allocation. Measuring work across child processes
@@ -685,12 +712,10 @@ Remove an entry when it is decided, and add a decision if it needs one.
   known only after a run, but later operations need their names before. A
   separate run just to discover them would be waste. Until then declare
   outputs, as in [R1](#r1-declare-inputs-and-outputs-do-not-discover-them-2026-12-24).
-- **Replacing an operation with results** (2026-12-28). Should Praxic warn
-  when a declaration replaces an operation that has results? Reusing
-  `--name` with a different template and outputs removed the old output
-  names in a probe. Repeating declarations is also how study scripts make
-  intentional changes. Until we can distinguish the cases, choose a new
-  operation name as well as new output names to keep both sets of results.
+- **Infinity and NaN in tables** (2026-12-30). The user worries about scripts that
+  give these values on purpose. The stored result keeps them and stays current, but
+  a table made with `--field` shows them as missing, with a warning, because JSON has
+  no such numbers. Text and CSV could show them. Until then use `praxic read RESULT`.
 - **Run notes, proposal only** (2026-12-28). A later prediction added to a
   shared file put 38 earlier GPU results out of date. For now freeze one
   copy per study. Should a researcher also be able to attach a note to a

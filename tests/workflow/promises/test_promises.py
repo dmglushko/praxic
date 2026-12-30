@@ -49,7 +49,7 @@ class WorkerPool(EngineCase):
 
 
 class ParallelWithinResources(EngineCase):
-    """parallel-within-resources"""
+    """parallel-work, inside one worker"""
 
     def test_runs_in_parallel_within_the_cores(self):
         self.commands("date +%s%N > {o}; sleep 0.4; date +%s%N >> {o}", 4)
@@ -77,7 +77,7 @@ class ParallelWithinResources(EngineCase):
 
 
 class RunLogs(EngineCase):
-    """run-logs"""
+    """inspect-runs"""
 
     def test_successful_run_records_execution_details(self):
         s = self.study
@@ -102,7 +102,7 @@ class RunLogs(EngineCase):
 
 
 class ResultsStatusAndCancel(SlurmCase):
-    """results-and-status and cancel-and-preserve"""
+    """inspect-runs and finished-work-survives"""
 
     def test_status_collect_and_cancel_preserve_finished_results(self):
         self.commands("test {n:value} = 0 || sleep 30; echo done > {o}", 2)
@@ -186,7 +186,7 @@ class ResultsStatusAndCancel(SlurmCase):
 
 
 class WorkerFailover(EngineCase):
-    """worker-failover"""
+    """finished-work-survives"""
 
     def test_another_worker_takes_over_from_a_killed_one(self):
         flag = self.root / "flag"
@@ -351,7 +351,7 @@ fi""")
 
 
 class ProvenEnd(SlurmCase):
-    """proven-end"""
+    """queued-once, when the end of earlier work is unknown"""
 
     def silent(self):
         """The scheduler accepted a job and then forgot it. No worker was ever seen."""
@@ -434,7 +434,7 @@ class ProvenEnd(SlurmCase):
 
 
 class ConcurrentBatches(SlurmCase):
-    """concurrent-batches"""
+    """parallel-work, requested separately"""
 
     def test_independent_batches_run_and_collect_without_interfering(self):
         self.commands("echo {n:value} > {o}", 2)
@@ -448,7 +448,7 @@ class ConcurrentBatches(SlurmCase):
 
 
 class ContainedAndReportedFailure(EngineCase):
-    """contained-failure, and no-silent-failure of the project"""
+    """dependency-order after a failure, and no-silent-failure of the project"""
 
     def test_failure_blocks_only_what_needs_it_and_persists_report(self):
         self.solver(threads=(4,))
@@ -506,7 +506,7 @@ class ContainedAndReportedFailure(EngineCase):
 
 
 class AddWhileRunning(SlurmCase):
-    """add-while-running, and the idle time and closing of worker-pool"""
+    """worker-pool, with work added while it runs"""
 
     def stop(self, pool):
         if pool in self.study.status()["running"]:
@@ -614,7 +614,7 @@ class AddWhileRunning(SlurmCase):
 
 
 class MixedWorkerSizes(MixedCase):
-    """mixed-worker-sizes"""
+    """worker-pool, with workers of different sizes"""
 
     def test_cpu_and_gpu_jobs_share_one_workflow(self):
         self.chain()

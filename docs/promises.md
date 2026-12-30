@@ -39,6 +39,12 @@ error and the log of each failure, and those reports are not lost when a batch
 ends. One answer tells me whether everything in a pool succeeded, including work
 added later.
 
+**doubts-are-shown**: If Praxic knows a reason to doubt an answer it gives me, the
+answer says so and names what is affected. This includes a reused GPU result from a
+different or unknown partition than the one I asked for, progress that may be out of
+date, a job whose end is unknown, and values that a table cannot show. Such doubts
+are only raised about what I asked for.
+
 **proofs-show-their-basis**: I can use results in Lean, and see which results,
 lemmas and axioms a proof used without listing them.
 
@@ -60,6 +66,9 @@ longer current.
 **safe-together**: Several agents can work on one study from different machines
 without damaging it or losing each other's work. A change that cannot be made
 safely now is refused before anything is written, and says why.
+
+**losses-are-shown**: If a change would make existing results lose their names, I
+see which ones before it happens.
 
 **independent-review**: I can give a reviewer a small copy of selected results
 with the evidence behind them. They can check it without my study, and it says

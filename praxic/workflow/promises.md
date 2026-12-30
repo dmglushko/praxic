@@ -3,82 +3,56 @@
 Why this module exists is in [its goal](goal.md).
 
 Serves: `current-means-current`, `no-repeated-work`, `run-anywhere`,
-`supported-environments`, `no-silent-failure`, and the planned
+`supported-environments`, `no-silent-failure`, `doubts-are-shown`, and the planned
 `build-on-unfinished-work`, `safe-together` and `results-choose-next-steps`.
 
 ## Current
 
-### Operations
+### Running operations
 
-**dependency-order**: Operations in a batch can depend on outputs of earlier
-operations in the same batch. An operation starts only after all of its
-upstream inputs are ready.
+**dependency-order**: Operations can depend on outputs of earlier operations in
+the same batch. Each starts only once its inputs are ready. If one fails, only
+what needs its output is blocked, and independent operations still run.
 
-### Execution and resources
+**parallel-work**: Independent operations can run at the same time when resources
+allow, whether you requested them together or separately. They never reserve more
+cores, memory or GPUs than their worker has, and each is stopped at its time limit.
 
-**worker-pool**: You can start a local worker or one or more Slurm jobs. Each
-worker keeps taking ready operations that fit its free resources, so work does
-not wait in the queue one operation at a time. When all accepted work is
-finished, the pool stays open for the idle time you chose, zero by default, and
-then closes for all workers. You can also close it yourself, which stops
-additions and lets accepted work finish.
+### Worker pools
 
-**add-while-running**: While a worker pool is open, you can add operations that
-fit its workers, and the same workers run them without another job submission.
-You can correct and rerun a collected operation while others continue.
+A pool is one method of running work. Others can be added beside it.
 
-**mixed-worker-sizes**: One Slurm submission can combine workers of different
-sizes, such as CPU and GPU jobs, so different kinds of operations share one
-workflow. If no single worker could run an operation, the request is refused
-before any job is queued and says what is missing.
+**worker-pool**: You can keep a local worker or one or more Slurm jobs open and
+give them more work while they run, including corrected operations, without
+queueing again. One pool can mix workers of different sizes, such as CPU and GPU
+jobs. If no worker could run an operation, it is refused before any job is queued,
+and you see what is missing. You can close a pool, which lets accepted work finish.
 
-**parallel-within-resources**: Independent operations run in parallel when
-resources allow. Operations running together never reserve more cores, memory
-or GPUs than their worker has; each worker assigns its cores and GPUs
-exclusively, so its operations do not collide on them, and an operation is
-stopped at its time limit.
+### Seeing what happens
 
-### Results, status and control
+**inspect-runs**: You can see what is queued, running, finished, failed or
+blocked, and collect finished results before the rest ends. Every run that
+finishes has its logs and execution details, such as exit status, timing, resource
+usage and where it ran. Before submitting to Slurm, you can see exactly which jobs
+would be requested.
 
-**run-logs**: Every run that finishes returns its logs and execution details
-(such as exit status, timing, resource usage and where it ran) so the rest of
-Praxic can record and audit what happened.
+### When things go wrong
 
-**results-and-status**: While a batch is running, you can inspect what is
-queued, running, finished, failed or blocked, and collect finished results
-without waiting for the rest of the batch to end. Before submitting to Slurm,
-you can see exactly which jobs would be requested.
-
-**cancel-and-preserve**: You can cancel an active run or batch to stop its
-jobs. After a cancellation or a crash of a worker or launcher, results that
-already finished stay intact so they can still be collected.
-
-### Safety and failure handling
-
-**worker-failover**: If a worker dies or is preempted while other workers are
-still running, another worker that fits takes over its unfinished operations
-without restarting the whole batch. If a silent worker was still alive, the
-operation may run twice, but only one result counts. An operation whose workers
-keep vanishing is reported as failed after a bounded number of attempts.
+**finished-work-survives**: You can cancel an active run or batch. After that, or
+after a crash of a worker or launcher, results that already finished can still be
+collected. If a worker is lost, remaining workers that fit take over its unfinished
+operations.
 
 **queued-once**: The same operation is never submitted twice at the same time,
 even across concurrent callers or when a submission reply is lost. This holds
-while all changes to a study come from one host at a time.
-
-**proven-end**: A worker pool counts as ended only with evidence that its workers
-stopped. If Praxic cannot tell, it says what is missing and how to resolve it,
-and other work you name can continue meanwhile. You can release the pool by
-confirming that its workers stopped, even if Slurm cannot be reached, unless
-Praxic sees one still running.
-
-**concurrent-batches**: Multiple independent batches for different operations
-can be submitted, run and collected at the same time on the same study without
-interfering with each other.
-
-**contained-failure**: A failed operation blocks only what needs its output;
-independent operations still run.
+while all changes to a study come from one host at a time. If Praxic cannot tell
+whether earlier work ended, it says what is missing, you can confirm the end
+yourself, and other work you name can continue meanwhile.
 
 ## Planned
+
+**machine-presets**: You can adapt Praxic to a specific machine or cluster, save
+that as a preset and use it in any study.
 
 **failure-files**: You can name files to keep when a command fails. They are
 returned with the failure and never count as results.
