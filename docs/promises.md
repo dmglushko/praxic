@@ -108,6 +108,7 @@ fails instead of silently succeeding. This is not the default.
 
 ### Views, safety, and review
 
-**nothing-disappears**: Everything my runs produced stays findable until I choose to
-remove it, including results that were replaced and files left by failed runs. Those
-never count as current results.
+**nothing-disappears**: Every run stays findable with its record and logs until I
+remove it, including failed runs and results that were replaced. The files they left
+stay too, up to a size limit I can set, and I see which ones were dropped. None of
+them ever count as current results.
