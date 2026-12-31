@@ -30,6 +30,7 @@ import re
 import secrets
 import sqlite3
 import time
+from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager, suppress
 from pathlib import Path
 
@@ -160,7 +161,8 @@ _QUIET = re.compile(r"\s*(?:INSERT OR REPLACE INTO claim|DELETE FROM claim|"
 _KNOWN = re.compile(r"\s*(?:INSERT INTO|INSERT OR REPLACE INTO|UPDATE|DELETE FROM)\s+(?:data|operation|rule)\b")
 # Others would get another result from these.
 _UNSURE = re.compile(r"\b(?:random|randomblob|last_insert_rowid|changes|total_changes|date|time|datetime|julianday|"
-                     r"strftime|unixepoch|timediff)\s*\(|\bcurrent_(?:date|time|timestamp)\b", re.IGNORECASE)
+                     r"strftime|unixepoch|timediff)[\"\]`]?(?:\s|/\*.*?\*/|--[^\n]*\n)*\(|"
+                     r"\bcurrent_(?:date|time|timestamp)\b", re.IGNORECASE | re.DOTALL)
 # After this statement, copies that a plan counts on can be gone.
 _REMOVES = re.compile(r"\s*UPDATE claim\b")
 
@@ -212,6 +214,12 @@ class _Memory(sqlite3.Connection):
         finally:
             super().execute("PRAGMA query_only = ON")
 
+    def leave(self):
+        """End whatever was going on, without saving it."""
+        super().execute("PRAGMA query_only = ON")
+        if self.in_transaction:
+            super().execute("ROLLBACK")
+
 
 class NeedsClaim(Exception):
     """This process only looks at pools, and found something to change."""
@@ -234,6 +242,7 @@ class Records:
         self._depth = 0  # of blocks that look at one state
         self._calls = 0  # of public methods, one inside another
         self._loaded = False  # whether the records below are those of the database
+        self._unsure = False  # whether an interrupt may have left the database between two states
         self._number = None  # of the last change in the database. None for a study in an older format
         self.last = None  # its id
         self._copied = 0, 0  # number and size of the newest full copy we know
@@ -307,7 +316,11 @@ class Records:
             if data := self.files.read_copy(number, key, path):
                 change = self.files.read(number)
                 if change and change["id"] == key:
-                    self._replace(data)
+                    try:
+                        self._replace(data)
+                    except (sqlite3.Error, MemoryError):
+                        self.files.ignore_copy(path)
+                        continue
                     self._number, self.last, self._copied = number, key, (number, len(data))
                     self._replay = 0
                     self._check_version()
@@ -428,10 +441,14 @@ class Records:
     def refresh(self, *, now=False):
         """Take in what another process wrote. Not during a look, unless it asks for it with ``now``."""
         if (now or not self._depth) and not self.db.in_transaction:
-            self._look_again()
-            self._catch_up()
-            if not self._loaded:
-                self._load()
+            with self._interruptible():
+                if self._unsure:
+                    self._open()
+                    self._unsure = False
+                self._look_again()
+                self._catch_up()
+                if not self._loaded:
+                    self._load()
 
     def overtaken(self):
         """Whether someone changed the study since the state that we look at."""
@@ -442,11 +459,12 @@ class Records:
     def looking(self):
         """See one state of the graph in the whole block. Only ``edit`` can move on to a newer one."""
         self.refresh()
-        self._depth += 1
+        depth = self._depth
         try:
+            self._depth = depth + 1
             yield
         finally:
-            self._depth -= 1
+            self._depth = depth
 
     # Change -----------------------------------------------------------------
 
@@ -475,6 +493,26 @@ class Records:
             return
         if self.read_only:
             raise Error("This study was opened read-only")
+        if self.only_look and self._number is None and not pretend:
+            raise NeedsClaim  # This change makes the study current, and nobody does that by looking.
+        with self._interruptible(), self._outermost(ask, claiming, pretend, unclaimed):
+            yield
+
+    @contextmanager
+    def _interruptible(self):
+        """An interrupt can come between any two steps, so what is in memory proves nothing after it."""
+        try:
+            yield
+        except BaseException as exc:
+            if not isinstance(exc, Exception):
+                self._unsure, self.only_look = True, False
+                self.db.leave()
+                self.files.let_go()
+            raise
+
+    @contextmanager
+    def _outermost(self, ask, claiming, pretend, unclaimed):
+        db = self.db
         with ExitStack() as turn:
             self._begin(turn, ask=self._attempt > 1 if self._attempt else ask, claiming=claiming, pretend=pretend)
             saved, problem = None, None
@@ -576,9 +614,10 @@ class Records:
                 return work()
         if self._number is None:
             # A call that is refused or changes nothing leaves a study in its older format.
+            wrote = None
             with suppress(sqlite3.OperationalError), edit(pretend=True):
                 result, wrote = work(), len(self.db.written)
-            if self._loaded and not wrote:
+            if self._loaded and wrote == 0:
                 return result
         try:
             while True:
@@ -869,6 +908,13 @@ def on_latest(method):
     return method
 
 
+def _again(value):
+    """An argument that can be read once, such as a generator, as a list. A call may have to read it again."""
+    if type(value) is dict:
+        return {k: list(v) if isinstance(v, Iterator) else v for k, v in value.items()}
+    return list(value) if isinstance(value, Iterator) else value
+
+
 def _copy(value):
     if isinstance(value, dict):
         return {k: _copy(v) for k, v in value.items()}
@@ -883,9 +929,10 @@ def consistent(cls):
             records = self.records
             if records._calls:
                 return method(self, *args, **options)
-            with records.looking():
-                records._calls += 1
+            with records._interruptible(), records.looking():
                 try:
+                    records._calls = 1
+                    args, options = [_again(v) for v in args], {k: _again(v) for k, v in options.items()}
                     while True:
                         try:
                             return _copy(method(self, *args, **options))
@@ -896,7 +943,7 @@ def consistent(cls):
                                 raise
                             records.refresh(now=True)
                 finally:
-                    records._calls -= 1
+                    records._calls = 0
         return look
 
     for name, method in list(vars(cls).items()):

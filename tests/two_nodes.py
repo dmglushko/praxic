@@ -3,18 +3,25 @@
 The other tests simulate machines on one computer. They cannot show how a network
 filesystem behaves between nodes. Run this from a checkout of Praxic, once per node and at about
 the same time, as one user. The directory must be new or empty, on the filesystem that will hold
-your studies. With Slurm:
+your studies, and a different one each time. On a cluster, both of these runs are needed, because login
+nodes often mount the filesystem in another way than compute nodes, and agents work on both.
 
-    srun -N2 --ntasks-per-node=1 python3 -B -m tests.two_nodes /shared/new-directory
+1. Two compute nodes:
 
-Without Slurm, start this on every machine, with numbers from 0:
+    srun -N2 --ntasks-per-node=1 python3 -B -m tests.two_nodes /shared/new-directory-1
 
-    python3 -B -m tests.two_nodes /shared/new-directory --rank 0 --of 2
+2. A login node and a compute node. Start the first line on the login node, and the second one in another
+   terminal while the first one waits:
+
+    python3 -B -m tests.two_nodes /shared/new-directory-2 --rank 0 --of 2
+    srun -N1 -n1 python3 -B -m tests.two_nodes /shared/new-directory-2 --rank 1 --of 2
+
+Without Slurm, start it on every machine like the login node, with numbers from 0.
 
 It takes a few minutes, writes only into that directory, and in the end says how to delete it. It
 submits nothing: small replacements for the Slurm commands are the only ones that it can find.
-Exit codes: 0 if everything held, 1 if something failed, 2 if in some check the machines hardly met,
-so it showed nothing. The checks are:
+It stops at the first thing that fails. Exit codes: 0 if everything held, 1 if something failed, 2 if in
+some check the machines hardly met, so it showed nothing. The checks are:
 
  1. links     Of all machines that link the same name, exactly one succeeds. Praxic relies on this.
               All of them looked for the name before, so they may remember that it was free.
@@ -53,7 +60,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import nullcontext, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 from unittest import mock
 
@@ -95,7 +102,7 @@ NEEDED = "sh", "sleep"  # besides Python, everything that this test runs
 class Node:
     def __init__(self, directory, rank, of, simulate):
         self.directory, self.rank, self.of, self.simulate = directory, rank, of, simulate
-        self.failed, self.unclear, self.children = [], [], []
+        self.unclear, self.children = [], []
         self.locking = False  # whether lockf works between machines
         self.go = directory / "go"  # what pretended jobs wait for
 
@@ -141,6 +148,37 @@ class Node:
                                 "met. Use more --rounds")
         return f"took turns {changes} times"
 
+    @contextmanager
+    def at_once(self, name, statement):
+        """Whoever is about to save the first change with this statement waits for the others, so all try at once.
+
+        Yields a list that is not empty afterwards if all of them tried to save it under the same number.
+        """
+        add, tried, same = Changes.add, [], []
+
+        def wait(files, number, change, **options):
+            if not tried and any(sql.startswith(statement) for sql, _ in change["sql"]):
+                tried.append(number)
+                self.tell(f"{name}-tries", number)
+                end = time.monotonic() + 30
+                paths = [self.directory / f"{name}-tries-{rank}" for rank in range(self.of)]
+                while not (there := all(path.exists() for path in paths)) and time.monotonic() < end:
+                    machine.look_again(self.directory)
+                    time.sleep(0.001)
+                if there and {self.hear(f"{name}-tries", rank) for rank in range(self.of)} == {number}:
+                    same.append(number)
+            return add(files, number, change, **options)
+
+        with mock.patch.object(Changes, "add", wait):
+            yield same
+
+    def raced(self, check, times, count):
+        """Whether the machines really tried the same thing at once. That others won now and then does not show it."""
+        times = min(self.together(f"{check}-raced", times))
+        if times < (count + 1) // 2:
+            self.unclear.append(f"{check}: all machines tried the same at once in only {times} of {count} rounds")
+        return f"tried by all machines at once {times} times"
+
     def tell(self, what, value=None):
         """Leave a file for the others. They see it as a whole or not at all."""
         temp = self.directory / f".{what}-{self.rank}"
@@ -168,9 +206,10 @@ class Node:
         return [self.hear(what, rank) for rank in range(self.of)]
 
     def expect(self, check, true, message):
+        """Stop at the first thing that is wrong. What comes after it means little, and could be a lot."""
         if not true:
-            self.failed.append(f"{check}: {message}")
-            print(f"FAILED {check}: {message}", flush=True)
+            message = str(message)
+            raise SystemExit(f"FAILED {check}: {message[:2000]}{' and so on' * (len(message) > 2000)}")
 
     def child(self, act):
         """Do something in a process that this one can suspend or lose. It says one line when it is there."""
@@ -490,22 +529,23 @@ class Node:
                            outputs=["o"])
             for n in range(count):
                 study.use("log", name=f"log-{n}", inputs={"n": n}, outputs={"o": f"logged-{n}"})
-        ran = 0
+        ran = raced = 0
         for n in range(count):
             self.together(f"run-{n}")
-            for _ in self.tries("run"):
-                try:
-                    ran += len(study.run(f"logged-{n}")["ran"])
-                    break
-                except praxic.Error as exc:
-                    self.expect("run", any(word in str(exc) for word in ("Busy", "Manage it on", "still working")), str(exc))
-                    time.sleep(0.05)
+            with self.at_once(f"run-{n}", "INSERT INTO pool") as same:
+                for _ in self.tries("run"):
+                    try:
+                        ran += len(study.run(f"logged-{n}")["ran"])
+                        break
+                    except praxic.Error as exc:
+                        self.expect("run", any(word in str(exc) for word in ("Busy", "Manage it on", "still working")), str(exc))
+                        time.sleep(0.05)
+            raced += bool(same)
             self.expect("run", study.read(f"logged-{n}") == b"%d\n" % n, "the result is not there after the run")
         counts = self.together("run-done", ran)
         lines = sorted(map(int, log.read_text().split()))
         self.expect("run", lines == list(range(count)), f"the commands ran {lines}")
-        if not min(counts):
-            self.unclear.append(f"run: one machine ran everything ({counts}), so this was no race. Use more --rounds")
+        raced = self.raced("run", raced, count)
         for n in range(self.of):
             self.together(f"run-drop-{n}")
             if self.rank == n:
@@ -515,26 +555,27 @@ class Node:
                 self.expect("run", study.run(f"logged-{n}")["ran"] == [f"log-{n}"], "a dropped result was not made again")
                 self.expect("run", study.read(f"logged-{n}") == b"%d\n" % n, "a dropped result did not come back")
         self.together("run-end")
-        return f"{count} commands, each run once, by {counts}"
+        return f"{count} commands, {raced}, each run once, by {counts}"
 
     def submit(self, study, count):
         """Everyone submits the same work. Its command waits, so nobody can find it done."""
         if self.rank == 0:
             self.waiting(study, "submitted", range(count))
         self.together("submit-start")
-        before, mine = len(os.listdir(self.directory / "jobs")), 0
+        before, mine, raced = len(os.listdir(self.directory / "jobs")), 0, 0
         for n in range(count):
             self.together(f"submit-{n}")
-            try:
-                mine += bool(study.submit(f"submitted-{n}", cores=1, memory=100, minutes=5)["pool"])
-            except praxic.Error as exc:
-                self.expect("submit", any(word in str(exc) for word in ("Busy", "still", "uncertain", "Collect")), str(exc))
+            with self.at_once(f"submit-{n}", "INSERT INTO pool") as same:
+                try:
+                    mine += bool(study.submit(f"submitted-{n}", cores=1, memory=100, minutes=5)["pool"])
+                except praxic.Error as exc:
+                    self.expect("submit", any(word in str(exc) for word in ("Busy", "still", "uncertain", "Collect")), str(exc))
+            raced += bool(same)
         mine = self.together("submit-done", mine)
         machine.look_again(self.directory / "jobs")
         started = len(os.listdir(self.directory / "jobs")) - before
         self.expect("submit", sum(mine) == started == count, f"{count} times the same work, but {started} jobs, by {mine}")
-        if not min(mine):
-            self.unclear.append(f"submit: one machine submitted everything ({mine}), so this was no race")
+        raced = self.raced("submit", raced, count)
         self.together("submit-counted")
         if self.rank == 0:
             self.go.touch()
@@ -547,7 +588,7 @@ class Node:
         if self.rank == 0:
             self.go.unlink()
         self.together("submit-over")
-        return f"{count} times the same work, one job each, by {mine}"
+        return f"{count} times the same work, {raced}, one job each, by {mine}"
 
     def waiting(self, study, name, numbers):
         """Commands that end once ``go`` is there, or after a few minutes."""
@@ -707,13 +748,24 @@ def child(act, root, name):
 
 def filesystem(directory):
     """What this machine knows about the filesystem, for the report."""
-    best = ""
+    directory, best = directory.resolve(), ""  # Links can lead to another mount.
     for line in Path("/proc/self/mountinfo").read_text().splitlines():
         mount = line.split()[4]
         if (str(directory) + "/").startswith(mount.rstrip("/") + "/") and len(mount) >= len(best.split(" ")[0]):
             fields, _, source = line.partition(" - ")
             best = f"{mount} {source.split()[0]} {fields.split()[5]},{source.split()[2]}"
-    return best
+    return f"{best}, for {directory}"
+
+
+def used_before(node):
+    """Whether there is anything that the others of this run cannot have made by now, such as a study."""
+    others = [rank for rank in range(node.of) if rank != node.rank]
+    expected = {"jobs", *(f"{name}-{rank}" for name in ("chosen", ".chosen", "tools", "temporary", "ready", ".ready")
+                          for rank in others)}
+    try:
+        return sorted(set(os.listdir(node.directory)) - (expected if node.rank else set()))
+    except FileNotFoundError:
+        return []
 
 
 def main():
@@ -730,17 +782,16 @@ def main():
         parser.error("start this with srun on at least two nodes, or give --rank and --of")
     directory = args.directory.absolute()
     node = Node(directory, args.rank, args.of, args.simulate)
+    if found := used_before(node):
+        parser.error(f"{directory} is not empty, it has {', '.join(found[:3])}. Give a new directory")
     if node.rank == 0:
-        with suppress(FileNotFoundError):
-            if os.listdir(directory):
-                parser.error(f"{directory} is not empty. Give a new directory")
         directory.mkdir(parents=True, exist_ok=True)
     else:
         # Machine 0 looks if the directory is new. Until then nobody writes there.
         print(f"Machine {node.rank} waits for machine 0", flush=True)
         node.hear("chosen", 0)
-        if (directory / f"tools-{node.rank}").exists():
-            parser.error(f"{directory} was used before. Give a new directory")
+        if found := used_before(node):
+            parser.error(f"{directory} was used before, it has {', '.join(found[:3])}. Give a new directory")
 
     def give_up(number, _):
         raise SystemExit(f"Stopped by {signal.Signals(number).name}" + (
@@ -800,13 +851,12 @@ def check_all(node, rounds):
         report = study.verify()
         node.expect("verify", report["intact"] and report["complete"] and not report["deleted"]
                     and not report.get("missing_changes"), report)
-    failures = [f for ones in node.together("end", node.failed) for f in ones]
     unclear = sorted({u for ones in node.together("end-unclear", node.unclear) for u in ones})
     if node.rank == 0:
         hosts = ", ".join(one["host"] for one in everyone)
-        print(f"{'FAILED' if failures else 'INCONCLUSIVE' if unclear else 'OK'} on {hosts}",
-              *failures, *unclear, sep="\n  ")
-    return 1 if failures else 2 if unclear else 0
+        only = "ONLY SIMULATED on one computer, so this shows nothing about a filesystem: " if node.simulate else ""
+        print(f"{only}{'INCONCLUSIVE' if unclear else 'OK'} on {hosts}", *unclear, sep="\n  ")
+    return 2 if unclear else 0
 
 
 if __name__ == "__main__":

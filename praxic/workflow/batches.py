@@ -69,6 +69,7 @@ class Batches:
         self._asked = {}  # what Slurm told the last look, for the call with a claim that follows at once
         self._issues = {}  # {pool that cannot be read or judged from here: why}, while locked
         self._elsewhere = set()  # those of them that are local runs on another machine
+        self._new = None  # the folder of the pool that we are starting
 
     def path(self, name):
         return self.home / "batches" / name
@@ -115,13 +116,13 @@ class Batches:
                         f"Use praxic status to inspect it. Only after verifying the run has "
                         f"stopped on {where}, use praxic collect {name} --confirm-ended")
 
-    def _claim(self, *, wait):
+    def _claim(self, key, *, wait):
         """Become the one process on any machine that changes pools and stored copies.
 
         The lock of this machine only decides between processes here. The claim is a
         change of the study, so two machines cannot both make it.
         """
-        claim = {**engine._identity(self.home), "id": secrets.token_hex(4),
+        claim = {**engine._identity(self.home), "id": key,
                  "since": time.strftime("%Y-%m-%d %H:%M:%S")}
         deadline = time.monotonic() + (FINISH_TIMEOUT if wait else LOCK_TIMEOUT)
         while other := self.state.take(claim):
@@ -131,8 +132,7 @@ class Batches:
             while time.monotonic() < deadline and self.state.claim() == other:
                 time.sleep(0.05)
                 self.state.records.refresh(now=True)
-        self.state.records.fence = claim["id"]
-        return claim["id"]
+        self.state.records.fence = key
 
     @contextmanager
     def lock(self, *, wait=False, only=None, confirmed=False):
@@ -141,13 +141,19 @@ class Batches:
         with records.files.lock("batches", timeout=LOCK_TIMEOUT, wait=wait):
             self.check_format()
             records.require_current()
-            key = self._claim(wait=wait)
+            key = secrets.token_hex(4)
             try:
-                self._prepare(only, confirmed)
-                self.locked = True
-                yield
-            finally:
-                self._unclaim(key)
+                self._claim(key, wait=wait)
+                try:
+                    self._prepare(only, confirmed)
+                    self.locked = True
+                    yield
+                finally:
+                    self._unclaim(key)
+            except BaseException as exc:
+                if not isinstance(exc, Exception):
+                    self._unclaim(key)  # An interrupt can come right before we did that.
+                raise
 
     @contextmanager
     def looking(self):
@@ -156,12 +162,11 @@ class Batches:
         Most polls of a running pool are like that. They then disturb nobody and leave nothing behind.
         """
         records = self.state.records
+        self.check_format()
         records.refresh(now=True)
-        if not records.in_changes:
-            raise NeedsClaim
-        records.only_look = True
         self._asked.clear()
         try:
+            records.only_look = True
             self._prepare(None, False)
             self.locked = True
             yield
@@ -256,11 +261,14 @@ class Batches:
             for path in paths:
                 self.still_ours()
                 with suppress(FileNotFoundError):
-                    freed += path.stat().st_size
+                    size = path.stat().st_size
                     os.replace(path, folder / path.name)
                     moved.append(folder / path.name)
+                    freed += size
             if moved:
                 self.state.deleting(False)
+            else:
+                self.still_ours()  # Someone may have taken over, and removed the folder.
         except BaseException:
             self._bring_back(folder)
             raise
@@ -313,6 +321,35 @@ class Batches:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self._issues[pool] = f"Pool {pool.name} needs attention: {exc}"
 
+    def new_pool(self):
+        """Where to write a new pool. What earlier attempts of the same call left there is not needed."""
+        self._give_up()
+        self._new = engine.new_pool(self.home)
+        return self._new
+
+    @contextmanager
+    def starting(self):
+        """If the block fails or is interrupted, its new pool holds up nobody, not even in this process."""
+        self._new = None
+        try:
+            yield
+        except BaseException as exc:
+            self._give_up(exc)
+            raise
+        self._new = None
+
+    def _give_up(self, exc=None):
+        """Delete a new pool that is certainly not listed. If it is or may be, say that its launcher ended."""
+        batch, self._new = self._new, None
+        if not batch or not batch.exists():
+            return
+        with suppress(OSError):
+            (batch / "ended").touch()
+        with suppress(Error, OSError):
+            self.state.records.refresh(now=True)
+            if batch.name not in self.state.owners() and not isinstance(exc, Unclear):
+                shutil.rmtree(batch, ignore_errors=True)
+
     def register(self, batch, operations, check, **pool):
         """List a new pool before its first worker or sbatch can start.
 
@@ -321,18 +358,14 @@ class Batches:
         """
         def work():
             check()
+            if batch.name in self.state.owners():
+                self.state.drop_pool(batch.name)  # Someone found the folder and listed it from its files.
             if self.state.holders(set(operations)):
                 raise Outdated  # The next look says who has them.
             self.state.add_pool(batch.name, **pool)
             self.state.add_batch(batch.name, batch.name, 0, operations, admitted=True)
 
-        try:
-            self.state.records.repeat(work, partial(self.state.edit, unclaimed=True))
-        except Unclear:
-            raise  # It may be listed. Then it counts as a run whose process ended.
-        except BaseException:
-            shutil.rmtree(batch, ignore_errors=True)  # Nobody else knows about it.
-            raise
+        self.state.records.repeat(work, partial(self.state.edit, unclaimed=True))
 
     def progress(self):
         """Read published files only. A launcher may archive its batch as we look."""
@@ -416,6 +449,9 @@ class Batches:
         record = self.state.active()[name]
         if submitting(record, self.home):
             raise Error(f"Still submitting {name}. Retry add after submission")
+        if "additions" not in parts[pool]:
+            raise Error(f"An earlier version of Praxic started {name}, and its workers would not see additions of "
+                        "this one. Use praxic submit for new work")
         view = Pool(pool, parts[pool], parts.departed, record)
         poll([view], self.state)
         view.require_known()
@@ -473,9 +509,13 @@ class Batches:
             raise Error(f"Cannot confirm closure of {name}. Retry praxic close {name}")
         return {"closed": name}
 
-    def add(self, pool, folder, number, operations, attempt):
-        """Reserve the operations of a complete batch, then offer it to the workers."""
-        self.state.add_batch(pool.name, folder.name, number, operations, admitted=False, attempt=attempt)
+    def add(self, pool, folder, number, operations, attempt, check):
+        """Reserve the operations of a complete batch, then offer it to the workers. ``check`` as in ``register``."""
+        try:
+            self.state.add_batch(pool.name, folder.name, number, operations, admitted=False, attempt=attempt, check=check)
+        except Outdated:
+            shutil.rmtree(folder.parent, ignore_errors=True)  # This attempt has a folder of its own.
+            raise
         self.admit(pool, folder, number)
 
     def admit(self, pool, folder, number, *, recovering=False):
@@ -520,7 +560,7 @@ class Batches:
         known = []
         try:
             return slurm.submit(batch, slots, known, self.state, self.state.active()[batch.name].cluster)
-        except Error as exc:
+        except (Error, OSError) as exc:
             if known:
                 raise Error(f"{exc}. Already submitted {', '.join(known)}. "
                             f"Run praxic collect {batch.name}") from None
@@ -537,7 +577,8 @@ class Batches:
             raise Error(f"{exc}. See praxic collect {batch.name}") from None
         finally:
             done()
-            self.state.update(batch.name, submitter=None)
+            with suppress(Error, OSError):  # The next client here does it. What went wrong before matters more.
+                self.state.update(batch.name, submitter=None)
 
     def cancel(self, name):
         batch, pools = self.path(name), self.state.active()
@@ -593,8 +634,6 @@ class Batches:
 
     def collect(self, bring_in, name=None, *, confirm_ended=False, set_aside=False):
         """Report on active batches, or on a named one even after it ended."""
-        if (confirm_ended or set_aside) and name is None:
-            raise Error("Name the batch whose submission you checked")
         if name is None:
             batches = self._readable()
             reports = {**self._unread(), **self._collect(bring_in, batches)}
@@ -603,8 +642,6 @@ class Batches:
         else:
             parent, _, suffix = name.rpartition(".")
             if parent and suffix.isdigit():
-                if confirm_ended or set_aside:
-                    raise Error(f"Name the whole pool, {parent}")
                 full = self._collect_one(bring_in, parent, False)[parent]
                 if name not in full.get("additions", {}):
                     raise Error(f"There is no batch {name!r}")
@@ -677,15 +714,31 @@ class Batches:
         for folder in retired.parent.iterdir():
             shutil.rmtree(folder)
 
-    def _collect_one(self, bring_in, name, confirm_ended, set_aside=False):
+    def check_name(self, name):
+        """Whether someone can confirm that this pool ended. Changes nothing."""
+        if name is None:
+            raise Error("Name the batch whose submission you checked")
+        parent, _, suffix = name.rpartition(".")
+        if parent and suffix.isdigit():
+            raise Error(f"Name the whole pool, {parent}")
+        self._archived(name)
+
+    def _archived(self, name):
+        """Whether only a report is left of this pool. Raises if there is no such pool."""
         if not name or Path(name).name != name or name == "..":
             raise Error(f"Invalid batch name {name!r}")
         pool = self.path(name)
+        if name in self.state.owners() or (pool / "manifest.json").is_file():
+            return False
+        if not pool.exists() and ((self.history / name).is_dir() or name in self.state.unread()):
+            return True
+        raise Error(f"There is no batch {name!r}")
+
+    def _collect_one(self, bring_in, name, confirm_ended, set_aside=False):
+        if self._archived(name):
+            return {name: self._saved(name)}
+        pool = self.path(name)
         if name not in self.state.owners():
-            if not pool.exists() and ((self.history / name).is_dir() or name in self.state.unread()):
-                return {name: self._saved(name)}
-            if not (pool / "manifest.json").is_file():
-                raise Error(f"There is no batch {name!r}")
             self._adopt(pool, confirmed=confirm_ended or set_aside)
         if confirm_ended or set_aside:
             if not pool.exists():
@@ -764,11 +817,9 @@ class Batches:
         record = self.state.active()[pool.name]
         if submitting(record, self.home):
             raise Error(f"Another process is still submitting {pool.name}. Retry afterwards")
-        if problem := foreign(pool.name, record):
-            if sign := engine.seen_alive(pool):
-                raise Error(f"Pool {pool.name} still has active work. {sign}. Stop it or retry later")
-            return problem
-        ids = set(record.jobs or ())
+        problem, here = foreign(pool.name, record), slurm.cluster()
+        # Another cluster uses the same numbers. But the name of a job says for certain whose it is.
+        ids = set() if problem and here else set(record.jobs or ())
         queue = slurm.Scheduler(ids)
         prefix = slurm.job_name(pool, 0)
         named = {job for name, jobs in queue.names.items()
@@ -786,7 +837,7 @@ class Batches:
                         f"{record.owner['host']} is still active. Stop it or retry later")
         if sign := engine.seen_alive(pool):
             raise Error(f"Pool {pool.name} still has active work. {sign}. Stop it or retry later")
-        return queue.error
+        return problem or queue.error
 
     def _released(self, pool, stopped, error):
         self.state.drop_pool(pool.name)
@@ -807,12 +858,17 @@ class Batches:
         try:
             return _parts(pool, {name for name, batch in batches.items() if batch.admitted})
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            if not pool.exists() and (self.history / pool.name).is_dir():
-                # By a process that was taken over right before. The next call records that.
-                raise Error(f"Pool {pool.name} has just moved to the archive. Try again") from None
+            if moved := self._moved_away(pool):
+                raise moved from None
             self._issues[pool] = (f"Pool {pool.name} needs attention: {exc}. {_restore(pool)}"
                                   if pool.exists() else _missing_pool(pool))
         raise Error(self._issues[pool])
+
+    def _moved_away(self, pool):
+        """An error if a process that was taken over right before archived this pool. The next call records that."""
+        if not pool.exists() and (self.history / pool.name).is_dir():
+            return Error(f"Pool {pool.name} has just moved to the archive. Try again")
+        return None
 
     def _readable(self):
         """{pool: batches}. The others need attention, but hold up only their own operations."""
@@ -833,7 +889,8 @@ class Batches:
         try:
             views = {b: Pool(b, parts[b], parts.departed, records[b.name], confirmed=confirm_ended)
                      for b, parts in batches.items()}
-            poll(views.values(), self.state, collecting=True, asked=self._asked)
+            # A person who confirms something looked just now, so do the same.
+            poll(views.values(), self.state, collecting=True, asked=None if confirm_ended else self._asked)
             for view in views.values():
                 if automatic and not view.pending:
                     view.require_known()
@@ -903,7 +960,7 @@ class Batches:
 
     def _interrupted(self, reports, exc, batch=None):
         """Name every known problem along with the error that stopped collection."""
-        message = f"Cannot collect batch {batch.name}: {exc}" if batch else str(exc)
+        message = f"Cannot collect batch {batch.name}: {self._moved_away(batch) or exc}" if batch else str(exc)
         known = {**self._unread(), **reports}
         pending = [name for name, report in known.items() if self._outstanding(name, report)]
         return Error(". ".join([message, *_notices(known, pending)]))
@@ -983,13 +1040,13 @@ class Batches:
 
 
 def foreign(name, record):
-    """Why the scheduler here says nothing about these jobs, or None."""
+    """Why the scheduler here says nothing for certain about these jobs, or None."""
     if not record.cluster or (here := slurm.cluster()) == record.cluster:
         return None
     return (f"The jobs of pool {name} are on the Slurm cluster {record.cluster}, and this machine "
-            f"{f'uses {here}' if here else 'cannot tell its cluster'}. Both can use the same job numbers. Manage the pool "
-            f"on {record.cluster}. Only after verifying there that its jobs ended, use "
-            f"praxic collect {name} --confirm-ended")
+            f"{f'uses {here}' if here else 'cannot tell which one it uses, as scontrol show config does not say. Try again'}. "
+            f"Both can use the same job numbers. Manage the pool on {record.cluster}. Only after verifying there that its "
+            f"jobs ended, use praxic collect {name} --confirm-ended")
 
 
 def _problems(name, report):

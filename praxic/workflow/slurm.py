@@ -287,7 +287,7 @@ def requests(batch, tasks, *, profiles, automatic):
             slots.append({"name": name, "allocation": allocation, "sbatch": command,
                           "worker": [*worker, "--slot", str(slot)]})
     engine.check_fit(tasks, capacities)
-    if found := next((name for name in _CLUSTERS if os.environ.get(name)), None):
+    if found := next((name for name in _CLUSTERS if os.environ.get(name) and os.environ[name] != cluster()), None):
         raise Error(f"{found} sends jobs to the cluster {os.environ[found]}, where Praxic cannot follow them. Unset "
                     "it, or submit from a machine of that cluster")
     return slots, capacities
@@ -315,7 +315,11 @@ def submit(batch, slots, known, state, where):
     pool = batch.name
 
     def tell(request=None):
-        announce(batch, known, request, cluster=where)
+        try:
+            announce(batch, known, request, cluster=where)
+        except FileNotFoundError:
+            if batch.exists():
+                raise  # Otherwise someone confirmed that this pool ended, and it is in the archive.
 
     for slot, job in enumerate(slots):
         capacity = job["allocation"]
@@ -361,21 +365,26 @@ def submit(batch, slots, known, state, where):
                         f"Resolve the batch before retrying. {_revision_hint(request)}") from None
         job, _, told = reply.strip().partition(";")
         known.append(job)
-        elsewhere = told and told != where
-        where = told or where
-        # After the last one, nobody submits any more.
+        elsewhere = False
+        if told and told != where:
+            elsewhere = len(known) > 1 or told != cluster()
+            # Jobs that were accepted earlier are where they are. With two clusters, only a person can say what ended.
+            where = f"{where or 'an unknown one'} and {told}" if len(known) > 1 else told
         last = elsewhere or slot + 1 == len(slots)
-        state.update(pool, jobs=known, request=None, cluster=where, **({"submitter": None} if last else {}))
-        if elsewhere and where != cluster():
-            tell()
-            raise Error(f"Slurm gave job {job} of pool {pool} to the cluster {where}, and this machine uses "
-                        f"{cluster() or 'an unknown one'}. Nothing more was submitted. Manage the pool on {where}, or "
-                        f"stop the job with scancel --clusters={where} {job}")
+        try:
+            if last:
+                tell()  # Before the change that ends the submission. After it, anyone may move the folder.
+        finally:
+            state.update(pool, jobs=known, request=None, cluster=where, **({"submitter": None} if last else {}))
+        if elsewhere:
+            raise Error(f"Slurm gave job {job} of pool {pool} to the cluster {told}, and this machine uses "
+                        f"{cluster() or 'an unknown one'}. Nothing more was submitted. Manage the pool on {told}, or "
+                        f"stop the job with scancel --clusters={told} {job}")
         if (batch / "cancel").exists():
-            tell()
+            if not last:
+                tell()
             _call("scancel", *known)
             raise Error(f"Batch {pool} was cancelled during submission")
-    tell()
     return known
 
 

@@ -85,11 +85,13 @@ def stranded(study, *targets, host=None, jobs=None, fresh=False, **options):
     """
     identity = engine._identity()
     identity["start_ticks"] -= 1
+    study.records.require_current()
     plan = study._plan(*targets, fresh=fresh)
     with mock.patch.object(engine, "_identity", return_value={**identity, "host": host or identity["host"]}):
         if jobs is None:
             return study._batch(plan, **options)
-        batch = study._new_pool(plan, study._tasks(plan), None, capacities=[CAPACITY] * len(jobs), **options)
+        with study.batches.starting():
+            batch = study._new_pool(plan, study._tasks(plan), None, capacities=[CAPACITY] * len(jobs), **options)
     study.batches.state.update(batch.name, jobs=[j for j in jobs if j])
     return batch
 

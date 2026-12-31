@@ -140,6 +140,7 @@ def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, 
         extra["owner"] = _identity(home)
     if not addition:
         (folder / "entries").mkdir()
+        extra["additions"] = "by attempt"  # Workers of earlier versions look for them in other folders.
     for part in ("claims", "results", "workers", "logs", "work"):
         (folder / part).mkdir()
     # A list, because the order matters and JSON objects are written sorted.

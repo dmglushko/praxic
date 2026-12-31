@@ -7,6 +7,7 @@ the normal tests, and it cannot replace a run on real nodes, see two_nodes.py.
 
 First, several machines at once upgrade many small studies from an older format, each with its first change.
 Then one machine drops results again and again, while others take over although it still runs.
+Then one presses Ctrl-C before a random line of Praxic while it runs or submits something, and goes on.
 
 Then each machine is a process of its own that saves values, changes two values together,
 judges and confirms a claim that others reword, runs commands, adds work to a pool, collects,
@@ -46,8 +47,8 @@ from unittest import mock
 import praxic
 from praxic.workflow import engine
 from tests.helpers import downgrade
-from tests.machines import SOURCE, Elsewhere, on
-from tests.workflow.helpers import SBATCH, SCANCEL, SQUEUE, SRUN
+from tests.machines import SOURCE, Elsewhere, interrupted, on
+from tests.workflow.helpers import SBATCH, SCANCEL, SRUN
 
 JUDGE = """
 import json, random, shutil
@@ -234,6 +235,26 @@ EXPECTED = re.compile(
     "|may still be submitting|has just moved to the archive")
 
 
+# These also tell the names of the jobs, as Slurm does.
+SQUEUE = """#!/bin/sh
+cd {home}
+for f in *.pid; do
+  [ -e "$f" ] || continue
+  state=$(ps -o stat= -p $(cat $f)) && case $state in Z*) ;; *)
+    echo "${{f%.pid}} RUNNING $(sed -n 's/^--job-name=//p' ${{f%.pid}}.args)";; esac
+done
+true
+"""
+SACCT = """#!/bin/sh
+cd {home}
+for f in *.pid; do
+  [ -e "$f" ] || continue
+  state=$(ps -o stat= -p $(cat $f)) && case $state in Z*) false;; esac ||
+    echo "${{f%.pid}}|$(sed -n 's/^--job-name=//p' ${{f%.pid}}.args)|COMPLETED"
+done
+"""
+
+
 class Machine(Elsewhere):
     def __init__(self, root, name, code=None):
         self.root, self.name, self.said, self.errors = root, name, [], []
@@ -279,7 +300,7 @@ class Pool:
 @contextmanager
 def slurm(folder):
     folder.mkdir()
-    for name, text in (("sbatch", SBATCH), ("squeue", SQUEUE), ("scancel", SCANCEL), ("sacct", "#!/bin/sh\n"),
+    for name, text in (("sbatch", SBATCH), ("squeue", SQUEUE), ("scancel", SCANCEL), ("sacct", SACCT),
                        ("scontrol", "#!/bin/sh\necho ClusterName = cluster\n"), ("srun", SRUN)):
         path = folder / name
         path.write_text(text if name == "srun" else text.format(home=str(folder), python=sys.executable))
@@ -356,6 +377,65 @@ def deletions(root, rounds):
         said = together(root, DROP, 3, rounds, check)
         print("deletions:", dict(Counter(words[0] for words in said)))
     return found
+
+
+def interrupts(root, chance, rounds):
+    """Returns what an interrupt at a random step broke for the process that goes on, or for others."""
+    found, did = [], Counter()
+    with praxic.open_study(root, create=True) as study:
+        study.template("count", ["sh", "-c", "echo x >> {log:value}; echo {n:value} > {o}"], outputs=["o"])
+        study.use("count", name="op", inputs={"log": praxic.Text(f"{root}/log"), "n": 0}, outputs={"o": "out"})
+        ways = {"run": lambda: study.run("out"), "submit": lambda: study.submit("out", cores=1, memory=100)}
+        lines = {}
+        for number in range(1, rounds + 1):
+            what = chance.choice(list(ways))
+            study.value("op.n", number)
+            (root / "log").unlink(missing_ok=True)
+            # The first time only counts the lines. How many there are varies a little.
+            step = chance.randrange(1, lines[what]) if what in lines else 0
+            count = interrupted(ways[what], step)
+            lines[what] = count or lines[what]
+            did[what] += count is None
+            try:
+                goes_on(study, root, number, did)
+            except Exception as exc:
+                found.append(f"after an interrupt of {what} at line {step} of about {lines[what]}: {exc!r}"[:400])
+                break
+    print("interrupts:", dict(did))
+    if found and number < rounds:  # Look for others in a new study.
+        found += interrupts(root.with_name(f"{root.name}-{number}"), chance, rounds - number)
+    return found
+
+
+def goes_on(study, root, number, did):
+    """Do what a person would do after Ctrl-C, in the same process."""
+    study.value("after", number)
+    with praxic.open_study(root) as other:
+        assert int(other.read("after")) == number, "a later change was not saved"
+        assert not other.batches.state.claim(), "still claimed"
+    end = time.monotonic() + 30
+    for pool in study.batches.active():
+        report = study.collect(pool.name)[pool.name]
+        while report["running"] and "unconfirmed" not in report:
+            assert time.monotonic() < end, f"{pool.name} never ends: {report}"
+            time.sleep(0.02)
+            report = study.collect(pool.name)[pool.name]
+        if report["running"]:  # Nobody can know if Slurm was asked. Here we do.
+            did["confirmed"] += 1
+            assert not (root / "log").exists(), "a job that ran is not known"
+            study.collect(pool.name, confirm_ended=True)
+    try:
+        report = study.run("out")
+    except praxic.Error as exc:
+        assert "ended early" in str(exc), exc
+        did["told"] += 1
+        report = study.run("out")
+    assert report["current"] and int(study.read("out")) == number, report
+    times = len((root / "log").read_text().split())
+    assert times <= 2, f"the command ran {times} times"
+    did["ran again"] += times - 1
+    left = [p.name for p in (study.home / "batches").glob("*")], study.batches.active(), study.batches.state.claim()
+    assert left == ([], [], None), f"left behind: {left}"
 
 
 def insist(act, seconds=60):
@@ -515,12 +595,13 @@ def problems(root, everyone, killed):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--seconds", type=float, default=60)
+    parser.add_argument("--seconds", type=float, default=60, help="0 leaves out the last and longest part")
     parser.add_argument("--seed", type=int, default=1, help="of what happens. The timing still differs each time")
     parser.add_argument("--machines", type=int, default=5)
     parser.add_argument("--only", help="let machines do nothing but these, such as run,drop,clean or add,seen")
     parser.add_argument("--upgrades", type=int, default=20, help="how many studies to upgrade")
     parser.add_argument("--deletions", type=int, default=20, help="how often to take over during a deletion")
+    parser.add_argument("--interrupts", type=int, default=100, help="how often to interrupt a run or a submission")
     args = parser.parse_args()
     global MACHINE
     MACHINE = f"ONLY = {(args.only or '').split(',') if args.only else []}\n{MACHINE}"
@@ -535,18 +616,22 @@ def main():
             if args.deletions:
                 with on("person"):
                     found += deletions(place / "deletions", args.deletions)
+            if args.interrupts:
+                with slurm(place / "one"):
+                    found += interrupts(place / "interrupts", random.Random(args.seed), args.interrupts)
             with praxic.open_study(root, create=True) as study:
                 prepare(study)
                 study.template("twice", ["sh", "-c", "cat {x:path} {x:path} > {o}"], outputs=["o"])
                 study.use("twice", name="first", inputs={"x": 0}, outputs={"o": "out-first"})
                 downgrade(study, 11)
-            with slurm(place / "slurm"):
-                everyone, did = disturb(root, random.Random(args.seed), args.seconds, args.machines)
-            found.extend(problems(root, everyone, did["killed"]))
+            if args.seconds:
+                with slurm(place / "slurm"):
+                    everyone, did = disturb(root, random.Random(args.seed), args.seconds, args.machines)
+                found.extend(problems(root, everyone, did["killed"]))
         except Exception as exc:
             found.append(f"Stopped by {exc!r}")
         done = Counter(line.split()[0] for one in everyone for line in one.said)
-        if not args.only and not all(done[what] for what in ("saved", "pair", "ran", "dropped", "cleaned", "added", "judged")):
+        if args.seconds and not args.only and not all(done[what] for what in ("saved", "pair", "ran", "dropped", "cleaned", "added", "judged")):
             found.append(f"This tested too little: {dict(done)}")
         changes = len([p for p in (root / ".praxic/changes").rglob("*") if p.name.isdigit() and p.is_file()])
     lines = [line for one in everyone for line in one.said]

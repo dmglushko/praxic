@@ -56,6 +56,7 @@ class Changes:
         self.old = home / "study.db"  # where earlier formats kept everything
         self._seen = None  # what a file looked like when we last checked its id
         self._bad = set()  # names of damaged full copies
+        self._turns = []  # what ``lock`` holds, and maybe did not get to close
 
     # Read -------------------------------------------------------------------
 
@@ -112,28 +113,30 @@ class Changes:
         """Those that exist, in the order of their numbers."""
         machine.look_again(self.directory)
         try:
-            names = [name for name in os.listdir(self.directory) if name.isdigit()]
+            names = [name for name in os.listdir(self.directory) if _numbered(name)]
         except FileNotFoundError:
             return []
         return [self.directory / name for name in sorted(names, key=int)]
 
     def missing(self, *, patience=0):
-        """Numbers that are not there although there are later ones, at most 1000 of them.
+        """Numbers that are not there although there are later ones, at most 1000 in a row.
 
         A listing can miss a file that was created while it was made, so we ask for each one again.
         """
-        found, following = [], 0
-        for number in sorted(int(name) for folder in self.folders() for name in os.listdir(folder) if name.isdigit()):
-            found.extend(range(following, min(number, following + 1000 - len(found))))
+        found, following, deadline = [], 0, time.monotonic() + patience
+        for number in sorted(int(name) for folder in self.folders() for name in os.listdir(folder) if _numbered(name)):
+            enough = len(found) + 1000
+            for gap in range(following, number):
+                if len(found) == enough:
+                    break
+                self.look_again(gap)
+                while not (there := self.path(gap).exists()) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                    self.look_again(gap)
+                if not there:
+                    found.append(gap)
             following = number + 1
-        deadline = time.monotonic() + patience
-        while True:
-            for number in found:
-                self.look_again(number)
-            found = [number for number in found if not self.path(number).exists()]
-            if not found or time.monotonic() >= deadline:
-                return found
-            time.sleep(0.05)
+        return found
 
     def damaged(self, last):
         """The first change up to ``last`` that cannot be read, or that does not follow the one before. Or None."""
@@ -161,7 +164,7 @@ class Changes:
         for name in names:
             number, _, rest = name.removesuffix(".db").partition("-")
             key, _, checksum = rest.partition("-")
-            if name.endswith(".db") and number.isdigit() and checksum and name not in self._bad:
+            if name.endswith(".db") and _numbered(number) and checksum and name not in self._bad:
                 found.append((int(number), key, self.copies / name))
         return sorted(found, reverse=True)
 
@@ -173,8 +176,11 @@ class Changes:
             return None
         if path.name == _copy_name(number, key, data):
             return data
-        self._bad.add(path.name)
+        self.ignore_copy(path)
         return None
+
+    def ignore_copy(self, path):
+        self._bad.add(path.name)
 
     def save_copy(self, number, key, data):
         """Keep the newest two, for whoever is just reading the last but one."""
@@ -283,6 +289,7 @@ class Changes:
         name = f"\0praxic {machine.BOOT} {info.st_dev} {info.st_ino} {what}"
         deadline = time.monotonic() + timeout
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as turn:
+            self._turns = [turn, *(t for t in self._turns if t.fileno() >= 0)]
             while True:
                 try:
                     turn.bind(name)
@@ -295,6 +302,11 @@ class Changes:
                     raise Error(f"Busy: another process is {doing} this study. Try again")
                 time.sleep(0.005)
             yield
+
+    def let_go(self):
+        """Hold up nobody here any more, after an interrupt."""
+        for turn in self._turns:
+            turn.close()
 
     @contextmanager
     def turn(self, *, ask=False):
@@ -443,6 +455,10 @@ class Changes:
         file.truncate()
         file.flush()
         os.fsync(file.fileno())
+
+
+def _numbered(name):
+    return name.isascii() and name.isdigit()
 
 
 def _id(data):

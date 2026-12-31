@@ -22,11 +22,11 @@ from praxic import Error, machine
 from praxic.graph import changes, records
 from praxic.store import Blobs, Conflict
 from praxic.study import Study
-from praxic.workflow import engine, slurm
+from praxic.workflow import batches, engine, slurm
 from praxic.workflow.batches import Batches
 from praxic.workflow.state import State
 from tests.helpers import StudyCase, downgrade, stranded
-from tests.machines import SOURCE, Elsewhere, on
+from tests.machines import SOURCE, Elsewhere, interrupted, on
 from tests.workflow.helpers import SlurmCase
 
 LINK = os.link
@@ -338,6 +338,25 @@ while True:
             self.assertGreaterEqual(found["x"], told)
 
 
+    def test_after_an_interrupt_at_any_step_of_a_change_later_ones_are_saved(self):
+        s, step, lines = self.study, 0, None
+
+        def both():
+            with s.edit():
+                s.value("left", step)
+                s.value("right", step)
+
+        while lines is None:
+            step += 3
+            lines = interrupted(both, step)
+            s.value("later", step)
+            found = self.values()
+            with self.subTest(step=step):
+                self.assertEqual((found["later"], found.get("left")), (step, found.get("right")))
+                self.assertEqual(self.values(s), found)
+        self.assertGreater(step, 300)
+
+
 class Filesystem(MachineCase):
     """What happens if the one guarantee we need is missing, or the disk has problems."""
 
@@ -493,6 +512,35 @@ class Filesystem(MachineCase):
                     (other if readable else self.open(root=copy)).value("x", 100)
                 self.assertEqual({p for p in copy.rglob("*") if "blobs" not in p.parts}, {p for p in before if "blobs" not in p.parts})
 
+    def test_a_listing_that_shows_too_little_does_not_hide_a_missing_change(self):
+        files, listdir = changes.Changes(self.root / "many"), os.listdir
+        for number in range(1200):
+            files.path(number).parent.mkdir(parents=True, exist_ok=True)
+            if number != 1150:
+                files.path(number).touch()
+
+        def old(folder):
+            """What a network filesystem can show some time after it was true."""
+            return [name for name in listdir(folder) if not (name.isdigit() and 1 <= int(name) <= 1100 and name != "1000")]
+
+        with mock.patch.object(os, "listdir", old):
+            self.assertEqual((files.missing(), files.missing(patience=0.1)), ([1150], [1150]))
+        for number in range(1, 1100):
+            files.path(number).unlink()
+        self.assertEqual(files.missing()[-1], 1150)
+
+    def test_names_and_contents_of_copies_that_nobody_here_wrote(self):
+        copies, bad = self.study.home / "copies", b"no database at all"
+        copies.mkdir(exist_ok=True)
+        self.study.value("x", 1)
+        number, key = self.study.records._number, self.study.records.last
+        for name in ("\u00b2-a-b.db", changes._copy_name(number, key, bad)):
+            (copies / name).write_bytes(bad)
+        (self.changes / "\u00b2").mkdir()
+        (self.changes / "0" / "\u00b2").touch()
+        study = self.open()
+        self.assertEqual((self.values(study), study.records.files.missing()), ({"x": 1}, []))
+
     def test_an_older_state_can_be_restored_on_purpose(self):
         self.study.value("x", 0)
         shutil.copytree(self.changes, self.root / "backup")
@@ -636,7 +684,9 @@ for use in (study.names, lambda: study.value("y", 1), lambda: praxic.open_study(
         before = self.numbers()
         for sql, args in ((insert + "('y', 'file', '') RETURNING name", ()), ("UPDATE data SET about = random()", ()),
                           ("UPDATE data SET about = datetime('now')", ()), ("UPDATE data SET about = CURRENT_TIMESTAMP", ()),
-                          (insert + "(last_insert_rowid(), 'file', '')", ()), (insert + "('y', 'file', ?)", (b"bytes",))):
+                          (insert + "(last_insert_rowid(), 'file', '')", ()), (insert + "('y', 'file', ?)", (b"bytes",)),
+                          ("UPDATE data SET about = random /* ( */ -- (\n ()", ()), ("UPDATE data SET about = \"random\"()", ()),
+                          ("UPDATE data SET about = [random] ()", ())):
             with self.subTest(sql), self.assertRaises(AssertionError), s.edit():
                 db.execute(sql, args)
         self.assertEqual((self.numbers(), list(self.open().records.db.iterdump())), (before, list(db.iterdump())))
@@ -871,6 +921,25 @@ study.clean()
             other.clean()
         self.assertEqual(set(os.listdir(blobs)), names)
 
+    def test_a_drop_that_moved_nothing_because_of_a_take_over_is_refused(self):
+        s, other, replace = self.study, self.open(), os.replace
+        self.upper(s.value("small", "a"), "big")
+        s.run()
+
+        def late(source, target, **options):
+            if "/aside/" in str(target):
+                patch.stop()
+                with on("other"):
+                    other.take_over(other.batches.state.claim()["id"])
+            return replace(source, target, **options)
+
+        patch = mock.patch.object(os, "replace", late)
+        patch.start()
+        self.addCleanup(patch.stop)
+        with self.assertRaisesRegex(Error, "took over"):
+            s.drop("big")
+        self.assertEqual(s.read("big"), b"A")
+
     def test_a_copied_study_does_not_depend_on_the_process_that_used_the_original(self):
         s = self.study
         s.value("x", 1)
@@ -900,6 +969,108 @@ class Work(MachineCase):
             s.run("o-one")
 
 
+    def soon(self, act):
+        """A call that may first have to report, once, that earlier work ended early."""
+        try:
+            return act()
+        except Error as exc:
+            self.assertIn("ended early", str(exc))
+            return act()
+
+    def test_an_interrupt_while_a_run_starts_blocks_nothing(self):
+        """Neither in this process, which goes on, nor elsewhere."""
+        s, step, lines = self.study, 0, None
+        self.upper(s.value("small", "a"), "big")
+        starting = {"run", "_start", "_new_pool", "_write_batch", "create", "register", "work", "edit", "_link"}
+        while lines is None:
+            step += 7
+            s.value("small", f"a{step}")
+            lines = interrupted(lambda: s.run("big"), step, starting)
+            with self.subTest(step=step):
+                self.assertTrue(self.soon(lambda: s.run("big"))["current"])
+                self.assertEqual(s.read("big"), f"A{step}".encode())
+                self.assertEqual((list((s.home / "batches").glob("*")), s.batches.active()), ([], []))
+        self.assertGreater(step, 100)
+
+    def test_a_run_that_may_be_listed_is_told_and_blocks_nothing(self):
+        s, number = self.study, 0
+        self.upper(s.value("small", "a"), "big")
+        flush, link = changes._flush, []
+
+        def unconfirmed(folder):
+            raise OSError(errno.EIO, "disk")
+
+        for reuse in (False, True):
+            with self.subTest(reuse=reuse):
+                if reuse:
+                    s.value("small", "b")
+                    s.run("big")
+                    s.value("small", "a")
+                number += 1
+                with mock.patch.object(changes, "_flush", unconfirmed), self.assertRaisesRegex(Error, "did not confirm"):
+                    s.run("big")
+                self.assertTrue(self.soon(lambda: s.run("big"))["current"])
+                self.assertEqual((s.read("big"), s.batches.active()), (b"A", []))
+        self.assertEqual((flush, link), (changes._flush, []))
+
+    def test_a_failure_right_after_the_folder_was_made_leaves_no_folder(self):
+        s, publish = self.study, engine._publish
+        self.upper(s.value("small", "a"), "big")
+
+        def full(path, *args, **options):
+            if path.name == "manifest.json":
+                raise OSError(errno.ENOSPC, "full")
+            return publish(path, *args, **options)
+
+        with mock.patch.object(engine, "_publish", full), self.assertRaises(OSError):
+            s.run("big")
+        self.assertEqual(os.listdir(s.home / "batches"), [])
+        self.assertEqual(s.run("big")["ran"], ["make-big"])
+
+    def test_a_plan_counts_only_if_nothing_that_it_looked_at_has_changed(self):
+        s, other, create = self.study, self.open(), engine.create
+        s.template("show", ["sh", "-c", "cat {x:path} > {o}; echo ' '$OMP_NUM_THREADS >> {o}"], outputs=["o"],
+                   inputs={"n": None, "salt": None}, resources={"cores": "n"})
+        for name in ("n", "x", "salt"):
+            s.value(name, 1)
+        s.use("show", name="show", inputs={"x": "x", "n": "n", "salt": "salt"}, outputs={"o": "shown"})
+        s.claim("same", "x does not matter")
+
+        def ignoring():
+            s.ignore("x", because="same", given={}, operation="show")
+
+        def equal():
+            other.use("show", name="as-well", inputs={"x": "x", "n": "n", "salt": "salt"}, outputs={"o": "equal"})
+            other.run("equal")
+
+        for x, before, change, ran, shown in (
+                ("input", None, lambda: other.value("x", "b"), ["show"], b"b 2"),
+                ("amount", None, lambda: other.value("n", 1), ["show"], b"amount 1"),
+                ("equal", None, equal, [], b"equal 2"),
+                ("withdrawal", ignoring, lambda: other.withdraw("same", "it does"), ["show"], b"withdrawal 2")):
+            with self.subTest(x):
+                created = []
+                s.value("n", 2)
+                s.value("x", x)
+                s.value("salt", x)
+
+                def then_change(*args, created=created, change=change, **options):
+                    folder = create(*args, **options)
+                    if not created:
+                        created.append(folder)
+                        with on("other"):
+                            change()
+                    return folder
+
+                if before:
+                    before()
+                with mock.patch.object(engine, "create", then_change):
+                    report = s.run("shown")
+                self.assertEqual(len(created), 1)
+                self.assertFalse((s.home / "history" / created[0].name).exists())  # This plan was never used.
+                self.assertTrue(report["current"], report["problems"])
+                self.assertEqual((report["ran"], s.read("shown").strip()), (ran, shown))
+
     def test_a_result_that_someone_drops_meanwhile_is_made_again(self):
         s, other = self.study, self.open()
         self.upper(s.value("small", "a"), "middle")
@@ -908,8 +1079,8 @@ class Work(MachineCase):
         s.run()
         plan, has = Study._plan_and_reuse, Blobs.has
 
-        def then_drop(study, *targets, fresh=False):
-            found = plan(study, *targets, fresh=fresh)
+        def then_drop(study, *targets, **options):
+            found = plan(study, *targets, **options)
             if not dropped:
                 dropped.append(True)
                 with on("other"):
@@ -1002,6 +1173,55 @@ class Work(MachineCase):
                     alice[act]()
                     self.assertEqual((s.show("c")["run"]["who"], s.show("c")["state"]), ("Alice", "current"))
 
+    def test_nobody_judges_a_formal_statement_that_they_did_not_give(self):
+        s, other = self.study, self.open()
+        s.value("seen", 1)
+        s.claim("c", "It holds", lean="Old")
+
+        def bob(text="It holds"):
+            with on("other"):
+                other.claim("c", text, lean="False")
+
+        def alice():
+            s.judge("c", lean="True", reasoning="saw it", evidence=["seen"], who="Alice")
+
+        self.at_link(bob)
+        alice()
+        self.assertEqual((s.show("c")["lean"], s.show("c")["run"]["who"]), ("True", "Alice"))
+        s.claim("c", "It holds", lean="Old")
+        self.at_link(lambda: bob("It FAILS"))
+        with self.assertRaisesRegex(Error, "Look at it again"):
+            alice()
+
+    def test_an_argument_that_can_be_read_once_counts_in_a_repeated_call(self):
+        calls = (
+            lambda s: s.template("t", "echo {x:path} {o}", outputs=iter(["o"]), env=iter(["LANG_T"])),
+            lambda s: s.template("u", iter(["echo", "{x:path}", "{o}"]), outputs=["o"]),
+            lambda s: s.ignore("x", because="c", given={}, template="u", outputs=iter(["o"])),
+            lambda s: s.judge("c", reasoning="why", evidence=iter(["x", "y"]), who="Alice"))
+        def meanwhile(other):
+            with on("other"):
+                other.value("theirs", 1)
+
+        for number, older in [(n, older) for n in range(len(calls)) for older in (False, True)]:
+            with (self.subTest(number=number, older=older), mock.patch.dict(os.environ, LANG_T="C"),
+                  praxic.open_study(self.root / f"{number}{older}", create=True) as s):
+                s.value("x", 1)
+                s.value("y", 1)
+                s.claim("c", "It holds")
+                for n, call in enumerate(calls):
+                    if n == number and older:
+                        downgrade(s, 11)
+                    elif n == number:
+                        other = self.open(root=s.root)
+                        self.at_link(lambda other=other: meanwhile(other))
+                    call(s)
+                self.assertEqual("theirs" in s.names(), not older)
+                self.assertEqual(s.template_spec("t")["env"], {"LANG_T": "C"})
+                self.assertEqual(s.template_spec("u")["argv"], ["echo", "{x:path}", "{o}"])
+                self.assertEqual([rule["output"] for rule in s.records.rules.values()], ["o"])
+                self.assertEqual(set(s.records.ops["judge:c"]["inputs"]), {"reasoning", "x", "y"})
+
     def test_a_dropped_result_is_not_reused_within_a_batch(self):
         s, has = self.study, Blobs.has
         self.upper(s.value("small", "a"), "middle")
@@ -1036,6 +1256,22 @@ class Work(MachineCase):
             with self.assertRaises(Error):
                 call()
             self.assertEqual(sorted(p for p in s.home.rglob("*") if p.is_file()), before)
+
+    def test_a_refused_start_reuses_nothing(self):
+        s = self.study
+        self.upper(s.value("small", "a"), "big")
+        s.run()
+        self.upper("small", "again")  # This would reuse the result.
+        s.template("wide", "nproc {o}", outputs=["o"], resources={"cores": 8})
+        s.use("wide", name="wide", outputs={"o": "width"})
+        s.template("odd", "no-such-program {o}", outputs=["o"])
+        s.use("odd", name="odd", outputs={"o": "never"})
+        before = self.numbers()
+        for call in (lambda: s.submit("again", "width", workers=[{"cores": 1}]), lambda: s.run("again", "never")):
+            with self.assertRaisesRegex(Error, "cannot run|not installed"):
+                call()
+            self.assertEqual((self.numbers(), self.state("again")), (before, "not run"))
+        self.assertEqual(s.run("again")["reused"], ["again"])
 
     def test_a_plan_that_no_longer_holds_leaves_no_folder(self):
         s, other = self.study, self.open()
@@ -1141,6 +1377,23 @@ except praxic.Error as exc:
         self.finish(batch)
         self.assertEqual(self.study.read("o0"), b"0\n")
 
+    def test_a_folder_that_someone_lists_before_we_do_is_still_ours(self):
+        s, create = self.study, engine.create
+        self.commands("echo {n:value} > {o}", 1)
+        with on("other"):
+            other = praxic.open_study(self.root)
+        self.addCleanup(other.close)
+
+        def then_adopt(*args, **options):
+            folder = create(*args, **options)
+            with on("other"), self.assertRaisesRegex(Error, "Cannot check local pool"):
+                other.collect(folder.name)
+            return folder
+
+        with mock.patch.object(engine, "create", then_adopt):
+            self.assertEqual(s.run()["ran"], ["w0"])
+        self.assertEqual(s.batches.active(), [])
+
     def test_jobs_on_another_cluster_are_refused_or_remembered(self):
         s, calls = self.study, self.home / "calls"
         for name in ("squeue", "sacct", "scancel"):
@@ -1182,6 +1435,183 @@ except praxic.Error as exc:
             s.add(pool, "o1")
         with self.assertRaisesRegex(Error, "No active pool"):
             s.add(pool, "o1")
+
+    def test_a_pool_that_moves_after_it_was_read_only_needs_another_try(self):
+        """Someone who was taken over by mistake can still finish the step that archives it."""
+        s = self.study
+        self.upper(s.value("small", "a"), "big")
+        batch, look = stranded(s, "big"), batches._look
+
+        def late(*args):
+            if batch.exists():
+                (s.home / "history").mkdir(exist_ok=True)
+                batch.rename(s.home / "history" / batch.name)
+            return look(*args)
+
+        with (mock.patch.object(batches, "_look", late),
+              self.assertRaisesRegex(Error, "has just moved to the archive. Try again")):
+            s.collect()
+        self.assertEqual(s.collect(), {})
+        self.assertEqual(s.run()["ran"], ["make-big"])
+
+    def test_a_collector_that_is_quicker_than_the_end_of_a_submission(self):
+        s, update, done = self.study, State.update, []
+        self.script("sbatch", "echo 23")
+        self.script("squeue", "")
+        self.script("sacct", "echo '23|x|FAILED'")
+        self.commands("echo {n:value} > {o}", 1)
+        with on("other"):
+            other = praxic.open_study(self.root)
+        self.addCleanup(other.close)
+
+        def then_collect(state, pool, **fields):
+            update(state, pool, **fields)
+            if not done and fields.get("submitter", "") is None:
+                with on("other"):
+                    done.append(other.collect(pool)[pool])
+
+        with mock.patch.object(State, "update", then_collect):
+            report = s.submit()
+        self.assertEqual((report["jobs"], done[0]["job_outcomes"]), (["23"], {"23": "FAILED"}))
+        told = slurm.announced(s.home / "history" / report["pool"])
+        self.assertEqual((told.jobs, told.outcomes), (["23"], {"0": "FAILED"}))
+
+    def test_an_accepted_job_is_named_even_if_nothing_can_be_saved_any_more(self):
+        s, update, asked = self.study, State.update, []
+        self.script("sbatch", "echo 23")
+        self.script("squeue", "echo 23 PENDING")
+        self.commands("echo {n:value} > {o}", 1)
+
+        def full(state, pool, **fields):
+            asked.append(fields)
+            if len(asked) > 1:
+                raise Error("Cannot save a change: full")
+            update(state, pool, **fields)
+
+        with mock.patch.object(State, "update", full), self.assertRaisesRegex(Error, "full.*submitted 23"):
+            s.submit()
+        with self.assertRaisesRegex(Error, "is uncertain"):
+            s.run()
+
+    def test_an_interrupt_while_jobs_are_submitted_blocks_nothing(self):
+        """Not even in the same process, which could still be submitting."""
+        s, step, lines, calls = self.study, 0, None, self.home / "calls"
+        self.commands("echo {n:value} > {o}", 1)
+        self.script("sbatch", f"echo x >> {calls}; echo 23")
+        self.script("squeue", "")
+        self.script("sacct", f"if [ -e {calls} ]; then echo \"23|praxic-$(ls {s.home}/batches)|CANCELLED\"; fi")
+        while lines is None:
+            step += 7
+            calls.unlink(missing_ok=True)
+            lines = interrupted(s.submit, step, {"submit", "_start", "_new_pool", "register", "update", "_link"})
+            with self.subTest(step=step):
+                self.assertLessEqual(len(calls.read_text().split()) if calls.exists() else 0, 1)
+                for path in s.batches.active():
+                    report = s.collect(path.name)[path.name]
+                    if report["running"]:  # Only if nobody can know whether Slurm was asked.
+                        self.assertIn("unconfirmed", report)
+                        self.assertFalse(calls.exists())
+                        report = s.collect(path.name, confirm_ended=True)[path.name]
+                    self.assertEqual((report["running"], report["unfinished"]), (False, ["w0"]))
+                self.assertEqual((list((s.home / "batches").glob("*")), s.batches.active()), ([], []))
+        self.assertGreater(step, 50)
+
+    def test_a_pool_with_jobs_on_two_clusters_is_left_to_a_person(self):
+        s, calls = self.study, self.home / "calls"
+        self.script("sbatch", f"echo x >> {self.home}/asked; test $(wc -l < {self.home}/asked) = 1 && echo '23;cluster' "
+                              "|| echo '24;there'")
+        self.script("squeue", f"echo 23 RUNNING praxic-$(ls {s.home}/batches); echo 24 RUNNING other")
+        self.script("scancel", f"echo $@ >> {calls}")
+        self.commands("echo {n:value} > {o}", 1)
+        with self.assertRaisesRegex(Error, "scancel --clusters=there 24"):
+            s.submit(jobs=3)
+        pool, record = s.batches.state.active().popitem()
+        self.assertEqual((record.jobs, record.cluster), (["23", "24"], "cluster and there"))
+        for act in (lambda: s.cancel(pool), lambda: s.collect(pool), lambda: s.run()):
+            with self.assertRaisesRegex(Error, "cluster and there"):
+                act()
+        self.assertFalse(calls.exists())
+        with self.assertRaisesRegex(Error, "active jobs: 23$"):
+            s.collect(pool, confirm_ended=True)
+        self.script("squeue", "echo 24 RUNNING other")
+        self.assertFalse(s.collect(pool, confirm_ended=True)[pool]["running"])
+
+    def test_a_job_in_the_queue_vetoes_a_confirmation_wherever_it_is(self):
+        s = self.study
+        self.script("sbatch", "echo 23")
+        self.commands("echo {n:value} > {o}", 1)
+        pool = s.submit()["pool"]
+        for config, queue in (("exit 1", "echo 23 RUNNING"), ("echo ClusterName = there", f"echo 23 RUNNING praxic-{pool}")):
+            slurm._cluster = None
+            self.script("scontrol", config)
+            self.script("squeue", queue)
+            with self.assertRaisesRegex(Error, "cluster"):  # A number alone says nothing.
+                s.collect(pool)
+            for way in ("confirm_ended", "set_aside"):
+                with self.subTest(config=config, way=way), self.assertRaisesRegex(Error, "active jobs: 23"):
+                    s.collect(pool, **{way: True})
+        slurm._cluster = None
+        self.script("scontrol", "echo ClusterName = cluster")
+        self.assertTrue(s.collect(pool)[pool]["running"])
+
+    def test_a_setting_that_names_only_this_cluster_is_accepted(self):
+        self.script("sbatch", "echo 23")
+        self.commands("echo {n:value} > {o}", 1)
+        with mock.patch.dict(os.environ, SLURM_CLUSTERS="cluster,there"), self.assertRaisesRegex(Error, "SLURM_CLUSTERS"):
+            self.study.submit()
+        with mock.patch.dict(os.environ, SLURM_CLUSTERS="cluster"):
+            self.assertEqual(self.study.submit()["jobs"], ["23"])
+
+    def test_a_confirmation_asks_slurm_again(self):
+        self.script("sbatch", "echo 23")
+        self.script("squeue", "echo 23 RUNNING")
+        self.commands("echo {n:value} > {o}", 1)
+        pool = self.study.submit()["pool"]
+        self.assertTrue(self.study.collect(pool)[pool]["running"])
+        self.script("squeue", "")
+        self.assertFalse(self.study.collect(pool, confirm_ended=True)[pool]["running"])
+
+    def test_an_addition_is_planned_again_if_its_input_changed(self):
+        s, create = self.study, engine.create
+        self.script("sbatch", "echo 23")
+        self.script("squeue", "echo 23 PENDING")
+        s.value("x", "old")
+        s.template("show", ["sh", "-c", "cat {x:path} > {o}"], outputs=["o"])
+        for name in ("one", "two"):
+            s.use("show", name=name, inputs={"x": "x"}, outputs={"o": f"{name}-o"})
+        pool = s.submit("one-o")["pool"]
+        with on("other"):
+            other = praxic.open_study(self.root)
+        self.addCleanup(other.close)
+
+        def then_change(*args, **options):
+            folder = create(*args, **options)
+            if other.read("x") == b"old":
+                with on("other"):
+                    other.value("x", "new")
+            return folder
+
+        with mock.patch.object(engine, "create", then_change):
+            self.assertEqual(s.add(pool, "two-o")["state"], "added")
+        folder, = (s.home / "batches" / pool / "additions").glob("*/*")
+        task, = engine.load(folder)["tasks"].values()
+        self.assertEqual(s.blobs.read(task["stage"]["in-x"]["blob"]), b"new")
+
+    def test_a_pool_of_an_earlier_version_takes_no_additions(self):
+        """Its workers would look for them in another folder."""
+        s = self.study
+        self.script("sbatch", "echo 23")
+        self.script("squeue", "echo 23 PENDING")
+        self.commands("echo {n:value} > {o}", 3)
+        pool = s.submit("o0")["pool"]
+        self.assertEqual(s.add(pool, "o1")["state"], "added")
+        path = s.home / "batches" / pool / "manifest.json"
+        manifest = json.loads(path.read_bytes())
+        path.write_text(json.dumps({k: v for k, v in manifest.items() if k != "additions"}))
+        numbers = sorted((s.home / "changes").rglob("*"))
+        with self.assertRaisesRegex(Error, "earlier version"):
+            s.add(pool, "o2")
+        self.assertEqual(sorted((s.home / "changes").rglob("*")), numbers)
 
     def test_a_pool_is_asked_about_where_it_was_submitted(self):
         """Slurm commands follow these variables, but the pool is on the cluster of this machine."""
@@ -1253,7 +1683,7 @@ except praxic.Error as exc:
         self.assertEqual(s.run("o1")["ran"], ["w1"])
         report = s.collect(pool, confirm_ended=True)[pool]
         self.assertIn("on your word alone", " ".join(report["warnings"]))
-        self.assertFalse(calls.exists())
+        self.assertEqual(calls.read_text(), "squeue\n")  # Only for jobs with the name of this pool.
         self.assertEqual(s.run("o0")["ran"], ["w0"])
 
     def test_a_poll_of_waiting_jobs_leaves_nothing_behind(self):
@@ -1386,8 +1816,22 @@ class OlderFormats(MachineCase):
             with contextlib.suppress(Error):
                 call()
             self.assertFalse(self.changes.exists())
+        s = self.study
+        for call in (lambda: s.run("typo"), lambda: s.submit("typo"), lambda: s.collect("typo"), lambda: s.collect(),
+                     lambda: s.collect("typo", confirm_ended=True), lambda: s.collect("typo", set_aside=True),
+                     lambda: s.cancel("typo"), lambda: s.add("typo", "x"), lambda: s.close_pool("typo"),
+                     lambda: s.drop("typo"), lambda: s.drop("x"), lambda: s.collect(confirm_ended=True), lambda: s.run()):
+            with contextlib.suppress(Error):
+                call()
+            self.assertFalse(self.changes.exists())
         self.study.value("y", 1)
         self.assertEqual(self.values(), {"x": 1, "y": 1})
+
+    def test_a_change_that_an_older_format_has_no_place_for(self):
+        """It cannot be tried out there, so the study becomes current at once."""
+        claim = {**engine._identity(), "id": "me"}
+        self.assertIsNone(self.study.batches.state.take(claim))
+        self.assertEqual(self.study.batches.state.claim(), claim)
 
     def test_an_interrupted_upgrade_is_finished(self):
         with (mock.patch.object(changes.Changes, "retire", side_effect=KeyboardInterrupt),

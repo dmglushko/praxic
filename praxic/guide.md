@@ -549,8 +549,8 @@ example with a common group, `chmod g+s` on the folder and `umask 002`.
 
 Never delete or replace files in `.praxic/changes`, also not old ones, and keep all of them when you copy
 or move a study. Copy while nobody changes it. Try a new cluster first with
-`python3 -B -m tests.two_nodes` from a checkout of Praxic. It needs an empty folder, submits nothing, and
-explains itself with `--help`.
+`python3 -B -m tests.two_nodes` from a checkout of Praxic: once between two compute nodes, and once between a
+login node and a compute node. It needs an empty folder, submits nothing, and explains itself with `--help`.
 
 ## Hand over and combine
 

@@ -155,8 +155,8 @@ see `workflow/state.py`:
 A change of the records can be refused as a whole, but moving or deleting a file
 cannot be undone. So only the holder of the **claim** does that. The one exception is a new pool. Its folder is
 new, so nobody else can touch it, and the change that adds its rows also reserves its operations. If someone
-else has them by then, or deleted copies since the plan was made, nothing is added, the folder goes, and
-the plan is made again. While a pool is active, no copies are deleted. Taking the claim it is a change like
+else has them by then, deleted copies, or changed anything that the plan looked at, nothing is added, the folder goes,
+and the plan is made again. While a pool is active, no copies are deleted. Taking the claim it is a change like
 any other, so one machine gets it. Processes of one machine also wait for each other
 [in turn](../praxic/graph/architecture.md#changes-from-several-machines). A holder counts as gone
 only if it ran on this machine, in this process namespace, and we can see that it no longer does. Everyone
@@ -185,14 +185,18 @@ looked, they may have seen half of a change, so they also start again. So everyt
 must call `still_ours` before it.
 
 A pool remembers the name of its Slurm cluster, as Slurm gave it in the reply to `sbatch`. Another cluster can use the same job numbers, so from there
-the queue is not asked and nothing is cancelled. Only a person can confirm that the jobs ended.
+nothing is polled or cancelled, and neither if the machine cannot tell its cluster. Only a person can confirm that
+the jobs ended, and even then a job in the queue with the name of this pool is a veto. If a later job lands on another
+cluster, the submission stops and the pool names both, so no machine decides about it alone.
 
 A report counts as delivered only after it was returned or printed and the claim was given back.
 If recording that fails, the failures are reported again.
 
 Create the folder of a pool first, then its rows, and only then start a
 worker or call Slurm. A folder without rows is harmless. It is only a pool again
-if someone names it in `collect`. The rows go away once the report is
+if someone names it in `collect`. If starting fails or is interrupted, the folder is deleted, but only when the records
+show that the pool is not listed. Otherwise the launcher marks it `ended`, so the next call can collect
+it, also in the same process. The rows go away once the report is
 archived and all its problems were delivered. A collector
 interrupted between the archive rename and that change leaves a named archive, which
 the next client recognizes. If a folder is missing without an archive, only the
@@ -203,6 +207,7 @@ No result or archive is synthesized. Workers never open the database.
 A submitter records its machine, PID and start time before it gives the claim back.
 While it waits for Slurm, collectors may import results but cannot recover
 IDs or archive that batch. Once that process is gone, any client here can take over.
+It writes `jobs.json` first and takes its name out of the records last, as anyone may move the folder after that.
 From another host nobody can tell, so only slots with known jobs count as clear there. A local launcher
 publishes the same facts in the manifest and the records,
 and takes the claim again to mark the run `ended` and import. If import

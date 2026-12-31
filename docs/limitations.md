@@ -97,7 +97,8 @@ limits on CPUs, memory and concurrent jobs per user.
   without hard links. If one claims to have them but lets two succeed, Praxic notices
   it afterwards and stops, and one of the two changes is lost. **So far this is only tested
   with simulated machines on one computer**, not between real nodes and not with two users. Run
-  [`tests/two_nodes.py`](../tests/two_nodes.py) on two nodes before relying on your filesystem.
+  [`tests/two_nodes.py`](../tests/two_nodes.py) between two compute nodes, and between a login node and a
+  compute node, before relying on your filesystem.
 - **Many separate runs make many files.** Declaring one command and running it alone adds about
   23 files and folders: 5 changes, stored copies of its input and result, and 16 in `history/`. So 1000 separate
   runs take 23,000. Mind a limit on the number of files. One `run` or `submit` of many results needs far
@@ -118,6 +119,8 @@ limits on CPUs, memory and concurrent jobs per user.
   tells a lost machine from a slow one. After a wrong confirmation, a process that still runs
   is refused at its next change, and copies that it was deleting come back. Another file step that
   it was in the middle of can still happen, such as moving a pool to the archive.
+- **A pool whose jobs are on two Slurm clusters is left to you.** Praxic never cancels or releases it by itself,
+  because both clusters can use the same job numbers. Stop its jobs with `scancel --clusters`, then confirm that they ended.
 - **`judge` and `confirm` only notice changes during the call.** If someone changed the claim or its evidence
   after you looked but before you called, your judgment is about the new state. Read them again right before.
 - **Do not export into the same folder from two processes.** `save` then can mix their files.

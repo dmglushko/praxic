@@ -96,6 +96,8 @@ class State:
 
     def holders(self, operations):
         """{operation: (pool, batch)} for those that a batch still holds."""
+        if not self.ready:
+            return {}
         rows = self._db.execute(
             "SELECT operation, pool, batch FROM reservation JOIN batch ON batch.name = reservation.batch")
         return {row["operation"]: (row["pool"], row["batch"]) for row in rows if row["operation"] in operations}
@@ -163,8 +165,12 @@ class State:
         self._run(f"INSERT INTO pool ({', '.join(fields)}) VALUES ({', '.join('?' * len(fields))})", *fields.values())
 
     @change
-    def add_batch(self, pool, name, number, operations, *, admitted, reserve=None, attempt=None):
-        """Reserve the operations, all or none. ``reserve`` leaves out those that were already imported."""
+    def add_batch(self, pool, name, number, operations, *, admitted, reserve=None, attempt=None, check=lambda: None):
+        """Reserve the operations, all or none. ``reserve`` leaves out those that were already imported.
+
+        ``check`` raises if that is no longer right in the latest state.
+        """
+        check()
         reserve = operations if reserve is None else reserve
         if held := self.holders(set(reserve)):
             operation, (holder, batch) = min(held.items())

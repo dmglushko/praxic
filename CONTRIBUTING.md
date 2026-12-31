@@ -20,7 +20,8 @@ skipped unless you set `PRAXIC_LEAN` to an unpacked Lean 4.37.0 release. Slurm
 tests use small stand-ins for `sbatch`, `squeue` and `scancel`.
 
 Two checks are not part of the suite. After a change to how studies are saved, run
-`python3 -m tests.random_machines`, which lets simulated machines disturb each other. Run it for a few
+`python3 -m tests.random_machines`, which lets simulated machines disturb each other and
+interrupts runs and submissions at random lines. Run it for a few
 minutes with several seeds, because it finds rare races only sometimes.
 `tests/two_nodes.py` checks a shared filesystem between real machines. Both explain
 themselves with `--help`.

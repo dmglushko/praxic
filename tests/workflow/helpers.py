@@ -59,6 +59,7 @@ print(f"{{number}};cluster")
 SQUEUE = """#!/bin/sh
 cd {home}
 for f in *.pid; do
+  [ -e "$f" ] || continue
   state=$(ps -o stat= -p $(cat $f)) && case $state in Z*) ;; *) echo "${{f%.pid}} RUNNING";; esac
 done
 true

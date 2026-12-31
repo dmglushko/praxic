@@ -112,7 +112,8 @@ class Pool:
                 present = True
                 continue
             try:
-                alive = engine._running(info)
+                # A launcher that goes on after it said that this run ended is no worker any more.
+                alive = not self._ended(info) and engine._running(info)
                 if alive is False and "runner" in info:
                     runner = info["runner"]
                     if collecting and engine._running(runner):
@@ -131,6 +132,10 @@ class Pool:
         if present or i in self.conflicts:
             left, gone = None, False
         return dict(here=here, present=present, left=left, gone=gone)
+
+    def _ended(self, worker):
+        return (self.owner and all(worker.get(k) == self.owner.get(k) for k in ("host", "pid", "start_ticks"))
+                and (self.batch / "ended").exists())
 
     def _job(self, i, job, scheduler):
         """A missing ID is a gap unless submission positively stopped before that slot."""

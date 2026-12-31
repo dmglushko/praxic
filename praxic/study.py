@@ -30,7 +30,7 @@ from .graph import (
     on_latest,
     split,
 )
-from .store import Error, argument, copy_file, digest, dumps, hash_file, report_read_errors
+from .store import Error, Unclear, argument, copy_file, digest, dumps, hash_file, report_read_errors
 from .workflow import engine, failures, slurm
 from .workflow.batches import Batches, Outdated, summarize
 from .workflow.pools import submitter
@@ -498,8 +498,11 @@ class Study(Graph):
     def _declare_judgment(self, claim, text, reasoning, evidence, lean):
         """The run that supported the claim before, and the operation now."""
         name = f"judge:{claim}"
-        if text is not None or self._find(claim) is None:
+        row = self._find(claim)
+        if text is not None or row is None:
             self.claim(claim, text, lean=lean)
+        elif lean is not None and row["kind"] == "claim":
+            self.records.put_data(claim, lean=lean)
         row = self.data(claim)
         if row["kind"] != "claim":
             raise Error(f"{claim!r} is a {row['kind']}, not a claim")
@@ -691,6 +694,8 @@ class Study(Graph):
         return {
             "run": list(needed.values()),
             "inspected": order,
+            "asked": (targets, fresh),
+            "state": (self.records.loads, self.records.removals),
             "goals": goals,
             "wanted": wanted,
             "reused": found,
@@ -735,16 +740,16 @@ class Study(Graph):
         return {e.port: e.follows for e in edges
                 if e.port in ignored and now[e.port] != used.get(e.port)}
 
-    def _plan_and_reuse(self, *targets, fresh=False):
+    def _plan_and_reuse(self, *targets, fresh=False, before=lambda plan: None):
         """Make a plan and point results at the runs it found, all for one state of the graph."""
-        plan, loads = self._plan(*targets, fresh=fresh), self.records.loads
-        return self._reuse(plan, loads, targets, fresh)
+        plan = self._plan(*targets, fresh=fresh)
 
-    def _reuse(self, plan, loads, targets, fresh):
         def work():
             nonlocal plan
-            if self.records.loads != loads:  # someone changed it since, perhaps a claim that allowed a run
+            if self.records.loads != plan["state"][0]:  # someone changed it since, perhaps a claim that allowed a run
                 plan = self._plan(*targets, fresh=fresh)
+            if plan["reused"] and plan["run"]:
+                before(plan)
             for name, (run, because) in plan["reused"].items():
                 self.bind(name, run, because)
             return plan
@@ -896,21 +901,23 @@ class Study(Graph):
         """
         _check_idle(idle_seconds)
         warnings = self._look_first(lambda: self._settle_batches(targets))
-        plan, batch, _ = self._look_first(lambda: self._start(targets, fresh, restore=True, idle_seconds=idle_seconds))
-        report = {"ran": [], "reused": sorted(plan["reused"]), "failed": {}, "blocked": [], "unfinished": [],
-                  "unchanged": plan["unchanged"], **({"warnings": warnings} if warnings else {})}
-        if plan["run"]:
-            try:
-                start = time.monotonic()
-                engine.work(batch, cores=cores, memory=memory, announce=_announce)
-                report["seconds"] = round(time.monotonic() - start, 3)
-                report["at_once"] = _most_at_once(engine.results(batch).values())
-            finally:
-                with self._batch_lock(wait=True):
-                    part = self.batches.finish_local(batch, self._import)
-            for key in ("ran", "reused"):
-                part[key] = [*report[key], *part[key]]
-            report.update(part)
+        with self.batches.starting():
+            plan, batch, _ = self._look_first(
+                lambda: self._start(targets, fresh, restore=True, idle_seconds=idle_seconds))
+            report = {"ran": [], "reused": sorted(plan["reused"]), "failed": {}, "blocked": [], "unfinished": [],
+                      "unchanged": plan["unchanged"], **({"warnings": warnings} if warnings else {})}
+            if plan["run"]:
+                try:
+                    start = time.monotonic()
+                    engine.work(batch, cores=cores, memory=memory, announce=_announce)
+                    report["seconds"] = round(time.monotonic() - start, 3)
+                    report["at_once"] = _most_at_once(engine.results(batch).values())
+                finally:
+                    with self._batch_lock(wait=True):
+                        part = self.batches.finish_local(batch, self._import)
+                for key in ("ran", "reused"):
+                    part[key] = [*report[key], *part[key]]
+                report.update(part)
         self.records.refresh(now=True)
         names = targets or [d for op in self.operations() for d in op["outputs"].values()]
         state = self.check(*names) if names else {"current": True, "problems": {}}
@@ -948,12 +955,14 @@ class Study(Graph):
                 result = work()
         except Outdated:
             return self._look_first(work)
+        except Unclear:
+            self.batches.hand_over()
+            raise  # Doing it again could hide that this may have been saved.
         except (NeedsClaim, OSError):
             pass
         except Exception:
             # If someone changes the pools as we look, we may have seen half of it. Wait for that and look again.
-            if (not self.records.in_changes or self.records.last != before or self.records.overtaken()
-                    or self.batches.state.claim()):
+            if self.records.last != before or self.records.overtaken() or self.batches.state.claim():
                 pass
             else:
                 self.batches.hand_over()  # This tells the caller.
@@ -980,46 +989,57 @@ class Study(Graph):
 
     def _start(self, targets, fresh, *, restore=False, size=None, partition=None, **options):
         """(a plan, the new pool that holds what it has to run or None, the jobs that ``size`` asked for)"""
-        plan = self._plan_and_reuse(*targets, fresh=fresh)
-        check = self._still_good(plan)
+        folder, jobs = self.batches.new_pool(), []
+
+        def refuse(plan):
+            """What cannot run is refused before anything is reused."""
+            self.batches.refuse_overlap({op["name"] for op in plan["run"]})
+            tasks, _, _ = self._tasks(plan, dry_run=True)
+            if size:
+                size(folder, tasks)
+
+        plan = self._plan_and_reuse(*targets, fresh=fresh, before=refuse)
         if restore:
             self._restore_inputs(targets)
         if not plan["run"]:
             self.records.refresh(now=True)
-            check()
+            self._check_plan(plan, ([], {}, {}))
             return plan, None, []
         self.batches.wait_for_others()
         self.batches.refuse_overlap({op["name"] for op in plan["run"]})
-        commands, jobs = self._tasks(plan), []
+        commands = self._tasks(plan)
         if size:
-            folder = engine.new_pool(self.home)
             jobs, options["capacities"] = size(folder, commands[0])
-            options["folder"] = folder
-        return plan, self._new_pool(plan, commands, partition, check=check, **options), jobs
+        return plan, self._new_pool(plan, commands, partition, folder=folder, **options), jobs
 
-    def _still_good(self, plan):
-        """A check for the change that reserves the operations. Before that, others could change what the plan rests on."""
-        def basis():
-            return [op["name"] in self.records.ops and self._attempt_basis(self.records.ops[op["name"]])
-                    for op in plan["run"]]
-
-        before, loads, removals = basis(), self.records.loads, self.records.removals
-
-        def check():
-            if self.records.removals != removals or self.records.loads != loads and basis() != before:
-                raise Outdated
-        return check
+    def _check_plan(self, plan, commands):
+        """For the change that reserves the operations. Until then, others can change anything that the plan looked at."""
+        (loads, removals), (targets, fresh) = plan["state"], plan["asked"]
+        if self.records.removals != removals:
+            raise Outdated
+        if self.records.loads == loads:
+            return
+        now, names, inspected = self._plan(*targets, fresh=fresh), {op["name"] for op in plan["run"]}, set(plan["inspected"])
+        # Operations that are new since then do not matter. They can wait for the next call.
+        now["run"] = [op for op in now["run"] if op["name"] in names or inspected.intersection(op["outputs"].values())]
+        if names != {op["name"] for op in now["run"]}:
+            raise Outdated
+        (tasks, _, same), (tasks_now, _, same_now) = commands, self._tasks(now, dry_run=True)
+        if {t["name"]: t for t in tasks} != {t["name"]: t for t in tasks_now} or same != same_now:
+            raise Outdated
 
     def _batch(self, plan, *, partition=None, idle_seconds=0):
         """A new pool that this process owns."""
         self.batches.refuse_overlap({op["name"] for op in plan["run"]})
-        return self._new_pool(plan, self._tasks(plan), partition, idle_seconds=idle_seconds)
+        with self.batches.starting():
+            return self._new_pool(plan, self._tasks(plan), partition, idle_seconds=idle_seconds)
 
-    def _new_pool(self, plan, commands, partition, *, check=lambda: None, submitter=None, **options):
+    def _new_pool(self, plan, commands, partition, *, folder=None, submitter=None, **options):
         self.records.require_current()
-        batch = self._write_batch(plan, commands, partition, **options)
+        batch = self._write_batch(plan, commands, partition, folder=folder or self.batches.new_pool(), **options)
         self.batches.register(
-            batch, [op["name"] for op in plan["run"]], check, owner=engine.load(batch).get("owner"),
+            batch, [op["name"] for op in plan["run"]], partial(self._check_plan, plan, commands),
+            owner=engine.load(batch).get("owner"),
             **({"jobs": [], "submitter": submitter, "cluster": slurm.cluster()} if "capacities" in options else {}))
         return batch
 
@@ -1063,19 +1083,19 @@ class Study(Graph):
         process, done = submitter(self.home)
         try:
             warnings = self._look_first(lambda: self._settle_batches(targets))
-            plan, batch, jobs = self._look_first(lambda: self._start(
-                targets, fresh, partition=partition, idle_seconds=idle_seconds, submitter=process,
-                size=lambda folder, tasks: slurm.requests(folder, tasks, profiles=profiles, automatic=workers is None)))
-        except BaseException:
+            with self.batches.starting():
+                plan, batch, jobs = self._look_first(lambda: self._start(
+                    targets, fresh, partition=partition, idle_seconds=idle_seconds, submitter=process,
+                    size=lambda folder, tasks: slurm.requests(
+                        folder, tasks, profiles=profiles, automatic=workers is None)))
+            report = {"batch": None, "pool": None, "reused": sorted(plan["reused"]), "jobs": [],
+                      "unchanged": plan["unchanged"], **({"warnings": warnings} if warnings else {})}
+            self._warn_gpu_reuse(report, partition, (k for k in plan["goals"] if k in plan["available"]))
+            if not batch:
+                return report
+            ids = self.batches.submit(batch, jobs, done, self._import)
+        finally:
             done()
-            raise
-        report = {"batch": None, "pool": None, "reused": sorted(plan["reused"]), "jobs": [],
-                  "unchanged": plan["unchanged"], **({"warnings": warnings} if warnings else {})}
-        self._warn_gpu_reuse(report, partition, (k for k in plan["goals"] if k in plan["available"]))
-        if not batch:
-            done()
-            return report
-        ids = self.batches.submit(batch, jobs, done, self._import)
         return {**report, "batch": batch.name, "pool": batch.name,
                 "operations": [op["name"] for op in plan["run"]], "jobs": ids}
 
@@ -1098,7 +1118,7 @@ class Study(Graph):
         folder = engine.addition(root, number, attempt)
         self.batches.still_ours()
         self._write_batch(plan, commands, partition, folder=folder, addition=True, attempt=attempt)
-        self.batches.add(root, folder, number, report["operations"], attempt)
+        self.batches.add(root, folder, number, report["operations"], attempt, partial(self._check_plan, plan, commands))
         return {**report, "batch": folder.name, "state": "added"}
 
     @change
@@ -1150,6 +1170,7 @@ class Study(Graph):
         """
         if not (confirm_ended or set_aside):
             return self._look_first(lambda: self.batches.collect(self._import, batch))
+        self.batches.check_name(batch)
         with self._batch_lock(only=batch, confirmed=True):
             return self.batches.collect(self._import, batch, confirm_ended=confirm_ended, set_aside=set_aside)
 

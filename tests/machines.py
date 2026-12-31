@@ -22,6 +22,7 @@ from unittest import mock
 from praxic import machine
 
 SOURCE = Path(__file__).resolve().parents[1]
+PRAXIC = str(Path(machine.__file__).parent)
 
 
 @contextlib.contextmanager
@@ -32,6 +33,35 @@ def on(name, *, host=None):
           mock.patch.object(platform, "node", return_value=host or name),
           mock.patch.object(fcntl, "flock"), mock.patch.object(fcntl, "lockf")):
         yield
+
+
+def interrupted(act, step, functions=None):
+    """Do this, but press Ctrl-C right before line number ``step`` of Praxic that it runs, or of these functions.
+
+    Returns None if it got that far, and else how many lines there were.
+    """
+    lines = 0
+
+    def trace(frame, event, _):
+        nonlocal lines
+        code = frame.f_code
+        if not code.co_filename.startswith(PRAXIC):
+            return None
+        if event == "line" and (not functions or code.co_name in functions):
+            lines += 1
+            if lines == step:
+                raise KeyboardInterrupt
+        return trace
+
+    before = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        act()
+    except KeyboardInterrupt:
+        return None
+    finally:
+        sys.settrace(before)
+    return lines
 
 
 class Elsewhere:
