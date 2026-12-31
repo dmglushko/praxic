@@ -152,6 +152,9 @@ What follows from this:
 - **The filesystem breaks its promise.** Each change names the one before it, so the next one
   does not fit. Everybody stops with an error. We notice this, but one change is lost.
 - **Someone replaces the study while it is open.** Every look checks the id of the last change we know.
+  A different id stops the reader. A failed stat, an empty read or an error can clear up, so
+  the reader asks again for up to five seconds. If it still cannot check the file, the error
+  names the change. A miss just beyond the last known change can still mean we are up to date.
 - **Files are missing in a copy of the study.** Whoever opens a study lists all numbers. If one is missing after
   the full copy that we start from, nothing can be read. If it is before that, everything can be read, but
   no change is accepted. If we have a sound full copy of a change that is not there, the last changes are missing.

@@ -737,6 +737,21 @@ what follows is in the [graph architecture](../praxic/graph/architecture.md#chan
 - **Jobs belong to a cluster.** Two clusters can share a folder and use the same job numbers,
   so only the one that has the jobs can say if they ended.
 
+On 31 December 2026 the first two-node check on BeeGFS found two more constraints.
+
+- A change that we just read can briefly seem to be missing. Ask again for up to five seconds
+  before reporting which file we cannot see. Only a different id tells us the file changed.
+- BeeGFS refused to move an open file between folders. When that happens, give it a private
+  name in its own folder. Linking it elsewhere and then unlinking the public name would let
+  a late machine unlink a copy after someone else restored it. On the way back a hard link is
+  safe because only the private name goes away. Revisit this if looking for private names
+  on every pool check becomes costly.
+
+A plan can also go stale without a change to the records. Check the source files again
+before reserving work. If the results requested, the runs to reuse or the commands changed,
+start again. After ten attempts ask the caller to retry. Waiting indefinitely made a submission
+fail inside Python when the study kept changing.
+
 It costs one small file per change, which takes 4 KB on most disks. A `run` of a single command
 makes 4 changes: reserve the operation, take the claim, import the result, and archive the pool
 together with giving the claim back. Looking for news, and calls that are refused, make none. After 5000 changes on a

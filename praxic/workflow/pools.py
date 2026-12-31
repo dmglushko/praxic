@@ -249,7 +249,7 @@ def submitter(place):
 def submitting(record, place):
     """Whether a process here still calls sbatch. Once it stops, nobody else continues for it."""
     process = record.submitter
-    if not process or not machine.here(process, place):
+    if not process or not machine.here(process, place) or (place / "ended").exists():
         return False
     if process["pid"] == os.getpid() and engine._running(process):
         return process["id"] in _SUBMISSIONS  # we may have failed to take our name out of the database

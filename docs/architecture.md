@@ -51,6 +51,11 @@ An earlier run fits if recipe and inputs agree, apart from ignored inputs. An
 exact match wins over one that needs a claim. Digests are of contents, so two
 different histories with equal bytes can share a run. The data stay separate.
 
+Before reserving work, check the source digests again even if the records did not change.
+If either changed, compare goals, available results, reuse and commands with a new plan.
+Any reuse the first plan found has already been recorded, so a new binding means another
+attempt is needed. A call gets at most ten attempts, including the first look without a claim.
+
 Some inputs only appear during a batch. The batch therefore carries earlier
 results that may fit, and a worker reuses one instead of running a command.
 
@@ -169,11 +174,16 @@ behind, the next caller on this machine removes it.
 
 1. A change marks the claim as `deleting`. Graph edits now wait, so nobody starts to use a copy that is
    about to go. An edit that began before the mark loses the race for its number and starts again.
-2. The copies move to `.praxic/aside/CLAIM`.
+2. The copies move to `.praxic/aside/CLAIM`. If the filesystem refuses to move an open file
+   between folders, it gets the name `.aside-CLAIM-DIGEST` in `blobs` instead. Both renames take
+   the public name away in one step.
 3. Another change takes the mark away. It can only succeed if the claim is still ours.
 4. Only now the copies are deleted, each by its name. If step 3 is refused, they move back. If the process was
    lost, `take-over` moves them back, or else the next holder of the claim. The lost process may wake and move one
    more, so they are brought back one by one, and only an empty folder is removed.
+   Restoration first links the public name if it is absent and then removes the private name.
+   A crash can leave both names. Repeating the restoration is safe. Every client preparing
+   pool work checks for private names in both places, even if the claim folder is already gone.
 
 Both changes also make every other process read the records again, so a plan from before does not
 count on copies that are gone. Praxic opens the copies that a run needs, because a network filesystem can still list deleted ones.
@@ -194,9 +204,10 @@ If recording that fails, the failures are reported again.
 
 Create the folder of a pool first, then its rows, and only then start a
 worker or call Slurm. A folder without rows is harmless. It is only a pool again
-if someone names it in `collect`. If starting fails or is interrupted, the folder is deleted, but only when the records
-show that the pool is not listed. Otherwise the launcher marks it `ended`, so the next call can collect
-it, also in the same process. The rows go away once the report is
+if someone names it in `collect`. After a failed start the launcher only cleans up a folder it
+created and still recognizes. It deletes the folder only when it knows the pool is unlisted.
+Otherwise it marks the launcher `ended`, so another process can collect it even while the
+original Python process continues. For Slurm this says only that submission stopped. The rows go away once the report is
 archived and all its problems were delivered. A collector
 interrupted between the archive rename and that change leaves a named archive, which
 the next client recognizes. If a folder is missing without an archive, only the
@@ -208,6 +219,9 @@ A submitter records its machine, PID and start time before it gives the claim ba
 While it waits for Slurm, collectors may import results but cannot recover
 IDs or archive that batch. Once that process is gone, any client here can take over.
 It writes `jobs.json` first and takes its name out of the records last, as anyone may move the folder after that.
+If interrupted between the two, the submitter or the next client saves the longer list of jobs
+and its cluster before clearing the submitter. A poll cannot replace the file with a shorter
+list or forget a second cluster. Conflicting IDs stop the call.
 From another host nobody can tell, so only slots with known jobs count as clear there. A local launcher
 publishes the same facts in the manifest and the records,
 and takes the claim again to mark the run `ended` and import. If import

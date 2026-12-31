@@ -95,8 +95,9 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Sharing a study needs exclusive hard links.** If several machines link the same
   name, the filesystem must let one succeed. Praxic refuses changes on a filesystem
   without hard links. If one claims to have them but lets two succeed, Praxic notices
-  it afterwards and stops, and one of the two changes is lost. **So far this is only tested
-  with simulated machines on one computer**, not between real nodes and not with two users. Run
+  it afterwards and stops, and one of the two changes is lost. **The full check has yet to pass
+  between real nodes or with two users.** The first run on two BeeGFS nodes found a brief failure
+  to read a change and a refusal to move an open file. The fixes still need a run there. Run
   [`tests/two_nodes.py`](../tests/two_nodes.py) between two compute nodes, and between a login node and a
   compute node, before relying on your filesystem.
 - **Many separate runs make many files.** Declaring one command and running it alone adds about

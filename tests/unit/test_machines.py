@@ -911,12 +911,12 @@ study.clean()
         first, late, _ = sorted(names)
         replace(blobs / first, folder / first)
 
-        def meanwhile(source, target):
-            replace(source, target)
+        def meanwhile(source, target, **options):
+            LINK(source, target, **options)
             if Path(source) == folder / first:
                 replace(blobs / late, folder / late)
 
-        with mock.patch.object(os, "replace", meanwhile), on("other"):
+        with mock.patch.object(os, "link", meanwhile), on("other"):
             other.take_over("abc")
             other.clean()
         self.assertEqual(set(os.listdir(blobs)), names)
@@ -1490,8 +1490,11 @@ except praxic.Error as exc:
 
         with mock.patch.object(State, "update", full), self.assertRaisesRegex(Error, "full.*submitted 23"):
             s.submit()
-        with self.assertRaisesRegex(Error, "is uncertain"):
+        # The receipt reached the workers even though the records could not be updated.
+        with self.assertRaisesRegex(Error, "still working on w0"):
             s.run()
+        pool, = s.batches.active()
+        self.assertEqual(s.batches.state.active()[pool.name].jobs, ["23"])
 
     def test_an_interrupt_while_jobs_are_submitted_blocks_nothing(self):
         """Not even in the same process, which could still be submitting."""

@@ -296,7 +296,10 @@ def requests(batch, tasks, *, profiles, automatic):
 def announce(batch, jobs, request=None, outcomes=None, cluster=None, *, before=lambda: None):
     """Tell the workers which jobs to expect, once nobody submits any more."""
     news = {"jobs": jobs, "request": request or None, "outcomes": outcomes or {}, "cluster": cluster}
-    if announced(batch) != Record(**news):
+    told, current = announced(batch), Record(**news)
+    if told != current:
+        if receipt(batch, current, told):
+            raise NewReceipt(f"More jobs or clusters became visible for {batch.name}. Try again")
         before()
         engine.save(batch / "jobs.json", news)
 
@@ -307,6 +310,34 @@ def announced(batch):
         return Record(**json.loads((batch / "jobs.json").read_bytes()))
     except (FileNotFoundError, ValueError):
         return Record()
+
+
+class NewReceipt(Error):
+    """The queue reply for a shorter or different list of jobs is unsafe to use."""
+
+
+def receipt(batch, record, told):
+    """What jobs.json knows that the submitter may not have saved in the records yet.
+
+    A collector can have newer outcomes or have recovered another ID. Never shorten
+    either list or forget that two clusters answered.
+    """
+    if told.jobs is None:
+        return {}
+    known = record.jobs or []
+    common = min(len(known), len(told.jobs))
+    if known[:common] != told.jobs[:common]:
+        raise NewReceipt(f"The job IDs in {batch / 'jobs.json'} disagree with the records. "
+                         "Check both lists with the scheduler before continuing")
+    fields = {}
+    if len(told.jobs) > len(known) or record.jobs is None:
+        fields.update(jobs=told.jobs, request=told.request)
+    if told.cluster and told.cluster != record.cluster:
+        if not known or not record.cluster or record.cluster in told.cluster.split(" and "):
+            fields["cluster"] = told.cluster
+        elif told.cluster not in record.cluster.split(" and "):
+            fields["cluster"] = f"{record.cluster} and {told.cluster}"
+    return fields
 
 
 def submit(batch, slots, known, state, where):

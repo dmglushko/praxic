@@ -4,6 +4,7 @@ This module knows nothing about the graph. ``Study`` decides what to run and
 passes a function that imports the results of one batch and reports on it.
 """
 
+import errno
 import json
 import os
 import platform
@@ -199,15 +200,42 @@ class Batches:
                     self._issues[self.path(name)] = str(exc)
                     self._elsewhere.add(self.path(name))
         for name, record in self.state.active().items():
+            try:
+                record = self._reconcile(self.path(name), record)
+            except (slurm.NewReceipt, OSError) as exc:
+                self._issues[self.path(name)] = f"Cannot check the job receipt for {name}. {exc}"
+                continue
             if not (confirmed and name == only) and (problem := foreign(name, record)):
                 self._issues[self.path(name)] = problem
                 self._elsewhere.add(self.path(name))
                 continue
-            if record.submitter and machine.here(record.submitter, self.home) and not submitting(record, self.home):
-                self.state.update(name, submitter=None)  # Only this host can tell that it died.
             for batch, info in record.batches.items():
                 if not info.admitted and only in (None, name):
                     self._recover_add(self.path(name), batch, info)
+
+    def _reconcile(self, batch, record, *, finished=False):
+        """Keep the last receipt and release the submitter together, even after an interrupt."""
+        if record.owner:
+            return record
+        told = slurm.announced(batch)
+
+        def changes(current):
+            fields = slurm.receipt(batch, current, told)
+            if current.submitter and (finished or (batch / "ended").exists() or (
+                    machine.here(current.submitter, batch) and not submitting(current, batch))):
+                fields["submitter"] = None
+            return fields
+
+        def work():
+            current = self.state.active().get(batch.name)
+            if current and (fields := changes(current)):
+                self.state.update(batch.name, **fields)
+                return current._replace(**fields)
+            return current or record
+
+        if not changes(record):
+            return record
+        return self.state.records.repeat(work, self.state.edit)
 
     @staticmethod
     def leftovers(folder):
@@ -228,10 +256,27 @@ class Batches:
         for folder in self._aside.glob("*"):
             self.still_ours()
             self._bring_back(folder)
+        # A late machine may have renamed an open copy after its folder was removed.
+        self._restore_open()
+
+    def _restore_open(self, claim=None):
+        for path in (self.home / "blobs").glob(f".aside-{claim or '*'}-*"):
+            if claim is None:
+                self.still_ours()
+            self._restore(path, path.name.split("-", 2)[2])
 
     @property
     def _aside(self):
         return self.home / "aside"
+
+    def _restore(self, path, name):
+        """Publish the copy before removing its private name. Either step can be repeated."""
+        with suppress(FileNotFoundError):
+            try:
+                os.link(path, self.home / "blobs" / name)
+            except FileExistsError:
+                pass  # The same bytes have already come back.
+            path.unlink()
 
     def _bring_back(self, folder):
         """Whoever was lost may still move one more copy in here, so only an empty folder is removed."""
@@ -240,8 +285,7 @@ class Batches:
 
         while True:
             for path in copies():
-                with suppress(FileNotFoundError):
-                    os.replace(path, self.home / "blobs" / path.name)
+                self._restore(path, path.name)
             try:
                 folder.rmdir()
             except OSError:
@@ -262,8 +306,18 @@ class Batches:
                 self.still_ours()
                 with suppress(FileNotFoundError):
                     size = path.stat().st_size
-                    os.replace(path, folder / path.name)
-                    moved.append(folder / path.name)
+                    target = folder / path.name
+                    try:
+                        os.replace(path, target)
+                    except OSError as exc:
+                        if exc.errno != errno.EBUSY:
+                            raise
+                        # BeeGFS can only rename an open file within its folder. A link followed by
+                        # unlink here would let a late unlink delete a copy that just came back.
+                        target = path.with_name(f".aside-{folder.name}-{path.name}")
+                        self.still_ours()
+                        os.replace(path, target)
+                    moved.append(target)
                     freed += size
             if moved:
                 self.state.deleting(False)
@@ -271,6 +325,7 @@ class Batches:
                 self.still_ours()  # Someone may have taken over, and removed the folder.
         except BaseException:
             self._bring_back(folder)
+            self._restore_open(folder.name)
             raise
         for path in moved:
             path.unlink(missing_ok=True)
@@ -324,8 +379,14 @@ class Batches:
     def new_pool(self):
         """Where to write a new pool. What earlier attempts of the same call left there is not needed."""
         self._give_up()
-        self._new = engine.new_pool(self.home)
-        return self._new
+        batch = engine.new_pool(self.home)
+        if batch.name in self.state.owners() or batch.exists() or (self.history / batch.name).exists():
+            raise Error(f"Pool name {batch.name} is already in use. Try again")
+        return batch
+
+    def created(self, batch):
+        """Only a successful mkdir makes this folder ours to clean up."""
+        self._new = batch, batch.stat()
 
     @contextmanager
     def starting(self):
@@ -340,14 +401,20 @@ class Batches:
 
     def _give_up(self, exc=None):
         """Delete a new pool that is certainly not listed. If it is or may be, say that its launcher ended."""
-        batch, self._new = self._new, None
-        if not batch or not batch.exists():
+        new, self._new = self._new, None
+        if not new:
             return
-        with suppress(OSError):
-            (batch / "ended").touch()
+        batch, created = new
         with suppress(Error, OSError):
+            if not os.path.samestat(created, batch.stat()):
+                return
+            with suppress(OSError):
+                (batch / "ended").touch()
             self.state.records.refresh(now=True)
-            if batch.name not in self.state.owners() and not isinstance(exc, Unclear):
+            record = self.state.active().get(batch.name)
+            if record and record.submitter:
+                self._reconcile(batch, record, finished=True)
+            elif not record and not isinstance(exc, Unclear):
                 shutil.rmtree(batch, ignore_errors=True)
 
     def register(self, batch, operations, check, **pool):
@@ -447,7 +514,7 @@ class Batches:
         if _state(pool, parts)["closed"]:
             raise Error(f"Pool {name} is closed. Use praxic submit for new work")
         record = self.state.active()[name]
-        if submitting(record, self.home):
+        if submitting(record, pool):
             raise Error(f"Still submitting {name}. Retry add after submission")
         if "additions" not in parts[pool]:
             raise Error(f"An earlier version of Praxic started {name}, and its workers would not see additions of "
@@ -575,10 +642,6 @@ class Batches:
             self.deliver(batch.name, _problems(batch.name, report))
             self.hand_over()
             raise Error(f"{exc}. See praxic collect {batch.name}") from None
-        finally:
-            done()
-            with suppress(Error, OSError):  # The next client here does it. What went wrong before matters more.
-                self.state.update(batch.name, submitter=None)
 
     def cancel(self, name):
         batch, pools = self.path(name), self.state.active()
@@ -604,9 +667,12 @@ class Batches:
                 self.still_ours()
                 engine.cancel(batch)
             raise Error(f"Cancellation marked for the workers, but its jobs cannot be cancelled from here. {problem}")
+        self._check_pool(batch)
         view = Pool(batch, manifest, record=record)
         try:
             poll([view], self.state)
+        except slurm.NewReceipt:
+            raise
         except Error:
             pass  # Stop what we know about. The report says what is unclear.
         if not view.running:
@@ -618,6 +684,9 @@ class Batches:
             raise Error(f"Cancellation marked. Submission in progress, retry praxic cancel {name} after the reply")
         jobs = sorted({*view.jobs, *(view.ids if view.unchecked else ())})
         if jobs:
+            # Even a failed poll may have outlasted the last submission reply.
+            if problem := foreign(name, self._reconcile(batch, record)):
+                raise Error(f"Cancellation marked. {problem}")
             try:
                 slurm._call("scancel", *jobs)
             except Error as exc:
@@ -815,7 +884,7 @@ class Batches:
     def _refuse_live(self, pool):
         """Confirmation never overrides a job or worker we can see. Return any queue error."""
         record = self.state.active()[pool.name]
-        if submitting(record, self.home):
+        if submitting(record, pool):
             raise Error(f"Another process is still submitting {pool.name}. Retry afterwards")
         problem, here = foreign(pool.name, record), slurm.cluster()
         # Another cluster uses the same numbers. But the name of a job says for certain whose it is.
@@ -883,7 +952,7 @@ class Batches:
     def _collect(self, bring_in, batches, *, confirm_ended=False, automatic=False):
         records = self.state.active()
         for batch in batches:
-            if automatic and submitting(records[batch.name], self.home):
+            if automatic and submitting(records[batch.name], batch):
                 raise Error(f"Busy: another process is submitting batch {batch.name}. Try again")
         reports = {}
         try:

@@ -274,7 +274,10 @@ class Records:
 
     def problems_on_disk(self):
         """(numbers of missing changes, the first damaged one or None), after reading all of them."""
-        return (self.files.missing(), self.files.damaged(self._number)) if self.in_changes else ([], None)
+        if not self.in_changes:
+            return [], None
+        missing = self.files.missing(patience=PATIENCE)
+        return missing, self.files.damaged(self._number, set(missing))
 
     def close(self):
         self.db.close()
@@ -304,10 +307,8 @@ class Records:
                             "incomplete copy, or this machine cannot see that file yet. Try again")
             time.sleep(0.02)
         self._gaps = self.files.missing()
-        if any(number > self._number for number in self._gaps):
-            self._gaps = self.files.missing(patience=PATIENCE)
-            if needed := [number for number in self._gaps if number > self._number]:
-                raise incomplete(needed)
+        if needed := [number for number in self._gaps if number > self._number]:
+            raise incomplete(needed)
         for number, key, path, data in later:
             self._check_later(number, key, path, data, deadline)
 
@@ -382,7 +383,7 @@ class Records:
         while self._number is not None and (change := self.files.read(self._number + 1)):
             self._apply(change)
         if self._number is not None and not self.files.still(self._number, self.last):
-            raise Error(f"The files in {self.files.directory} are no longer those that this process opened. "
+            raise Error(f"Change {self._number} at {self.files.path(self._number)} has a different id. "
                         "Someone replaced the study or restored an older copy, or the filesystem does not keep hard "
                         "links exclusive. Open it again and check that your last changes are there")
 
@@ -459,12 +460,13 @@ class Records:
     def looking(self):
         """See one state of the graph in the whole block. Only ``edit`` can move on to a newer one."""
         self.refresh()
-        depth = self._depth
-        try:
-            self._depth = depth + 1
-            yield
-        finally:
-            self._depth = depth
+        with self._interruptible():
+            depth = self._depth
+            try:
+                self._depth = depth + 1
+                yield
+            finally:
+                self._depth = depth
 
     # Change -----------------------------------------------------------------
 
@@ -501,10 +503,12 @@ class Records:
     @contextmanager
     def _interruptible(self):
         """An interrupt can come between any two steps, so what is in memory proves nothing after it."""
+        depth, calls, attempt = self._depth, self._calls, self._attempt
         try:
             yield
         except BaseException as exc:
             if not isinstance(exc, Exception):
+                self._depth, self._calls, self._attempt = depth, calls, attempt
                 self._unsure, self.only_look = True, False
                 self.db.leave()
                 self.files.let_go()
@@ -911,8 +915,12 @@ def on_latest(method):
 def _again(value):
     """An argument that can be read once, such as a generator, as a list. A call may have to read it again."""
     if type(value) is dict:
-        return {k: list(v) if isinstance(v, Iterator) else v for k, v in value.items()}
-    return list(value) if isinstance(value, Iterator) else value
+        return {k: _again(v) for k, v in value.items()}
+    if type(value) is list or isinstance(value, Iterator):
+        return [_again(v) for v in value]
+    if type(value) is tuple:
+        return tuple(_again(v) for v in value)
+    return value
 
 
 def _copy(value):
@@ -929,7 +937,7 @@ def consistent(cls):
             records = self.records
             if records._calls:
                 return method(self, *args, **options)
-            with records._interruptible(), records.looking():
+            with records.looking():
                 try:
                     records._calls = 1
                     args, options = [_again(v) for v in args], {k: _again(v) for k, v in options.items()}

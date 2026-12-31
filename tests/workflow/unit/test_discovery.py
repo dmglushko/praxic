@@ -228,6 +228,7 @@ class Discovery(SlurmCase):
     def test_a_submission_from_another_host_is_unknown_not_over(self):
         s = self.study
         batch = self.pending()
+        (batch / "jobs.json").unlink()  # No reply has reached either the records or the workers yet.
         s.batches.state.update(batch.name, submitter={"host": "elsewhere", "pid": 1, "start_ticks": 1}, jobs=[])
         self.script("squeue", "")
         report = s.collect()[batch.name]

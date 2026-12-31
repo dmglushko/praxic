@@ -1,5 +1,14 @@
 # What agents found using Praxic
 
+## Shared study, 31 December 2026
+
+A reviewer on two BeeGFS nodes saw an open copy refuse a move between folders.
+In a separate probe, less than a millisecond after Praxic refused change 572,
+the same machine read all 444 bytes with the expected id. The probe could not tell
+which system call failed. The implementation agent reproduced both kinds of failure
+with test doubles and checked recovery after interruptions. Both local simulations
+passed. The real nodes still need to confirm the fixes.
+
 ## Graph access, 29 December 2026
 
 An audit found that listing a GPU study took 2,445 lines. On a read-only

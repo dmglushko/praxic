@@ -446,6 +446,11 @@ them about the jobs of their pool.
 - Each request is saved before its `sbatch` call. After a crash, a slot without a request
   was certainly never submitted, and needs no confirmation.
 - A local run names its owner in the manifest and in the database. The separate launcher file is gone.
+- **An interrupted submission can leave the last reply only in `jobs.json`** (31 December 2026).
+  Keep the longer matching list of job IDs and every cluster named before clearing the submitter,
+  polling or cancelling. Trusting only the database let a later cancel forget a job on a second
+  cluster. An `ended` file also tells other processes that this launcher has stopped submitting,
+  even if Python is still running. Revisit this if workers ever read the records themselves.
 
 We rejected copying the manifests and results into the database, because the workers
 need them as files anyway and a second copy could disagree. We also rejected reading pools of

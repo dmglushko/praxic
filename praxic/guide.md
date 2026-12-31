@@ -528,6 +528,12 @@ over a shared filesystem with hard links, such as NFS or Lustre.
 - A change that another machine overtook is made again on the new state, or refused
   as a whole. Only `with study.edit():` blocks need your help: catch
   `praxic.Conflict` and run the block again.
+- `run`, `submit` and `add` check the source files again before reserving work. If the plan
+  keeps changing, they stop after ten attempts. Wait for the edits to finish or ask for fewer
+  results at once.
+- If Praxic cannot see a change it read before, it waits up to five seconds. Check that the
+  named file is visible and try again. A different id means you should reopen the study
+  and check your last changes.
 - `judge` and `confirm` are refused if someone changed the claim or its evidence during the call. Look at it
   again, and call again if you still agree.
 - One process at a time changes pools and stored copies (`run`, `submit`, `add`,
@@ -540,7 +546,9 @@ over a shared filesystem with hard links, such as NFS or Lustre.
   next change is refused. Do not rely on that: it may be just moving a pool to the archive.
   A process that died on your own machine needs no confirmation.
 - A local `run` elsewhere holds only its own operations. Use other targets, or wait.
-- Manage Slurm pools from a machine of the cluster that has the jobs.
+- Manage Slurm pools from a machine of the cluster that has the jobs. After interrupting
+  a submission, use `collect POOL` to check which jobs were accepted. If the reply names
+  two clusters, check and stop the jobs on both before using `collect POOL --confirm-ended`.
 - Your machine can see changes from another one late, on NFS up to about a minute. You then
   read an older whole state. A change based on it is refused, not mixed in.
 

@@ -126,7 +126,7 @@ def new_pool(home):
     return Path(home) / "batches" / name
 
 
-def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, **extra):
+def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, on_created=None, **extra):
     """Write a new batch. ``tasks`` are in an order that respects dependencies.
 
     The first batch of a pool names its workers. Slurm workers have ``capacities``,
@@ -134,6 +134,8 @@ def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, 
     """
     folder = folder or new_pool(home)
     folder.mkdir(parents=True)
+    if on_created:
+        on_created(folder)
     if capacities is not None:
         extra["capacities"] = capacities
     elif not addition:
@@ -854,14 +856,22 @@ class _Queue:
         return value
 
 
+def check_launcher(cores, memory):
+    """Check the limits before a local run reserves anything, and again where a worker starts."""
+    allowed = sorted(os.sched_getaffinity(0))
+    if cores is not None and (type(cores) is not int or not 1 <= cores <= len(allowed)):
+        raise Error(f"Asked for {cores} cores. Choose a whole number from 1 to {len(allowed)}")
+    if memory is not None and (type(memory) is not int or memory < 0):
+        raise Error("Worker memory must be a nonnegative whole number of MiB")
+    return allowed
+
+
 class Worker(_Queue):
     def __init__(self, batch, *, cores=None, memory=None, gpus=None, nodes=1, walltime=None, slot=None):
         self.batch = Path(batch)
         self.blobs = Blobs(self.batch.parent.parent / "blobs")
         manifest = load(batch)
-        allowed = sorted(os.sched_getaffinity(0))
-        if cores is not None and not 1 <= cores <= len(allowed):
-            raise Error(f"Asked for {cores} cores, but only {len(allowed)} are available")
+        allowed = check_launcher(cores, memory)
         step = cores or 1
         shift = (os.getpid() * step) % len(allowed)
         ordered = allowed[shift:] + allowed[:shift]

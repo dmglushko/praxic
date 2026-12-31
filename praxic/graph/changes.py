@@ -48,6 +48,10 @@ _REFUSED = {errno.ENOSPC, errno.EDQUOT, errno.EACCES, errno.EROFS, errno.ENAMETO
 _NO_LOCKS = {errno.ENOLCK, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL}
 
 
+class _Damaged(Error):
+    """A complete change whose contents disagree with its checksum."""
+
+
 class Changes:
     def __init__(self, home):
         self.home = home
@@ -69,35 +73,67 @@ class Changes:
         machine.look_again(self.directory)
         machine.look_again(self.path(number).parent)
 
-    def base(self):
+    def _read(self, number, *, expected=False):
+        """A missing file is normal beyond the last change. Empty bytes never are."""
+        path = self.path(number)
+
+        def read():
+            data = _bytes(path)
+            if data is None and not expected and not path.exists():
+                return None
+            if not data:
+                raise OSError("the file is empty" if data == b"" else "the file is not visible")
+            return data
+
+        return self._patient(number, read)
+
+    def _patient(self, number, read):
+        """BeeGFS can briefly fail even on a change we just read."""
+        deadline = time.monotonic() + PATIENCE
+        while True:
+            try:
+                return read()
+            except OSError as exc:
+                if time.monotonic() >= deadline:
+                    raise Error(f"Cannot see change {number} at {self.path(number)}: {exc}. "
+                                "Open it again when the files are visible. If it stays missing, "
+                                "check the study for an incomplete copy") from None
+                self.look_again(number)
+                time.sleep(0.02)
+
+    def base(self, *, expected=False):
         """(what the study started with, its id), or None."""
-        data = _bytes(self.path(0))
+        data = self._read(0, expected=expected)
         return None if data is None else (data, _id(data))
 
-    def read(self, number):
+    def read(self, number, *, expected=False):
         """This change, or None if nobody can see it yet."""
-        try:
-            data = _bytes(self.path(number))
-        except OSError as exc:
-            raise Error(f"Cannot read change {number} of this study: {exc}") from None
+        data = self._read(number, expected=expected)
         if data is None:
             return None
         key, _, body = data.partition(b"\n")
         if key.decode(errors="replace") != _id(body):
-            raise Error(f"Change {number} is damaged. Restore {self.path(number)} from a backup")
+            raise _Damaged(f"Change {number} is damaged. Restore {self.path(number)} from a backup")
         return {**json.loads(body), "id": _id(body)}
 
     def still(self, number, key):
-        """Whether this is still the study in which that change got this number."""
-        try:
-            now = number, *_stamp(self.path(number))
-        except (OSError, TypeError):
-            return False
-        if now != self._seen:
-            if self._who(self.path(number)) != key:
-                return False
-            self._seen = now
-        return True
+        """A different id proves a replacement. A missing answer never does."""
+        path = self.path(number)
+
+        def check():
+            stamp = _stamp(path)
+            if not stamp:
+                raise OSError("the file is not visible")
+            if (number, stamp) != self._seen:
+                found = self._who(path)
+                if not found:
+                    raise OSError("cannot read its id")
+                if found != key:
+                    return False
+                self._seen = number, stamp
+            return True
+
+        return self._patient(number, check)
 
     def _who(self, path):
         """The id of the change with this name, or None if we cannot tell yet."""
@@ -109,46 +145,65 @@ class Changes:
             return None
         return _id(data) if path == self.path(0) else data.partition(b"\n")[0].decode(errors="replace")
 
+    def _listing(self, folder):
+        deadline = time.monotonic() + PATIENCE
+        while True:
+            try:
+                return os.listdir(folder)
+            except OSError as exc:
+                if time.monotonic() >= deadline:
+                    raise Error(f"Cannot list changes in {folder}: {exc}. Try again") from None
+                machine.look_again(folder)
+                time.sleep(0.02)
+
     def folders(self):
         """Those that exist, in the order of their numbers."""
         machine.look_again(self.directory)
-        try:
-            names = [name for name in os.listdir(self.directory) if _numbered(name)]
-        except FileNotFoundError:
-            return []
+        names = [name for name in self._listing(self.directory) if _numbered(name)]
         return [self.directory / name for name in sorted(names, key=int)]
 
-    def missing(self, *, patience=0):
+    def missing(self, *, patience=None):
         """Numbers that are not there although there are later ones, at most 1000 in a row.
 
         A listing can miss a file that was created while it was made, so we ask for each one again.
         """
-        found, following, deadline = [], 0, time.monotonic() + patience
-        for number in sorted(int(name) for folder in self.folders() for name in os.listdir(folder) if _numbered(name)):
+        found, following = [], 0
+        deadline = time.monotonic() + (PATIENCE if patience is None else patience)
+        for number in sorted(int(name) for folder in self.folders() for name in self._listing(folder) if _numbered(name)):
             enough = len(found) + 1000
             for gap in range(following, number):
                 if len(found) == enough:
                     break
                 self.look_again(gap)
-                while not (there := self.path(gap).exists()) and time.monotonic() < deadline:
-                    time.sleep(0.05)
+                while True:
+                    try:
+                        if self.path(gap).exists():
+                            break
+                        if time.monotonic() >= deadline:
+                            found.append(gap)
+                            break
+                    except OSError as exc:
+                        if time.monotonic() >= deadline:
+                            raise Error(f"Cannot check change {gap}: {exc}. Try again") from None
+                    time.sleep(0.02)
                     self.look_again(gap)
-                if not there:
-                    found.append(gap)
             following = number + 1
         return found
 
-    def damaged(self, last):
+    def damaged(self, last, missing=()):
         """The first change up to ``last`` that cannot be read, or that does not follow the one before. Or None."""
-        before = self._who(self.path(0))
+        before = None if 0 in missing else self.base(expected=True)[1]
         for number in range(1, last + 1):
+            if number in missing:
+                before = None
+                continue
             try:
-                change = self.read(number)
-            except Error:
+                change = self.read(number, expected=True)
+            except _Damaged:
                 return number
-            if change and before and change["after"] != before:
+            if before and change["after"] != before:
                 return number
-            before = change and change["id"]
+            before = change["id"]
         return None
 
     # Full copies --------------------------------------------------------------
@@ -170,13 +225,17 @@ class Changes:
 
     def read_copy(self, number, key, path):
         """Its bytes, or None if they are not those that were saved for this change."""
-        try:
-            data = path.read_bytes()
-        except OSError:
-            return None
-        if path.name == _copy_name(number, key, data):
-            return data
-        self.ignore_copy(path)
+        for _ in range(2):  # A copy can also disappear for good. Then start from an earlier one.
+            try:
+                data = path.read_bytes()
+            except OSError:
+                data = None
+            if data:
+                if path.name == _copy_name(number, key, data):
+                    return data
+                self.ignore_copy(path)
+                return None
+            machine.look_again(self.copies)
         return None
 
     def ignore_copy(self, path):
@@ -424,7 +483,7 @@ class Changes:
         if (data := read()) is None:
             return None
         with closing(sqlite3.connect(":memory:")) as old, closing(sqlite3.connect(":memory:")) as start:
-            start.deserialize(self.base()[0])
+            start.deserialize(self.base(expected=True)[0])
             try:
                 self._recover(old, data, _bytes(_journal(self.old)))
                 queries = [f"SELECT {columns} FROM {table} ORDER BY rowid" for table, columns in old.execute(
