@@ -286,6 +286,10 @@ class Supplies(QueueCase):
         s.value("free", 5)
         s.use("mesh", name="make-other", inputs={"n": "free"}, outputs={"o": "other"})
         a = s.submit("mesh")["pool"]
+        preview = s.submit("mesh", "other", dry_run=True)
+        self.assertEqual((preview["run"], preview["elsewhere"]), (["make-other"], {"make-mesh": a}))
+        self.assertEqual((list(preview["work_files"]), preview["requests"]), (["make-other"], []))
+        self.assertIn(f"{a} is still working on make-mesh", str(preview["warnings"]))
         with self.assertRaisesRegex(Error, f"{a} is still working on make-mesh"):
             s.submit("mesh", "other")
         report = s.submit("mesh", "solve")

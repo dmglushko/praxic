@@ -12,6 +12,7 @@ import json
 import os
 import platform
 import re
+import stat
 import time
 from pathlib import Path
 
@@ -186,7 +187,12 @@ class Source:
         for place in ("batches", "history"):
             root = self.home / place / self.pool
             folder = root if self.batch == self.pool else root / "additions" / self.batch
-            if (folder / "manifest.json").is_file():
+            # A client may end a wait on a missing archive. An unreadable one can still return.
+            try:
+                mode = (folder / "manifest.json").stat().st_mode
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(mode):
                 if self.manifest is None:
                     self.manifest = engine.load(folder)
                     self.index = {name: i for i, name in enumerate(self.manifest["tasks"])}
@@ -481,7 +487,7 @@ def explain(folder, manifest, states, suppliers):
             reasons[name] = f"Waiting for {at['operation']} in batch {at['batch']}"
             if source.root is None:
                 reasons[name] += ", whose files are not visible"
-            elif (source.root / "cancel").exists():
+            elif (crew := suppliers.crews.get(source.pool)) and crew.cancelled:
                 reasons[name] += ", which was cancelled"
         elif answer["status"] != "supplied":
             reasons[name] = (f"{answer['error'].rstrip('.')}. If you run {data_of(name)} again before this batch "

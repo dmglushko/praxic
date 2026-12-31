@@ -80,6 +80,58 @@ class Waits(Base):
         with mock.patch.object(engine, "cancel", immediate):
             self.assertIn(f"make-mesh for batch {b}", str(s.cancel(a)["warnings"]))
 
+    def test_unreadable_wait_in_another_pool_cannot_stop_cancel(self):
+        s = self.study
+        s.use("mesh", name="make-other", inputs={"n": 2}, outputs={"o": "other"})
+        self.upper("other", "o2")
+        a, b = s.submit("mesh")["pool"], s.submit("solve")["pool"]
+        s.submit("other")
+        unreadable = s.batches.path(s.submit("o2")["pool"]) / "supplies"
+        self.script("scancel", f'echo "$@" > {self.home}/cancelled')
+        is_dir = Path.is_dir
+
+        def check(path):
+            if path == unreadable:
+                raise PermissionError(path)
+            return is_dir(path)
+
+        with mock.patch.object(Path, "is_dir", check):
+            report = s.cancel(a)
+        self.assertTrue((s.batches.path(a) / "cancel").exists())
+        self.assertEqual((self.home / "cancelled").read_text(), "1\n")
+        self.assertIn(f"make-mesh for batch {b}", str(report["warnings"]))
+
+    def test_cancel_still_stops_the_job_if_it_cannot_list_dependents(self):
+        s = self.study
+        a = s.submit("mesh")["pool"]
+        self.script("scancel", f'echo "$@" > {self.home}/cancelled')
+        with mock.patch.object(s.batches, "_waiting", side_effect=OSError("stale handle")):
+            report = s.cancel(a)
+        self.assertTrue((s.batches.path(a) / "cancel").exists())
+        self.assertEqual((self.home / "cancelled").read_text(), "1\n")
+        self.assertIn("stale handle", str(report["warnings"]))
+
+    def test_cancel_skips_a_result_that_is_already_available(self):
+        s = self.study
+        a = s.submit("mesh")["pool"]
+        s.submit("solve")
+        self.work(a)
+        self.script("scancel", "true")
+        self.assertNotIn("make-mesh", str(s.cancel(a)))
+
+    def test_cancel_skips_a_batch_that_was_itself_cancelled(self):
+        s = self.study
+        a, b = s.submit("mesh")["pool"], s.submit("solve")["pool"]
+        self.cancelled(b, "2")
+        self.assertNotIn(b, str(s.cancel(a)))
+
+    def test_failed_cancel_still_names_the_work_that_depends_on_it(self):
+        s = self.study
+        a, b = s.submit("mesh")["pool"], s.submit("solve")["pool"]
+        self.script("scancel", "echo refused >&2; exit 1")
+        with self.assertRaisesRegex(Error, f"refused.*make-mesh for batch {b}"):
+            s.cancel(a)
+
     def test_many_lost_inputs_are_given_up_together(self):
         s = self.study
         names = [f"m{i}" for i in range(20)]

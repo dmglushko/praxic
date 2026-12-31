@@ -371,9 +371,10 @@ class Batches:
         for pool, record in self.state.active().items():
             root = self.path(pool)
             for name, batch in record.batches.items():
-                if not (engine.addition(root, batch.number) if batch.number else root).joinpath("supplies").is_dir():
-                    continue
                 try:
+                    folder = engine.addition(root, batch.number) if batch.number else root
+                    if not (folder / "supplies").is_dir():
+                        continue
                     log = supplies.Log(*self._part(pool, name)).read()
                 except supplies._UNREADABLE:
                     continue  # Others say what is wrong with it.
@@ -660,6 +661,15 @@ class Batches:
             done()
             self.state.update(batch.name, submitter=None)
 
+    def _cancel_warning(self, name):
+        """Other batches that still need an unpublished result of this pool."""
+        waiting = {f"{at['operation']} for batch {batch}": at
+                   for pool, batch, log in self._waiting() if pool != name and not (self.path(pool) / "cancel").exists()
+                   for at in log.open.values() if at.get("pool") == name}
+        missing = waiting.keys() - supplies.Suppliers(self.home).find(waiting).keys()
+        if missing:
+            return f"Other batches were waiting for {', '.join(sorted(missing))}"
+
     def cancel(self, name):
         batch, pools = self.path(name), self.state.active()
         if name not in pools:
@@ -686,20 +696,22 @@ class Batches:
         if not view.running:
             raise Error(f"Pool {name} has ended. Run praxic collect {name}")
         # A worker can close its wait as soon as it sees the cancellation.
-        others = {f"{at['operation']} for batch {waiting}" for pool, waiting, log in self._waiting() if pool != name
-                  for at in log.open.values() if at.get("pool") == name}
+        try:
+            dependents = self._cancel_warning(name)
+        except Exception as exc:  # A warning must never prevent stopping the jobs.
+            dependents = f"Could not check which batches were waiting for {name} ({exc})"
+        detail = f". {dependents}" if dependents else ""
         if batch.exists():
             engine.cancel(batch)  # Workers also look for this themselves.
         if view.submitting:
-            raise Error(f"Cancellation marked. Submission in progress, retry praxic cancel {name} after the reply")
+            raise Error(f"Cancellation marked. Submission in progress, retry praxic cancel {name} after the reply{detail}")
         jobs = sorted({*view.jobs, *(view.ids if view.unchecked else ())})
         if jobs:
             try:
                 slurm._call("scancel", *jobs)
-            except Error as exc:
-                raise Error(f"Cancellation marked for the workers, but {exc}. Retry praxic cancel {name}") from None
+            except (Error, OSError) as exc:
+                raise Error(f"Cancellation marked for the workers, but {exc}. Retry praxic cancel {name}{detail}") from None
         report = {"cancelled": name}
-        dependents = others and f"Other batches were waiting for {', '.join(sorted(others))}"
         if warnings := [w for w in (damage, view.unknown, dependents, self._unread_warning({name})) if w]:
             report["warnings"] = warnings
         return report

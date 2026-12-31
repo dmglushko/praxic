@@ -98,6 +98,37 @@ class Places(Base):
 
     # 2
 
+    def test_an_unreadable_archive_is_not_a_missing_one(self):
+        s = self.study
+        a, b = s.submit("mesh")["pool"], s.submit("solve")["pool"]
+        self.gone("1")
+        s.collect(a)
+        manifest = s.home / "history" / a / "manifest.json"
+        stat = os.stat
+
+        def unreadable(path, *args, **options):
+            if path == manifest:
+                raise PermissionError(path)
+            return stat(path, *args, **options)
+
+        with mock.patch.object(os, "stat", unreadable):
+            s.collect(b)
+        self.assertEqual(self.log(b).at["data mesh"]["batch"], a)
+
+    def test_an_unreadable_cancel_marker_does_not_prevent_collecting_the_waiting_batch(self):
+        s = self.study
+        a, b = s.submit("mesh")["pool"], s.submit("solve")["pool"]
+        marker = s.batches.path(a) / "cancel"
+        exists = Path.exists
+
+        def unreadable(path):
+            if path == marker:
+                raise PermissionError(path)
+            return exists(path)
+
+        with mock.patch.object(Path, "exists", unreadable):
+            self.assertIn(a, s.collect(b)[b]["waiting"]["make-solve"])
+
     def test_a_cached_listing_of_an_archive_does_not_end_a_wait(self):
         s = self.study
         a, b = s.submit("mesh")["pool"], s.submit("solve")["pool"]

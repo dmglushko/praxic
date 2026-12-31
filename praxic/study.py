@@ -1082,18 +1082,18 @@ class Study(Graph):
                       "basis": "Collected results only. Actual submission collects first and may skip or refuse work."}
             if plan["run"]:
                 commands = self._tasks(plan, dry_run=True)
+                report["run"] = commands.order
+                if commands.order:
+                    report["work_files"] = {k: v for k, v in report["work_files"].items() if k not in commands.asked}
+                else:
+                    del report["work_files"]
                 try:
                     commands = self.batches.join(commands, named=bool(targets))
                 except Error as exc:
-                    if not commands.order:
-                        report["elsewhere"] = {name: task["batch"] for name, task in commands.asked.items()}
-                        report["run"] = []
-                        del report["work_files"]
+                    report["elsewhere"] = {name: task["batch"] for name, task in commands.asked.items()}
                     report.setdefault("warnings", []).append(f"Cannot preview this before collection. {exc}")
                     return self._about(report, aim, plan)
                 self._say_waits(report, commands)
-                report["run"] = commands.order
-                report["work_files"] = {k: v for k, v in report["work_files"].items() if k in commands.order}
                 batch = self.home / "batches" / "<POOL>"
                 _, condition = self._start_after(batch, commands, profiles)
                 try:
