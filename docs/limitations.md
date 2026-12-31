@@ -310,6 +310,10 @@ limits on CPUs, memory and concurrent jobs per user.
   there. Check the state, and `save` a version you want to freeze.
 - **Removing an operation leaves the values given inside it**, such as `solve-17.panels`. They
   show up in views again even if a hidden tag was on the results. Remove them by name.
+- **`kept_tags` compares only tags in the incoming study.** If a selected part no longer contains
+  a tag, the report misses local assignments of it. Import the whole study to see them if the tag
+  still exists there. If someone deleted or renamed it there, the report omits the old name.
+  Compare `praxic tags` in both studies to find those names.
 - **Notes on imported tags do not follow the other study**, nor does whether they hide data. The first
   import decides, so that your own choice is never replaced. `kept_tags` names those that differ. Use `tag base/TAG --about` to change it. If you clear it, the next import brings theirs.
 - **A result whose copy you dropped still counts as stored** in `save` and `drop`. Saving it fails, and

@@ -824,6 +824,9 @@ nothing new. Without names it copies the whole study. It keeps the promise
 - **A tag of theirs that you took off stays off.** Other things that were removed here come back, since they may be
   needed or are how a refusal is resolved. Neither holds for a tag. Your own tags stay also if the
   name becomes something else, and `lost_tags` names them if it goes.
+- **A selected part says nothing about data it leaves out** (2026-12-31). Counting earlier imports'
+  assignments on those data made `kept_tags` report differences whenever two parts shared a tag.
+  Ignore those assignments unless someone here also put the tag there.
 - **An unused tag can come back** (2026-12-31). We remember assignments by data name, so we cannot tell
   a deleted unused tag from a new one. We list both in `created_tags`. Revisit storing a separate
   history for tags if researchers need to keep unused tags out across imports.

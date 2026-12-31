@@ -240,9 +240,10 @@ class _Copy:
     (``_withdrawal``), a note (``_note``), tags (``_tags``) and the result of a command (``_results``).
     """
 
-    def __init__(self, here, there, records, logs, *, renamed, placed, project, prefix=None, taken=""):
+    def __init__(self, here, there, records, logs, *, renamed, placed, project, prefix=None, taken="", partial=False):
         self.here, self.there, self.records = here, there, records
         self.renamed, self.project, self.prefix, self.taken = renamed, project, prefix, taken
+        self.partial = partial
         self.logs, self.failed_logs = logs
         self.latest = here.batches.state.failures()
         self.withdrew = {}  # {name: whether this import withdrew it}
@@ -548,10 +549,12 @@ class _Copy:
         for name, tag in add:
             here.attach(name, tag, prefix)
 
-        # Compare what the researcher sees, regardless of who put the tag there.
+        # A selected part says nothing about assignments from earlier imports on data it omits.
         actual = {tag: set() for tag in incoming}
         for name, tags in here.tagged.items():
             for tag in tags.keys() & incoming.keys():
+                if self.partial and name not in self.source and tags[tag] == {prefix}:
+                    continue
                 actual[tag].add(name)
         self.kept_tags = {tag for tag, row in incoming.items()
                           if here.tags.get(tag) != row or actual[tag] != wanted_by_tag[tag]}
@@ -724,6 +727,7 @@ def bring(study, folder, prefix):
                     "imported": facts.get("imported", str(other.root))}
 
         note = read_note(other) or {}
+        partial = any("results" in one for one in _notes(note))
         # Copies stay out of sight until nothing can refuse the import any more.
         with study.blobs.staging(), study.logs.staging():
             records = _records(other)
@@ -733,13 +737,12 @@ def bring(study, folder, prefix):
             logs = _copy_logs(other, study, records)
             with study.edit():
                 copy = _Copy(study, other, records, logs, renamed=renamed, placed=placed, project=project,
-                             prefix=prefix, taken=note.get("taken") or time.strftime(_TIME, time.gmtime()))
+                             prefix=prefix, partial=partial, taken=note.get("taken") or time.strftime(_TIME, time.gmtime()))
                 copy.write()
                 report = copy.report()
                 study.blobs.publish()
                 study.logs.publish()
     gone = report.pop("gone")
-    partial = any("results" in one for one in _notes(note))
     names = [n for n in copy.source if study._find(n)]
     return study._mention({
         "imported": prefix, "data": len(copy.source.keys() - {n for n in copy.source if n.startswith(TEMPLATE)}),

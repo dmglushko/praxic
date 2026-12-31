@@ -1454,6 +1454,18 @@ class Tags(PartCase):
         self.assertEqual(self.bring()["kept_tags"], ["b/old"])
         self.assertEqual(self.of("b/sol"), ["b/old"])
 
+    def test_only_local_assignments_count_outside_a_selected_part(self):
+        sol = self.take("sol", to="sol")
+        other = self.take("other", to="other")
+        whole = self.take(to="whole")
+        for part in (sol, other, sol, whole, sol):
+            with self.subTest(part=part.root):
+                self.assertEqual(self.mine.import_study(part.root, "b")["kept_tags"], [])
+        self.assertEqual(self.of("b/other"), ["b/old"])
+        self.mine.tag("b/old", "b/other")
+        self.assertEqual(self.mine.import_study(sol.root, "b")["kept_tags"], ["b/old"])
+        self.assertEqual(self.mine.import_study(whole.root, "b")["kept_tags"], [])
+
     def test_a_tag_on_data_outside_the_import_also_differs(self):
         self.bring()
         self.mine.value("mine", 1)

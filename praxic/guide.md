@@ -709,5 +709,7 @@ so your own `--about` stays and theirs does not follow later edits. If you take 
 stays off. If you delete an unused tag, importing the whole study brings it back with its note
 and visibility. The report lists each tag the import creates under `created_tags`.
 `kept_tags` names each incoming tag whose note, visibility or set of tagged data differs here,
-even if you put it on data outside the import. `lost_tags` lists your own tags on names that are gone.
+even if you put it on data outside the import. For data outside a selected part, assignments
+made only by earlier imports under the same prefix do not count as differences.
+`lost_tags` lists your own tags on names that are gone.
 An odd prefix works too, in double quotes if it has parentheses.
