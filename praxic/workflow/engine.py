@@ -30,13 +30,13 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, suppress
 from pathlib import Path
 
-from .. import machine
+from .. import history, machine
 from ..graph.records import exact
 from ..store import Blobs, Error, argument, digest, dumps, hash_file
 from . import runner
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
-BATCH_FORMAT = 13
+BATCH_FORMAT = 14
 LEASE = 60  # seconds without a heartbeat before others take over
 POLL = 0.5  # seconds between checks for other workers' results and claims
 DEAD = ("failed", "blocked", "unfinished")  # an input with this outcome will not come
@@ -127,7 +127,7 @@ def new_pool(home):
     return Path(home) / "batches" / name
 
 
-def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, awaits=None, on_created=None, **extra):
+def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, awaits=None, on_created=lambda _: None, **extra):
     """Write a new batch. ``tasks`` are in an order that respects dependencies.
     ``awaits`` says for each data item that they need from another batch where that batch makes it.
 
@@ -136,9 +136,8 @@ def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, 
     """
     folder = folder or new_pool(home)
     folder.mkdir(parents=True)
-    try:
-        if on_created:
-            on_created(folder)
+    # A separate try line can itself be interrupted before ownership is recorded.
+    try: on_created(folder)  # noqa: E701
     except BaseException:
         # A Ctrl-C can arrive before the launcher learns which folder to clean up.
         with suppress(OSError):
@@ -550,6 +549,7 @@ class _Queue:
         self.worker = worker
         self.batch = batch
         self.reuse = manifest["reuse"]
+        self.allowance = history.Allowance(manifest.get("history_limit", history.DEFAULT))
         self.reusable = {r["run"]: r["outputs"] for r in self.reuse.values()}
         self.path = manifest.get("path") or os.defpath
         self.names = list(manifest["tasks"])
@@ -804,7 +804,18 @@ class _Queue:
         folder = None
         try:
             folder = Path(tempfile.mkdtemp(prefix="praxic-", dir=shared))
-            result = self._execute(name, task, inputs, folder, cpus, devices, locks)
+            staged = {}
+            result = {}
+            try:
+                result = self._execute(name, task, inputs, folder, cpus, devices, locks, staged)
+            finally:
+                # The worker may stop without publishing, or lose to a spare.
+                # Leave a receipt with its own log in that case too.
+                with suppress(OSError, Error):
+                    files = history.preserve(self.worker.home, folder, staged, task, result, self.allowance)
+                    if files:
+                        result["files"] = files
+                        save(self.batch / "work" / f"{self.index[name]}-{self.worker.id}", files)
             if result["status"] == "failed":
                 return result  # The scheduler gives a concurrent stop time to arrive.
             return self._finish(name, result)
@@ -823,7 +834,7 @@ class _Queue:
             time.sleep(min(POLL, LEASE / 4))
         return key
 
-    def _execute(self, name, task, inputs, folder, cpus, devices, locks):
+    def _execute(self, name, task, inputs, folder, cpus, devices, locks, staged):
         for target, ref in task["stage"].items():
             key = self._key(ref)
             path = folder / target
@@ -868,6 +879,7 @@ class _Queue:
                 shutil.which("srun") or "srun", f"--nodes={need['nodes']}", f"--ntasks={need['nodes'] * need['ranks']}",
                 f"--ntasks-per-node={need['ranks']}", f"--cpus-per-task={cores}", *argv,
             ]
+        staged.update((file, history.stamp(folder / file)) for file in task["stage"])
         log = self.batch / "logs" / f"{self.index[name]}-{self.worker.id}"
         outcome = runner.execute(
             self.worker.control, argv=argv, folder=str(folder), env=environment,
@@ -930,7 +942,7 @@ class _Queue:
             with log.open("rb") as source:
                 source.seek(max(0, log.stat().st_size - LOG_TAIL))
                 tail = source.read().decode(errors="replace")
-            return {"status": "failed", "error": problem, "log": tail, "facts": facts}
+            return {"status": "failed", "error": problem, "log": tail, "facts": {**facts, "argv": argv}}
         # Record the final arguments, including staged paths, values and any MPI launcher.
         return {"status": "ran", "inputs": inputs, "outputs": made, "facts": {**facts, "argv": argv}}
 

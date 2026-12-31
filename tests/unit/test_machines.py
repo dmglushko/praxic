@@ -608,7 +608,7 @@ class Records(MachineCase):
     """What the next change of the format can rely on."""
 
     def next_format(self):
-        for name, value in (("STEPS", {17: "CREATE TABLE notes (name TEXT PRIMARY KEY) STRICT"}), ("VERSION", 17)):
+        for name, value in (("STEPS", {**records.STEPS, 18: "CREATE TABLE notes (name TEXT PRIMARY KEY) STRICT"}), ("VERSION", 18)):
             patch = mock.patch.object(records, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -617,7 +617,7 @@ class Records(MachineCase):
         s, other = self.study, self.open()
         s.value("x", 1)
         self.next_format()
-        self.assertEqual((s.names(), s.records.has("notes"), s.records.version), (["x"], False, 16))
+        self.assertEqual((s.names(), s.records.has("notes"), s.records.version), (["x"], False, 17))
         with s.edit():
             pass
         self.assertFalse(s.records.has("notes"))
@@ -626,7 +626,7 @@ class Records(MachineCase):
         for study in (s, other, self.open()):
             self.assertEqual(study.names(), ["x"])
             self.assertEqual(study.records.db.execute("SELECT name FROM notes").fetchone()[0], "t")
-            self.assertEqual(study.records.version, 17)
+            self.assertEqual(study.records.version, 18)
         with praxic.open_study(self.root / "new", create=True) as new:
             self.assertTrue(new.records.has("notes"))
 
@@ -647,7 +647,7 @@ for use in (study.names, lambda: study.value("y", 1), lambda: praxic.open_study(
         last = self.numbers()[-1]
         for _ in range(3):
             old.go_on()
-            self.assertIn("uses format 17, but Praxic reads 9 to 16", old.says())
+            self.assertIn("uses format 18, but Praxic reads 9 to 17", old.says())
             old.says()
         self.assertEqual(self.numbers()[-1], last)
 

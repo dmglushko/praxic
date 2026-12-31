@@ -42,7 +42,18 @@ from .changes import PATIENCE, SINCE, Changes, incomplete
 # How to get from each format to the next, for example {17: "CREATE TABLE notes (...) STRICT"}.
 # The first change to a study makes these steps, and new studies make them all. Until
 # then a table can be missing, see ``Records.has``.
-STEPS = {}
+STEPS = {17: """
+CREATE TABLE attempt (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    origin TEXT NOT NULL UNIQUE,
+    run INTEGER UNIQUE REFERENCES operation ON DELETE SET NULL,
+    entry TEXT NOT NULL,
+    bytes INTEGER NOT NULL
+) STRICT;
+CREATE INDEX retained ON attempt (id) WHERE bytes > 0;
+CREATE TABLE retention (id INTEGER PRIMARY KEY CHECK (id = 1), budget INTEGER NOT NULL) STRICT;
+CREATE TABLE disposal (token TEXT PRIMARY KEY) STRICT
+"""}
 VERSION = max([SINCE, *STEPS])
 WITH_TAGS = 12
 WITH_IMPORTS = 13
@@ -192,7 +203,7 @@ def split(ref):
 # Statements that no view of the graph depends on. After any other one, everybody
 # reads the records again, so nothing goes wrong if a new table is forgotten here.
 _QUIET = re.compile(r"\s*(?:INSERT OR REPLACE INTO claim|DELETE FROM claim|"
-                    r"(?:INSERT INTO|INSERT OR REPLACE INTO|UPDATE|DELETE FROM)\s+(?:pool|batch|reservation|failure))\b")
+                    r"(?:INSERT INTO|INSERT OR REPLACE INTO|UPDATE|DELETE FROM)\s+(?:pool|batch|reservation|failure|attempt|retention|disposal))\b")
 # Statements that this class makes along with the same change in memory.
 _KNOWN = re.compile(r"\s*(?:INSERT INTO|INSERT OR REPLACE INTO|UPDATE|DELETE FROM)\s+(?:data|operation|rule)\b")
 # Others would get another result from these.
@@ -627,6 +638,8 @@ class Records:
         """Bring the format up to date, if this block changes anything. Returns how many statements that took."""
         if self._number is not None:
             for version in range(self.version + 1, VERSION + 1):
+                # A numbered study can still have workers using the previous batch format.
+                self.before_upgrade()
                 _run_all(self.db, STEPS[version])
                 self.db.execute(f"PRAGMA user_version = {version}")
         return len(self.db.written)

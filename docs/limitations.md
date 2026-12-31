@@ -98,8 +98,8 @@ limits on CPUs, memory and concurrent jobs per user.
 - **A part leaves some things out.** `verify` names the program that Praxic started for each
   result, and Lean with its packages, if they were installed on the machine. They are
   not copied. What such a program loads or starts itself, such as Python packages or
-  the commands in a shell script, is not even named, unless you declared it. Reports of whole batches, retries before the
-  present result and claims made *from* the result stay behind. Name such a
+  the commands in a shell script, is not even named, unless you declared it. Reports of whole batches
+  and claims made *from* the result stay behind. Name such a
   claim as well if it should come along.
 - **Logs from older imports** stayed in the other study. Runs imported before
   imports kept logs show up under `missing_logs`. Import the original study again
@@ -220,7 +220,7 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
   where available. Check the service log and the
   named pool before restarting. Services can stop at logout or shutdown.
 - **Before switching versions**, finish all active batches and collect
-  reports with the submitting version. A study from before format 16 with an open
+  reports with the submitting version. A study from before format 17 with an open
   pool or an unread failure can be read, but refuses every change until then.
   Since format 11 Praxic keeps reservations in the database. Moving files cannot release
   them. Use the submitting checkout to finish recovery. For formats 9 and 10
@@ -317,10 +317,8 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
 - **Repeated CLI startup** can be slow on shared storage. Open a study
   once in Python to [collect, check and save](../praxic/guide.md#keep-a-pool-or-collector-running-after-an-agent-exits).
 - **Empty failure logs** can result from a script redirecting its own
-  diagnostics. Look under `logs/` in the reported batch archive. Failed
-  commands lose their output files, including partial traces. Mirror
-  diagnostics to stderr or capture a raw recording and check its status
-  in a separate operation.
+  diagnostics. Try `praxic history RESULT` for files the command left in scratch.
+  Mirror essential diagnostics to stderr so the file limit cannot remove them.
 - **Physical cores** can be shared by logical CPUs. For timing, restrict
   affinity to distinct cores and check each rank's actual placement.
 - **Local CPU contention** counts against the wall clock limit. A pinned
@@ -429,15 +427,29 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
   allow reuse, or `withdraw` the old one and declare the new one under another name.
 - **Failures collected before format 11** no longer show up in `check` or `list`.
   Read the reports under `.praxic/history`. A new attempt is recorded again.
-- **Earlier runs of a result cannot be listed.** They stay stored until `clean`,
-  but only the present one has a name. Save a result before you change its inputs
-  if you want to compare the contents.
+- **Run history starts in format 17.** Old records cannot reliably tell which
+  results shared an execution. For older work, use `collect ID` and saved files.
+  After a worker or disk loss only surviving publications can be reported.
+  Check the pool archive and scheduler accounting for interrupted commands.
+- **The [history limit](../praxic/guide.md#find-an-earlier-run) covers collected
+  private files.** Before collection, leave room for the allowance per worker
+  per batch, plus running scratch. Collect frequently. Each worker uses the
+  limit at submission. A smaller limit applies at collection too. Logs and
+  reusable outputs can grow beyond the limit. Use `clean` to end reuse of
+  unbound runs, and archive whole studies separately.
+- **Only regular files left in the work directory are kept.** Links to
+  other paths, pipes, inaccessible folders and files written elsewhere
+  can be missed. Write a regular checkpoint in scratch. For files you
+  cannot afford to lose, arrange a separate durable copy. History reports
+  availability without verifying the contents of private files. If an
+  interruption leaves extra files, finish collecting and run `clean`.
 - **Old runs lack the final argument list.** `show RESULT` says when it was
   not recorded. Check the original study script and logs for clues. Today's
   template can differ from the one used.
 - **Reusing an operation name** replaces the old operation without warning.
-  Its previous results can lose their names. To keep them, use fresh output
-  names and a new `--name` or omit `--name` and let Praxic choose one.
+  Find previous executions with `history NAME`. To keep both results in
+  the graph, use fresh output names and a new `--name` or omit `--name`
+  and let Praxic choose one.
 - **Conditions cannot look at result contents, notes or graph relations**, such as
   every score above 3 or everything that rests on a mesh. Use a table or `affects`
   to find the names, then tag them.
@@ -474,7 +486,7 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
   ports. Linking an identical later build can change the source shown in
   a trace while the result stays current. Keep the study script in Git
   and [copy the study before changing it](../praxic/guide.md#build-the-executable-from-source).
-- **Studies in formats 9 to 15** can be read. The first change makes them format 16,
+- **Studies in formats 9 to 16** can be read. The first change makes them format 17,
   which earlier versions refuse. Finish and collect older batches with the
   version that submitted them. Format 9 did not mark inline values, so a clone
   shares them, and repeating `use` with `-i n:=0` is refused. Use `-i n=OPERATION.n`

@@ -429,6 +429,10 @@ shared study prototype wrote numbered changes in format 12. Open those with the 
 Batch format 13 gives each attempt to add work a separate folder. A process that wakes after
 a takeover can no longer remove the addition that another process made in its place.
 
+Format 17 (2026-12-31) adds [run history](#r72-keep-run-history-apart-from-reuse-2026-12-31).
+Batch format 14 records the names and file budget the worker received.
+Finish earlier work with its own version before changing the study.
+
 ## R37. Leave bare names free for a program's directories (2026-12-28)
 
 Seven cluster jobs failed because their scripts needed directories named
@@ -537,8 +541,9 @@ read. Reusing an old notice as a mark would lose it as soon as someone
 acknowledged the notice. Compare actual input contents. An input may already
 have needed review when the command ran. Warn if the index fails and
 continue collecting. An archive scan cannot reliably
-rebuild collection order across overlapping pools. Revisit if we keep a
-searchable history of attempts.
+rebuild collection order across overlapping pools. The history in R72
+answers a different question. A failure stays there even when a new
+declaration makes its mark irrelevant.
 
 ### Distinguish blocked steps from untouched work (2026-12-30)
 
@@ -1070,7 +1075,8 @@ current binding also lost the failure after reuse. Keep that check for result
 marks. Count lost allocations under the same requests. Name the original
 command while its failure is still recorded, even across branches.
 After cancellation only the commands that would start count, since a step
-that shares one starts nothing. Revisit if we keep a history of attempts.
+that shares one starts nothing. History lists the commands that ran.
+The request still decides whether to try again.
 
 ### Decisions in parts and on other machines (2026-12-31)
 
@@ -1198,11 +1204,46 @@ Look at this again if [`tests/two_nodes.py`](../tests/two_nodes.py) fails on a f
 many machines overtake each other so often that changes are refused, or if one process at a
 time is too few for the pools.
 
+## R72. Keep run history apart from reuse (2026-12-31)
+
+Workers used to delete partial outputs and checkpoints with their scratch
+folders. The failure index remembers only the last failure. Pool archives
+have logs but miss reuse without a pool, and `clean` forgot unbound runs.
+
+We considered rebuilding history by scanning archives. That loses the names
+that shared a run and makes a query depend on every old pool folder. Instead
+record the names when collecting or binding, in the same numbered change.
+Keep using the pool logs and stored outputs. Give only files outside reuse
+a private name that no input, proof or plan looks up.
+
+A successful command can be reused even after changing its inputs back.
+Until `clean` releases it from reuse, protect its outputs. Then count
+them with the other files left by commands. Keep 1 GiB per study by
+default, enough for small checkpoints but bounded even after many failures.
+Drop a file larger than the budget first, then the oldest files by collection
+order, so one core dump cannot evict everything else. Revisit the default
+after measuring checkpoint sizes in field studies.
+
+Before collection, each worker gets at most that allowance per batch.
+Workers can finish while the login host is down, so waiting for a central
+reservation would block work. During collection the shared limit wins.
+Keep records and logs outside it. A quiet command and a verbose command
+must leave equally complete evidence.
+
+Removing a history entry is explicit. It cannot change a binding or erase
+the outcome of a submission. A pool report and its logs can describe
+several commands and still be owed to another caller.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
+- **Peak space before collection** (2026-12-31). A worker caps the files it
+  keeps per batch, but several workers can finish before collection.
+  A global reservation would put coordination on the command path and
+  could hold up recovery. Leave space per worker and collect frequently.
+  Revisit if large pools need a shared quota even while disconnected.
 - **Which version of a claim did they read?** (2026-12-31). `judge` and `confirm` refuse
   changes during the call, but an agent may read a claim, think for a minute and
   then confirm words that someone changed meanwhile. A fix needs something from the reader, such
@@ -1223,11 +1264,6 @@ Remove an entry when it is decided, and add a decision if it needs one.
   dependencies, see [R1](#r1-declare-inputs-and-outputs-do-not-discover-them-2026-12-24).
   Both promises stay planned for now, by the researcher's choice. Try discovery on real
   commands before settling how far they go. Until then declare both.
-- **How much `nothing-disappears` should cover** (2026-12-30). The researcher wants to
-  think more about it, so it is built last. Open: does it cover every earlier result or
-  only failed files and results about to lose their names, and what cleans up the
-  storage? Until then, choose a new operation name as well as new output names to keep
-  both sets of results, and mirror diagnostics to stderr.
 - **Trust in machine adapters** (2026-12-31). A false terminal record can
   release a silent worker's operations too soon. Reviewers also found
   that an adapter reporting a live job can block confirmation after the
@@ -1277,14 +1313,6 @@ Remove an entry when it is decided, and add a decision if it needs one.
   together when either result was reused needs a clear rule. Use `show`
   for both results and `collect ID` for the job history. Revisit when
   repeated timing audits need this comparison in bulk.
-- **Earlier runs of a result** (2026-12-29). The researcher prefers to defer
-  history if it needs a complicated change. Several results can use one
-  recipe or even the same run. Archives miss reuse that never started a
-  batch, and a run has no record of every result name that pointed to it.
-  Inferring that from a recipe could report another measurement. Revisit
-  when we can record each binding and output port in the same transaction
-  as reuse, including imports, with clear retention rules for `clean` and
-  missing bytes after `drop`. Until then use `save` before rerunning.
 - **Wide requests and small additions** (2026-12-30). Holding back cores
   lost short work at walltime and still allowed GPU work to delay a wide
   CPU command. Run the wide command first or separately. Revisit when

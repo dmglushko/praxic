@@ -2,6 +2,14 @@
 
 ## Integration checks, 31 December 2026
 
+While adding run history the implementation agent reproduced an interrupt
+between creating a batch folder and recording its owner. The new line in
+the launcher made the interruption test hit the separate `try` line. The
+handler now covers the first line after creation too. All 68 interruption
+cases passed. A second check caught the risk of upgrading a numbered study
+with earlier workers still active. The first change now checks for them
+inside the transaction.
+
 An import reviewer found that importing the same study reset a decision
 followed only here. The implementation agent reproduced it with a template
 available only here and checked both keeping the steps and replacing them

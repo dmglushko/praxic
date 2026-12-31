@@ -13,7 +13,7 @@ from graphlib import TopologicalSorter
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
-from . import choices, lean, parts, sweep, unattended
+from . import choices, history, lean, parts, sweep, unattended
 from .graph import (
     AWAITING,
     FINE,
@@ -210,7 +210,7 @@ class Study(Graph):
         "collect", "cancel", "take_over",
         "status", "check", "trace", "affects", "compare", "assumptions", "show",
         "listing", "table", "names", "operations", "templates", "template_spec", "read", "path",
-        "save", "import_study", "extract", "verify", "drop", "clean", "lean_export", "lean_check",
+        "save", "import_study", "extract", "verify", "history", "drop", "clean", "lean_export", "lean_check",
     )
 
     WORDS = (*Graph.WORDS, "failed", "blocked", "pending", "queued", "running", AWAITING)
@@ -1262,6 +1262,7 @@ class Study(Graph):
                     continue
                 makes.update(dict.fromkeys(op["outputs"].values(), op["name"]))
                 attempt = {"operation": self.records.op_ids[op["name"]],
+                           "results": {d: p for p, d in op["outputs"].items()}, "sources": op["inputs"],
                            "declaration": self._attempt_basis(op, self._bindings(op)),
                            "recipe": recipe, "resources": self._resources(op)}
                 if op["name"] not in plan["fresh"] and (twin := twins.find(recipe, counted, frozenset(ignored))):
@@ -1604,7 +1605,8 @@ class Study(Graph):
     def _write_batch(self, commands, partition, **options):
         self.digests.save()
         return engine.create(
-            self.home, commands.tasks, commands.reuse, twins=commands.twins, order=commands.order,
+            self.home, commands.tasks, commands.reuse, history_limit=history.limit(self.records),
+            twins=commands.twins, order=commands.order,
             awaits=commands.awaits, path=os.environ.get("PATH", os.defpath), partition=partition, **options,
         )
 
@@ -2568,6 +2570,23 @@ class Study(Graph):
                               "asked": name, "because": because})
         return found
 
+    @report_read_errors
+    def history(self, name=None, *, limit=None, remove=None):
+        """Collected runs of a step or result. File paths are for inspection only.
+
+        Set the study's limit in bytes or remove one run by its history number.
+        """
+        if limit is not None or remove is not None:
+            with self._batch_lock():
+                self.records.repeat(lambda: history.change(self, limit, remove), self.edit)
+        return history.report(self, name)
+
+    @change
+    def bind(self, data, run, because=None):
+        super().bind(data, run, because)
+        if run and (maker := self.records.makers.get(data)):
+            history.bind(self.records, run, *maker, data)
+
     @_batch_change
     def drop(self, *names, select=None, include_hidden=False):
         """Delete the bytes of results. Their place in the graph and their digests stay.
@@ -2575,7 +2594,8 @@ class Study(Graph):
         A condition can also match data without a stored result. The report lists them.
         """
         keys, names, report, aim = self._droppable(names, select, include_hidden)
-        size = self.batches.remove_copies([self.blobs.path(key) for key in keys])
+        size = self.batches.remove_copies([self.blobs.path(key) for key in keys],
+                                          on_removed=lambda: history.dropped(self.records, keys))
         return self._mention({"dropped": list(names), "bytes": size, **report}, aim, names)
 
     @change
@@ -2608,7 +2628,7 @@ class Study(Graph):
 
     @_batch_change
     def clean(self):
-        """Forget runs that no result comes from, and copies that no run or data mentions."""
+        """Release unbound runs from reuse. Keep their history and apply the file budget."""
         runs, keep, logs = self._forget_runs()
         unfinished = self.batches.leftovers(self.blobs.directory)
         freed = self.batches.remove_copies(
@@ -2624,13 +2644,14 @@ class Study(Graph):
     @change
     def _forget_runs(self):
         """How many there were, and the digests still needed. Until we are done, nobody can start to use others."""
+        self.batches.state.deleting()
+        logs = history.release(self)
         runs = self.records.drop_unused_runs()
         keep = {r["content"] for r in self.records.data.values() if r["content"]}
         for name in self.names():
             if run := self.run_of(name):
                 keep |= {split(k)[0] for k in (*run["inputs"].values(), *run["outputs"].values())}
-        self.batches.state.deleting()
-        logs = {run["facts"].get("log_copy") for name in self.names() if (run := self.run_of(name))}
+        logs |= {run["facts"].get("log_copy") for name in self.names() if (run := self.run_of(name))}
         for entry in self.batches.state.failures().values():
             logs |= set(entry.get("copies", {}).values())
         return runs, keep, logs

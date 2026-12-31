@@ -111,6 +111,8 @@ def downgrade(study, version):
     path = home / "study.db"
     path.write_bytes(study.records.db.serialize())
     old = sqlite3.connect(path)
+    for table in ("attempt", "retention", "disposal"):
+        old.execute(f"DROP TABLE {table}")
     old.execute("DROP TABLE claim")
     old.execute("DROP TABLE study")
     old.execute("ALTER TABLE pool DROP COLUMN cluster")

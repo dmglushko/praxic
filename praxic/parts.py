@@ -17,7 +17,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import NamedTuple
 
-from . import choices, lean, machine
+from . import choices, history, lean, machine
 from .graph import FINE, TEMPLATE, Aim, Links, check_name, split
 from .store import Error, digest, dumps, hash_file
 from .workflow import failures
@@ -731,6 +731,16 @@ class _Copy:
 
     # What happened
 
+    def history(self, copied, selected=None):
+        def log(row, entry):
+            if row["run"] in self.logs:
+                return self.logs[row["run"]]
+            expected = entry.get("log_copy")
+            key = _copy_one(self.here.logs, lambda: history._log(self.there, entry), expected)
+            return key if expected in (None, key) else None
+
+        history.transfer(self.there, self.here, self.ids, self.renamed, log, selected=selected, copied=copied)
+
     def _results(self):
         """Point results at runs.
 
@@ -745,6 +755,7 @@ class _Copy:
                                          finished=run["finished"], origin=f"import {_identity(run)}")
             if run["id"] in self.logs:
                 records.add_log(ids[run["id"]], self.logs[run["id"]])
+        self.ids = ids
         ran_here = {}
         for name in self.take:
             theirs = self.theirs[name]
@@ -919,6 +930,8 @@ def bring(study, folder, prefix, *, discard_changes=False):
                     _, trial = compare(True)
                     return trial
 
+            copied = {}
+
             def bring_records():
                 copy, report = compare(discard_changes)
                 if not discard_changes and (copy.kept or copy.local_tag_changes or (report["gone"] and not partial)):
@@ -927,6 +940,7 @@ def bring(study, folder, prefix, *, discard_changes=False):
                         report["warnings"] = [hint]
                 if not study.records.in_changes:
                     return copy, report
+                copy.history(copied)
                 study.blobs.publish(before=study.batches.still_ours)
                 study.logs.publish(before=study.batches.still_ours)
                 return copy, report
@@ -1028,10 +1042,14 @@ def _fill(part, study, records, files, names):
         copy = _Copy(part, study, records, logs, renamed=lambda name: name, placed=lambda row: files.moved(row["path"]),
                      project=lambda f: f if "imported" in f else {**f, "project": files.moved(f["project"])})
         copy.write()
+        part.records.db.execute("INSERT INTO retention VALUES (1, ?)", (history.limit(study.records),))
+        selected = {r["name"] for r in (*records.rows, *records.ops)} if names else None
+        copy.history({}, selected)
         # The part can go on importing where this study would.
         part.records.put_imported({n: {**row, "was": _moved(row["was"], files)} for n, row in study.records.imported().items()
                                    if n in part.records.data or n in part.records.ops or not (
                                        n in study.records.data or n in study.records.ops)})
+    history.dispose(part.records, part.home)
     work = {}
     progress = study.batches.progress()
     study._observe(work, [r["name"] for r in records.rows if r["kind"] != "template"], progress=progress)

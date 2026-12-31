@@ -336,7 +336,11 @@ def _parser():
     add("verify", lambda s, a: s.verify(), "Check stored copies and say what the study does not hold")
     add("drop", lambda s, a: s.drop(*a.names, **_chosen(a)), "Delete the bytes of results but keep their place",
         arg("names", nargs="*"), *choose)
-    add("clean", lambda s, a: s.clean(), "Forget cached runs that no result comes from")
+    add("history", lambda s, a: s.history(a.name, limit=a.limit, remove=a.remove),
+        "Inspect collected runs, logs and files by step or result name", maybe,
+        arg("--limit", type=int, metavar="BYTES", help="set the study budget and drop excess files now"),
+        arg("--remove", type=int, metavar="RUN", help="forget one run listed in history"))
+    add("clean", lambda s, a: s.clean(), "Release unbound runs from reuse and apply the history budget")
     add("export", lambda s, a: s.lean_export(
             a.folder, _pairs(a.names, values=False), imports=a.imports or (), fields=a.field or ()),
         "Write results and claims as a Lean module", arg("folder"),
@@ -456,7 +460,8 @@ def _answer(args, opened, *, standalone):
     batches = None
     try:
         read_only = args.command in ("status", "plan", "check", "list", "show", "tags", "verify", "extract") or (
-            args.command == "submit" and args.dry_run)
+            args.command == "submit" and args.dry_run or
+            args.command == "history" and args.limit is None and args.remove is None)
         try:
             study = opened.enter_context(open_study(args.root, create=args.command == "init", read_only=read_only))
         except DamagedChange as exc:

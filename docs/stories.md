@@ -91,3 +91,12 @@ same target with more time, keeping the mesh.
 I want to run my study on a cluster that Praxic does not know, and its usual way of
 submitting jobs is refused there. I write an adapter for that machine, without waiting
 for Praxic to support it. My studies then run there like anywhere else.
+
+## Find a better run and diagnose a failure (2026-12-31)
+
+An agent changes a solver and gets a worse answer. I find both runs by
+the result name, save the old answer and compare the files. A six-hour
+GPU repeat fails. I inspect its partial solution, checkpoint and log.
+I set a budget for these files so repeated failures cannot use up the
+study disk. The next agent sees what we tried, including the names of
+files we no longer have, and continues from a checked result.

@@ -264,7 +264,8 @@ study that it no longer understands.
 
 An operation that happened has the digest of every input, also of ignored ones, and
 where it ran or who judged. Results point to it, and name the claims that allowed
-other inputs. That is all the history there is.
+other inputs. [Run history](../../docs/architecture.md#finding-old-runs)
+can still describe a command after this graph no longer has a use for it.
 
 A result is up to date if its run matches the present recipe and inputs, apart
 from ignored ones, and everything above it is up to date. A run of a judgment or proof

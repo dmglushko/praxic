@@ -3,6 +3,7 @@
 import csv
 import json
 import shlex
+import time
 from collections import Counter
 
 from . import sweep
@@ -718,7 +719,31 @@ def show(result):
         yield _blocked(blocked)
 
 
+def history(report):
+    def when(stamp):
+        return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(stamp)) if stamp else "time unknown"
+
+    yield f"History files use {report['used']} of {report['limit']} bytes, excluding logs and reusable results"
+    for run in report["runs"]:
+        names = ", ".join(f"{op} ({', '.join(outputs)})" for op, outputs in run["names"].items())
+        stamp = when(run["finished"]) if run["finished"] else "log at " + when(run.get("log_modified"))
+        yield f"#{run['id']}  {stamp}  {run['state']}  {names}"
+        if run["bound"]:
+            yield "  Still bound to " + ", ".join(run["bound"])
+        if "error" in run:
+            yield f"  {run['error']}"
+        for port, key in run["inputs"].items():
+            yield f"  Input {run['sources'].get(port, port)}  {key}"
+        yield f"  Log  {run['log'] or 'unavailable'}"
+        for name, file in run["files"].items():
+            where = file.get("path", "missing")
+            if "dropped" in file:
+                where = f"dropped {when(file['dropped'])} ({file['reason']})"
+            yield f"  {name}  {file.get('bytes', '?')} bytes  {where}"
+
+
 FORMATS = {
+    "history": history,
     "status": status, "check": check, "trace": trace, "affects": affects, "withdraw": affects,
     "assumptions": assumptions, "run": run, "follow": run, "plan": plan, "list": listing, "compare": compare,
     "verify": verify, "extract": extract, "path": path, "save": save, "ignore": said, "depend": said, "map": map_,

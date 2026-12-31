@@ -694,7 +694,8 @@ and resubmit unfinished targets.
   `report.json` under `.praxic/history/BATCH`. For failures, `logs` names the
   files, `executions` has the exit status, timing and host, and `interrupted` names what was
   running when the workers ended. For successful
-  runs, use `praxic show RESULT`.
+  runs, use `praxic show RESULT`. To inspect earlier or failed attempts,
+  use [history](#find-an-earlier-run).
 - `run` and `submit` auto-collect and stop once for a new failure or an
   uncertain submission. With targets, only problems those targets depend on
   stop them. Others give a warning until you `collect` them.
@@ -928,16 +929,81 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
 (check for `/etc/profile.d/modules.sh` instead, and inspect `run.job_id` and
 `run.partition` in `praxic --json show RESULT` for provenance).
 
+## Find an earlier run
+
+```bash
+praxic history solution-4
+praxic --json history solution-4
+praxic history                         # all collected commands and space used
+praxic history --limit 536870912       # keep up to 512 MiB, trim now
+praxic history --remove 7              # use the number printed by history
+```
+
+Name a step or any result it made, even one you removed. Each row describes
+one execution, oldest collected first. It gives the time, state, inputs,
+log and paths for reading or copying files. JSON includes the command's
+execution details, the original output file for each port under `outputs`,
+and all names and ports under `names`. A command reused by several steps
+appears once. A failed repeat leaves any previous binding alone. Check
+`praxic check RESULT` for freshness. A history file by itself cannot supply
+an input, satisfy a check, reach Lean or make Praxic reuse a command.
+
+For example, after running the [first example](#describe-a-step-and-run-it)
+twice with different inputs, save the first solution and compare it with
+the present one.
+
+```python
+import shutil
+import praxic
+
+with praxic.open_study(".") as study:
+    first = study.history("solution-4")["runs"][0]
+    old = first["files"][first["outputs"]["solution"]]
+    if "path" in old:
+        shutil.copyfile(old["path"], "earlier")
+        study.save(".", {"solution-4": "present"})
+```
+
+```bash
+diff -u earlier present
+```
+
+For a checkpoint, use the relative name printed by history, such as
+`first["files"]["restart/checkpoint"]`. Treat all paths as read-only.
+Copy a file you need before another agent lowers the limit or starts more work.
+Collect a pool to see its attempts. A path into a running pool can move
+when collection archives it. Ask for history again.
+
+The default is **1 GiB per study**. `study.history(limit=0)` drops nonempty
+private files and keeps the records and logs. Successful outputs are protected
+while available for reuse, even if a different run replaced them. `clean`
+releases unbound runs from reuse. Their files then share the limit with
+partial outputs, checkpoints and other regular files left in scratch.
+`used` counts file lengths in bytes, even for sparse files and equal copies.
+It excludes logs, records, sources, current results and reusable copies.
+
+Each worker skips files beyond its allowance for that batch. On collection,
+a file larger than the study limit goes first. Then the oldest collected
+files go until the total fits. The record gives the time and reason under
+`dropped` and `reason`. Raising the limit cannot restore deleted files.
+
+`study.history(remove=7)` forgets the execution under **all** its names
+and releases its private files. Collect unfinished work first. If any
+result still points to it, replace or remove that result first. This leaves
+pool reports, their logs and failure notices intact. Run `clean` to release
+unreferenced stored copies. This is not a way to erase sensitive information.
+
 ## Storage
 
 `.praxic/` stores the records in `changes/` and content-addressed `blobs/`.
 `changes/` keeps a small file for every change. `copies/` only saves time and can be deleted, for example
 when your disk quota is full and `clean` is refused.
 - `praxic drop NAME...` deletes result bytes while keeping their graph nodes;
-  `praxic clean` removes unreferenced earlier runs. Finish collecting all
+  `praxic clean` releases unbound runs from reuse and applies the history limit.
+  Finish collecting all
   batches before `drop` or `clean`.
 - In Python, finish `with study.edit():` before calling `run`, `submit`, `follow`, `add`,
-  `close_pool`, `collect`, `cancel`, `clean`, or `drop`, because a database rollback cannot
+  `close_pool`, `collect`, `cancel`, `clean`, `drop` or changing history, because a database rollback cannot
   undo filesystem changes or cluster jobs.
 - `praxic path NAME` prints a checked file path. Python returns a string.
   Use `open(study.path(name))` or `pathlib.Path(study.path(name))`.
@@ -1047,9 +1113,10 @@ In Python: `study.extract("/tmp/review", ["safe"])`.
 
 **Close and collect every pool with the old version before switching.** A first listing can miss an older pool that has
 no recorded ID. Stop edits and new work in all studies, including nested
-ones. Keep both versions installed separately. Reading a study in formats 9 to 15 leaves
-it unchanged. The first write upgrades it to format 16. Older workers cannot run
-the new batches (format 13). Use the original checkout for studies from the
+ones. Keep both versions installed separately. Reading a study in formats 9 to 16 leaves
+it unchanged. The first write upgrades it to format 17. Older workers cannot run
+the new batches (format 14). History starts with new executions. An upgrade
+cannot reconstruct earlier bindings or recover deleted files. Use the original checkout for studies from the
 separate machine adapter, decision and shared study prototypes.
 
 1. On the original host, use the submitting version. Save `--json status`
@@ -1069,7 +1136,10 @@ separate machine adapter, decision and shared study prototypes.
 ### Import a study
 
 `praxic import upstream base` copies the graph under `base/`, with logs, failures and earlier
-runs that can be reused. Import again to propagate changes and withdrawals. You can work under
+runs that can be reused. It also brings run history under the prefix. Repeating
+the import keeps one entry per execution. A part takes the history of the steps
+and results it includes, with the original limit. Import keeps your own limit.
+Import again to propagate changes and withdrawals. You can work under
 `base/` too. By default Praxic records what each import brought and compares the two versions.
 
 - What changed only there is updated here, and what changed only here stays. The report lists

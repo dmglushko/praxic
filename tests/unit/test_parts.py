@@ -341,6 +341,9 @@ class NothingIsForgotten(PartCase):
     """A new column, table, file or kind of record fails here until someone decides whether copies need it."""
 
     COLUMNS = {
+        "attempt": "id origin run entry bytes",
+        "retention": "id budget",
+        "disposal": "token",
         "data": "name kind path content run because command lean about withdrawn followed",
         "operation": "id name does inputs outputs happened chosen",
         "rule": "id owner output input depends claim given pinned marked",
@@ -356,7 +359,7 @@ class NothingIsForgotten(PartCase):
         "reservation": "operation batch",
         "sqlite_sequence": "name seq",
     }
-    FILES = {"changes", "copies", "study.db", "blobs", "logs", "digests.db", "part.json", "history", "batches", "batches.lock", "digests.db-journal"}
+    FILES = {"kept", "changes", "copies", "study.db", "blobs", "logs", "digests.db", "part.json", "history", "batches", "batches.lock", "digests.db-journal"}
 
     def rows(self, study, strip=""):
         """All records of a study, with contents in place of what differs between equal studies."""

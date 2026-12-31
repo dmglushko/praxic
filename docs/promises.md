@@ -92,6 +92,11 @@ import it again, its changes arrive and mine stay, and I am told if both changed
 same thing. I can also discard my changes and get exactly what the other study has
 now. Neither changes my work outside the copy.
 
+**nothing-disappears**: Every run stays findable with its record and logs until I
+remove it, including failed runs and results that were replaced. The files they left
+stay too, up to a size limit I can set, and I see which ones were dropped. None of
+them ever count as current results.
+
 ## Planned
 
 ### Adapting and checking runs
@@ -105,10 +110,3 @@ front, and Praxic discovers and records the files it creates or changes.
 **verify-declared-inputs**: I can opt into running or checking operations under
 strict isolation so that relying on undeclared files or environment settings
 fails instead of silently succeeding. This is not the default.
-
-### Views, safety, and review
-
-**nothing-disappears**: Every run stays findable with its record and logs until I
-remove it, including failed runs and results that were replaced. The files they left
-stay too, up to a size limit I can set, and I see which ones were dropped. None of
-them ever count as current results.

@@ -8,6 +8,7 @@ promise to the other modules lives next to their code, along with their goals
 | --- | --- |
 | [`graph/`](../praxic/graph/architecture.md) | What was declared, what happened, and what depends on what |
 | `study.py` | Templates, judgments, planning, reuse and import of results |
+| `history.py` | Command attempts, their names and which files can be dropped |
 | `parts.py` | Copies records between studies: a part as its own study, and imports |
 | `sweep.py` | The operations of a template as rows with optional JSON fields |
 | `choices.py` | Turns the contents of a decision into declared steps |
@@ -572,7 +573,47 @@ removes the empty directory and retries the link. A damaged result
 counts as a failed operation. Import intact results and archive the damaged
 file with the failure report when workers have ended.
 
+## Finding old runs
+
+Batch format 14 freezes input and result names alongside the worker's
+file names and the budget. Before removing scratch, the worker walks it
+once. It skips unchanged staged inputs by file metadata and successful
+declared outputs by name. Other regular files get private random names
+in `.praxic/kept`. A move on one filesystem costs no data transfer.
+Crossing filesystems or isolating a hard link costs one copy. There is
+no second content hash. A receipt under the batch's `work` names the
+files even if the worker stops before publishing its result.
+
+In study format 17, collection adds an `attempt` in the same numbered
+change as the results, failure marks and release. A batch and command log
+identify the execution across polls, workers and transfers. Final collection
+also checks for logs without a publication, for example after cancellation.
+A shared command has one row. Binding a result on reuse adds that name and
+output port to the row, including when there was no new batch. A lookup
+scans these rows, resolves the logs in live or archived pools and reports
+the results still pointing to each run. Freshness and planning never read
+these rows.
+
+Successful outputs borrow their normal blobs until `clean` releases a run
+from reuse. Then a hard link gives each surviving file a private name before
+normal blob removal. The limit in `retention` applies only to private files.
+Collection and changes of limit record each eviction and queue the private
+name in `disposal`. Only after commit may a claim holder unlink it. A later
+holder retries outstanding deletions. A late unlink can never reach a
+different file because no private name is reused. With workers excluded,
+`clean` also finds private files left without a record after an interruption.
+Explicit `drop` records the loss of borrowed bytes with the change that
+confirms their removal.
+
 ## Copying between studies
+
+A selected part takes attempts matching the steps and results it includes.
+A whole copy takes all attempts, also for removed steps. Existing rules
+decide which runs and blobs to copy for reuse. All other retained outputs
+travel as private files. A part inherits its source's budget. Import uses
+the receiving study's budget, adds the prefix to names and merges repeated
+visits to the same execution. Copied logs use the existing log store.
+
 
 `parts.py` has one way to copy records, used by `extract` and `import_study`. They differ
 in names, paths and which records they take. `extract` starts at the named data and follows inputs, all outputs

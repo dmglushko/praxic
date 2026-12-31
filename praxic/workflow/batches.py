@@ -19,7 +19,7 @@ from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
-from .. import machine
+from .. import history, machine
 from ..graph.records import NeedsClaim, claimed, takeover
 from ..store import Error, Unclear, block, hash_file
 from . import engine, failures, machines, slurm, submission, supplies
@@ -169,6 +169,7 @@ class Batches:
                     self._prepare(only, confirmed)
                     self.locked = True
                     yield
+                    history.dispose(records, self.home)
                 finally:
                     self._unclaim(key)
             except BaseException as exc:
@@ -342,7 +343,7 @@ class Batches:
                     continue
             return
 
-    def remove_copies(self, paths):
+    def remove_copies(self, paths, *, on_removed=None):
         """Delete stored copies that nobody needs in the state after ``state.deleting``. Returns their size.
 
         If a person wrongly said that we are gone, someone may need them again, and we may
@@ -369,7 +370,11 @@ class Batches:
                     moved.append(target)
                     freed += size
             if moved:
-                self.state.deleting(False)
+                def finish():
+                    self.state.deleting(False)
+                    if on_removed:
+                        on_removed()
+                self.state.records.repeat(finish, self.state.edit)
             else:
                 self.still_ours()  # Someone may have taken over, and removed the folder.
         except BaseException:
@@ -1505,6 +1510,7 @@ class Batches:
         def work():
             report = _pool_report(self.state, batch, parts, self._with_supplies(bring_in), view.running, found,
                                   release=not view.submitting and not view.unknown)
+            history.trim(self.state.records)
             report.update(jobs=view.jobs, job_ids=view.ids, running=view.running)
             if view.doubts:
                 for part in _reports(report):
@@ -1856,6 +1862,8 @@ def _report(state, pool, batch, manifest, bring_in, running, release, done, clai
     if done != set(manifest["order"]) - state.reserved(batch.name):
         raise Error("Busy: another process collected at the same time. Try again")
     if results is None:
+        if not running:
+            history.collect(state.records, batch, manifest, {}, (), final=True)
         return previous
     # A local run too can be recovered from another host on shared storage.
     if supplies_used:
@@ -1910,6 +1918,7 @@ def _report(state, pool, batch, manifest, bring_in, running, release, done, clai
                 more = f" and {len(late) - 3} more" if len(late) > 3 else ""
                 report["stopped"] += f". They still waited for {', '.join(late[:3])}{more}"
         failures.update(state, pool, batch, manifest, pending, results, report)
+        history.collect(state.records, batch, manifest, results, pending, final=not running)
         # A later poll must never bind these results again.
         if running and release and (released := _released(report) - done):
             state.save_report(batch.name, report, released)
