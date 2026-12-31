@@ -704,19 +704,32 @@ again or is refused. Nobody shares a SQLite file any more. How it works and
 what follows is in the [graph architecture](../praxic/graph/architecture.md#changes-from-several-machines).
 
 - **Hard links**, because that is the guarantee that workers already use for claims
-  and results, and NFS and Lustre give it. Files without them are refused. A new
+  and results, and NFS and Lustre promise it. Files without them are refused. A new
   directory also elects one winner, but it would exist before its contents.
 - **A late machine is refused by the number, not by the time.** So a machine that slept
   for a day cannot undo anything, and clocks do not matter.
+- **We keep every change.** The first version deleted old ones to save space, which made
+  their numbers free again. A late machine could then get one, and three reviewers found
+  ways to lose a change like that. An empty file in place of the old change does not help
+  either: if a process on the same machine has the old one open, NFS on Linux first moves
+  it away and only then puts the new one in place, so the name is free for a moment.
+- **File locks decide nothing.** Processes of one machine take turns through a name in the
+  memory of their kernel, which only saves repeated work.
 - **Pools and stored copies need a claim.** Moving a file cannot be refused afterwards, so one
   process does this at a time. If its machine is lost, waiting forever and
   damaging the work of a slow machine are the only choices Praxic has by itself. So a person
-  confirms with `take-over`. After a wrong confirmation, the records stay
-  right, and at most one file step of the late process still happens.
+  confirms with `take-over`. After a wrong confirmation the records stay right, and deleted
+  copies come back, because Praxic first only moves them aside. At most one other
+  file step of the late process still happens, such as moving a pool to the archive.
 - **A local run elsewhere holds only its operations.** It used to stop all changes.
+- **Jobs belong to a cluster.** Two clusters can share a folder and use the same job numbers,
+  so only the one that has the jobs can say if they ended.
 
-It costs two disk flushes per change. Single changes take as long as before. A `run` takes about
-0.1 seconds more, and a `collect` with nothing to do 0.015 instead of 0.0003.
+It costs one small file per change, which takes 4 KB on most disks. A `run` of a single command
+makes 8 changes, and looking for news makes none. After 5000 changes, a change takes 16 ms
+instead of 12, and opening the study 46 ms instead of 19. If the number of files
+becomes a problem, a command that a person runs while nobody uses the study could start
+it anew from one full copy.
 
 We rejected:
 

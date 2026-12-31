@@ -152,14 +152,36 @@ see `workflow/state.py`:
 
 A change of the records can be refused as a whole, but moving or deleting a file
 cannot be undone. So only the holder of the **claim** does that. Taking it is a change like
-any other, so one machine gets it. Processes of one machine also take a file
-lock first, which lets them wait in turn and proves that a holder who does not
-have the lock is gone. Everyone else needs a person: `take-over` removes
-the claim, and from then on every change of the late holder is refused, because
-its claim is no longer there. It also checks this right before it moves or deletes
-files. `drop` and `clean` mark the claim before they delete, and graph edits
-wait meanwhile, so nobody starts to use a copy that is about to go. An
-edit that began before the mark loses the race for its number and starts again.
+any other, so one machine gets it. Processes of one machine also wait for each other
+[in turn](../praxic/graph/architecture.md#changes-from-several-machines). A holder counts as gone
+only if it ran on this machine, in this process namespace, and we can see that it no longer does. Everyone
+else needs a person: `take-over` removes the claim, and from then on every change of
+the late holder is refused, because its claim is no longer there. It also checks this right
+before it moves files. Giving the claim back never fails a call whose work is done. If it stays
+behind, the next caller on this machine removes it.
+
+`drop` and `clean` delete in steps, so that a wrong confirmation loses nothing for good:
+
+1. A change marks the claim as `deleting`. Graph edits now wait, so nobody starts to use a copy that is
+   about to go. An edit that began before the mark loses the race for its number and starts again.
+2. The copies move to `.praxic/aside/CLAIM`.
+3. Another change takes the mark away. It can only succeed if the claim is still ours.
+4. Only now the copies are deleted. If step 3 is refused, they move back. If the process was lost, the next
+   holder of the claim moves them back.
+
+Both changes also make every other process read the records again, so a plan from before does not
+count on copies that are gone. Praxic opens the copies that a run needs, because a network filesystem can still list deleted ones.
+
+`run` and `collect` first **look** without a claim. As long as they find nothing to change, that is all, and a poll
+leaves no file behind. The first change that they would make, to records or files, raises
+`NeedsClaim`, and they start again with a claim. So everything on the way to a file step
+must call `still_ours` before it.
+
+A pool remembers the name of its Slurm cluster. Another cluster can use the same job numbers, so from there
+the queue is not asked and nothing is cancelled. Only a person can confirm that the jobs ended.
+
+A report counts as delivered only after it was returned or printed and the claim was given back.
+If recording that fails, the failures are reported again.
 
 Create the folder of a pool first, then its rows, and only then start a
 worker or call Slurm. A folder without rows is harmless. It is only a pool again

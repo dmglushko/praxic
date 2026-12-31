@@ -95,26 +95,40 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Sharing a study needs exclusive hard links.** If several machines link the same
   name, the filesystem must let one succeed. Praxic refuses changes on a filesystem
   without hard links. If one claims to have them but lets two succeed, Praxic notices
-  it afterwards and stops, and one of the two changes is lost. The protection is tested
-  with simulated machines on one computer. Run
-  [`tests/two_nodes.py`](../tests/two_nodes.py) on two nodes before relying on yours.
+  it afterwards and stops, and one of the two changes is lost. **So far this is only tested
+  with simulated machines on one computer**, not between real nodes and not with two users. Run
+  [`tests/two_nodes.py`](../tests/two_nodes.py) on two nodes before relying on your filesystem.
+- **A study keeps a small file for every change**, about 4 KB each on most disks. A `run` of one
+  command makes 8, so 1000 separate runs take 8000 files. Mind a limit on the
+  number of files. One `run` or `submit` of many results needs far fewer, and so does one
+  `study.edit()` block for many changes in Python.
+- **"Nothing was changed" is about the records.** A refused change can still have stored a copy
+  of an input, or brought back one that was dropped. That is harmless, and `clean` removes it.
 - **Changes from another machine can show up late**, on NFS up to about a minute. Until
   then you read an older state. Edited source files can look unchanged for as long.
 - **One process at a time changes pools and stored copies**, on all machines together. If its
   machine is lost, someone has to [confirm that](../praxic/guide.md#several-machines), because nothing
   tells a lost machine from a slow one. After a wrong confirmation, a process that still runs
-  is refused at its next change, but a file step that it was in the middle of can still
-  happen, such as moving a pool to the archive.
+  is refused at its next change, and copies that it was deleting come back. Another file step that
+  it was in the middle of can still happen, such as moving a pool to the archive.
 - **Restarted containers, and machines on a network disk,** look like other machines
   after a restart. Confirm there too. Virtual machines cloned while running can look like one machine.
 - **A local pool can only be managed where it runs**, on the same machine and in the same process
   namespace. If that is gone, verify that its processes have stopped
   before using `collect POOL --confirm-ended`.
-- **A process that sleeps while its change is being saved** may find that others have made so many
-  changes since that it cannot tell whether its own was saved. It says so. Look at the
-  study before you repeat the change.
-- **Copy a study while nobody changes it.** Praxic notices a copy that lacks a change only
-  when it reads or writes the next one.
+- **A process that you stop with Ctrl-Z in the middle of a change** makes others on the same machine
+  wait and then fail with `Busy`. Continue or end it. Other machines go on.
+- **Only the Slurm cluster that has the jobs of a pool can manage it.** Praxic remembers its name.
+  It cannot do so if `scontrol show config` does not work when you submit. Then do not collect the pool from
+  another cluster that shares the folder, because that one may know the same job numbers.
+- **Clocks that are wrong by more than an hour** can hide a change of a source file on a network
+  filesystem, if it happens within the same clock tick as the change before. On Lustre, the
+  machines themselves set the times of files, so `clean` may remove the unfinished
+  copy of a machine whose clock is a day behind. That machine then reports an error.
+- **Copy a study while nobody changes it.** `verify` lists missing changes, and Praxic refuses
+  to continue a copy that lacks one.
+- **Do not merge two copies of a study** with a synchronization tool. If both changed, their files have the same
+  names. Praxic usually notices that and stops, but it cannot join them. Use `import`.
 
 ## Running work
 

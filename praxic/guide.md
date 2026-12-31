@@ -503,6 +503,7 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
 ## Storage
 
 `.praxic/` stores the records in `changes/` and content-addressed `blobs/`.
+`changes/` keeps a small file for every change. `copies/` only saves time and can be deleted.
 - `praxic drop NAME...` deletes result bytes while keeping their graph nodes;
   `praxic clean` removes unreferenced earlier runs. Finish collecting all
   batches before `drop` or `clean`.
@@ -528,17 +529,24 @@ over a shared filesystem with hard links, such as NFS or Lustre.
   `praxic.Conflict` and run the block again.
 - One process at a time changes pools and stored copies (`run`, `submit`, `add`,
   `collect`, `cancel`, `drop` and `clean`). Others get `Busy` with its host and PID
-  after a short wait. Try again. Commands of a `run` do not hold this up.
+  after a short wait. Try again. Commands of a `run` do not hold this up, and
+  neither does a `run` or `collect` that finds nothing new.
 - If that process or its machine is gone, `Busy` stays. Verify that it stopped, for
   example with `ssh HOST ps -p PID` or because the machine is down. Then use the
   command from the message, `praxic take-over CLAIM`. If the process still runs, its
-  next change is refused. A process that died on your own machine needs no confirmation.
+  next change is refused. Do not rely on that: it may be just moving a pool to the archive.
+  A process that died on your own machine needs no confirmation.
 - A local `run` elsewhere holds only its own operations. Use other targets, or wait.
+- Manage Slurm pools from a machine of the cluster that has the jobs.
 - Your machine can see changes from another one late, on NFS up to about a minute. You then
   read an older whole state. A change based on it is refused, not mixed in.
 
-Keep `.praxic/changes` complete when you copy or move a study, and copy while nobody
-changes it. Try a new cluster first with `python3 -m tests.two_nodes` from a checkout of Praxic.
+If several users share a study, all of them need to write in its folder and in everything below, for
+example with a common group, `chmod g+s` on the folder and `umask 002`.
+
+Never delete or replace files in `.praxic/changes`, also not old ones, and keep all of them when you copy
+or move a study. Copy while nobody changes it. Try a new cluster first with
+`python3 -B -m tests.two_nodes` from a checkout of Praxic, which explains itself with `--help`.
 
 ## Hand over and combine
 
