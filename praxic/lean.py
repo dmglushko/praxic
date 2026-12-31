@@ -416,8 +416,9 @@ class _Recorder:
                 inputs[used] = study.claim(used, f"The Lean axiom {used}")
         if stated:
             meaning = f"meaning:{claim}"
-            study.claim(meaning, f"The Lean theorem {name} says what is meant by {claim!r}",
-                        about=theorem["type"])
+            # With both statements, so that whoever judges this has judged these words.
+            study.claim(meaning, f"The Lean theorem {name} : {theorem['type']} says what is meant by "
+                                 f"{claim!r}: {study.contents(row)}", about="")
             inputs[meaning] = meaning
         maker = study.producer(claim)
         same = study.records.ops.get(f"lean:{name}")

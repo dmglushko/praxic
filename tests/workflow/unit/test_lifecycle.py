@@ -120,7 +120,7 @@ class Lifecycle(SlurmCase):
         self.assertIn("--confirm-ended", str(report["warnings"]))
         self.assertEqual(self.study.status()["operations"][batch.name], {"w1": "queued"})
         self.script("squeue", "")
-        self.script("sacct", "echo '11|work|COMPLETED'")
+        self.script("sacct", f"echo '11|praxic-{batch.name}|COMPLETED'")
         self.assertEqual(self.study.collect(batch.name)[batch.name]["unfinished"], ["w1"])
 
     def test_remote_status_uses_recent_claims_but_never_expires_the_pool(self):
@@ -168,8 +168,8 @@ class Lifecycle(SlurmCase):
         self.commands("true > {o}", 1)
         self.script("sbatch", "echo 45")
         self.script("squeue", "")
-        self.script("sacct", "echo '45|job|TIMEOUT'")
         name = self.study.submit()["batch"]
+        self.script("sacct", f"echo '45|praxic-{name}|TIMEOUT'")
         batch, = self.study.batches.active()
         (batch / "logs" / "slurm-45").write_text("worker stopped")
         report = self.study.collect(name)[name]
@@ -315,8 +315,8 @@ study.collect()
         self.commands("echo hi > {o}", 1)
         self.script("sbatch", "echo queued >> " + str(self.home / "calls") + "; echo 11")
         self.script("squeue", "")
-        self.script("sacct", "echo '11|job|RUNNING'")
         name = self.study.submit()["batch"]
+        self.script("sacct", f"echo '11|praxic-{name}|RUNNING'")
         self.assertTrue(self.study.collect()[name]["running"])
         with self.assertRaisesRegex(Error, "still working"):
             self.study.submit()
@@ -418,7 +418,7 @@ echo 21""")
             gate.write_text("answer\n")
             first.communicate(timeout=10)
         self.assertEqual((self.home / "calls").read_text(), "call\n")
-        self.script("sacct", "echo '21|job|CANCELLED'")
+        self.script("sacct", f"echo '21|praxic-{batch}|CANCELLED'")
         self.assertIn("cancel", self.study.collect()[batch]["stopped"])
 
     def test_worker_publication_outweighs_apparent_refusal(self):
@@ -540,7 +540,7 @@ exit 1""")
         name = self.study.submit()["batch"]
         batch, = self.study.batches.active()
         path = batch / "results" / "0"
-        self.script("sacct", "echo '11|job|TIMEOUT'")
+        self.script("sacct", f"echo '11|praxic-{name}|TIMEOUT'")
         with mock.patch.object(Path, "rmdir", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             self.study.collect()
         self.assertTrue(path.is_dir())

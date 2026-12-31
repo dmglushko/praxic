@@ -743,6 +743,18 @@ familiar assumptions should reach `trace`. Today they hide in `list`, `status` a
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
+- **Which version of a claim did they read?** (2026-12-31). `judge` and `confirm` refuse
+  changes during the call, but an agent may read a claim, think for a minute and
+  then confirm words that someone changed meanwhile. A fix needs something from the reader, such
+  as a short code that `show` prints and `confirm` takes back. That makes every
+  confirmation longer, so the researcher should choose. Until then give the
+  text to `judge`, or look again right before and after.
+- **New words for an assumption that allows reuse** (2026-12-31). A rule remembers the program
+  and command that its claim was made for, but not the words of the claim. So an assumption that nobody
+  judged keeps excusing an input after it says something else. Comparing the
+  words needs one more field in each rule, and every small correction would stop reuse and
+  could repeat long computations. A judged claim does stop until it is confirmed.
+  Until then judge the claims that allow reuse.
 - **Discovery needs an experiment first** (2026-12-30). The researcher doubts that
   `discover-outputs` should be promised before we know whether and how far it can work.
   They see it and `verify-declared-inputs` as two sides of one question: which files

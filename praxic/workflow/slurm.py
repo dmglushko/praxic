@@ -339,26 +339,30 @@ def submit(batch, slots, known, state):
 def active_jobs(batch):
     """Jobs of this pool that accounting still lists as active, by name. For when the queue is silent."""
     prefix, date = job_name(batch, 0), batch.name[:8]
-    states = _sacct("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}",
-                    name=lambda label: label == prefix or label.startswith(prefix + "-"))
+    _, states = _sacct("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}",
+                       name=lambda label: label == prefix or label.startswith(prefix + "-"))
     return {job: state for job, state in states.items() if state.partition(" ")[0] not in ENDED}
 
 
 def _sacct(option, value, *, name=None, timeout=60):
-    """Keep the full state. A terminal row cannot erase an active one."""
+    """({job: its names}, {job: its full state}) A terminal row cannot erase an active one.
+
+    Only the states are limited to jobs with a certain name.
+    """
+    labels, states = {}, {}
     try:
         listing = _call("sacct", "-nP", "-X", option, value, "-o", "JobIDRaw,JobName,State", timeout=timeout)
     except (Error, OSError):
-        return {}
-    states = {}
+        return labels, states
     for line in listing.splitlines():
-        fields = line.split("|")
-        if len(fields) != 3 or not fields[0].isdigit():
+        job, _, rest = line.partition("|")
+        label, mark, state = rest.rpartition("|")  # someone's job name can contain the separator
+        if not mark or not job.isdigit():  # a step like 48.batch has a name of its own
             continue
-        job, label, state = fields
+        labels.setdefault(job, set()).add(label)
         if state and (name is None or name(label)) and (job not in states or states[job].partition(" ")[0] in ENDED):
             states[job] = state
-    return states
+    return labels, states
 
 
 class Scheduler:
@@ -366,6 +370,7 @@ class Scheduler:
 
     def __init__(self, ids, *, timeout=60):
         self.live, self.outcomes, self.names = {}, {}, {}
+        self.labels = {}  # {job: what Slurm calls it}, as far as it says so
         self.error = None
         try:
             listed = _call("squeue", "--me", "--noheader", "--format=%i %T %j", timeout=timeout)
@@ -386,13 +391,24 @@ class Scheduler:
             missing.discard(parent)
             if name:
                 self.names.setdefault(name[0], set()).add(parent)
+                self.labels.setdefault(parent, set()).add(name[0])
             if state not in ENDED:
                 self.live.setdefault(parent, {})[job] = state
             elif job == parent:
                 self.outcomes[parent] = state
         if missing:
-            states = _sacct("-j", ",".join(sorted(missing)), timeout=timeout)
+            labels, states = _sacct("-j", ",".join(sorted(missing)), timeout=timeout)
+            for job in missing & labels.keys():
+                self.labels[job] = labels[job]
             self.outcomes.update({job: states[job] for job in missing & states.keys()})
+
+    def other_name(self, job, name):
+        """What else Slurm calls a job that we named, or None.
+
+        Slurm uses numbers again, and users rename jobs. Both look the same, also if only
+        one of two records differs. So such a record says nothing about our job.
+        """
+        return min(self.labels.get(job, set()) - {name}, default=None)
 
     def recover(self, batch, name, *, confirm):
         """Recover exactly one interrupted submission, never guess an ID from its position."""
@@ -400,7 +416,8 @@ class Scheduler:
         if matches:
             return next(iter(matches)) if len(matches) == 1 else None
         date = batch.name[:8]
-        found = _sacct("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}", name=name.__eq__)
+        labels, found = _sacct("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}", name=name.__eq__)
+        found = {job: state for job, state in found.items() if labels[job] == {name}}
         if confirm and self.live.keys() & found.keys():
             raise Error(f"Batch {batch.name} still has active jobs matching {name}")
         if len(found) == 1 and (confirm or next(iter(found.values())).partition(" ")[0] in ENDED):

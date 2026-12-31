@@ -27,6 +27,35 @@ A judgment is an operation whose reasoning is data without a producer. So the
 operation itself is never an assumption, exactly as with a command and its code.
 A changed input needs a person or an agent to confirm the claim.
 
+### A judgment counts for the words that were judged (2026-12-31)
+
+A claim could get a new text, by hand or through another import, and stay `current`
+under the name of someone who never read it. Every judgment and proof since the
+first study format has stored the digest of the claim it was about, but nothing compared
+it. Now the claim counts like an input. So this needs no new format, and
+judgments in existing studies are checked exactly: those whose claim was reworded
+since need review, and all others stay as they are.
+
+Repeating a `judge` call is still no new look. It counts as one if the caller gives
+words other than those judged before. A correction of a typo also needs a
+`confirm`, because Praxic cannot tell which words matter. We rejected storing the
+words a second time, and marking all older judgments as unknown.
+
+The assumption `meaning:CLAIM` of a proof now quotes the theorem and the claim. Before, whoever
+judged it stayed responsible for whatever the two said later. A judged one in an
+existing study needs review once, at the next `prove`, because the old text does
+not say which words were read. One that nobody judged stays an assumption.
+
+### Nobody signs what they did not see (2026-12-31)
+
+`judge` declared the claim in one transaction and recorded who judged in a second.
+Two agents could end up with one's conclusion under the other's name. Now it is
+one transaction. `judge` and `confirm` first note what the caller did not give
+but relies on: the words, the Lean statement, the evidence, the judgment, the program. If
+any of it differs once the study is locked, they refuse and change nothing.
+We rejected repeating the call on the newer state, because a person vouches for it. What
+someone read before the call stays unknown, see [Deferred](../../docs/decisions.md#deferred).
+
 ## R5. Compare on request, store no log (2026-12-25)
 
 A result stores where it came from. Whether it is up to date is computed by

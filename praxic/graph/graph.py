@@ -1130,7 +1130,33 @@ class Graph:
             elif name != old and run["recipe"] == recipe:  # else the template changed what counts
                 found.append({"changed": f"the file name of {edge.input}", "used": old, "now": name})
         found += [{"changed": p, "now": "no longer an input"} for p in run["inputs"].keys() - ports]
+        row = self.records.data[key]
+        if row["kind"] == "claim" and links.digest(key) != run["digest"]:
+            found.insert(0, self._reworded(row, run["digest"]))
         return found
+
+    def _judged_words(self, row, judged):
+        """(text, Lean statement) that someone judged or proved, from the digest of both.
+
+        They are stored as one text. The present words tell where the statement starts.
+        """
+        words = self.contents({"content": judged})
+        if words is None or not row["lean"]:
+            return words, None
+        text = self.contents(row)
+        if text is not None and words.startswith(f"{text}\n"):
+            return text, words[len(text) + 1:]
+        if words.endswith(f"\n{row['lean']}"):
+            return words.removesuffix(f"\n{row['lean']}"), row["lean"]
+        return words, None
+
+    def _reworded(self, row, judged):
+        """How a claim differs from what someone judged or proved."""
+        text, lean = self._judged_words(row, judged)
+        if text is not None and text == self.contents(row):
+            return {"changed": f"the Lean statement of {row['name']}", "used": lean, "now": row["lean"]}
+        return {"changed": f"the text of {row['name']}", "used": judged[:12] if text is None else text,
+                "now": self.contents(row)}
 
     def file_names(self, op):
         """{port: file name} that a command sees for each input it gets as a path.

@@ -143,5 +143,7 @@ where it ran or who judged. Results point to it, and name the claims that allowe
 other inputs. That is all the history there is.
 
 A result is up to date if its run matches the present recipe and inputs, apart
-from ignored ones, and everything above it is up to date. This is computed when
+from ignored ones, and everything above it is up to date. A run of a judgment or proof
+also has the digest of the claim, text and Lean statement together, and must
+match that too. This is computed when
 asked. No edit has to mark anything, and undoing an edit restores the state.

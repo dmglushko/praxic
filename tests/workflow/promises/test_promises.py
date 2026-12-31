@@ -320,7 +320,7 @@ class ProvenEnd(SlurmCase):
 
     def test_a_job_that_died_without_a_word_ends_the_pool(self):
         pool = self.silent()
-        self.script("sacct", "echo '11|job|NODE_FAIL'")
+        self.script("sacct", f"echo '11|praxic-{pool}|NODE_FAIL'")
         self.assertFalse(self.study.collect(pool)[pool]["running"])
         self.assertEqual(self.study.run("o0")["ran"], ["w0"])
 
@@ -343,7 +343,7 @@ class ProvenEnd(SlurmCase):
 
     def test_confirmation_does_not_override_a_job_that_is_seen_running(self):
         pool = self.silent()
-        for queue, accounting in (("echo 11 RUNNING", ""), ("exit 1", "echo '11|job|RUNNING'"),
+        for queue, accounting in (("echo 11 RUNNING", ""), ("exit 1", f"echo '11|praxic-{pool}|RUNNING'"),
                                   ("echo Maintenance tonight; echo 11 RUNNING", ""),
                                   ("exit 1", f"echo '12|praxic-{pool}|RUNNING'")):
             self.script("squeue", queue)
@@ -542,7 +542,7 @@ class AddWhileRunning(SlurmCase):
         for shortage in ("1 gpus", "4096 MiB"):
             self.assertIn(shortage, str(error.exception))
         self.script("squeue", "")
-        self.script("sacct", "echo '42|job|CANCELLED'")
+        self.script("sacct", f"echo '42|praxic-{pool}|CANCELLED'")
         self.study.collect(pool)
 
     def test_collection_names_accepted_work_that_did_not_finish(self):
@@ -552,7 +552,7 @@ class AddWhileRunning(SlurmCase):
         pool = self.study.submit("o0")["pool"]
         added = self.study.add(pool, "o1")["batch"]
         self.script("squeue", "")
-        self.script("sacct", "echo '42|job|CANCELLED'")
+        self.script("sacct", f"echo '42|praxic-{pool}|CANCELLED'")
         report = self.study.collect(pool)[pool]
         self.assertFalse(report["running"])
         self.assertFalse(report["succeeded"])
@@ -629,7 +629,7 @@ class MixedWorkerSizes(MixedCase):
         root = self.study.home / "batches" / pool
         self.wait_for(lambda: (root / "results" / "0").exists())
         (self.home / "queue").write_text("1 RUNNING\n")
-        self.script("sacct", "echo '2|gpu|TIMEOUT'")
+        self.script("sacct", f"echo '2|praxic-{pool}-2|TIMEOUT'")
         report = self.study.collect(pool)[pool]
         self.assertIn("TIMEOUT", report["waiting"]["do-solve"])
         self.assertEqual(cpu.wait(5), 0)

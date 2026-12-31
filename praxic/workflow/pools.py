@@ -66,6 +66,7 @@ class Pool:
         self.runner = ""
         self.jobs = {}
         self.outcomes = {}
+        self.renamed = {}  # {slot: what Slurm calls its job, instead of our name}
         self.changes = {}  # what a poll found out about the submission
         self.workers = defaultdict(list)
         self.owner = manifest.get("owner")
@@ -133,13 +134,16 @@ class Pool:
 
     def _job(self, i, job, scheduler):
         """A missing ID is a gap unless submission positively stopped before that slot."""
-        live = {}
+        live, name = {}, slurm.job_name(self.batch, i)
+        if scheduler and job and (other := scheduler.other_name(job, name)) is not None:
+            self.renamed[i] = other
+            scheduler = None  # it knows some job with this number, but nothing about ours
         if scheduler:
             if job:
                 live = scheduler.live.get(job, {})
             else:
                 # A known live job by name must also veto --confirm-ended.
-                for match in scheduler.names.get(slurm.job_name(self.batch, i), ()):
+                for match in scheduler.names.get(name, ()):
                     live.update(scheduler.live.get(match, {}))
         self.jobs.update(live)
         queued = next(iter(live.values()), None)
@@ -171,7 +175,7 @@ class Pool:
                 self.ids.append(job)
                 self.changes["jobs"] = self.ids
                 self.pending = None
-        self.slots = []
+        self.slots, self.renamed = [], {}
         remembered = {}
         count = len(self.sizes) or 1
         if self.owner:
@@ -220,10 +224,19 @@ class Pool:
                   for i, slot in enumerate(self.slots) if slot.lifetime == "unknown"]
         if not issues or self.submitting:
             return None
+        others = "".join(
+            f"Slurm now calls job {self.ids[i]} {other!r}, not {slurm.job_name(self.batch, i)!r}. Its number was "
+            "reused or someone renamed it, so Praxic neither cancels it nor relies on its state. "
+            for i, other in self.renamed.items() if self.slots[i].lifetime == "unknown")
         check = "Check squeue and sacct for jobs still working" if not self.owner else "Check the launcher and runner"
         return (f"Worker status unknown for pool {self.batch.name}: {', '.join(issues)}. "
-                f"{check} and retry when files are visible. Only after verifying all work has stopped, "
+                f"{others}{check} and retry when files are visible. Only after verifying all work has stopped, "
                 f"use praxic collect {self.batch.name} --confirm-ended")
+
+    @property
+    def reachable(self):
+        """The jobs that can be cancelled by number, even if the queue does not answer."""
+        return [job for i, job in enumerate(self.ids) if i not in self.renamed]
 
     def require_known(self):
         if issue := self.unknown:

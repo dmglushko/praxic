@@ -33,7 +33,7 @@ echo 1
         (self.home / "queue").write_text("1 PENDING\n")
         with self.assertRaisesRegex(Error, "still working"):
             self.study.submit()
-        self.script("sacct", "echo '1|cpu|COMPLETED'")
+        self.script("sacct", f"echo '1|praxic-{root.name}|COMPLETED'")
         (self.home / "queue").write_text("")
         report = self.study.collect(root.name)[root.name]
         self.assertIn("refused", report["waiting"]["w0"])
@@ -182,7 +182,7 @@ echo 1
         with patch.object(engine, "LEASE", 0):
             cpu = engine.Worker(root, slot=0, cores=1, memory=4096)
             self.assertEqual(len(cpu._suppliers()), 2)
-            self.script("sacct", "echo '2|gpu|TIMEOUT'")
+            self.script("sacct", f"echo '2|praxic-{pool}-2|TIMEOUT'")
             self.assertEqual(len(cpu._suppliers()), 1)
             (root / "jobs.json").unlink()
             self.assertEqual(len(cpu._suppliers()), 2)
@@ -458,7 +458,7 @@ echo 1
         self.commands("echo {n:value} > {o}", 2)
         pool = self.study.submit("o0")["pool"]
         beat = self.study.home / "batches" / pool / "workers/old"
-        self.script("sacct", "echo '1|job|RUNNING'")
+        self.script("sacct", f"echo '1|praxic-{pool}|RUNNING'")
         for reason in ("finished", "walltime", "interrupted"):
             with self.subTest(reason=reason):
                 engine.save(beat, dict(id="old", host="remote", slot=0, left=True, reason=reason))

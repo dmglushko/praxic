@@ -1,8 +1,12 @@
 import json
+import tempfile
 import unittest
+from contextlib import contextmanager
+from unittest import mock
 
-from praxic import Error
-from tests.helpers import StudyCase
+from praxic import Error, open_study
+from praxic.study import Study
+from tests.helpers import StudyCase, downgrade
 
 
 class Running(StudyCase):
@@ -221,6 +225,86 @@ class Judging(StudyCase):
         self.assertEqual(self.state("no-threads"), "current")
         self.assertEqual(self.study.show("no-threads")["run"]["who"], "Bob")
 
+    def test_a_judgment_counts_only_for_the_words_that_were_judged(self):
+        self.study.run()
+        self.judge()
+        self.study.claim("no-threads", "Threads never matter")
+        shown = self.study.show("no-threads")
+        self.assertEqual((shown["state"], shown["reasons"]), ("needs review", [
+            {"changed": "the text of no-threads", "used": "Threads do not matter", "now": "Threads never matter"}]))
+        self.assertIn("praxic confirm no-threads --who YOU", str(self.study.status()["next"]))
+        self.study.claim("no-threads", "Threads do not matter")
+        self.assertEqual(self.state("no-threads"), "current")
+        self.study.claim("no-threads", "Threads do not matter", lean="True")
+        shown = self.study.show("no-threads")
+        self.assertEqual((shown["state"], shown["reasons"]), ("needs review", [
+            {"changed": "the Lean statement of no-threads", "used": None, "now": "True"}]))
+        self.judge()  # this script does not know about the Lean statement
+        self.assertEqual(self.state("no-threads"), "needs review")
+        self.study.confirm("no-threads", who="Bob")
+        self.assertEqual(self.state("no-threads"), "current")
+        self.study.claim("no-threads", "Threads do not matter", lean="False")
+        self.assertEqual(self.study.show("no-threads")["reasons"], [
+            {"changed": "the Lean statement of no-threads", "used": "True", "now": "False"}])
+
+    def test_judging_other_words_is_a_new_judgment(self):
+        self.study.run()
+        self.judge()
+        first = self.study.run_of("no-threads")["id"]
+        self.judge()
+        self.assertEqual(self.study.run_of("no-threads")["id"], first)
+        for words in ({"text": "Threads never matter"}, {"text": "Threads never matter", "lean": "True"},
+                      {"text": None, "lean": "1 = 1"}):
+            with self.subTest(words):
+                self.judge(**words)
+                self.assertEqual(self.state("no-threads"), "current")
+        last = self.study.run_of("no-threads")["id"]
+        self.judge(text=None)
+        self.judge(text="Threads never matter")
+        self.assertEqual(self.study.run_of("no-threads")["id"], last)
+        self.study.claim("no-threads", "Someone wrote this")
+        self.judge(text=None)  # whoever repeats the call has not read it
+        self.assertEqual(self.state("no-threads"), "needs review")
+
+    def test_a_claim_with_new_words_excuses_nothing_until_someone_confirms_it(self):
+        self.study.run()
+        self.judge()
+        self.study.ignore("threads", because="no-threads", given={"code": "solver.py"}, template="solve",
+                          outputs=["solution"])
+        self.solve(16)
+        self.study.run("solution16")
+        self.study.claim("no-threads", "Threads matter a little")
+        self.assertEqual(self.state("solution16"), "out of date")
+        self.study.confirm("no-threads", who="Ada")
+        self.assertEqual(self.state("solution16"), "current")
+
+    def test_an_imported_claim_with_new_words_needs_review(self):
+        with tempfile.TemporaryDirectory() as folder, open_study(folder, create=True) as other:
+            other.value("seen", 1)
+            other.judge("c", "It holds", reasoning="saw it", evidence="seen", who="Ada")
+            other.claim("open", "It might hold")
+            self.study.import_study(folder, "o")
+            self.assertEqual(self.state("o/c"), "current")
+            self.study.judge("o/open", reasoning="saw it", evidence="o/seen", who="Bob")
+            other.claim("c", "It always holds")
+            other.claim("open", "It always holds")
+            self.study.import_study(folder, "o")
+            for name in ("o/c", "o/open"):
+                self.assertEqual(self.state(name), "needs review")
+            other.confirm("c", who="Ada")
+            self.study.import_study(folder, "o")
+            self.assertEqual((self.state("o/c"), self.state("o/open")), ("current", "needs review"))
+
+    def test_judgments_of_earlier_formats_say_what_was_judged(self):
+        self.study.run()
+        self.judge()
+        self.study.judge("same", "Nobody touched this", reasoning="saw it", evidence="difference", who="Ada")
+        self.study.claim("no-threads", "Threads never matter")
+        downgrade(self.study, 9)
+        with open_study(self.root, read_only=True) as old:
+            self.assertEqual({n: old.show(n)["state"] for n in ("no-threads", "same")},
+                             {"no-threads": "needs review", "same": "current"})
+
     def test_a_claim_does_not_support_itself(self):
         self.study.run()
         self.judge()
@@ -260,6 +344,118 @@ class Judging(StudyCase):
         self.judge()
         self.study.remove("judge:no-threads")
         self.assertEqual(self.roots("no-threads"), {"no-threads"})
+
+
+class JudgingTogether(StudyCase):
+    """Two people with the same study open. The other one is always a little faster."""
+
+    def setUp(self):
+        super().setUp()
+        self.study.value("seen", 1)
+        self.study.value("also", 1)
+        self.write("file.txt", "1")
+        self.study.file("file", "file.txt")
+        self.other = open_study(self.root)
+        self.addCleanup(self.other.close)
+
+    @contextmanager
+    def meanwhile(self, act, change=1):
+        """Do this right before the call saves its first or a later change."""
+        records, edit = self.study.records, self.study.records.edit
+        count = 0
+
+        def slow(**options):
+            nonlocal count
+            if not records.db.in_transaction:
+                count += 1
+                if count == change:
+                    act()
+            return edit(**options)
+
+        with mock.patch.object(records, "edit", slow):
+            yield
+
+    def test_a_judgment_never_carries_the_words_of_someone_else(self):
+        def judge(study, text, reasoning, who):
+            study.judge("c", text, reasoning=reasoning, evidence=["seen"], who=who)
+
+        alice, bob = ("It holds", "saw it hold", "Alice"), ("It FAILS", "saw it fail", "Bob")
+        for change in (1, 2, 3):
+            with self.subTest(change=change):
+                self.study.judge("c", "Reset", reasoning="none", evidence=["seen"], who="nobody")
+                with self.meanwhile(lambda: judge(self.other, *bob), change):
+                    judge(self.study, *alice)
+                for study in (self.study, self.other):
+                    shown = study.show("c")
+                    words = shown["contents"], study.read("c.reasoning").decode(), shown["run"]["who"]
+                    self.assertIn(words, (alice, bob))
+                    self.assertEqual(shown["state"], "current")
+
+    def test_nobody_judges_what_they_could_not_see(self):
+        s, other = self.study, self.other
+        changes = {
+            "claim": lambda: other.claim("c", "It FAILS"),
+            "lean": lambda: other.claim("c", "It holds", lean="False"),
+            "evidence": lambda: other.value("seen", 2),
+            "file": lambda: self.write("file.txt", "22"),
+            "judgment": lambda: other.judge("c", reasoning="saw it fail", evidence=["also"], who="Bob"),
+        }
+
+        def judge(**words):
+            return s.judge("c", reasoning="saw it", evidence=["seen", "file"], who="Alice", **words)
+
+        for act, whats in (
+                (judge, ("claim", "lean", "evidence", "file")),
+                (lambda: judge(lean="1 = 1"), ("claim", "evidence")),
+                (lambda: judge(text="It does hold"), ("lean", "evidence")),
+                (lambda: s.confirm("c", who="Alice"), ("claim", "lean", "evidence", "file", "judgment"))):
+            for what in whats:
+                with self.subTest(what=what):
+                    s.value("seen", 1)
+                    self.write("file.txt", "1")
+                    s.judge("c", "It holds", reasoning="saw it before", evidence=["seen", "file"], who="Carol",
+                            lean="True")
+                    with (self.meanwhile(changes[what]),
+                          self.assertRaisesRegex(Error, "Someone changed 'c'.*Look at it again")):
+                        act()
+                    self.assertNotEqual(s.show("c")["run"]["who"], "Alice")
+                    self.assertNotEqual(s.read("c.reasoning"), b"saw it")
+                    act()
+                    self.assertEqual((s.show("c")["run"]["who"], self.state("c")), ("Alice", "current"))
+
+    def test_a_file_that_changes_while_it_is_saved_was_not_seen(self):
+        s, keep = self.study, Study._keep
+        s.judge("c", "It holds", reasoning="saw it", evidence="file", who="Carol")
+
+        def slow(study, row):
+            if row["name"] == "file":
+                self.write("file.txt", "other")
+            return keep(study, row)
+
+        for act in (lambda: s.judge("c", reasoning="again", evidence="file", who="Alice"),
+                    lambda: s.confirm("c", who="Alice")):
+            self.write("file.txt", "1")
+            with mock.patch.object(Study, "_keep", slow), self.assertRaisesRegex(Error, "Look at it again"):
+                act()
+            self.assertEqual((s.show("c")["run"]["who"], s.read("c.reasoning")), ("Carol", b"saw it"))
+
+    def test_a_program_that_changes_meanwhile_was_not_confirmed(self):
+        s = self.study
+        self.solver()
+        s.run()
+        self.threads_claim()
+        self.write("solver.py", "print()")
+        with (self.meanwhile(lambda: self.write("solver.py", "exit()")),
+              self.assertRaisesRegex(Error, "Look at it again")):
+            s.confirm("no-threads")
+        self.assertEqual(s.confirm("no-threads")["renewed_for"], ["solve"])
+
+    def test_a_judgment_that_must_wait_keeps_its_declaration(self):
+        s = self.study
+        self.upper("file", "big")
+        with self.assertRaisesRegex(Error, "not run"):
+            s.judge("c", "It holds", reasoning="saw it", evidence="big", who="Alice")
+        self.assertEqual((s.show("c")["contents"], self.state("c")), ("It holds", "not run"))
 
 
 class Values(StudyCase):

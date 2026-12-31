@@ -325,7 +325,7 @@ class Discovery(SlurmCase):
         s.clean()
         (s.home / "set-aside" / batch.name).rename(batch)
         (self.root / "late").rename(batch / "results/1")
-        self.script("sacct", "echo '11|job|COMPLETED'")
+        self.script("sacct", f"echo '11|praxic-{batch.name}|COMPLETED'")
         self.assertEqual(s.collect(batch.name)[batch.name]["ran"], ["w0", "w1"])
         self.assertEqual(s.read("o0"), newer)
 
@@ -333,7 +333,7 @@ class Discovery(SlurmCase):
         s = self.study
         batch = self.pending()
         self.script("squeue", "")
-        self.script("sacct", "echo '11|job|FAILED'")
+        self.script("sacct", f"echo '11|praxic-{batch.name}|FAILED'")
         with patch.object(s.batches, "_archive", side_effect=OSError("full")), self.assertRaises(Error):
             s.collect(batch.name)
         s.collect(batch.name, set_aside=True)
@@ -396,7 +396,7 @@ class Discovery(SlurmCase):
         self.script("sbatch", f"echo x >> {self.root}/n; echo $((10 + $(wc -l < {self.root}/n)))")
         batch = self.study.submit(jobs=2)["pool"]
         self.script("squeue", "exit 1")
-        self.script("sacct", "echo '11|job|RUNNING'")
+        self.script("sacct", f"echo '11|praxic-{batch}|RUNNING'")
         self.script("scancel", f'echo "$@" > {self.root}/cancelled')
         self.study.cancel(batch)
         self.assertEqual((self.root / "cancelled").read_text(), "11 12\n")
@@ -422,7 +422,7 @@ class Discovery(SlurmCase):
     def test_archive_rename_is_enough_after_an_interrupted_collector(self):
         batch = self.pending()
         self.script("squeue", "")
-        self.script("sacct", "echo '11|worker|CANCELLED'")
+        self.script("sacct", f"echo '11|praxic-{batch.name}|CANCELLED'")
         rename = Path.rename
 
         def interrupt(path, destination):

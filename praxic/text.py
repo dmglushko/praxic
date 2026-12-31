@@ -53,7 +53,8 @@ def reason_line(reason):
             return f"{reason['rests_on']} failed"
         return f"rests on {reason['rests_on']}, which is {reason['which_is']}"
     if "used" in reason:
-        return f"{reason['changed']} was {reason['used']}, now {reason['now']}"
+        then, now = ("nothing" if v is None else _short(v, 300) for v in (reason["used"], reason["now"]))
+        return f"{reason['changed']} was {then}, now {now}"
     return f"{reason['changed']} changed" + (f": {reason['now']}" if "now" in reason else "")
 
 

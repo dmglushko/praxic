@@ -390,7 +390,7 @@ class Batches:
             engine.cancel(batch)  # Workers also look for this themselves.
         if view.submitting:
             raise Error(f"Cancellation marked. Submission in progress, retry praxic cancel {name} after the reply")
-        jobs = sorted({*view.jobs, *(view.ids if view.unchecked else ())})
+        jobs = sorted({*view.jobs, *(view.reachable if view.unchecked else ())})
         if jobs:
             try:
                 slurm._call("scancel", *jobs)
@@ -579,7 +579,11 @@ class Batches:
             live |= slurm.active_jobs(pool).keys()
             live |= {j for j, state in queue.outcomes.items() if state.partition(" ")[0] not in slurm.ENDED}
         if live:
-            raise Error(f"Pool {pool.name} still has active jobs: {', '.join(sorted(live))}")
+            own = {slurm.job_name(pool, i) for i in range(len(record.jobs or ()))}
+            jobs = ", ".join(f"{job} (now called {', '.join(map(repr, sorted(other)))})"
+                             if job in ids and (other := queue.labels.get(job, set()) - own) else job
+                             for job in sorted(live))
+            raise Error(f"Pool {pool.name} still has active jobs: {jobs}")
         if queue.live.keys() - set().union(*queue.names.values()):
             raise Error(f"Cannot rule out active jobs for pool {pool.name}. Check squeue for job names")
         if record.owner and engine._alive_here(record.owner):

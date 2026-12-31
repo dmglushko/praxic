@@ -57,6 +57,23 @@ queue alone cannot prove rejection. Keep uncertain batches until resolved
 and check the queue for all selected batches before archiving any. Revisit
 if Slurm provides a request identifier with a definitive outcome.
 
+### Compare the name with every job number (2026-12-31)
+
+Slurm uses numbers again, for example after its database was reset. A record
+`48|office|RUNNING` made Praxic cancel job 48, and `48|office|COMPLETED` released the
+work without a warning. Now a record from the queue or accounting counts only if
+its name is exactly the one Praxic gave. A shortened name, a name for another
+slot, an empty one, or two records that disagree are no match. We ask `sacct` for full names,
+and array elements keep the name while steps are not asked for, so no rule for suffixes is needed.
+
+A record with another name is treated as if Slurm had forgotten the job. It cannot
+end the job or have it cancelled, and it does not undo a worker's own report that it ended.
+It cannot be told apart from a job that the user renamed, so the report
+gives both names. Confirmation with `--confirm-ended` works, except while the queue shows
+that number as active, or while only accounting answers and says so.
+A queue line without any name still counts. Revisit if Slurm
+supplies an identifier that survives renaming.
+
 ## R34. Pin the worker and its batch format (2026-12-27)
 
 A checkout in the submitting directory could take precedence over the

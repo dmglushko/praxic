@@ -130,6 +130,26 @@ theorem goal : accurate := by unfold accurate; have := error_eq; grind
         s.lean_check("proof")  # still knows what t proves
         self.assertEqual(self.roots("fine"), {"meaning:fine", lean.CHECKER})
 
+    def test_a_proof_counts_only_for_the_words_that_were_proved(self):
+        s = self.study
+        self.write("proof/Main.lean", "theorem t : 1 + 1 = 2 := rfl\n")
+        s.lean_check("proof", proves={"t": "fine"})
+        s.judge("meaning:fine", reasoning="Read both", evidence="error", who="Ada")
+        s.lean_check("proof")
+        self.assertEqual((s.show("fine")["state"], s.show("meaning:fine")["state"]), ("current", "current"))
+        s.claim("fine", "The mesh is perfect")
+        shown = s.show("fine")
+        self.assertEqual((shown["state"], shown["reasons"][0]["changed"]), ("out of date", "the text of fine"))
+        self.assertIn("praxic prove proof", s.status()["next"])
+        s.lean_check("proof")
+        self.assertIn("The mesh is perfect", s.show("meaning:fine")["contents"])
+        self.assertEqual((s.show("meaning:fine")["state"], s.show("fine")["state"]), ("needs review", "waiting"))
+        s.confirm("meaning:fine", who="Ada")
+        self.assertEqual(s.show("fine")["state"], "current")
+        self.write("proof/Main.lean", "theorem t : 1 + 2 = 3 := rfl\n")
+        s.lean_check("proof")
+        self.assertEqual(s.show("meaning:fine")["state"], "needs review")
+
     def test_a_claim_cannot_prove_itself(self):
         self.write("proof/Main.lean",
                    "import Praxic\ntheorem t : Praxic.accurate := Praxic.accurate_holds\n")

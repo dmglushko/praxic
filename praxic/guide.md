@@ -328,9 +328,16 @@ praxic map solution-8
   run `praxic confirm CLAIM`. Use `--always` only when the claim holds for any
   inputs.
 - **Judgments:** `praxic judge CLAIM -e EVIDENCE --who NAME --reasoning "..."`
-  turns a bare claim into one backed by evidence and written reasoning. If the
-  evidence changes, the claim becomes `needs review` (re-check, then `confirm`
-  or `judge` again). A claim never excuses its own evidence.
+  turns a bare claim into one backed by evidence and written reasoning. It counts
+  only for the words, the Lean statement and the evidence that were judged. If any
+  of these changes, also through `claim` or another import, the claim becomes
+  `needs review` and excuses no input until someone looks again. `praxic show CLAIM`
+  says what it was and is now. Then `confirm` it, or `judge` it with other words. Repeating
+  the same `judge` call is no new look. A claim never excuses its own evidence.
+- **Judging together:** `judge` and `confirm` are refused if someone changed the
+  claim or its evidence during the call. Look at it again, and call again if you
+  still agree. Read the claim right before you confirm it, because
+  Praxic cannot know which version you read before the call.
 - **Keep failed attempts** (or state how many you tried in the reasoning): the
   best of twenty variants is weaker evidence than the only one tried.
 
@@ -353,7 +360,9 @@ for others, pass `--proves THEOREM=CLAIM` to `praxic prove`. Use
 `--import MODULE` on `praxic export` when `Praxic.lean` needs your own
 definitions. Unproved `axiom`s appear as assumptions, `sorry` theorems are
 skipped as `unfinished`, and `meaning:CLAIM` remains an explicit assumption for
-whether the Lean statement matches the prose. Export numbers instead of typing
+whether the Lean statement matches the prose. It quotes both. A proof is `out of
+date` once the claim says something else, and a judgment of `meaning:CLAIM` needs
+review once `prove` finds that either statement changed. Export numbers instead of typing
 them by hand so their origin stays tracked. Exporting `convergence:/error`
 records which data and field to keep using on later checks.
 
@@ -557,6 +566,12 @@ before submitting.
   `study.template_spec("name")["resources"]` in Python).
 - A definite refusal, such as an invalid QoS, ends that request. `collect POOL`
   keeps `submission_error`. Earlier accepted jobs can still be active.
+- Slurm uses job numbers again. If the queue or accounting gives your job's number
+  another name, `collect` and `cancel` report both names. Praxic then neither cancels that
+  job nor takes its state for yours, and keeps the work reserved unless the worker
+  itself reported its end. The same happens if you rename a job. A cancelled
+  worker still stops by itself. Check who owns the job (`sacct -D -j NUMBER` also
+  lists earlier jobs with that number) before you use `scancel` or `--confirm-ended`.
 - After an interruption or ambiguous reply, look up the `unconfirmed` name
   in `squeue` and `sacct`, then retry `collect`. If no job can still run,
   `praxic collect POOL --confirm-ended` overrides missing or stale accounting.

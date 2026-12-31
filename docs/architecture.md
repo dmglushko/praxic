@@ -214,6 +214,8 @@ were certainly never submitted. Collection takes one
 queue snapshot for all selected batches before moving any of them and
 consults accounting for unresolved names and known IDs missing from the
 queue. Array elements and heterogeneous components share the parent ID.
+A record counts for a known ID only if it has the name that Praxic gave the job.
+Otherwise the slot is judged as if Slurm had no record, and the warning gives both names.
 A definite refusal keeps its request and diagnostic,
 ending that slot and those never attempted. Earlier jobs keep their IDs.
 Once this is settled, a client writes the IDs and final job states

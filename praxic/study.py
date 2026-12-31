@@ -466,59 +466,119 @@ class Study(Graph):
 
         The reasoning is an input like any other. Nothing produces it, so
         tracing the claim ends there. Repeating the call changes nothing. If
-        the evidence changed since, look at it again and call ``confirm``.
+        the evidence or the claim changed since, look at it again and call
+        ``confirm``. Other words than those judged before are a new judgment.
         """
         for label, given in (("reasoning", reasoning), ("name of who judged", who)):
             if not isinstance(given, str) or not given.strip():
                 raise Error(f"A judgment needs the {label}")
         evidence = [evidence] if isinstance(evidence, str) else list(evidence)
-        name = f"judge:{claim}"
-        with self.edit():
-            if text is not None or self._find(claim) is None:
-                self.claim(claim, text, lean=lean)
-            row = self.data(claim)
-            if row["kind"] != "claim":
-                raise Error(f"{claim!r} is a {row['kind']}, not a claim")
-            why = self.value(f"{claim}.reasoning", reasoning)
-            old = self.producer(claim)
-            prev = self.records.ops.get(name)
-            before = old and self.run_of(claim)
-            inputs = {"reasoning": why}
-            for item in self._targets(evidence):
-                # A leading colon cannot occur in a data name.
-                inputs[":evidence" if item == "reasoning" else item] = item
-            outputs = {"claim": claim}
-            op = self._connect(name, "judgment", inputs, outputs)
-            if prev is None or prev["inputs"] != inputs or prev["outputs"] != outputs:
-                self._require_acyclic([claim])
-        # Declared separately. If evidence must run first, that run now treats
-        # it as evidence and does not rely on the claim.
-        with self.edit():
-            same = (
-                before
+        seen = self._words(claim, text, lean), self._digests(self._targets(evidence))
+        if problem := self._judge(claim, text, reasoning, evidence, lean, who, seen):
+            raise problem
+        return {"claim": claim, "evidence_kept_exact": sorted(self._own_evidence(claim)), **self._outcome(claim)}
+
+    @change
+    def _judge(self, claim, text, reasoning, evidence, lean, who, seen):
+        """Declare and judge in one step, so nobody else's words can get in between.
+
+        ``seen`` is what the caller could look at. Nobody judges anything else.
+        Returns why the evidence allows no judgment yet. The declaration still counts then.
+        If evidence must run first, that run treats it as evidence and does not rely on the claim.
+        """
+        if seen != (self._words(claim, text, lean), self._digests(self._targets(evidence))):
+            raise _changed(claim)
+        before, op = self._declare_judgment(claim, text, reasoning, evidence, lean)
+        if (before
                 and before["facts"].get("who") == who
                 and before["inputs"].keys() == op["inputs"].keys()
                 and before["inputs"]["reasoning"] == digest(reasoning)
-            )
-            if not same:
-                self._record_judgment(self._operation(name), claim, who)
-        return {"claim": claim, "evidence_kept_exact": sorted(self._own_evidence(claim)), **self._outcome(claim)}
+                and self._repeats(claim, before["digest"], text, lean)):
+            return None
+        try:
+            self._record_judgment(self._operation(op["name"]), claim, who)
+        except Error as exc:
+            return exc
+        self._require_seen(claim, seen[1])
+        return None
+
+    def _declare_judgment(self, claim, text, reasoning, evidence, lean):
+        """The run that supported the claim before, and the operation now."""
+        name = f"judge:{claim}"
+        if text is not None or self._find(claim) is None:
+            self.claim(claim, text, lean=lean)
+        row = self.data(claim)
+        if row["kind"] != "claim":
+            raise Error(f"{claim!r} is a {row['kind']}, not a claim")
+        if lean is not None and row["lean"] != lean:
+            self.records.put_data(claim, lean=lean)
+        why = self.value(f"{claim}.reasoning", reasoning)
+        old = self.producer(claim)
+        prev = self.records.ops.get(name)
+        before = old and self.run_of(claim)
+        inputs = {"reasoning": why}
+        for item in self._targets(evidence):
+            # A leading colon cannot occur in a data name.
+            inputs[":evidence" if item == "reasoning" else item] = item
+        outputs = {"claim": claim}
+        op = self._connect(name, "judgment", inputs, outputs)
+        if prev is None or prev["inputs"] != inputs or prev["outputs"] != outputs:
+            self._require_acyclic([claim])
+        return before, op
+
+    def _repeats(self, claim, judged, text, lean):
+        """Whether the caller gives no words that differ from those judged before.
+
+        Repeating a call is no new look. If the claim changed otherwise, ``confirm`` it.
+        """
+        row = self.data(claim)
+        if judged == self.digest_of(row):
+            return True
+        old_text, old_lean = self._judged_words(row, judged)
+        return text in (None, old_text) and lean in (None, old_lean)
 
     def _own_evidence(self, claim):
         """Results that a claim would speak for if they were not evidence for it."""
         links = Links(self)
         return {k for k in links.evidence(claim) if claim in links.claims(k)}
 
-    @change
+    def _words(self, claim, text=None, lean=None):
+        """What a claim says now, apart from what the caller gives new words for."""
+        row = self._find(claim) or {}
+        return text is None and row.get("content"), lean is None and row.get("lean")
+
+    def _digests(self, names):
+        return {name: self.digest_of(self.data(name)) for name in names}
+
+    def _basis(self, claim):
+        """All that a person confirms along with a claim."""
+        op = self.producer(claim)
+        judged = op is not None and op["kind"] == "judgment"
+        return (self._words(claim), judged and (op["inputs"], self._digests(op["inputs"].values())),
+                self._outdated(claim))
+
+    def _require_seen(self, claim, digests):
+        """A file can still change while its copy is saved."""
+        used, op = self.run_of(claim)["inputs"], self.producer(claim)
+        if any(used[port] != digests.get(name, used[port]) for port, name in op["inputs"].items()):
+            raise _changed(claim)
+
     def confirm(self, claim, *, who=None):
         """Say that a claim still holds, with everything as it is now.
 
-        A judgment is made again from the present evidence, with the same
+        A judgment is made again for the present words and evidence, with the same
         reasoning. And where the claim was made for a program or command that
         changed since, it now counts for the new one.
         """
         self.data(claim)
-        op, outdated = self.producer(claim), self._outdated(claim)
+        return self._confirm(claim, who, self._basis(claim))
+
+    @change
+    def _confirm(self, claim, who, seen):
+        self.data(claim)
+        if self._basis(claim) != seen:
+            raise _changed(claim)
+        op, outdated = self.producer(claim), seen[2]
         judged = op is not None and op["kind"] == "judgment"
         if not judged and not outdated:
             raise Error(f"{claim!r} does not come from a judgment, and nothing it was made for has changed")
@@ -529,6 +589,7 @@ class Study(Graph):
                 self.records.put_rule(id=one["id"], pinned=one["pinned"])
             if judged:
                 self._record_judgment(op, claim, who)
+                self._require_seen(claim, seen[1][1])
         places = [one["owner"].removeprefix(TEMPLATE) for one in outdated]
         return {"claim": claim, "renewed_for": list(dict.fromkeys(places)), **self._outcome(claim)}
 
@@ -1660,7 +1721,7 @@ class Study(Graph):
                 steps.append(f"praxic prove {shlex.quote(facts['project'])}")
         for name, entry in check["problems"].items():
             if entry["state"] == REVIEW:
-                steps.append(f"look at the evidence of {name}, then: praxic confirm {name} --who YOU")
+                steps.append(f"look at {name} and its evidence, then: praxic confirm {name} --who YOU")
         outdated = {}
         for one in self._outdated():
             claim = self.data(one["claim"])
@@ -1827,6 +1888,11 @@ def _being_written(path):
         return path.name.startswith(".new-") and time.time() - path.stat().st_mtime < 86400
     except FileNotFoundError:
         return True
+
+
+def _changed(claim):
+    return Error(f"Someone changed {claim!r} or what it rests on as you judged it, so your name was not put to that. "
+                 "Nothing was changed. Look at it again before you judge")
 
 
 def _most_at_once(results):

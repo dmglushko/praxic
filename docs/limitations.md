@@ -122,6 +122,12 @@ limits on CPUs, memory and concurrent jobs per user.
 - **A local run on another host** stops all changes to the study until it ends.
 - **A job stuck in `COMPLETING`** still counts as running, so even
   `--confirm-ended` waits until Slurm clears it.
+- **If neither `squeue` nor `sacct` answers**, `cancel` stops the jobs by number
+  alone and cannot check their names. Slurm refuses numbers that belong to other
+  users, but one of your own jobs could have it after Slurm started counting again.
+- **A job that you rename** is no longer recognised. Praxic keeps its work reserved
+  until the worker reports its end, and does not call `scancel` for it. Restore the name with
+  `scontrol update JobId=NUMBER JobName=NAME`, which the warning gives.
 - **A pool folder that you move back or restore** is unknown to the study until
   you run `collect POOL`. That fails while another pool holds the same work.
   Collect the other one first. If the folder lacks `jobs.json`, verify
@@ -258,6 +264,12 @@ limits on CPUs, memory and concurrent jobs per user.
   as null with a warning. Use text, `--csv`, Python or `praxic read RESULT` to see
   them. To retain all digits when reading JSON in Python, use
   `json.loads(text, parse_float=Decimal)` with `Decimal` from `decimal`.
+- **`confirm` and `judge` cannot know what you read before the call.** If someone
+  rewords a claim between your `show` and your `confirm`, you confirm the new words.
+  Give the text to `judge`, or run `show` again right before and after.
+- **A reworded assumption still excuses inputs** in the map of a template or
+  operation, because nobody signed its earlier words. Use `judge` for claims that
+  allow reuse, or `withdraw` the old one and declare the new one under another name.
 - **Failures collected before format 11** no longer show up in `check` or `list`.
   Read the reports under `.praxic/history`. A new attempt is recorded again.
 - **Earlier runs of a result cannot be listed.** They stay stored until `clean`,
