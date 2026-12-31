@@ -747,7 +747,7 @@ def bring(study, folder, prefix):
     return study._mention({
         "imported": prefix, "data": len(copy.source.keys() - {n for n in copy.source if n.startswith(TEMPLATE)}),
         "copies_missing_there": len(lacking), "no_longer_there": [] if partial else gone,
-        "not_in_this_part": gone if partial else [], **report}, Aim([]), names)
+        "not_in_this_part": gone if partial else [], **({"part": note} if note else {}), **report}, Aim([]), names)
 
 
 # A part as a study --------------------------------------------------------------

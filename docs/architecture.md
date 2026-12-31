@@ -13,6 +13,7 @@ promise to the other modules lives next to their code, along with their goals
 | `workflow/engine.py` | Workers, and the files of a batch |
 | `workflow/runner.py` | Launch commands and stop them if their worker dies |
 | `workflow/batches.py` | The life of a batch: reservation, collection, archive and reports |
+| `workflow/supplies.py` | What a batch gets from operations that another batch computes |
 | `workflow/state.py` | What clients know about pools, in the tables of `study.db` |
 | `workflow/pools.py` | Decides whether each planned worker is alive, ended or unknown |
 | `workflow/failures.py` | Last collected failures and where their logs are |
@@ -76,8 +77,71 @@ A batch holds the commands and one file per claim and result. Workers
 create these files with a hard link, which is atomic and also works on
 network filesystems. They never open the database.
 
+### Waiting for another batch
+
+A wait is for one data item, not for an operation. `Study._tasks` leaves out operations that another
+batch holds. Where a command needs their data, its input refers to a wait such as `data mesh`, which no
+operation can be called. The manifest lists the waits under `awaits` with the pool, batch, command and
+output that make the data now. `workflow/supplies.py` answers all questions about them:
+
+- `Makers` says what gives a data item now: a value, the output of a command in some batch, or nothing.
+- `Log` says where each wait looks and what it finally got.
+- `Suppliers` says whether a command elsewhere has a result, can still get one, or never will.
+
+`Batches` only supplies what the graph and the database say. New waits, redirects and the check
+that a batch does what is asked for now all use `Makers`. An input is the same if it has the same
+bytes, or if it is the same output of the same command. New work is also refused if it needs something that
+`Suppliers` says will not come, or that a cancelled pool has not finished.
+
+**The log.** `supplies/1`, `2` and so on are write-once files in one order. Each
+says for some waits either where to look from now on or what the batch finally
+got. Clients under the study lock write the first kind, workers the second. The first final word on
+a wait counts, so all workers use the same value. Whoever adds an entry must have
+read all earlier ones, or its number is taken. So the end of an old supplier
+can never be held against its correction, not even if a client's cached
+listing hides that correction. The final collection probes for the next number as it does
+for results. An earlier poll leaves out a result while the entry that it depends on is not visible.
+
+**The judge.** `Suppliers` decides about each command, not about the whole
+pool, because a pool can go on for work that waits for us. A command will never get a result if
+its pool ended, or if no worker that is left there can run it or something it needs. A worker reads the
+files of the other pool twice a second and looks at its workers every five seconds. One that signed off
+is done, whatever Slurm says, even if Slurm does not answer or the reply to its submission was lost. Only archiving
+and releasing the pool still need certainty about the job itself. If a job
+gives no sign of life, the worker asks Slurm at once, then after 5, 10, 20 and 40 seconds and
+later once per lease. One question covers all silent pools, and one entry gives up all inputs that
+are lost. Before a worker gives up, an exclusive probe always makes sure that the result which shows the loss
+is really missing, also in an archive. If the probe finds a file, the worker reads it by name, since its
+listing may stay old for a while. Clients use the same judge without asking Slurm or probing,
+because they only show or refuse something and never write a final word.
+
+**Redirects.** After each new batch, and at the end of any other batch change, also one that was refused,
+a client compares each open wait with the graph. If the graph has a fitting value, the
+wait gets it. Otherwise it follows the data to the batch that makes it now, also if the operation has another
+name or port there or was split. Two things limit this. Work that was submitted together with a repeat
+carries `fresh` in its waits. Those never take a value that was there before, so if the repeat fails, the work
+does too. `fresh` is `itself` if the data was to be made again, and `inputs` if only something above it was. The
+latter also accepts a command that found its inputs unchanged and reused its run. And a wait never moves to
+something that can only happen after it. If a worker adds an entry at the same time,
+the client reads it and tries again. All this is derived from the present state, so the next client makes up for
+one that died. The report comes from the logs afterwards. Every input on the way from held work to the new
+batch counts, also those that arrived or were given up meanwhile. `feeds` lists the work that uses the new batch for all
+that it makes, and `unreached` the work that needs it but lost an input or took it from elsewhere.
+
+The recorded run has the value that was used, so the graph decides whether the result is current. Collection
+imports what a batch used before the batch itself, including outputs that
+the other batch was not asked for. The result of that supplier must exist, so if a listing hides it, the collector
+probes for it. It releases nothing in the other pool.
+
+The manifest of a Slurm pool says under `after` whether its jobs wait for the end or only for
+the start of other pools. `Batches._needs` says what must happen before a command, a wait, or the start or end of
+a pool. New work and redirects both search it, so that nothing waits for something that can only happen later.
+
+### Files of a pool
+
 The manifest stores a batch format, separate from the study format. Raise it
-with any new setting, so that a worker which would ignore the setting stops.
+with any new setting, so that a worker which would ignore the setting stops. Loading checks the
+commands and each wait, so a damaged manifest only holds up its own pool.
 
 A pool's `entries/1`, `entries/2` and so on are write-once hard links.
 Each links the manifest of `additions/POOL.N`, a departure naming one
@@ -166,7 +230,8 @@ Clients keep what they know about the pools in `study.db`, see `workflow/state.p
 On the submitting host, a file lock in the study covers changes to the set of
 batches. Create the folder of a pool first, then its rows, and only then start a
 worker or call Slurm. A folder without rows is harmless. It is only a pool again
-if someone names it in `collect`. The rows go away once the report is
+if someone names it in `collect`. If anything fails before the first call of
+`sbatch` or the first local worker, the client takes back the rows and the folder. The rows go away once the report is
 archived and all its problems were delivered. A collector
 interrupted between the archive rename and that change leaves a named archive, which
 the next client recognizes. If a folder is missing without an archive, only the
@@ -242,8 +307,8 @@ work. Only known available capacity accepts additions. Status reads files
 only. Collection checks the queue before it can archive all slots together.
 
 The database remembers terminal Slurm states, because Slurm forgets old jobs.
-Waiting workers check the scheduler after three leases, at most once
-per lease with a five-second timeout per call.
+Waiting workers ask the scheduler as described under
+[Waiting for another batch](#waiting-for-another-batch), with a five-second timeout per call.
 Only login clients register job IDs, resolve lost replies and archive results.
 
 Collection writes the final report, including each addition's own report,

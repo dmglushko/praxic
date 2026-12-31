@@ -446,12 +446,12 @@ class AddWhileRunning(SlurmCase):
         self.wait_for(lambda: s.collect(pool)[pool]["ran"])
         part = s.add(pool, "o1")["batch"]
         self.assertEqual(s.add(pool, "o1")["state"], "already queued")
-        with self.assertRaisesRegex(Error, "collect"):
-            s.add(pool, "child")
+        child = s.add(pool, "child")
+        self.assertEqual((child["state"], child["awaits"]), ("added", {"w1": part}))
         self.wait_for(lambda: s.collect(pool)[pool]["additions"][part]["ran"])
         old = s.run_of("o1")["id"]
         self.assertEqual(s.add(pool, "o1")["state"], "current")
-        s.add(pool, "child")
+        self.wait_for(lambda: s.collect(pool)[pool]["additions"][child["batch"]]["ran"])
         s.value("w1.n", 9)
         newer = s.add(pool, "o1")["batch"]
         fail = s.add(pool, "o2")["batch"]
@@ -479,8 +479,8 @@ class AddWhileRunning(SlurmCase):
         self.addCleanup(self.stop, pool)
         self.wait_for(entered.exists)
         self.wait_for(lambda: s.collect(pool)[pool]["ran"])
-        with self.assertRaisesRegex(Error, "w0.*finish.*collect"):
-            s.add(pool, "child")
+        child = s.add(pool, "child")
+        self.assertEqual((child["state"], child["awaits"]), ("added", {"w0": pool}))
         old = s.run_of("o1")["id"]
         s.value("w1.n", 9)
         added = s.add(pool, "o1")["batch"]

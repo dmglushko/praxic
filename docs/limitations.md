@@ -176,9 +176,26 @@ limits on CPUs, memory and concurrent jobs per user.
   reported for a minute, another one takes over its command. Both can then run at
   once. Only one result counts, but a command that also writes outside its run
   directory may do so twice. Declare those files as outputs instead.
-- **An addition cannot wait for an unfinished parent in another batch.**
-  Wait for the parent to finish, then collect it. Other operations in
-  that batch can keep running while you correct it or add a child.
+- **Work that waits for another pool** has these limits:
+  - A Slurm job waits for all jobs of that pool, not only for the operation it
+    needs. If other work there takes long, use `add` on that pool instead, or pass your own
+    `--extra=--dependency=...`. If the inputs come from several pools, the job waits for all of
+    them, even if some commands need only one.
+  - A job that has started waits inside its walltime. If that runs out, collect
+    and submit again. This happens after a local run, and after any correction: a job in the
+    queue was only held back until the failed attempt ended, and Praxic does not change the conditions of
+    submitted jobs. A warning names these pools.
+  - If you change an operation while an earlier version of it runs, you cannot start
+    work on the new version. Cancel the old one or wait for it.
+  - Work that would keep jobs waiting for each other is refused, because the jobs of
+    another pool start only after this work or its pool. For `add`, a new pool often helps.
+  - If a scheduler or host cannot say whether the other pool ended, the wait goes on,
+    and `status` shows for what. Collect that pool to resolve it. Compute nodes without `squeue`
+    and `sacct` only notice workers that signed off and jobs whose end a client has already seen.
+  - If a worker vanishes without a word on another node, it takes about a minute until Slurm is asked.
+  - Work can only wait for an operation that is declared and already in a pool, not
+    for one that depends on a later choice.
+  - The Slurm conditions were only tested with stand-ins for its commands.
 - **Damaged results** can still be repaired while workers are live.
   Close the pool and collect after the workers leave to release the affected
   names. A damaged admission record needs inspection. Keep a copy and

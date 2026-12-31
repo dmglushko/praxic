@@ -3,6 +3,7 @@
 import importlib.util
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -374,6 +375,144 @@ class DoubtsAreShown(SlurmCase):
         self.script("squeue", "exit 1")
         report = s.collect(pool, confirm_ended=True)[pool]
         self.assertIn("could not be checked", str(report["warnings"]))
+
+
+class BuildOnUnfinishedWork(SlurmCase):
+    """build-on-unfinished-work"""
+
+    def setUp(self):
+        super().setUp()
+        self.gate, self.entered = self.root / "gate", self.root / "entered"
+        self.study.value("size", 1)
+        self.mesh("echo mesh {n:value} > {o}")
+        self.study.use("mesh", name="make-mesh", inputs={"n": "size"}, outputs={"o": "mesh"})
+        self.upper("mesh", "solution")
+        self.upper("solution", "plot")
+
+    def mesh(self, script):
+        """A program that waits for the gate before it does anything."""
+        hold = f"touch {self.entered}; while [ ! -e {self.gate} ]; do sleep 0.01; done; "
+        self.study.template("mesh", ["sh", "-c", hold + script], outputs=["o"], resources={"seconds": 20})
+
+    def stop(self, pool):
+        if pool in self.study.status()["running"]:
+            self.study.cancel(pool)
+            self.finish(pool)
+
+    def submit(self, *names, **options):
+        report = self.study.submit(*names, **options)
+        self.addCleanup(self.stop, report["pool"])
+        return report
+
+    def test_the_next_steps_start_in_other_submissions_while_the_mesh_is_computed(self):
+        s = self.study
+        mesh = self.submit("mesh")
+        self.wait_for(self.entered.exists)
+        solution = self.submit("solution")
+        plot = self.start("run", "plot")  # a third pool, on this machine
+        self.assertEqual(solution["awaits"], {"make-mesh": mesh["batch"]})
+        self.wait_for(lambda: "make-plot" in s.check("plot").get("pending", {}))
+        self.assertIn("Waiting for make-mesh", s.show("solution")["pending"]["waiting"])
+        self.assertEqual({n: s.show(n)["state"] for n in ("mesh", "solution", "plot")},
+                         dict.fromkeys(("mesh", "solution", "plot"), "not run"))
+        self.gate.touch()
+        stdout, stderr = plot.communicate(timeout=20)
+        self.assertEqual(plot.returncode, 0, stderr)
+        self.assertEqual(s.read("plot"), b"MESH 1\n")
+        for pool in (mesh["pool"], solution["pool"]):
+            self.assertTrue(self.finish(pool)["succeeded"])
+        self.assertTrue(s.check()["current"])
+        self.assertEqual(s.run()["ran"], [])
+
+    def test_a_local_run_is_the_parent_of_a_submission(self):
+        run = self.start("run", "mesh")
+        self.wait_for(self.entered.exists)
+        pool = self.submit("solution")["pool"]
+        self.gate.touch()
+        self.assertEqual(run.wait(20), 0)
+        self.assertEqual(self.finish(pool)["ran"], ["make-solution"])
+        self.assertTrue(self.study.check("solution")["current"])
+
+    def test_the_mesh_fails(self):
+        s = self.study
+        self.mesh(": {n:value}; exit 3")
+        first = self.submit("mesh")["pool"]
+        second = self.submit("solution", "plot")["pool"]
+        self.gate.touch()
+        report = self.finish(second)
+        self.assertFalse(report["succeeded"])
+        self.assertEqual(report["blocked"], ["make-solution", "make-plot"])
+        self.assertIn(f"make-mesh failed in batch {first}. Exit status 3", report["awaits"]["make-mesh"]["error"])
+        self.assertIn("Exit status 3", self.finish(first)["failed"]["make-mesh"]["error"])
+        self.assertEqual({n: s.show(n)["state"] for n in ("mesh", "solution", "plot")},
+                         {"mesh": "failed", "solution": "blocked", "plot": "blocked"})
+        self.mesh("echo better {n:value} > {o}")
+        self.assertEqual(s.run("plot")["ran"], ["make-mesh", "make-solution", "make-plot"])
+
+    def test_the_mesh_is_cancelled(self):
+        s = self.study
+        first = self.submit("mesh")["pool"]
+        self.wait_for(self.entered.exists)
+        second = self.submit("solution")["pool"]
+        self.assertIn("make-mesh", str(s.cancel(first)["warnings"]))
+        report = self.finish(second)
+        self.assertEqual(report["blocked"], ["make-solution"])
+        self.assertIn(f"Batch {first} was cancelled before make-mesh finished", report["awaits"]["make-mesh"]["error"])
+        self.assertEqual(self.finish(first)["unfinished"], ["make-mesh"])
+        self.assertFalse(s.check("solution")["current"])
+
+    def test_a_corrected_mesh_reaches_work_that_still_waits(self):
+        s = self.study
+        self.mesh(": {n:value}; exit 3")
+        first = self.submit("mesh")["pool"]
+        # The job of the solution stays in the queue until the test starts it.
+        for name in ("sbatch", "squeue"):
+            (self.home / name).rename(self.home / f"{name}.real")
+        self.script("sbatch", f"for script in \"$@\"; do :; done; cp $script {self.home}/held; echo 99")
+        self.script("squeue", f"{self.home}/squeue.real; [ -e {self.home}/begun ] || echo 99 PENDING")
+        waiting = s.submit("solution")["pool"]
+        (self.home / "sbatch.real").rename(self.home / "sbatch")
+        self.gate.touch()
+        self.assertIn("make-mesh", self.finish(first)["failed"])
+        self.assertIn("make-mesh failed", s.status()["pools"][waiting]["waiting"]["make-solution"])
+
+        self.mesh("echo better {n:value} > {o}")
+        again = self.submit("solution")
+        self.assertEqual((again["operations"], again["elsewhere"]), (["make-mesh"], {"make-solution": waiting}))
+        self.assertTrue(self.finish(again["pool"])["succeeded"])
+        (self.home / "begun").touch()
+        subprocess.run(["sh", self.home / "held"], check=True, timeout=20)
+        self.assertEqual(self.finish(waiting)["ran"], ["make-solution"])
+        self.assertEqual(s.read("solution"), b"BETTER 1\n")
+        self.assertTrue(s.check("solution")["current"])
+
+    def test_the_mesh_is_declared_again_while_the_solution_waits(self):
+        s = self.study
+        first = self.submit("mesh")["pool"]
+        self.wait_for(self.entered.exists)
+        pool = self.submit("solution")["pool"]
+        s.value("size", 2)
+        self.gate.touch()
+        self.assertEqual(self.finish(pool)["ran"], ["make-solution"])
+        self.finish(first)
+        self.assertFalse(s.check("solution")["current"])
+        self.assertIn("mesh", str(s.check("solution")["problems"]["solution"]["reasons"]))
+        self.assertEqual(s.run("solution")["ran"], ["make-mesh", "make-solution"])
+        self.assertEqual(s.read("solution"), b"MESH 2\n")
+
+    def test_the_run_of_the_mesh_loses_its_worker(self):
+        run = self.start("run", "mesh")
+        self.wait_for(self.entered.exists)
+        pool = self.submit("solution")["pool"]
+        run.kill()
+        run.wait(10)
+        report = self.finish(pool)
+        self.assertEqual(report["blocked"], ["make-solution"])
+        self.assertIn("ended before make-mesh finished", report["awaits"]["make-mesh"]["error"])
+        self.gate.touch()
+        with self.assertRaisesRegex(Error, "ended early"):
+            self.study.run("solution")
+        self.assertEqual(self.study.run("solution")["ran"], ["make-mesh", "make-solution"])
 
 
 class TaggedData(StudyCase):

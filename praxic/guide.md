@@ -223,6 +223,7 @@ means the same in all of them. Give it as one text, quoted if it has spaces.
 | `stale` | everything not up to date: any state except `current` and `assumed`. This is what makes `check` fail |
 | `failed`, `blocked` | the last attempt, even if an earlier result is still current. Without an earlier result this is the state, instead of `not-run` |
 | `pending`, `queued`, `running` | work in a pool. `pending` includes finished work awaiting collection |
+| `awaiting-input` | queued work that needs what another batch still computes. `waiting` is something else: a result whose inputs changed |
 | `hidden` | data that a tag hides by default |
 | `name:'sol*'` | data, or all results of an operation, by name or shell pattern |
 | `template:solve` | results of this template |
@@ -271,6 +272,13 @@ means the same in all of them. Give it as one text, quoted if it has spaces.
 - Actions leave the same data alone, since you did not ask for them. `hidden.needed` names
   them. An action does take hidden data that its work needs, such as an old mesh
   for a new plot, and `hidden.included` names what it touched.
+- Hidden work in a pool goes on and gets corrected inputs like any other. Its state then says
+  `awaiting input`. `awaits`, `elsewhere`, `feeds` and `unreached` name it in any case.
+- With a condition or without names, `submit` and `add` list work that other batches already have
+  under `elsewhere`. Both refuse if you explicitly name such work alongside unrelated new work.
+  Even when submission would be refused, `submit --dry-run` lists queued operations under
+  `elsewhere` and only new work under `run`. If everything is still queued, `run` is empty
+  and a real submission refuses.
 - `remove` refuses to take hidden data along that you did not ask for.
 - `save --check` also compares files of hidden results that are in the folder.
   `not_checked` lists those without a file, since a plain `save` does not write them.
@@ -288,7 +296,8 @@ means the same in all of them. Give it as one text, quoted if it has spaces.
   - `hidden` counts what is gone, and each step says how many of its own inputs are (`left_out`).
   - What lies behind a hidden step stays. `through_hidden` names the next data that are shown.
   - Hidden data that are stale or whose last attempt failed stay, with their state in
-    `hidden.included`. So do those with a claim that does not count, and those where `--levels` stopped.
+    `hidden.included`. A hidden step still waiting for its first result can say `not run, awaiting input`.
+    Steps with a claim that does not count and those where `--levels` stopped also stay.
   - The state of the result, inputs that a claim stands in for, and programs that were not
     declared are the same as in the full trace. The last two can name hidden data.
   - For assumptions alone, use `list -s 'assumed and not hidden'`.
@@ -433,7 +442,9 @@ and resubmit unfinished targets.
   uncertain submission. With targets, only problems those targets depend on
   stop them. Others give a warning until you `collect` them.
 - `praxic cancel BATCH` stops local or Slurm work, also when Praxic cannot tell
-  what every worker is doing. Poll until the batch ends. Finished results are kept.
+  what every worker is doing. It names other batches still waiting for unpublished results,
+  even if `scancel` fails. Cancelled batches and waits Praxic cannot read may be absent.
+  Poll until the batch ends. Finished results are kept.
 - A damaged result file is reported as a failure and stays in the archive.
   Close and collect the pool, then rerun that operation.
 - Compute nodes need the same shared path. **Change a study from one host at
@@ -489,7 +500,7 @@ minutes=5)])`.
   commas, pass a JSON object instead. Keep `--fresh` and `--idle-seconds`
   outside. Each command must fit a single job.
 - A GPU job can spend its entire allocation waiting for a mesh. To avoid
-  that cost, finish and collect the mesh before submitting the solve.
+  that cost, submit the solve separately. Its job then waits in the queue.
   In mixed pools a ready GPU command can take priority for cores, memory
   and whole-job use. This only defers CPU work another live kind can run.
   With zero idle time GPU jobs can leave when CPU workers cover all remaining
@@ -497,6 +508,54 @@ minutes=5)])`.
 - Check `workers` and `waiting` in collection or under `pools[POOL]` in
   JSON status. Kinds follow request order. If submission stops halfway,
   collect the pool and resolve any uncertain reply before retrying.
+
+### Start the next step before its inputs exist
+
+You can `run`, `submit` or `add` work whose inputs another run or pool still
+computes. It becomes a new batch that waits for them:
+
+```bash
+praxic submit mesh                 # a long job
+praxic submit solution             # needs mesh, and starts nothing twice
+praxic --json show solution        # pending.waiting says what it waits for
+praxic --json collect "$POOL"      # the pool of solution. See awaits and blocked
+```
+
+The second report lists the operation and its batch under `awaits`.
+
+- **When the input arrives**, the waiting workers take it without a client.
+  You can collect the batches in any order. Collecting the solution also imports
+  the mesh it used.
+- **If the input fails**, is cancelled or loses all its workers, what needs it is
+  `blocked`, `collect` gives the reason under `awaits` and exits with `1`.
+  Correct the input and submit the last target again.
+- **A correction can still arrive in time.** If the waiting batch has not given
+  up, for example because its job is still in the Slurm queue, submit the target again.
+  Only the corrected input runs, also if other operations make it now. `elsewhere` names the batch
+  that has the rest, and `feeds` lists what will use the new results. `run` then exits with `1`, because your
+  target is not done yet. In Python `succeeded` is about the work of this batch and can be
+  true here. Look at `current` and `elsewhere` to see whether the target is done.
+  If the waiting batch gave up an input at the same moment, its work is under `unreached` and the
+  command exits with `1`. Collect that batch and submit the target again.
+  Jobs in the queue were only held back until the failed attempt ended. They can now start before the
+  correction is done and then wait inside their walltime. A warning names them. If the correction
+  takes long, cancel them and submit their work again.
+- **If you change an input** after its run began, work that waits for it still uses
+  the old value unless a newer run takes over first. `check` then says that the
+  result is not current. New work on the changed input is refused until the old
+  run ends or you cancel it.
+- An input that has a usable result is not waited for, even if somebody repeats
+  it with `--fresh`. A warning says so. To build on the repeat, name both in one step:
+  `praxic submit mesh solution --fresh` runs the mesh again and then the solution. This also
+  works while the mesh is already being repeated, and for steps between the two that you do not
+  name. If the repeat fails, the solution is `blocked`.
+- **Slurm jobs** that could do nothing yet stay in the queue with
+  `--dependency=afterany` on the jobs they need, so that waiting costs no
+  allocation. If that pool has an idle time, they only wait for its jobs to start. See the
+  condition with `submit --dry-run`, or pass your own, such as
+  `--extra=--dependency=singleton`. A job that also has other work, or
+  that needs a local run, starts at once and waits inside its walltime.
+- A local `run` waits in the foreground and says for what. Interrupt it as usual.
 
 ### Give a running pool more work
 
@@ -524,8 +583,9 @@ terminal. In Python, use `study.submit(..., idle_seconds=120)["pool"]`,
   You pay for GPUs through CPU-only work and the wait. Use zero to allow
   early departures. Walltime still applies. Network filesystems can delay
   pickup by 30 to 60 seconds, so avoid short waits.
-- **Collect a parent before adding its child.** Once you have collected an
-  operation, you can also correct its input and add it again while others run.
+- You can add a child [before its parent finishes](#start-the-next-step-before-its-inputs-exist).
+  Once you have collected an operation, you can also correct its input and add
+  it again while others run.
 - `add` answers `already queued` for a repeated request and `current` if
   nothing needs running. Each operation must fit a live or pending job.
   Retry if a worker left during admission.
@@ -647,7 +707,9 @@ A [condition](#choose-data-by-tag-and-state) works too: `praxic extract /tmp/pap
 - `praxic extract DIR` starts relative folders at the study, like `save`. The folder must be new.
 - Results can be out of date, failed or never run. The report lists
   those under `not_current`, and the part gives the same states and reasons.
-  Work still running is noted, but its results are not included.
+  The reports from `extract`, `verify` and `import` name unfinished work and what it
+  was waiting for. The part has only collected results. Jobs and waits stay in
+  the original study. Run the missing steps in the part or import a later copy.
 - Your files are copied as they are now. If one changed after the run, the part also
   has the bytes that the run used. Files from outside the study go under `outside/`.
 - An operation brings all its results. A proof brings everything that its `Praxic.lean` exports, since it

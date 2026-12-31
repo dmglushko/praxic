@@ -65,6 +65,8 @@ def _activity(name, pending):
     activity = f"{name} {pending['state']} in batch {pending['batch']}"
     if pending["state"] in ("finished", "failed", "blocked"):
         activity += ", awaiting collection"
+    if "waiting" in pending:
+        activity += f". {pending['waiting']}"
     return activity
 
 
@@ -298,6 +300,17 @@ def _work_files(r):
         yield f"  Work files for {name}: " + ", ".join(f"{p}={f}" for p, f in files.items())
 
 
+def _elsewhere(r):
+    for name, batch in r.get("elsewhere", {}).items():
+        yield f"Not done here: {name}, which batch {batch} already has" + (
+            ". It will use the new results" if name in r.get("feeds", ()) else "")
+
+
+def _undone(waits):
+    """What another batch was expected to supply and did not."""
+    return {name: wait for name, wait in waits.items() if wait["state"] != "supplied"}
+
+
 def run(r):
     yield from _warnings(r)
     if r["ran"]:
@@ -313,6 +326,10 @@ def run(r):
     yield from _work_files(r)
     if r["blocked"]:
         yield f"Not run, because something above failed: {', '.join(r['blocked'])}"
+    for name, wait in _undone(r.get("awaits", {})).items():
+        yield "  " + (wait.get("error") or (
+            f"{name} did not arrive from batch {wait['batch']}" if "batch" in wait else f"{name} has a result now"))
+    yield from _elsewhere(r)
     if r["unfinished"]:
         yield f"Unfinished: {', '.join(r['unfinished'])}"
     if "stopped" in r:
@@ -366,6 +383,8 @@ def collect(reports):
                 report = {**report, "logs": {n: paths or "No command log was created" for n, paths in logs.items()}}
         summary = {k: v for k, v in report.items()
                    if k not in ("additions", "batches", "workers", "waiting", "pool_counts")}
+        if "awaits" in summary:
+            summary["awaits"] = _undone(summary["awaits"])
         if summary.get("pool") == batch:
             summary.pop("pool")
         if report.get("workers"):
@@ -404,6 +423,9 @@ def submit(r):
         return
     yield f"Dry run. {r['basis']}"
     yield from plan(r)
+    for name, batch in r.get("awaits", {}).items():
+        yield f"Would wait for {name} from batch {batch}"
+    yield from _elsewhere(r)
     if r["requests"]:
         yield "<POOL> stands for the ID assigned at submission."
     for job in r["requests"]:
@@ -506,6 +528,8 @@ def _part(note):
     yield f"Taken from {note['from']} on {note['host']} at {note['taken']}: {what}"
     for name, work in note.get("unfinished", {}).items():
         yield f"  {name} was {work['state']} there in batch {work['batch']}. Its result is not here"
+        if work.get("waiting"):
+            yield f"    {work['waiting']}"
     for pool in note.get("unknown_pools", ()):
         yield f"  Pool {pool} could not be read there. It may hold newer results"
     if damaged := note.get("damaged"):
@@ -517,6 +541,8 @@ def _part(note):
 
 def imported(r):
     yield f"Imported {r['data']} data under {r['imported']}/."
+    if "part" in r:
+        yield from _part(r["part"])
     if older := r.get("older"):
         yield (f"This version was taken at {older['taken']}, and the last import brought one from {older['last']}. "
                "What changed in between is as it was before, including withdrawals")

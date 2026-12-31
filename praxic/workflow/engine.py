@@ -35,9 +35,10 @@ from ..store import Blobs, Error, argument, digest, dumps, hash_file
 from . import runner
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
-BATCH_FORMAT = 8
+BATCH_FORMAT = 10
 LEASE = 60  # seconds without a heartbeat before others take over
 POLL = 0.5  # seconds between checks for other workers' results and claims
+DEAD = ("failed", "blocked", "unfinished")  # an input with this outcome will not come
 ATTEMPTS = 3  # starts of one command before a vanishing worker counts as a failure
 LOG_TAIL = 4000
 _DIGESTS = {}  # realpath -> ((ino, size, mtime_ns, ctime_ns), digest)
@@ -125,8 +126,9 @@ def new_pool(home):
     return Path(home) / "batches" / name
 
 
-def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, **extra):
+def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, awaits=None, **extra):
     """Write a new batch. ``tasks`` are in an order that respects dependencies.
+    ``awaits`` says for each data item that they need from another batch where that batch makes it.
 
     The first batch of a pool names its workers. Slurm workers have ``capacities``,
     known in full before the first job. A local run has an ``owner``.
@@ -139,11 +141,11 @@ def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, 
         extra["owner"] = _identity()
     if not addition:
         (folder / "entries").mkdir()
-    for part in ("claims", "results", "workers", "logs", "work"):
+    for part in ("claims", "results", "workers", "logs", "work", *(["supplies"] if awaits else [])):
         (folder / part).mkdir()
     # A list, because the order matters and JSON objects are written sorted.
     # Raise the format with any new setting, so a worker that would ignore it stops.
-    manifest = {"format": BATCH_FORMAT, "commands": tasks, "reuse": reuse, **extra}
+    manifest = {"format": BATCH_FORMAT, "commands": tasks, "reuse": reuse, "awaits": awaits or {}, **extra}
     _publish(folder / "manifest.json", manifest)
     return folder
 
@@ -193,8 +195,14 @@ def _manifest(batch, manifest):
     if manifest.get("format") != BATCH_FORMAT:
         raise BatchFormatError(f"Praxic reads batches of format {BATCH_FORMAT}, but {Path(batch).name} has "
                     f"{manifest.get('format', 'none')}. Collect it with the version that submitted it")
-    tasks = manifest.pop("commands")
-    return {**manifest, "tasks": {t["name"]: t for t in tasks}}
+    from . import supplies
+
+    try:
+        tasks = {t["name"]: t for t in manifest.pop("commands")}
+        supplies.check(manifest["awaits"], tasks)
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise Error(f"Invalid manifest for {Path(batch).name}: {exc!r}") from None
+    return {**manifest, "tasks": tasks}
 
 
 def _result(path, task, reusable):
@@ -234,6 +242,27 @@ def _result(path, task, reusable):
         return {"status": "failed", "error": f"Damaged results/{path.name}: {exc}"}
 
 
+def damaged(result):
+    return result["status"] == "failed" and result["error"].startswith("Damaged results/")
+
+
+def match(task, reuse, results):
+    """An earlier run that makes this command unnecessary, now that all its inputs are known."""
+    if reuse and not task["fresh"]:
+        inputs = {port: exact(_key(ref, results), ref["name"]) for port, ref in task["inputs"].items()}
+        if known := reuse.get(reuse_key(task["recipe"], inputs, task["ignored"])):
+            return {"status": "reused", **known}
+    return None
+
+
+def _key(ref, results):
+    """The digest of a stored copy, or of what another command made or a wait got. None if there is none."""
+    if "blob" in ref:
+        return ref["blob"]
+    made = results.get(ref["task"], {})
+    return made.get("outputs", {}).get(ref["output"]) if "output" in ref else made.get("digest")
+
+
 def _confirm_absent(path):
     """Probe only after all possible publishers have ended. Cached misses can lie.
 
@@ -244,7 +273,7 @@ def _confirm_absent(path):
         path.mkdir()
     except FileExistsError:
         if not path.is_dir():
-            raise Error(f"Stale listing for results/{path.name}. Collect again when it is visible") from None
+            raise Error(f"Stale listing for {path.parent.name}/{path.name}. Collect again when it is visible") from None
     try:
         path.rmdir()
     except NotADirectoryError:
@@ -253,26 +282,56 @@ def _confirm_absent(path):
         pass
 
 
-def results(batch, manifest=None, *, final=False):
-    """{task: result}. A command behind a failed one is reported as blocked."""
+def reach(start, links):
+    """All that can be reached from ``start``, which counts too. ``links`` gives the next ones."""
+    seen, todo = set(start), list(start)
+    while todo:
+        more = set(links(todo.pop()) or ()) - seen
+        seen |= more
+        todo += more
+    return seen
+
+
+def results(batch, manifest=None, *, final=False, used=()):
+    """{task: result}. A command behind a failed one is reported as blocked.
+
+    Includes what the batch got for its waits, once that is known. Others have ``used`` the
+    results of these commands, so they must be there. An error says that they are not visible yet.
+    """
+    from . import supplies
+
     manifest = manifest or load(batch)
     tasks = manifest["tasks"]
     reusable = {r["run"]: r["outputs"] for r in manifest["reuse"].values()}
     directory = Path(batch) / "results"
     published = set(os.listdir(directory))
-    found = {}
+    log = supplies.Log(batch, manifest).read()  # After the listing, because each result came after its inputs.
+    used = reach(used, lambda name: _parents(tasks[name]) if name in tasks else ())
+    if final or not used.isdisjoint(log.open):
+        log.confirm()
+    found = dict(log.made)
+    unseen = set() if final else set(log.open)
     for index, (name, task) in enumerate(tasks.items()):
-        if str(index) in published:
+        if unseen and not unseen.isdisjoint(_parents(task)):
+            # If there is a result, our client hides the entry that it depends on. Take in both later.
+            unseen.add(name)
+        elif str(index) in published:
             try:
                 found[name] = _result(directory / str(index), task, reusable)
                 continue
             except (IsADirectoryError, FileNotFoundError):
                 pass  # a collector's probe
-        if final:
-            _confirm_absent(directory / str(index))
+        if final or name in used:
+            try:
+                _confirm_absent(directory / str(index))
+            except Error:
+                if name not in used or not (directory / str(index)).is_file():
+                    raise
+                found[name] = _result(directory / str(index), task, reusable)  # The question made it visible.
+                continue
         for parent in sorted(_parents(task)):
             cause = found.get(parent, {})
-            if cause.get("status") in ("failed", "blocked"):
+            if cause.get("status") in DEAD:
                 found[name] = {"status": "blocked", "blocked_by": cause.get("blocked_by", parent)}
                 break
     return found
@@ -471,6 +530,8 @@ class _Queue:
     """One immutable plan, with its own dependency and claim namespace."""
 
     def __init__(self, worker, batch, manifest):
+        from . import supplies
+
         self.worker = worker
         self.batch = batch
         self.reuse = manifest["reuse"]
@@ -494,8 +555,16 @@ class _Queue:
                 self.children[parent].append(name)
             if not parents:
                 self._enqueue(name)
+        # Operations of other batches. Their outcome arrives like the result of a command here.
+        self.supplies = supplies.Log(batch, manifest)
+        self.waits = set(self.supplies.at)
+        self.supplied = 0
         self.digests = {}
         self.lock = threading.Lock()
+
+    @property
+    def unfinished(self):
+        return len(self.results) - self.supplied + len(self.blocked) < len(self.tasks)
 
     def _enqueue(self, name):
         # If one request cannot fit now, neither can the rest of its queue.
@@ -516,13 +585,24 @@ class _Queue:
                 except (IsADirectoryError, FileNotFoundError):
                     continue  # another worker probing a lost supplier
                 self._accept(self.names[int(entry.name)], result)
+        if self.waits:
+            from .supplies import settle
+
+            try:
+                settle(self.supplies, self.worker.suppliers)
+            except (OSError, ValueError, KeyError, TypeError):
+                pass  # delayed files or a full disk
+            for name in self.waits & self.supplies.made.keys():
+                self.waits.remove(name)
+                self.supplied += 1
+                self._accept(name, self.supplies.made[name])
 
     def _accept(self, name, result):
         if name in self.results:
             return
         self.results[name] = result
         self.elsewhere.pop(name, None)
-        if result["status"] == "failed":
+        if result["status"] in DEAD:
             todo = [name]
             while todo:
                 for child in self.children[todo.pop()]:
@@ -693,15 +773,11 @@ class _Queue:
 
     def _inputs(self, task):
         return {
-            port: exact(self._key(ref), ref["name"]) for port, ref in task["inputs"].items()
+            port: exact(_key(ref, self.results), ref["name"]) for port, ref in task["inputs"].items()
         }
 
     def _match(self, name):
-        task = self.tasks[name]
-        if self.reuse and not task["fresh"]:
-            key = reuse_key(task["recipe"], self._inputs(task), task["ignored"])
-            if known := self.reuse.get(key):
-                return {"status": "reused", **known}
+        return match(self.tasks[name], self.reuse, self.results)
 
     def _run(self, name, cpus, devices, locks):
         task = self.tasks[name]
@@ -724,8 +800,13 @@ class _Queue:
                 runner.cleanup(folder)
 
     def _key(self, ref):
-        """The digest of a stored copy, or of what another command made."""
-        return ref.get("blob") or self.results[ref["task"]]["outputs"][ref["output"]]
+        """The digest of an input whose stored copy is there. Shared storage can show it later than the result."""
+        key, until = _key(ref, self.results), time.monotonic() + LEASE / 4
+        while not self.worker.blobs.has(key) and time.monotonic() < until:
+            if self.worker.stop:
+                raise _Stopped
+            time.sleep(min(POLL, LEASE / 4))
+        return key
 
     def _execute(self, name, task, inputs, folder, cpus, devices, locks):
         for target, ref in task["stage"].items():
@@ -864,8 +945,11 @@ class _Queue:
 
 class Worker(_Queue):
     def __init__(self, batch, *, cores=None, memory=None, gpus=None, nodes=1, walltime=None, slot=None):
+        from . import slurm, supplies
+
         self.batch = Path(batch)
-        self.blobs = Blobs(self.batch.parent.parent / "blobs")
+        self.home = self.batch.parent.parent
+        self.blobs = Blobs(self.home / "blobs")
         manifest = load(batch)
         allowed = sorted(os.sched_getaffinity(0))
         if cores is not None and not 1 <= cores <= len(allowed):
@@ -894,8 +978,6 @@ class Worker(_Queue):
         self.me = {"id": self.id, **_identity()}
         self.gone = set()  # only ordered departures are irrevocable
         self.observed = {}
-        self.next_query = time.monotonic() + 3 * LEASE
-        self.queued = None
         self.cpu_alternatives = ()
         self.slot = slot
         if slot is not None:
@@ -909,6 +991,8 @@ class Worker(_Queue):
             if key := missing(self.capacity, {**self.total, "nodes": nodes}):
                 raise Error(f"Worker has fewer {key} than requested")
         self.mixed = slot is not None and self.capacities[-1]["kind"] > 1
+        self.crew = supplies.Crew(self.batch.name, departed=self.gone, slot=slot)
+        self.suppliers = supplies.Suppliers(self.home, ask=lambda ids: slurm.Scheduler(ids, timeout=5), own=self.crew)
         self.stop = False
         self._wake = threading.Event()
         self._stop_pipe = None
@@ -956,17 +1040,9 @@ class Worker(_Queue):
         return active
 
     def _suppliers(self):
-        """A missing supplier can still start. Silence only triggers a read-only poll."""
-        from . import pools, slurm
-
-        view = pools.Pool(self.batch, {"capacities": self.capacities}, self.gone, slurm.announced(self.batch))
-        now = time.monotonic()
-        if now >= self.next_query:
-            self.next_query = now + LEASE
-            self.queued = slurm.Scheduler(view.ids, timeout=5)
-        view.resolve(self.queued)
-        return [self.capacities[i] for i, slot in enumerate(view.slots)
-                if i not in self.gone and slot.lifetime != "ended"]
+        """The sizes of all workers here that can still take work. A missing one can still start."""
+        self.suppliers.look({self.batch.name: self.batch})
+        return self.capacities if self.crew.sizes is None else self.crew.sizes
 
     def _cpu_covered(self):
         """Yield an expensive GPU job only to registered CPU workers."""
@@ -1125,8 +1201,7 @@ class Worker(_Queue):
                                         turn = i + 1
                             if 0 < turn < len(self.queues):
                                 self.queues = self.queues[turn:] + self.queues[:turn]
-                            self.queues = [q for q in self.queues
-                                           if len(q.results) + len(q.blocked) < len(q.tasks)]
+                            self.queues = [q for q in self.queues if q.unfinished]
                             if running or failures or (not covered and self._needed()):
                                 idle_until = None
                             elif self.closed:
@@ -1207,8 +1282,9 @@ def work(batch, *, announce=None, **options):
     if worker.slot is None:
         # What an addition can count on in this run.
         _publish(worker.batch / "capacity.json", {**worker.total, "nodes": worker.nodes})
-    if worker.idle_seconds and announce:
-        announce(worker.batch.name, worker.idle_seconds)
+    if announce and (worker.idle_seconds or worker.waits):
+        announce(worker.batch.name, worker.idle_seconds,
+                 {at["operation"]: at["batch"] for at in worker.supplies.at.values() if "batch" in at})
     worker.work()
 
 

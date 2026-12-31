@@ -859,6 +859,77 @@ import that under the same prefix.
 Look at this again if parts get too large because of what templates bring along, if copying large
 files hurts, or if imports should copy source files too.
 
+## R68. Work waits for a data item, not for one attempt (2026-12-30)
+
+Agents know the next solve while the mesh is still computed, and asked twice to
+start it. This is the promise `build-on-unfinished-work`. A new batch now records which
+data it needs from others. Its workers read the result from the files of the other batch, so
+nobody has to be present. Clients point an open wait at a newer attempt or at a value that the
+graph already has, so a correction is not hidden behind the first failure.
+
+- The graph alone still says what is current, from the inputs a run really used. A wait
+  that got an old value gives a result that is not current. It never needs a special mark.
+- A batch writes down once what it got. Two workers cannot use different versions.
+- A wait gives up when its supplier failed or certainly cannot finish any more. Waiting for a
+  correction would hold an allocation for something that may never come.
+- One place decides that, for each command and not for the whole pool. Before, several places judged
+  on their own. Two pools could wait for each other, and a correction could be given up
+  together with the attempt that it replaced.
+- All decisions about a batch have one order. A separate file per wait allowed a decision
+  about the old supplier to land after the wait had moved on.
+- A wait is for one data item, not for an operation. Operations can be renamed, split or
+  given other outputs, and each item then has its own new maker. As long as waits were for operations,
+  four places compared names, ports and batches in their own way, and most mistakes sat between them.
+- An operation stays with the batch that has it. If that batch works on an earlier
+  declaration, new work is refused and told what to cancel or collect.
+- A present result is used even while somebody repeats it, with a warning. The repeat may
+  fail, and nobody should wait for what is already there. This also holds for work that
+  waits already. To build on a repeat, name both in one step. The wait then remembers that, and
+  the old value never replaces the repeat, not even if it fails. This also counts for every step
+  between the two. Such a step may still reuse its own earlier run if the repeat gives the same bytes.
+- One search answers whether something can ever happen. It follows commands, waits and the start
+  conditions of jobs together. With one check for commands and another for jobs, a wait could move to a job
+  that started only after its own. If a move would close such a circle, the wait stays
+  where it is and gives up with its dead supplier.
+- A report says that held work uses a correction only after reading that in its log. The plan alone cannot
+  know: a worker can give up at the same moment.
+- Slurm jobs that can do nothing yet wait in the queue for the jobs of the other pool.
+  Starting them at once paid for the wait, and a long mesh could use up their walltime.
+
+- Conditions have the word `awaiting-input` for this work, because `waiting` already means a result
+  whose inputs changed ([R65](#r65-one-condition-for-tags-and-states-2026-12-30)). A condition chooses many
+  things at once, so work that another batch has already is named under `elsewhere` and does not stop the rest.
+
+We rejected:
+
+- **Waiting for data that nobody computes yet.** There would be no job for Slurm to wait for,
+  so the waiting job would start and hold its allocation for something that may never be submitted.
+- **Keeping the next step as an intention that a client submits later.** It needs
+  somebody to poll, which is the wait we wanted to remove.
+- **Tying the child to one attempt.** It is simpler, but a corrected mesh would not reach
+  a solve that is still in the queue.
+- **Moving the child into the pool of its parent.** Its size, partition and walltime
+  can differ, and local runs and Slurm jobs could not depend on each other.
+- **Letting workers ask the database.** They would need it on every node (R8).
+- **Releasing the waiting job from a worker** with `scontrol`. Not every site allows that from
+  compute nodes, and a failed call would leave the job held forever.
+
+`--dependency=after:JOB` also ends if that job is cancelled while it is pending. The sbatch
+manual says so, and `test_job_dependency` in `src/slurmctld/job_scheduler.c` clears it for
+any job that is not pending and for one that Slurm forgot. We read versions 20.11 to
+25.05. It has not been tried on a real cluster.
+
+This does not yet give us `results-choose-next-steps`. A wait needs an operation that is declared
+and that a pool already holds, because its manifest names both. Work after a choice has neither until
+the choice is made. What is missing is a wait without a supplier, somebody who
+declares the chosen operations when the results arrive, and a way to end the wait if nothing is
+chosen. Workers cannot do the second, since they do not open the database. The log would fit: an
+entry can point an open wait to a supplier that did not exist when the batch was written, and since a wait
+names data, the later operation can have any name.
+
+Look at this again when that is designed, when waiting for whole pools costs
+much time, or when several hosts change a study.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.

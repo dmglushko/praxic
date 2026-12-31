@@ -32,6 +32,7 @@ NOT_RUN = "not run"
 REVIEW = "needs review"
 OUT_OF_DATE = "out of date"
 WAITING = "waiting"
+AWAITING = "awaiting-input"  # work in a batch that waits for what another batch computes
 ASSUMED = "assumed"  # a claim that nothing supports. Fine, but not established
 CURRENT = "current"
 FINE = {CURRENT, ASSUMED}
@@ -916,10 +917,11 @@ class Graph:
         if select is not None or name is None:
             return self._each(name, select, include_hidden, functools.partial(self.trace, **options))
         results = self._results(name)
+        full = _links or Links(self)
         if len(results) > 1:
-            return {"operation": name, "results": [self.trace(n, **options) for n in results]}
+            return {"operation": name, "results": [self.trace(n, _links=full, **options) for n in results]}
         name = results[0]
-        links = Links(self, shallow=True) if levels is not None else _links or Links(self)
+        links = Links(self, shallow=True) if levels is not None else full
         state = self.states([name], levels=levels, links=links)[name]["state"]
         level, seen, steps = [name], {name}, {}
         assumptions, stopped, depth = [], [], 0
@@ -959,7 +961,7 @@ class Graph:
             "environment_not_declared": self._trace_environment(steps, links),
         }
         # A depth limit takes what lies above as current. That is not good enough to leave it out.
-        return self._shorten(report, Links(self) if levels is not None else links) if exclude_hidden else report
+        return self._shorten(report, full) if exclude_hidden else report
 
     def _shorten(self, report, links):
         """Leave out of a trace what a tag hides, but no doubt and nothing that lies behind it."""
@@ -1466,6 +1468,8 @@ def _words(entry):
         words.add(STALE)
     if pending := entry.get("pending"):
         words |= {"pending", pending["state"]}  # also a failure that nobody collected yet
+        if "waiting" in pending:
+            words.add(AWAITING)
     return words
 
 
@@ -1475,8 +1479,10 @@ def _troubled(entry):
 
 def _standing(entry):
     """One label for a count. A good result whose last repeat failed is not simply current."""
-    outcome = next((w for w in ("failed", "blocked") if w in _words(entry)), entry["state"])
-    return entry["state"] if outcome == entry["state"] else f"{entry['state']}, last attempt {outcome}"
+    words = _words(entry)
+    outcome = next((w for w in ("failed", "blocked") if w in words), entry["state"])
+    label = entry["state"] if outcome == entry["state"] else f"{entry['state']}, last attempt {outcome}"
+    return f"{label}, awaiting input" if AWAITING in words else label
 
 
 def _pattern(text, graph):

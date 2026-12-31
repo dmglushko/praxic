@@ -85,6 +85,13 @@ class State:
                         held.get(row["name"], set()))
             return pools
 
+    def given(self, pool):
+        """The batches that the workers of an active pool got, as far as we know. None for any other pool."""
+        rows = [row for row in self.records.db.execute(
+            "SELECT batch.name, admitted FROM pool LEFT JOIN batch ON batch.pool = pool.name "
+            "WHERE pool.name = ? AND NOT archived", (pool,))] if self.ready else []
+        return {row["name"] for row in rows if row["admitted"]} if rows else None
+
     def unread(self):
         """Archived pools with a failure that no caller has seen."""
         if not self.ready:

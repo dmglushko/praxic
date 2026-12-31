@@ -777,4 +777,5 @@ class Pools(SlurmCase):
         with self.assertRaisesRegex(Error, "Name the results"):
             s.add(sent["pool"])
         self.assertEqual(s.add(sent["pool"], select="grid and failed")["selected"], 0)
-        self.assertEqual(s.submit(dry_run=True)["run"], ["w0", "w2", "w3", "w4"])
+        rest = s.submit(dry_run=True)
+        self.assertEqual((rest["run"], list(rest["elsewhere"])), (["w3", "w4"], ["w0", "w2"]))
